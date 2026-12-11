@@ -191,4 +191,104 @@ describe('server reverse-proxy links and inbound metadata', () => {
         .startsWith('socks5://carol:pw2@192.168.1.1:1080#'),
     ).toBe(true);
   });
+
+  it('chooses amnezia-awg container for 1.0 and amnezia-awg2 for 2.0 with S3/I1', async () => {
+    const decodeVpnUri = async (uri: string) => {
+      const b64 = uri
+        .replace(/^vpn:\/\//, '')
+        .replace(/-/g, '+')
+        .replace(/_/g, '/');
+      const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const bin = atob(pad);
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      const ds = new (globalThis as any).DecompressionStream('deflate');
+      const writer = ds.writable.getWriter();
+      writer.write(bytes.subarray(4));
+      writer.close();
+      const text = await new Response(ds.readable).text();
+      return JSON.parse(text);
+    };
+
+    setMockServer('srv_awg_v1like', {
+      label: 'AWG-Plain',
+      protocol: 'awg',
+      listen_port: '51820',
+      public_host: '203.0.113.55',
+      awg_client_private_key: 'CPRIV',
+      awg_server_public_key: 'SPUB',
+      awg_version: '1.0',
+      awg_s1: '20',
+      awg_s2: '30',
+    });
+
+    const plainPayload = await decodeVpnUri(
+      serverView.buildAwgAmneziaVpnUri('srv_awg_v1like', '1.0'),
+    );
+    expect(plainPayload.defaultContainer).toBe('amnezia-awg');
+
+    setMockServer('srv_awg_v2full', {
+      label: 'AWG-V2',
+      protocol: 'awg',
+      listen_port: '51820',
+      public_host: '203.0.113.55',
+      awg_client_private_key: 'CPRIV',
+      awg_server_public_key: 'SPUB',
+      awg_version: '2.0',
+      awg_s1: '20',
+      awg_s2: '30',
+      awg_s3: '15',
+      awg_s4: '22',
+      awg_i1: '<r 32><t>',
+    });
+
+    const v2Payload = await decodeVpnUri(
+      serverView.buildAwgAmneziaVpnUri('srv_awg_v2full', '2.0'),
+    );
+    expect(v2Payload.defaultContainer).toBe('amnezia-awg2');
+    expect(v2Payload.containers[0].awg.S3).toBe('15');
+    expect(v2Payload.containers[0].awg.I1).toBe('<r 32><t>');
+  });
+
+  it('generates AWG S1-S4 padding satisfying packet length uniqueness invariants', () => {
+    for (let i = 0; i < 300; i += 1) {
+      const pad = serverView.generateValidAwgPadding(true);
+      expect(148 + pad.s1).not.toBe(92 + pad.s2);
+      expect(148 + pad.s1).not.toBe(64 + pad.s3);
+      expect(92 + pad.s2).not.toBe(64 + pad.s3);
+      expect(pad.s3).toBeGreaterThan(0);
+      expect(pad.s4).toBeGreaterThan(0);
+    }
+  });
+
+  it('avoids busy_tcp_ports and busy_udp_ports during autoConfigureServer port selection', () => {
+    expect(
+      serverView.pickAutoConfigurePort(
+        'vless',
+        { busy_tcp_ports: [80, 443] },
+        new Set([1602]),
+      ),
+    ).toBe('8443');
+
+    expect(
+      serverView.pickAutoConfigurePort(
+        'vless',
+        {
+          busy_tcp_ports: [443, 8443],
+          recommended_ports: { vless: 2053 },
+        },
+        new Set([1602]),
+      ),
+    ).toBe('2053');
+
+    expect(
+      serverView.pickAutoConfigurePort(
+        'awg',
+        {
+          busy_tcp_ports: [443],
+          busy_udp_ports: [51820],
+        },
+        new Set([1602]),
+      ),
+    ).toBe('51821');
+  });
 });

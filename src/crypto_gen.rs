@@ -1060,6 +1060,26 @@ pub fn sha256_bytes_hex(bytes: &[u8]) -> String {
 }
 
 /// Auto-generate cryptographic keys, ports, SNI, and obfuscation defaults for any of the 22 inbound server protocols.
+pub(crate) fn generate_valid_awg_padding<R: rand::Rng>(
+    rng: &mut R,
+    v2: bool,
+) -> (u16, u16, u16, u16) {
+    let s1 = rng.gen_range(15..=45);
+    let mut s2 = rng.gen_range(46..=95);
+    while 148 + s1 == 92 + s2 {
+        s2 = rng.gen_range(46..=95);
+    }
+    if !v2 {
+        return (s1, s2, 0, 0);
+    }
+    let mut s3 = rng.gen_range(15..=45);
+    while 148 + s1 == 64 + s3 || 92 + s2 == 64 + s3 {
+        s3 = rng.gen_range(15..=45);
+    }
+    let s4 = rng.gen_range(15..=45);
+    (s1, s2, s3, s4)
+}
+
 pub fn auto_configure_server(protocol: &str) -> Value {
     use rand::Rng;
     let mut rng = rand::thread_rng();
@@ -1106,8 +1126,7 @@ pub fn auto_configure_server(protocol: &str) -> Value {
             let jc: u16 = rng.gen_range(4..=8);
             let jmin: u16 = rng.gen_range(35..=55);
             let jmax: u16 = jmin + rng.gen_range(30..=60);
-            let s1: u16 = rng.gen_range(15..=45);
-            let s2: u16 = rng.gen_range(46..=95);
+            let (s1, s2, s3, s4) = generate_valid_awg_padding(&mut rng, true);
             let h1: u32 = rng.gen_range(100_000_000..=500_000_000);
             let h2: u32 = rng.gen_range(500_000_001..=1_000_000_000);
             let h3: u32 = rng.gen_range(1_000_000_001..=1_500_000_000);
@@ -1130,10 +1149,13 @@ pub fn auto_configure_server(protocol: &str) -> Value {
                 "awg_jmax": jmax,
                 "awg_s1": s1,
                 "awg_s2": s2,
+                "awg_s3": s3,
+                "awg_s4": s4,
                 "awg_h1": h1,
                 "awg_h2": h2,
                 "awg_h3": h3,
                 "awg_h4": h4,
+                "awg_i1": "<r 32><t>",
                 "awg_keepalive": 25
             })
         }
@@ -1666,6 +1688,19 @@ mod tests {
         let awg = auto_configure_server("awg");
         assert_eq!(awg["awg_version"], "2.0");
         assert!(!awg["awg_private_key"].as_str().unwrap().is_empty());
+
+        for _ in 0..500 {
+            let sample = auto_configure_server("awg");
+            let s1 = sample["awg_s1"].as_u64().unwrap();
+            let s2 = sample["awg_s2"].as_u64().unwrap();
+            let s3 = sample["awg_s3"].as_u64().unwrap();
+            let s4 = sample["awg_s4"].as_u64().unwrap();
+            assert_ne!(148 + s1, 92 + s2);
+            assert_ne!(148 + s1, 64 + s3);
+            assert_ne!(92 + s2, 64 + s3);
+            assert!(s3 >= 15);
+            assert!(s4 >= 15);
+        }
 
         let mtp = auto_configure_server("mtproto");
         assert!(mtp["mtproto_secret"].as_str().unwrap().starts_with("ee"));

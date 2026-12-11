@@ -5121,14 +5121,17 @@ async fn try_fast_diag_and_ruleset(
             }
         }
         "get_router_network_env" => {
-            let (ip_res, ip6_res, host_res) = tokio::join!(
+            let (ip_res, ip6_res, host_res, ports_res) = tokio::join!(
                 tokio::task::spawn_blocking(sys_info::detect_router_ips),
                 tokio::task::spawn_blocking(sys_info::detect_router_ipv6_ips),
                 tokio::task::spawn_blocking(sys_info::read_router_hostname),
+                tokio::task::spawn_blocking(detect_busy_listen_ports),
             );
             let (lan_ip, wan_ip) = ip_res.unwrap_or_default();
             let (lan_ipv6, wan_ipv6, wan6_prefixes) = ip6_res.unwrap_or_default();
             let wan6_prefix = wan6_prefixes.first().cloned().unwrap_or_default();
+            let (busy_tcp_ports, busy_udp_ports) = ports_res.unwrap_or_default();
+            let recommended_ports = choose_recommended_ports(&busy_tcp_ports, &busy_udp_ports);
             let mut wan_ips = Vec::new();
             if !wan_ip.is_empty() {
                 wan_ips.push(wan_ip.clone());
@@ -5148,6 +5151,9 @@ async fn try_fast_diag_and_ruleset(
                 "public_ip": wan_ip,
                 "hostname": hostname,
                 "router_hostname": hostname,
+                "busy_tcp_ports": busy_tcp_ports,
+                "busy_udp_ports": busy_udp_ports,
+                "recommended_ports": recommended_ports,
             }))
             .unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
@@ -26970,5 +26976,78 @@ tls=TLSv1.3
         let luci_html = serve_login_page("ru", "luci");
         assert!(luci_html.contains(r#"value="root""#));
         assert!(luci_html.contains(r#"placeholder="root""#));
+    }
+
+    #[test]
+    fn test_choose_recommended_ports_avoids_busy_ports() {
+        let free = choose_recommended_ports(&[], &[]);
+        assert_eq!(free["vless"], 443);
+        assert_eq!(free["awg"], 51820);
+        assert_eq!(free["hysteria2"], 443);
+
+        // When uhttpd/nginx occupies 443 TCP and an existing tunnel occupies 51820 UDP
+        let busy = choose_recommended_ports(&[80, 443], &[53, 51820]);
+        assert_eq!(busy["vless"], 8443);
+        assert_eq!(busy["trojan"], 8443);
+        assert_eq!(busy["shadowtls"], 8443);
+        assert_eq!(busy["awg"], 51821);
+        assert_eq!(busy["hysteria2"], 443); // 443 UDP is still free
+
+        let busy_both = choose_recommended_ports(&[443, 8443], &[443, 51820, 51821]);
+        assert_eq!(busy_both["vless"], 2053);
+        assert_eq!(busy_both["hysteria2"], 8443);
+        assert_eq!(busy_both["awg"], 4500);
+    }
+}
+
+fn pick_first_free_port(candidates: &[u16], busy: &[u16]) -> u16 {
+    candidates
+        .iter()
+        .copied()
+        .find(|p| !busy.contains(p))
+        .unwrap_or_else(|| candidates.first().copied().unwrap_or(443))
+}
+
+fn choose_recommended_ports(busy_tcp: &[u16], busy_udp: &[u16]) -> Value {
+    json!({
+        "vless": pick_first_free_port(&[443, 8443, 2053, 2083, 2087, 2096, 4443], busy_tcp),
+        "trojan": pick_first_free_port(&[443, 8443, 2053, 2083, 2087, 2096, 4443], busy_tcp),
+        "shadowtls": pick_first_free_port(&[443, 8443, 2053, 2083, 2087, 2096, 4443], busy_tcp),
+        "naive": pick_first_free_port(&[443, 8443, 9443, 4443], busy_tcp),
+        "trusttunnel": pick_first_free_port(&[9443, 8443, 443, 10443], busy_tcp),
+        "openconnect": pick_first_free_port(&[12443, 4443, 8443, 443], busy_tcp),
+        "fptn": pick_first_free_port(&[443, 8443, 4443], busy_tcp),
+        "hysteria2": pick_first_free_port(&[443, 8443, 2053, 2083, 4443], busy_udp),
+        "tuic": pick_first_free_port(&[8443, 443, 4443, 2053], busy_udp),
+        "awg": pick_first_free_port(&[51820, 51821, 4500, 1194, 51822], busy_udp),
+        "masque": pick_first_free_port(&[11443, 8443, 4443], busy_udp),
+        "wdtt": pick_first_free_port(&[46000, 46001, 46002], busy_udp),
+    })
+}
+
+fn detect_busy_listen_ports() -> (Vec<u16>, Vec<u16>) {
+    #[cfg(target_os = "linux")]
+    {
+        let mut tcp: Vec<u16> = proc_net_listen_ports("tcp")
+            .into_iter()
+            .filter(|(addr, _)| !addr.starts_with("127.") && addr != "::1")
+            .map(|(_, port)| port)
+            .collect();
+        tcp.sort_unstable();
+        tcp.dedup();
+
+        let mut udp: Vec<u16> = proc_net_listen_ports("udp")
+            .into_iter()
+            .filter(|(addr, _)| !addr.starts_with("127.") && addr != "::1")
+            .map(|(_, port)| port)
+            .collect();
+        udp.sort_unstable();
+        udp.dedup();
+
+        (tcp, udp)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (Vec::new(), Vec::new())
     }
 }

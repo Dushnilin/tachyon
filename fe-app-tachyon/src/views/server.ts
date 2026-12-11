@@ -47,6 +47,129 @@ let defaultPublicHostCache = null;
 let routerNetworkEnvPromise = null;
 let routerNetworkEnvCache = null;
 
+const routerNetworkEnvPromiseMap = new Map();
+const pendingAwgKeygen = new Map();
+
+function generateValidAwgPadding(includeV2 = true) {
+  const s1 = randomIntInRange(15, 45);
+  let s2 = randomIntInRange(46, 95);
+  while (148 + s1 === 92 + s2) {
+    s2 = randomIntInRange(46, 95);
+  }
+  if (!includeV2) {
+    return { s1, s2, s3: 0, s4: 0 };
+  }
+  let s3 = randomIntInRange(10, 35);
+  while (148 + s1 === 64 + s3 || 92 + s2 === 64 + s3) {
+    s3 = randomIntInRange(10, 35);
+  }
+  const s4 = randomIntInRange(10, 35);
+  return { s1, s2, s3, s4 };
+}
+
+function pickAutoConfigurePort(protocol, env = {}, usedPortsInput = new Set()) {
+  const recPorts = (env && env.recommended_ports) || {};
+  const usedPorts = new Set(usedPortsInput);
+  const udpProtocols = new Set([
+    'awg',
+    'wireguard',
+    'hysteria2',
+    'tuic',
+    'masque',
+    'wdtt',
+  ]);
+  if (udpProtocols.has(protocol)) {
+    if (Array.isArray(env?.busy_udp_ports)) {
+      for (const bp of env.busy_udp_ports) {
+        const n = parseInt(`${bp}`, 10);
+        if (n > 0) usedPorts.add(n);
+      }
+    }
+  } else if (protocol === 'mieru') {
+    for (const arr of [env?.busy_tcp_ports, env?.busy_udp_ports]) {
+      if (Array.isArray(arr)) {
+        for (const bp of arr) {
+          const n = parseInt(`${bp}`, 10);
+          if (n > 0) usedPorts.add(n);
+        }
+      }
+    }
+  } else if (Array.isArray(env?.busy_tcp_ports)) {
+    for (const bp of env.busy_tcp_ports) {
+      const n = parseInt(`${bp}`, 10);
+      if (n > 0) usedPorts.add(n);
+    }
+  }
+
+  let chosenPort = recPorts[protocol] ? `${recPorts[protocol]}` : '443';
+  if (protocol === 'awg') {
+    chosenPort = recPorts.awg ? `${recPorts.awg}` : '51820';
+  } else if (protocol === 'hysteria2') {
+    chosenPort = recPorts.hysteria2 ? `${recPorts.hysteria2}` : '443';
+  } else if (protocol === 'tuic') {
+    chosenPort = recPorts.tuic ? `${recPorts.tuic}` : '8443';
+  } else if (protocol === 'shadowsocks') {
+    chosenPort = recPorts.shadowsocks ? `${recPorts.shadowsocks}` : '8388';
+  } else if (protocol === 'socks') {
+    chosenPort = recPorts.socks ? `${recPorts.socks}` : '1080';
+  } else if (protocol === 'http' || protocol === 'mixed') {
+    chosenPort = '8080';
+  } else if (protocol === 'mieru') {
+    chosenPort = recPorts.mieru ? `${recPorts.mieru}` : '2012-2022';
+  } else if (protocol === 'trusttunnel') {
+    chosenPort = recPorts.trusttunnel ? `${recPorts.trusttunnel}` : '9443';
+  } else if (protocol === 'tewfai') {
+    chosenPort = recPorts.tewfai ? `${recPorts.tewfai}` : '10443';
+  } else if (protocol === 'masque') {
+    chosenPort = recPorts.masque ? `${recPorts.masque}` : '11443';
+  } else if (protocol === 'openconnect') {
+    chosenPort = recPorts.openconnect ? `${recPorts.openconnect}` : '12443';
+  } else if (protocol === 'wdtt') {
+    chosenPort = recPorts.wdtt ? `${recPorts.wdtt}` : '46000';
+  }
+
+  if (protocol === 'mieru') {
+    let basePort = 2012;
+    const rangeMatch = `${chosenPort}`.match(/^([0-9]+)[-:]([0-9]+)$/);
+    if (rangeMatch) {
+      basePort = parseInt(rangeMatch[1], 10) || 2012;
+    } else if (/^[0-9]+$/.test(`${chosenPort}`)) {
+      const parsedBase = parseInt(chosenPort, 10);
+      if (parsedBase && parsedBase !== 8443 && parsedBase !== 443) {
+        basePort = parsedBase;
+      }
+    }
+    const rangeIntersects = (lo, hi) => {
+      for (let p = lo; p <= hi; p += 1) {
+        if (usedPorts.has(p)) return true;
+      }
+      return false;
+    };
+    while (rangeIntersects(basePort, basePort + 10) && basePort + 10 < 65535) {
+      basePort += 20;
+    }
+    return `${basePort}-${basePort + 10}`;
+  }
+
+  const fallbacks = udpProtocols.has(protocol)
+    ? protocol === 'awg'
+      ? [51820, 51821, 4500, 1194, 51822]
+      : [443, 8443, 2053, 2083, 4443]
+    : [443, 8443, 2053, 2083, 2087, 2096, 4443];
+  let pNum = parseInt(chosenPort, 10) || 443;
+  if (usedPorts.has(pNum)) {
+    const alt = fallbacks.find((cand) => !usedPorts.has(cand));
+    if (alt) {
+      pNum = alt;
+    } else {
+      while (usedPorts.has(pNum) && pNum < 65535) {
+        pNum = pNum === 443 ? 8443 : pNum + 1;
+      }
+    }
+  }
+  return `${pNum}`;
+}
+
 function fetchRouterNetworkEnv() {
   if (routerNetworkEnvCache != null) {
     return Promise.resolve(routerNetworkEnvCache);
@@ -2994,42 +3117,6 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
         )
       : '';
 
-  const openQrZoomOverlay = (src, altText) => {
-    if (!src) {
-      return;
-    }
-    const overlay = E('div', { class: 'fkp-server-qr-zoom-overlay' }, [
-      E('div', { class: 'fkp-server-qr-zoom-card' }, [
-        E('img', {
-          class: 'fkp-server-qr-zoom-img',
-          src,
-          alt: altText,
-        }),
-        E(
-          'span',
-          { class: 'fkp-server-info-modal__qr-hint' },
-          _('Click anywhere or press Esc to close'),
-        ),
-      ]),
-    ]);
-    const closeZoom = (ev) => {
-      if (ev) {
-        if (ev.type === 'keydown' && ev.key !== 'Escape') {
-          return;
-        }
-        ev.preventDefault?.();
-        ev.stopPropagation?.();
-      }
-      document.removeEventListener('keydown', closeZoom, true);
-      if (overlay.parentNode) {
-        overlay.parentNode.removeChild(overlay);
-      }
-    };
-    overlay.addEventListener('click', closeZoom);
-    document.addEventListener('keydown', closeZoom, true);
-    document.body.appendChild(overlay);
-  };
-
   let qrImg = E('img', {
     class: 'fkp-server-info-modal__qr-image',
     src: qrUri,
@@ -3893,7 +3980,11 @@ function showServerClientsModal(sectionId) {
                 peerName: cli.name || cli.id,
               })
             : '';
-        const shareUriForQr = peerVpnUri || String(cli.uri || '').trim();
+        const defaultQrText = isWgProto
+          ? peerConfText || peerVpnUri
+          : String(cli.uri || '').trim();
+        const shareUriForQr = defaultQrText;
+        let activePeerQrMode = peerConfText ? 'conf' : 'vpn';
 
         const qrPreviewBox = E('div', {
           style: 'display:none;margin-top:8px;text-align:center;',
@@ -4062,19 +4153,84 @@ function showServerClientsModal(sectionId) {
                       style: 'padding:2px 8px;font-size:11px;',
                       click: (ev) => {
                         ev.preventDefault();
-                        if (qrPreviewBox.style.display === 'none') {
-                          const svgUri = qrSvgDataUri(shareUriForQr);
+                        const renderPeerQrBox = () => {
                           qrPreviewBox.textContent = '';
+                          if (isWgProto && peerConfText && peerVpnUri) {
+                            const confBtn = E(
+                              'button',
+                              {
+                                type: 'button',
+                                class: `btn cbi-button ${activePeerQrMode === 'conf' ? 'cbi-button-action' : 'cbi-button-neutral'}`,
+                                style: 'padding:2px 8px;font-size:11px;',
+                                click: (mev) => {
+                                  mev.preventDefault();
+                                  activePeerQrMode = 'conf';
+                                  renderPeerQrBox();
+                                },
+                              },
+                              'AmneziaWG (.conf)',
+                            );
+                            const vpnBtn = E(
+                              'button',
+                              {
+                                type: 'button',
+                                class: `btn cbi-button ${activePeerQrMode === 'vpn' ? 'cbi-button-action' : 'cbi-button-neutral'}`,
+                                style: 'padding:2px 8px;font-size:11px;',
+                                click: (mev) => {
+                                  mev.preventDefault();
+                                  activePeerQrMode = 'vpn';
+                                  renderPeerQrBox();
+                                },
+                              },
+                              'AmneziaVPN (vpn://)',
+                            );
+                            qrPreviewBox.appendChild(
+                              E(
+                                'div',
+                                {
+                                  style:
+                                    'display:flex;justify-content:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;',
+                                },
+                                [confBtn, vpnBtn],
+                              ),
+                            );
+                          }
+                          const qrText = isWgProto
+                            ? activePeerQrMode === 'vpn' && peerVpnUri
+                              ? peerVpnUri
+                              : peerConfText || peerVpnUri
+                            : shareUriForQr;
+                          const svgUri = qrSvgDataUri(qrText);
                           if (svgUri) {
                             qrPreviewBox.appendChild(
                               E('img', {
                                 src: svgUri,
                                 alt: 'QR',
+                                title: _('Click to enlarge QR code'),
                                 style:
-                                  'width:160px;height:160px;background:#fff;padding:8px;border-radius:8px;',
+                                  'width:220px;height:220px;max-width:72vw;background:#fff;padding:10px;border-radius:10px;cursor:zoom-in;',
+                                click: (zev) => {
+                                  zev.preventDefault();
+                                  openQrZoomOverlay(
+                                    svgUri,
+                                    _('Client link QR code'),
+                                  );
+                                },
                               }),
                             );
+                          } else {
+                            qrPreviewBox.appendChild(
+                              E(
+                                'div',
+                                { style: 'font-size:11px;opacity:0.75;' },
+                                _('QR code is too large'),
+                              ),
+                            );
                           }
+                        };
+
+                        if (qrPreviewBox.style.display === 'none') {
+                          renderPeerQrBox();
                           qrPreviewBox.style.display = 'block';
                         } else {
                           qrPreviewBox.style.display = 'none';
@@ -4359,6 +4515,42 @@ function showServerClientsModal(sectionId) {
   void reloadClients();
 }
 /* @tachyon-full-only:end */
+
+function openQrZoomOverlay(src, altText) {
+  if (!src) {
+    return;
+  }
+  const overlay = E('div', { class: 'fkp-server-qr-zoom-overlay' }, [
+    E('div', { class: 'fkp-server-qr-zoom-card' }, [
+      E('img', {
+        class: 'fkp-server-qr-zoom-img',
+        src,
+        alt: altText,
+      }),
+      E(
+        'span',
+        { class: 'fkp-server-info-modal__qr-hint' },
+        _('Click anywhere or press Esc to close'),
+      ),
+    ]),
+  ]);
+  const closeZoom = (ev) => {
+    if (ev) {
+      if (ev.type === 'keydown' && ev.key !== 'Escape') {
+        return;
+      }
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+    }
+    document.removeEventListener('keydown', closeZoom, true);
+    if (overlay.parentNode) {
+      overlay.parentNode.removeChild(overlay);
+    }
+  };
+  overlay.addEventListener('click', closeZoom);
+  document.addEventListener('keydown', closeZoom, true);
+  document.body.appendChild(overlay);
+}
 
 function showServerInfoModal(sectionId) {
   const modalContent = E('div', { class: 'fkp-server-info-modal' }, [
@@ -5303,39 +5495,55 @@ function generateAwgKeypairsIfMissing(sectionId) {
   if (currentServerPriv && currentPeerPub) {
     return Promise.resolve();
   }
+  const existing = pendingAwgKeygen.get(sectionId);
+  if (existing) {
+    return existing;
+  }
 
-  return Promise.all([
+  const req = Promise.all([
     generateAwgKeypair(sectionId),
     generateAwgKeypair(sectionId),
-  ]).then(([srvPair, cliPair]) => {
-    if (srvPair) {
-      uci.set(UCI_PACKAGE, sectionId, 'awg_private_key', srvPair.private_key);
-      uci.set(
-        UCI_PACKAGE,
-        sectionId,
-        'awg_server_public_key',
-        srvPair.public_key,
-      );
-      setWidgetValue(sectionId, 'awg_private_key', srvPair.private_key);
-      setWidgetValue(sectionId, 'awg_server_public_key', srvPair.public_key);
-    }
-    if (cliPair) {
-      uci.set(
-        UCI_PACKAGE,
-        sectionId,
-        'awg_client_private_key',
-        cliPair.private_key,
-      );
-      uci.set(
-        UCI_PACKAGE,
-        sectionId,
-        'awg_peer_public_key',
-        cliPair.public_key,
-      );
-      setWidgetValue(sectionId, 'awg_client_private_key', cliPair.private_key);
-      setWidgetValue(sectionId, 'awg_peer_public_key', cliPair.public_key);
-    }
-  });
+  ])
+    .then(([srvPair, cliPair]) => {
+      if (srvPair) {
+        uci.set(UCI_PACKAGE, sectionId, 'awg_private_key', srvPair.private_key);
+        uci.set(
+          UCI_PACKAGE,
+          sectionId,
+          'awg_server_public_key',
+          srvPair.public_key,
+        );
+        setWidgetValue(sectionId, 'awg_private_key', srvPair.private_key);
+        setWidgetValue(sectionId, 'awg_server_public_key', srvPair.public_key);
+      }
+      if (cliPair) {
+        uci.set(
+          UCI_PACKAGE,
+          sectionId,
+          'awg_client_private_key',
+          cliPair.private_key,
+        );
+        uci.set(
+          UCI_PACKAGE,
+          sectionId,
+          'awg_peer_public_key',
+          cliPair.public_key,
+        );
+        setWidgetValue(
+          sectionId,
+          'awg_client_private_key',
+          cliPair.private_key,
+        );
+        setWidgetValue(sectionId, 'awg_peer_public_key', cliPair.public_key);
+      }
+    })
+    .finally(() => {
+      if (pendingAwgKeygen.get(sectionId) === req) {
+        pendingAwgKeygen.delete(sectionId);
+      }
+    });
+  pendingAwgKeygen.set(sectionId, req);
+  return req;
 }
 
 function generateTlsCertificateIfMissing(sectionId) {
@@ -5483,9 +5691,8 @@ function autoConfigureServer(sectionId) {
     setWidgetValue(sectionId, 'listen', '0.0.0.0');
   }
 
-  fetchRouterNetworkEnv().then((env) => {
+  return fetchRouterNetworkEnv().then((env) => {
     env = env || {};
-    const recPorts = env.recommended_ports || {};
     const recSni = env.recommended_sni || {};
     const awgEnv = env.awg || {};
 
@@ -5507,33 +5714,6 @@ function autoConfigureServer(sectionId) {
       ),
     );
 
-    let chosenPort = recPorts[protocol] ? `${recPorts[protocol]}` : '443';
-    if (protocol === 'awg') {
-      chosenPort = '51820';
-    } else if (protocol === 'hysteria2') {
-      chosenPort = recPorts.hysteria2 ? `${recPorts.hysteria2}` : '443';
-    } else if (protocol === 'tuic') {
-      chosenPort = '8443';
-    } else if (protocol === 'shadowsocks') {
-      chosenPort = '8388';
-    } else if (protocol === 'socks') {
-      chosenPort = '1080';
-    } else if (protocol === 'http' || protocol === 'mixed') {
-      chosenPort = '8080';
-    } else if (protocol === 'mieru') {
-      chosenPort = recPorts.mieru ? `${recPorts.mieru}` : '2012-2022';
-    } else if (protocol === 'trusttunnel') {
-      chosenPort = recPorts.trusttunnel ? `${recPorts.trusttunnel}` : '9443';
-    } else if (protocol === 'tewfai') {
-      chosenPort = recPorts.tewfai ? `${recPorts.tewfai}` : '10443';
-    } else if (protocol === 'masque') {
-      chosenPort = recPorts.masque ? `${recPorts.masque}` : '11443';
-    } else if (protocol === 'openconnect') {
-      chosenPort = recPorts.openconnect ? `${recPorts.openconnect}` : '12443';
-    } else if (protocol === 'wdtt') {
-      chosenPort = recPorts.wdtt ? `${recPorts.wdtt}` : '46000';
-    }
-
     const serverSections = uci.sections(UCI_PACKAGE, 'server') || [];
     const usedPorts = new Set([1602, 1053, 5354]);
     for (const s of serverSections) {
@@ -5553,37 +5733,7 @@ function autoConfigureServer(sectionId) {
         }
       }
     }
-    if (protocol === 'mieru') {
-      let basePort = 2012;
-      const rangeMatch = `${chosenPort}`.match(/^([0-9]+)[-:]([0-9]+)$/);
-      if (rangeMatch) {
-        basePort = parseInt(rangeMatch[1], 10) || 2012;
-      } else if (/^[0-9]+$/.test(`${chosenPort}`)) {
-        const parsedBase = parseInt(chosenPort, 10);
-        if (parsedBase && parsedBase !== 8443 && parsedBase !== 443) {
-          basePort = parsedBase;
-        }
-      }
-      const rangeIntersects = (lo, hi) => {
-        for (let p = lo; p <= hi; p += 1) {
-          if (usedPorts.has(p)) return true;
-        }
-        return false;
-      };
-      while (
-        rangeIntersects(basePort, basePort + 10) &&
-        basePort + 10 < 65535
-      ) {
-        basePort += 20;
-      }
-      chosenPort = `${basePort}-${basePort + 10}`;
-    } else {
-      let pNum = parseInt(chosenPort, 10) || 443;
-      while (usedPorts.has(pNum) && pNum < 65535) {
-        pNum = pNum === 443 ? 8443 : pNum + 1;
-      }
-      chosenPort = `${pNum}`;
-    }
+    const chosenPort = pickAutoConfigurePort(protocol, env, usedPorts);
 
     if (protocol !== 'tailscale' && protocol !== 'json_inbound') {
       setWidgetValue(sectionId, 'listen_port', chosenPort);
@@ -5596,6 +5746,7 @@ function autoConfigureServer(sectionId) {
       (env.has_ddns && env.ddns_domain ? env.ddns_domain : 'tachyon.lan');
     const decoySni = 'www.microsoft.com';
     let needsTlsCert = false;
+    let asyncPostTask = Promise.resolve();
 
     if (protocol === 'vless') {
       let security = getCurrentOptionValue(sectionId, 'security', 'reality');
@@ -5719,25 +5870,34 @@ function autoConfigureServer(sectionId) {
       setWidgetValue(sectionId, 'awg_keepalive', '25');
       setWidgetValue(sectionId, 'awg_version', awgVer);
       setWidgetValue(sectionId, 'awg_preshared_key', generateBase64Key(32));
+      const pad = generateValidAwgPadding(
+        awgVer === '2.0' || awgVer === '3.0' || awgVer === '3.1',
+      );
       setWidgetValue(sectionId, 'awg_jc', `${randomIntInRange(4, 7)}`);
       setWidgetValue(sectionId, 'awg_jmin', '40');
       setWidgetValue(sectionId, 'awg_jmax', '70');
-      setWidgetValue(sectionId, 'awg_s1', `${randomIntInRange(15, 45)}`);
-      setWidgetValue(sectionId, 'awg_s2', `${randomIntInRange(15, 45)}`);
+      setWidgetValue(sectionId, 'awg_s1', `${pad.s1}`);
+      setWidgetValue(sectionId, 'awg_s2', `${pad.s2}`);
       setWidgetValue(
         sectionId,
         'awg_s3',
-        awgVer === '3.0' || awgVer === '3.1'
-          ? `${randomIntInRange(15, 45)}`
+        awgVer === '2.0' || awgVer === '3.0' || awgVer === '3.1'
+          ? `${pad.s3}`
           : '0',
       );
       setWidgetValue(
         sectionId,
         'awg_s4',
-        awgVer === '3.0' || awgVer === '3.1'
-          ? `${randomIntInRange(15, 45)}`
+        awgVer === '2.0' || awgVer === '3.0' || awgVer === '3.1'
+          ? `${pad.s4}`
           : '0',
       );
+      if (
+        awgVer === '2.0' &&
+        !getCurrentOptionValue(sectionId, 'awg_i1', '').trim()
+      ) {
+        setWidgetValue(sectionId, 'awg_i1', '<r 32><t>');
+      }
       setWidgetValue(sectionId, 'awg_h1', h1);
       setWidgetValue(sectionId, 'awg_h2', h2);
       setWidgetValue(sectionId, 'awg_h3', h3);
@@ -5759,51 +5919,63 @@ function autoConfigureServer(sectionId) {
         setWidgetValue(sectionId, 'awg_max_handshake_attempts', '10');
       }
 
-      Promise.all([
+      const keygenPromise = Promise.all([
         generateAwgKeypair(sectionId),
         generateAwgKeypair(sectionId),
-      ]).then(([srvPair, cliPair]) => {
-        if (srvPair) {
-          uci.set(
-            UCI_PACKAGE,
-            sectionId,
-            'awg_private_key',
-            srvPair.private_key,
-          );
-          uci.set(
-            UCI_PACKAGE,
-            sectionId,
-            'awg_server_public_key',
-            srvPair.public_key,
-          );
-          setWidgetValue(sectionId, 'awg_private_key', srvPair.private_key);
-          setWidgetValue(
-            sectionId,
-            'awg_server_public_key',
-            srvPair.public_key,
-          );
-        }
-        if (cliPair) {
-          uci.set(
-            UCI_PACKAGE,
-            sectionId,
-            'awg_client_private_key',
-            cliPair.private_key,
-          );
-          uci.set(
-            UCI_PACKAGE,
-            sectionId,
-            'awg_peer_public_key',
-            cliPair.public_key,
-          );
-          setWidgetValue(
-            sectionId,
-            'awg_client_private_key',
-            cliPair.private_key,
-          );
-          setWidgetValue(sectionId, 'awg_peer_public_key', cliPair.public_key);
-        }
-      });
+      ])
+        .then(([srvPair, cliPair]) => {
+          if (srvPair) {
+            uci.set(
+              UCI_PACKAGE,
+              sectionId,
+              'awg_private_key',
+              srvPair.private_key,
+            );
+            uci.set(
+              UCI_PACKAGE,
+              sectionId,
+              'awg_server_public_key',
+              srvPair.public_key,
+            );
+            setWidgetValue(sectionId, 'awg_private_key', srvPair.private_key);
+            setWidgetValue(
+              sectionId,
+              'awg_server_public_key',
+              srvPair.public_key,
+            );
+          }
+          if (cliPair) {
+            uci.set(
+              UCI_PACKAGE,
+              sectionId,
+              'awg_client_private_key',
+              cliPair.private_key,
+            );
+            uci.set(
+              UCI_PACKAGE,
+              sectionId,
+              'awg_peer_public_key',
+              cliPair.public_key,
+            );
+            setWidgetValue(
+              sectionId,
+              'awg_client_private_key',
+              cliPair.private_key,
+            );
+            setWidgetValue(
+              sectionId,
+              'awg_peer_public_key',
+              cliPair.public_key,
+            );
+          }
+        })
+        .finally(() => {
+          if (pendingAwgKeygen.get(sectionId) === keygenPromise) {
+            pendingAwgKeygen.delete(sectionId);
+          }
+        });
+      pendingAwgKeygen.set(sectionId, keygenPromise);
+      asyncPostTask = keygenPromise;
     } else if (protocol === 'hysteria2') {
       setWidgetValue(sectionId, 'server_password', generatePassword());
       setWidgetValue(sectionId, 'hysteria2_obfs_type', 'salamander');
@@ -6121,19 +6293,24 @@ function autoConfigureServer(sectionId) {
     }
 
     if (needsTlsCert) {
-      generateTlsCertificateIfMissing(sectionId);
+      asyncPostTask = Promise.all([
+        asyncPostTask,
+        generateTlsCertificateIfMissing(sectionId),
+      ]);
     }
 
-    const modal = getModalNode();
-    if (modal) {
-      modal
-        .querySelectorAll('.cbi-input-invalid')
-        .forEach((node) => node.classList.remove('cbi-input-invalid'));
-    }
+    return asyncPostTask.then(() => {
+      const modal = getModalNode();
+      if (modal) {
+        modal
+          .querySelectorAll('.cbi-input-invalid')
+          .forEach((node) => node.classList.remove('cbi-input-invalid'));
+      }
 
-    if (typeof main !== 'undefined' && typeof main.showToast === 'function') {
-      main.showToast(_('Server configuration generated'), 'success');
-    }
+      if (typeof main !== 'undefined' && typeof main.showToast === 'function') {
+        main.showToast(_('Server configuration generated'), 'success');
+      }
+    });
   });
 }
 
@@ -6479,74 +6656,87 @@ function configureServerSection(sectionRef, options = {}) {
     const targetSectionId =
       targetMap.section || targetMap.children?.[0]?.section;
 
-    sanitizeUciDeletes(targetSectionId);
+    const pendingKeygen = targetSectionId
+      ? pendingAwgKeygen.get(targetSectionId)
+      : null;
 
-    const origCallDelete = uci.callDelete;
-    if (typeof origCallDelete === 'function') {
-      uci.callDelete = function (config, section, options) {
-        if (config === UCI_PACKAGE) {
-          const creates = uci.state?.creates?.[UCI_PACKAGE];
-          const values = uci.state?.values?.[UCI_PACKAGE];
-          if (creates?.[section] || !values?.[section]) {
-            return Promise.resolve(0);
-          }
-        }
-        return origCallDelete.apply(this, arguments).catch((err) => {
-          const msg = typeof err?.message === 'string' ? err.message : '';
-          // ubus code 4 is UBUS_STATUS_NOT_FOUND. The numeric code survives
-          // translation; the text after the colon does not, so it only counts
-          // when the message carries no code at all (older transports). A code
-          // that is present but different is authoritative, and the trailing
-          // \b keeps "ubus code 40"/"41" from matching this guard.
-          const coded = /\bubus code \d+\b/.test(msg);
-          if (
-            config === UCI_PACKAGE &&
-            (/\bubus code 4\b/.test(msg) ||
-              (!coded &&
-                (msg.includes('Ресурс не найден') ||
-                  msg.includes('Not found'))))
-          ) {
-            return 0;
-          }
-          return Promise.reject(err);
-        });
-      };
-    }
-
-    const beforeUciSave = () => {
+    const runSave = () => {
       sanitizeUciDeletes(targetSectionId);
-    };
 
-    let saveTasks;
-    try {
-      saveTasks = targetMap.save(beforeUciSave, true);
-    } catch (e) {
-      if (origCallDelete) {
-        uci.callDelete = origCallDelete;
+      const origCallDelete = uci.callDelete;
+      if (typeof origCallDelete === 'function') {
+        uci.callDelete = function (config, section, options) {
+          if (config === UCI_PACKAGE) {
+            const creates = uci.state?.creates?.[UCI_PACKAGE];
+            const values = uci.state?.values?.[UCI_PACKAGE];
+            if (creates?.[section] || !values?.[section]) {
+              return Promise.resolve(0);
+            }
+          }
+          return origCallDelete.apply(this, arguments).catch((err) => {
+            const msg = typeof err?.message === 'string' ? err.message : '';
+            // ubus code 4 is UBUS_STATUS_NOT_FOUND. The numeric code survives
+            // translation; the text after the colon does not, so it only counts
+            // when the message carries no code at all (older transports). A code
+            // that is present but different is authoritative, and the trailing
+            // \b keeps "ubus code 40"/"41" from matching this guard.
+            const coded = /\bubus code \d+\b/.test(msg);
+            if (
+              config === UCI_PACKAGE &&
+              (/\bubus code 4\b/.test(msg) ||
+                (!coded &&
+                  (msg.includes('Ресурс не найден') ||
+                    msg.includes('Not found'))))
+            ) {
+              return 0;
+            }
+            return Promise.reject(err);
+          });
+        };
       }
-      return Promise.reject(e);
-    }
 
-    let curr = targetMap;
-    while (curr.parent) {
-      curr = curr.parent;
-      saveTasks = saveTasks
-        .then(curr.load.bind(curr))
-        .then(curr.reset.bind(curr));
-    }
+      const beforeUciSave = () => {
+        sanitizeUciDeletes(targetSectionId);
+      };
 
-    return saveTasks
-      .then(() => this.handleModalCancel(targetMap, ev, true))
-      .then(() => true)
-      .catch((error) => {
-        showServerValidationMessage(error);
-        return false;
-      })
-      .finally(() => {
+      let saveTasks;
+      try {
+        saveTasks = targetMap.save(beforeUciSave, true);
+      } catch (e) {
         if (origCallDelete) {
           uci.callDelete = origCallDelete;
         }
-      });
+        return Promise.reject(e);
+      }
+
+      let curr = targetMap;
+      while (curr.parent) {
+        curr = curr.parent;
+        saveTasks = saveTasks
+          .then(curr.load.bind(curr))
+          .then(curr.reset.bind(curr));
+      }
+
+      return saveTasks
+        .then(() => this.handleModalCancel(targetMap, ev, true))
+        .then(() => true)
+        .catch((error) => {
+          showServerValidationMessage(error);
+          return false;
+        })
+        .finally(() => {
+          if (origCallDelete) {
+            uci.callDelete = origCallDelete;
+          }
+        });
+    };
+
+    if (pendingKeygen) {
+      return Promise.resolve(pendingKeygen)
+        .catch(() => null)
+        .then(runSave);
+    }
+    return runSave();
   };
 
   sectionRef.renderRowActions = function (sectionId) {
@@ -8768,7 +8958,9 @@ export default baseclass.extend({
   configureServerSection,
   configureServerSubscription,
   createServerContent,
+  generateValidAwgPadding,
   getClientPort,
+  pickAutoConfigurePort,
   preloadServerModalData,
   qrMakeMatrix,
   qrPenaltyScore,
