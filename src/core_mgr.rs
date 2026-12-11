@@ -9425,13 +9425,27 @@ impl CoreManager {
 
     pub async fn restore_core_failover(&self, tag: &str) -> Value {
         if !tag.trim().is_empty() {
-            let body = json!({"tag": tag.trim(), "probe": true}).to_string();
-            return self
+            let clean = tag.trim();
+            let body = json!({"tag": clean, "probe": true}).to_string();
+            return match self
                 .clash_request("POST", "/tachyon/failover/restore", Some(&body))
                 .await
-                .unwrap_or_else(|_| json!({"ok": true, "tag": tag}));
+            {
+                Ok(v) => v,
+                Err(e) => json!({"ok": false, "tag": clean, "error": e.to_string()}),
+            };
         }
-        let failover_val = self.get_core_failover().await;
+        let failover_val = match self.clash_request("GET", "/tachyon/failover", None).await {
+            Ok(v) => v,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "error": e.to_string(),
+                    "groups": [],
+                    "total": 0,
+                });
+            }
+        };
         let targets: Vec<String> = failover_val
             .get("groups")
             .and_then(Value::as_array)
@@ -9479,22 +9493,37 @@ impl CoreManager {
         }
         let mut restored = Vec::new();
         let mut last_res = failover_val;
+        let mut errors: Vec<String> = Vec::new();
         for g_tag in targets {
             let body = json!({"tag": g_tag, "probe": true}).to_string();
-            if let Ok(res) = self
+            match self
                 .clash_request("POST", "/tachyon/failover/restore", Some(&body))
                 .await
             {
-                if let Some(arr) = res.get("restored_groups").and_then(Value::as_array) {
-                    for item in arr {
-                        restored.push(item.clone());
+                Ok(res) => {
+                    if let Some(arr) = res.get("restored_groups").and_then(Value::as_array) {
+                        for item in arr {
+                            restored.push(item.clone());
+                        }
                     }
+                    last_res = res;
                 }
-                last_res = res;
+                Err(e) => errors.push(format!("{g_tag}: {e}")),
             }
+        }
+        if !errors.is_empty() && restored.is_empty() {
+            return json!({
+                "ok": false,
+                "error": errors.join("; "),
+                "restored_groups": restored,
+            });
         }
         if let Some(obj) = last_res.as_object_mut() {
             obj.insert("restored_groups".to_string(), Value::Array(restored));
+            if !errors.is_empty() {
+                obj.insert("ok".to_string(), json!(false));
+                obj.insert("error".to_string(), json!(errors.join("; ")));
+            }
         }
         last_res
     }
@@ -9526,7 +9555,7 @@ impl CoreManager {
     pub async fn recheck_core_routes(&self) -> Value {
         self.clash_request("POST", "/tachyon/route-recheck", Some("{}"))
             .await
-            .unwrap_or_else(|_| json!({"ok": true}))
+            .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}))
     }
 
     pub async fn get_tailscale_status(&self) -> Value {
@@ -10127,49 +10156,56 @@ impl CoreManager {
                 }
             }
             (_, "rollback") => {
-                if let Some(norm) = crate::snapshots::normalize_backup_component(component)
-                    && crate::snapshots::read_backup_meta(&data_dir, norm).is_some()
-                {
-                    let target_bin = if norm == "tachyon" {
-                        crate::snapshots::resolve_tachyon_daemon_bin_path()
-                    } else {
-                        core_bin_path.clone()
-                    };
-                    let dd = data_dir.clone();
-                    let norm_str = norm.to_string();
-                    match tokio::task::spawn_blocking(move || {
-                        crate::snapshots::rollback_binary(&dd, &norm_str, &target_bin)
-                    })
-                    .await
-                    {
-                        Ok(Ok(meta)) => {
-                            if norm == "tachyon-core" {
-                                let _ = self.stop().await;
-                                let _ = self.start().await;
-                                self.refresh_core_version().await;
+                if let Some(norm) = crate::snapshots::normalize_backup_component(component) {
+                    if crate::snapshots::read_backup_meta(&data_dir, norm).is_some() {
+                        let target_bin = if norm == "tachyon" {
+                            crate::snapshots::resolve_tachyon_daemon_bin_path()
+                        } else {
+                            core_bin_path.clone()
+                        };
+                        let dd = data_dir.clone();
+                        let norm_str = norm.to_string();
+                        match tokio::task::spawn_blocking(move || {
+                            crate::snapshots::rollback_binary(&dd, &norm_str, &target_bin)
+                        })
+                        .await
+                        {
+                            Ok(Ok(meta)) => {
+                                if norm == "tachyon-core" {
+                                    let _ = self.stop().await;
+                                    let _ = self.start().await;
+                                    self.refresh_core_version().await;
+                                }
+                                json!({
+                                    "ok": true,
+                                    "component": component,
+                                    "action": "rollback",
+                                    "changed": true,
+                                    "current_version": meta.version,
+                                    "sha256": meta.sha256,
+                                    "message": format!("Выполнен откат бинарной версии '{}' к {}", norm, meta.version)
+                                })
                             }
-                            json!({
-                                "ok": true,
+                            Ok(Err(e)) => json!({
+                                "ok": false,
                                 "component": component,
                                 "action": "rollback",
-                                "changed": true,
-                                "current_version": meta.version,
-                                "sha256": meta.sha256,
-                                "message": format!("Выполнен откат бинарной версии '{}' к {}", norm, meta.version)
-                            })
+                                "error": format!("{e}")
+                            }),
+                            Err(e) => json!({
+                                "ok": false,
+                                "component": component,
+                                "action": "rollback",
+                                "error": format!("{e}")
+                            }),
                         }
-                        Ok(Err(e)) => json!({
+                    } else {
+                        json!({
                             "ok": false,
                             "component": component,
                             "action": "rollback",
-                            "error": format!("{e}")
-                        }),
-                        Err(e) => json!({
-                            "ok": false,
-                            "component": component,
-                            "action": "rollback",
-                            "error": format!("{e}")
-                        }),
+                            "error": format!("Резервная копия бинарной версии '{}' не найдена", norm)
+                        })
                     }
                 } else if let Ok(restored) = transaction::load_known_good(&self.state.lkg_path) {
                     let _ = transaction::commit_transaction_with_source(

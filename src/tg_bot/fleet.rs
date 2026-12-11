@@ -24,7 +24,9 @@ use tokio::process::Command;
 
 use crate::crypto_gen;
 use crate::store::{AppState, ManagedRouter, runtime_state_dir, unix_now_secs};
-use crate::transaction::commit_transaction;
+use crate::transaction::{
+    CommitPrecondition, commit_transaction_boxed_checked, compute_store_fingerprint,
+};
 use crate::updater;
 
 use super::{
@@ -494,6 +496,41 @@ pub(crate) fn parse_http_response(
     }
 }
 
+fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn plain_http_response_complete(buf: &[u8]) -> bool {
+    let Some(hdr_end_rel) = find_subsequence(buf, b"\r\n\r\n") else {
+        return false;
+    };
+    let body_start = hdr_end_rel + 4;
+    let headers = String::from_utf8_lossy(&buf[..hdr_end_rel]);
+    let mut content_len: Option<usize> = None;
+    let mut is_chunked = false;
+    for line in headers.lines().skip(1) {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                if let Ok(n) = val.trim().parse::<usize>() {
+                    content_len = Some(n);
+                }
+            } else if name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && val.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            }
+        }
+    }
+    let body = &buf[body_start..];
+    if is_chunked {
+        body.starts_with(b"0\r\n\r\n") || find_subsequence(body, b"\r\n0\r\n\r\n").is_some()
+    } else if let Some(n) = content_len {
+        body.len() >= n
+    } else {
+        false
+    }
+}
+
 async fn http_plain_request(
     parsed: &ParsedRouterUrl,
     method: &str,
@@ -554,6 +591,9 @@ async fn http_plain_request(
                 ));
             }
             buf.extend_from_slice(&chunk[..n]);
+            if plain_http_response_complete(&buf) {
+                break;
+            }
         }
         Ok::<Vec<u8>, std::io::Error>(buf)
     })
@@ -579,11 +619,13 @@ async fn https_curl_request(
     let conn_secs = FLEET_CONNECT_TIMEOUT.as_secs().max(1);
     let max_secs = timeout.as_secs().max(conn_secs + 1);
 
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(crate::diagnostics::resolve_curl_bin().await);
     cmd.kill_on_drop(true);
     cmd.args([
         "-sS",
         "-i",
+        "--max-filesize",
+        "2097152",
         "--connect-timeout",
         &conn_secs.to_string(),
         "--max-time",
@@ -1421,8 +1463,8 @@ pub(crate) async fn execute_router_update_tachyon(
                 if !job_id.is_empty()
                     && final_val.get("running").and_then(Value::as_bool) == Some(true)
                 {
-                    for _ in 0..8 {
-                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    for _ in 0..15 {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
                         if let Ok(st) = call_remote_ubus_tachyon_cli(
                             router,
                             &["component_action_status", &job_id],
@@ -1442,18 +1484,32 @@ pub(crate) async fn execute_router_update_tachyon(
                         }
                     }
                 }
-                let ok = final_val
-                    .get("success")
-                    .or_else(|| final_val.get("ok"))
+                let still_running = final_val
+                    .get("running")
                     .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let msg = final_val
-                    .get("message")
-                    .or_else(|| final_val.get("error"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Update triggered");
-                action_ok = ok;
-                action_message = sanitize_fleet_error(msg, &router.api_token);
+                    .unwrap_or(false);
+                if still_running {
+                    action_ok = false;
+                    action_message = sanitize_fleet_error(
+                        &format!(
+                            "Обновление ещё выполняется на роутере (job {job_id}); проверьте статус и версию позже"
+                        ),
+                        &router.api_token,
+                    );
+                } else {
+                    let ok = final_val
+                        .get("success")
+                        .or_else(|| final_val.get("ok"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let msg = final_val
+                        .get("message")
+                        .or_else(|| final_val.get("error"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Update completed");
+                    action_ok = ok;
+                    action_message = sanitize_fleet_error(msg, &router.api_token);
+                }
             }
             Err(FleetError::AuthRejected { status }) => {
                 return ActionExecutionOutcome {
@@ -2267,7 +2323,16 @@ pub(crate) async fn render_router_detail(
 }
 
 pub(crate) async fn toggle_router_enabled(state: &Arc<AppState>, router_id: &str) -> BotReply {
-    let mut candidate = state.data.read().await.clone();
+    let (precondition, mut candidate) = {
+        let guard = state.data.read().await;
+        (
+            CommitPrecondition {
+                expected_generation: state.store_generation(),
+                expected_fingerprint: compute_store_fingerprint(&guard),
+            },
+            Box::new(guard.clone()),
+        )
+    };
     let ru = is_ru(&candidate);
     let Some(r) = candidate
         .telegram
@@ -2284,7 +2349,14 @@ pub(crate) async fn toggle_router_enabled(state: &Arc<AppState>, router_id: &str
     };
     r.enabled = !r.enabled;
     let enabled_now = r.enabled;
-    let note = match Box::pin(commit_transaction(state, candidate)).await {
+    let note = match Box::pin(commit_transaction_boxed_checked(
+        state,
+        candidate,
+        "save",
+        precondition,
+    ))
+    .await
+    {
         Ok(_) => {
             notify_bot_wakeup();
             if enabled_now {
@@ -2337,11 +2409,15 @@ pub(crate) async fn render_router_updates(state: &Arc<AppState>, router_id: &str
                 info.tachyon_current.as_str()
             };
             let t_lat = if info.tachyon_latest.is_empty() {
-                t_cur
+                "-"
             } else {
                 info.tachyon_latest.as_str()
             };
-            let t_status = updater::classify_version_status(t_cur, t_lat);
+            let t_status = if info.tachyon_latest.is_empty() {
+                ""
+            } else {
+                updater::classify_version_status(t_cur, t_lat)
+            };
 
             let c_cur = if info.core_current.is_empty() {
                 "-"
@@ -2349,11 +2425,15 @@ pub(crate) async fn render_router_updates(state: &Arc<AppState>, router_id: &str
                 info.core_current.as_str()
             };
             let c_lat = if info.core_latest.is_empty() {
-                c_cur
+                "-"
             } else {
                 info.core_latest.as_str()
             };
-            let c_status = updater::classify_version_status(c_cur, c_lat);
+            let c_status = if info.core_latest.is_empty() {
+                ""
+            } else {
+                updater::classify_version_status(c_cur, c_lat)
+            };
 
             let text = format!(
                 "<b>{}: {}</b>\n\
@@ -2626,7 +2706,16 @@ pub(crate) async fn execute_router_action_confirmed(
             format_action_outcome_reply(&router, "Перезапуск Tachyon", "Tachyon Restart", &out, ru)
         }
         FleetConfirmAction::RemoveRouter => {
-            let mut candidate = state.data.read().await.clone();
+            let (precondition, mut candidate) = {
+                let guard = state.data.read().await;
+                (
+                    CommitPrecondition {
+                        expected_generation: state.store_generation(),
+                        expected_fingerprint: compute_store_fingerprint(&guard),
+                    },
+                    Box::new(guard.clone()),
+                )
+            };
             let before = candidate.telegram.managed_routers.len();
             candidate
                 .telegram
@@ -2636,7 +2725,14 @@ pub(crate) async fn execute_router_action_confirmed(
             let note = if !removed {
                 tr(ru, "[ERR] Роутер не найден.", "[ERR] Router not found.").to_string()
             } else {
-                match Box::pin(commit_transaction(state, candidate)).await {
+                match Box::pin(commit_transaction_boxed_checked(
+                    state,
+                    candidate,
+                    "save",
+                    precondition,
+                ))
+                .await
+                {
                     Ok(_) => {
                         notify_bot_wakeup();
                         format!(
@@ -2834,7 +2930,16 @@ pub(crate) async fn handle_fleet_prompt(
                 ));
             }
 
-            let mut candidate = state.data.read().await.clone();
+            let (precondition, mut candidate) = {
+                let guard = state.data.read().await;
+                (
+                    CommitPrecondition {
+                        expected_generation: state.store_generation(),
+                        expected_fingerprint: compute_store_fingerprint(&guard),
+                    },
+                    Box::new(guard.clone()),
+                )
+            };
             if candidate.telegram.managed_routers.len() >= MAX_MANAGED_ROUTERS {
                 return Some(BotReply::with_kb(
                     format!(
@@ -2854,7 +2959,14 @@ pub(crate) async fn handle_fleet_prompt(
             let new_id = generate_unique_router_id(&name, &candidate.telegram.managed_routers);
             new_router.id = new_id.clone();
             candidate.telegram.managed_routers.push(new_router);
-            match Box::pin(commit_transaction(state, candidate)).await {
+            match Box::pin(commit_transaction_boxed_checked(
+                state,
+                candidate,
+                "save",
+                precondition,
+            ))
+            .await
+            {
                 Ok(_) => {
                     notify_bot_wakeup();
                     let status_line = if probe.reachable {

@@ -234,19 +234,25 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<Option<ParsedHttpRe
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_ascii_uppercase();
     let target = parts.next().unwrap_or("/");
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (target.to_string(), String::new()),
+    let (raw_path, query) = match target.split_once('?') {
+        Some((p, q)) => (p, q.to_string()),
+        None => (target, String::new()),
     };
+    let path = normalize_http_path(raw_path);
 
     let mut headers = Vec::new();
     let mut content_len = 0usize;
+    let mut is_chunked = false;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let kt = k.trim().to_string();
             let vt = v.trim().to_string();
             if kt.eq_ignore_ascii_case("content-length") {
                 content_len = vt.parse::<usize>().unwrap_or(0);
+            } else if kt.eq_ignore_ascii_case("transfer-encoding")
+                && vt.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
             }
             headers.push((kt, vt));
         }
@@ -256,15 +262,21 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<Option<ParsedHttpRe
         bail!("HTTP body too large");
     }
 
-    let mut body = buf[head_end + 4..].to_vec();
-    while body.len() < content_len {
-        let n = tokio::time::timeout(Duration::from_secs(15), stream.read(&mut tmp)).await??;
-        if n == 0 {
-            break;
+    let tail = &buf[head_end + 4..];
+    let body = if is_chunked {
+        read_chunked_body(stream, tail).await?
+    } else {
+        let mut body = tail.to_vec();
+        while body.len() < content_len {
+            let n = tokio::time::timeout(Duration::from_secs(15), stream.read(&mut tmp)).await??;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&tmp[..n]);
         }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_len);
+        body.truncate(content_len);
+        body
+    };
 
     Ok(Some(ParsedHttpRequest {
         method,
@@ -275,8 +287,140 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<Option<ParsedHttpRe
     }))
 }
 
+fn normalize_http_path(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().max(1));
+    let mut prev_slash = false;
+    for ch in raw.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push('/');
+                prev_slash = true;
+            }
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    while out.len() > 1 && out.ends_with('/') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push('/');
+    }
+    out
+}
+
+async fn read_chunked_body(stream: &mut TcpStream, initial: &[u8]) -> Result<Vec<u8>> {
+    const MAX_BODY: usize = 32 * 1024 * 1024;
+    let mut raw = initial.to_vec();
+    let mut tmp = vec![0u8; 4096];
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+
+    loop {
+        while !raw[cursor..].windows(2).any(|w| w == b"\r\n") {
+            if raw.len().saturating_sub(cursor) > 1024 {
+                bail!("HTTP chunk header too large");
+            }
+            let n = tokio::time::timeout(Duration::from_secs(15), stream.read(&mut tmp)).await??;
+            if n == 0 {
+                bail!("Unexpected EOF reading chunked body");
+            }
+            raw.extend_from_slice(&tmp[..n]);
+        }
+        let line_rel = raw[cursor..]
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .unwrap_or(0);
+        let size_line = String::from_utf8_lossy(&raw[cursor..cursor + line_rel]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let chunk_size = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| anyhow::anyhow!("Invalid HTTP chunk size"))?;
+        cursor += line_rel + 2;
+
+        if chunk_size == 0 {
+            break;
+        }
+        if out.len().saturating_add(chunk_size) > MAX_BODY {
+            bail!("HTTP body too large");
+        }
+        let needed = cursor + chunk_size + 2;
+        while raw.len() < needed {
+            let n = tokio::time::timeout(Duration::from_secs(15), stream.read(&mut tmp)).await??;
+            if n == 0 {
+                bail!("Unexpected EOF reading chunk payload");
+            }
+            raw.extend_from_slice(&tmp[..n]);
+        }
+        out.extend_from_slice(&raw[cursor..cursor + chunk_size]);
+        cursor += chunk_size + 2;
+        if cursor > 64 * 1024 {
+            raw.drain(..cursor);
+            cursor = 0;
+        }
+    }
+    Ok(out)
+}
+
+fn sanitize_header_value(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| *c != '\r' && *c != '\n' && *c != '\0')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn build_cors_headers(req: &ParsedHttpRequest) -> String {
+    let origin = req
+        .header("origin")
+        .map(sanitize_header_value)
+        .filter(|o| !o.is_empty() && !o.eq_ignore_ascii_case("null"));
+
+    let mut allow_headers = String::from(
+        "Authorization, Content-Type, Range, Accept, Origin, X-Requested-With, Cache-Control, Pragma",
+    );
+    if let Some(req_hdrs) = req
+        .header("access-control-request-headers")
+        .map(sanitize_header_value)
+        .filter(|s| !s.is_empty())
+    {
+        for tok in req_hdrs.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            if !allow_headers
+                .split(',')
+                .any(|h| h.trim().eq_ignore_ascii_case(tok))
+            {
+                allow_headers.push_str(", ");
+                allow_headers.push_str(tok);
+            }
+        }
+    }
+
+    let origin_lines = match origin {
+        Some(o) => format!(
+            "Access-Control-Allow-Origin: {o}\r\n\
+             Access-Control-Allow-Credentials: true\r\n\
+             Vary: Origin\r\n"
+        ),
+        None => "Access-Control-Allow-Origin: *\r\n".to_string(),
+    };
+
+    format!(
+        "{origin_lines}\
+         Access-Control-Allow-Methods: GET, POST, PUT, DELETE, HEAD, OPTIONS\r\n\
+         Access-Control-Allow-Headers: {allow_headers}\r\n\
+         Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type, WWW-Authenticate, X-Tachyon-Stream\r\n\
+         Access-Control-Allow-Private-Network: true\r\n\
+         Access-Control-Max-Age: 86400\r\n\
+         Server: tachyon-stream/{}\r\n\
+         X-Tachyon-Stream: {}\r\n",
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 async fn write_simple_response(
     stream: &mut TcpStream,
+    cors_headers: &str,
     status: &str,
     content_type: &str,
     body: &[u8],
@@ -286,12 +430,7 @@ async fn write_simple_response(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, POST, PUT, DELETE, HEAD, OPTIONS\r\n\
-         Access-Control-Allow-Headers: *, Authorization, Content-Type, Range, Accept, Origin, X-Requested-With, Cache-Control, Pragma\r\n\
-         Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n\
-         Access-Control-Allow-Private-Network: true\r\n\
-         Access-Control-Max-Age: 86400\r\n\
+         {cors_headers}\
          Connection: close\r\n\r\n",
         body.len()
     );
@@ -305,6 +444,7 @@ async fn write_simple_response(
 
 async fn write_json_response(
     stream: &mut TcpStream,
+    cors_headers: &str,
     status: &str,
     val: &Value,
     send_body: bool,
@@ -312,6 +452,7 @@ async fn write_json_response(
     let bytes = serde_json::to_vec(val)?;
     write_simple_response(
         stream,
+        cors_headers,
         status,
         "application/json; charset=utf-8",
         &bytes,
@@ -393,6 +534,7 @@ async fn handle_m3u_for_hash(engine: &Arc<StreamEngine>, hash: &str, host_header
 async fn handle_stream_request(
     stream: &mut TcpStream,
     req: &ParsedHttpRequest,
+    cors_headers: &str,
     engine: &Arc<StreamEngine>,
     hash_override: Option<String>,
     file_id_override: Option<usize>,
@@ -417,6 +559,7 @@ async fn handle_stream_request(
     } else {
         write_json_response(
             stream,
+            cors_headers,
             "400 Bad Request",
             &json!({"error": "missing link or hash"}),
             send_body,
@@ -429,6 +572,7 @@ async fn handle_stream_request(
         let Some(st) = engine.get_torrent(&hash).await else {
             write_json_response(
                 stream,
+                cors_headers,
                 "404 Not Found",
                 &json!({"error": "not found"}),
                 send_body,
@@ -436,13 +580,21 @@ async fn handle_stream_request(
             .await?;
             return Ok(());
         };
-        return write_json_response(stream, "200 OK", &serde_json::to_value(st)?, send_body).await;
+        return write_json_response(
+            stream,
+            cors_headers,
+            "200 OK",
+            &serde_json::to_value(st)?,
+            send_body,
+        )
+        .await;
     }
 
     if req.has_query_flag("m3u") {
         let m3u = handle_m3u_for_hash(engine, &hash, host_header).await;
         return write_simple_response(
             stream,
+            cors_headers,
             "200 OK",
             "audio/x-mpegurl; charset=utf-8",
             m3u.as_bytes(),
@@ -459,6 +611,7 @@ async fn handle_stream_request(
         Err(e) => {
             return write_json_response(
                 stream,
+                cors_headers,
                 "504 Gateway Timeout",
                 &json!({"error": e.to_string()}),
                 send_body,
@@ -474,6 +627,7 @@ async fn handle_stream_request(
     let Some(file) = st.meta.select_file(req_idx).cloned() else {
         return write_json_response(
             stream,
+            cors_headers,
             "404 Not Found",
             &json!({"error": "file not found in torrent"}),
             send_body,
@@ -496,14 +650,21 @@ async fn handle_stream_request(
         )
         .await;
         let status = engine.get_torrent(&hash).await;
-        return write_json_response(stream, "200 OK", &serde_json::to_value(status)?, send_body)
-            .await;
+        return write_json_response(
+            stream,
+            cors_headers,
+            "200 OK",
+            &serde_json::to_value(status)?,
+            send_body,
+        )
+        .await;
     }
 
     let total_len = file.length;
     if total_len == 0 {
         return write_simple_response(
             stream,
+            cors_headers,
             "200 OK",
             mime_for_filename(&file.path),
             &[],
@@ -517,7 +678,7 @@ async fn handle_stream_request(
             Some((s, e)) => (s, e, true),
             None => {
                 let head = format!(
-                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total_len}\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total_len}\r\n{cors_headers}Connection: close\r\n\r\n"
                 );
                 stream.write_all(head.as_bytes()).await?;
                 return Ok(());
@@ -531,11 +692,11 @@ async fn handle_stream_request(
     let mime = mime_for_filename(&file.path);
     let head = if is_partial {
         format!(
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total_len}\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\nAccess-Control-Allow-Private-Network: true\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total_len}\r\nContent-Length: {content_len}\r\n{cors_headers}Connection: close\r\n\r\n"
         )
     } else {
         format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\nAccess-Control-Allow-Private-Network: true\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\n{cors_headers}Connection: close\r\n\r\n"
         )
     };
     stream.write_all(head.as_bytes()).await?;
@@ -579,16 +740,34 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
         return Ok(());
     };
     let send_body = req.method != "HEAD";
-    let settings = engine.get_settings().await;
+    let cors_headers = build_cors_headers(&req);
 
     if req.method == "OPTIONS" {
-        return write_simple_response(&mut stream, "204 No Content", "text/plain", &[], false)
-            .await;
+        let head = format!("HTTP/1.1 204 No Content\r\n{cors_headers}Connection: close\r\n\r\n");
+        stream.write_all(head.as_bytes()).await?;
+        stream.flush().await?;
+        return Ok(());
     }
 
+    if matches!(req.method.as_str(), "GET" | "HEAD" | "POST") && req.path == "/echo" {
+        return write_simple_response(
+            &mut stream,
+            &cors_headers,
+            "200 OK",
+            "text/plain; charset=utf-8",
+            b"MatriX.152",
+            send_body,
+        )
+        .await;
+    }
+
+    let settings = engine.get_settings().await;
     if !check_basic_auth(&req, &settings) {
-        let head = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Tachyon Stream\"\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: WWW-Authenticate\r\nAccess-Control-Allow-Private-Network: true\r\nContent-Length: 12\r\nConnection: close\r\n\r\nUnauthorized";
+        let head = format!(
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Tachyon Stream\"\r\n{cors_headers}Content-Length: 12\r\nConnection: close\r\n\r\nUnauthorized"
+        );
         stream.write_all(head.as_bytes()).await?;
+        stream.flush().await?;
         return Ok(());
     }
 
@@ -598,6 +777,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
         ("GET" | "HEAD", "/") => {
             write_simple_response(
                 &mut stream,
+                &cors_headers,
                 "200 OK",
                 "text/html; charset=utf-8",
                 EMBEDDED_WEB_UI_HTML.as_bytes(),
@@ -605,14 +785,14 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
             )
             .await
         }
-        ("GET" | "HEAD" | "POST", "/echo") => {
-            let banner = format!("MatriX.152 (tachyon-stream {})", env!("CARGO_PKG_VERSION"));
-            write_simple_response(
+        ("GET", "/torrents") => {
+            let list = engine.list_torrents().await;
+            write_json_response(
                 &mut stream,
+                &cors_headers,
                 "200 OK",
-                "text/plain; charset=utf-8",
-                banner.as_bytes(),
-                send_body,
+                &serde_json::to_value(list)?,
+                true,
             )
             .await
         }
@@ -654,6 +834,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                         Ok(st) => {
                             write_json_response(
                                 &mut stream,
+                                &cors_headers,
                                 "200 OK",
                                 &serde_json::to_value(st)?,
                                 true,
@@ -663,6 +844,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                         Err(e) => {
                             write_json_response(
                                 &mut stream,
+                                &cors_headers,
                                 "400 Bad Request",
                                 &json!({"error": e.to_string()}),
                                 true,
@@ -674,11 +856,18 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                 "get" => {
                     let hash = body_json.get("hash").and_then(Value::as_str).unwrap_or("");
                     if let Some(st) = engine.get_torrent(hash).await {
-                        write_json_response(&mut stream, "200 OK", &serde_json::to_value(st)?, true)
-                            .await
+                        write_json_response(
+                            &mut stream,
+                            &cors_headers,
+                            "200 OK",
+                            &serde_json::to_value(st)?,
+                            true,
+                        )
+                        .await
                     } else {
                         write_json_response(
                             &mut stream,
+                            &cors_headers,
                             "404 Not Found",
                             &json!({"error": "not found"}),
                             true,
@@ -709,6 +898,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                         Ok(st) => {
                             write_json_response(
                                 &mut stream,
+                                &cors_headers,
                                 "200 OK",
                                 &serde_json::to_value(st)?,
                                 true,
@@ -718,6 +908,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                         Err(e) => {
                             write_json_response(
                                 &mut stream,
+                                &cors_headers,
                                 "400 Bad Request",
                                 &json!({"error": e.to_string()}),
                                 true,
@@ -729,21 +920,48 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                 "rem" => {
                     let hash = body_json.get("hash").and_then(Value::as_str).unwrap_or("");
                     let removed = engine.remove_torrent(hash).await;
-                    write_json_response(&mut stream, "200 OK", &json!({"ok": removed}), true).await
+                    write_json_response(
+                        &mut stream,
+                        &cors_headers,
+                        "200 OK",
+                        &json!({"ok": removed}),
+                        true,
+                    )
+                    .await
                 }
                 "drop" => {
                     let hash = body_json.get("hash").and_then(Value::as_str).unwrap_or("");
                     let dropped = engine.drop_torrent(hash).await;
-                    write_json_response(&mut stream, "200 OK", &json!({"ok": dropped}), true).await
+                    write_json_response(
+                        &mut stream,
+                        &cors_headers,
+                        "200 OK",
+                        &json!({"ok": dropped}),
+                        true,
+                    )
+                    .await
                 }
                 "wipe" => {
                     engine.wipe_all().await;
-                    write_json_response(&mut stream, "200 OK", &json!({"ok": true}), true).await
+                    write_json_response(
+                        &mut stream,
+                        &cors_headers,
+                        "200 OK",
+                        &json!({"ok": true}),
+                        true,
+                    )
+                    .await
                 }
                 _ => {
                     let list = engine.list_torrents().await;
-                    write_json_response(&mut stream, "200 OK", &serde_json::to_value(list)?, true)
-                        .await
+                    write_json_response(
+                        &mut stream,
+                        &cors_headers,
+                        "200 OK",
+                        &serde_json::to_value(list)?,
+                        true,
+                    )
+                    .await
                 }
             }
         }
@@ -760,10 +978,11 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                     "Pieces": pieces,
                     "Torrent": st,
                 });
-                write_json_response(&mut stream, "200 OK", &payload, true).await
+                write_json_response(&mut stream, &cors_headers, "200 OK", &payload, true).await
             } else {
                 write_json_response(
                     &mut stream,
+                    &cors_headers,
                     "404 Not Found",
                     &json!({"error": "not found"}),
                     true,
@@ -775,6 +994,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
             let cur = engine.get_settings().await;
             write_json_response(
                 &mut stream,
+                &cors_headers,
                 "200 OK",
                 &stream_settings_to_compat_json(&cur),
                 true,
@@ -800,6 +1020,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                         Ok(saved) => {
                             write_json_response(
                                 &mut stream,
+                                &cors_headers,
                                 "200 OK",
                                 &stream_settings_to_compat_json(&saved),
                                 true,
@@ -809,6 +1030,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                         Err(e) => {
                             write_json_response(
                                 &mut stream,
+                                &cors_headers,
                                 "400 Bad Request",
                                 &json!({"error": e.to_string()}),
                                 true,
@@ -821,6 +1043,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                     let def = engine.reset_settings().await;
                     write_json_response(
                         &mut stream,
+                        &cors_headers,
                         "200 OK",
                         &stream_settings_to_compat_json(&def),
                         true,
@@ -831,6 +1054,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                     let cur = engine.get_settings().await;
                     write_json_response(
                         &mut stream,
+                        &cors_headers,
                         "200 OK",
                         &stream_settings_to_compat_json(&cur),
                         true,
@@ -842,7 +1066,14 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
         ("GET", "/viewed") => {
             let hash = req.query_param("hash");
             let list = engine.list_viewed(hash.as_deref()).await;
-            write_json_response(&mut stream, "200 OK", &serde_json::to_value(list)?, true).await
+            write_json_response(
+                &mut stream,
+                &cors_headers,
+                "200 OK",
+                &serde_json::to_value(list)?,
+                true,
+            )
+            .await
         }
         ("POST", "/viewed") => {
             let body_json: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
@@ -860,18 +1091,38 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                     if let Some(fi) = file_idx {
                         engine.mark_viewed(hash, fi).await;
                     }
-                    write_json_response(&mut stream, "200 OK", &json!({"ok": true}), true).await
+                    write_json_response(
+                        &mut stream,
+                        &cors_headers,
+                        "200 OK",
+                        &json!({"ok": true}),
+                        true,
+                    )
+                    .await
                 }
                 "rem" => {
                     engine.remove_viewed(hash, file_idx).await;
-                    write_json_response(&mut stream, "200 OK", &json!({"ok": true}), true).await
+                    write_json_response(
+                        &mut stream,
+                        &cors_headers,
+                        "200 OK",
+                        &json!({"ok": true}),
+                        true,
+                    )
+                    .await
                 }
                 _ => {
                     let list = engine
                         .list_viewed(if hash.is_empty() { None } else { Some(hash) })
                         .await;
-                    write_json_response(&mut stream, "200 OK", &serde_json::to_value(list)?, true)
-                        .await
+                    write_json_response(
+                        &mut stream,
+                        &cors_headers,
+                        "200 OK",
+                        &serde_json::to_value(list)?,
+                        true,
+                    )
+                    .await
                 }
             }
         }
@@ -880,6 +1131,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
             let m3u = handle_m3u_for_hash(&engine, &hash, &host_header).await;
             write_simple_response(
                 &mut stream,
+                &cors_headers,
                 "200 OK",
                 "audio/x-mpegurl; charset=utf-8",
                 m3u.as_bytes(),
@@ -897,6 +1149,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
             }
             write_simple_response(
                 &mut stream,
+                &cors_headers,
                 "200 OK",
                 "audio/x-mpegurl; charset=utf-8",
                 m3u.as_bytes(),
@@ -908,6 +1161,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
             let xml = build_upnp_device_xml(&format!("http://{host_header}"));
             write_simple_response(
                 &mut stream,
+                &cors_headers,
                 "200 OK",
                 "application/xml; charset=utf-8",
                 xml.as_bytes(),
@@ -918,6 +1172,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
         ("GET" | "HEAD", "/dlna/cds.xml") => {
             write_simple_response(
                 &mut stream,
+                &cors_headers,
                 "200 OK",
                 "application/xml; charset=utf-8",
                 build_cds_scpd_xml().as_bytes(),
@@ -930,6 +1185,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                 build_cds_browse_response_xml(&engine, &format!("http://{host_header}")).await;
             write_simple_response(
                 &mut stream,
+                &cors_headers,
                 "200 OK",
                 "text/xml; charset=utf-8",
                 xml.as_bytes(),
@@ -938,17 +1194,36 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
             .await
         }
         ("GET" | "HEAD", p) if p == "/stream" || p.starts_with("/stream/") => {
-            handle_stream_request(&mut stream, &req, &engine, None, None, &host_header).await
+            handle_stream_request(
+                &mut stream,
+                &req,
+                &cors_headers,
+                &engine,
+                None,
+                None,
+                &host_header,
+            )
+            .await
         }
         ("GET" | "HEAD", p) if p.starts_with("/play/") => {
             let segs: Vec<&str> = p.trim_start_matches("/play/").split('/').collect();
             let hash = segs.first().copied().unwrap_or("").to_string();
             let fid = segs.get(1).and_then(|s| s.parse::<usize>().ok());
-            handle_stream_request(&mut stream, &req, &engine, Some(hash), fid, &host_header).await
+            handle_stream_request(
+                &mut stream,
+                &req,
+                &cors_headers,
+                &engine,
+                Some(hash),
+                fid,
+                &host_header,
+            )
+            .await
         }
         _ => {
             write_json_response(
                 &mut stream,
+                &cors_headers,
                 "404 Not Found",
                 &json!({"error": "not found"}),
                 send_body,
@@ -1189,9 +1464,8 @@ mod tests {
         )
         .await;
         assert!(echo_h.contains("200 OK"));
-        let echo_text = String::from_utf8_lossy(&echo_b);
-        assert!(echo_text.starts_with("MatriX.152 (tachyon-stream "));
-        assert!(echo_text.contains("MatriX"));
+        assert_eq!(String::from_utf8_lossy(&echo_b), "MatriX.152");
+        assert!(echo_h.contains("Server: tachyon-stream/"));
 
         // 6. Add pure magnet link (no .torrent file!) via POST /torrents
         let magnet = format!(
@@ -1396,22 +1670,100 @@ mod tests {
             echo_h.contains("Access-Control-Allow-Headers:") && echo_h.contains("Authorization")
         );
         let echo_text = String::from_utf8_lossy(&echo_b);
-        assert!(echo_text.starts_with("MatriX.152 (tachyon-stream "));
-        assert!(echo_text.contains("MatriX"));
+        assert_eq!(echo_text, "MatriX.152");
+        assert!(echo_h.contains("Server: tachyon-stream/"));
+
+        // Lampa with normalized paths and Origin + credentials expectations
+        let (echo_sl_h, echo_sl_b) = http_req(
+            http_addr,
+            &format!(
+                "GET //echo/ HTTP/1.1\r\nHost: {http_addr}\r\nOrigin: http://lampa.mx\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(echo_sl_h.contains("200 OK"));
+        assert!(echo_sl_h.contains("Access-Control-Allow-Origin: http://lampa.mx"));
+        assert!(echo_sl_h.contains("Access-Control-Allow-Credentials: true"));
+        assert!(echo_sl_h.contains("Vary: Origin"));
+        assert_eq!(String::from_utf8_lossy(&echo_sl_b), "MatriX.152");
+
+        let (get_tor_h, get_tor_b) = http_req(
+            http_addr,
+            &format!("GET /torrents/ HTTP/1.1\r\nHost: {http_addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(get_tor_h.contains("200 OK"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&get_tor_b).unwrap(),
+            json!([])
+        );
 
         let (opt_h, opt_b) = http_req(
             http_addr,
             &format!(
-                "OPTIONS /torrents HTTP/1.1\r\nHost: {http_addr}\r\nAccess-Control-Request-Private-Network: true\r\nConnection: close\r\n\r\n"
+                "OPTIONS /torrents HTTP/1.1\r\nHost: {http_addr}\r\nOrigin: https://lampa.mx\r\nAccess-Control-Request-Private-Network: true\r\nAccess-Control-Request-Headers: authorization, x-custom-lampa\r\nConnection: close\r\n\r\n"
             ),
         )
         .await;
         assert!(opt_h.contains("204 No Content"));
-        assert!(opt_h.contains("Access-Control-Allow-Origin: *"));
+        assert!(opt_h.contains("Access-Control-Allow-Origin: https://lampa.mx"));
+        assert!(opt_h.contains("Access-Control-Allow-Credentials: true"));
         assert!(opt_h.contains("Access-Control-Allow-Private-Network: true"));
+        assert!(opt_h.contains("x-custom-lampa"));
         assert!(opt_b.is_empty());
+
+        let chunked_body = r#"{"action":"get"}"#;
+        let chunked_req = format!(
+            "POST /settings HTTP/1.1\r\nHost: {http_addr}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            chunked_body.len(),
+            chunked_body
+        );
+        let (chk_h, chk_b) = http_req(http_addr, &chunked_req).await;
+        assert!(chk_h.contains("200 OK"));
+        let chk_v: Value = serde_json::from_slice(&chk_b).unwrap();
+        assert_eq!(chk_v["cache_size_mb"], 32);
 
         let _ = stop_tx.send(true);
         engine.shutdown();
+
+        // /echo stays public even when Basic Auth is configured, while /settings and /torrents enforce 401 + CORS.
+        let auth_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let auth_addr = auth_listener.local_addr().unwrap();
+        let auth_settings = StreamSettings {
+            username: "lampa".to_string(),
+            password: "secret".to_string(),
+            ..StreamSettings::default()
+        };
+        let auth_engine = StreamEngine::new(auth_addr.port(), None, true, auth_settings);
+        let (auth_stop_tx, auth_stop_rx) = tokio::sync::watch::channel(false);
+        let auth_eng_srv = Arc::clone(&auth_engine);
+        tokio::spawn(async move {
+            let _ = serve_http(auth_listener, auth_eng_srv, auth_stop_rx).await;
+        });
+
+        let (pub_echo_h, pub_echo_b) = http_req(
+            auth_addr,
+            &format!(
+                "GET /echo HTTP/1.1\r\nHost: {auth_addr}\r\nOrigin: http://lampa.mx\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(pub_echo_h.contains("200 OK"));
+        assert!(pub_echo_h.contains("Access-Control-Allow-Origin: http://lampa.mx"));
+        assert_eq!(String::from_utf8_lossy(&pub_echo_b), "MatriX.152");
+
+        let (unauth_h, _) = http_req(
+            auth_addr,
+            &format!(
+                "GET /settings HTTP/1.1\r\nHost: {auth_addr}\r\nOrigin: http://lampa.mx\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(unauth_h.contains("401 Unauthorized"));
+        assert!(unauth_h.contains("Access-Control-Allow-Origin: http://lampa.mx"));
+        assert!(unauth_h.contains("Access-Control-Allow-Credentials: true"));
+
+        let _ = auth_stop_tx.send(true);
+        auth_engine.shutdown();
     }
 }

@@ -1348,6 +1348,13 @@ fn compile_tproxy_family_ruleset(
         }
     }
 
+    let (direct_dst_v4, direct_dst_v6) =
+        crate::net_stack::collect_direct_bypass_dst_cidrs(store, ipv6);
+    let direct_dst_ips = if ipv6 { &direct_dst_v6 } else { &direct_dst_v4 };
+    for cidr in direct_dst_ips {
+        let _ = writeln!(out, "-A {target_pre_chain} -d {cidr} -j RETURN");
+    }
+
     // FakeIP & embedded Tailscale CGNAT/ULA MUST enter TPROXY BEFORE tachyon_local_v4/v6 return!
     if store.settings.fakeip_enabled {
         let _ = writeln!(
@@ -6291,5 +6298,30 @@ Chain TACHYON_OUTPUT (1 references)
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_iptables_direct_section_user_subnets_bypass_before_tproxy() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.selective_tproxy = false;
+        store.sections.clear();
+        store.sections.push(crate::store::RoutingSection {
+            id: "direct_p2p".into(),
+            label: "Direct P2P".into(),
+            enabled: true,
+            action: "direct".into(),
+            user_subnets: vec!["203.0.113.88".into()],
+            ..Default::default()
+        });
+
+        let (v4, _) = compile_iptables_tproxy_ruleset(&store, false, 1053);
+        let idx_bypass = v4
+            .find("-d 203.0.113.88/32 -j RETURN")
+            .expect("iptables direct dst bypass rule");
+        let idx_tproxy = v4
+            .find("-j TPROXY --on-port 1602")
+            .expect("iptables TPROXY rule");
+        assert!(idx_bypass < idx_tproxy);
     }
 }

@@ -18325,6 +18325,17 @@ fn compile_core_config_with_rt_dir(
     let mut seen_rule_sets: HashMap<String, bool> = HashMap::new();
     let mut seen_outbound_tags: HashMap<String, bool> = HashMap::new();
 
+    let is_tachyon_core = !store
+        .settings
+        .engine_variant
+        .to_ascii_lowercase()
+        .contains("sing-box")
+        && !store
+            .settings
+            .core_bin_path
+            .to_ascii_lowercase()
+            .contains("sing-box");
+
     // 1. Primary router interception inbound (`tproxy` :1602 or `tun` tun0)
     match store.settings.proxy_mode.as_str() {
         "tun" => {
@@ -18373,14 +18384,18 @@ fn compile_core_config_with_rt_dir(
             }));
         }
         _ => {
-            inbounds.push(json!({
+            let mut tproxy_obj = json!({
                 "type": "tproxy",
                 "tag": "tproxy-in",
                 "listen": if ipv6_active { "::" } else { "0.0.0.0" },
                 "listen_port": 1602,
                 "tcp_fast_open": true,
                 "udp_fragment": true
-            }));
+            });
+            if is_tachyon_core && store.settings.tun_endpoint_independent_nat {
+                tproxy_obj["fullcone"] = json!(true);
+            }
+            inbounds.push(tproxy_obj);
         }
     }
 
@@ -18417,16 +18432,6 @@ fn compile_core_config_with_rt_dir(
     }
 
     // Router-hosted Inbound Servers & Endpoints
-    let is_tachyon_core = !store
-        .settings
-        .engine_variant
-        .to_ascii_lowercase()
-        .contains("sing-box")
-        && !store
-            .settings
-            .core_bin_path
-            .to_ascii_lowercase()
-            .contains("sing-box");
     let mut ts_dns_metas: Vec<TailscaleEndpointDnsMeta> = Vec::new();
     let mut endpoints: Vec<Value> = Vec::new();
     #[cfg(feature = "server-inbounds")]
@@ -21968,6 +21973,9 @@ fn compile_core_config_with_rt_dir(
         "default_mark": default_mark,
         "default_domain_resolver": "dns-remote"
     });
+    if is_tachyon_core && store.settings.tun_endpoint_independent_nat {
+        route_obj["fullcone"] = json!(true);
+    }
     if uses_neighbor_matcher {
         route_obj["find_neighbor"] = json!(true);
         route_obj["dhcp_lease_files"] = json!(["/tmp/dhcp.leases"]);
@@ -48578,5 +48586,33 @@ proxies:
             outbound_json: json_xhttp_node.outbound_json.clone(),
         };
         assert!(effective_node_copy_uri(&hidden_node).is_none());
+    }
+
+    #[test]
+    fn test_tproxy_fullcone_emitted_only_for_tachyon_core() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.tun_endpoint_independent_nat = true;
+        store.settings.engine_variant = "tachyon-core".into();
+        let cfg = compile_core_config(&store).expect("compile tachyon-core tproxy config");
+        let tproxy_in = cfg["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "tproxy-in")
+            .expect("tproxy-in");
+        assert_eq!(tproxy_in["fullcone"], true);
+        assert_eq!(cfg["route"]["fullcone"], true);
+
+        store.settings.engine_variant = "sing-box".into();
+        let sb_cfg = compile_core_config(&store).expect("compile sing-box config");
+        let sb_tproxy_in = sb_cfg["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "tproxy-in")
+            .expect("sing-box tproxy-in");
+        assert!(sb_tproxy_in.get("fullcone").is_none());
+        assert!(sb_cfg["route"].get("fullcone").is_none());
     }
 }

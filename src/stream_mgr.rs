@@ -87,6 +87,135 @@ fn effective_stream_port(raw: u16) -> u16 {
     if raw == 0 { 8090 } else { raw }
 }
 
+#[cfg(target_os = "linux")]
+async fn bind_dual_stack_tcp_listener(port: u16) -> Option<TcpListener> {
+    use std::os::fd::FromRawFd;
+
+    const AF_INET6: i32 = 10;
+    const SOCK_STREAM: i32 = 1;
+    const IPPROTO_IPV6: i32 = 41;
+    const IPV6_V6ONLY: i32 = 26;
+    const F_SETFD: i32 = 2;
+    const FD_CLOEXEC: i32 = 1;
+
+    #[cfg(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    ))]
+    const SOL_SOCKET: i32 = 0xffff;
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    )))]
+    const SOL_SOCKET: i32 = 1;
+
+    #[cfg(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    ))]
+    const SO_REUSEADDR: i32 = 0x0004;
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    )))]
+    const SO_REUSEADDR: i32 = 2;
+
+    #[repr(C)]
+    struct SockAddrIn6 {
+        sin6_family: u16,
+        sin6_port: u16,
+        sin6_flowinfo: u32,
+        sin6_addr: [u8; 16],
+        sin6_scope_id: u32,
+    }
+
+    unsafe extern "C" {
+        fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        fn setsockopt(
+            sockfd: i32,
+            level: i32,
+            optname: i32,
+            optval: *const core::ffi::c_void,
+            optlen: u32,
+        ) -> i32;
+        fn bind(fd: i32, addr: *const SockAddrIn6, addrlen: u32) -> i32;
+        fn listen(fd: i32, backlog: i32) -> i32;
+        fn close(fd: i32) -> i32;
+    }
+
+    let fd = unsafe { socket(AF_INET6, SOCK_STREAM, 0) };
+    if fd < 0 {
+        return None;
+    }
+    let one: i32 = 1;
+    let zero: i32 = 0;
+    unsafe {
+        let _ = fcntl(fd, F_SETFD, FD_CLOEXEC);
+        let _ = setsockopt(
+            fd,
+            SOL_SOCKET,
+            SO_REUSEADDR,
+            (&raw const one).cast::<core::ffi::c_void>(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        if setsockopt(
+            fd,
+            IPPROTO_IPV6,
+            IPV6_V6ONLY,
+            (&raw const zero).cast::<core::ffi::c_void>(),
+            std::mem::size_of::<i32>() as u32,
+        ) != 0
+        {
+            close(fd);
+            return None;
+        }
+    }
+    let addr = SockAddrIn6 {
+        sin6_family: AF_INET6 as u16,
+        sin6_port: port.to_be(),
+        sin6_flowinfo: 0,
+        sin6_addr: [0u8; 16],
+        sin6_scope_id: 0,
+    };
+    let rc = unsafe {
+        bind(
+            fd,
+            &addr as *const SockAddrIn6,
+            std::mem::size_of::<SockAddrIn6>() as u32,
+        )
+    };
+    if rc != 0 || unsafe { listen(fd, 128) } != 0 {
+        unsafe { close(fd) };
+        return None;
+    }
+    let std_listener = unsafe { std::net::TcpListener::from_raw_fd(fd) };
+    if std_listener.set_nonblocking(true).is_err() {
+        return None;
+    }
+    TcpListener::from_std(std_listener).ok()
+}
+
+async fn bind_stream_listener(port: u16) -> Result<TcpListener, String> {
+    #[cfg(target_os = "linux")]
+    if port != 0
+        && let Some(listener) = bind_dual_stack_tcp_listener(port).await
+    {
+        return Ok(listener);
+    }
+    TcpListener::bind(("0.0.0.0", port))
+        .await
+        .map_err(|e| format!("Failed to bind tachyon-stream on port {port}: {e}"))
+}
+
 async fn start_stream_at(state: &AppState, bind_port: u16, dir: PathBuf) -> Result<(), String> {
     let mut ctrl = stream_ctrl().lock().await;
     if ctrl.is_some() {
@@ -102,9 +231,7 @@ async fn start_stream_at(state: &AppState, bind_port: u16, dir: PathBuf) -> Resu
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create stream data dir {}: {e}", dir.display()))?;
 
-    let listener = TcpListener::bind(("0.0.0.0", bind_port))
-        .await
-        .map_err(|e| format!("Failed to bind tachyon-stream on port {bind_port}: {e}"))?;
+    let listener = bind_stream_listener(bind_port).await?;
     let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(bind_port);
 
     let dlna_enabled = initial.enable_dlna;
@@ -558,6 +685,7 @@ mod tests {
             .expect("read");
         let resp_text = String::from_utf8_lossy(&raw);
         assert!(resp_text.contains("200 OK"));
+        assert!(resp_text.contains("MatriX.152"));
         assert!(resp_text.contains("tachyon-stream"));
 
         stop_stream_inner().await;

@@ -24,14 +24,14 @@ use crate::ubus_bridge;
 use crate::updater;
 
 use super::{
-    BotReply, PendingPromptKind, cb_btn, clear_chat_prompt, escape_html, inline_kb,
-    is_quiet_hours_now, is_ru, notify_bot_wakeup, parse_hhmm, resolve_tg_proxy_url,
-    set_chat_prompt, tr,
+    BotReply, PendingPromptKind, cb_btn, clear_chat_prompt, effective_direct_fallback, escape_html,
+    inline_kb, is_quiet_hours_now, is_ru, mask_proxy_credentials, notify_bot_wakeup, parse_hhmm,
+    resolve_tg_proxy_url, set_chat_prompt, tr, validate_fallback_socks,
 };
 
 const TG_TEXT_BUDGET: usize = 3500;
 
-fn truncate_for_tg(s: &str, max_chars: usize) -> String {
+fn truncate_plain_for_tg(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
@@ -48,13 +48,26 @@ fn normalize_fix_id(raw: &str) -> &str {
     }
 }
 
-fn sanitize_trace_target(raw: &str) -> String {
+pub(super) fn sanitize_trace_target(raw: &str) -> String {
     let trimmed = raw.trim();
-    let no_scheme = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or(trimmed);
-    let host_port = no_scheme.split('/').next().unwrap_or("").trim();
+    let no_scheme = if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+            rest
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    let host_port = no_scheme.split(['/', '?', '#']).next().unwrap_or("").trim();
+    if let Some(after_open) = host_port.strip_prefix('[')
+        && let Some((v6, after_close)) = after_open.split_once(']')
+        && (after_close.is_empty()
+            || (after_close.starts_with(':')
+                && after_close[1..].chars().all(|c| c.is_ascii_digit())))
+    {
+        return v6.trim().to_string();
+    }
     if let Some((host, port_part)) = host_port.rsplit_once(':')
         && !host.contains(':')
         && port_part.chars().all(|c| c.is_ascii_digit())
@@ -323,7 +336,7 @@ async fn render_doctor(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotRep
     if !rep.subsystems.is_empty() {
         lines.push(String::new());
         lines.push(format!("<b>{}:</b>", tr(ru, "Подсистемы", "Subsystems")));
-        for sub in rep.subsystems.iter().take(15) {
+        for sub in &rep.subsystems {
             let name = sub.get("name").and_then(Value::as_str).unwrap_or("");
             let status = sub.get("status").and_then(Value::as_str).unwrap_or("ok");
             let detail = sub.get("detail").and_then(Value::as_str).unwrap_or("");
@@ -394,7 +407,7 @@ async fn render_doctor(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotRep
     ]);
 
     BotReply::with_kb(
-        truncate_for_tg(&lines.join("\n"), TG_TEXT_BUDGET),
+        super::transport::truncate_html_safe(&lines.join("\n"), TG_TEXT_BUDGET),
         inline_kb(rows),
     )
 }
@@ -465,6 +478,7 @@ async fn run_quick_fix_reply(
     let res = Box::pin(diagnostics::apply_quick_fix(state, core, fix_id)).await;
     if res.is_ok() {
         let d = state.data.read().await.clone();
+        sync_tg_store_json_and_cache(&d);
         ubus_bridge::sync_telegram_section_to_json(&d.telegram);
         notify_bot_wakeup();
     }
@@ -563,7 +577,7 @@ async fn render_ai_doctor(
         let body = format!(
             "<b>{}</b>\n<pre>{}</pre>",
             tr(ru, "Заключение AI Doctor", "AI Doctor Report"),
-            escape_html(&truncate_for_tg(analysis, 3200))
+            escape_html(&truncate_plain_for_tg(analysis, 3200))
         );
         BotReply::with_kb(body, inline_kb(rows))
     }
@@ -729,7 +743,10 @@ async fn run_trace_reply(
             cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu"),
         ],
     ]);
-    BotReply::with_kb(truncate_for_tg(&lines.join("\n"), TG_TEXT_BUDGET), kb)
+    BotReply::with_kb(
+        super::transport::truncate_html_safe(&lines.join("\n"), TG_TEXT_BUDGET),
+        kb,
+    )
 }
 
 async fn render_dns_menu(state: &Arc<AppState>) -> BotReply {
@@ -836,7 +853,7 @@ async fn run_dns_check_reply(
             if ok { "[OK]" } else { "[!]" },
             tr(ru, "Результат проверки DNS", "DNS Check Result"),
             escape_html(&domain),
-            escape_html(&truncate_for_tg(&pretty, 2800))
+            escape_html(&truncate_plain_for_tg(&pretty, 2800))
         )
     };
 
@@ -1065,7 +1082,7 @@ async fn run_leak_reply(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotRe
         if !pretty.is_empty() {
             lines.push(format!(
                 "<pre>{}</pre>",
-                escape_html(&truncate_for_tg(&pretty, 1400))
+                escape_html(&truncate_plain_for_tg(&pretty, 1400))
             ));
         }
     }
@@ -1168,7 +1185,7 @@ async fn render_failover_view(state: &Arc<AppState>, core: &Arc<CoreManager>) ->
     rows.push(vec![cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu")]);
 
     BotReply::with_kb(
-        truncate_for_tg(&lines.join("\n"), TG_TEXT_BUDGET),
+        super::transport::truncate_html_safe(&lines.join("\n"), TG_TEXT_BUDGET),
         inline_kb(rows),
     )
 }
@@ -1178,22 +1195,15 @@ async fn run_failover_restore_reply(
     core: &Arc<CoreManager>,
     tag: &str,
 ) -> BotReply {
-    let ru = {
+    let (ru, core_running) = {
         let d = state.data.read().await;
-        is_ru(&d)
+        let live = state.live.read().await;
+        (is_ru(&d), live.core_running)
     };
     let clean_tag = tag.trim();
     if clean_tag.is_empty() {
         return render_failover_view(state, core).await;
     }
-    let res = core.restore_core_failover(clean_tag).await;
-    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(true);
-    let text = format!(
-        "{} <b>{}</b>: <code>{}</code>",
-        if ok { "[OK]" } else { "[!]" },
-        tr(ru, "Восстановление failover", "Failover Restore"),
-        escape_html(clean_tag)
-    );
     let kb = inline_kb(vec![
         vec![cb_btn(
             tr(ru, "К failover", "Failover View"),
@@ -1201,25 +1211,44 @@ async fn run_failover_restore_reply(
         )],
         vec![cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu")],
     ]);
+    if !core_running {
+        return BotReply::with_kb(
+            format!(
+                "[ERR] {}",
+                tr(
+                    ru,
+                    "Ядро tachyon-core не запущено.",
+                    "tachyon-core is not running.",
+                )
+            ),
+            kb,
+        );
+    }
+    let res = core.restore_core_failover(clean_tag).await;
+    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let err_line = if !ok {
+        res.get("error")
+            .and_then(Value::as_str)
+            .map(|e| format!("\n{}", escape_html(e)))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let text = format!(
+        "{} <b>{}</b>: <code>{}</code>{err_line}",
+        if ok { "[OK]" } else { "[ERR]" },
+        tr(ru, "Восстановление failover", "Failover Restore"),
+        escape_html(clean_tag)
+    );
     BotReply::with_kb(text, kb)
 }
 
 async fn run_failover_recheck_reply(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
-    let ru = {
+    let (ru, core_running) = {
         let d = state.data.read().await;
-        is_ru(&d)
+        let live = state.live.read().await;
+        (is_ru(&d), live.core_running)
     };
-    let res = core.recheck_core_routes().await;
-    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(true);
-    let text = format!(
-        "{} {}",
-        if ok { "[OK]" } else { "[!]" },
-        tr(
-            ru,
-            "Запущена перепроверка маршрутов в ядре tachyon-core.",
-            "Triggered route health recheck in tachyon-core."
-        )
-    );
     let kb = inline_kb(vec![
         vec![cb_btn(
             tr(ru, "К failover", "Failover View"),
@@ -1227,6 +1256,41 @@ async fn run_failover_recheck_reply(state: &Arc<AppState>, core: &Arc<CoreManage
         )],
         vec![cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu")],
     ]);
+    if !core_running {
+        return BotReply::with_kb(
+            format!(
+                "[ERR] {}",
+                tr(
+                    ru,
+                    "Ядро tachyon-core не запущено.",
+                    "tachyon-core is not running.",
+                )
+            ),
+            kb,
+        );
+    }
+    let res = core.recheck_core_routes().await;
+    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let text = if ok {
+        format!(
+            "[OK] {}",
+            tr(
+                ru,
+                "Запущена перепроверка маршрутов в ядре tachyon-core.",
+                "Triggered route health recheck in tachyon-core."
+            )
+        )
+    } else {
+        let err_msg = res
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Route recheck failed");
+        format!(
+            "[ERR] {}: {}",
+            tr(ru, "Ошибка перепроверки маршрутов", "Route recheck failed"),
+            escape_html(err_msg)
+        )
+    };
     BotReply::with_kb(text, kb)
 }
 
@@ -1286,7 +1350,7 @@ async fn render_logs_view(state: &Arc<AppState>, arg: &str) -> BotReply {
     let kb = inline_kb(vec![
         vec![
             cb_btn(tr(ru, "Обновить", "Refresh"), "logs_view"),
-            cb_btn(tr(ru, "Отчёт JSON", "Support Bundle"), "support_bundle"),
+            cb_btn(tr(ru, "Отчёт YAML", "Support Bundle"), "support_bundle"),
         ],
         vec![
             cb_btn(tr(ru, "Диагностика", "Doctor"), "doc_run"),
@@ -1516,7 +1580,7 @@ async fn render_fuzzer_view(state: &Arc<AppState>) -> BotReply {
     }
 
     BotReply::with_kb(
-        truncate_for_tg(&lines.join("\n"), TG_TEXT_BUDGET),
+        super::transport::truncate_html_safe(&lines.join("\n"), TG_TEXT_BUDGET),
         inline_kb(rows),
     )
 }
@@ -1927,10 +1991,7 @@ async fn run_update_install_reply(
     };
 
     let res = Box::pin(updater::start_component_action(
-        core,
-        target,
-        "install",
-        Some("latest"),
+        core, target, "install", None,
     ))
     .await;
     let ok =
@@ -2134,7 +2195,8 @@ fn format_snapshot_stamp_utc(stamp: &str) -> String {
     stamp.to_string()
 }
 
-async fn render_snapshots_list(state: &Arc<AppState>) -> BotReply {
+async fn render_snapshots_list(state: &Arc<AppState>, page_arg: &str) -> BotReply {
+    const PER_PAGE: usize = 6;
     let ru = {
         let d = state.data.read().await;
         is_ru(&d)
@@ -2146,11 +2208,31 @@ async fn render_snapshots_list(state: &Arc<AppState>) -> BotReply {
         .cloned()
         .unwrap_or_default();
 
-    let mut lines = vec![format!(
-        "<b>{} ({})</b>",
-        tr(ru, "Снапшоты конфигурации", "Configuration Snapshots"),
-        arr.len()
-    )];
+    let total = arr.len();
+    let total_pages = total.div_ceil(PER_PAGE).max(1);
+    let page = page_arg
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(total_pages - 1);
+
+    let title = if total_pages > 1 {
+        format!(
+            "<b>{} ({}) [{}/{}]</b>",
+            tr(ru, "Снапшоты конфигурации", "Configuration Snapshots"),
+            total,
+            page + 1,
+            total_pages
+        )
+    } else {
+        format!(
+            "<b>{} ({})</b>",
+            tr(ru, "Снапшоты конфигурации", "Configuration Snapshots"),
+            total
+        )
+    };
+    let mut lines = vec![title];
     let mut rows: Vec<Vec<Value>> = Vec::new();
 
     if arr.is_empty() {
@@ -2163,7 +2245,9 @@ async fn render_snapshots_list(state: &Arc<AppState>) -> BotReply {
             .to_string(),
         );
     } else {
-        for item in arr.iter().take(6) {
+        let start = page * PER_PAGE;
+        let end = (start + PER_PAGE).min(total);
+        for item in &arr[start..end] {
             let file = item.get("file").and_then(Value::as_str).unwrap_or("");
             let name = item.get("name").and_then(Value::as_str).unwrap_or(file);
             let stamp = item.get("stamp").and_then(Value::as_str).unwrap_or("-");
@@ -2187,6 +2271,18 @@ async fn render_snapshots_list(state: &Arc<AppState>) -> BotReply {
                 ),
                 cb_btn(tr(ru, "Файл", "File"), &format!("snap_doc {file}")),
             ]);
+        }
+        if total_pages > 1 {
+            let mut nav = Vec::new();
+            if page > 0 {
+                nav.push(cb_btn("<<", &format!("snap_list {}", page - 1)));
+            }
+            if page + 1 < total_pages {
+                nav.push(cb_btn(">>", &format!("snap_list {}", page + 1)));
+            }
+            if !nav.is_empty() {
+                rows.push(nav);
+            }
         }
     }
 
@@ -2282,7 +2378,7 @@ async fn render_snapshot_view(state: &Arc<AppState>, file_arg: &str) -> BotReply
     };
     let clean = file_arg.trim();
     if clean.is_empty() {
-        return render_snapshots_list(state).await;
+        return render_snapshots_list(state, "0").await;
     }
     let secs = ubus_bridge::get_json_sections_snapshot();
     let diff = Box::pin(snapshots::snapshot_diff(state, &secs, clean)).await;
@@ -2308,7 +2404,7 @@ async fn render_snapshot_view(state: &Arc<AppState>, file_arg: &str) -> BotReply
     } else {
         format!(
             "<pre>{}</pre>",
-            escape_html(&truncate_for_tg(diff_txt, 1800))
+            escape_html(&truncate_plain_for_tg(diff_txt, 1800))
         )
     };
 
@@ -2727,14 +2823,15 @@ async fn promote_lkg_reply(state: &Arc<AppState>) -> BotReply {
 fn describe_bot_proxy(d: &RouterStoreData, core_running: bool, ru: bool) -> String {
     let sec_ref = d.telegram.bot_proxy_section.trim();
     let fallback_socks = d.telegram.fallback_socks.trim();
-    let resolved = resolve_tg_proxy_url(d, core_running);
+    let masked_socks = mask_proxy_credentials(fallback_socks);
+    let resolved = resolve_tg_proxy_url(d, core_running).map(|u| mask_proxy_credentials(&u));
     if sec_ref.eq_ignore_ascii_case("direct") {
         tr(ru, "Direct (без прокси)", "Direct (no proxy)").to_string()
     } else if sec_ref.eq_ignore_ascii_case("fallback_socks") {
         if fallback_socks.is_empty() {
             tr(ru, "Fallback SOCKS (не задан)", "Fallback SOCKS (not set)").to_string()
         } else {
-            format!("Fallback SOCKS ({fallback_socks})")
+            format!("Fallback SOCKS ({masked_socks})")
         }
     } else if sec_ref.is_empty() {
         match resolved {
@@ -2774,9 +2871,9 @@ async fn render_bot_settings_with_notice(
             .join(", ")
     };
     let socks_disp = if tg.fallback_socks.trim().is_empty() {
-        "-"
+        "-".to_string()
     } else {
-        tg.fallback_socks.trim()
+        mask_proxy_credentials(tg.fallback_socks.trim())
     };
 
     let mut lines = Vec::new();
@@ -2805,7 +2902,7 @@ async fn render_bot_settings_with_notice(
         } else {
             "[OFF]"
         },
-        escape_html(socks_disp),
+        escape_html(&socks_disp),
         tr(ru, "Тихие часы", "Quiet Hours"),
         if tg.quiet_hours_enabled {
             "[ON]"
@@ -3369,7 +3466,7 @@ const QUICK_TOGGLE_SPECS: &[QuickToggleSpec] = &[
         group: "core",
         ru: "Аварийный прямой обход",
         en: "Emergency Direct Bypass",
-        apply: ToggleApplyKind::Firewall,
+        apply: ToggleApplyKind::Reload,
     },
     QuickToggleSpec {
         key: "list_update_enabled",
@@ -3531,6 +3628,7 @@ fn flip_quick_toggle_val(s: &mut crate::store::GlobalSettings, key: &str) -> boo
         }
         "disable_quic" => {
             s.disable_quic = !s.disable_quic;
+            s.disable_quic_mode = if s.disable_quic { "all" } else { "off" }.to_string();
             true
         }
         "webrtc_leak_protect" => {
@@ -3665,11 +3763,23 @@ async fn toggle_feature_setting_reply(
                     .map(|e| format!("\n[WARN] {}", escape_html(&e.to_string())))
                     .unwrap_or_default(),
                 ToggleApplyKind::Firewall => {
-                    Box::pin(crate::net_stack::apply_network_stack(&saved))
-                        .await
-                        .err()
-                        .map(|e| format!("\n[WARN] {}", escape_html(&e.to_string())))
-                        .unwrap_or_default()
+                    let core_running = state.live.read().await.core_running;
+                    if core_running {
+                        Box::pin(crate::net_stack::apply_network_stack(&saved))
+                            .await
+                            .err()
+                            .map(|e| format!("\n[WARN] {}", escape_html(&e.to_string())))
+                            .unwrap_or_default()
+                    } else {
+                        format!(
+                            "\n[WARN] {}",
+                            tr(
+                                ru,
+                                "tachyon-core остановлен — правила сети применятся при запуске ядра.",
+                                "tachyon-core is stopped — network rules will apply when core starts.",
+                            )
+                        )
+                    }
                 }
                 ToggleApplyKind::None => String::new(),
             };
@@ -4053,32 +4163,26 @@ async fn set_fallback_socks_reply(state: &Arc<AppState>, raw: &str) -> BotReply 
         || trimmed == "-"
     {
         String::new()
-    } else if trimmed.starts_with("socks5://")
-        || trimmed.starts_with("socks5h://")
-        || trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-    {
-        trimmed.to_string()
-    } else if let Some((h, p)) = trimmed.rsplit_once(':')
-        && !h.trim().is_empty()
-        && p.trim().parse::<u16>().is_ok()
-    {
-        trimmed.to_string()
     } else {
-        return BotReply::with_kb(
-            format!(
-                "[ERR] {}",
-                tr(
-                    ru,
-                    "Укажите <code>127.0.0.1:1080</code> или URL (<code>socks5://...</code>), либо <code>off</code> для очистки.",
-                    "Enter <code>127.0.0.1:1080</code> or URL (<code>socks5://...</code>), or <code>off</code> to clear."
-                )
-            ),
-            inline_kb(vec![vec![
-                cb_btn(tr(ru, "Повторить", "Retry"), "bot_socks_ask"),
-                cb_btn(tr(ru, "Настройки бота", "Bot Settings"), "bot_cfg"),
-            ]]),
-        );
+        match validate_fallback_socks(trimmed) {
+            Ok(cleaned) => cleaned,
+            Err(_) => {
+                return BotReply::with_kb(
+                    format!(
+                        "[ERR] {}",
+                        tr(
+                            ru,
+                            "Укажите <code>127.0.0.1:1080</code> или URL (<code>socks5://...</code>), либо <code>off</code> для очистки.",
+                            "Enter <code>127.0.0.1:1080</code> or URL (<code>socks5://...</code>), or <code>off</code> to clear."
+                        )
+                    ),
+                    inline_kb(vec![vec![
+                        cb_btn(tr(ru, "Повторить", "Retry"), "bot_socks_ask"),
+                        cb_btn(tr(ru, "Настройки бота", "Bot Settings"), "bot_cfg"),
+                    ]]),
+                );
+            }
+        }
     };
     match update_telegram_cfg(state, |tg| {
         tg.fallback_socks = val.clone();
@@ -4097,7 +4201,10 @@ async fn set_fallback_socks_reply(state: &Arc<AppState>, raw: &str) -> BotReply 
                     )
                     .to_string()
                 } else {
-                    format!("[OK] Fallback SOCKS: <code>{}</code>", escape_html(&val))
+                    format!(
+                        "[OK] Fallback SOCKS: <code>{}</code>",
+                        escape_html(&mask_proxy_credentials(&val))
+                    )
                 }),
             )
             .await
@@ -4126,7 +4233,7 @@ async fn render_daily_report_menu(state: &Arc<AppState>) -> BotReply {
     let hour_btns: Vec<Value> = hours
         .iter()
         .map(|&h| {
-            let mark = if hr == h { "*" } else { "" };
+            let mark = if hr == h { "[*] " } else { "" };
             cb_btn(&format!("{mark}{h:02}:00"), &format!("bot_report_hour {h}"))
         })
         .collect();
@@ -4222,7 +4329,7 @@ async fn run_bot_self_test_reply(state: &Arc<AppState>) -> BotReply {
         None,
         6,
         proxy.as_deref(),
-        d.telegram.bot_direct_fallback,
+        effective_direct_fallback(&d),
     )
     .await
     {
@@ -4236,7 +4343,12 @@ async fn run_bot_self_test_reply(state: &Arc<AppState>) -> BotReply {
                 "[OK] API {}: @{} (via {})",
                 tr(ru, "доступен", "reachable"),
                 escape_html(uname),
-                escape_html(proxy.as_deref().unwrap_or("direct"))
+                escape_html(
+                    &proxy
+                        .as_deref()
+                        .map(mask_proxy_credentials)
+                        .unwrap_or_else(|| "direct".to_string())
+                )
             )
         }
         Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
@@ -4256,7 +4368,7 @@ async fn sync_bot_commands_reply(state: &Arc<AppState>) -> BotReply {
         d.telegram.bot_token.trim(),
         ru,
         proxy.as_deref(),
-        d.telegram.bot_direct_fallback,
+        effective_direct_fallback(&d),
     )
     .await
     {
@@ -4486,7 +4598,7 @@ async fn dispatch_snapshots_ops(
     core: &Arc<CoreManager>,
 ) -> Option<BotReply> {
     let fut: BoxOpsFuture<'_> = match cmd_lc {
-        "/snapshots" | "snap_list" => Box::pin(render_snapshots_list(state)),
+        "/snapshots" | "snap_list" => Box::pin(render_snapshots_list(state, arg)),
         "/backup" => Box::pin(save_snapshot_reply(state, "telegram", true)),
         "snap_save" => Box::pin(save_snapshot_reply(state, "telegram", false)),
         "snap_save_ask" => Box::pin(set_prompt_reply(
@@ -4551,7 +4663,7 @@ async fn dispatch_bot_cfg_ops(
             "Enter new router display name (1..48 chars):",
             "bot_cfg",
         )),
-        "/quiet" => {
+        "/quiet" | "bot_quiet_menu" => {
             if arg.trim().is_empty() {
                 Box::pin(render_quiet_hours_view(state))
             } else {

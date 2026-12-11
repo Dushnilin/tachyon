@@ -3910,3 +3910,309 @@ async fn test_dev_view_resolves_by_ip_across_reordered_devices() {
     assert!(view_rep.text.contains("192.168.1.51"));
     assert!(view_rep.text.contains("workstation"));
 }
+
+#[tokio::test]
+async fn test_transport_enforces_direct_fallback_false_when_proxy_none() {
+    let req = transport::PollTransportRequest {
+        token: "123456:test-secret".to_string(),
+        offset: 1,
+        timeout_secs: TG_POLL_TIMEOUT_SECS,
+        proxy_url: None,
+        direct_fallback: false,
+    };
+    let mut called = false;
+    let res = transport::poll_updates_with(&req, |_spec| {
+        called = true;
+        async { Ok(br#"{"ok":true,"result":[]}"#.to_vec()) }
+    })
+    .await;
+    assert!(res.is_err());
+    assert!(!called);
+
+    let mut send_called = false;
+    let send_res = transport::send_message_with_fallback(None, false, |_px| {
+        send_called = true;
+        async { Ok(br#"{"ok":true}"#.to_vec()) }
+    })
+    .await;
+    assert!(send_res.is_err());
+    assert!(!send_called);
+
+    let mut d = RouterStoreData::default();
+    d.telegram.bot_direct_fallback = false;
+    d.telegram.bot_proxy_section = "".to_string();
+    assert!(!effective_direct_fallback(&d));
+    d.telegram.bot_proxy_section = "direct".to_string();
+    assert!(effective_direct_fallback(&d));
+}
+
+#[test]
+fn test_truncate_html_safe_and_split_unclosed_tag_bounds() {
+    let html = "<b>Header</b> <code>abcdefghij_1234567890_klmnop</code>";
+    let cut = transport::truncate_html_safe(html, 28);
+    assert!(cut.chars().count() <= 28, "cut overflow: {cut}");
+    assert!(cut.ends_with("</code>") || cut.ends_with("</b>") || cut.ends_with("..."));
+
+    let stray = format!("1 < 2 and {}", "x".repeat(300));
+    let chunks = transport::split_long_html_message(&stray, 128);
+    assert!(chunks.len() >= 2);
+    for ch in &chunks {
+        assert!(
+            ch.chars().count() <= 128,
+            "chunk len overflow: {}",
+            ch.len()
+        );
+    }
+}
+
+#[test]
+fn test_english_ipv6_leak_and_watchdog_event_classification() {
+    assert!(is_critical_outbox_message(
+        "WARNING: IPv6 direct routing leak risk detected on WAN",
+        None
+    ));
+    let mut obs = BotEventObserver::default();
+    assert!(
+        classify_event_notification(
+            &mut obs,
+            "watchdog",
+            "L1_iptables_reconcile restored missing TPROXY mark",
+            1_700_000_000,
+            false
+        )
+        .is_none()
+    );
+    assert!(
+        classify_event_notification(
+            &mut obs,
+            "watchdog",
+            "flushed DNS cache before escalation",
+            1_700_000_010,
+            false
+        )
+        .is_none()
+    );
+    let restart = classify_event_notification(
+        &mut obs,
+        "watchdog",
+        "Core restarted after LKG verify",
+        1_700_000_020,
+        false,
+    );
+    assert_eq!(restart.as_ref().map(|(k, _)| *k), Some("restart"));
+    let crash = classify_event_notification(
+        &mut obs,
+        "watchdog",
+        "LKG rollback failed; suppressing repeats",
+        1_700_000_030,
+        false,
+    );
+    assert_eq!(crash.as_ref().map(|(k, _)| *k), Some("crash"));
+}
+
+#[test]
+fn test_sanitize_trace_target_mask_validate_and_offset_port_helpers() {
+    assert_eq!(
+        ops::sanitize_trace_target("HTTPS://Example.Com:8443/path?x=1"),
+        "Example.Com"
+    );
+    assert_eq!(
+        ops::sanitize_trace_target("[2001:db8::1]:443/test"),
+        "2001:db8::1"
+    );
+    assert_eq!(ops::sanitize_trace_target("[::1]"), "::1");
+
+    assert_eq!(
+        mask_proxy_credentials("socks5h://alice:s3cr3t@10.0.0.2:1080"),
+        "socks5h://***@10.0.0.2:1080"
+    );
+    assert!(validate_fallback_socks("socks5h://u:p@127.0.0.1:1080").is_ok());
+    assert!(validate_fallback_socks("127.0.0.1:0").is_err());
+    assert!(validate_fallback_socks("127.0.0.1:1080\nproxy = evil").is_err());
+
+    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("tachyon_tg_off_port_{}_{seq}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let off_file = dir.join("offset.txt");
+    save_update_offset_to(&off_file, "12345", 998);
+    assert_eq!(load_update_offset_from(&off_file, "12345"), 998);
+    assert_eq!(load_update_offset_from(&off_file, "99999"), 0);
+
+    let cfg_file = dir.join("cfg.json");
+    std::fs::write(
+        &cfg_file,
+        r#"{"inbounds":[{"tag":"service-mixed-in","listen_port":14534},{"tag":"tg-bot-in","listen_port":14535}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        read_core_inbound_port_from(&cfg_file, "service-mixed-in", 4534),
+        14534
+    );
+    assert_eq!(
+        read_core_inbound_port_from(&cfg_file, "tg-bot-in", 4535),
+        14535
+    );
+    assert_eq!(
+        read_core_inbound_port_from(&dir.join("missing.json"), "service-mixed-in", 4534),
+        4534
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_expired_cb_bot_quiet_menu_toggles_failover_sys_toggle_and_source() {
+    let admin_id: i64 = 555_999_222;
+    let env = TempTestEnv::new("comprehensive_ops_menus", admin_id).await;
+    {
+        let mut d = env.state.data.write().await;
+        d.outbound_sources.push(crate::store::OutboundSource {
+            id: "desync_src".to_string(),
+            name: "Desync Source".to_string(),
+            source_type: "desync".to_string(),
+            enabled: true,
+            ..Default::default()
+        });
+    }
+
+    let exp = handle_incoming_callback(admin_id, "@t:deadbeef9999", &env.state, &env.core)
+        .await
+        .expect("expired token");
+    assert!(exp.text.contains("expired") || exp.text.contains("устарела"));
+
+    let qm = handle_incoming_callback(admin_id, "bot_quiet_menu", &env.state, &env.core)
+        .await
+        .expect("bot_quiet_menu");
+    assert!(qm.text.contains("Quiet Hours") || qm.text.contains("Тихие часы"));
+
+    let _ = handle_incoming_callback(
+        admin_id,
+        "bot_feat_tog net disable_quic",
+        &env.state,
+        &env.core,
+    )
+    .await
+    .expect("disable_quic toggle");
+    {
+        let d = env.state.data.read().await;
+        assert!(d.settings.disable_quic);
+        assert_eq!(d.settings.disable_quic_mode, "all");
+    }
+
+    let fw_stopped =
+        handle_incoming_callback(admin_id, "bot_feat_tog core tcp_bbr", &env.state, &env.core)
+            .await
+            .expect("tcp_bbr stopped core");
+    assert!(fw_stopped.text.contains("[WARN]"));
+
+    let fo_rep = handle_incoming_callback(admin_id, "failover_restore main", &env.state, &env.core)
+        .await
+        .expect("failover_restore");
+    assert!(fo_rep.text.contains("[ERR]"));
+    let fo_rec = handle_incoming_callback(admin_id, "failover_recheck", &env.state, &env.core)
+        .await
+        .expect("failover_recheck");
+    assert!(fo_rec.text.contains("[ERR]"));
+
+    let wd_rep = handle_incoming_callback(admin_id, "sys_toggle_wd", &env.state, &env.core)
+        .await
+        .expect("sys_toggle_wd");
+    assert!(wd_rep.text.contains("Watchdog"));
+    let sqm_rep = handle_incoming_callback(admin_id, "sys_toggle_sqm", &env.state, &env.core)
+        .await
+        .expect("sys_toggle_sqm");
+    assert!(sqm_rep.text.contains("QoS / SQM"));
+
+    let ping_rep = handle_incoming_callback(admin_id, "sec_ping main", &env.state, &env.core)
+        .await
+        .expect("sec_ping stopped");
+    assert!(ping_rep.text.contains("[ERR]"));
+
+    let src_rep = handle_incoming_callback(admin_id, "src_view desync_src", &env.state, &env.core)
+        .await
+        .expect("desync src_view");
+    assert!(src_rep.text.contains("Desync Source") && src_rep.text.contains("desync_src"));
+    let kb_json = serde_json::to_string(&src_rep.keyboard).unwrap_or_default();
+    assert!(kb_json.contains("src_ping_one desync_src"));
+}
+
+#[cfg(feature = "server-inbounds")]
+#[tokio::test]
+async fn test_srv_client_tog_handles_spaces_in_client_id() {
+    let admin_id: i64 = 555_999_333;
+    let env = TempTestEnv::new("srv_client_spaces", admin_id).await;
+    {
+        let mut d = env.state.data.write().await;
+        d.servers.push(crate::store::InboundServer {
+            id: "srv1".to_string(),
+            enabled: true,
+            label: "VLESS".to_string(),
+            protocol: "vless".to_string(),
+            listen_port: 443,
+            clients: vec![crate::store::InboundClient {
+                id: "phone living room".to_string(),
+                name: "Living Phone".to_string(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+    let rep = handle_incoming_callback(
+        admin_id,
+        "srv_client_tog srv1 phone living room",
+        &env.state,
+        &env.core,
+    )
+    .await
+    .expect("srv_client_tog");
+    assert!(rep.text.contains("[OK]"));
+    let d = env.state.data.read().await;
+    assert!(!d.servers[0].clients[0].enabled);
+}
+
+#[tokio::test]
+async fn test_wol_and_snapshots_pagination() {
+    let admin_id: i64 = 555_999_444;
+    let env = TempTestEnv::new("wol_snap_pag", admin_id).await;
+    {
+        let mut live = env.state.live.write().await;
+        for i in 0..8 {
+            live.lan_devices.push(crate::sys_info::LanDevice {
+                ip: format!("192.168.1.{}", 10 + i),
+                hostname: format!("dev{i}"),
+                mac: format!("AA:BB:CC:DD:EE:{i:02X}"),
+                ..Default::default()
+            });
+        }
+    }
+    let w0 = handle_incoming_text(admin_id, "/wol", &env.state, &env.core)
+        .await
+        .expect("wol page 0");
+    assert!(w0.text.contains("[1/2]"));
+    assert!(
+        serde_json::to_string(&w0.keyboard)
+            .unwrap()
+            .contains("wol_menu 1")
+    );
+    let w1 = handle_incoming_callback(admin_id, "wol_menu 1", &env.state, &env.core)
+        .await
+        .expect("wol page 1");
+    assert!(w1.text.contains("[2/2]"));
+
+    let snap_dir = env.dir.join("snapshots");
+    std::fs::create_dir_all(&snap_dir).unwrap();
+    for i in 0..8 {
+        let name = format!("20261210-12000{i}_snap{i}.json");
+        std::fs::write(
+            snap_dir.join(name),
+            r#"{"name":"s","counts":{"sections":1}}"#,
+        )
+        .unwrap();
+    }
+    let s1 = handle_incoming_callback(admin_id, "snap_list 1", &env.state, &env.core)
+        .await
+        .expect("snap_list 1");
+    assert!(s1.text.contains("[2/2]") || s1.text.contains("Configuration Snapshots"));
+}

@@ -901,6 +901,124 @@ fn load_custom_ruleset_cidrs_for_selective(
     !require_subnet_resolution
 }
 
+fn collect_unscoped_section_cidrs<'a>(
+    sec: &'a crate::store::RoutingSection,
+    cond_map: &HashMap<&str, &'a crate::store::TrafficCondition>,
+) -> Vec<&'a str> {
+    let mut tokens: Vec<&'a str> = sec.user_subnets.iter().map(String::as_str).collect();
+    let mut stack_conds: Vec<&str> = sec.condition_refs.iter().map(String::as_str).collect();
+    let mut visited_conds: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    while let Some(cid) = stack_conds.pop() {
+        if !visited_conds.insert(cid) {
+            continue;
+        }
+        let Some(cond) = cond_map.get(cid) else {
+            continue;
+        };
+        if !cond.enabled {
+            continue;
+        }
+        if cond.client_ips.is_empty()
+            && cond.fully_routed_ips.is_empty()
+            && cond.source_macs.is_empty()
+            && cond.ports.is_empty()
+            && cond.l4_proto.trim().is_empty()
+        {
+            for tok in &cond.user_subnets {
+                tokens.push(tok.as_str());
+            }
+        }
+        for child in &cond.children {
+            stack_conds.push(child.as_str());
+        }
+    }
+    tokens
+}
+
+pub(crate) fn collect_direct_bypass_dst_cidrs(
+    store: &RouterStoreData,
+    include_v6: bool,
+) -> (Vec<String>, Vec<String>) {
+    const MAX_DIRECT_BYPASS_CIDRS: usize = 512;
+    let fakeip_v4 = if store.settings.fakeip_inet4_range.trim().is_empty() {
+        "198.18.0.0/15"
+    } else {
+        store.settings.fakeip_inet4_range.trim()
+    };
+    let fakeip_v6 = if store.settings.fakeip_inet6_range.trim().is_empty() {
+        "fc00::/18"
+    } else {
+        store.settings.fakeip_inet6_range.trim()
+    };
+    let cond_map: HashMap<&str, &crate::store::TrafficCondition> = store
+        .conditions
+        .iter()
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+
+    let mut earlier_proxy_v4: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut earlier_proxy_v6: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_v4: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_v6: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out_v4: Vec<String> = Vec::new();
+    let mut out_v6: Vec<String> = Vec::new();
+
+    for sec in store.sections.iter().filter(|s| s.enabled) {
+        let act = sec.action.trim().to_ascii_lowercase();
+        let ctype = sec.connection_type.trim().to_ascii_lowercase();
+        let is_direct = matches!(act.as_str(), "direct" | "bypass") || ctype == "direct";
+        let is_global_scope = sec.fully_routed_ips.is_empty() && sec.source_ip_cidr.is_empty();
+
+        if !is_direct {
+            if matches!(act.as_str(), "hosts" | "dns") || matches!(ctype.as_str(), "hosts" | "dns")
+            {
+                continue;
+            }
+            if sec.match_all && is_global_scope {
+                break;
+            }
+            for tok in collect_unscoped_section_cidrs(sec, &cond_map) {
+                if let Some(norm) = crate::config_gen::parse_valid_cidr_token(tok) {
+                    if norm.contains(':') {
+                        earlier_proxy_v6.insert(norm);
+                    } else {
+                        earlier_proxy_v4.insert(norm);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if !is_global_scope {
+            continue;
+        }
+
+        for tok in collect_unscoped_section_cidrs(sec, &cond_map) {
+            if out_v4.len() + out_v6.len() >= MAX_DIRECT_BYPASS_CIDRS {
+                break;
+            }
+            let Some(norm) = crate::config_gen::parse_valid_cidr_token(tok) else {
+                continue;
+            };
+            if norm.eq_ignore_ascii_case(fakeip_v4) || norm.eq_ignore_ascii_case(fakeip_v6) {
+                continue;
+            }
+            if norm.contains(':') {
+                if include_v6 && !earlier_proxy_v6.contains(&norm) && seen_v6.insert(norm.clone()) {
+                    out_v6.push(norm);
+                }
+            } else if !earlier_proxy_v4.contains(&norm) && seen_v4.insert(norm.clone()) {
+                out_v4.push(norm);
+            }
+        }
+        if out_v4.len() + out_v6.len() >= MAX_DIRECT_BYPASS_CIDRS {
+            break;
+        }
+    }
+
+    (out_v4, out_v6)
+}
+
 pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
     store: &RouterStoreData,
     include_v6: bool,
@@ -3440,6 +3558,32 @@ fn compile_nftables_ruleset_full_with_opts(
         );
     }
 
+    let (direct_dst_v4, direct_dst_v6) = collect_direct_bypass_dst_cidrs(store, ipv6_active);
+    if !direct_dst_v4.is_empty() {
+        let fakeip_guard = if store.settings.fakeip_enabled {
+            format!("ip daddr != {fakeip_v4} ")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "        {fakeip_guard}ip daddr {{ {} }} return comment \"tachyon-direct-dst-bypass\"",
+            direct_dst_v4.join(", ")
+        );
+    }
+    if ipv6_active && !direct_dst_v6.is_empty() {
+        let fakeip_guard = if store.settings.fakeip_enabled {
+            format!("ip6 daddr != {fakeip_v6} ")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "        {fakeip_guard}ip6 daddr {{ {} }} return comment \"tachyon-direct-dst-bypass-v6\"",
+            direct_dst_v6.join(", ")
+        );
+    }
+
     append_game_console_udp_returns(&mut out, store, ipv6_active, fakeip_v4, fakeip_v6);
 
     if eff_webrtc {
@@ -4113,6 +4257,32 @@ fn compile_tun_guard_ruleset_full(
         type filter hook forward priority filter; policy accept;"
         );
         append_ifname_match_return(&mut out, "        ", "oifname", &bypass_ifaces);
+        let (direct_dst_v4, direct_dst_v6) = collect_direct_bypass_dst_cidrs(store, ipv6_active);
+        if !direct_dst_v4.is_empty() {
+            let fakeip_guard = if store.settings.fakeip_enabled {
+                format!("ip daddr != {fakeip_v4} ")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                out,
+                "        {fakeip_guard}ip daddr {{ {} }} return comment \"tachyon-direct-dst-bypass\"",
+                direct_dst_v4.join(", ")
+            );
+        }
+        if ipv6_active && !direct_dst_v6.is_empty() {
+            let fakeip_guard = if store.settings.fakeip_enabled {
+                format!("ip6 daddr != {fakeip_v6} ")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                out,
+                "        {fakeip_guard}ip6 daddr {{ {} }} return comment \"tachyon-direct-dst-bypass-v6\"",
+                direct_dst_v6.join(", ")
+            );
+        }
+
         append_game_console_udp_returns(&mut out, store, ipv6_active, fakeip_v4, fakeip_v6);
         let _ = writeln!(
             out,
@@ -13852,5 +14022,50 @@ fe80::/64 dev br0 proto kernel metric 256
         assert!(read_fakeip_v6_state_file(&state_file).unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_direct_section_user_subnets_bypass_tproxy_before_webrtc_and_tproxy() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.selective_tproxy = false;
+        store.settings.webrtc_leak_protect = true;
+        store.settings.webrtc_leak_protect_mode = "1".into();
+        store.sections.clear();
+        store.conditions.clear();
+        store.sections.push(crate::store::RoutingSection {
+            id: "direct_p2p".into(),
+            label: "Direct P2P".into(),
+            enabled: true,
+            action: "direct".into(),
+            user_subnets: vec!["203.0.113.55".into(), "198.51.100.0/24".into()],
+            ..Default::default()
+        });
+
+        let nft = compile_nftables_ruleset(&store);
+        let idx_bypass = nft
+            .find("ip daddr != 198.18.0.0/15 ip daddr { 203.0.113.55/32, 198.51.100.0/24 } return comment \"tachyon-direct-dst-bypass\"")
+            .expect("direct dst bypass rule in nftables");
+        let idx_webrtc = nft.find("jump webrtc_filter").expect("webrtc_filter jump");
+        let idx_tproxy = nft
+            .find("meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602")
+            .expect("catchall tproxy");
+        assert!(idx_bypass < idx_webrtc);
+        assert!(idx_bypass < idx_tproxy);
+
+        // Higher-priority match_all proxy section stops lower-priority direct bypass from leaking out of tunnel.
+        store.sections.insert(
+            0,
+            crate::store::RoutingSection {
+                id: "full_tunnel_sec".into(),
+                label: "All Proxy".into(),
+                enabled: true,
+                action: "proxy".into(),
+                match_all: true,
+                ..Default::default()
+            },
+        );
+        let nft_blocked = compile_nftables_ruleset(&store);
+        assert!(!nft_blocked.contains("tachyon-direct-dst-bypass"));
     }
 }

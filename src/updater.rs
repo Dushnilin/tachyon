@@ -2744,6 +2744,11 @@ fn expand_tag_candidates(raw_tag: &str) -> Vec<String> {
     out
 }
 
+fn normalize_release_tag(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("latest"))
+}
+
 async fn fetch_component_release_json(
     core: &Arc<CoreManager>,
     canon: &str,
@@ -2770,7 +2775,7 @@ async fn fetch_component_release_json(
         resolve_component_include_prerelease(&channel, &cur_ver, store::TACHYON_VERSION);
     let target_edition = resolve_target_edition_for_component(core, canon).await;
     let arch_kws = detect_arch_keywords();
-    let wanted_tag = tag.map(str::trim).filter(|s| !s.is_empty());
+    let wanted_tag = normalize_release_tag(tag);
     let atom_url = format!("https://github.com/{repo}/releases.atom");
 
     if let Some(clean) = wanted_tag {
@@ -4983,7 +4988,7 @@ async fn run_component_job(
     action: String,
     arg: Option<String>,
 ) {
-    let pinned_tag = arg.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let pinned_tag = normalize_release_tag(arg.as_deref());
     let result = match (canon.as_str(), action.as_str()) {
         (_, "check_update" | "check") => perform_check_update(&core, &canon, Some(&job_id)).await,
         (
@@ -8706,6 +8711,19 @@ CPU implementer\t: 0x41
             assert_eq!(js_mode, 0o644);
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_normalize_release_tag_treats_latest_and_empty_as_none() {
+        assert_eq!(normalize_release_tag(None), None);
+        assert_eq!(normalize_release_tag(Some("")), None);
+        assert_eq!(normalize_release_tag(Some("   ")), None);
+        assert_eq!(normalize_release_tag(Some("latest")), None);
+        assert_eq!(normalize_release_tag(Some(" LATEST ")), None);
+        assert_eq!(
+            normalize_release_tag(Some("v2.0.3-beta.19")),
+            Some("v2.0.3-beta.19")
+        );
     }
 
     #[test]

@@ -251,6 +251,7 @@ fn is_extra_star_sensitive_key(key: &str) -> bool {
                 | "amnezia_configs"
                 | "selector_amnezia_configs"
                 | "amnezia_conf_text"
+                | "fallback_socks"
                 | "tls_key"
                 | "client_key"
                 | "client_certificate"

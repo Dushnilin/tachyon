@@ -15,7 +15,11 @@ static EMOJI_MARKERS: AtomicBool = AtomicBool::new(false);
 
 /// Marker -> emoji. Longer markers first is not required (no marker is a
 /// substring of another), but keep the list explicit and small.
-const MARKERS: [(&str, &str); 7] = [
+const MARKERS: [(&str, &str); 11] = [
+    ("[ONLINE]", "🟢"),
+    ("[OFFLINE]", "🔴"),
+    ("[DISABLED]", "⚪"),
+    ("[AUTH ERR]", "🔑"),
     ("[ON]", "🟢"),
     ("[OFF]", "🔴"),
     ("[OK]", "✅"),
@@ -24,6 +28,18 @@ const MARKERS: [(&str, &str); 7] = [
     ("[!]", "⚠️"),
     ("[*]", "👉"),
 ];
+
+fn leading_router_header_end(text: &str) -> usize {
+    if let Some(rest) = text.strip_prefix("<b>[")
+        && let Some(rel_end) = rest.find("]</b>")
+    {
+        let end = "<b>[".len() + rel_end + "]</b>".len();
+        if end == text.len() || text[end..].starts_with('\n') {
+            return end;
+        }
+    }
+    0
+}
 
 pub(crate) fn is_emoji_style(raw: &str) -> bool {
     raw.trim().eq_ignore_ascii_case("emoji")
@@ -39,15 +55,26 @@ pub(crate) fn render_markers(text: &str, emoji: bool) -> Cow<'_, str> {
     if !emoji || !text.contains('[') {
         return Cow::Borrowed(text);
     }
+    let skip = leading_router_header_end(text);
+    let (head, tail) = text.split_at(skip);
+    if !tail.contains('[') {
+        return Cow::Borrowed(text);
+    }
     let mut out: Option<String> = None;
     for (from, to) in MARKERS {
-        let cur = out.as_deref().unwrap_or(text);
+        let cur = out.as_deref().unwrap_or(tail);
         if cur.contains(from) {
             let next = cur.replace(from, to);
             out = Some(next);
         }
     }
-    out.map_or(Cow::Borrowed(text), Cow::Owned)
+    out.map_or(Cow::Borrowed(text), |replaced| {
+        if head.is_empty() {
+            Cow::Owned(replaced)
+        } else {
+            Cow::Owned(format!("{head}{replaced}"))
+        }
+    })
 }
 
 /// Apply the configured style to a message text or caption.
@@ -197,5 +224,14 @@ mod tests {
         set_marker_style("");
         assert!(matches!(apply("[OK] done"), Cow::Borrowed(_)));
         assert!(matches!(apply_keyboard(&kb), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn fleet_badges_and_header_preservation() {
+        let msg = "<b>[OK]</b>\n[ONLINE] R1\n[OFFLINE] R2\n[DISABLED] R3\n[AUTH ERR] R4";
+        let rendered = render_markers(msg, true);
+        assert_eq!(rendered, "<b>[OK]</b>\n🟢 R1\n🔴 R2\n⚪ R3\n🔑 R4");
+        let inline = "R1: [OK] | R2: [ERR]";
+        assert_eq!(render_markers(inline, true), "R1: ✅ | R2: ❌");
     }
 }

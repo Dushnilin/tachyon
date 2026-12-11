@@ -32,6 +32,35 @@ fn escape_curl_config_value(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+fn write_curl_stdin_cfg(url: &str, proxy_url: Option<&str>) -> anyhow::Result<String> {
+    if url.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+        return Err(anyhow::Error::new(TelegramSendError::new(
+            TelegramTransportErrKind::ConnectFailed,
+            "Invalid control characters in Telegram API URL",
+        )));
+    }
+    let mut cfg = format!("url = \"{}\"\n", escape_curl_config_value(url));
+    if let Some(px) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if px.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+            return Err(anyhow::Error::new(TelegramSendError::new(
+                TelegramTransportErrKind::ConnectFailed,
+                "Invalid control characters in Telegram proxy URL",
+            )));
+        }
+        cfg.push_str(&format!("proxy = \"{}\"\n", escape_curl_config_value(px)));
+    }
+    Ok(cfg)
+}
+
+fn extract_retry_after_secs(val: &Value) -> Option<u64> {
+    if val.get("ok").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    val.pointer("/parameters/retry_after")
+        .and_then(Value::as_u64)
+        .filter(|&s| s > 0)
+}
+
 fn sanitize_upload_filename(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
@@ -121,10 +150,74 @@ fn update_tag_stack(segment: &str, stack: &mut Vec<(String, String)>) {
     }
 }
 
+/// Truncates an HTML string to at most `max_len` characters, closing any
+/// open formatting tags before appending `...` when truncation occurs.
+pub(crate) fn truncate_html_safe(text: &str, max_len: usize) -> String {
+    if max_len == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_len {
+        return text.to_string();
+    }
+    let reserve_ellipsis = if max_len > 6 { 3 } else { 0 };
+    let ellipsis = if reserve_ellipsis > 0 { "..." } else { "" };
+    let mut open_tags: Vec<(String, String)> = Vec::new();
+    let mut in_tag = false;
+    let mut tag_start = 0usize;
+    let mut tag_len = 0usize;
+    let mut body_chars = 0usize;
+    let mut best_end = 0usize;
+    let mut best_close = String::new();
+
+    for (idx, ch) in text.char_indices() {
+        let ch_end = idx + ch.len_utf8();
+        if ch == '<' && !in_tag {
+            in_tag = true;
+            tag_start = idx;
+            tag_len = 1;
+        } else if in_tag {
+            tag_len += 1;
+            if ch == '>' {
+                in_tag = false;
+                tag_len = 0;
+                update_tag_stack(&text[tag_start..=idx], &mut open_tags);
+            } else if tag_len > 256 {
+                // Treat an unclosed `<` as plain text so scanning recovers.
+                in_tag = false;
+                tag_len = 0;
+            }
+        }
+        body_chars += 1;
+        if !in_tag {
+            let close: String = open_tags
+                .iter()
+                .rev()
+                .map(|(name, _)| format!("</{name}>"))
+                .collect();
+            let close_chars = close.chars().count();
+            if body_chars + close_chars + reserve_ellipsis <= max_len {
+                best_end = ch_end;
+                best_close = close;
+            } else if body_chars >= max_len {
+                break;
+            }
+        }
+    }
+
+    if best_end == 0 {
+        return text
+            .chars()
+            .take(max_len.saturating_sub(reserve_ellipsis))
+            .collect::<String>()
+            + ellipsis;
+    }
+    format!("{}{}{}", &text[..best_end], ellipsis, best_close)
+}
+
 /// Split an HTML-formatted message into Telegram-safe chunks (`<= max_len` chars),
 /// closing and re-opening active HTML tags cleanly across chunk boundaries.
 pub(crate) fn split_long_html_message(text: &str, max_len: usize) -> Vec<String> {
-    let cap = max_len.max(128);
+    let cap = max_len.clamp(128, 4096);
     if text.chars().count() <= cap {
         return vec![text.to_string()];
     }
@@ -135,25 +228,38 @@ pub(crate) fn split_long_html_message(text: &str, max_len: usize) -> Vec<String>
     let mut pos = 0usize;
 
     while pos < text.len() {
-        let reopen_prefix: String = open_tags.iter().map(|(_, full)| full.as_str()).collect();
-        let prefix_chars = reopen_prefix.chars().count();
-        let target_body_chars = soft_limit.saturating_sub(prefix_chars).max(64);
+        let mut reopen_prefix: String = open_tags.iter().map(|(_, full)| full.as_str()).collect();
+        let mut prefix_chars = reopen_prefix.chars().count();
+        let mut worst_close_chars: usize = open_tags.iter().map(|(name, _)| name.len() + 3).sum();
+        if prefix_chars + worst_close_chars + 32 > cap {
+            open_tags.clear();
+            reopen_prefix.clear();
+            prefix_chars = 0;
+            worst_close_chars = 0;
+        }
+        let target_body_chars = soft_limit
+            .saturating_sub(prefix_chars + worst_close_chars)
+            .max(48);
 
         let rest = &text[pos..];
-        let worst_close_chars: usize = open_tags.iter().map(|(name, _)| name.len() + 3).sum();
         if rest.chars().count() + prefix_chars + worst_close_chars <= cap {
-            update_tag_stack(rest, &mut open_tags);
-            let close_suffix: String = open_tags
+            let mut end_tags = open_tags.clone();
+            update_tag_stack(rest, &mut end_tags);
+            let close_suffix: String = end_tags
                 .iter()
                 .rev()
                 .map(|(name, _)| format!("</{name}>"))
                 .collect();
-            chunks.push(format!("{reopen_prefix}{rest}{close_suffix}"));
-            break;
+            let candidate = format!("{reopen_prefix}{rest}{close_suffix}");
+            if candidate.chars().count() <= cap {
+                chunks.push(candidate);
+                break;
+            }
         }
 
         let mut body_chars = 0usize;
         let mut in_tag = false;
+        let mut tag_len = 0usize;
         let mut last_newline: Option<usize> = None;
         let mut last_space: Option<usize> = None;
         let mut last_safe: usize = pos;
@@ -161,20 +267,24 @@ pub(crate) fn split_long_html_message(text: &str, max_len: usize) -> Vec<String>
 
         for (rel_idx, ch) in rest.char_indices() {
             let abs_idx = pos + rel_idx;
-            if ch == '<' {
+            if ch == '<' && !in_tag {
                 in_tag = true;
+                tag_len = 1;
+            } else if in_tag {
+                tag_len += 1;
+                if ch == '>' || tag_len > 256 {
+                    in_tag = false;
+                    tag_len = 0;
+                    last_safe = abs_idx + ch.len_utf8();
+                }
             }
-            if !in_tag {
+            if !in_tag && ch != '>' {
                 last_safe = abs_idx;
                 if ch == '\n' {
                     last_newline = Some(abs_idx);
                 } else if ch.is_ascii_whitespace() {
                     last_space = Some(abs_idx);
                 }
-            }
-            if ch == '>' && in_tag {
-                in_tag = false;
-                last_safe = abs_idx + ch.len_utf8();
             }
 
             body_chars += 1;
@@ -200,19 +310,45 @@ pub(crate) fn split_long_html_message(text: &str, max_len: usize) -> Vec<String>
         };
 
         if split_at <= pos {
-            // Ensure forward progress even on pathological single unbreakable tags.
             let next_len = rest.chars().next().map(char::len_utf8).unwrap_or(1);
             split_at = (pos + next_len).min(text.len());
         }
 
-        let slice = &text[pos..split_at];
-        update_tag_stack(slice, &mut open_tags);
-        let close_suffix: String = open_tags
-            .iter()
-            .rev()
-            .map(|(name, _)| format!("</{name}>"))
-            .collect();
-        chunks.push(format!("{reopen_prefix}{slice}{close_suffix}"));
+        loop {
+            let slice = &text[pos..split_at];
+            let mut next_tags = open_tags.clone();
+            update_tag_stack(slice, &mut next_tags);
+            let close_suffix: String = next_tags
+                .iter()
+                .rev()
+                .map(|(name, _)| format!("</{name}>"))
+                .collect();
+            let candidate = format!("{reopen_prefix}{slice}{close_suffix}");
+            if candidate.chars().count() <= cap || slice.chars().count() <= 1 {
+                open_tags = next_tags;
+                if candidate.chars().count() <= cap {
+                    chunks.push(candidate);
+                } else {
+                    chunks.push(truncate_chars_with_ellipsis(&candidate, cap));
+                }
+                break;
+            }
+            if let Some((prev_idx, _)) = slice.char_indices().next_back()
+                && prev_idx > 0
+            {
+                let step = (slice.len() / 8).max(slice.len() - prev_idx);
+                let raw_target = split_at.saturating_sub(step).max(pos + 1);
+                let mut adj = raw_target;
+                while adj > pos + 1 && !text.is_char_boundary(adj) {
+                    adj -= 1;
+                }
+                split_at = adj;
+            } else {
+                chunks.push(truncate_chars_with_ellipsis(&candidate, cap));
+                open_tags = next_tags;
+                break;
+            }
+        }
 
         pos = split_at;
         while pos < text.len() && matches!(text.as_bytes()[pos], b'\n' | b'\r') {
@@ -297,6 +433,7 @@ pub(crate) async fn curl_telegram_api_with_timeouts(
 ) -> anyhow::Result<Vec<u8>> {
     let max_t = max_time_secs.max(1);
     let conn_t = connect_timeout_secs.max(1).min(max_t);
+    let cfg_stdin = write_curl_stdin_cfg(url, proxy_url)?;
     let mut cmd = Command::new(crate::diagnostics::resolve_curl_bin().await);
     cmd.kill_on_drop(true);
     cmd.args([
@@ -308,9 +445,6 @@ pub(crate) async fn curl_telegram_api_with_timeouts(
         "-K",
         "-",
     ]);
-    if let Some(px) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.args(["-x", px]);
-    }
     if let Some(body) = json_body {
         cmd.args(["-H", "Content-Type: application/json", "-d", body]);
     }
@@ -325,8 +459,7 @@ pub(crate) async fn curl_telegram_api_with_timeouts(
         ))
     })?;
     if let Some(mut stdin) = child.stdin.take() {
-        let cfg_line = format!("url = \"{}\"\n", escape_curl_config_value(url));
-        let _ = stdin.write_all(cfg_line.as_bytes()).await;
+        let _ = stdin.write_all(cfg_stdin.as_bytes()).await;
         let _ = stdin.shutdown().await;
     }
 
@@ -427,7 +560,11 @@ where
             && let Ok(probe_val) = serde_json::from_slice::<serde_json::Value>(&probe_bytes)
             && probe_val.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
         {
-            return Ok(serde_json::json!({ "ok": true, "result": [] }));
+            return Ok(serde_json::json!({
+                "ok": true,
+                "result": [],
+                "_idle_probe_recovered": true,
+            }));
         }
 
         if !req.direct_fallback {
@@ -448,6 +585,10 @@ where
         let bytes = call_fn(fallback_spec).await?;
         let val = serde_json::from_slice::<serde_json::Value>(&bytes)?;
         return Ok(val);
+    }
+
+    if !req.direct_fallback {
+        anyhow::bail!("Telegram proxy unavailable and direct fallback is disabled");
     }
 
     let direct_spec = TransportCallSpec {
@@ -492,6 +633,11 @@ pub(crate) async fn curl_telegram_api(
             Err(e) if !direct_fallback => return Err(e),
             Ok(_) | Err(_) => {}
         }
+    } else if !direct_fallback {
+        return Err(anyhow::Error::new(TelegramSendError::new(
+            TelegramTransportErrKind::ConnectFailed,
+            "Telegram proxy unavailable and direct fallback is disabled",
+        )));
     }
     curl_telegram_api_once(url, json_body, timeout_secs, None).await
 }
@@ -524,6 +670,11 @@ where
                 }
             }
         }
+    } else if !direct_fallback {
+        return Err(anyhow::Error::new(TelegramSendError::new(
+            TelegramTransportErrKind::ConnectFailed,
+            "Telegram proxy unavailable and direct fallback is disabled",
+        )));
     }
     call_fn(None).await
 }
@@ -593,7 +744,16 @@ async fn send_single_chunk(
         async move { curl_telegram_api_once(url, Some(&body_str), 10, px.as_deref()).await }
     })
     .await?;
-    let val: Value = serde_json::from_slice(&raw)?;
+    let mut val: Value = serde_json::from_slice(&raw)?;
+    if let Some(wait_secs) = extract_retry_after_secs(&val) {
+        tokio::time::sleep(Duration::from_secs(wait_secs.min(15))).await;
+        let retry_raw = send_message_with_fallback(proxy_url, direct_fallback, |px| {
+            let body_str = body.to_string();
+            async move { curl_telegram_api_once(url, Some(&body_str), 10, px.as_deref()).await }
+        })
+        .await?;
+        val = serde_json::from_slice(&retry_raw)?;
+    }
     if val.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(());
     }
@@ -706,32 +866,77 @@ pub(crate) async fn edit_tg_message(
         body["reply_markup"] = kb.clone();
     }
 
-    if let Ok(raw) =
-        curl_telegram_api(&url, Some(&body.to_string()), 8, proxy_url, direct_fallback).await
-        && let Ok(val) = serde_json::from_slice::<Value>(&raw)
-    {
-        if val.get("ok").and_then(Value::as_bool) == Some(true) {
-            return Ok(());
+    let raw =
+        curl_telegram_api(&url, Some(&body.to_string()), 8, proxy_url, direct_fallback).await?;
+    let mut val: Value = serde_json::from_slice(&raw)?;
+    if let Some(wait_secs) = extract_retry_after_secs(&val) {
+        tokio::time::sleep(Duration::from_secs(wait_secs.min(10))).await;
+        let retry_raw =
+            curl_telegram_api(&url, Some(&body.to_string()), 8, proxy_url, direct_fallback).await?;
+        val = serde_json::from_slice(&retry_raw)?;
+    }
+    if val.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let desc = val
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("Telegram editMessageText failed");
+    let desc_lc = desc.to_ascii_lowercase();
+    if desc_lc.contains("message is not modified") {
+        return Ok(());
+    }
+    if desc_lc.contains("can't parse entities") {
+        let mut plain_body = json!({
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": chunks[0],
+            "disable_web_page_preview": true,
+        });
+        if let Some(kb) = keyboard {
+            plain_body["reply_markup"] = kb.clone();
         }
-        let desc = val.get("description").and_then(Value::as_str).unwrap_or("");
-        if desc
-            .to_ascii_lowercase()
-            .contains("message is not modified")
+        let plain_raw = curl_telegram_api(
+            &url,
+            Some(&plain_body.to_string()),
+            8,
+            proxy_url,
+            direct_fallback,
+        )
+        .await?;
+        let plain_val: Value = serde_json::from_slice(&plain_raw)?;
+        if plain_val.get("ok").and_then(Value::as_bool) == Some(true)
+            || plain_val
+                .get("description")
+                .and_then(Value::as_str)
+                .is_some_and(|d| d.to_ascii_lowercase().contains("message is not modified"))
         {
             return Ok(());
         }
     }
 
-    send_tg_message(
-        clean,
-        chat_id,
-        &text,
-        keyboard,
-        false,
-        proxy_url,
-        direct_fallback,
-    )
-    .await
+    // Only send a fresh message when Telegram explicitly reports the old message
+    // is missing or uneditable (not on rate-limit/429 or other rejections).
+    if desc_lc.contains("message to edit not found")
+        || desc_lc.contains("message can't be edited")
+        || desc_lc.contains("message_id_invalid")
+    {
+        return send_tg_message(
+            clean,
+            chat_id,
+            &text,
+            keyboard,
+            false,
+            proxy_url,
+            direct_fallback,
+        )
+        .await;
+    }
+
+    Err(anyhow::Error::new(TelegramSendError::new(
+        TelegramTransportErrKind::ApiRejected,
+        format!("Telegram API error: {desc}"),
+    )))
 }
 
 pub(crate) async fn answer_callback_query(
@@ -777,12 +982,10 @@ struct TgDocumentAttempt<'a> {
 }
 
 async fn send_tg_document_once(req: &TgDocumentAttempt<'_>) -> anyhow::Result<Vec<u8>> {
+    let cfg_stdin = write_curl_stdin_cfg(req.url, req.proxy_url)?;
     let mut cmd = Command::new(crate::diagnostics::resolve_curl_bin().await);
     cmd.kill_on_drop(true);
     cmd.args(["-sSL", "--max-time", "25", "-K", "-"]);
-    if let Some(px) = req.proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.args(["-x", px]);
-    }
     let chat_arg = format!("chat_id={}", req.chat_id);
     let doc_arg = format!(
         "document=@{};filename={}",
@@ -792,7 +995,11 @@ async fn send_tg_document_once(req: &TgDocumentAttempt<'_>) -> anyhow::Result<Ve
     cmd.args(["--form-string", &chat_arg, "-F", &doc_arg]);
 
     if !req.caption.trim().is_empty() {
-        let cap_trunc = truncate_chars_with_ellipsis(req.caption, TELEGRAM_MAX_CAPTION_CHARS);
+        let cap_trunc = if req.use_html {
+            truncate_html_safe(req.caption, TELEGRAM_MAX_CAPTION_CHARS)
+        } else {
+            truncate_chars_with_ellipsis(req.caption, TELEGRAM_MAX_CAPTION_CHARS)
+        };
         let cap_arg = format!("caption={cap_trunc}");
         cmd.args(["--form-string", &cap_arg]);
         if req.use_html {
@@ -811,19 +1018,44 @@ async fn send_tg_document_once(req: &TgDocumentAttempt<'_>) -> anyhow::Result<Ve
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn()?;
+    let mut child = cmd.spawn().map_err(|e| {
+        anyhow::Error::new(TelegramSendError::new(
+            TelegramTransportErrKind::ConnectFailed,
+            format!("Telegram sendDocument spawn error: {e}"),
+        ))
+    })?;
     if let Some(mut stdin) = child.stdin.take() {
-        let cfg_line = format!("url = \"{}\"\n", escape_curl_config_value(req.url));
-        let _ = stdin.write_all(cfg_line.as_bytes()).await;
+        let _ = stdin.write_all(cfg_stdin.as_bytes()).await;
         let _ = stdin.shutdown().await;
     }
 
-    let out = tokio::time::timeout(Duration::from_secs(28), child.wait_with_output()).await??;
+    let out = match tokio::time::timeout(Duration::from_secs(28), child.wait_with_output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => {
+            return Err(anyhow::Error::new(TelegramSendError::new(
+                TelegramTransportErrKind::AmbiguousDelivery,
+                format!("Telegram sendDocument I/O error: {e}"),
+            )));
+        }
+        Err(_) => {
+            return Err(anyhow::Error::new(TelegramSendError::new(
+                TelegramTransportErrKind::AmbiguousDelivery,
+                "Telegram sendDocument timeout",
+            )));
+        }
+    };
     if !out.status.success() {
-        anyhow::bail!("Telegram sendDocument transport error");
+        let code = out.status.code();
+        return Err(anyhow::Error::new(TelegramSendError::new(
+            classify_curl_exit_code(code),
+            format!("Telegram sendDocument transport error (exit={code:?})"),
+        )));
     }
     if out.stdout.is_empty() {
-        anyhow::bail!("Empty response from Telegram sendDocument");
+        return Err(anyhow::Error::new(TelegramSendError::new(
+            TelegramTransportErrKind::AmbiguousDelivery,
+            "Empty response from Telegram sendDocument",
+        )));
     }
     Ok(out.stdout)
 }
@@ -841,12 +1073,20 @@ async fn send_tg_document_routed(
         match send_tg_document_once(&via_proxy).await {
             Ok(b) => Ok(b),
             Err(e) => {
-                if !direct_fallback {
+                let safe_for_fallback = e
+                    .downcast_ref::<TelegramSendError>()
+                    .is_some_and(|te| te.kind == TelegramTransportErrKind::ConnectFailed);
+                if !direct_fallback || !safe_for_fallback {
                     return Err(e);
                 }
                 send_tg_document_once(attempt).await
             }
         }
+    } else if !direct_fallback {
+        Err(anyhow::Error::new(TelegramSendError::new(
+            TelegramTransportErrKind::ConnectFailed,
+            "Telegram proxy unavailable and direct fallback is disabled",
+        )))
     } else {
         send_tg_document_once(attempt).await
     }
@@ -904,7 +1144,12 @@ pub(crate) async fn send_tg_document(
     };
 
     let raw = send_tg_document_routed(&base_attempt, proxy_url, direct_fallback).await?;
-    let val: Value = serde_json::from_slice(&raw)?;
+    let mut val: Value = serde_json::from_slice(&raw)?;
+    if let Some(wait_secs) = extract_retry_after_secs(&val) {
+        tokio::time::sleep(Duration::from_secs(wait_secs.min(15))).await;
+        let retry_raw = send_tg_document_routed(&base_attempt, proxy_url, direct_fallback).await?;
+        val = serde_json::from_slice(&retry_raw)?;
+    }
     if val.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(());
     }
@@ -981,6 +1226,13 @@ pub(crate) async fn register_bot_commands(
                 {"command": "toggles", "description": "Быстрые переключатели опций"},
                 {"command": "notify", "description": "Настройки уведомлений"},
                 {"command": "bot_settings", "description": "Настройки Telegram-бота"},
+                {"command": "profile", "description": "Быстрое переключение профиля"},
+                {"command": "leak", "description": "Проверка утечек DNS и IPv6"},
+                {"command": "update_lists", "description": "Обновить списки маршрутизации"},
+                {"command": "backup", "description": "Экспорт и перенос конфигурации"},
+                {"command": "quiet", "description": "Настройка тихих часов"},
+                {"command": "lang", "description": "Переключить язык бота (RU/EN)"},
+                {"command": "name", "description": "Задать имя роутера в сообщениях"},
                 {"command": "cancel", "description": "Отменить текущий ввод"}
             ]
         })
@@ -1024,6 +1276,13 @@ pub(crate) async fn register_bot_commands(
                 {"command": "toggles", "description": "Quick feature toggles"},
                 {"command": "notify", "description": "Notification filters"},
                 {"command": "bot_settings", "description": "Telegram bot settings"},
+                {"command": "profile", "description": "Quick profile switcher"},
+                {"command": "leak", "description": "DNS and IPv6 leak check"},
+                {"command": "update_lists", "description": "Update routing lists"},
+                {"command": "backup", "description": "Export and transfer config"},
+                {"command": "quiet", "description": "Quiet hours configuration"},
+                {"command": "lang", "description": "Switch bot language (RU/EN)"},
+                {"command": "name", "description": "Set router display name"},
                 {"command": "cancel", "description": "Cancel active input"}
             ]
         })

@@ -15,7 +15,7 @@ use crate::config_gen::{
 };
 use crate::config_gen::{
     compile_core_config, count_fptn_token_servers, decode_fptn_token_json_with_core_bin,
-    expand_fptn_token_outbounds, normalize_fptn_token_input, parse_proxy_uri,
+    normalize_fptn_token_input, parse_proxy_uri,
 };
 use crate::core_mgr::CoreManager;
 #[cfg(feature = "server-inbounds")]
@@ -459,7 +459,7 @@ fn dispatch_menu_servers<'a>(
             Some(Box::pin(render_server_clients(state, srv_id, page, None)))
         }
         "srv_client_tog" => {
-            let (srv_id, client_key) = split_id_last(arg);
+            let (srv_id, client_key) = split_pair(arg);
             Some(Box::pin(handle_srv_client_toggle(
                 srv_id, client_key, state, core,
             )))
@@ -505,12 +505,15 @@ fn dispatch_menu_lan<'a>(
 ) -> Option<BoxBotFuture<'a>> {
     match cmd {
         "/devices" | "/clients" => Some(Box::pin(render_devices_list(state, 0, None))),
-        "/wol" => Some(Box::pin(handle_wol_command(arg.trim(), state, core))),
+        "/wol" | "wol_menu" => Some(Box::pin(handle_wol_command(arg.trim(), state, core))),
         "dev_list" => {
             let page = parse_usize_or(arg, 0);
             Some(Box::pin(render_devices_list(state, page, None)))
         }
-        "dev_view" => Some(Box::pin(render_device_view(state, arg.trim(), None))),
+        "dev_view" => {
+            let (dev_key, sec_page) = split_id_page(arg);
+            Some(Box::pin(render_device_view(state, dev_key, sec_page, None)))
+        }
         "dev_sec" => {
             let (dev_key, sec_arg) = split_pair(arg);
             Some(Box::pin(handle_dev_section(dev_key, sec_arg, state, core)))
@@ -882,14 +885,6 @@ fn split_pair(arg: &str) -> (&str, &str) {
     }
 }
 
-#[cfg(feature = "server-inbounds")]
-fn split_id_last(arg: &str) -> (&str, &str) {
-    match arg.trim().rsplit_once(char::is_whitespace) {
-        Some((a, b)) => (a.trim(), b.trim()),
-        None => (arg.trim(), ""),
-    }
-}
-
 fn split_id_page(arg: &str) -> (&str, usize) {
     let trimmed = arg.trim();
     if let Some((head, tail)) = trimmed.rsplit_once(char::is_whitespace)
@@ -1133,6 +1128,7 @@ async fn render_help(state: &Arc<AppState>) -> BotReply {
     let text = if ru {
         "<b>Справка по командам Tachyon</b>\n\n\
          <b>Система и мониторинг:</b>\n\
+         /help — справка по командам бота\n\
          /start, /menu — главная панель управления\n\
          /status, /core — состояние ядра, CPU, RAM и трафика\n\
          /connections — активные сетевые сессии\n\
@@ -1140,7 +1136,8 @@ async fn render_help(state: &Arc<AppState>) -> BotReply {
          /qos — статус SQM и лимиты устройств\n\
          /routers — флот управляемых роутеров\n\
          /report — сводный отчёт по роутеру\n\
-         /restart — переприменить конфигурацию\n\n\
+         /start_core, /stop_core, /restart — запуск, остановка и перезапуск ядра\n\
+         /trim_ram, /close_conns — сжатие RAM ядра и сброс сессий\n\n\
          <b>Маршрутизация, серверы и LAN:</b>\n\
          /sections — секции маршрутизации и выбор узлов\n\
          /profile — сценарии маршрутизации\n\
@@ -1161,6 +1158,7 @@ async fn render_help(state: &Arc<AppState>) -> BotReply {
     } else {
         "<b>Tachyon Bot Command Reference</b>\n\n\
          <b>System & Monitoring:</b>\n\
+         /help — bot command reference\n\
          /start, /menu — main control panel\n\
          /status, /core — core, CPU, RAM and traffic stats\n\
          /connections — live connections list\n\
@@ -1168,7 +1166,8 @@ async fn render_help(state: &Arc<AppState>) -> BotReply {
          /qos — SQM and per-device bandwidth limits\n\
          /routers — managed router fleet\n\
          /report — router status summary report\n\
-         /restart — apply and reload configuration\n\n\
+         /start_core, /stop_core, /restart — start, stop and reload core\n\
+         /trim_ram, /close_conns — trim core RAM and close connections\n\n\
          <b>Routing, Servers & LAN:</b>\n\
          /sections — routing sections and node selection\n\
          /profile — routing profiles\n\
@@ -1406,8 +1405,9 @@ async fn render_connections_view(
                 format!("{host}:{port}")
             };
             lines.push(format!(
-                "• <code>{}</code> ({net}) -> <b>{}</b> | {} / {}",
+                "• <code>{}</code> ({}) -> <b>{}</b> | {} / {}",
                 escape_html(&truncate_label(&target, 32)),
+                escape_html(net),
                 escape_html(&truncate_label(&chain_disp, 18)),
                 fmt_bytes(ul),
                 fmt_bytes(dl)
@@ -1691,6 +1691,13 @@ async fn render_qos_view(state: &Arc<AppState>, notice: Option<String>) -> BotRe
                 fmt_bps(dev.limit_down_bps)
             ));
         }
+        if limited.len() > 12 {
+            lines.push(format!(
+                "... +{} {}",
+                limited.len() - 12,
+                tr(ru, "ещё", "more")
+            ));
+        }
     }
     let kb = inline_kb(vec![
         vec![cb_btn(
@@ -1761,7 +1768,7 @@ pub(crate) async fn render_profile_view(state: &Arc<AppState>) -> BotReply {
         cb_btn(
             &format!(
                 "{}{}",
-                if is_auto { "* " } else { "" },
+                if is_auto { "[*] " } else { "" },
                 tr(ru, "Авто", "Auto")
             ),
             "profile:set:auto",
@@ -1770,7 +1777,7 @@ pub(crate) async fn render_profile_view(state: &Arc<AppState>) -> BotReply {
             &format!(
                 "{}{}",
                 if !is_auto && active == "rule" {
-                    "* "
+                    "[*] "
                 } else {
                     ""
                 },
@@ -1781,7 +1788,7 @@ pub(crate) async fn render_profile_view(state: &Arc<AppState>) -> BotReply {
     ]];
     for p in profiles.into_iter().filter(|p| p.enabled) {
         let mark = if !is_auto && active.eq_ignore_ascii_case(&p.id) {
-            "* "
+            "[*] "
         } else {
             ""
         };
@@ -1800,11 +1807,9 @@ async fn handle_profile_set(
     core: &Arc<CoreManager>,
 ) -> BotReply {
     if target.eq_ignore_ascii_case("auto") {
-        {
-            let mut d = state.data.write().await;
-            d.settings.routing_profile_mode = "auto".to_string();
-        }
-        let _ = state.save().await;
+        let mut candidate = Box::new(state.data.read().await.clone());
+        candidate.settings.routing_profile_mode = "auto".to_string();
+        let _ = commit_and_sync_tg_tx_boxed(state, candidate).await;
         let _ =
             crate::routing_profiles::evaluate_and_apply_auto_profile(core, "tg_auto", None, None)
                 .await;
@@ -1933,7 +1938,11 @@ async fn handle_sys_toggle(
             escape_html(&e.to_string())
         ),
     };
-    render_system_status(state, Some(note)).await
+    match field {
+        "wd" => render_watchdog_view(state, Some(note)).await,
+        "sqm" => render_qos_view(state, Some(note)).await,
+        _ => render_system_status(state, Some(note)).await,
+    }
 }
 
 async fn render_system_status(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
@@ -2285,8 +2294,12 @@ fn render_section_view_inner(
         );
         if let Some(ov) = overrides.into_iter().find(|o| o.section_id == sec.id) {
             active_tag = ov.target_tag.clone();
-            let mins = (ov.remaining_secs.max(0) + 59) / 60;
-            temp_override_note = Some(format!("⏳ временно ~{} мин", mins.max(1)));
+            let mins = ((ov.remaining_secs.max(0) + 59) / 60).max(1);
+            temp_override_note = Some(if ru {
+                format!("[!] временно ~{mins} мин")
+            } else {
+                format!("[!] temporary ~{mins} min")
+            });
         }
     }
     if active_tag.is_empty()
@@ -2571,7 +2584,7 @@ async fn render_section_modes(state: &Arc<AppState>, sec_id: &str) -> BotReply {
             .iter()
             .map(|&mode| {
                 let mark = if sec.connection_type == mode {
-                    "* "
+                    "[*] "
                 } else {
                     ""
                 };
@@ -2924,7 +2937,29 @@ async fn handle_sec_pick(
         }
         Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
     };
-    render_section_nodes(state, core, sec_id, 0, Some(note)).await
+    let page = {
+        let d_snap = state.data.read().await.clone();
+        let core_running = state.live.read().await.core_running;
+        let clash_proxies = if core_running {
+            Box::pin(core.clash_request("GET", "/proxies", None))
+                .await
+                .ok()
+        } else {
+            None
+        };
+        d_snap
+            .sections
+            .iter()
+            .find(|s| s.id == sec_id)
+            .and_then(|sec| {
+                resolve_section_outbounds(&d_snap, sec, clash_proxies.as_ref())
+                    .iter()
+                    .position(|t| t == tag)
+            })
+            .map(|i| i / PER_PAGE)
+            .unwrap_or(0)
+    };
+    render_section_nodes(state, core, sec_id, page, Some(note)).await
 }
 
 async fn render_section_desyncs(state: &Arc<AppState>, sec_id: &str) -> BotReply {
@@ -3091,6 +3126,21 @@ async fn handle_sec_cond_toggle(
     };
     cond.enabled = !cond.enabled;
     let enabled_now = cond.enabled;
+    let page = {
+        let d_snap = state.data.read().await;
+        d_snap
+            .sections
+            .iter()
+            .find(|s| s.id == sec_id)
+            .and_then(|sec| {
+                sec.condition_refs
+                    .iter()
+                    .filter(|cid| d_snap.conditions.iter().any(|c| &c.id == *cid))
+                    .position(|cid| cid == cond_id)
+            })
+            .map(|i| i / PER_PAGE)
+            .unwrap_or(0)
+    };
     let note = match commit_and_reload(state, core, candidate).await {
         Ok(()) => format!(
             "[OK] {} -> {}",
@@ -3099,7 +3149,7 @@ async fn handle_sec_cond_toggle(
         ),
         Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
     };
-    render_section_conditions(state, sec_id, 0, Some(note)).await
+    render_section_conditions(state, sec_id, page, Some(note)).await
 }
 
 async fn render_section_lists(
@@ -3231,11 +3281,29 @@ async fn handle_sec_list_toggle(
         ),
         Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
     };
-    let page = COMMUNITY_LIST_CATALOG
-        .iter()
-        .position(|&x| x == clean)
-        .map(|i| i / LISTS_PER_PAGE)
-        .unwrap_or(0);
+    let page = {
+        let d_snap = state.data.read().await;
+        let active_lists = d_snap
+            .sections
+            .iter()
+            .find(|s| s.id == sec_id)
+            .map(|sec| collect_section_lists(&d_snap, sec))
+            .unwrap_or_default();
+        let mut catalog: Vec<String> = COMMUNITY_LIST_CATALOG
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        for existing in &active_lists {
+            if !catalog.contains(existing) {
+                catalog.push(existing.clone());
+            }
+        }
+        catalog
+            .iter()
+            .position(|x| x == &clean)
+            .map(|i| i / LISTS_PER_PAGE)
+            .unwrap_or(0)
+    };
     render_section_lists(state, sec_id, page, Some(note)).await
 }
 
@@ -3677,13 +3745,18 @@ async fn handle_section_ping(
     let Some(sec) = d.sections.iter().find(|s| s.id == sec_id) else {
         return render_sections_list(state, 0, None).await;
     };
-    let clash_proxies = if live.core_running {
-        Box::pin(core.clash_request("GET", "/proxies", None))
-            .await
-            .ok()
-    } else {
-        None
-    };
+    if !live.core_running {
+        let note = tr(
+            ru,
+            "[ERR] Ядро tachyon-core остановлено: замер RTT недоступен.",
+            "[ERR] tachyon-core is stopped: cannot measure node RTT.",
+        )
+        .to_string();
+        return render_section_nodes(state, core, sec_id, 0, Some(note)).await;
+    }
+    let clash_proxies = Box::pin(core.clash_request("GET", "/proxies", None))
+        .await
+        .ok();
     let outbounds = resolve_section_outbounds(&d, sec, clash_proxies.as_ref());
     let probe_tags: Vec<String> = outbounds
         .into_iter()
@@ -3696,23 +3769,14 @@ async fn handle_section_ping(
         .filter(|t| results.get(*t).is_some_and(|&ms| ms > 0))
         .count();
     let timed_out = total.saturating_sub(ok);
-    let note = if !live.core_running {
-        tr(
-            ru,
-            "[!] Ядро остановлено: замер RTT недоступен.",
-            "[!] Core stopped: cannot measure node RTT.",
-        )
-        .to_string()
-    } else {
-        format!(
-            "[OK] {}: {}/{} ({}: {})",
-            tr(ru, "Ping секции", "Section Ping"),
-            ok,
-            total,
-            tr(ru, "таймаут", "timeout"),
-            timed_out
-        )
-    };
+    let note = format!(
+        "[OK] {}: {}/{} ({}: {})",
+        tr(ru, "Ping секции", "Section Ping"),
+        ok,
+        total,
+        tr(ru, "таймаут", "timeout"),
+        timed_out
+    );
     render_section_nodes(state, core, sec_id, 0, Some(note)).await
 }
 
@@ -4017,11 +4081,7 @@ async fn render_sources_list(
             } else {
                 src.name.trim()
             };
-            let nodes_cnt = if !src.cached_nodes.is_empty() {
-                src.cached_nodes.len()
-            } else {
-                src.proxy_links.len()
-            };
+            let nodes_cnt = collect_source_node_tags(src).len();
             let quota_str = if src.sub_total_bytes > 0 {
                 let used = src.sub_upload_bytes.saturating_add(src.sub_download_bytes);
                 format!(" | {}/{}", fmt_bytes(used), fmt_bytes(src.sub_total_bytes))
@@ -4071,37 +4131,32 @@ async fn render_sources_list(
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
 }
 
+fn collect_source_node_tags(src: &crate::store::OutboundSource) -> Vec<String> {
+    let mut tags: Vec<String> = src.cached_nodes.iter().map(|n| n.tag.clone()).collect();
+    for (idx, link) in src.proxy_links.iter().enumerate() {
+        if let Some(n) = parse_proxy_uri(link, idx)
+            && !tags.contains(&n.tag)
+        {
+            tags.push(n.tag);
+        }
+    }
+    for (tag, out_val, visible) in crate::config_gen::build_source_outbounds(src) {
+        if visible
+            && out_val.get("type").and_then(Value::as_str) != Some("urltest")
+            && !tags.contains(&tag)
+        {
+            tags.push(tag);
+        }
+    }
+    tags
+}
+
 fn collect_all_source_node_tags(d: &RouterStoreData) -> Vec<String> {
     let mut tags = Vec::new();
     for src in &d.outbound_sources {
-        for n in &src.cached_nodes {
-            if !tags.contains(&n.tag) {
-                tags.push(n.tag.clone());
-            }
-        }
-        for (idx, link) in src.proxy_links.iter().enumerate() {
-            if let Some(n) = parse_proxy_uri(link, idx)
-                && !tags.contains(&n.tag)
-            {
-                tags.push(n.tag);
-            }
-        }
-        if src.source_type == "fptn" && !src.fptn_access_token.trim().is_empty() {
-            let sni_val = if !src.fptn_sni.trim().is_empty() {
-                src.fptn_sni.trim()
-            } else {
-                src.sni.trim()
-            };
-            for (tag, _) in expand_fptn_token_outbounds(
-                &format!("fptn-{}", src.id),
-                &src.fptn_access_token,
-                sni_val,
-                src.fptn_bypass_method.trim(),
-                src.fptn_preferred_server.trim(),
-            ) {
-                if !tags.contains(&tag) {
-                    tags.push(tag);
-                }
+        for tag in collect_source_node_tags(src) {
+            if !tags.contains(&tag) {
+                tags.push(tag);
             }
         }
     }
@@ -4196,32 +4251,7 @@ async fn render_source_view(
         lines.push(format!("FPTN Token: {token_state}"));
     }
 
-    let mut src_nodes: Vec<String> = src.cached_nodes.iter().map(|n| n.tag.clone()).collect();
-    for (idx, link) in src.proxy_links.iter().enumerate() {
-        if let Some(n) = parse_proxy_uri(link, idx)
-            && !src_nodes.contains(&n.tag)
-        {
-            src_nodes.push(n.tag);
-        }
-    }
-    if src.source_type == "fptn" && !src.fptn_access_token.trim().is_empty() {
-        let sni_val = if !src.fptn_sni.trim().is_empty() {
-            src.fptn_sni.trim()
-        } else {
-            src.sni.trim()
-        };
-        for (tag, _) in expand_fptn_token_outbounds(
-            &format!("fptn-{}", src.id),
-            &src.fptn_access_token,
-            sni_val,
-            src.fptn_bypass_method.trim(),
-            src.fptn_preferred_server.trim(),
-        ) {
-            if !src_nodes.contains(&tag) {
-                src_nodes.push(tag);
-            }
-        }
-    }
+    let src_nodes = collect_source_node_tags(src);
 
     let all_tags = collect_all_source_node_tags(&d);
     let mut rows = Vec::new();
@@ -4566,22 +4596,7 @@ async fn handle_src_ping_one(
     let Some(src) = d.outbound_sources.iter().find(|s| s.id == src_id) else {
         return render_sources_list(state, 0, None).await;
     };
-    let mut tags: Vec<String> = src.cached_nodes.iter().map(|n| n.tag.clone()).collect();
-    for (idx, link) in src.proxy_links.iter().enumerate() {
-        if let Some(n) = parse_proxy_uri(link, idx)
-            && !tags.contains(&n.tag)
-        {
-            tags.push(n.tag);
-        }
-    }
-    for (t, out_val, visible) in crate::config_gen::build_source_outbounds(src) {
-        if visible
-            && out_val.get("type").and_then(Value::as_str) != Some("urltest")
-            && !tags.contains(&t)
-        {
-            tags.push(t);
-        }
-    }
+    let tags = collect_source_node_tags(src);
     let results = if core_running {
         Box::pin(core.probe_nodes_rtt_list(&tags)).await
     } else {
@@ -5807,6 +5822,7 @@ async fn render_devices_list(
 async fn render_device_view(
     state: &Arc<AppState>,
     dev_key: &str,
+    sec_page: usize,
     notice: Option<String>,
 ) -> BotReply {
     state.touch_telemetry_access();
@@ -5877,12 +5893,16 @@ async fn render_device_view(
     ));
 
     let mut rows = Vec::new();
-    let sec_buttons: Vec<Value> = d
-        .sections
+    let (safe_sec_page, total_sec_pages, sec_start, sec_end) =
+        paginate(d.sections.len(), sec_page, 6);
+    let sec_buttons: Vec<Value> = d.sections[sec_start..sec_end]
         .iter()
-        .take(6)
         .map(|s| {
-            let mark = if dev.routed_section == s.id { "* " } else { "" };
+            let mark = if dev.routed_section == s.id {
+                "[*] "
+            } else {
+                ""
+            };
             cb_btn(
                 &format!("{mark}{}", truncate_label(section_display_name(s), 16)),
                 &format!("dev_sec {stable_key} {}", s.id),
@@ -5892,6 +5912,12 @@ async fn render_device_view(
     for chunk in sec_buttons.chunks(2) {
         rows.push(chunk.to_vec());
     }
+    add_pagination_row(
+        &mut rows,
+        &format!("dev_view {stable_key}"),
+        safe_sec_page,
+        total_sec_pages,
+    );
 
     rows.push(vec![
         cb_btn(
@@ -5976,16 +6002,27 @@ async fn handle_dev_section(
         return render_device_view(
             state,
             &stable_key,
+            0,
             Some(tr(ru, "[ERR] Секция не найдена", "[ERR] Section not found").to_string()),
         )
         .await;
     };
 
+    let sec_page = if sec_arg == "clear" || sec_arg == "exclude" || sec_arg.is_empty() {
+        0
+    } else {
+        candidate
+            .sections
+            .iter()
+            .position(|s| s.id == sec_arg)
+            .map(|i| i / 6)
+            .unwrap_or(0)
+    };
     let note = match commit_and_reload(state, core, candidate).await {
         Ok(()) => format!("[OK] {action_desc}"),
         Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
     };
-    render_device_view(state, &stable_key, Some(note)).await
+    render_device_view(state, &stable_key, sec_page, Some(note)).await
 }
 
 async fn handle_dev_block(
@@ -6047,7 +6084,7 @@ async fn handle_dev_block(
         ),
         Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
     };
-    render_device_view(state, &stable_key, Some(note)).await
+    render_device_view(state, &stable_key, 0, Some(note)).await
 }
 
 async fn handle_dev_wol(dev_key: &str, state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
@@ -6069,6 +6106,7 @@ async fn handle_dev_wol(dev_key: &str, state: &Arc<AppState>, core: &Arc<CoreMan
         return render_device_view(
             state,
             &stable_key,
+            0,
             Some(
                 tr(
                     ru,
@@ -6093,7 +6131,7 @@ async fn handle_dev_wol(dev_key: &str, state: &Arc<AppState>, core: &Arc<CoreMan
         ),
         Err(e) => format!("[ERR] WoL: {}", escape_html(&e.to_string())),
     };
-    render_device_view(state, &stable_key, Some(note)).await
+    render_device_view(state, &stable_key, 0, Some(note)).await
 }
 
 async fn handle_wol_command(arg: &str, state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
@@ -6102,18 +6140,25 @@ async fn handle_wol_command(arg: &str, state: &Arc<AppState>, core: &Arc<CoreMan
     let ru = is_ru(&d);
     let devices = collect_devices(&d, &live);
 
-    if !arg.is_empty() {
+    let trimmed = arg.trim();
+    let page_req = if trimmed.is_empty() {
+        Some(0usize)
+    } else {
+        trimmed.parse::<usize>().ok()
+    };
+
+    if page_req.is_none() {
         if let Some((idx, dev)) = devices.iter().enumerate().find(|(_, dev)| {
-            dev.mac.eq_ignore_ascii_case(arg)
-                || dev.ip == arg
-                || dev.hostname.eq_ignore_ascii_case(arg)
-                || dev.custom_name.eq_ignore_ascii_case(arg)
+            dev.mac.eq_ignore_ascii_case(trimmed)
+                || dev.ip == trimmed
+                || dev.hostname.eq_ignore_ascii_case(trimmed)
+                || dev.custom_name.eq_ignore_ascii_case(trimmed)
         }) {
             let key = device_callback_key(dev, idx);
             return handle_dev_wol(&key, state, core).await;
         }
-        let msg = match Box::pin(core.send_wake_on_lan(arg, "br-lan")).await {
-            Ok(()) => format!("[OK] WoL -> <code>{}</code>", escape_html(arg)),
+        let msg = match Box::pin(core.send_wake_on_lan(trimmed, "br-lan")).await {
+            Ok(()) => format!("[OK] WoL -> <code>{}</code>", escape_html(trimmed)),
             Err(e) => format!("[ERR] WoL: {}", escape_html(&e.to_string())),
         };
         return BotReply::with_kb(
@@ -6125,33 +6170,38 @@ async fn handle_wol_command(arg: &str, state: &Arc<AppState>, core: &Arc<CoreMan
         );
     }
 
-    let mut lines = vec![format!(
-        "<b>Wake-on-LAN</b>\n{}",
-        tr(
-            ru,
-            "Выберите устройство или введите <code>/wol AA:BB:CC:DD:EE:FF</code>:",
-            "Select a device or send <code>/wol AA:BB:CC:DD:EE:FF</code>:"
+    let mac_devices: Vec<(usize, &LanDevice)> = devices
+        .iter()
+        .enumerate()
+        .filter(|(_, dev)| !dev.mac.trim().is_empty())
+        .collect();
+    let (safe_page, total_pages, start, end) =
+        paginate(mac_devices.len(), page_req.unwrap_or(0), PER_PAGE);
+    let title = if total_pages > 1 {
+        format!(
+            "<b>Wake-on-LAN ({}) [{}/{}]</b>\n{}",
+            mac_devices.len(),
+            safe_page + 1,
+            total_pages,
+            tr(
+                ru,
+                "Выберите устройство или введите <code>/wol AA:BB:CC:DD:EE:FF</code>:",
+                "Select a device or send <code>/wol AA:BB:CC:DD:EE:FF</code>:"
+            )
         )
-    )];
+    } else {
+        format!(
+            "<b>Wake-on-LAN</b>\n{}",
+            tr(
+                ru,
+                "Выберите устройство или введите <code>/wol AA:BB:CC:DD:EE:FF</code>:",
+                "Select a device or send <code>/wol AA:BB:CC:DD:EE:FF</code>:"
+            )
+        )
+    };
+    let mut lines = vec![title];
     let mut rows = Vec::new();
-    for (idx, dev) in devices.iter().enumerate() {
-        if dev.mac.is_empty() || rows.len() >= PER_PAGE {
-            continue;
-        }
-        let name = device_display_name(dev);
-        lines.push(format!(
-            "- <b>{}</b>: <code>{}</code> (<code>{}</code>)",
-            escape_html(name),
-            escape_html(&dev.mac),
-            escape_html(&dev.ip)
-        ));
-        let dev_key = device_callback_key(dev, idx);
-        rows.push(vec![cb_btn(
-            &format!("WoL: {} ({})", truncate_label(name, 16), dev.mac),
-            &format!("dev_wol {dev_key}"),
-        )]);
-    }
-    if rows.is_empty() {
+    if mac_devices.is_empty() {
         lines.push(
             tr(
                 ru,
@@ -6160,6 +6210,22 @@ async fn handle_wol_command(arg: &str, state: &Arc<AppState>, core: &Arc<CoreMan
             )
             .to_string(),
         );
+    } else {
+        for &(idx, dev) in &mac_devices[start..end] {
+            let name = device_display_name(dev);
+            lines.push(format!(
+                "- <b>{}</b>: <code>{}</code> (<code>{}</code>)",
+                escape_html(name),
+                escape_html(&dev.mac),
+                escape_html(&dev.ip)
+            ));
+            let dev_key = device_callback_key(dev, idx);
+            rows.push(vec![cb_btn(
+                &format!("WoL: {} ({})", truncate_label(name, 16), dev.mac),
+                &format!("dev_wol {dev_key}"),
+            )]);
+        }
+        add_pagination_row(&mut rows, "wol_menu", safe_page, total_pages);
     }
     rows.push(vec![
         cb_btn(tr(ru, "Все устройства", "All Devices"), "dev_list 0"),
@@ -6261,6 +6327,12 @@ async fn handle_parental_toggle(
     };
     prof.enabled = !prof.enabled;
     let enabled_now = prof.enabled;
+    let page = candidate
+        .profiles
+        .iter()
+        .position(|p| p.id == prof_id)
+        .map(|i| i / PER_PAGE)
+        .unwrap_or(0);
     let note = match commit_and_reload(state, core, candidate).await {
         Ok(()) => format!(
             "[OK] {} -> {}",
@@ -6269,7 +6341,7 @@ async fn handle_parental_toggle(
         ),
         Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
     };
-    render_parental_list(state, 0, Some(note)).await
+    render_parental_list(state, page, Some(note)).await
 }
 
 #[cfg(feature = "parental")]

@@ -16348,12 +16348,10 @@ async fn execute_cli_part_routes_state(
 
                 match tg_action {
                     "telegram_status" => {
-                        if crate::tg_bot::is_bot_effectively_running(d) {
-                            return (
-                                0,
-                                format!("running (pid {})\n", std::process::id()),
-                                String::new(),
-                            );
+                        if crate::tg_bot::is_bot_effectively_running(d)
+                            && let Some(pid) = crate::tg_bot::read_live_bot_pid()
+                        {
+                            return (0, format!("running (pid {pid})\n"), String::new());
                         }
                         return (0, "stopped\n".to_string(), String::new());
                     }
@@ -16425,10 +16423,25 @@ async fn execute_cli_part_routes_state(
                             let run = crate::tg_bot::is_bot_effectively_running(&effective);
                             let cfgd = !effective.telegram.bot_token.trim().is_empty()
                                 && !effective.telegram.admin_ids.is_empty();
-                            let _ = Box::pin(transaction::commit_transaction_boxed(
+                            if let Err(e) = Box::pin(transaction::commit_transaction_boxed(
                                 state, effective, "save",
                             ))
-                            .await;
+                            .await
+                            {
+                                return (
+                                    1,
+                                    format!(
+                                        "{}\n",
+                                        serde_json::to_string(&json!({
+                                            "success": false,
+                                            "ok": false,
+                                            "error": format!("{e}"),
+                                        }))
+                                        .unwrap_or_default()
+                                    ),
+                                    String::new(),
+                                );
+                            }
                             sync_telegram_section_to_json(&tg_copy);
                             (run, cfgd)
                         } else {

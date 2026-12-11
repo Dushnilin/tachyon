@@ -3686,12 +3686,13 @@ async fn dispatch_api(
             }
             #[cfg(feature = "tg-bot")]
             {
-                let Ok(mut tg) = serde_json::from_slice::<TgBotConfig>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid telegram config"}))
-                        .await;
-                };
-                tg.admin_ids = crate::store::dedup_admin_ids(tg.admin_ids);
                 let mut candidate = state.data.read().await.clone();
+                let tg = match prepare_telegram_save_config(&candidate.telegram, body) {
+                    Ok(cfg) => cfg,
+                    Err(msg) => {
+                        return send_json(stream, 400, &json!({"ok": false, "error": msg})).await;
+                    }
+                };
                 let proxy_changed =
                     candidate.telegram.bot_proxy_section.trim() != tg.bot_proxy_section.trim();
                 candidate.telegram = tg;
@@ -7182,6 +7183,47 @@ fn apply_section_save_payload(
     Ok(sec)
 }
 
+#[cfg(feature = "tg-bot")]
+fn prepare_telegram_save_config(prev: &TgBotConfig, body: &[u8]) -> Result<TgBotConfig, String> {
+    let mut tg = serde_json::from_slice::<TgBotConfig>(body)
+        .map_err(|_| "invalid telegram config".to_string())?;
+    if (!tg.quiet_hours_start.trim().is_empty() || tg.quiet_hours_enabled)
+        && tg_bot::parse_hhmm(&tg.quiet_hours_start).is_none()
+    {
+        return Err("invalid quiet_hours_start (expected HH:MM)".to_string());
+    }
+    if (!tg.quiet_hours_end.trim().is_empty() || tg.quiet_hours_enabled)
+        && tg_bot::parse_hhmm(&tg.quiet_hours_end).is_none()
+    {
+        return Err("invalid quiet_hours_end (expected HH:MM)".to_string());
+    }
+    tg.fallback_socks =
+        tg_bot::validate_fallback_socks(&tg.fallback_socks).map_err(str::to_string)?;
+    tg.admin_ids = crate::store::dedup_admin_ids(tg.admin_ids);
+    if tg.bot_token.trim() == "[REDACTED]" {
+        tg.bot_token = prev.bot_token.clone();
+    }
+    if tg.webhook_secret.trim() == "[REDACTED]" {
+        tg.webhook_secret = prev.webhook_secret.clone();
+    }
+    for mr in &mut tg.managed_routers {
+        if mr.api_token.trim() == "[REDACTED]" {
+            let preserved = prev
+                .managed_routers
+                .iter()
+                .find(|old| {
+                    (!mr.id.trim().is_empty() && old.id == mr.id)
+                        || (!mr.url.trim().is_empty()
+                            && old.url.trim().eq_ignore_ascii_case(mr.url.trim()))
+                })
+                .map(|old| old.api_token.clone())
+                .unwrap_or_default();
+            mr.api_token = preserved;
+        }
+    }
+    Ok(tg)
+}
+
 #[cfg(feature = "parental")]
 fn apply_guest_mode_save_payload(
     current: &GuestModeConfig,
@@ -9205,6 +9247,59 @@ mod tests {
             base.server_subscription_token
         );
         assert_eq!(updated.ai_doctor_api_key, "keep-me");
+    }
+
+    #[cfg(feature = "tg-bot")]
+    #[test]
+    fn test_telegram_save_preserves_redacted_secrets_and_validates_fields() {
+        let prev = TgBotConfig {
+            bot_token: "123456:real-bot-secret".to_string(),
+            webhook_secret: "wh-real-secret".to_string(),
+            managed_routers: vec![crate::store::ManagedRouter {
+                id: "r1".to_string(),
+                name: "Main".to_string(),
+                url: "http://192.168.1.2:1680".to_string(),
+                api_token: "router-real-tok".to_string(),
+                enabled: true,
+            }],
+            ..Default::default()
+        };
+
+        let payload = json!({
+            "enabled": true,
+            "bot_token": "[REDACTED]",
+            "webhook_secret": "[REDACTED]",
+            "admin_ids": [101, 101, 0, 202],
+            "quiet_hours_enabled": true,
+            "quiet_hours_start": "23:00",
+            "quiet_hours_end": "07:30",
+            "fallback_socks": "socks5h://user:pass@10.0.0.2:1080",
+            "managed_routers": [{
+                "id": "r1",
+                "name": "Main",
+                "url": "http://192.168.1.2:1680",
+                "api_token": "[REDACTED]",
+                "enabled": true
+            }]
+        });
+        let saved = prepare_telegram_save_config(&prev, payload.to_string().as_bytes())
+            .expect("valid redacted save succeeds");
+        assert_eq!(saved.bot_token, "123456:real-bot-secret");
+        assert_eq!(saved.webhook_secret, "wh-real-secret");
+        assert_eq!(saved.admin_ids, vec![101, 202]);
+        assert_eq!(saved.managed_routers[0].api_token, "router-real-tok");
+
+        let bad_quiet = json!({
+            "quiet_hours_enabled": true,
+            "quiet_hours_start": "25:99",
+            "quiet_hours_end": "07:00"
+        });
+        assert!(prepare_telegram_save_config(&prev, bad_quiet.to_string().as_bytes()).is_err());
+
+        let bad_socks = json!({
+            "fallback_socks": "127.0.0.1:0\nbad"
+        });
+        assert!(prepare_telegram_save_config(&prev, bad_socks.to_string().as_bytes()).is_err());
     }
 
     #[test]
