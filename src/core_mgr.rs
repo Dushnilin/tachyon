@@ -3296,7 +3296,13 @@ impl CoreManager {
             None
         };
         let _ = boxed_fut(|| self.refresh_core_version()).await;
-        let nft_ok = net_stack::check_nft_table_active().await;
+        if store_snapshot.settings.proxy_mode == "ebpf" {
+            let _ = self
+                .sync_ebpf_policy_live(&store_snapshot, post_net_wan6.wan6_available)
+                .await;
+        }
+        let nft_ok =
+            net_stack::check_nft_table_active_for_mode(&store_snapshot.settings.proxy_mode).await;
 
         {
             let mut live = self.state.live.write().await;
@@ -4035,6 +4041,12 @@ impl CoreManager {
             // Release reload_lock before falling back to start() to avoid self-deadlock.
             drop(reload_guard);
             return self.start_boxed().await;
+        }
+        if store_snapshot.settings.proxy_mode == "ebpf" {
+            let wan6 = crate::store::probe_wan6_runtime_state();
+            let _ = self
+                .sync_ebpf_policy_live(&store_snapshot, wan6.wan6_available)
+                .await;
         }
         Self::invalidate_clash_cred_cache();
         let post_applied_digest = self
@@ -5697,6 +5709,21 @@ impl CoreManager {
             }
             Ok(result)
         }
+    }
+
+    /// Push the current store's compiled eBPF TC policy straight into `tachyon-core`
+    /// BPF maps in RAM via `PUT /tachyon/ebpf/policy` without regenerating nftables.
+    pub async fn sync_ebpf_policy_live(
+        &self,
+        store: &crate::store::RouterStoreData,
+        wan6_available: bool,
+    ) -> anyhow::Result<Value> {
+        let ipv6_active =
+            crate::store::resolve_effective_ipv6_state(&store.settings, wan6_available).is_active();
+        let policy = net_stack::build_ebpf_policy_json(store, ipv6_active);
+        let body = serde_json::to_string(&policy)?;
+        self.clash_request("PUT", "/tachyon/ebpf/policy", Some(&body))
+            .await
     }
 
     /// Resolve live Clash API endpoint `(host:port, secret)` from runtime config or store settings.

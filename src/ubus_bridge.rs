@@ -12956,7 +12956,10 @@ async fn execute_cli_part_early(
                 crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
             let nft_installed =
                 Path::new("/usr/sbin/nft").exists() || Path::new("/sbin/nft").exists();
-            if d.settings.proxy_mode == "tun" || d.settings.proxy_mode == "socks" {
+            if d.settings.proxy_mode == "tun"
+                || d.settings.proxy_mode == "socks"
+                || (d.settings.proxy_mode == "ebpf" && net_stack::probe_ebpf_tc_support().supported)
+            {
                 json!({
                     "not_applicable": 1,
                     "installed": if use_iptables { true } else { nft_installed || table_active },

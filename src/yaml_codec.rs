@@ -3018,6 +3018,81 @@ mod tests {
     }
 
     #[test]
+    fn compiled_ebpf_store_yaml_v1_roundtrips_and_passes_real_core_check() {
+        let mut ebpf_store = crate::store::RouterStoreData::default();
+        ebpf_store.settings.proxy_mode = "ebpf".to_string();
+        ebpf_store.settings.ebpf_auto_fallback_tproxy = false;
+        ebpf_store.settings.ebpf_interfaces = vec!["br-lan".to_string()];
+        ebpf_store.settings.ebpf_stats_enabled = true;
+        ebpf_store.settings.ebpf_dscp_enabled = true;
+        ebpf_store.settings.ebpf_default_dscp = "cs0".to_string();
+        ebpf_store.settings.ebpf_dscp_rules = vec![crate::store::EbpfDscpRule {
+            protocol: "udp".to_string(),
+            port: Some(3074),
+            port_range: None,
+            cidr: None,
+            action: None,
+            dscp: Some("ef".to_string()),
+        }];
+
+        let ir = crate::config_gen::compile_core_config(&ebpf_store)
+            .expect("ebpf compile_core_config must succeed");
+        let v1 = migrate_legacy_json_to_tachyon_v1(&ir);
+        let listeners = v1
+            .get("listeners")
+            .and_then(Value::as_array)
+            .expect("ebpf v1 listeners");
+        let ebpf_listener = listeners
+            .iter()
+            .find(|l| l.get("type").and_then(Value::as_str) == Some("ebpf"))
+            .expect("ebpf listener in tachyon/v1");
+        assert_eq!(
+            ebpf_listener.get("id").and_then(Value::as_str),
+            Some("ebpf-in")
+        );
+        assert_eq!(
+            ebpf_listener.get("dscp_enabled").and_then(Value::as_bool),
+            Some(true)
+        );
+
+        let yaml_text = to_yaml_string(&v1);
+        let reparsed = parse_yaml(&yaml_text).expect("ebpf YAML parse");
+        assert_eq!(reparsed, v1, "ebpf YAML v1 roundtrip mismatch");
+
+        let unified_val = Value::Object(crate::store::build_unified_tachyon_yaml_map(&ebpf_store));
+        let unified_yaml = to_yaml_string(&unified_val);
+        let reparsed_unified = parse_yaml(&unified_yaml).expect("ebpf unified YAML parse");
+        assert_eq!(
+            reparsed_unified, unified_val,
+            "ebpf unified YAML v1 roundtrip mismatch"
+        );
+
+        if let Some(bin) = std::env::var_os("TACHYON_CORE_BIN").map(std::path::PathBuf::from) {
+            let tmp_dir =
+                std::env::temp_dir().join(format!("tachyon_ebpf_yaml_e2e_{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            for (kind, text) in [("dp", &yaml_text), ("unified", &unified_yaml)] {
+                let path = tmp_dir.join(format!("ebpf_{kind}.yaml"));
+                std::fs::write(&path, text.as_bytes()).expect("write ebpf yaml");
+                let out = std::process::Command::new(&bin)
+                    .arg("check")
+                    .arg("-c")
+                    .arg(&path)
+                    .output()
+                    .unwrap_or_else(|e| panic!("failed to run {}: {e}", bin.display()));
+                assert!(
+                    out.status.success(),
+                    "ebpf ({kind}): tachyon-core check failed:\nstdout: {}\nstderr: {}\nyaml:\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr),
+                    text
+                );
+            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+    }
+
+    #[test]
     fn test_compile_legacy_ir_with_v1_upstreams_overlay_preserves_balancer_fields() {
         let tmp_dir =
             std::env::temp_dir().join(format!("tachyon_overlay_v1_test_{}", std::process::id()));

@@ -3049,7 +3049,7 @@ pub fn should_reconcile_firewall_chains(
     }
     match fw_kind {
         crate::platform::FirewallKind::Iptables => true,
-        crate::platform::FirewallKind::Nftables => proxy_mode == "tproxy",
+        crate::platform::FirewallKind::Nftables => matches!(proxy_mode, "tproxy" | "ebpf"),
     }
 }
 

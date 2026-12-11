@@ -1086,6 +1086,83 @@ async fn dispatch_api(
             let info = core.get_clash_mode_info().await;
             send_json(stream, 200, &info).await
         }
+        ("GET", "/api/ebpf/status") => {
+            let res = match core
+                .clash_request("GET", "/tachyon/ebpf/status", None)
+                .await
+            {
+                Ok(v) => v,
+                Err(_) => json!({
+                    "active": false,
+                    "fallback_active": false,
+                    "backend": "stopped",
+                    "kernel": crate::net_stack::probe_ebpf_tc_support(),
+                }),
+            };
+            send_json(stream, 200, &res).await
+        }
+        ("GET", "/api/ebpf/stats") => {
+            match core.clash_request("GET", "/tachyon/ebpf/stats", None).await {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("DELETE", "/api/ebpf/stats") => {
+            match core
+                .clash_request("DELETE", "/tachyon/ebpf/stats", None)
+                .await
+            {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("GET", "/api/ebpf/policy") => {
+            match core
+                .clash_request("GET", "/tachyon/ebpf/policy", None)
+                .await
+            {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("PUT", "/api/ebpf/policy") | ("POST", "/api/ebpf/policy") => {
+            let payload = String::from_utf8_lossy(body).to_string();
+            match core
+                .clash_request("PUT", "/tachyon/ebpf/policy", Some(&payload))
+                .await
+            {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("GET", "/api/ebpf/dscp") => {
+            match core.clash_request("GET", "/tachyon/ebpf/dscp", None).await {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("PUT", "/api/ebpf/dscp") | ("POST", "/api/ebpf/dscp") => {
+            let payload = String::from_utf8_lossy(body).to_string();
+            match core
+                .clash_request("PUT", "/tachyon/ebpf/dscp", Some(&payload))
+                .await
+            {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
         ("POST", "/api/core/mode") | ("PATCH", "/api/core/mode") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
             let mode = val.get("mode").and_then(Value::as_str).unwrap_or("");

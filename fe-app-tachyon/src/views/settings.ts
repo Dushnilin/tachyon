@@ -5438,8 +5438,8 @@ function createSettingsContent(section, capabilities) {
     'proxy_mode',
     _tr('Режим перехвата трафика', 'Traffic Interception Mode'),
     _tr(
-      'TProxy: ядро Tachyon перехватывает трафик через nftables (по умолчанию). TUN: ядро само владеет маршрутами через tun-интерфейс, nftables не перехватывает. SOCKS: прокси доступен только по SOCKS/HTTP на порту Tachyon.',
-      'TProxy: the Tachyon core intercepts traffic through nftables (default). TUN: the core owns the routes itself through a tun interface, nftables does not intercept. SOCKS: the proxy is only reachable over SOCKS/HTTP on the Tachyon port.',
+      'TProxy: ядро Tachyon перехватывает трафик через nftables (по умолчанию). TUN: ядро само владеет маршрутами через tun-интерфейс, nftables не перехватывает. eBPF TC: перехват пакетов прямо в TC ingress через bpf_sk_assign без nftables и конфликтов с fw4, с мгновенным обновлением карт в RAM, счётчиками и QoS/DSCP (Linux 5.7+, с авто-откатом на TProxy). SOCKS: прокси доступен только по SOCKS/HTTP на порту Tachyon.',
+      'TProxy: the Tachyon core intercepts traffic through nftables (default). TUN: the core owns the routes itself through a tun interface, nftables does not intercept. eBPF TC: intercepts packets directly in TC ingress via bpf_sk_assign without nftables or fw4 conflicts, with instant in-RAM BPF map updates, counters, and QoS/DSCP (Linux 5.7+, with auto fallback to TProxy). SOCKS: the proxy is only reachable over SOCKS/HTTP on the Tachyon port.',
     ),
   );
   o.value(
@@ -5449,6 +5449,13 @@ function createSettingsContent(section, capabilities) {
   o.value(
     'tun',
     _tr('TUN (ядро владеет маршрутами)', 'TUN (the core owns the routes)'),
+  );
+  o.value(
+    'ebpf',
+    _tr(
+      'eBPF TC (bpf_sk_assign, без nftables)',
+      'eBPF TC (bpf_sk_assign, no nftables)',
+    ),
   );
   o.value(
     'socks',
@@ -5470,17 +5477,99 @@ function createSettingsContent(section, capabilities) {
     form.Flag,
     'selective_tproxy',
     _tr(
-      'Селективный TProxy (сохранять Flow Offloading для прямого трафика)',
-      'Selective TProxy (keep Flow Offloading for direct traffic)',
+      'Селективный перехват (сохранять Flow Offloading для прямого трафика)',
+      'Selective Interception (keep Flow Offloading for direct traffic)',
     ),
     _tr(
-      'Перехватывать в TProxy только адреса из FakeIP, Tailscale CGNAT и явно указанные подсети. Прямой WAN-трафик не заходит в userspace-ядро, сохраняет нативный NAT (NAT Type 2 на игровых консолях) и Hardware/Software Flow Offloading. Требует FakeIP и стратегии split; автоматически уступает полному TProxy при full_tunnel или включённом Smart Detect.',
-      'Intercept into TProxy only FakeIP addresses, Tailscale CGNAT, and explicit subnets. Direct WAN traffic bypasses the userspace core, preserving native NAT (NAT Type 2 on game consoles) and Hardware/Software Flow Offloading. Requires FakeIP and split routing strategy; automatically yields to full TProxy when full_tunnel or Smart Detect is active.',
+      'Перехватывать только адреса из FakeIP, Tailscale CGNAT и явно указанные подсети. Прямой WAN-трафик не заходит в userspace-ядро, сохраняет нативный NAT (NAT Type 2 на игровых консолях) и Hardware/Software Flow Offloading. Требует FakeIP и стратегии split; автоматически уступает полному перехвату при full_tunnel или включённом Smart Detect.',
+      'Intercept only FakeIP addresses, Tailscale CGNAT, and explicit subnets. Direct WAN traffic bypasses the userspace core, preserving native NAT (NAT Type 2 on game consoles) and Hardware/Software Flow Offloading. Requires FakeIP and split routing strategy; automatically yields to full interception when full_tunnel or Smart Detect is active.',
     ),
   );
   o.depends('proxy_mode', 'tproxy');
+  o.depends('proxy_mode', 'ebpf');
   o.default = '1';
   o.rmempty = false;
+
+  o = section.taboption(
+    'network',
+    form.Flag,
+    'ebpf_auto_fallback_tproxy',
+    _tr(
+      'Авто-откат eBPF TC на TProxy при отсутствии поддержки ядра',
+      'Auto-fallback eBPF TC to TProxy on unsupported kernels',
+    ),
+    _tr(
+      'Если ядро роутера старше Linux 5.7 или собрано без CONFIG_BPF_SYSCALL / clsact, Tachyon автоматически перейдёт на стандартный TProxy + nftables вместо ошибки запуска.',
+      'If the router kernel is older than Linux 5.7 or lacks CONFIG_BPF_SYSCALL / clsact, Tachyon automatically falls back to standard TProxy + nftables instead of failing startup.',
+    ),
+  );
+  o.depends('proxy_mode', 'ebpf');
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'network',
+    form.Flag,
+    'ebpf_stats_enabled',
+    _tr(
+      'Счётчики трафика по клиентам и доменам в eBPF',
+      'Per-client and per-domain eBPF traffic counters',
+    ),
+    _tr(
+      'Собирает per-CPU счётчики пакетов и байт прямо в TC ingress (только в RAM, без записи на флеш) с привязкой к FakeIP-доменам.',
+      'Collects lock-free per-CPU packet and byte counters directly in TC ingress (in RAM only, zero flash wear) correlated with FakeIP domains.',
+    ),
+  );
+  o.depends('proxy_mode', 'ebpf');
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'network',
+    form.Flag,
+    'ebpf_dscp_enabled',
+    _tr(
+      'Динамическая маркировка QoS / DSCP в eBPF TC',
+      'Dynamic QoS / DSCP marking in eBPF TC',
+    ),
+    _tr(
+      'Позволяет проставлять DSCP-метки (EF, AF21, CS0 и др.) прямо на IPv4/IPv6 пакетах в TC ingress по правилам портов, подсетей и клиентов.',
+      'Stamps DSCP markings (EF, AF21, CS0, etc.) directly on IPv4/IPv6 packets in TC ingress using port, subnet, and client rules.',
+    ),
+  );
+  o.depends('proxy_mode', 'ebpf');
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'network',
+    form.Value,
+    'ebpf_default_dscp',
+    _tr('DSCP по умолчанию (опционально)', 'Default DSCP class (optional)'),
+    _tr(
+      'Класс DiffServ (например CS0, AF21, EF или число 0..63), применяемый к трафику без отдельного правила. Оставьте пустым, чтобы не менять исходный DSCP.',
+      'DiffServ class (e.g. CS0, AF21, EF, or 0..63) applied when no specific rule matches. Leave empty to keep original packet DSCP.',
+    ),
+  );
+  o.depends({ proxy_mode: 'ebpf', ebpf_dscp_enabled: '1' });
+  o.placeholder = 'CS0 / AF21 / EF';
+  o.rmempty = true;
+
+  o = section.taboption(
+    'network',
+    form.DynamicList,
+    'ebpf_interfaces',
+    _tr(
+      'LAN-интерфейсы для eBPF TC (опционально)',
+      'LAN interfaces for eBPF TC (optional)',
+    ),
+    _tr(
+      'Список интерфейсов, на TC ingress которых вешается программа eBPF (например br-lan). Если пусто, используются выбранные LAN-интерфейсы роутера.',
+      'Interfaces where the eBPF TC ingress program attaches (e.g. br-lan). Leave empty to reuse the managed LAN interfaces.',
+    ),
+  );
+  o.depends('proxy_mode', 'ebpf');
+  o.placeholder = 'br-lan';
 
   o = section.taboption(
     'network',

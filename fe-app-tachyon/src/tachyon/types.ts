@@ -1002,6 +1002,63 @@ export namespace Tachyon {
     fakeip_inet6_range?: string;
   }
 
+  export interface EbpfDscpRule {
+    protocol?: string;
+    port?: number;
+    port_range?: string;
+    cidr?: string;
+    action?: string;
+    dscp?: string;
+  }
+
+  export interface EbpfKernelSupport {
+    supported: boolean;
+    tcx_supported: boolean;
+    clsact_supported?: boolean;
+    kernel_release: string;
+    reason?: string;
+  }
+
+  export interface EbpfStatus {
+    active: boolean;
+    fallback_active: boolean;
+    backend: string;
+    interfaces?: string[];
+    fallback_reason?: string;
+    kernel?: EbpfKernelSupport;
+  }
+
+  export interface EbpfStatsSnapshot {
+    active: boolean;
+    stats_enabled: boolean;
+    global: {
+      pkts_total: number;
+      bytes_total: number;
+      pkts_proxied: number;
+      bytes_proxied: number;
+      pkts_direct: number;
+      bytes_direct: number;
+      pkts_dscp_marked: number;
+      pkts_dropped: number;
+    };
+    clients: Array<{
+      ip: string;
+      pkts_direct: number;
+      bytes_direct: number;
+      pkts_proxied: number;
+      bytes_proxied: number;
+      total_bytes: number;
+    }>;
+    domains: Array<{
+      domain: string;
+      pkts_direct: number;
+      bytes_direct: number;
+      pkts_proxied: number;
+      bytes_proxied: number;
+      total_bytes: number;
+    }>;
+  }
+
   export interface PlatformInfo {
     platform:
       | 'openwrt'

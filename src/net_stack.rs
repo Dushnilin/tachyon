@@ -173,7 +173,7 @@ pub(crate) fn effective_disable_quic_tunneled(store: &RouterStoreData) -> bool {
 
 fn selective_tproxy_base_eligible(store: &RouterStoreData) -> bool {
     if !store.settings.selective_tproxy
-        || store.settings.proxy_mode != "tproxy"
+        || !matches!(store.settings.proxy_mode.as_str(), "tproxy" | "ebpf")
         || !store.settings.fakeip_enabled
         || store.settings.smart_detect
         || crate::config_gen::effective_routing_strategy(store).eq_ignore_ascii_case("full_tunnel")
@@ -8076,7 +8076,8 @@ async fn apply_network_stack_inner(
         } else {
             store.settings.fakeip_inet6_range.trim()
         };
-        if store.settings.proxy_mode == "tproxy" {
+        let effective_mode = effective_proxy_mode_for_runtime(store);
+        if effective_mode == "tproxy" {
             if intercept_embedded_ts {
                 neutralize_standalone_tailscale_service().await;
             }
@@ -8140,7 +8141,39 @@ async fn apply_network_stack_inner(
                 }
             }
             LAST_TPROXY_IPV6_APPLIED.store(applied_ipv6, std::sync::atomic::Ordering::Relaxed);
-        } else if store.settings.proxy_mode == "tun" {
+        } else if effective_mode == "ebpf" {
+            if intercept_embedded_ts {
+                neutralize_standalone_tailscale_service().await;
+            }
+            // eBPF TC handles packet interception & DSCP inside the kernel without
+            // nftables tproxy chains or fw4 offload conflicts; keep optional non-tproxy
+            // guards (DNS intercept, guest, parental, WebRTC) only when configured.
+            if let Some(guard_nft) = compile_tun_guard_ruleset_with_wan6(
+                store,
+                wan6_cache.wan6_available,
+                &wan6_cache.wan6_prefixes,
+            ) {
+                apply_nft_stdin_with_fib_fallback(&guard_nft).await?;
+            } else {
+                let _ = Command::new("nft")
+                    .args(["delete", "table", "inet", "TachyonTable"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+            }
+            cleanup_policy_rules_for(Some(fakeip_v6)).await;
+            apply_tproxy_policy_rules_for_family(false).await?;
+            let applied_ipv6 = ipv6_state.is_active();
+            if applied_ipv6 {
+                apply_tproxy_policy_rules_for_family(true).await?;
+                if store.settings.fakeip_enabled {
+                    let _ =
+                        run_checked_ip(&["-6", "route", "replace", fakeip_v6, "dev", "lo"]).await;
+                }
+            }
+            LAST_TPROXY_IPV6_APPLIED.store(applied_ipv6, std::sync::atomic::Ordering::Relaxed);
+        } else if effective_mode == "tun" {
             cleanup_policy_rules_for(Some(fakeip_v6)).await;
             ensure_tun_rp_filter_relaxed(store).await;
             if let Some(guard_nft) = compile_tun_guard_ruleset_with_wan6(
@@ -9871,6 +9904,312 @@ pub async fn check_nft_table_active() -> bool {
     check_nft_table_active_for_mode("").await
 }
 
+/// Kernel capability probe result for native eBPF TC (`bpf_sk_assign`) mode.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EbpfKernelSupport {
+    pub supported: bool,
+    pub tcx_supported: bool,
+    pub kernel_release: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Probe Linux kernel eBPF TC (`LPM_TRIE` + `SCHED_CLS` + `bpf_sk_assign`) once and cache.
+pub fn probe_ebpf_tc_support() -> EbpfKernelSupport {
+    static CACHED: std::sync::OnceLock<EbpfKernelSupport> = std::sync::OnceLock::new();
+    CACHED.get_or_init(probe_ebpf_tc_support_uncached).clone()
+}
+
+#[cfg(target_os = "linux")]
+fn probe_ebpf_tc_support_uncached() -> EbpfKernelSupport {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
+    #[cfg(target_arch = "x86_64")]
+    const SYS_BPF: core::ffi::c_long = 321;
+    #[cfg(target_arch = "x86")]
+    const SYS_BPF: core::ffi::c_long = 357;
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    const SYS_BPF: core::ffi::c_long = 280;
+    #[cfg(target_arch = "arm")]
+    const SYS_BPF: core::ffi::c_long = 386;
+    #[cfg(target_arch = "mips")]
+    const SYS_BPF: core::ffi::c_long = 4355;
+    #[cfg(target_arch = "mips64")]
+    const SYS_BPF: core::ffi::c_long = 5315;
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "arm",
+        target_arch = "mips",
+        target_arch = "mips64"
+    )))]
+    return EbpfKernelSupport {
+        supported: false,
+        tcx_supported: false,
+        kernel_release: release,
+        reason: Some("unsupported architecture for SYS_bpf probe".to_string()),
+    };
+
+    unsafe extern "C" {
+        fn syscall(num: core::ffi::c_long, ...) -> core::ffi::c_long;
+        fn close(fd: i32) -> i32;
+    }
+
+    const BPF_MAP_CREATE: core::ffi::c_long = 0;
+    const BPF_PROG_LOAD: core::ffi::c_long = 5;
+    const BPF_LINK_CREATE: core::ffi::c_long = 28;
+    const BPF_MAP_TYPE_LPM_TRIE: u32 = 11;
+    const BPF_F_NO_PREALLOC: u32 = 1;
+    const BPF_PROG_TYPE_SCHED_CLS: u32 = 3;
+    const BPF_TCX_INGRESS: u32 = 46;
+
+    let mut map_attr = [0u8; 128];
+    map_attr[0..4].copy_from_slice(&BPF_MAP_TYPE_LPM_TRIE.to_ne_bytes());
+    map_attr[4..8].copy_from_slice(&8u32.to_ne_bytes());
+    map_attr[8..12].copy_from_slice(&8u32.to_ne_bytes());
+    map_attr[12..16].copy_from_slice(&16u32.to_ne_bytes());
+    map_attr[16..20].copy_from_slice(&BPF_F_NO_PREALLOC.to_ne_bytes());
+    let map_fd = unsafe {
+        syscall(
+            SYS_BPF,
+            BPF_MAP_CREATE,
+            map_attr.as_mut_ptr(),
+            map_attr.len(),
+        )
+    };
+    if map_fd < 0 {
+        let err = std::io::Error::last_os_error();
+        return EbpfKernelSupport {
+            supported: false,
+            tcx_supported: false,
+            kernel_release: release,
+            reason: Some(format!("BPF_MAP_CREATE(LPM_TRIE) failed: {err}")),
+        };
+    }
+    unsafe {
+        close(map_fd as i32);
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Insn {
+        code: u8,
+        regs: u8,
+        off: i16,
+        imm: i32,
+    }
+    const fn insn(code: u8, dst: u8, src: u8, off: i16, imm: i32) -> Insn {
+        #[cfg(target_endian = "little")]
+        let regs = (dst & 0x0f) | ((src & 0x0f) << 4);
+        #[cfg(target_endian = "big")]
+        let regs = (src & 0x0f) | ((dst & 0x0f) << 4);
+        Insn {
+            code,
+            regs,
+            off,
+            imm,
+        }
+    }
+    // Minimal SCHED_CLS probe touching bpf_sk_lookup_tcp(84) + bpf_sk_assign(124) + bpf_sk_release(86)
+    let prog = [
+        insn(0xbf, 6, 1, 0, 0),                                            // r6 = skb
+        insn(0x62, 10, 0, -16, 0),                                         // saddr = 0
+        insn(0x62, 10, 0, -12, u32::from_ne_bytes([127, 0, 0, 1]) as i32), // daddr = 127.0.0.1
+        insn(0x6a, 10, 0, -8, 0),                                          // sport = 0
+        insn(0x6a, 10, 0, -6, 1602u16.to_be() as i32),
+        insn(0xbf, 1, 6, 0, 0),
+        insn(0xbf, 2, 10, 0, 0),
+        insn(0x07, 2, 0, 0, -16),
+        insn(0xb7, 3, 0, 0, 12),
+        insn(0xb7, 4, 0, 0, -1),
+        insn(0xb7, 5, 0, 0, 0),
+        insn(0x85, 0, 0, 0, 84), // bpf_sk_lookup_tcp
+        insn(0x15, 0, 0, 7, 0),  // if r0 == 0 goto exit
+        insn(0xbf, 7, 0, 0, 0),
+        insn(0xbf, 1, 6, 0, 0),
+        insn(0xbf, 2, 7, 0, 0),
+        insn(0xb7, 3, 0, 0, 0),
+        insn(0x85, 0, 0, 0, 124), // bpf_sk_assign
+        insn(0xbf, 1, 7, 0, 0),
+        insn(0x85, 0, 0, 0, 86), // bpf_sk_release
+        insn(0xb7, 0, 0, 0, 0),
+        insn(0x95, 0, 0, 0, 0),
+    ];
+    let lic = c"GPL";
+    let mut prog_attr = [0u8; 160];
+    prog_attr[0..4].copy_from_slice(&BPF_PROG_TYPE_SCHED_CLS.to_ne_bytes());
+    prog_attr[4..8].copy_from_slice(&(prog.len() as u32).to_ne_bytes());
+    prog_attr[8..16].copy_from_slice(&(prog.as_ptr() as usize as u64).to_ne_bytes());
+    prog_attr[16..24].copy_from_slice(&(lic.as_ptr() as usize as u64).to_ne_bytes());
+    let prog_fd = unsafe {
+        syscall(
+            SYS_BPF,
+            BPF_PROG_LOAD,
+            prog_attr.as_mut_ptr(),
+            prog_attr.len(),
+        )
+    };
+    if prog_fd < 0 {
+        let err = std::io::Error::last_os_error();
+        return EbpfKernelSupport {
+            supported: false,
+            tcx_supported: false,
+            kernel_release: release,
+            reason: Some(format!("SCHED_CLS bpf_sk_assign unsupported: {err}")),
+        };
+    }
+
+    let mut link_attr = [0u8; 64];
+    link_attr[0..4].copy_from_slice(&(prog_fd as u32).to_ne_bytes());
+    link_attr[4..8].copy_from_slice(&1u32.to_ne_bytes()); // lo ifindex
+    link_attr[8..12].copy_from_slice(&BPF_TCX_INGRESS.to_ne_bytes());
+    let link_fd = unsafe {
+        syscall(
+            SYS_BPF,
+            BPF_LINK_CREATE,
+            link_attr.as_mut_ptr(),
+            link_attr.len(),
+        )
+    };
+    let tcx_supported = if link_fd >= 0 {
+        unsafe {
+            close(link_fd as i32);
+        }
+        true
+    } else {
+        false
+    };
+    unsafe {
+        close(prog_fd as i32);
+    }
+
+    EbpfKernelSupport {
+        supported: true,
+        tcx_supported,
+        kernel_release: release,
+        reason: None,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn probe_ebpf_tc_support_uncached() -> EbpfKernelSupport {
+    EbpfKernelSupport {
+        supported: false,
+        tcx_supported: false,
+        kernel_release: std::env::consts::OS.to_string(),
+        reason: Some("eBPF TC requires Linux >= 5.7".to_string()),
+    }
+}
+
+/// Resolve the effective runtime interception mode (`"ebpf"` falls back to `"tproxy"`
+/// on kernels without eBPF TC support when `ebpf_auto_fallback_tproxy` is enabled).
+pub fn effective_proxy_mode_for_runtime(store: &RouterStoreData) -> &'static str {
+    match store
+        .settings
+        .proxy_mode
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "tun" => "tun",
+        "socks" => "socks",
+        "ebpf"
+            if !store.settings.ebpf_auto_fallback_tproxy || probe_ebpf_tc_support().supported =>
+        {
+            "ebpf"
+        }
+        _ => "tproxy",
+    }
+}
+
+/// LAN interfaces to attach the eBPF TC ingress program onto.
+pub(crate) fn effective_ebpf_interfaces(store: &RouterStoreData) -> Vec<String> {
+    let mut explicit = Vec::new();
+    for raw in &store.settings.ebpf_interfaces {
+        if let Some(clean) = sanitize_iface_name(raw)
+            && !explicit.iter().any(|x| x == &clean)
+        {
+            explicit.push(clean);
+        }
+    }
+    if !explicit.is_empty() {
+        return explicit;
+    }
+    collect_managed_lan_ifaces(store)
+}
+
+/// Build the live `EbpfPolicy` JSON payload synced into `tachyon-core` config and `/tachyon/ebpf/policy`.
+pub(crate) fn build_ebpf_policy_json(
+    store: &RouterStoreData,
+    ipv6_active: bool,
+) -> serde_json::Value {
+    let selective = selective_tproxy_active(store);
+    let targets = collect_selective_tproxy_targets_with_ipv6(store, ipv6_active);
+
+    let mut proxy_cidrs = Vec::new();
+    if store.settings.fakeip_enabled {
+        let f4 = store.settings.fakeip_inet4_range.trim();
+        proxy_cidrs.push(if f4.is_empty() {
+            "198.18.0.0/15".to_string()
+        } else {
+            f4.to_string()
+        });
+        if ipv6_active {
+            let f6 = store.settings.fakeip_inet6_range.trim();
+            proxy_cidrs.push(if f6.is_empty() {
+                "fc00::/18".to_string()
+            } else {
+                f6.to_string()
+            });
+        }
+    }
+    for cidr in targets.dst_v4.into_iter().chain(targets.dst_v6) {
+        if !cidr.contains('-') && !proxy_cidrs.contains(&cidr) {
+            proxy_cidrs.push(cidr);
+        }
+    }
+
+    let mut clients = Vec::new();
+    for ip in &store.settings.excluded_ips {
+        let t = ip.trim();
+        if !t.is_empty() && (ipv6_active || !t.contains(':')) {
+            clients.push(serde_json::json!({
+                "cidr": t,
+                "action": "direct"
+            }));
+        }
+    }
+    for ip in targets.src_v4.into_iter().chain(targets.src_v6) {
+        if !ip.contains('-') {
+            clients.push(serde_json::json!({
+                "cidr": ip,
+                "action": "proxy"
+            }));
+        }
+    }
+
+    let default_dscp = store.settings.ebpf_default_dscp.trim();
+    let mut obj = serde_json::json!({
+        "mode": if selective { "selective" } else { "full" },
+        "stats_enabled": store.settings.ebpf_stats_enabled,
+        "dscp_enabled": store.settings.ebpf_dscp_enabled,
+        "bypass_private": true,
+        "auto_sync_fakeip": true,
+        "direct_cidrs": [],
+        "proxy_cidrs": proxy_cidrs,
+        "clients": clients,
+        "dscp_rules": store.settings.ebpf_dscp_rules,
+    });
+    if !default_dscp.is_empty() {
+        obj["default_dscp"] = serde_json::json!(default_dscp);
+    }
+    obj
+}
+
 /// Mode-aware variant of `check_nft_table_active` used by watchdog/reconciler on iptables platforms.
 pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {
     if crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables {
@@ -9878,6 +10217,10 @@ pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {
     }
     if cfg!(not(target_os = "linux")) {
         return true;
+    }
+    if proxy_mode.trim().eq_ignore_ascii_case("ebpf") && probe_ebpf_tc_support().supported {
+        let ipv6_active = LAST_TPROXY_IPV6_APPLIED.load(std::sync::atomic::Ordering::Relaxed);
+        return inspect_tproxy_policy_routing_active(ipv6_active).await;
     }
     let mut cmd = Command::new("nft");
     cmd.args(["list", "table", "inet", "TachyonTable"])
@@ -9889,7 +10232,9 @@ pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {
     if !nft_ok {
         return false;
     }
-    if proxy_mode.trim().eq_ignore_ascii_case("tproxy") {
+    if proxy_mode.trim().eq_ignore_ascii_case("tproxy")
+        || proxy_mode.trim().eq_ignore_ascii_case("ebpf")
+    {
         let ipv6_active = LAST_TPROXY_IPV6_APPLIED.load(std::sync::atomic::Ordering::Relaxed);
         return inspect_tproxy_policy_routing_active(ipv6_active).await;
     }
