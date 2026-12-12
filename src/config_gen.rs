@@ -28026,7 +28026,7 @@ fn is_trs_ruleset_ref(reference: &str) -> bool {
     before_q.ends_with(".trs") || before_q.ends_with(".tsr")
 }
 
-fn parse_inline_ruleset_spec(raw: &str, enable_ipv6: bool) -> Option<Vec<Value>> {
+pub(crate) fn parse_inline_ruleset_spec(raw: &str, enable_ipv6: bool) -> Option<Vec<Value>> {
     let body = raw
         .trim()
         .strip_prefix("inline:")
@@ -28241,7 +28241,7 @@ fn ensure_community_subnet_ruleset(
     }
 }
 
-fn custom_ruleset_tag(prefix: &str, reference: &str) -> String {
+pub(crate) fn custom_ruleset_tag(prefix: &str, reference: &str) -> String {
     let before_q = reference.split(['?', '#']).next().unwrap_or(reference);
     let raw_name = before_q.rsplit(['/', '\\']).next().unwrap_or(before_q);
     let raw_stem = match raw_name.rsplit_once('.') {
