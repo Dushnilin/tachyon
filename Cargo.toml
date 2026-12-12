@@ -63,6 +63,9 @@ tokio = { version = "1.43", features = [
 ] }
 x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [profile.release]
 opt-level = "z"
 lto = true

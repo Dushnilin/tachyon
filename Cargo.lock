@@ -545,6 +545,7 @@ version = "2.0.3-beta.25"
 dependencies = [
  "anyhow",
  "base64",
+ "libc",
  "num-bigint",
  "p256",
  "rand",

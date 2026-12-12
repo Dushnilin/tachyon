@@ -324,11 +324,19 @@ fn inspect_expected_total_len(buf: &[u8]) -> Option<Result<Option<usize>, ()>> {
 }
 
 async fn read_rci_token(path: &Path) -> Result<Option<String>, ()> {
-    let file = match tokio::fs::File::open(path).await {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
-    };
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) if meta.is_file() => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err(()),
+    }
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = opts.open(path).await.map_err(|_| ())?;
+    if !file.metadata().await.map_err(|_| ())?.is_file() {
+        return Err(());
+    }
     let mut bytes = Vec::new();
     file.take((RCI_MAX_TOKEN_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
@@ -394,17 +402,22 @@ pub fn parse_policies(raw: &str) -> Result<Vec<Policy>, RciError> {
             #[derive(Deserialize)]
             struct Entry {
                 #[serde(default)]
-                description: String,
+                description: Option<String>,
                 mark: String,
             }
             let mut list: Vec<Policy> = Vec::new();
             while let Some((id, entry)) = map.next_entry::<String, Entry>()? {
-                let hex = entry.mark.strip_prefix("0x").unwrap_or(&entry.mark);
+                let hex = entry
+                    .mark
+                    .strip_prefix("0x")
+                    .or_else(|| entry.mark.strip_prefix("0X"))
+                    .unwrap_or(&entry.mark);
+                let description = entry.description.unwrap_or_default();
                 let mark = u32::from_str_radix(hex, 16).map_err(Error::custom)?;
                 if !valid_policy_id(&id)
                     || list.len() >= 256
                     || !hex.bytes().all(|b| b.is_ascii_hexdigit())
-                    || entry.description.len() > 512
+                    || description.len() > 512
                     || mark == 0
                     || mark & 0xf0000000 != 0
                     || list.iter().any(|p| p.mark == mark || p.id == id)
@@ -413,11 +426,14 @@ pub fn parse_policies(raw: &str) -> Result<Vec<Policy>, RciError> {
                 }
                 list.push(Policy {
                     id,
-                    description: entry.description,
+                    description,
                     mark,
                 });
             }
-            list.sort_by(|a, b| a.id.cmp(&b.id));
+            list.sort_by_key(|p| {
+                p.id.strip_prefix("Policy")
+                    .and_then(|v| v.parse::<u32>().ok())
+            });
             Ok(list)
         }
     }
@@ -455,7 +471,9 @@ impl Access {
         manual: bool,
     ) -> Result<String, RciError> {
         use sha2::{Digest, Sha256};
-        let mut denied = self.denied.lock().await;
+        let mut denied = tokio::time::timeout(RCI_TIMEOUT, self.denied.lock())
+            .await
+            .map_err(|_| RciError::Unavailable)?;
         let token = read_rci_token(file)
             .await
             .map_err(|_| RciError::InvalidTokenFile)?;
@@ -469,7 +487,8 @@ impl Access {
         let result = fetch_rci_get_from(addr, path, token.as_deref()).await;
         *denied = match &result {
             Err(e @ (RciError::AccessDenied | RciError::TokenRequired)) => Some((key, *e)),
-            _ => None,
+            Ok(_) => None,
+            Err(_) => denied.filter(|(prev, _)| *prev == key),
         };
         result
     }
@@ -505,9 +524,9 @@ fn parse_policy_hosts(raw: &str) -> Result<Vec<KeeneticHostEntry>, RciError> {
     hosts
         .iter()
         .map(|h| {
-            let entry = parse_single_host_entry(h).ok_or(InvalidResponse)?;
-            if entry.denied && !crate::store::is_mac_address(&entry.mac) {
-                return Err(InvalidResponse);
+            let mut entry = parse_single_host_entry(h).ok_or(InvalidResponse)?;
+            if entry.denied {
+                entry.mac = crate::store::normalize_lladdr(&entry.mac).ok_or(InvalidResponse)?;
             }
             Ok(entry)
         })
@@ -560,13 +579,19 @@ async fn fetch_rci_get_from(
             if !headers_parsed {
                 if let Some(end) = buf.windows(2).position(|w| w == b"\r\n")
                     && let Ok(line) = std::str::from_utf8(&buf[..end])
-                    && matches!(line.split_ascii_whitespace().nth(1), Some("401" | "403"))
+                    && line.starts_with("HTTP/1.")
+                    && let Some(code) = line.split_ascii_whitespace().nth(1)
                 {
-                    return Err(if token.is_some() {
-                        RciError::AccessDenied
-                    } else {
-                        RciError::TokenRequired
-                    });
+                    if code.starts_with('5') {
+                        return Err(Unavailable);
+                    }
+                    if matches!(code, "401" | "403") {
+                        return Err(if token.is_some() {
+                            RciError::AccessDenied
+                        } else {
+                            RciError::TokenRequired
+                        });
+                    }
                 }
                 match inspect_expected_total_len(&buf) {
                     Some(Ok(total)) => {
@@ -619,14 +644,15 @@ pub async fn fetch_rci_interfaces() -> Vec<String> {
 fn generated_token(stdout: &str) -> Option<&str> {
     let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
     let value = lines.find_map(|l| l.strip_prefix("value:"))?.trim();
-    if value.is_empty() {
-        lines.next()
+    let token = if value.is_empty() {
+        lines.next()?
     } else {
-        Some(value)
-    }
+        value
+    };
+    (!token.contains(':')).then_some(token)
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn save_token(dir: &Path, token: &str) -> anyhow::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(dir)
@@ -638,22 +664,74 @@ fn save_token(dir: &Path, token: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         meta.is_dir()
             && meta.uid() == std::fs::metadata("/proc/self")?.uid()
-            && meta.permissions().mode() & 0o077 == 0,
+            && meta.permissions().mode() & 0o7777 == 0o700,
         "RCI private directory must be owned by this user with mode 0700"
     );
     let path = dir.join("token");
+    if let Ok(existing) = std::fs::symlink_metadata(&path) {
+        anyhow::ensure!(
+            existing.is_file() && existing.uid() == meta.uid() && existing.nlink() == 1,
+            "Unsafe RCI token file"
+        );
+    }
     crate::crypto_gen::write_bytes_with_mode_if_changed(&path, token.as_bytes(), 0o600)?;
+    let saved = std::fs::symlink_metadata(path)?;
     anyhow::ensure!(
-        std::fs::metadata(path)?.permissions().mode() & 0o777 == 0o600,
+        saved.is_file()
+            && saved.uid() == meta.uid()
+            && saved.permissions().mode() & 0o7777 == 0o600,
         "Invalid RCI token permissions"
     );
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn hidden_token() -> anyhow::Result<String> {
+    use std::io::Read;
+    struct Restore(libc::termios);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            // SAFETY: self.0 is the saved terminal state for this fd.
+            unsafe {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.0);
+            }
+        }
+    }
+    let mut state = std::mem::MaybeUninit::uninit();
+    // SAFETY: tcgetattr initializes the entire termios on success.
+    let mut attrs = unsafe {
+        anyhow::ensure!(
+            libc::tcgetattr(libc::STDIN_FILENO, state.as_mut_ptr()) == 0,
+            "Cannot read terminal attributes"
+        );
+        state.assume_init()
+    };
+    let restore = Restore(attrs);
+    // Canonical input ends on newline or Ctrl-C. The latter is rejected as
+    // input instead of interrupting the process before the echo is restored.
+    attrs.c_lflag |= libc::ICANON;
+    attrs.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ISIG | libc::IEXTEN);
+    attrs.c_cc[libc::VEOL] = 3;
+    // SAFETY: attrs is initialized and valid throughout tcsetattr.
+    anyhow::ensure!(
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &attrs) } == 0,
+        "Cannot disable terminal echo"
+    );
+    eprintln!("Enter the Keenetic access token (input hidden):");
+    let mut buf = [0; RCI_MAX_TOKEN_BYTES + 2];
+    let len = std::io::stdin().lock().read(&mut buf)?;
+    drop(restore);
+    eprintln!();
+    let line = buf[..len]
+        .strip_suffix(b"\n")
+        .ok_or_else(|| anyhow::anyhow!("Input interrupted or too long"))?;
+    Ok(std::str::from_utf8(line)?.to_owned())
+}
+
 // Local entry point only, before CLI forwarding and RPC dispatch.
 #[cfg(target_os = "linux")]
 pub fn setup_token(generate: bool) -> anyhow::Result<()> {
-    use std::io::{BufRead, IsTerminal, Read};
+    use std::io::IsTerminal;
     use std::process::Command;
     anyhow::ensure!(crate::platform::is_keenetic(), "Keenetic only");
     let input = std::io::stdin();
@@ -667,29 +745,16 @@ pub fn setup_token(generate: bool) -> anyhow::Result<()> {
             .args(["-c", "authentication token generate Tachyon"])
             .output()?;
         anyhow::ensure!(output.status.success(), "NDMC token generation failed");
+        eprintln!(
+            "A Tachyon token may have been issued. If setup fails, review and revoke it in Keenetic."
+        );
         generated_token(std::str::from_utf8(&output.stdout).unwrap_or_default())
             .ok_or_else(|| {
                 anyhow::anyhow!("No token returned by NDMC. Check Keenetic access tokens.")
             })?
             .to_owned()
     } else {
-        eprintln!("Enter the Keenetic access token (input hidden):");
-        let echo = |flag: &str| {
-            Command::new("stty")
-                .arg(flag)
-                .status()
-                .is_ok_and(|s| s.success())
-        };
-        anyhow::ensure!(echo("-echo"), "Cannot disable terminal echo");
-        let mut line = String::new();
-        let read = input
-            .lock()
-            .take((RCI_MAX_TOKEN_BYTES + 2) as u64)
-            .read_line(&mut line);
-        anyhow::ensure!(echo("echo"), "Cannot restore terminal echo");
-        eprintln!();
-        read?;
-        line.trim().to_owned()
+        hidden_token()?
     };
     anyhow::ensure!(
         !token.is_empty()
@@ -707,6 +772,9 @@ pub fn setup_token(generate: bool) -> anyhow::Result<()> {
     ))?;
     parse_policies(&raw)?;
     save_token(Path::new(PRIVATE_DIR), &token)?;
+    if Path::new(RCI_TOKEN_FILE).exists() {
+        eprintln!("The private token takes precedence over /opt/etc/tachyon-rci.token.");
+    }
     println!("Keenetic RCI access verified. Token saved locally.");
     Ok(())
 }
@@ -728,6 +796,15 @@ mod tests {
         let dir = token_test_dir("validation");
         let path = dir.join("token");
         assert_eq!(read_rci_token(&path).await, Ok(None));
+        #[cfg(unix)]
+        {
+            let link = dir.join("dangling");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(read_rci_token(&link).await.is_err());
+            let sock = dir.join("not-regular");
+            let _guard = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+            assert!(read_rci_token(&sock).await.is_err());
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         for value in [
@@ -1046,7 +1123,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            for code in [401, 403, 200, 302] {
+            for code in [401, 503, 403, 200, 302] {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut buf = [0; 512];
                 let n = socket.read(&mut buf).await.unwrap();
@@ -1064,6 +1141,14 @@ mod tests {
         assert_eq!(
             access.get(addr, POLICY_PATH, &file, false).await,
             Err(RciError::TokenRequired)
+        );
+        assert_eq!(
+            access.get(addr, HOTSPOT_PATH, &file, false).await,
+            Err(RciError::TokenRequired)
+        );
+        assert_eq!(
+            access.get(addr, POLICY_PATH, &file, true).await,
+            Err(RciError::Unavailable)
         );
         assert_eq!(
             access.get(addr, HOTSPOT_PATH, &file, false).await,
@@ -1107,6 +1192,7 @@ mod tests {
         assert_eq!(generated_token(" value: \n sample\n"), Some("sample"));
         assert_eq!(generated_token("value: sample\n"), Some("sample"));
         assert!(generated_token("error").is_none());
+        assert!(generated_token("value:\n key:").is_none());
         let root = token_test_dir("save");
         let dir = root.join("private");
         save_token(&dir, "first").unwrap();
