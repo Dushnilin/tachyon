@@ -152,6 +152,54 @@ describe('Keenetic policy editor', () => {
     });
   });
 
+  it('saves repeated mode and ID changes in the same widget', async () => {
+    const { option, mode, boxes, change, uci, values } = await render();
+    await change(mode, 'selected');
+    await change(boxes()[1], true);
+    await option.parse();
+    await change(boxes()[0], true);
+    await option.parse();
+    expect(values.keenetic_policy_ids).toEqual(['Policy2', 'Policy1']);
+    await change(boxes()[0], false);
+    await option.parse();
+    expect(values.keenetic_policy_ids).toEqual(['Policy2']);
+    await change(mode, 'all');
+    await option.parse();
+    expect(values).toEqual({ keenetic_policy_mode: 'all' });
+    expect(uci.unset).toHaveBeenCalledTimes(1);
+    await change(mode, 'selected');
+    expect(boxes().every((box) => !box.checked)).toBe(true);
+    await change(boxes()[1], true);
+    await option.parse();
+    expect(values).toEqual({
+      keenetic_policy_mode: 'selected',
+      keenetic_policy_ids: ['Policy2'],
+    });
+    uci.set.mockClear();
+    await option.parse();
+    expect(uci.set).not.toHaveBeenCalled();
+  });
+
+  it('shows inactive policies without treating them as deleted and preserves custom IDs', async () => {
+    const { option, boxes, change, status, values } = await render({
+      selected: ['VPN', 'Policy1'],
+      payload: {
+        status: 'ok',
+        policies: [
+          { id: 'VPN', mark: 16 },
+          { id: 'Policy1', mark: 0 },
+          { id: 'empty', mark: 0 },
+        ],
+      },
+    });
+    expect(boxes().map((box) => box.disabled)).toEqual([false, false, true]);
+    expect(status.textContent).not.toMatch(/disappeared/);
+    await expect(option.parse()).rejects.toThrow(/no mark/);
+    await change(boxes()[1], false);
+    await option.parse();
+    expect(values.keenetic_policy_ids).toEqual(['VPN']);
+  });
+
   it('saves checkbox-only changes and preserves unsaved selections through rename and refresh', async () => {
     const { option, boxes, change, update, exec, values } = await render({
       selected: ['Policy2'],

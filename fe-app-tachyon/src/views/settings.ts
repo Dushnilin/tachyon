@@ -4173,10 +4173,13 @@ function createKeeneticPoliciesOption(section, capabilities) {
   let editor;
   option.renderWidget = function (id) {
     if (!option.checkDepends()) return E('span');
-    const raw = uci.get(UCI_PACKAGE, id, 'keenetic_policy_ids');
-    const stored = Array.isArray(raw) ? raw : raw ? [raw] : [];
-    const chosen = new Set(stored);
-    const savedMode = uci.get(UCI_PACKAGE, id, 'keenetic_policy_mode') || 'all';
+    const storedIds = () => {
+      const raw = uci.get(UCI_PACKAGE, id, 'keenetic_policy_ids');
+      return Array.isArray(raw) ? raw : raw ? [raw] : [];
+    };
+    const chosen = new Set(storedIds());
+    const storedMode = () =>
+      uci.get(UCI_PACKAGE, id, 'keenetic_policy_mode') || 'all';
     const mode = E(
       'select',
       { class: 'cbi-input-select', 'aria-label': option.title },
@@ -4189,7 +4192,7 @@ function createKeeneticPoliciesOption(section, capabilities) {
         ),
       ],
     );
-    mode.value = savedMode === 'selected' ? 'selected' : 'all';
+    mode.value = storedMode() === 'selected' ? 'selected' : 'all';
     const refresh = E(
       'button',
       { type: 'button', class: 'cbi-button cbi-button-neutral' },
@@ -4242,6 +4245,10 @@ function createKeeneticPoliciesOption(section, capabilities) {
             'Keenetic вернул некорректный ответ.',
             'Invalid response from Keenetic.',
           ),
+          state_error: _tr(
+            'Не удалось прочитать или сохранить список удалённых политик. Проверьте хранилище Tachyon.',
+            'Cannot read or save removed policies. Check Tachyon storage.',
+          ),
         };
         messages.push(errors[data.status] || unavailable);
         if (
@@ -4288,8 +4295,15 @@ function createKeeneticPoliciesOption(section, capabilities) {
             'A policy disappeared. Save without it before selecting it again.',
           ),
         );
+      const inactive = _tr(
+        'У политики нет метки. Активируйте её в Keenetic или снимите флажок.',
+        'This policy has no mark. Activate it in Keenetic or deselect it.',
+      );
+      if (ready && policies.some((p) => p.mark === 0 && chosen.has(p.id)))
+        messages.push(inactive);
       choices.replaceChildren();
       for (const [key, p] of rows) {
+        if (p.mark === 0) blocked.add(key);
         const box = E('input', { type: 'checkbox', value: key });
         box.checked = chosen.has(key);
         box.disabled = !ready || (blocked.has(key) && !box.checked);
@@ -4312,6 +4326,9 @@ function createKeeneticPoliciesOption(section, capabilities) {
             ]),
           ],
         );
+        if (p.mark === 0) {
+          row.appendChild(E('small', {}, _tr('Нет метки', 'No mark')));
+        }
         if (data.excluded?.includes(key)) {
           row.appendChild(
             E(
@@ -4321,7 +4338,7 @@ function createKeeneticPoliciesOption(section, capabilities) {
             ),
           );
         }
-        if (data.applied?.[key]) {
+        if (Number.isInteger(data.applied?.[key])) {
           row.appendChild(
             E('code', {}, '0x' + Number(data.applied[key]).toString(16)),
           );
@@ -4362,15 +4379,18 @@ function createKeeneticPoliciesOption(section, capabilities) {
           if (!chosen.size || [...chosen].some((key) => blocked.has(key)))
             throw new TypeError(status.textContent || selectOne);
         }
-        if (savedMode !== mode.value)
+        const stored = storedIds();
+        if (storedMode() !== mode.value)
           uci.set(UCI_PACKAGE, id, 'keenetic_policy_mode', mode.value);
         if (
           selected &&
           (chosen.size !== stored.length || stored.some((v) => !chosen.has(v)))
         )
           uci.set(UCI_PACKAGE, id, 'keenetic_policy_ids', [...chosen]);
-        else if (!selected && stored.length)
-          uci.unset(UCI_PACKAGE, id, 'keenetic_policy_ids');
+        else if (!selected) {
+          if (stored.length) uci.unset(UCI_PACKAGE, id, 'keenetic_policy_ids');
+          chosen.clear();
+        }
       },
     };
     return E('div', {}, [mode, panel]);
