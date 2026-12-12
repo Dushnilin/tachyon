@@ -25,6 +25,7 @@ pub const LEGACY_TPROXY_FWMARK: &str = "0x04000000";
 pub const ROUTER_TPROXY_FWMARK: &str = "0x10000000";
 pub const BYPASS_FWMARK: &str = "0x40000000";
 pub const BYPASS_FWMARK_U32: u32 = 0x4000_0000;
+pub const EBPF_FRAG_TPROXY_MARK: &str = "0x80000000";
 pub const DIRECT_PROBE_SKGID: u32 = 65533;
 pub const TPROXY_ROUTE_TABLE: &str = "100";
 /// RPDB rule priorities for TProxy policy routing. Placed cleanly below 100/101 so
@@ -61,6 +62,16 @@ const DEFAULT_PROC_TCP_AVAIL_CC: &str = "/proc/sys/net/ipv4/tcp_available_conges
 static DNSMASQ_INIT_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
 static LAST_APPLIED_NFT_SKELETON: std::sync::OnceLock<tokio::sync::Mutex<Option<String>>> =
     std::sync::OnceLock::new();
+static EBPF_RUNTIME_FALLBACK_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn ebpf_runtime_fallback_active() -> bool {
+    EBPF_RUNTIME_FALLBACK_ACTIVE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub fn set_ebpf_runtime_fallback_active(active: bool) {
+    EBPF_RUNTIME_FALLBACK_ACTIVE.store(active, std::sync::atomic::Ordering::Release);
+}
 
 fn nft_skeleton_lock() -> &'static tokio::sync::Mutex<Option<String>> {
     LAST_APPLIED_NFT_SKELETON.get_or_init(|| tokio::sync::Mutex::new(None))
@@ -1549,6 +1560,119 @@ fn append_client_exclusion_returns(out: &mut String, excluded_ips: &[String]) {
     }
 }
 
+fn append_ebpf_frag_client_exclusion_returns(out: &mut String, excluded_ips: &[String]) {
+    for raw_excl in excluded_ips {
+        let tok = raw_excl.trim();
+        if let Some((ip_part, prefix_part)) = tok.split_once('/') {
+            if let (Ok(_v4), Ok(p)) = (
+                ip_part.parse::<std::net::Ipv4Addr>(),
+                prefix_part.parse::<u8>(),
+            ) && p <= 32
+            {
+                let _ = writeln!(
+                    out,
+                    "        ip saddr {tok} meta mark set meta mark & 0x5fffffff return"
+                );
+            } else if let (Ok(_v6), Ok(p)) = (
+                ip_part.parse::<std::net::Ipv6Addr>(),
+                prefix_part.parse::<u8>(),
+            ) && p <= 128
+            {
+                let _ = writeln!(
+                    out,
+                    "        ip6 saddr {tok} meta mark set meta mark & 0x5fffffff return"
+                );
+            }
+        } else if tok.parse::<std::net::Ipv4Addr>().is_ok() {
+            let _ = writeln!(
+                out,
+                "        ip saddr {tok} meta mark set meta mark & 0x5fffffff return"
+            );
+        } else if tok.parse::<std::net::Ipv6Addr>().is_ok() {
+            let _ = writeln!(
+                out,
+                "        ip6 saddr {tok} meta mark set meta mark & 0x5fffffff return"
+            );
+        } else if crate::store::is_mac_address(tok) {
+            let _ = writeln!(
+                out,
+                "        ether saddr {} meta mark set meta mark & 0x5fffffff return",
+                tok.to_ascii_lowercase()
+            );
+        }
+    }
+}
+
+fn append_excluded_dns_redirects(
+    out: &mut String,
+    excluded_ips: &[String],
+    ipv6_active: bool,
+    excl_port: u16,
+) {
+    for raw_excl in excluded_ips {
+        let tok = raw_excl.trim();
+        if let Some((ip_part, prefix_part)) = tok.split_once('/') {
+            if let (Ok(_v4), Ok(p)) = (
+                ip_part.parse::<std::net::Ipv4Addr>(),
+                prefix_part.parse::<u8>(),
+            ) && p <= 32
+            {
+                let _ = writeln!(
+                    out,
+                    "        ip saddr {tok} fib daddr type local tcp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+                );
+                let _ = writeln!(
+                    out,
+                    "        ip saddr {tok} fib daddr type local udp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+                );
+            } else if ipv6_active
+                && let (Ok(_v6), Ok(p)) = (
+                    ip_part.parse::<std::net::Ipv6Addr>(),
+                    prefix_part.parse::<u8>(),
+                )
+                && p <= 128
+            {
+                let _ = writeln!(
+                    out,
+                    "        ip6 saddr {tok} fib daddr type local tcp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+                );
+                let _ = writeln!(
+                    out,
+                    "        ip6 saddr {tok} fib daddr type local udp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+                );
+            }
+        } else if tok.parse::<std::net::Ipv4Addr>().is_ok() {
+            let _ = writeln!(
+                out,
+                "        ip saddr {tok} fib daddr type local tcp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+            );
+            let _ = writeln!(
+                out,
+                "        ip saddr {tok} fib daddr type local udp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+            );
+        } else if ipv6_active && tok.parse::<std::net::Ipv6Addr>().is_ok() {
+            let _ = writeln!(
+                out,
+                "        ip6 saddr {tok} fib daddr type local tcp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+            );
+            let _ = writeln!(
+                out,
+                "        ip6 saddr {tok} fib daddr type local udp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+            );
+        } else if crate::store::is_mac_address(tok) {
+            let mac = tok.to_ascii_lowercase();
+            let _ = writeln!(
+                out,
+                "        ether saddr {mac} fib daddr type local tcp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+            );
+            let _ = writeln!(
+                out,
+                "        ether saddr {mac} fib daddr type local udp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+            );
+        }
+    }
+}
+
 fn append_game_console_udp_returns(
     out: &mut String,
     store: &RouterStoreData,
@@ -1678,8 +1802,9 @@ fn append_dns_redirect_chain(
 ) {
     let (src_v4, src_v6) = crate::config_gen::collect_source_aware_dns_cidrs(store, ipv6_active);
     let has_source_dns = !src_v4.is_empty() || !src_v6.is_empty();
+    let has_excluded_dns = crate::config_gen::has_excluded_dns_bypass(store);
     let eff_dns_intercept = crate::store::effective_dns_intercept_all(store);
-    if !eff_dns_intercept && !has_source_dns {
+    if !eff_dns_intercept && !has_source_dns && !has_excluded_dns {
         return;
     }
     let _ = writeln!(
@@ -1690,6 +1815,14 @@ fn append_dns_redirect_chain(
     append_ifname_match_return(out, "        ", "iifname", bypass_ifaces);
     let _ = writeln!(out, "        iifname \"lo\" return");
     append_source_iface_guard(out, store);
+    if has_excluded_dns {
+        append_excluded_dns_redirects(
+            out,
+            &store.settings.excluded_ips,
+            ipv6_active,
+            crate::config_gen::EXCLUDED_DNS_INBOUND_PORT,
+        );
+    }
     append_client_exclusion_returns(out, &store.settings.excluded_ips);
     let src_port = crate::config_gen::SOURCE_DNS_INBOUND_PORT;
     if !src_v4.is_empty() {
@@ -1901,6 +2034,12 @@ pub(crate) fn collect_managed_lan_ifaces(store: &RouterStoreData) -> Vec<String>
             || lower.starts_with("awg")
             || lower.starts_with("utun")
             || lower.starts_with("wan")
+            || lower.starts_with("podman")
+            || lower.starts_with("docker")
+            || lower.starts_with("veth")
+            || lower.starts_with("cni")
+            || lower.starts_with("virbr")
+            || lower.starts_with("lxc")
         {
             continue;
         }
@@ -3994,7 +4133,8 @@ fn append_router_mangle_output_chain(out: &mut String, ctx: RouterMangleOutputCt
         meta mark & 0x30000000 != 0 return
         meta mark & {TAILSCALE_TUNNEL_BYPASS_MARK_MASK} != 0 return
         meta mark & {TAILSCALE_DAEMON_BYPASS_MARK} != 0 return
-        meta mark & 0x00ff0000 == {FPTN_TUNNEL_BYPASS_MARK} return"
+        meta mark & 0x00ff0000 == {FPTN_TUNNEL_BYPASS_MARK} return
+        meta mark != 0x00000000 return comment \"tachyon-preserve-foreign-fwmark\""
     );
     if !ctx.fptn_v4.is_empty() {
         let _ = writeln!(
@@ -4121,6 +4261,31 @@ fn append_router_mangle_output_chain(out: &mut String, ctx: RouterMangleOutputCt
             "        meta nfproto ipv6 reject with icmpx type admin-prohibited"
         );
     }
+    let (direct_dst_v4, direct_dst_v6) = collect_direct_bypass_dst_cidrs(store, ctx.ipv6_active);
+    if !direct_dst_v4.is_empty() {
+        let fakeip_guard = if store.settings.fakeip_enabled {
+            format!("ip daddr != {} ", ctx.fakeip_v4)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "        {fakeip_guard}ip daddr {{ {} }} return comment \"tachyon-direct-dst-bypass\"",
+            direct_dst_v4.join(", ")
+        );
+    }
+    if ctx.ipv6_active && !direct_dst_v6.is_empty() {
+        let fakeip_guard = if store.settings.fakeip_enabled {
+            format!("ip6 daddr != {} ", ctx.fakeip_v6)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "        {fakeip_guard}ip6 daddr {{ {} }} return comment \"tachyon-direct-dst-bypass-v6\"",
+            direct_dst_v6.join(", ")
+        );
+    }
     if store.settings.route_router_traffic {
         if let Some(targets) = ctx.selective_targets {
             if !targets.dst_v4.is_empty() {
@@ -4226,6 +4391,7 @@ fn compile_tun_guard_ruleset_full_with_opts(
     let eff_webrtc = crate::store::effective_webrtc_leak_protect(store);
     let eff_dns_intercept = crate::store::effective_dns_intercept_all(store);
     let has_source_dns = has_source_aware_dns(store, ipv6_active);
+    let has_excluded_dns = crate::config_gen::has_excluded_dns_bypass(store);
     let fail_closed = store.settings.proxy_mode == "tun" && direct_fallback_veto(store).is_some();
     #[cfg(feature = "parental")]
     let guest_active = guest_mode_has_active_rules(&store.guest_mode);
@@ -4237,6 +4403,7 @@ fn compile_tun_guard_ruleset_full_with_opts(
         && !eff_webrtc
         && !eff_dns_intercept
         && !has_source_dns
+        && !has_excluded_dns
         && !store.settings.block_doh
         && !fail_closed
         && ipv6_active
@@ -4527,14 +4694,28 @@ fn compile_tun_guard_ruleset_full_with_opts(
     }
     if is_ebpf {
         // Loopback-only transparent delivery for router-originated traffic (FakeIP,
-        // embedded Tailscale, and optional `route_router_traffic`). LAN ingress stays
-        // exclusively in eBPF TC (`iifname != "lo" return`) so HWNAT is untouched.
+        // embedded Tailscale, and optional `route_router_traffic`), plus fragmented
+        // UDP/TCP ingress packets marked by eBPF TC with `EBPF_FRAG_TPROXY_MARK`.
         let _ = writeln!(
             out,
             "    chain ebpf_local_prerouting {{
         type filter hook prerouting priority mangle; policy accept;
-        iifname != \"lo\" return
-        meta mark & {BYPASS_FWMARK} == {BYPASS_FWMARK} return
+        meta mark & {BYPASS_FWMARK} == {BYPASS_FWMARK} return"
+        );
+        append_ebpf_frag_client_exclusion_returns(&mut out, &store.settings.excluded_ips);
+        let _ = writeln!(
+            out,
+            "        meta mark & {EBPF_FRAG_TPROXY_MARK} == {EBPF_FRAG_TPROXY_MARK} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-ebpf-frag-tproxy\""
+        );
+        if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
+            let _ = writeln!(
+                out,
+                "        meta mark & {EBPF_FRAG_TPROXY_MARK} == {EBPF_FRAG_TPROXY_MARK} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-ebpf-frag-tproxy-v6\""
+            );
+        }
+        let _ = writeln!(
+            out,
+            "        iifname != \"lo\" return
         iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-ebpf-router-tproxy\""
         );
         if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
@@ -8190,6 +8371,7 @@ pub async fn apply_network_stack(store: &RouterStoreData) -> anyhow::Result<()> 
 /// Apply classic TProxy nftables + policy routing when `tachyon-core` eBPF TC
 /// runtime fell back to `fallback_tproxy` at startup.
 pub async fn apply_tproxy_fallback_network_stack(store: &RouterStoreData) -> anyhow::Result<()> {
+    set_ebpf_runtime_fallback_active(true);
     let mut fallback = store.clone();
     fallback.settings.proxy_mode = "tproxy".to_string();
     apply_network_stack_inner(&fallback, false).await
@@ -10337,7 +10519,8 @@ pub fn effective_proxy_mode_for_runtime(store: &RouterStoreData) -> &'static str
         "tun" => "tun",
         "socks" => "socks",
         "ebpf"
-            if !store.settings.ebpf_auto_fallback_tproxy || probe_ebpf_tc_support().supported =>
+            if !store.settings.ebpf_auto_fallback_tproxy
+                || (probe_ebpf_tc_support().supported && !ebpf_runtime_fallback_active()) =>
         {
             "ebpf"
         }
@@ -10358,7 +10541,19 @@ pub(crate) fn effective_ebpf_interfaces(store: &RouterStoreData) -> Vec<String> 
     if !explicit.is_empty() {
         return explicit;
     }
-    collect_managed_lan_ifaces(store)
+    let candidates = collect_managed_lan_ifaces(store);
+    #[cfg(target_os = "linux")]
+    {
+        let live: Vec<String> = candidates
+            .iter()
+            .filter(|iface| Path::new("/sys/class/net").join(iface).exists())
+            .cloned()
+            .collect();
+        if !live.is_empty() {
+            return live;
+        }
+    }
+    candidates
 }
 
 /// Build the live `EbpfPolicy` JSON payload synced into `tachyon-core` config and `/tachyon/ebpf/policy`.
@@ -10510,17 +10705,22 @@ pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {
     }
     let mut cmd = Command::new("nft");
     cmd.args(["list", "table", "inet", "TachyonTable"])
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let nft_ok = run_status_with_timeout(&mut cmd, std::time::Duration::from_secs(5))
-        .await
-        .is_ok_and(|s| s.success());
-    if !nft_ok {
-        return false;
+    let out = match tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output()).await {
+        Ok(Ok(o)) if o.status.success() => o,
+        _ => return false,
+    };
+    let mode_lc = proxy_mode.trim().to_ascii_lowercase();
+    let require_tproxy_chain =
+        mode_lc == "tproxy" || (mode_lc == "ebpf" && ebpf_runtime_fallback_active());
+    if require_tproxy_chain {
+        let text = String::from_utf8_lossy(&out.stdout);
+        if !text.contains("chain prerouting") || !text.contains("tproxy ") {
+            return false;
+        }
     }
-    if proxy_mode.trim().eq_ignore_ascii_case("tproxy")
-        || proxy_mode.trim().eq_ignore_ascii_case("ebpf")
-    {
+    if mode_lc == "tproxy" || mode_lc == "ebpf" {
         let ipv6_active = LAST_TPROXY_IPV6_APPLIED.load(std::sync::atomic::Ordering::Relaxed);
         return inspect_tproxy_policy_routing_active(ipv6_active).await;
     }
@@ -14784,5 +14984,162 @@ fe80::/64 dev br0 proto kernel metric 256
         assert!(fw4_tproxy_input_guard_rule(&store).is_some());
         store.settings.proxy_mode = "tun".into();
         assert!(fw4_tproxy_input_guard_rule(&store).is_none());
+    }
+
+    #[test]
+    fn test_ebpf_frag_tproxy_and_mac_exclusion_in_ebpf_local_prerouting() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "ebpf".into();
+        store.settings.enable_ipv6 = true;
+        store.settings.ipv6_mode = "on".into();
+        store.settings.excluded_ips = vec!["192.168.1.50".into(), "AA:BB:CC:DD:EE:01".into()];
+        let guard =
+            compile_tun_guard_ruleset_with_wan6(&store, true, &[]).expect("ebpf guard ruleset");
+        let ebpf_pre = guard
+            .split("chain ebpf_local_prerouting {")
+            .nth(1)
+            .and_then(|s| s.split("\n    }").next())
+            .expect("ebpf_local_prerouting body");
+
+        let pos_mac_excl = ebpf_pre
+            .find("ether saddr aa:bb:cc:dd:ee:01 meta mark set meta mark & 0x5fffffff return")
+            .expect("excluded MAC must clear 0x80000000 and 0x20000000 before return");
+        let pos_frag_v4 = ebpf_pre
+            .find("meta mark & 0x80000000 == 0x80000000 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602 meta mark set 0x20000000 counter accept comment \"tachyon-ebpf-frag-tproxy\"")
+            .expect("IPv4 frag tproxy rule");
+        let pos_frag_v6 = ebpf_pre
+            .find("meta mark & 0x80000000 == 0x80000000 meta l4proto { tcp, udp } tproxy ip6 to [::1]:1602 meta mark set 0x20000000 counter accept comment \"tachyon-ebpf-frag-tproxy-v6\"")
+            .expect("IPv6 frag tproxy rule");
+        let pos_lo_ret = ebpf_pre
+            .find("iifname != \"lo\" return")
+            .expect("iifname != lo return");
+
+        assert!(pos_mac_excl < pos_frag_v4);
+        assert!(pos_frag_v4 < pos_frag_v6);
+        assert!(pos_frag_v6 < pos_lo_ret);
+    }
+
+    #[test]
+    fn test_ebpf_runtime_fallback_flag_switches_effective_mode_to_tproxy() {
+        struct ResetFallback;
+        impl Drop for ResetFallback {
+            fn drop(&mut self) {
+                set_ebpf_runtime_fallback_active(false);
+            }
+        }
+        let _reset = ResetFallback;
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "ebpf".into();
+        store.settings.ebpf_auto_fallback_tproxy = true;
+
+        set_ebpf_runtime_fallback_active(true);
+        assert_eq!(effective_proxy_mode_for_runtime(&store), "tproxy");
+
+        store.settings.ebpf_auto_fallback_tproxy = false;
+        assert_eq!(effective_proxy_mode_for_runtime(&store), "ebpf");
+
+        set_ebpf_runtime_fallback_active(false);
+    }
+
+    #[test]
+    fn test_collect_managed_lan_ifaces_filters_virtual_container_ifaces() {
+        let mut store = RouterStoreData::default();
+        store.settings.source_network_interfaces = vec![
+            "br-lan".into(),
+            "br-guest".into(),
+            "podman0".into(),
+            "docker0".into(),
+            "veth1234abcd".into(),
+            "cni-podman0".into(),
+            "virbr0".into(),
+            "lxcbr0".into(),
+        ];
+        store.settings.ebpf_interfaces.clear();
+        let ifaces = collect_managed_lan_ifaces(&store);
+        assert_eq!(ifaces, vec!["br-lan", "br-guest"]);
+        assert_eq!(
+            effective_ebpf_interfaces(&store),
+            vec!["br-lan", "br-guest"]
+        );
+    }
+
+    #[test]
+    fn test_mangle_output_preserves_foreign_fwmark_and_direct_dst_bypass() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "ebpf".into();
+        store.settings.selective_tproxy = false;
+        store.settings.route_router_traffic = true;
+        store.settings.enable_ipv6 = true;
+        store.settings.ipv6_mode = "on".into();
+        store.sections.clear();
+        store.sections.push(crate::store::RoutingSection {
+            id: "direct_target".into(),
+            label: "Direct Target".into(),
+            enabled: true,
+            action: "direct".into(),
+            user_subnets: vec!["203.0.113.10/32".into(), "2001:db8:100::10/128".into()],
+            ..Default::default()
+        });
+
+        let guard =
+            compile_tun_guard_ruleset_with_wan6(&store, true, &[]).expect("ebpf guard ruleset");
+        let out_body = guard
+            .split("chain mangle_output {")
+            .nth(1)
+            .and_then(|s| s.split("\n    }").next())
+            .expect("mangle_output body");
+
+        let pos_foreign = out_body
+            .find("meta mark != 0x00000000 return comment \"tachyon-preserve-foreign-fwmark\"")
+            .expect("foreign fwmark return");
+        let pos_direct_v4 = out_body
+            .find("ip daddr != 198.18.0.0/15 ip daddr { 203.0.113.10/32 } return comment \"tachyon-direct-dst-bypass\"")
+            .expect("direct v4 bypass in mangle_output");
+        let pos_direct_v6 = out_body
+            .find("ip6 daddr != fc00::/18 ip6 daddr { 2001:db8:100::10/128 } return comment \"tachyon-direct-dst-bypass-v6\"")
+            .expect("direct v6 bypass in mangle_output");
+        let pos_router_mark = out_body
+            .rfind("\n        meta l4proto { tcp, udp } meta mark set 0x10000000 counter accept")
+            .expect("route_router_traffic catch-all mark");
+
+        assert!(pos_foreign < pos_direct_v4);
+        assert!(pos_direct_v4 < pos_router_mark);
+        assert!(pos_direct_v6 < pos_router_mark);
+    }
+
+    #[test]
+    fn test_excluded_ips_emits_local_dns_redirect_to_1604_even_without_dns_intercept_all() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.fakeip_enabled = true;
+        store.settings.dns_intercept_all = false;
+        store.settings.dns_intercept_all_mode = "off".into();
+        store.settings.enable_ipv6 = true;
+        store.settings.ipv6_mode = "on".into();
+        store.settings.excluded_ips = vec!["192.168.1.50".into(), "aa:bb:cc:dd:ee:01".into()];
+
+        let nft = compile_nftables_ruleset_with_wan6(&store, true, &[]);
+        let dns_body = nft
+            .split("chain dns_redirect {")
+            .nth(1)
+            .and_then(|s| s.split("\n    }").next())
+            .expect("dns_redirect chain");
+
+        let pos_ip_redir = dns_body
+            .find("ip saddr 192.168.1.50 fib daddr type local udp dport 53 redirect to :1604 comment \"tachyon-excluded-dns-bypass\"")
+            .expect("IPv4 excluded DNS local redirect");
+        let pos_mac_redir = dns_body
+            .find("ether saddr aa:bb:cc:dd:ee:01 fib daddr type local tcp dport 53 redirect to :1604 comment \"tachyon-excluded-dns-bypass\"")
+            .expect("MAC excluded DNS local redirect");
+        let pos_excl_ret = dns_body
+            .find("ip saddr 192.168.1.50 return")
+            .expect("excluded client return for external DNS");
+        assert!(pos_ip_redir < pos_excl_ret);
+        assert!(pos_mac_redir < pos_excl_ret);
+
+        store.settings.proxy_mode = "tun".into();
+        let tun_guard = compile_tun_guard_ruleset_with_wan6(&store, true, &[])
+            .expect("tun guard must be emitted when excluded_ips + fakeip are active");
+        assert!(tun_guard.contains("redirect to :1604 comment \"tachyon-excluded-dns-bypass\""));
     }
 }

@@ -147,6 +147,15 @@ export function renderStrategyFuzzerModal(
   );
   let pollingInterval: ReturnType<typeof setInterval> | null = null;
   let isPolling = false;
+  let inspectPollingInterval: ReturnType<typeof setInterval> | null = null;
+  let isInspectPolling = false;
+  let inspectTarget = 'youtube_suite';
+  let inspectCustomTargets = '';
+  let inspectBrute = false;
+  let inspectVerifyKb = 64;
+  let inspectProbeProtocols = true;
+  let inspectState: Tachyon.FuzzerInspectStatusResponse | null = null;
+  let inspectTabInitialized = false;
   let availableEngines: Record<Tachyon.FuzzerEngine, boolean> = {
     desync:
       typeof options.availableEngines?.desync === 'boolean'
@@ -158,6 +167,7 @@ export function renderStrategyFuzzerModal(
   // Modal State
   let activeTab:
     | 'benchmark'
+    | 'inspector'
     | 'patterns'
     | 'custom'
     | 'ai'
@@ -211,7 +221,14 @@ export function renderStrategyFuzzerModal(
   const tabButtons: Record<string, HTMLElement> = {};
 
   const createTabButton = (
-    id: 'benchmark' | 'patterns' | 'custom' | 'ai' | 'history' | 'scoreboard',
+    id:
+      | 'benchmark'
+      | 'inspector'
+      | 'patterns'
+      | 'custom'
+      | 'ai'
+      | 'history'
+      | 'scoreboard',
     iconRenderer: (size?: number) => SVGElement,
     label: string,
   ) => {
@@ -241,6 +258,7 @@ export function renderStrategyFuzzerModal(
     },
     [
       createTabButton('benchmark', renderZapIcon, _('Benchmark & Test')),
+      createTabButton('inspector', renderGlobeIcon, _('Path Inspector')),
       createTabButton('patterns', renderWrenchIcon, _('Pattern Builder')),
       createTabButton('custom', renderPlusIcon, _('My Strategies')),
       createTabButton('ai', renderBrainIcon, _('AI Doctor RAG')),
@@ -251,6 +269,9 @@ export function renderStrategyFuzzerModal(
 
   const tabContentBenchmark = E('div', {
     style: 'display: flex; flex-direction: column; gap: 14px;',
+  });
+  const tabContentInspector = E('div', {
+    style: 'display: none; flex-direction: column; gap: 14px;',
   });
   const tabContentPatterns = E('div', {
     style: 'display: none; flex-direction: column; gap: 14px;',
@@ -275,6 +296,8 @@ export function renderStrategyFuzzerModal(
     }
     tabContentBenchmark.style.display =
       activeTab === 'benchmark' ? 'flex' : 'none';
+    tabContentInspector.style.display =
+      activeTab === 'inspector' ? 'flex' : 'none';
     tabContentPatterns.style.display =
       activeTab === 'patterns' ? 'flex' : 'none';
     tabContentCustom.style.display = activeTab === 'custom' ? 'flex' : 'none';
@@ -283,6 +306,7 @@ export function renderStrategyFuzzerModal(
     tabContentScoreboard.style.display =
       activeTab === 'scoreboard' ? 'flex' : 'none';
 
+    if (activeTab === 'inspector') void openInspectorTab();
     if (activeTab === 'patterns') renderPatternsTab();
     if (activeTab === 'custom') renderCustomTab();
     if (activeTab === 'history') renderHistoryTab();
@@ -1232,6 +1256,7 @@ export function renderStrategyFuzzerModal(
   const closeModal = () => {
     isDisposed = true;
     stopPolling();
+    stopInspectPolling();
     if (onEscKey && typeof document !== 'undefined') {
       document.removeEventListener('keydown', onEscKey);
       onEscKey = null;
@@ -2075,6 +2100,796 @@ export function renderStrategyFuzzerModal(
       }),
     ]);
     tabContentScoreboard.append(table);
+  };
+
+  // ═════════════════════════════════════════════════════════════════════════════
+  // TAB 7: PATH INSPECTOR (EMBEDDED `tachyon-core inspect`, MANUAL APPLY ONLY)
+  // ═════════════════════════════════════════════════════════════════════════════
+
+  const stopInspectPolling = () => {
+    if (inspectPollingInterval) {
+      clearInterval(inspectPollingInterval);
+      inspectPollingInterval = null;
+    }
+  };
+
+  const inspectResultBox = E('div', {
+    class: 'tachyon-inspector-results',
+    style: 'display: flex; flex-direction: column; gap: 12px;',
+  });
+
+  const formatInspectDesyncSummary = (
+    p: Tachyon.FuzzerInspectDesyncProfile | null | undefined,
+  ): string => {
+    if (!p) return '';
+    const bits: string[] = [`mode=${p.desync_mode}`];
+    if (p.desync_fooling) bits.push(`fooling=${p.desync_fooling}`);
+    if (p.desync_split_pos) bits.push(`split_pos=${p.desync_split_pos}`);
+    if (p.desync_tlsrec_first) bits.push('tlsrec_first=1');
+    if (p.desync_host_fake) bits.push('host_fake=1');
+    if (p.desync_wsize > 0) bits.push(`wsize=${p.desync_wsize}`);
+    if (p.desync_wscale !== null && p.desync_wscale !== undefined) {
+      bits.push(`wscale=${p.desync_wscale}`);
+    }
+    if (p.desync_fake_sni) bits.push(`fake_sni=${p.desync_fake_sni}`);
+    if (p.desync_repeats > 0) bits.push(`repeats=${p.desync_repeats}`);
+    return bits.join(' · ');
+  };
+
+  const renderInspectOutput = (
+    st: Tachyon.FuzzerInspectStatusResponse | null,
+  ) => {
+    inspectResultBox.replaceChildren();
+    if (!st || (st.phase === 'idle' && !st.report && !st.error)) {
+      inspectResultBox.append(
+        E(
+          'div',
+          {
+            style:
+              'padding: 16px; border-radius: 8px; border: 1px dashed var(--tachyon-border-subtle, rgba(128,128,128,0.28)); font-size: 12px; color: var(--tachyon-text-muted, #888);',
+          },
+          _(
+            'Run Path Inspector to diagnose exact stage/hop restrictions, verify working packet segmentation (2/2 consecutive runs), and rank tunnel protocols. Strategies are never applied automatically. Review the report and click Apply only if you want to save them.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (st.running) {
+      const done = Number(st.completed || 0);
+      const total = Number(st.total || 0);
+      const pct =
+        total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 8;
+      const lines = st.progress_lines || [];
+      inspectResultBox.append(
+        E(
+          'div',
+          {
+            style:
+              'padding: 12px 14px; border-radius: 8px; border: 1px solid var(--tachyon-border-subtle, rgba(128,128,128,0.25)); display: flex; flex-direction: column; gap: 8px;',
+          },
+          [
+            E(
+              'div',
+              {
+                style:
+                  'display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600;',
+              },
+              [
+                E(
+                  'span',
+                  {},
+                  `${_('Path Inspector running')} (${st.backend || 'embedded'})...`,
+                ),
+                E(
+                  'span',
+                  { style: 'font-variant-numeric: tabular-nums;' },
+                  total > 0 ? `${done} / ${total} (${pct}%)` : _('Probing...'),
+                ),
+              ],
+            ),
+            E(
+              'div',
+              {
+                style:
+                  'height: 7px; border-radius: 4px; overflow: hidden; background: rgba(128,128,128,0.2);',
+              },
+              [
+                E('div', {
+                  style: `height: 100%; width: ${pct}%; background: var(--tachyon-accent, #2563eb); transition: width 0.25s ease;`,
+                }),
+              ],
+            ),
+            E(
+              'div',
+              {
+                style:
+                  'font-family: monospace; font-size: 11px; color: var(--tachyon-text-muted, #888);',
+              },
+              st.current_line || _('Starting probe...'),
+            ),
+            ...(lines.length > 0
+              ? [
+                  E(
+                    'pre',
+                    {
+                      style:
+                        'margin: 0; max-height: 150px; overflow-y: auto; padding: 8px; border-radius: 6px; background: rgba(0,0,0,0.22); font-size: 11px; line-height: 1.45; white-space: pre-wrap;',
+                    },
+                    lines.slice(-14).join('\n'),
+                  ),
+                ]
+              : []),
+          ],
+        ),
+      );
+      return;
+    }
+
+    if (st.error) {
+      inspectResultBox.append(
+        E(
+          'div',
+          {
+            style:
+              'padding: 12px 14px; border-radius: 8px; border: 1px solid rgba(220,38,38,0.4); background: rgba(220,38,38,0.08); color: var(--tachyon-danger, #dc2626); font-size: 12px;',
+          },
+          st.error,
+        ),
+      );
+    }
+
+    const rep = st.report;
+    if (!rep) {
+      if (st.aborted) {
+        inspectResultBox.append(
+          E(
+            'div',
+            {
+              style: 'font-size: 12px; color: var(--tachyon-text-muted, #888);',
+            },
+            _('Path Inspector run was stopped.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    const sum = rep.summary;
+    const rec = rep.recommendation;
+    const verdictMeta: Record<string, { label: string; color: string }> = {
+      confirmed_100: {
+        label: _('Confirmed 100% (2/2 consecutive runs)'),
+        color: '#16a34a',
+      },
+      partial: {
+        label: _('Partial (some targets require tunnel)'),
+        color: '#d97706',
+      },
+      not_needed: {
+        label: _('No restrictions detected on plain TCP'),
+        color: '#2563eb',
+      },
+      impossible_use_tunnel: {
+        label: _('Desync ineffective: tunnel recommended'),
+        color: '#dc2626',
+      },
+      unconfirmed_need_root: {
+        label: _('Unconfirmed (RAW sockets unavailable)'),
+        color: '#6b7280',
+      },
+    };
+    const vm = verdictMeta[sum.desync_verdict] || {
+      label: sum.desync_verdict,
+      color: '#6b7280',
+    };
+
+    // Verdict Summary Card
+    inspectResultBox.append(
+      E(
+        'div',
+        {
+          style: `padding: 12px 14px; border-radius: 8px; border: 1px solid ${vm.color}55; background: ${vm.color}12; display: flex; flex-direction: column; gap: 6px;`,
+        },
+        [
+          E(
+            'div',
+            {
+              style:
+                'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;',
+            },
+            [
+              E(
+                'strong',
+                { style: `color: ${vm.color}; font-size: 13px;` },
+                vm.label,
+              ),
+              E(
+                'span',
+                {
+                  style:
+                    'font-size: 11px; color: var(--tachyon-text-muted, #888); font-variant-numeric: tabular-nums;',
+                },
+                `Total: ${sum.total_targets} · OK: ${sum.ok_plain} · Desync: ${sum.solved_by_desync} · Tunnel: ${sum.needs_tunnel} · DNS skip: ${sum.skipped_dns}`,
+              ),
+            ],
+          ),
+          E('div', { style: 'font-size: 12px;' }, sum.verdict_summary || ''),
+          E(
+            'div',
+            {
+              style: 'font-size: 11px; color: var(--tachyon-text-muted, #888);',
+            },
+            `QUIC: ${rec.quic_action || '-'} · RAW: ${sum.raw_sockets ? 'OK' : 'NO'}${sum.mem_available_mb ? ` · Free RAM: ${sum.mem_available_mb} MiB` : ''}`,
+          ),
+        ],
+      ),
+    );
+
+    // Recommended Strategy Card (Manual Apply ONLY)
+    if (rec.primary_strategy && rec.primary_apply_args) {
+      const makeManualApplyBtn = (
+        label: string,
+        stratName: string,
+        applyArgs: string,
+        primaryStyle: boolean,
+      ) =>
+        renderButton({
+          classNames: [
+            'cbi-button',
+            primaryStyle ? 'cbi-button-apply' : 'cbi-button-action',
+          ],
+          text: label,
+          icon: () => renderCheckIcon(13),
+          onClick: () => {
+            const syntheticItem: Tachyon.FuzzerStrategyResult = {
+              id: `inspect:${stratName}`,
+              name: `Inspector: ${stratName}`,
+              engine: 'desync',
+              args: applyArgs,
+              description: formatInspectDesyncSummary(rec.tachyon_desync),
+              success: true,
+              handshake_ms: 0,
+              ttfb_ms: 0,
+              speed_kbps: 0,
+              http_code: 200,
+              score: 100,
+            };
+            void handleApplySingle(syntheticItem);
+          },
+        });
+
+      const actionButtons: HTMLElement[] = [
+        makeManualApplyBtn(
+          _('Apply Primary Strategy'),
+          rec.primary_strategy,
+          rec.primary_apply_args,
+          true,
+        ),
+      ];
+      if (rec.secondary_strategy && rec.secondary_apply_args) {
+        actionButtons.push(
+          makeManualApplyBtn(
+            _('Apply Fallback Strategy'),
+            rec.secondary_strategy,
+            rec.secondary_apply_args,
+            false,
+          ),
+        );
+      }
+
+      inspectResultBox.append(
+        E(
+          'div',
+          {
+            style:
+              'padding: 12px 14px; border-radius: 8px; border: 1px solid var(--tachyon-border-subtle, rgba(128,128,128,0.28)); display: flex; flex-direction: column; gap: 8px;',
+          },
+          [
+            E(
+              'div',
+              {
+                style:
+                  'display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;',
+              },
+              [
+                E(
+                  'div',
+                  { style: 'display: flex; flex-direction: column; gap: 3px;' },
+                  [
+                    E(
+                      'div',
+                      { style: 'font-size: 12px; font-weight: 600;' },
+                      `${_('Recommended strategy')}: ${rec.primary_strategy}`,
+                    ),
+                    E(
+                      'div',
+                      {
+                        style:
+                          'font-family: monospace; font-size: 11px; color: var(--tachyon-text-muted, #888); word-break: break-all;',
+                      },
+                      formatInspectDesyncSummary(rec.tachyon_desync) ||
+                        rec.primary_apply_args,
+                    ),
+                  ],
+                ),
+                E(
+                  'div',
+                  { style: 'display: flex; gap: 8px; flex-wrap: wrap;' },
+                  actionButtons,
+                ),
+              ],
+            ),
+            E(
+              'div',
+              {
+                style:
+                  'font-size: 11px; color: var(--tachyon-text-muted, #888);',
+              },
+              _(
+                'Manual apply only: nothing is modified until you click Apply. Target rule section is selected above.',
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Per-Target Results Table
+    const rows = rep.failures || [];
+    if (rows.length > 0) {
+      const targetTable = E(
+        'table',
+        { class: 'table', style: 'font-size: 12px;' },
+        [
+          E('tr', { class: 'tr table-titles' }, [
+            E('th', { class: 'th' }, _('Target')),
+            E('th', { class: 'th' }, _('Status')),
+            E('th', { class: 'th' }, _('Stage / Cause')),
+            E('th', { class: 'th' }, _('Hop')),
+            E('th', { class: 'th' }, _('Speed')),
+            E('th', { class: 'th' }, _('Strategy')),
+            E('th', { class: 'th' }, _('Action')),
+          ]),
+          ...rows.map((item) => {
+            const kbps =
+              item.solved_kbps > 0 ? item.solved_kbps : item.baseline_kbps;
+            const statusColor =
+              item.status === 'ok_plain' || item.status === 'solved_by_desync'
+                ? '#16a34a'
+                : item.status === 'needs_tunnel'
+                  ? '#dc2626'
+                  : 'var(--tachyon-text-muted, #888)';
+            const rowAction =
+              item.solved_by && item.apply_args
+                ? renderButton({
+                    classNames: ['cbi-button', 'cbi-button-action'],
+                    text: _('Apply'),
+                    onClick: () => {
+                      const syntheticItem: Tachyon.FuzzerStrategyResult = {
+                        id: `inspect:${item.host}:${item.solved_by}`,
+                        name: `Inspector (${item.host}): ${item.solved_by}`,
+                        engine: 'desync',
+                        args: item.apply_args || '',
+                        description: formatInspectDesyncSummary(
+                          item.tachyon_desync,
+                        ),
+                        success: true,
+                        handshake_ms: 0,
+                        ttfb_ms: 0,
+                        speed_kbps: kbps,
+                        http_code: 200,
+                        score: 100,
+                      };
+                      void handleApplySingle(syntheticItem);
+                    },
+                  })
+                : E(
+                    'span',
+                    { style: 'color: var(--tachyon-text-muted, #888);' },
+                    '-',
+                  );
+
+            return E('tr', { class: 'tr' }, [
+              E('td', { class: 'td', style: 'font-family: monospace;' }, [
+                E('div', {}, item.host),
+                ...(item.ip
+                  ? [
+                      E(
+                        'div',
+                        {
+                          style:
+                            'font-size: 10px; color: var(--tachyon-text-muted, #888);',
+                        },
+                        item.ip,
+                      ),
+                    ]
+                  : []),
+              ]),
+              E(
+                'td',
+                {
+                  class: 'td',
+                  style: `font-weight: 600; color: ${statusColor};`,
+                },
+                item.status,
+              ),
+              E('td', { class: 'td', style: 'font-size: 11px;' }, [
+                E('div', {}, item.cause || '-'),
+                E(
+                  'div',
+                  {
+                    style:
+                      'font-size: 10px; color: var(--tachyon-text-muted, #888);',
+                  },
+                  item.stage || '',
+                ),
+              ]),
+              E(
+                'td',
+                { class: 'td', style: 'font-variant-numeric: tabular-nums;' },
+                item.filter_hop ? String(item.filter_hop) : '-',
+              ),
+              E(
+                'td',
+                { class: 'td', style: 'font-variant-numeric: tabular-nums;' },
+                kbps > 0 ? `${kbps} kbps` : '-',
+              ),
+              E(
+                'td',
+                {
+                  class: 'td',
+                  style: 'font-family: monospace; font-size: 11px;',
+                },
+                item.solved_by || '-',
+              ),
+              E('td', { class: 'td' }, [rowAction]),
+            ]);
+          }),
+        ],
+      );
+      inspectResultBox.append(targetTable);
+    }
+
+    // Tunnel Protocol Ranking
+    const protos = rep.protocol_top || [];
+    if (protos.length > 0) {
+      const protoTable = E(
+        'table',
+        { class: 'table', style: 'font-size: 12px;' },
+        [
+          E('tr', { class: 'tr table-titles' }, [
+            E('th', { class: 'th' }, _('Tunnel Protocol')),
+            E('th', { class: 'th' }, _('Probability')),
+            E('th', { class: 'th' }, _('Transport')),
+            E('th', { class: 'th' }, _('Recommendation')),
+          ]),
+          ...protos.map((pr) => {
+            const tierColor =
+              pr.tier === 'top'
+                ? '#16a34a'
+                : pr.tier === 'good'
+                  ? '#2563eb'
+                  : pr.tier === 'fallback'
+                    ? '#d97706'
+                    : '#dc2626';
+            return E('tr', { class: 'tr' }, [
+              E('td', { class: 'td', style: 'font-weight: 600;' }, pr.name),
+              E(
+                'td',
+                {
+                  class: 'td',
+                  style: `font-weight: 600; font-variant-numeric: tabular-nums; color: ${tierColor};`,
+                },
+                `${pr.probability_pct}%`,
+              ),
+              E(
+                'td',
+                {
+                  class: 'td',
+                  style: 'font-family: monospace; font-size: 11px;',
+                },
+                pr.transport,
+              ),
+              E('td', { class: 'td', style: 'font-size: 11px;' }, [
+                E('div', {}, pr.reason),
+                E(
+                  'div',
+                  {
+                    style:
+                      'font-size: 10px; color: var(--tachyon-text-muted, #888);',
+                  },
+                  pr.hint,
+                ),
+              ]),
+            ]);
+          }),
+        ],
+      );
+      inspectResultBox.append(
+        E(
+          'div',
+          { style: 'font-size: 12px; font-weight: 600; margin-top: 4px;' },
+          _('Recommended Tunnel Protocols (if Desync is not enough)'),
+        ),
+        protoTable,
+      );
+    }
+  };
+
+  let inspectStartBtnRef: HTMLButtonElement | null = null;
+  let inspectStopBtnRef: HTMLButtonElement | null = null;
+
+  const updateInspectActionButtons = (running: boolean) => {
+    if (inspectStartBtnRef) inspectStartBtnRef.disabled = running;
+    if (inspectStopBtnRef) inspectStopBtnRef.disabled = !running;
+  };
+
+  const pollInspectStatusOnce = async () => {
+    if (isDisposed || isInspectPolling) return;
+    isInspectPolling = true;
+    try {
+      const res = await TachyonShellMethods.getFuzzerInspectStatus();
+      if (isDisposed) return;
+      if (res.success && res.data) {
+        inspectState = res.data;
+        updateInspectActionButtons(Boolean(res.data.running));
+        renderInspectOutput(res.data);
+        if (!res.data.running) {
+          stopInspectPolling();
+        }
+      }
+    } finally {
+      isInspectPolling = false;
+    }
+  };
+
+  const startInspectPolling = () => {
+    stopInspectPolling();
+    inspectPollingInterval = setInterval(() => {
+      void pollInspectStatusOnce();
+    }, 1200);
+  };
+
+  const initInspectorTabDom = () => {
+    if (inspectTabInitialized) return;
+    inspectTabInitialized = true;
+
+    const inspectTargetSelect = E(
+      'select',
+      { class: 'cbi-input-select', style: selectStyle },
+      [
+        E(
+          'option',
+          { value: 'youtube_suite', selected: true },
+          _('YouTube (community-youtube.trs)'),
+        ),
+        E(
+          'option',
+          { value: 'discord_suite' },
+          _('Discord (community-discord.trs)'),
+        ),
+        E('option', { value: 'cloudfront' }, _('CloudFront CDN')),
+        E('option', { value: 'cloudflare' }, _('Cloudflare CDN')),
+        E('option', { value: 'meta' }, _('Meta / Instagram')),
+        E('option', { value: 'telegram' }, _('Telegram')),
+        E('option', { value: 'twitter' }, _('X / Twitter')),
+        E('option', { value: 'twitch' }, _('Twitch')),
+        E('option', { value: 'roblox' }, _('Roblox')),
+        E('option', { value: 'ai_all' }, _('AI Services')),
+        E('option', { value: 'custom' }, _('Custom Domains')),
+      ],
+    ) as HTMLSelectElement;
+
+    const inspectCustomInput = E('input', {
+      type: 'text',
+      class: 'cbi-input-text',
+      style: `${selectStyle} display: none;`,
+      placeholder: 'youtube.com, soundcloud.com, aws.amazon.com',
+      value: inspectCustomTargets,
+    }) as HTMLInputElement;
+
+    inspectTargetSelect.addEventListener('change', () => {
+      inspectTarget = inspectTargetSelect.value;
+      inspectCustomInput.style.display =
+        inspectTarget === 'custom' ? 'block' : 'none';
+    });
+    inspectCustomInput.addEventListener('input', () => {
+      inspectCustomTargets = inspectCustomInput.value;
+    });
+
+    const inspectVerifySelect = E(
+      'select',
+      { class: 'cbi-input-select', style: selectStyle },
+      [
+        E(
+          'option',
+          { value: '64', selected: true },
+          _('64 KiB (Fast, detects 16 KiB cap)'),
+        ),
+        E('option', { value: '128' }, _('128 KiB (Balanced)')),
+        E('option', { value: '192' }, _('192 KiB (Deep streaming check)')),
+      ],
+    ) as HTMLSelectElement;
+    inspectVerifySelect.addEventListener('change', () => {
+      inspectVerifyKb = Number(inspectVerifySelect.value) || 64;
+    });
+
+    const inspectBruteCb = E('input', {
+      type: 'checkbox',
+      checked: inspectBrute,
+    }) as HTMLInputElement;
+    inspectBruteCb.addEventListener('change', () => {
+      inspectBrute = inspectBruteCb.checked;
+    });
+
+    const inspectProtoCb = E('input', {
+      type: 'checkbox',
+      checked: inspectProbeProtocols,
+    }) as HTMLInputElement;
+    inspectProtoCb.addEventListener('change', () => {
+      inspectProbeProtocols = inspectProtoCb.checked;
+    });
+
+    const inspectRuleSelect = E(
+      'select',
+      { class: 'cbi-input-select', style: selectStyle },
+      [
+        E(
+          'option',
+          { value: '' },
+          _('-- Select rule section for manual apply --'),
+        ),
+        ...normalizedRules.map((r) =>
+          E(
+            'option',
+            {
+              value: r.id,
+              selected: r.id === selectedRuleSection,
+            },
+            r.label,
+          ),
+        ),
+      ],
+    ) as HTMLSelectElement;
+    inspectRuleSelect.addEventListener('change', () => {
+      selectedRuleSection = inspectRuleSelect.value;
+      userChangedRuleSection = true;
+      if (ruleSelect) {
+        (ruleSelect as HTMLSelectElement).value = selectedRuleSection;
+      }
+    });
+
+    const startBtn = renderButton({
+      classNames: ['cbi-button', 'cbi-button-action'],
+      text: _('Run Path Inspector'),
+      icon: () => renderGlobeIcon(14),
+      onClick: async () => {
+        if (inspectTarget === 'custom' && !inspectCustomTargets.trim()) {
+          showToast(_('Please enter at least one domain or URL'), 'error');
+          return;
+        }
+        updateInspectActionButtons(true);
+        const res = await TachyonShellMethods.startFuzzerInspect(
+          inspectTarget,
+          inspectCustomTargets,
+          inspectBrute,
+          inspectVerifyKb,
+          inspectProbeProtocols,
+        );
+        if (!res.success) {
+          updateInspectActionButtons(false);
+          showToast(
+            `${_('Path Inspector error')}: ${res.error || _('Unknown error')}`,
+            'error',
+          );
+          return;
+        }
+        startInspectPolling();
+        await pollInspectStatusOnce();
+      },
+    }) as HTMLButtonElement;
+    inspectStartBtnRef = startBtn;
+
+    const stopBtn = renderButton({
+      classNames: ['cbi-button', 'cbi-button-remove'],
+      text: _('Stop'),
+      icon: () => renderCircleStopIcon(14),
+      onClick: async () => {
+        stopInspectPolling();
+        await TachyonShellMethods.stopFuzzerInspect();
+        updateInspectActionButtons(false);
+        await pollInspectStatusOnce();
+      },
+    }) as HTMLButtonElement;
+    stopBtn.disabled = true;
+    inspectStopBtnRef = stopBtn;
+
+    const controls = E(
+      'div',
+      {
+        style:
+          'display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; align-items: end;',
+      },
+      [
+        E('div', { style: groupStyle }, [
+          E('label', { style: labelStyle }, _('Target Ruleset / Service')),
+          inspectTargetSelect,
+        ]),
+        E('div', { style: groupStyle }, [
+          E('label', { style: labelStyle }, _('Verification Payload')),
+          inspectVerifySelect,
+        ]),
+        ...(options.onApplyStrategy
+          ? []
+          : [
+              E('div', { style: `${groupStyle} grid-column: 1 / -1;` }, [
+                E(
+                  'label',
+                  { style: labelStyle },
+                  _('Target Section (for manual Apply button)'),
+                ),
+                inspectRuleSelect,
+              ]),
+            ]),
+      ],
+    );
+
+    const optionsRow = E(
+      'div',
+      {
+        style:
+          'display: flex; gap: 16px; align-items: center; flex-wrap: wrap; justify-content: space-between;',
+      },
+      [
+        E(
+          'div',
+          {
+            style:
+              'display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px;',
+          },
+          [
+            E(
+              'label',
+              {
+                style:
+                  'display: inline-flex; align-items: center; gap: 6px; cursor: pointer;',
+              },
+              [
+                inspectBruteCb,
+                E('span', {}, _('Brute mode (test all 22 strategies)')),
+              ],
+            ),
+            E(
+              'label',
+              {
+                style:
+                  'display: inline-flex; align-items: center; gap: 6px; cursor: pointer;',
+              },
+              [inspectProtoCb, E('span', {}, _('Rank tunnel protocols'))],
+            ),
+          ],
+        ),
+        E('div', { style: 'display: flex; gap: 8px;' }, [startBtn, stopBtn]),
+      ],
+    );
+
+    tabContentInspector.append(
+      controls,
+      inspectCustomInput,
+      optionsRow,
+      inspectResultBox,
+    );
+    renderInspectOutput(inspectState);
+  };
+
+  const openInspectorTab = async () => {
+    initInspectorTabDom();
+    await pollInspectStatusOnce();
+    if (inspectState?.running && !isDisposed) {
+      startInspectPolling();
+    }
   };
 
   // ── Results Rendering ─────────────────────────────────────────────────────
@@ -3518,6 +4333,7 @@ export function renderStrategyFuzzerModal(
   modalContainer.append(
     tabBar,
     tabContentBenchmark,
+    tabContentInspector,
     tabContentPatterns,
     tabContentCustom,
     tabContentAi,

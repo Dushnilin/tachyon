@@ -105,6 +105,9 @@ export const TACHYON_RPC_METHODS = [
   'fuzzer_generate',
   'fuzzer_get_patterns',
   'fuzzer_history',
+  'fuzzer_inspect_start',
+  'fuzzer_inspect_status',
+  'fuzzer_inspect_stop',
   'fuzzer_presets_info',
   'fuzzer_reset_patterns',
   'fuzzer_save_patterns',
@@ -872,6 +875,32 @@ export interface FuzzerhistoryParams {
 }
 
 export type FuzzerhistoryResult = Record<string, unknown>;
+
+/** start embedded tachyon-core inspect path analysis */
+export interface FuzzerinspectstartParams {
+  /** target preset or trs:<file> */
+  arg1?: string;
+  /** custom comma-separated domains or URLs */
+  arg2?: string;
+  /** brute mode flag (0 or 1) */
+  arg3?: string;
+  /** verification payload size in KiB (33..256) */
+  arg4?: string;
+  /** probe tunnel protocols flag (0 or 1) */
+  arg5?: string;
+}
+
+export type FuzzerinspectstartResult = Record<string, unknown>;
+
+/** read embedded inspect progress and structured report */
+export type FuzzerinspectstatusParams = Record<string, never>;
+
+export type FuzzerinspectstatusResult = Record<string, unknown>;
+
+/** abort running embedded inspect job */
+export type FuzzerinspectstopParams = Record<string, never>;
+
+export type FuzzerinspectstopResult = Record<string, unknown>;
 
 /** presets_info (diagnostics/fuzzer.uc) */
 export type FuzzerpresetsinfoParams = Record<string, never>;
@@ -2302,6 +2331,18 @@ export interface TachyonRpcRegistry {
   fuzzer_history: {
     params: FuzzerhistoryParams;
     result: FuzzerhistoryResult;
+  };
+  fuzzer_inspect_start: {
+    params: FuzzerinspectstartParams;
+    result: FuzzerinspectstartResult;
+  };
+  fuzzer_inspect_status: {
+    params: FuzzerinspectstatusParams;
+    result: FuzzerinspectstatusResult;
+  };
+  fuzzer_inspect_stop: {
+    params: FuzzerinspectstopParams;
+    result: FuzzerinspectstopResult;
   };
   fuzzer_presets_info: {
     params: FuzzerpresetsinfoParams;
@@ -4172,6 +4213,67 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
           description: 'positional argument 1 of fuzzer_history',
         },
       ],
+    },
+    fuzzer_inspect_start: {
+      name: 'fuzzer_inspect_start',
+      cli_command: 'fuzzer_inspect_start',
+      category: 'fuzzer',
+      acl: 'write',
+      description: 'start embedded tachyon-core inspect path analysis',
+      async: false,
+      timeout_ms: 60000,
+      params: [
+        {
+          name: 'arg1',
+          type: 'string',
+          required: false,
+          description: 'target preset or trs:<file>',
+        },
+        {
+          name: 'arg2',
+          type: 'string',
+          required: false,
+          description: 'custom comma-separated domains or URLs',
+        },
+        {
+          name: 'arg3',
+          type: 'string',
+          required: false,
+          description: 'brute mode flag (0 or 1)',
+        },
+        {
+          name: 'arg4',
+          type: 'string',
+          required: false,
+          description: 'verification payload size in KiB (33..256)',
+        },
+        {
+          name: 'arg5',
+          type: 'string',
+          required: false,
+          description: 'probe tunnel protocols flag (0 or 1)',
+        },
+      ],
+    },
+    fuzzer_inspect_status: {
+      name: 'fuzzer_inspect_status',
+      cli_command: 'fuzzer_inspect_status',
+      category: 'fuzzer',
+      acl: 'read',
+      description: 'read embedded inspect progress and structured report',
+      async: false,
+      timeout_ms: 5000,
+      params: [],
+    },
+    fuzzer_inspect_stop: {
+      name: 'fuzzer_inspect_stop',
+      cli_command: 'fuzzer_inspect_stop',
+      category: 'fuzzer',
+      acl: 'write',
+      description: 'abort running embedded inspect job',
+      async: false,
+      timeout_ms: 15000,
+      params: [],
     },
     fuzzer_presets_info: {
       name: 'fuzzer_presets_info',

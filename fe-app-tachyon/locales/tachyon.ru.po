@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 15:57+0300\n"
-"PO-Revision-Date: 2026-12-12 15:57+0300\n"
+"POT-Creation-Date: 2026-12-12 19:21+0300\n"
+"PO-Revision-Date: 2026-12-12 19:21+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -92,6 +92,9 @@ msgstr "-- Выберите устройство --"
 msgid "-- Select or type port/range --"
 msgstr "-- Выберите или введите порт/диапазон --"
 
+msgid "-- Select rule section for manual apply --"
+msgstr ""
+
 msgid "-- Select server of this section --"
 msgstr "-- Выберите сервер этой секции --"
 
@@ -143,8 +146,14 @@ msgstr "1/2 колонки (50%)"
 msgid "12-color palette editor with live preview"
 msgstr "Палитра 12 токенов с предпросмотром в реальном времени"
 
+msgid "128 KiB (Balanced)"
+msgstr ""
+
 msgid "15 min — Quick"
 msgstr "15 мин — быстрый"
+
+msgid "192 KiB (Deep streaming check)"
+msgstr ""
 
 msgid "1h"
 msgstr "1 час"
@@ -203,6 +212,9 @@ msgstr "50% → Авто 100%"
 msgid "60 min — Exhaustive"
 msgstr "60 мин — исчерпывающий"
 
+msgid "64 KiB (Fast, detects 16 KiB cap)"
+msgstr ""
+
 msgid "7d"
 msgstr "7 дней"
 
@@ -250,6 +262,9 @@ msgstr "Модель ИИ"
 
 msgid "AI Provider"
 msgstr "Провайдер ИИ"
+
+msgid "AI Services"
+msgstr ""
 
 msgid "AI Strategy Synthesizer"
 msgstr "ИИ-синтезатор стратегий"
@@ -1043,11 +1058,17 @@ msgstr "Применить лучшее совпадение"
 msgid "Apply Configuration"
 msgstr "Применить конфигурацию"
 
+msgid "Apply Fallback Strategy"
+msgstr ""
+
 msgid "Apply JSON"
 msgstr "Применить JSON"
 
 msgid "Apply Preset & Launch in 1 Click"
 msgstr "Применить пресет и запустить в 1 клик"
+
+msgid "Apply Primary Strategy"
+msgstr ""
 
 msgid "Apply Recommended"
 msgstr "Применить рекомендованную"
@@ -1699,6 +1720,9 @@ msgstr "Браузер использует FakeIP"
 
 msgid "Browsing"
 msgstr "Веб-серфинг (Browsing)"
+
+msgid "Brute mode (test all 22 strategies)"
+msgstr ""
 
 msgid "Bug report downloaded"
 msgstr "Отчёт об ошибке загружен"
@@ -2363,8 +2387,14 @@ msgstr "Закрыть меню"
 msgid "Closed"
 msgstr "Закрытые"
 
+msgid "CloudFront CDN"
+msgstr ""
+
 msgid "Cloudflare API access token"
 msgstr "Токен доступа Cloudflare API"
+
+msgid "Cloudflare CDN"
+msgstr ""
 
 msgid "Cloudflare Peer Public Key"
 msgstr "Публичный ключ пира Cloudflare (Peer Public Key)"
@@ -2605,6 +2635,9 @@ msgstr "Подтвердить?"
 
 msgid "Confirmation window"
 msgstr "Окно подтверждения"
+
+msgid "Confirmed 100% (2/2 consecutive runs)"
+msgstr ""
 
 msgid "Conflict"
 msgstr "Конфликт"
@@ -3479,6 +3512,9 @@ msgstr "Подбор профилей десинхронизации"
 msgid "Desync Strategy String (Fuzzer / CLI)"
 msgstr "Строка стратегии десинхронизации (Fuzzer / CLI)"
 
+msgid "Desync ineffective: tunnel recommended"
+msgstr ""
+
 msgid "Desync stream degradation (throttling/timeout)"
 msgstr "Деградация потока Desync (дросселирование/таймаут)"
 
@@ -3709,6 +3745,9 @@ msgstr "Сбросить черновик"
 
 msgid "Discord (Gateway + Voice + CDN)"
 msgstr "Discord (Шлюз + Голос + CDN)"
+
+msgid "Discord (community-discord.trs)"
+msgstr ""
 
 msgid "Dismiss notice"
 msgstr "Скрыть уведомление"
@@ -4751,6 +4790,9 @@ msgstr "Не удалось получить статус фаззера"
 msgid "Failed to get fuzzer strategies"
 msgstr "Не удалось получить стратегии фаззера"
 
+msgid "Failed to get path inspector status"
+msgstr ""
+
 msgid "Failed to import snapshot profile"
 msgstr "Не удалось импортировать профиль снапшота"
 
@@ -4904,6 +4946,9 @@ msgstr "Не удалось запустить переключение реда
 msgid "Failed to start fuzzer"
 msgstr "Не удалось запустить фаззер"
 
+msgid "Failed to start path inspector"
+msgstr ""
+
 msgid "Failed to start service check."
 msgstr "Не удалось запустить проверку сервисов."
 
@@ -4918,6 +4963,9 @@ msgstr "Не удалось остановить бота"
 
 msgid "Failed to stop fuzzer"
 msgstr "Не удалось остановить фаззер"
+
+msgid "Failed to stop path inspector"
+msgstr ""
 
 msgid "Failed to stop watchdog"
 msgstr "Не удалось остановить watchdog"
@@ -5767,6 +5815,9 @@ msgstr "Срабатываний"
 
 msgid "Home Router / Office / Dacha"
 msgstr "Домашний роутер / Офис / Дача"
+
+msgid "Hop"
+msgstr ""
 
 msgid "Host"
 msgstr "Хост"
@@ -7370,6 +7421,9 @@ msgstr "Ручной выбор на дашборде (Selector)"
 msgid "Manual URL Reachability Tester"
 msgstr "Ручная проверка доступности URL через серверы"
 
+msgid "Manual apply only: nothing is modified until you click Apply. Target rule section is selected above."
+msgstr ""
+
 msgid "Manual list update"
 msgstr "Ручное обновление списков"
 
@@ -7507,6 +7561,9 @@ msgstr "Мессенджер и медиафайлы"
 
 msgid "Messengers"
 msgstr "Мессенджеры"
+
+msgid "Meta / Instagram"
+msgstr ""
 
 msgid "Method"
 msgstr "Метод"
@@ -8029,6 +8086,9 @@ msgstr "Описание релиза отсутствует."
 
 msgid "No response from rule tracer."
 msgstr "Нет ответа от трассировщика правил."
+
+msgid "No restrictions detected on plain TCP"
+msgstr ""
 
 msgid "No routes"
 msgstr "Нет маршрутов"
@@ -8714,6 +8774,9 @@ msgstr "Настройки родительского контроля"
 msgid "Parsed records:"
 msgstr "Обработанные записи:"
 
+msgid "Partial (some targets require tunnel)"
+msgstr ""
+
 msgid "Partial presence match — other AND conditions not supplied"
 msgstr "Частичное вхождение — остальные операнды И (AND) не указаны"
 
@@ -8785,6 +8848,18 @@ msgstr "Вставьте JSON / JSONC темы (поддерживаются п�
 
 msgid "Path"
 msgstr "Маршрут"
+
+msgid "Path Inspector"
+msgstr ""
+
+msgid "Path Inspector error"
+msgstr ""
+
+msgid "Path Inspector run was stopped."
+msgstr ""
+
+msgid "Path Inspector running"
+msgstr ""
 
 msgid "Path cannot be empty"
 msgstr "Путь не может быть пустым"
@@ -9278,6 +9353,9 @@ msgstr "Проактивная ротация сессии по объёму т�
 msgid "Proactive Handover Rotation (sec)"
 msgstr "Проактивная ротация сессии по времени (сек)"
 
+msgid "Probability"
+msgstr ""
+
 msgid "Probe"
 msgstr "Проверить"
 
@@ -9623,6 +9701,9 @@ msgstr "Рандомизированный"
 msgid "Rank"
 msgstr "Место"
 
+msgid "Rank tunnel protocols"
+msgstr ""
+
 msgid "Rating"
 msgstr "Оценка"
 
@@ -9713,6 +9794,9 @@ msgstr "Журнал последних блокировок"
 msgid "Recent events"
 msgstr "Недавние события"
 
+msgid "Recommendation"
+msgstr ""
+
 msgid "Recommended DNS Configuration"
 msgstr "Рекомендованная конфигурация DNS"
 
@@ -9724,6 +9808,12 @@ msgstr "Рекомендуемые исправления:"
 
 msgid "Recommended Strategy"
 msgstr "Рекомендуемая стратегия"
+
+msgid "Recommended Tunnel Protocols (if Desync is not enough)"
+msgstr ""
+
+msgid "Recommended strategy"
+msgstr ""
 
 msgid "Reconcile firewall rules"
 msgstr "Синхронизировать правила фаервола"
@@ -10133,6 +10223,9 @@ msgstr "Просмотр несохранённых изменений и точ
 msgid "Roaming / Handover"
 msgstr "Роуминг / бесшовное переключение"
 
+msgid "Roblox"
+msgstr ""
+
 msgid "Rollback"
 msgstr "Откатить"
 
@@ -10441,6 +10534,12 @@ msgstr "Запустить ИИ-доктора"
 
 msgid "Run Diagnostic"
 msgstr "Запустить диагностику"
+
+msgid "Run Path Inspector"
+msgstr ""
+
+msgid "Run Path Inspector to diagnose exact stage/hop restrictions, verify working packet segmentation (2/2 consecutive runs), and rank tunnel protocols. Strategies are never applied automatically. Review the report and click Apply only if you want to save them."
+msgstr ""
 
 msgid "Run doctor repair"
 msgstr "Запустить восстановление"
@@ -11576,6 +11675,9 @@ msgstr "Только стабильные релизы"
 msgid "Stage"
 msgstr "Этап"
 
+msgid "Stage / Cause"
+msgstr ""
+
 msgid "Stage 1: Exploration Scan"
 msgstr "Этап 1: Разведочное сканирование"
 
@@ -11650,6 +11752,9 @@ msgstr "Запуск бенчмарка DNS..."
 
 msgid "Starting lists update..."
 msgstr "Запуск обновления списков..."
+
+msgid "Starting probe..."
+msgstr ""
 
 msgid "Starting speedtest..."
 msgstr "Запуск замера..."
@@ -12392,8 +12497,14 @@ msgstr "Целевые IPv4/IPv6-адреса или подсети CIDR, по �
 msgid "Target Routing Section for All Inbound Traffic"
 msgstr "Целевая секция маршрутизации для всего трафика Inbound"
 
+msgid "Target Ruleset / Service"
+msgstr ""
+
 msgid "Target Scope"
 msgstr "Область действия"
+
+msgid "Target Section (for manual Apply button)"
+msgstr ""
 
 msgid "Target Services / Suites (select one or multiple for unified strategy)"
 msgstr "Целевые сервисы и наборы (выберите один или несколько для единой стратегии)"
@@ -12938,6 +13049,9 @@ msgstr "MTU туннеля"
 msgid "Tunnel Network (CIDR)"
 msgstr "Сеть туннеля (CIDR)"
 
+msgid "Tunnel Protocol"
+msgstr ""
+
 msgid "Tunnel subnet"
 msgstr "Подсеть туннеля"
 
@@ -12946,6 +13060,9 @@ msgstr "Туннели и протоколы"
 
 msgid "Turkey (tr)"
 msgstr "Турция (tr)"
+
+msgid "Twitch"
+msgstr ""
 
 msgid "Twitch (Live Stream + HLS CDN)"
 msgstr "Twitch (Трансляции + HLS CDN)"
@@ -13093,6 +13210,9 @@ msgstr "Недоступно"
 
 msgid "Unclassified Transit Filtering"
 msgstr "Неклассифицированная фильтрация на маршруте"
+
+msgid "Unconfirmed (RAW sockets unavailable)"
+msgstr ""
 
 msgid "Underload Packet Magic Header (H1)"
 msgstr "Magic-заголовок пакета недогрузки (H1)"
@@ -13550,6 +13670,9 @@ msgstr "Профиль векторной иконки или домен сай�
 msgid "Verdict"
 msgstr "Статус"
 
+msgid "Verification Payload"
+msgstr ""
+
 msgid "Verify Direct Reachability Before Fail-Open"
 msgstr "Проверять прямую доступность перед переходом в Fail-Open"
 
@@ -13859,6 +13982,9 @@ msgstr "Только рабочие"
 msgid "Worst-case (Max latency across URLs — penalizes slow routes)"
 msgstr "Худший результат (максимальный пинг среди URL — штрафует медленные маршруты)"
 
+msgid "X / Twitter"
+msgstr ""
+
 msgid "X / Twitter (API + Media CDN)"
 msgstr "X / Twitter (API + Медиа CDN)"
 
@@ -13882,6 +14008,9 @@ msgstr "Вы можете выбрать выходной сетевой инт�
 
 msgid "YouTube (Web + 4K Stream + CDN)"
 msgstr "YouTube (Веб + 4K видеопоток + CDN)"
+
+msgid "YouTube (community-youtube.trs)"
+msgstr ""
 
 msgid "YouTube + Discord + CS2"
 msgstr "YouTube + Discord + CS2"

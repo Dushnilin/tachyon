@@ -1342,6 +1342,24 @@ fn main() -> anyhow::Result<()> {
             }
             "reconcile-net" | "reconcile_net" => {
                 let d = state.data.read().await.clone();
+                if d.settings.proxy_mode == "ebpf"
+                    && d.settings.ebpf_auto_fallback_tproxy
+                    && let Ok(status) = core
+                        .clash_request("GET", "/tachyon/ebpf/status", None)
+                        .await
+                {
+                    let active = status
+                        .get("active")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let fallback_active = status
+                        .get("fallback_active")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    net_stack::set_ebpf_runtime_fallback_active(fallback_active || !active);
+                } else {
+                    net_stack::set_ebpf_runtime_fallback_active(false);
+                }
                 net_stack::reconcile_network_stack(&d).await?;
                 Ok(())
             }

@@ -775,6 +775,35 @@ fn append_dns_nat_chain(
         let _ = writeln!(out, "-A TACHYON_DNS_NAT -i {pat} -j RETURN");
     }
 
+    if crate::config_gen::has_excluded_dns_bypass(store) {
+        let excl_port = crate::config_gen::EXCLUDED_DNS_INBOUND_PORT;
+        let (excl_v4, excl_v6, excl_mac) =
+            split_excluded_client_entries(&store.settings.excluded_ips);
+        let ips = if ipv6 { &excl_v6 } else { &excl_v4 };
+        for ip in ips {
+            let _ = writeln!(
+                out,
+                "-A TACHYON_DNS_NAT -s {ip} -m addrtype --dst-type LOCAL -p udp --dport 53 -j REDIRECT --to-ports {excl_port}"
+            );
+            let _ = writeln!(
+                out,
+                "-A TACHYON_DNS_NAT -s {ip} -m addrtype --dst-type LOCAL -p tcp --dport 53 -j REDIRECT --to-ports {excl_port}"
+            );
+        }
+        if caps.has_mac {
+            for mac in &excl_mac {
+                let _ = writeln!(
+                    out,
+                    "-A TACHYON_DNS_NAT -m mac --mac-source {mac} -m addrtype --dst-type LOCAL -p udp --dport 53 -j REDIRECT --to-ports {excl_port}"
+                );
+                let _ = writeln!(
+                    out,
+                    "-A TACHYON_DNS_NAT -m mac --mac-source {mac} -m addrtype --dst-type LOCAL -p tcp --dport 53 -j REDIRECT --to-ports {excl_port}"
+                );
+            }
+        }
+    }
+
     append_excl_src_returns(out, "TACHYON_DNS_NAT", ipv6, has_excl_mac, store, caps);
 
     let (src_v4, src_v6) = crate::config_gen::collect_source_aware_dns_cidrs(store, ipv6_active);
@@ -826,6 +855,9 @@ fn append_filter_input_chain(
     }
     if has_source_aware_dns(store, ipv6_active) {
         protected_ports.push(crate::config_gen::SOURCE_DNS_INBOUND_PORT);
+    }
+    if crate::config_gen::has_excluded_dns_bypass(store) {
+        protected_ports.push(crate::config_gen::EXCLUDED_DNS_INBOUND_PORT);
     }
     protected_ports.sort_unstable();
     protected_ports.dedup();
