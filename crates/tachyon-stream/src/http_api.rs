@@ -70,7 +70,10 @@ a{color:#93c5fd;text-decoration:none}
   <div class="card">
     <div class="row" style="justify-content:space-between">
       <strong data-i18n="torrents">Торренты</strong>
-      <button class="dan" id="wipeBtn" data-i18n="wipe">Очистить всё</button>
+      <div class="row">
+        <button type="button" id="dropAllBtn" data-i18n="dropAll">Сбросить весь кэш</button>
+        <button class="dan" id="wipeBtn" data-i18n="wipe">Очистить всё</button>
+      </div>
     </div>
     <div id="listBox"></div>
   </div>
@@ -89,8 +92,8 @@ a{color:#93c5fd;text-decoration:none}
 </div>
 <script>
 const I18N={
-  ru:{allM3u:"Плейлист M3U",add:"Добавить",upload:".torrent файл",torrents:"Торренты",wipe:"Очистить всё",settings:"Настройки кэша и соединений",cacheMb:"RAM-кэш (MiB)",readahead:"Предзагрузка (куски)",maxPeers:"Пиров на торрент",totalPeers:"Макс. соединений (conntrack)",diskPath:"Путь USB-кэша (без NAND)",dht:"DHT / DLNA",save:"Сохранить",empty:"Список пуст",drop:"Сброс кэша",del:"Удалить",open:"Поток",m3u:"M3U",peers:"пиров",saved:"Сохранено"},
-  en:{allM3u:"M3U Playlist",add:"Add",upload:".torrent file",torrents:"Torrents",wipe:"Wipe All",settings:"Cache & Connection Settings",cacheMb:"RAM Cache (MiB)",readahead:"Readahead (pieces)",maxPeers:"Peers per Torrent",totalPeers:"Max Total Peers (conntrack)",diskPath:"USB Cache Path (no NAND)",dht:"DHT / DLNA",save:"Save",empty:"No torrents",drop:"Drop Cache",del:"Remove",open:"Stream",m3u:"M3U",peers:"peers",saved:"Saved"}
+  ru:{allM3u:"Плейлист M3U",add:"Добавить",upload:".torrent файл",torrents:"Торренты",dropAll:"Сбросить весь кэш",wipe:"Очистить всё",settings:"Настройки кэша и соединений",cacheMb:"Общий RAM-кэш (MiB)",readahead:"Предзагрузка (куски)",maxPeers:"Пиров на торрент",totalPeers:"Макс. соединений (conntrack)",diskPath:"Путь USB-кэша (без NAND)",dht:"DHT / DLNA",save:"Сохранить",empty:"Список пуст",drop:"Сброс кэша",del:"Удалить",open:"Поток",m3u:"M3U",peers:"пиров",saved:"Сохранено"},
+  en:{allM3u:"M3U Playlist",add:"Add",upload:".torrent file",torrents:"Torrents",dropAll:"Drop All Cache",wipe:"Wipe All",settings:"Cache & Connection Settings",cacheMb:"Global RAM Cache (MiB)",readahead:"Readahead (pieces)",maxPeers:"Peers per Torrent",totalPeers:"Max Total Peers (conntrack)",diskPath:"USB Cache Path (no NAND)",dht:"DHT / DLNA",save:"Save",empty:"No torrents",drop:"Drop Cache",del:"Remove",open:"Stream",m3u:"M3U",peers:"peers",saved:"Saved"}
 };
 let lang=(localStorage.getItem("ts_lang")||"ru");
 function tr(k){return (I18N[lang]||I18N.ru)[k]||k}
@@ -151,6 +154,7 @@ document.getElementById("fileInput").onchange=async ev=>{
   await api("/torrents",{action:"add",torrent_base64:btoa(bin),title:f.name.replace(/\.torrent$/i,""),save_to_db:true});
   ev.target.value="";refresh();
 };
+document.getElementById("dropAllBtn").onclick=async()=>{await api("/torrents",{action:"drop_all"});refresh()};
 document.getElementById("wipeBtn").onclick=async()=>{await api("/torrents",{action:"wipe"});refresh()};
 document.getElementById("saveSetBtn").onclick=async()=>{
   const msg=document.getElementById("setMsg");
@@ -943,6 +947,17 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                         &cors_headers,
                         "200 OK",
                         &json!({"ok": dropped}),
+                        true,
+                    )
+                    .await
+                }
+                "drop_all" => {
+                    engine.drop_all_caches().await;
+                    write_json_response(
+                        &mut stream,
+                        &cors_headers,
+                        "200 OK",
+                        &json!({"ok": true}),
                         true,
                     )
                     .await
