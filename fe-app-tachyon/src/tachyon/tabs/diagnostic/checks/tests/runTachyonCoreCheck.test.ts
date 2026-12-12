@@ -70,6 +70,23 @@ describe('runTachyonCoreCheck', () => {
     );
   });
 
+  it('names Entware startup candidates without asserting a port conflict', async () => {
+    mocks.checkTachyonCore.mockResolvedValue({
+      success: true,
+      data: {
+        ...healthy,
+        tachyon_core_autostart_disabled: 0,
+        tachyon_core_init_candidates: ['S99sing-box'],
+      },
+    });
+    await runTachyonCoreCheck();
+    const result = mocks.updateCheckStore.mock.calls.slice(-1)[0]?.[0];
+    expect(result.state).toBe('warning');
+    expect(result.items).toContainEqual(
+      expect.objectContaining({ state: 'warning', value: expect.stringContaining('S99sing-box') }),
+    );
+  });
+
   it('throws when Tachyon Core process is not running', async () => {
     mocks.checkTachyonCore.mockResolvedValue({
       success: true,

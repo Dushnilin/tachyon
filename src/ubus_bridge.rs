@@ -5377,17 +5377,19 @@ fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -
     )
 }
 
-fn entware_has_conflicting_core_init(init_dir: &Path) -> bool {
+fn entware_core_init_candidates(init_dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(init_dir) else {
-        return false;
+        return Vec::new();
     };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with('S') || name == "S99tachyon" {
-            return false;
-        }
-        name.contains("tachyon-core") || name.contains("sing-box")
-    })
+    let mut scripts: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.starts_with('S') && (name.contains("tachyon-core") || name.contains("sing-box"))
+        })
+        .collect();
+    scripts.sort_unstable();
+    scripts
 }
 
 fn build_core_health_check_payload(
@@ -5511,11 +5513,14 @@ fn build_core_health_check_payload(
     if !missing_ports.is_empty() {
         listen_ports_str.push_str(&format!(" (missing: {})", missing_ports.join(", ")));
     }
+    let mut init_candidates = Vec::new();
     let autostart_disabled = if crate::platform::is_entware() {
-        !plat
+        init_candidates = plat
             .init_script
             .parent()
-            .is_some_and(entware_has_conflicting_core_init)
+            .map(entware_core_init_candidates)
+            .unwrap_or_default();
+        init_candidates.is_empty()
     } else {
         !std::fs::read_dir("/etc/rc.d")
             .ok()
@@ -5530,6 +5535,7 @@ fn build_core_health_check_payload(
         "tachyon_core_version_ok": i32::from(version_ok),
         "tachyon_core_service_exist": i32::from(service_exist),
         "tachyon_core_autostart_disabled": i32::from(autostart_disabled),
+        "tachyon_core_init_candidates": init_candidates,
         "tachyon_core_process_running": i32::from(live.core_running),
         "tachyon_core_ports_listening": i32::from(ports_listening),
         "tachyon_core_tailscale": 1,
@@ -22657,10 +22663,15 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create dir");
         std::fs::write(dir.join("S99tachyon"), "#!/bin/sh\n").unwrap();
         std::fs::write(dir.join("S50nginx"), "#!/bin/sh\n").unwrap();
-        assert!(!entware_has_conflicting_core_init(&dir));
+        assert!(entware_core_init_candidates(&dir).is_empty());
 
         std::fs::write(dir.join("S98tachyon-core"), "#!/bin/sh\n").unwrap();
-        assert!(entware_has_conflicting_core_init(&dir));
+        std::fs::write(dir.join("S99sing-box"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("K99sing-box"), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            entware_core_init_candidates(&dir),
+            ["S98tachyon-core", "S99sing-box"]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
