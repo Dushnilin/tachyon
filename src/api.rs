@@ -6121,9 +6121,7 @@ fn peer_matches_device_list(
     peer_addr: Option<std::net::IpAddr>,
     peer_mac: Option<&str>,
 ) -> bool {
-    let mac_lower = peer_mac
-        .map(|m| m.trim().to_ascii_lowercase())
-        .filter(|m| !m.is_empty());
+    let mac_lower = peer_mac.and_then(crate::store::normalize_lladdr);
     let norm_peer = peer_addr.map(normalize_ip_addr);
     let peer_ip_str = norm_peer.map(|ip| ip.to_string());
 
@@ -6132,8 +6130,8 @@ fn peer_matches_device_list(
         if entry.is_empty() {
             continue;
         }
-        if crate::store::is_mac_address(entry) {
-            if mac_lower.as_deref() == Some(entry.to_ascii_lowercase().as_str()) {
+        if let Some(entry_mac) = crate::store::normalize_lladdr(entry) {
+            if mac_lower.as_deref() == Some(entry_mac.as_str()) {
                 return true;
             }
         } else if entry.contains('/') {
@@ -6208,33 +6206,32 @@ fn resolve_peer_mac_from_tables(
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 4
             && parts[2] != "0x0"
-            && parts[3] != "00:00:00:00:00:00"
-            && crate::store::is_mac_address(parts[3])
+            && let Some(mac) = crate::store::normalize_lladdr(parts[3])
+            && mac != "00:00:00:00:00:00"
             && parse_peer_ip(parts[0]).map(normalize_ip_addr) == Some(target_ip)
         {
-            return Some(parts[3].to_ascii_lowercase());
+            return Some(mac);
         }
     }
 
     for line in leases_raw.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 3
-            && crate::store::is_mac_address(parts[1])
+            && let Some(mac) = crate::store::normalize_lladdr(parts[1])
             && parse_peer_ip(parts[2]).map(normalize_ip_addr) == Some(target_ip)
         {
-            return Some(parts[1].to_ascii_lowercase());
+            return Some(mac);
         }
     }
 
     for (key_ip, meta) in device_registry {
-        let mac = meta.mac.trim();
-        if !crate::store::is_mac_address(mac) {
+        let Some(mac) = crate::store::normalize_lladdr(&meta.mac) else {
             continue;
-        }
+        };
         let matches = parse_peer_ip(key_ip).map(normalize_ip_addr) == Some(target_ip)
             || parse_peer_ip(&meta.ip).map(normalize_ip_addr) == Some(target_ip);
         if matches {
-            return Some(mac.to_ascii_lowercase());
+            return Some(mac);
         }
     }
 
@@ -6277,8 +6274,10 @@ async fn resolve_peer_mac_if_needed(
         for line in stdout.lines() {
             let tokens: Vec<&str> = line.split_whitespace().collect();
             for win in tokens.windows(2) {
-                if win[0] == "lladdr" && crate::store::is_mac_address(win[1]) {
-                    return Some(win[1].to_ascii_lowercase());
+                if win[0] == "lladdr"
+                    && let Some(mac) = crate::store::normalize_lladdr(win[1])
+                {
+                    return Some(mac);
                 }
             }
         }

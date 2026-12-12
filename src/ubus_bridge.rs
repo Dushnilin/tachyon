@@ -13233,7 +13233,8 @@ async fn execute_cli_part_early(
                 Path::new("/usr/sbin/nft").exists() || Path::new("/sbin/nft").exists();
             if d.settings.proxy_mode == "tun"
                 || d.settings.proxy_mode == "socks"
-                || (d.settings.proxy_mode == "ebpf" && net_stack::probe_ebpf_tc_support().supported)
+                || (d.settings.proxy_mode == "ebpf"
+                    && net_stack::effective_proxy_mode_for_runtime(d) == "ebpf")
             {
                 json!({
                     "not_applicable": 1,
@@ -16281,6 +16282,60 @@ async fn execute_cli_part_dns_fuzzer(
             }
             #[cfg(feature = "fuzzer")]
             crate::fuzzer::clear_history()
+        }
+        "fuzzer_inspect_start" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                let _ = rest;
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            {
+                let target = rest.first().map(String::as_str).unwrap_or("youtube_suite");
+                let custom_targets = rest.get(1).map(String::as_str).unwrap_or("");
+                let brute = rest
+                    .get(2)
+                    .map(|s| {
+                        s == "1"
+                            || s.eq_ignore_ascii_case("true")
+                            || s.eq_ignore_ascii_case("brute")
+                    })
+                    .unwrap_or(false);
+                let verify_kb = rest
+                    .get(3)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(64);
+                let probe_protocols = rest
+                    .get(4)
+                    .map(|s| !(s == "0" || s.eq_ignore_ascii_case("false")))
+                    .unwrap_or(true);
+                let bin_path = core.resolve_bin_path().await;
+                Box::pin(crate::fuzzer::start_inspect_audit(
+                    bin_path,
+                    target,
+                    custom_targets,
+                    brute,
+                    verify_kb,
+                    probe_protocols,
+                ))
+                .await
+            }
+        }
+        "fuzzer_inspect_status" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::get_inspect_status()
+        }
+        "fuzzer_inspect_stop" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::stop_inspect().await
         }
         _ => return None,
     };

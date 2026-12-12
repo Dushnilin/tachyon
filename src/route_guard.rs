@@ -165,6 +165,7 @@ fn section_has_client_or_port_scope(
     cond_by_id: &HashMap<&str, &TrafficCondition>,
 ) -> bool {
     if !sec.source_ip_cidr.is_empty()
+        || !sec.source_macs.is_empty()
         || !sec.excluded_ips.is_empty()
         || !sec.exclude_ports.is_empty()
         || !sec.ports.is_empty()

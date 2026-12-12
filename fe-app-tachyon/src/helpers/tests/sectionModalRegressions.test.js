@@ -962,4 +962,280 @@ describe('Tachyon 2.0 beta.16 section & modal regressions', () => {
     );
     expect(sectionSource).toContain('__tachyonLiveDynlistFormvalueWrapped');
   });
+
+  it('#796: Device filter (source_ip_cidr) preserves MAC selections across write, linked condition sync, and load', () => {
+    const normalizeOptsFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'normalizeOptionValues',
+    );
+    const normalizeDynFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'normalizeDynamicListItems',
+    );
+    const parseCondRefsFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'parseConditionRefs',
+    );
+    const linkedExistsFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'linkedSectionExists',
+    );
+    const makeUniqueCondFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'makeUniqueLinkedConditionId',
+    );
+    const isCompCondFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'isCompositeConditionRecord',
+    );
+    const getLinkedIdsFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'getLinkedSectionConditionIds',
+    );
+    const getLinkedIdFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'getLinkedSectionConditionId',
+    );
+    const getSecOrCondFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'getSectionOrLinkedConditionOption',
+    );
+    const detachFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'detachSharedLinkedConditionIds',
+    );
+    const captureInitFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'captureInitialConditionRefs',
+    );
+    const syncLinkedFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'syncLinkedConditionOption',
+    );
+    const getConfigListFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'getConfigListValues',
+    );
+    const strArrEqFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'stringArraysEqual',
+    );
+    const writeListFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'writeListOption',
+    );
+    const unsetIfPresentFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'unsetIfPresent',
+    );
+    const normMacFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'normalizeLocalMacToken',
+    );
+    const normDevTokFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'normalizeDeviceMatchToken',
+    );
+    const addDeviceFieldFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'addLocalDeviceSubnetDynamicField',
+    );
+    const makeExclusiveFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'makeDeviceOptionsExclusive',
+    );
+    const linkedKeysInit = extractVarInit(
+      sectionAst,
+      sectionSource,
+      'LINKED_CONDITION_OPTION_KEYS',
+    );
+
+    const store = {
+      values: {
+        tachyon: {
+          sec_mac: {
+            '.type': 'section',
+            '.name': 'sec_mac',
+            condition_refs: ['cond_sec_mac'],
+          },
+          cond_sec_mac: {
+            '.type': 'condition',
+            '.name': 'cond_sec_mac',
+          },
+        },
+      },
+      deletes: {},
+    };
+    const uciMock = {
+      state: store,
+      get(_pkg, sid, opt) {
+        const rec = store.values.tachyon[sid];
+        if (!rec) return undefined;
+        return opt ? rec[opt] : rec;
+      },
+      set(_pkg, sid, opt, val) {
+        store.values.tachyon[sid] ||= { '.type': 'section', '.name': sid };
+        store.values.tachyon[sid][opt] = Array.isArray(val) ? val.slice() : val;
+      },
+      unset(_pkg, sid, opt) {
+        if (store.values.tachyon[sid]) {
+          delete store.values.tachyon[sid][opt];
+        }
+      },
+      add(_pkg, type, name) {
+        store.values.tachyon[name] = { '.type': type, '.name': name };
+        return name;
+      },
+      sections(_pkg, type) {
+        return Object.values(store.values.tachyon).filter(
+          (item) => !type || item['.type'] === type,
+        );
+      },
+    };
+
+    const formMock = {
+      DynamicList: function DynamicList() {},
+    };
+    formMock.DynamicList.prototype.formvalue = () => [];
+
+    const compileFactory = new Function(
+      'UCI_PACKAGE',
+      'uci',
+      'form',
+      'main',
+      'localDevices',
+      '_',
+      transpileSnippet(`
+        const LINKED_CONDITION_OPTION_KEYS = ${linkedKeysInit};
+        const initialConditionRefsBySection = new Map();
+        ${normalizeOptsFn}
+        ${normalizeDynFn}
+        ${parseCondRefsFn}
+        ${linkedExistsFn}
+        ${makeUniqueCondFn}
+        ${isCompCondFn}
+        ${getLinkedIdsFn}
+        ${getLinkedIdFn}
+        ${getSecOrCondFn}
+        ${detachFn}
+        ${captureInitFn}
+        ${syncLinkedFn}
+        ${getConfigListFn}
+        ${strArrEqFn}
+        ${writeListFn}
+        ${unsetIfPresentFn}
+        ${normMacFn}
+        ${normDevTokFn}
+        ${addDeviceFieldFn}
+        ${makeExclusiveFn}
+        return { addLocalDeviceSubnetDynamicField, captureInitialConditionRefs, makeDeviceOptionsExclusive };
+      `),
+    );
+
+    const {
+      addLocalDeviceSubnetDynamicField,
+      captureInitialConditionRefs,
+      makeDeviceOptionsExclusive,
+    } = compileFactory(
+      'tachyon',
+      uciMock,
+      formMock,
+      {
+        validateSubnet: () => ({ valid: true }),
+        parseValueList: (v) =>
+          Array.isArray(v)
+            ? v
+            : String(v || '')
+                .split(/[\s,]+/)
+                .filter(Boolean),
+      },
+      {},
+      (s) => s,
+    );
+
+    const optionsByKey = {};
+    const sectionStub = {
+      taboption(_tab, _ctor, key, label, description) {
+        const opt = {
+          key,
+          label,
+          description,
+          depends: () => {},
+        };
+        optionsByKey[key] = opt;
+        return opt;
+      },
+    };
+
+    const sourceIpOption = addLocalDeviceSubnetDynamicField(sectionStub, {
+      key: 'source_ip_cidr',
+      label: 'Device filter',
+      description: 'Device filter desc',
+    });
+    const fullyRoutedOption = addLocalDeviceSubnetDynamicField(sectionStub, {
+      key: 'fully_routed_ips',
+      label: 'Forced device routing',
+      description: 'Forced desc',
+    });
+    makeDeviceOptionsExclusive(sourceIpOption, fullyRoutedOption);
+    captureInitialConditionRefs('sec_mac');
+
+    // User selects a MAC (hyphen-separated input) and an IP in Device filter.
+    sourceIpOption.write('sec_mac', ['AA-BB-CC-DD-EE-01', '192.168.1.50']);
+
+    expect(uciMock.get('tachyon', 'sec_mac', 'source_ip_cidr')).toEqual([
+      '192.168.1.50',
+    ]);
+    expect(uciMock.get('tachyon', 'sec_mac', 'source_macs')).toEqual([
+      'aa:bb:cc:dd:ee:01',
+    ]);
+    expect(uciMock.get('tachyon', 'cond_sec_mac', 'source_ip_cidr')).toEqual([
+      '192.168.1.50',
+    ]);
+    expect(uciMock.get('tachyon', 'cond_sec_mac', 'source_macs')).toEqual([
+      'aa:bb:cc:dd:ee:01',
+    ]);
+
+    // After backend apply/export (where MAC lives in source_macs), reopening the modal must reload both.
+    expect(sourceIpOption.load('sec_mac')).toEqual([
+      '192.168.1.50',
+      'aa:bb:cc:dd:ee:01',
+    ]);
+
+    // Clearing Device filter must remove both source_ip_cidr and source_macs cleanly.
+    sourceIpOption.write('sec_mac', []);
+    expect(uciMock.get('tachyon', 'sec_mac', 'source_ip_cidr')).toBeUndefined();
+    expect(uciMock.get('tachyon', 'sec_mac', 'source_macs')).toBeUndefined();
+    expect(
+      uciMock.get('tachyon', 'cond_sec_mac', 'source_macs'),
+    ).toBeUndefined();
+    expect(sourceIpOption.load('sec_mac')).toEqual([]);
+
+    // Non-split device fields (e.g. fully_routed_ips) must also normalize hyphenated MACs to colons.
+    fullyRoutedOption.write('sec_mac', ['AA-BB-CC-DD-EE-02', '192.168.1.60']);
+    expect(uciMock.get('tachyon', 'sec_mac', 'fully_routed_ips')).toEqual([
+      'aa:bb:cc:dd:ee:02',
+      '192.168.1.60',
+    ]);
+  });
 });

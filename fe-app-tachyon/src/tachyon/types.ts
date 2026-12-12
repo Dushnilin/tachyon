@@ -174,6 +174,9 @@ export namespace Tachyon {
     FUZZER_GENERATE = 'fuzzer_generate',
     FUZZER_GET_PATTERNS = 'fuzzer_get_patterns',
     FUZZER_HISTORY = 'fuzzer_history',
+    FUZZER_INSPECT_START = 'fuzzer_inspect_start',
+    FUZZER_INSPECT_STATUS = 'fuzzer_inspect_status',
+    FUZZER_INSPECT_STOP = 'fuzzer_inspect_stop',
     FUZZER_PRESETS_INFO = 'fuzzer_presets_info',
     FUZZER_RESET_PATTERNS = 'fuzzer_reset_patterns',
     FUZZER_SAVE_PATTERNS = 'fuzzer_save_patterns',
@@ -1808,6 +1811,124 @@ export namespace Tachyon {
     applied_to: string;
     args: string;
     error?: string;
+  }
+
+  export interface FuzzerInspectDesyncProfile {
+    desync_preset: string;
+    desync_mode: string;
+    desync_fooling: string;
+    desync_split_pos: string;
+    desync_fake_ttl: number;
+    desync_fake_sni: string;
+    desync_repeats: number;
+    desync_tlsrec_first: boolean;
+    desync_host_fake: boolean;
+    desync_seqovl: number;
+    desync_wsize: number;
+    desync_wscale: number | null;
+    desync_ipfrag: boolean;
+    desync_fake_payload: string;
+  }
+
+  export interface FuzzerInspectTargetResult {
+    host: string;
+    ip?: string | null;
+    status:
+      | 'ok_plain'
+      | 'solved_by_desync'
+      | 'needs_tunnel'
+      | 'skipped_dns'
+      | string;
+    stage: string;
+    cause: string;
+    filter_hop?: number | null;
+    rst_ttl?: number | null;
+    baseline_kbps: number;
+    solved_kbps: number;
+    solved_by?: string | null;
+    tachyon_desync?: FuzzerInspectDesyncProfile | null;
+    apply_args?: string | null;
+    quic: string;
+    detail?: string | null;
+  }
+
+  export interface FuzzerInspectProtocolRec {
+    name: string;
+    probability_pct: number;
+    tier: 'top' | 'good' | 'fallback' | 'low' | string;
+    transport: string;
+    reason: string;
+    hint: string;
+  }
+
+  export interface FuzzerInspectReport {
+    summary: {
+      os: string;
+      raw_sockets: boolean;
+      fw4_raw_ok?: boolean | null;
+      mem_available_mb?: number | null;
+      desync_verdict:
+        | 'not_needed'
+        | 'confirmed_100'
+        | 'partial'
+        | 'impossible_use_tunnel'
+        | 'unconfirmed_need_root'
+        | string;
+      verdict_summary: string;
+      total_targets: number;
+      ok_plain: number;
+      solved_by_desync: number;
+      needs_tunnel: number;
+      skipped_dns: number;
+    };
+    recommendation: {
+      primary_strategy?: string | null;
+      secondary_strategy?: string | null;
+      tachyon_desync?: FuzzerInspectDesyncProfile | null;
+      secondary_tachyon_desync?: FuzzerInspectDesyncProfile | null;
+      primary_apply_args?: string | null;
+      secondary_apply_args?: string | null;
+      quic_action: string;
+      requires_tunnel: string[];
+    };
+    failures: FuzzerInspectTargetResult[];
+    network_probes?: {
+      elapsed_ms: number;
+      tcp_443_primary_ok: boolean;
+      tcp_443_primary_cap16k: boolean;
+      tcp_443_primary_kbps?: number;
+      tcp_443_secondary_ok: boolean;
+      tcp_443_secondary_cap16k: boolean;
+      tcp_alt_port_ok: boolean;
+      udp_443_quic_ok: boolean;
+      udp_generic_ok: boolean;
+      udp_wg_sig_dropped?: boolean | null;
+      dns_clean: boolean;
+    };
+    protocol_top?: FuzzerInspectProtocolRec[];
+  }
+
+  export interface FuzzerInspectStatusResponse {
+    success?: boolean;
+    running: boolean;
+    aborted?: boolean;
+    phase: 'idle' | 'probing' | 'completed' | 'aborted' | 'error' | string;
+    job_id?: string | null;
+    backend?: 'embedded' | 'standalone' | string;
+    target?: string;
+    custom_targets?: string;
+    brute?: boolean;
+    verify_kb?: number;
+    probe_protocols?: boolean;
+    started_at?: number;
+    finished_at?: number | null;
+    completed: number;
+    total: number;
+    current_line?: string | null;
+    progress_lines?: string[];
+    report?: FuzzerInspectReport | null;
+    error?: string | null;
+    message?: string;
   }
 
   export interface FuzzerDeviceProfile {

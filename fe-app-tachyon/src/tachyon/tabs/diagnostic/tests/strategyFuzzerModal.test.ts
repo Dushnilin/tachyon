@@ -665,4 +665,119 @@ describe('renderStrategyFuzzerModal', () => {
     expect(htmlDump).toContain('mode=tlsrec split_pos=sni tlsrec_first=true');
     expect(htmlDump).toContain('Apply Recommended');
   });
+
+  it('renders Path Inspector tab and applies strategy only on explicit user click', async () => {
+    const onApplyStrategy = vi.fn();
+    vi.spyOn(TachyonShellMethods, 'getFuzzerInspectStatus').mockResolvedValue({
+      success: true,
+      data: {
+        running: false,
+        phase: 'completed',
+        backend: 'embedded',
+        completed: 2,
+        total: 2,
+        report: {
+          summary: {
+            os: 'linux-aarch64',
+            raw_sockets: true,
+            desync_verdict: 'confirmed_100',
+            verdict_summary: 'confirmed 2/2',
+            total_targets: 2,
+            ok_plain: 0,
+            solved_by_desync: 2,
+            needs_tunnel: 0,
+            skipped_dns: 0,
+          },
+          recommendation: {
+            primary_strategy: 'multidisorder7:badseq-badack-badsum',
+            primary_apply_args:
+              'preset=custom mode=multi_disorder fooling=badseq_badack_badsum split_pos=1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1 fake_sni=ozon.ru',
+            tachyon_desync: {
+              desync_preset: 'custom',
+              desync_mode: 'multi_disorder',
+              desync_fooling: 'badseq_badack_badsum',
+              desync_split_pos:
+                '1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1',
+              desync_fake_ttl: 0,
+              desync_fake_sni: 'ozon.ru',
+              desync_repeats: 0,
+              desync_tlsrec_first: false,
+              desync_host_fake: false,
+              desync_seqovl: 0,
+              desync_wsize: 0,
+              desync_wscale: null,
+              desync_ipfrag: false,
+              desync_fake_payload: '',
+            },
+            quic_action: 'block_quic_udp_443',
+            requires_tunnel: [],
+          },
+          failures: [
+            {
+              host: 'youtubei.googleapis.com',
+              ip: '172.217.115.4',
+              status: 'solved_by_desync',
+              stage: 'stage2_server_hello',
+              cause: 'silent_drop_or_timeout_sni_specific',
+              filter_hop: 4,
+              baseline_kbps: 0,
+              solved_kbps: 142,
+              solved_by: 'multidisorder7:badseq-badack-badsum',
+              apply_args:
+                'preset=custom mode=multi_disorder fooling=badseq_badack_badsum split_pos=1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1 fake_sni=ozon.ru',
+              quic: 'timeout',
+            },
+          ],
+          protocol_top: [
+            {
+              name: 'VLESS + REALITY + Vision',
+              probability_pct: 93,
+              tier: 'top',
+              transport: 'TCP/443',
+              reason: 'TCP/443 clean',
+              hint: 'port 443 + vision',
+            },
+          ],
+        },
+      },
+    });
+
+    renderStrategyFuzzerModal(
+      [{ id: 'yt_desync', label: 'YouTube Desync', action: 'desync' }],
+      { onApplyStrategy },
+    );
+
+    const modalEl = mocks.showModal.mock.calls[0][1];
+    const inspectorTabBtn = modalEl
+      .querySelectorAll('button')
+      .find((b: any) => JSON.stringify(b).includes('Path Inspector'));
+    expect(inspectorTabBtn).toBeTruthy();
+
+    inspectorTabBtn.dispatchEvent({ type: 'click' });
+    await new Promise((resolve) => setTimeout(resolve, 35));
+
+    // Must NOT auto-apply on completed report!
+    expect(onApplyStrategy).not.toHaveBeenCalled();
+
+    const htmlDump = JSON.stringify(modalEl);
+    expect(htmlDump).toContain('multidisorder7:badseq-badack-badsum');
+    expect(htmlDump).toContain('youtubei.googleapis.com');
+    expect(htmlDump).toContain('VLESS + REALITY + Vision');
+
+    const applyBtn = modalEl
+      .querySelectorAll('button')
+      .find((b: any) => JSON.stringify(b).includes('Apply Primary Strategy'));
+    expect(applyBtn).toBeTruthy();
+    applyBtn.dispatchEvent({ type: 'click' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(onApplyStrategy).toHaveBeenCalledTimes(1);
+    expect(onApplyStrategy).toHaveBeenCalledWith(
+      'desync',
+      expect.stringContaining(
+        'mode=multi_disorder fooling=badseq_badack_badsum',
+      ),
+      expect.objectContaining({ engine: 'desync' }),
+    );
+  });
 });

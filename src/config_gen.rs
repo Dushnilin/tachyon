@@ -23,6 +23,16 @@ use crate::store::{InboundClient, InboundServer};
 
 const DIRECT_DOWNLOAD_HTTP_CLIENT_TAG: &str = "tachyon-download-direct";
 pub(crate) const SOURCE_DNS_INBOUND_PORT: u16 = 1603;
+pub(crate) const EXCLUDED_DNS_INBOUND_PORT: u16 = 1604;
+
+pub(crate) fn has_excluded_dns_bypass(store: &RouterStoreData) -> bool {
+    store.settings.fakeip_enabled
+        && store
+            .settings
+            .excluded_ips
+            .iter()
+            .any(|s| !s.trim().is_empty())
+}
 
 /// Universal URI parser converting a proxy link into a `ParsedProxyNode` with native `tachyon-core` JSON.
 /// Decode all servers from an FPTN token (`fptn:`, `fptn://`, `fptnb:`, `fptnb://`, or raw JSON)
@@ -6974,6 +6984,9 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
         }
         match key {
             "preset" => {
+                if val.eq_ignore_ascii_case("custom") {
+                    continue;
+                }
                 let p = if val == "adaptive" { "auto" } else { val };
                 if p.eq_ignore_ascii_case("auto") {
                     is_auto_preset = true;
@@ -14893,11 +14906,10 @@ fn resolve_device_targets_with_tables(
             let cols: Vec<&str> = line.split_whitespace().collect();
             if cols.len() >= 4
                 && cols[2] != "0x0"
-                && crate::store::is_mac_address(cols[3])
-                && cols[3] != "00:00:00:00:00:00"
+                && let Some(mac) = crate::store::normalize_lladdr(cols[3])
+                && mac != "00:00:00:00:00:00"
                 && let Ok(v4) = cols[0].parse::<std::net::Ipv4Addr>()
             {
-                let mac = cols[3].to_ascii_lowercase();
                 let cidr = format!("{v4}/32");
                 let entry = mac_to_ips.entry(mac).or_default();
                 if !entry.contains(&cidr) {
@@ -14908,10 +14920,9 @@ fn resolve_device_targets_with_tables(
         for line in leases_content.lines() {
             let cols: Vec<&str> = line.split_whitespace().collect();
             if cols.len() >= 3
-                && crate::store::is_mac_address(cols[1])
+                && let Some(mac) = crate::store::normalize_lladdr(cols[1])
                 && let Ok(v4) = cols[2].parse::<std::net::Ipv4Addr>()
             {
-                let mac = cols[1].to_ascii_lowercase();
                 let cidr = format!("{v4}/32");
                 let entry = mac_to_ips.entry(mac).or_default();
                 if !entry.contains(&cidr) {
@@ -14924,8 +14935,8 @@ fn resolve_device_targets_with_tables(
     let mut out = Vec::new();
     for raw in items {
         let tok = raw.trim();
-        if crate::store::is_mac_address(tok) {
-            if let Some(ips) = mac_to_ips.get(&tok.to_ascii_lowercase()) {
+        if let Some(mac) = crate::store::normalize_lladdr(tok) {
+            if let Some(ips) = mac_to_ips.get(&mac) {
                 for cidr in ips {
                     if !out.contains(cidr) {
                         out.push(cidr.clone());
@@ -14943,7 +14954,7 @@ fn resolve_device_targets_with_tables(
     out
 }
 
-fn resolve_device_targets_to_cidrs(items: &[String]) -> Vec<String> {
+pub(crate) fn resolve_device_targets_to_cidrs(items: &[String]) -> Vec<String> {
     let has_mac = items.iter().any(|s| crate::store::is_mac_address(s));
     if !has_mac {
         return resolve_device_targets_with_tables(items, "", "");
@@ -15520,6 +15531,8 @@ fn extract_fail_closed_subrules_from_rule(rule: Value, out: &mut Vec<Value>) {
     let mut qualifiers = Map::new();
     for qk in [
         "source_ip_cidr",
+        "source_mac_address",
+        "source_hostname",
         "port",
         "port_range",
         "source_port",
@@ -15656,6 +15669,7 @@ fn build_fail_closed_dns_exclusion_subrules(
             geoip_mode: other.geoip_mode.clone(),
             geosite_codes: other.geosite_codes.clone(),
             client_ips: other.source_ip_cidr.clone(),
+            source_macs: other.source_macs.clone(),
             ports: other.ports.clone(),
             source_ports: other.source_ports.clone(),
             protocol: other.protocol.clone(),
@@ -18250,10 +18264,69 @@ fn rule_matches_ip_criteria(rule: &Value, rule_sets: &[Value]) -> bool {
     false
 }
 
+fn merge_mac_scope_with_fallback(
+    extracted: Option<Value>,
+    fallback_macs: &[String],
+) -> Option<Value> {
+    let mut macs = Vec::new();
+    match extracted {
+        Some(Value::String(s)) => {
+            if let Some(m) = crate::store::normalize_lladdr(&s) {
+                push_unique_str(&mut macs, &m);
+            }
+        }
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item.as_str()
+                    && let Some(m) = crate::store::normalize_lladdr(s)
+                {
+                    push_unique_str(&mut macs, &m);
+                }
+            }
+        }
+        _ => {}
+    }
+    for m in crate::store::collect_normalized_lladdrs(fallback_macs) {
+        push_unique_str(&mut macs, &m);
+    }
+    (!macs.is_empty()).then(|| json!(macs))
+}
+
+fn emit_scoped_ip_resolve_rule(
+    rules: &mut Vec<Value>,
+    wrapped: &Value,
+    fallback_macs: &[String],
+    resolve_dns_server: &str,
+    emitted_ip_resolve_keys: &mut HashSet<String>,
+) {
+    let src_scope = extract_rule_source_ip_cidr(wrapped);
+    let mac_scope =
+        merge_mac_scope_with_fallback(extract_rule_source_mac_address(wrapped), fallback_macs);
+    let rkey = format!(
+        "{resolve_dns_server}|{}|{}",
+        src_scope.as_ref().map(Value::to_string).unwrap_or_default(),
+        mac_scope.as_ref().map(Value::to_string).unwrap_or_default(),
+    );
+    if emitted_ip_resolve_keys.insert(rkey) {
+        let mut res_rule = json!({
+            "action": "resolve",
+            "server": resolve_dns_server
+        });
+        if let Some(src) = src_scope {
+            res_rule["source_ip_cidr"] = src;
+        }
+        if let Some(mac) = mac_scope {
+            res_rule["source_mac_address"] = mac;
+        }
+        rules.push(res_rule);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn maybe_emit_ip_pre_resolve(
     rules: &mut Vec<Value>,
     wrapped: &Value,
+    fallback_macs: &[String],
     rule_sets: &[Value],
     fakeip_enabled: bool,
     pre_resolve_ip: bool,
@@ -18267,28 +18340,20 @@ fn maybe_emit_ip_pre_resolve(
         && (pre_resolve_ip || (target_outbound_tag == "direct" && has_following_catchall))
         && rule_matches_ip_criteria(wrapped, rule_sets)
     {
-        let src_scope = extract_rule_source_ip_cidr(wrapped);
-        let rkey = format!(
-            "{resolve_dns_server}|{}",
-            src_scope.as_ref().map(Value::to_string).unwrap_or_default()
+        emit_scoped_ip_resolve_rule(
+            rules,
+            wrapped,
+            fallback_macs,
+            resolve_dns_server,
+            emitted_ip_resolve_keys,
         );
-        if emitted_ip_resolve_keys.insert(rkey) {
-            let mut res_rule = json!({
-                "action": "resolve",
-                "server": resolve_dns_server
-            });
-            if let Some(src) = src_scope {
-                res_rule["source_ip_cidr"] = src;
-            }
-            rules.push(res_rule);
-        }
     }
 }
 
-fn extract_rule_source_ip_cidr(rule: &Value) -> Option<Value> {
+fn extract_rule_scope_field(rule: &Value, key: &str) -> Option<Value> {
     let obj = rule.as_object()?;
-    if let Some(src) = obj.get("source_ip_cidr") {
-        return Some(src.clone());
+    if let Some(val) = obj.get(key) {
+        return Some(val.clone());
     }
     if obj.get("type").and_then(Value::as_str) == Some("logical")
         && obj.get("mode").and_then(Value::as_str) == Some("and")
@@ -18299,12 +18364,20 @@ fn extract_rule_source_ip_cidr(rule: &Value) -> Option<Value> {
             if sub.get("invert").and_then(Value::as_bool).unwrap_or(false) {
                 continue;
             }
-            if let Some(src) = sub.get("source_ip_cidr") {
-                return Some(src.clone());
+            if let Some(val) = sub.get(key) {
+                return Some(val.clone());
             }
         }
     }
     None
+}
+
+fn extract_rule_source_ip_cidr(rule: &Value) -> Option<Value> {
+    extract_rule_scope_field(rule, "source_ip_cidr")
+}
+
+fn extract_rule_source_mac_address(rule: &Value) -> Option<Value> {
+    extract_rule_scope_field(rule, "source_mac_address")
 }
 
 fn compile_core_config_with_rt_dir(
@@ -18318,6 +18391,7 @@ fn compile_core_config_with_rt_dir(
     let ipv6_active = ipv6_state.is_active();
     let (source_dns_v4, source_dns_v6) = collect_source_aware_dns_cidrs(store, ipv6_active);
     let has_source_dns = !source_dns_v4.is_empty() || !source_dns_v6.is_empty();
+    let has_excluded_dns = has_excluded_dns_bypass(store);
     let mut inbounds: Vec<Value> = Vec::new();
     let mut outbounds: Vec<Value> = Vec::new();
     let mut rules: Vec<Value> = Vec::new();
@@ -18448,6 +18522,14 @@ fn compile_core_config_with_rt_dir(
             "tag": "source-dns-in",
             "listen": if ipv6_active { "::" } else { "0.0.0.0" },
             "listen_port": SOURCE_DNS_INBOUND_PORT
+        }));
+    }
+    if has_excluded_dns {
+        inbounds.push(json!({
+            "type": "direct",
+            "tag": "excluded-dns-in",
+            "listen": if ipv6_active { "::" } else { "0.0.0.0" },
+            "listen_port": EXCLUDED_DNS_INBOUND_PORT
         }));
     }
 
@@ -18592,11 +18674,13 @@ fn compile_core_config_with_rt_dir(
     rules.push(json!({
         "action": "sniff"
     }));
-    let dns_hijack_inbounds: Vec<&'static str> = if has_source_dns {
-        vec!["dns-in", "source-dns-in"]
-    } else {
-        vec!["dns-in"]
-    };
+    let mut dns_hijack_inbounds: Vec<&'static str> = vec!["dns-in"];
+    if has_source_dns {
+        dns_hijack_inbounds.push("source-dns-in");
+    }
+    if has_excluded_dns {
+        dns_hijack_inbounds.push("excluded-dns-in");
+    }
     rules.push(json!({
         "inbound": dns_hijack_inbounds,
         "action": "hijack-dns"
@@ -19536,15 +19620,26 @@ fn compile_core_config_with_rt_dir(
             if !direct_geo_tags.is_empty() {
                 let mut direct_rule = Map::new();
                 let mut client_scope_ok = true;
-                if !sec.source_ip_cidr.is_empty() {
-                    let mut cidrs = resolve_device_targets_to_cidrs(&sec.source_ip_cidr);
-                    if !ipv6_active {
-                        cidrs.retain(|s| !s.contains(':'));
-                    }
-                    if cidrs.is_empty() {
+                if !sec.source_ip_cidr.is_empty() || !sec.source_macs.is_empty() {
+                    let cidrs = if !sec.source_ip_cidr.is_empty() {
+                        let mut resolved = resolve_device_targets_to_cidrs(&sec.source_ip_cidr);
+                        if !ipv6_active {
+                            resolved.retain(|s| !s.contains(':'));
+                        }
+                        resolved
+                    } else {
+                        Vec::new()
+                    };
+                    let macs = crate::store::collect_normalized_lladdrs(&sec.source_macs);
+                    if cidrs.is_empty() && macs.is_empty() {
                         client_scope_ok = false;
                     } else {
-                        direct_rule.insert("source_ip_cidr".into(), json!(cidrs));
+                        if !cidrs.is_empty() {
+                            direct_rule.insert("source_ip_cidr".into(), json!(cidrs));
+                        }
+                        if !macs.is_empty() {
+                            direct_rule.insert("source_mac_address".into(), json!(macs));
+                        }
                     }
                 }
                 if client_scope_ok {
@@ -19557,21 +19652,13 @@ fn compile_core_config_with_rt_dir(
                     );
                     if !section_emitted_rules.contains(&wrapped) {
                         if store.settings.fakeip_enabled {
-                            let src_scope = extract_rule_source_ip_cidr(&wrapped);
-                            let rkey = format!(
-                                "{resolve_dns_server}|{}",
-                                src_scope.as_ref().map(Value::to_string).unwrap_or_default()
+                            emit_scoped_ip_resolve_rule(
+                                &mut rules,
+                                &wrapped,
+                                &sec.source_macs,
+                                resolve_dns_server,
+                                &mut emitted_ip_resolve_keys,
                             );
-                            if emitted_ip_resolve_keys.insert(rkey) {
-                                let mut res_rule = json!({
-                                    "action": "resolve",
-                                    "server": resolve_dns_server
-                                });
-                                if let Some(src) = src_scope {
-                                    res_rule["source_ip_cidr"] = src;
-                                }
-                                rules.push(res_rule);
-                            }
                         }
                         section_emitted_rules.push(wrapped.clone());
                         rules.push(wrapped);
@@ -19647,6 +19734,7 @@ fn compile_core_config_with_rt_dir(
                     maybe_emit_ip_pre_resolve(
                         &mut rules,
                         &wrapped,
+                        &sec.source_macs,
                         &rule_sets,
                         store.settings.fakeip_enabled,
                         pre_resolve_ip,
@@ -19704,6 +19792,7 @@ fn compile_core_config_with_rt_dir(
                             maybe_emit_ip_pre_resolve(
                                 &mut rules,
                                 &wrapped,
+                                &sec.source_macs,
                                 &rule_sets,
                                 store.settings.fakeip_enabled,
                                 pre_resolve_ip,
@@ -19926,6 +20015,7 @@ fn compile_core_config_with_rt_dir(
                         maybe_emit_ip_pre_resolve(
                             &mut rules,
                             &wrapped,
+                            &sec.source_macs,
                             &rule_sets,
                             store.settings.fakeip_enabled,
                             pre_resolve_ip,
@@ -21602,6 +21692,11 @@ fn compile_core_config_with_rt_dir(
         if has_source_dns && !local_dns_inbounds.iter().any(|s| s == "source-dns-in") {
             local_dns_inbounds.push("source-dns-in".to_string());
         }
+        if has_excluded_dns_bypass(store)
+            && !local_dns_inbounds.iter().any(|s| s == "excluded-dns-in")
+        {
+            local_dns_inbounds.push("excluded-dns-in".to_string());
+        }
         let managed_dnsmasq = !store.settings.dont_touch_dhcp
             && crate::platform::has_managed_dnsmasq(store.settings.dont_touch_dhcp);
         let mut local_domain_suffixes = if store.settings.dns_mdns_enabled {
@@ -21806,6 +21901,13 @@ fn compile_core_config_with_rt_dir(
             dns_rules_vec.push(json!({
                 "match_response": true,
                 "action": "respond"
+            }));
+        }
+        if has_excluded_dns_bypass(store) {
+            dns_rules_vec.push(json!({
+                "action": "route",
+                "inbound": ["excluded-dns-in"],
+                "server": "dns-remote"
             }));
         }
         if store.settings.fakeip_enabled {
@@ -22578,6 +22680,18 @@ pub fn compile_safe_minimal_core_config_with_wan6(
         dns_rules_vec.push(boot_rule);
     }
 
+    let mut safe_inbounds = vec![primary_inbound, dns_inbound];
+    let mut safe_hijack_inbounds = vec!["dns-in"];
+    if has_excluded_dns_bypass(store) {
+        safe_inbounds.push(json!({
+            "type": "direct",
+            "tag": "excluded-dns-in",
+            "listen": if ipv6_active { "::" } else { "0.0.0.0" },
+            "listen_port": EXCLUDED_DNS_INBOUND_PORT
+        }));
+        safe_hijack_inbounds.push("excluded-dns-in");
+    }
+
     json!({
         "log": {
             "level": crate::store::normalize_core_log_level(&store.settings.log_level),
@@ -22591,7 +22705,7 @@ pub fn compile_safe_minimal_core_config_with_wan6(
             "reverse_mapping": true
         },
         "endpoints": [],
-        "inbounds": [primary_inbound, dns_inbound],
+        "inbounds": safe_inbounds,
         "outbounds": [
             { "type": "direct", "tag": "direct" },
             { "type": "block", "tag": "block" }
@@ -22599,7 +22713,7 @@ pub fn compile_safe_minimal_core_config_with_wan6(
         "route": {
             "rules": [
                 { "action": "sniff" },
-                { "inbound": ["dns-in"], "action": "hijack-dns" }
+                { "inbound": safe_hijack_inbounds, "action": "hijack-dns" }
             ],
             "rule_set": [],
             "final": final_outbound,
@@ -23274,12 +23388,17 @@ fn collect_condition_aaaa_dns_rules(
             return;
         }
         let parent_src = parent_parts.scope.get("source_ip_cidr").cloned();
+        let parent_mac = parent_parts.scope.get("source_mac_address").cloned();
         if ctype == "any" && !cond.invert {
             for mut m in child_matchers {
-                if let Some(ref psrc) = parent_src
-                    && let Some(obj) = m.as_object_mut()
-                {
-                    obj.entry("source_ip_cidr").or_insert_with(|| psrc.clone());
+                if let Some(obj) = m.as_object_mut() {
+                    if let Some(ref psrc) = parent_src {
+                        obj.entry("source_ip_cidr").or_insert_with(|| psrc.clone());
+                    }
+                    if let Some(ref pmac) = parent_mac {
+                        obj.entry("source_mac_address")
+                            .or_insert_with(|| pmac.clone());
+                    }
                 }
                 out.push(m);
             }
@@ -23312,6 +23431,9 @@ fn collect_condition_aaaa_dns_rules(
             if let Some(psrc) = parent_src {
                 and_rules.push(json!({ "source_ip_cidr": psrc }));
             }
+            if let Some(pmac) = parent_mac {
+                and_rules.push(json!({ "source_mac_address": pmac }));
+            }
             out.push(json!({
                 "type": "logical",
                 "mode": "and",
@@ -23336,6 +23458,7 @@ fn collect_condition_aaaa_dns_rules(
         return;
     }
     let src_cidr = parts.scope.get("source_ip_cidr").cloned();
+    let src_mac = parts.scope.get("source_mac_address").cloned();
 
     let mut emitted_branch = false;
     for branch in &parts.branches {
@@ -23357,6 +23480,9 @@ fn collect_condition_aaaa_dns_rules(
             if let Some(ref src) = src_cidr {
                 and_rules.push(json!({ "source_ip_cidr": src.clone() }));
             }
+            if let Some(ref mac) = src_mac {
+                and_rules.push(json!({ "source_mac_address": mac.clone() }));
+            }
             out.push(json!({
                 "type": "logical",
                 "mode": "and",
@@ -23368,6 +23494,9 @@ fn collect_condition_aaaa_dns_rules(
             if let Some(ref src) = src_cidr {
                 r.insert("source_ip_cidr".into(), src.clone());
             }
+            if let Some(ref mac) = src_mac {
+                r.insert("source_mac_address".into(), mac.clone());
+            }
             r.insert("query_type".into(), json!(["AAAA"]));
             r.insert("action".into(), json!("predefined"));
             r.insert("rcode".into(), json!("NOERROR"));
@@ -23376,28 +23505,38 @@ fn collect_condition_aaaa_dns_rules(
         emitted_branch = true;
     }
 
-    if !emitted_branch
-        && parts.branches.is_empty()
-        && let Some(src) = src_cidr
-    {
+    if !emitted_branch && parts.branches.is_empty() && (src_cidr.is_some() || src_mac.is_some()) {
         if cond.invert {
+            let mut scope_match = Map::new();
+            if let Some(src) = src_cidr {
+                scope_match.insert("source_ip_cidr".into(), src);
+            }
+            if let Some(mac) = src_mac {
+                scope_match.insert("source_mac_address".into(), mac);
+            }
+            scope_match.insert("invert".into(), json!(true));
             out.push(json!({
                 "type": "logical",
                 "mode": "and",
                 "rules": [
                     { "query_type": ["AAAA"] },
-                    { "source_ip_cidr": src, "invert": true }
+                    Value::Object(scope_match)
                 ],
                 "action": "predefined",
                 "rcode": "NOERROR"
             }));
         } else {
-            out.push(json!({
-                "source_ip_cidr": src,
-                "query_type": ["AAAA"],
-                "action": "predefined",
-                "rcode": "NOERROR"
-            }));
+            let mut rule = Map::new();
+            if let Some(src) = src_cidr {
+                rule.insert("source_ip_cidr".into(), src);
+            }
+            if let Some(mac) = src_mac {
+                rule.insert("source_mac_address".into(), mac);
+            }
+            rule.insert("query_type".into(), json!(["AAAA"]));
+            rule.insert("action".into(), json!("predefined"));
+            rule.insert("rcode".into(), json!("NOERROR"));
+            out.push(Value::Object(rule));
         }
     }
 }
@@ -23456,6 +23595,7 @@ fn collect_section_aaaa_noerror_dns_rules(
         || !sec.geoip_codes.is_empty()
         || !sec.geosite_codes.is_empty()
         || !sec.source_ip_cidr.is_empty()
+        || !sec.source_macs.is_empty()
     {
         let sec_eff_geoip_mode = if sec.geoip_mode.trim().is_empty() {
             if is_section_bypass_or_direct(sec)
@@ -23485,6 +23625,7 @@ fn collect_section_aaaa_noerror_dns_rules(
             geoip_mode: sec_eff_geoip_mode,
             geosite_codes: sec.geosite_codes.clone(),
             client_ips: sec.source_ip_cidr.clone(),
+            source_macs: sec.source_macs.clone(),
             ..Default::default()
         };
         collect_condition_aaaa_dns_rules(
@@ -23979,12 +24120,7 @@ fn apply_section_rule_augmentations(rule: &mut Value, sec: &RoutingSection) {
         sec.override_port,
         &sec.udp_timeout,
     );
-    let macs: Vec<String> = sec
-        .source_macs
-        .iter()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| crate::store::is_mac_address(s))
-        .collect();
+    let macs = crate::store::collect_normalized_lladdrs(&sec.source_macs);
     let hostnames: Vec<String> = sec
         .source_hostnames
         .iter()
@@ -24808,6 +24944,7 @@ pub(crate) fn collect_source_aware_dns_cidrs(
             .fully_routed_ips
             .iter()
             .chain(sec.source_ip_cidr.iter())
+            .chain(sec.source_macs.iter())
             .chain(sec.excluded_ips.iter())
         {
             let trimmed = tok.trim();
@@ -28802,19 +28939,19 @@ fn collect_atomic_condition_parts_with_tables(
         if trimmed.is_empty() {
             continue;
         }
-        if crate::store::is_mac_address(trimmed) {
-            push_unique_str(&mut mac_targets, &trimmed.to_ascii_lowercase());
+        if let Some(mac) = crate::store::normalize_lladdr(trimmed) {
+            push_unique_str(&mut mac_targets, &mac);
         } else {
             cidr_targets.push(trimmed.to_string());
         }
     }
     for raw in &cond.source_macs {
-        let trimmed = raw.trim().to_ascii_lowercase();
+        let trimmed = raw.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if crate::store::is_mac_address(&trimmed) {
-            push_unique_str(&mut mac_targets, &trimmed);
+        if let Some(mac) = crate::store::normalize_lladdr(trimmed) {
+            push_unique_str(&mut mac_targets, &mac);
         } else {
             invalid_mac_target = true;
         }
@@ -48913,5 +49050,211 @@ proxies:
             json!(["https://cp.cloudflare.com/generate_204"])
         );
         assert_eq!(v1_bal["multi_url_strategy"], "best_case");
+    }
+
+    #[cfg(feature = "fuzzer")]
+    #[test]
+    fn test_inspect_custom_profile_omits_preset_custom_in_compiled_outbound() {
+        let profile = json!({
+            "desync_preset": "custom",
+            "desync_mode": "multi_disorder",
+            "desync_fooling": "badseq_badack_badsum",
+            "desync_split_pos": "1,sniext+1,host+1",
+            "desync_fake_sni": "ozon.ru",
+            "desync_tlsrec_first": true,
+            "desync_wsize": 1,
+            "desync_wscale": 6
+        });
+        let args = crate::fuzzer::tachyon_desync_json_to_apply_args(&profile).expect("apply args");
+        let mut sec_map = serde_json::Map::new();
+        crate::fuzzer::apply_desync_args_to_section_map(&mut sec_map, &args);
+        let opts_str = sec_map
+            .get("desync_opts")
+            .and_then(Value::as_str)
+            .expect("desync_opts");
+
+        let compiled = parse_desync_args_to_outbound(opts_str, "desync-test", false);
+        assert_eq!(compiled["mode"], "multi_disorder");
+        assert!(
+            compiled.get("preset").is_none(),
+            "preset=custom must never be emitted to tachyon-core outbound JSON: {compiled}"
+        );
+    }
+
+    #[test]
+    fn test_parse_desync_args_ignores_preset_custom() {
+        let legacy =
+            parse_desync_args_to_outbound("preset=custom mode=fake_split", "desync-legacy", false);
+        assert_eq!(legacy["mode"], "fake_split");
+        assert!(
+            legacy.get("preset").is_none(),
+            "legacy preset=custom in desync_opts must be ignored: {legacy}"
+        );
+    }
+
+    #[test]
+    fn test_excluded_ips_emits_excluded_dns_in_bypassing_fakeip() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.fakeip_enabled = true;
+        store.settings.excluded_ips = vec!["192.168.1.50".into()];
+
+        let cfg = compile_core_config(&store).expect("compile excluded_ips DNS config");
+        let excluded_in = cfg["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "excluded-dns-in")
+            .expect("excluded-dns-in inbound must be emitted");
+        assert_eq!(excluded_in["type"], "direct");
+        assert_eq!(excluded_in["listen_port"], EXCLUDED_DNS_INBOUND_PORT);
+
+        let hijack = cfg["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["action"] == "hijack-dns")
+            .expect("hijack-dns rule");
+        assert!(
+            hijack["inbound"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "excluded-dns-in"),
+            "excluded-dns-in must participate in hijack-dns: {hijack}"
+        );
+
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        let excl_pos = dns_rules
+            .iter()
+            .position(|r| r["inbound"] == json!(["excluded-dns-in"]) && r["server"] == "dns-remote")
+            .expect("excluded-dns-in must route to dns-remote");
+        let fakeip_pos = dns_rules
+            .iter()
+            .position(|r| r["server"] == "dns-fakeip")
+            .expect("dns-fakeip rule");
+        assert!(
+            excl_pos < fakeip_pos,
+            "excluded-dns-in rule must precede dns-fakeip rule: {dns_rules:?}"
+        );
+    }
+
+    #[test]
+    fn test_routing_section_source_macs_scopes_exclude_direct_dns_and_aaaa_rules() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.fakeip_enabled = false;
+        store.settings.enable_ipv6 = true;
+        store.settings.ipv6_mode = "dual_stack".to_string();
+        store.outbound_sources = vec![OutboundSource {
+            id: "src_vpn".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+        store.sections.clear();
+        store.sections.push(RoutingSection {
+            id: "sec_mac_only".to_string(),
+            enabled: true,
+            label: "MAC Only".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_vpn".to_string()],
+            ipv6_support: "0".to_string(),
+            geoip_codes: vec!["ru".to_string()],
+            geoip_mode: "exclude_direct".to_string(),
+            user_domains: vec!["mac-scoped.example".to_string()],
+            source_macs: vec!["AA-BB-CC-DD-EE-01".to_string()],
+            ..Default::default()
+        });
+
+        let cfg =
+            compile_core_config_with_wan6(&store, true).expect("compile MAC-scoped section config");
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        let geo_direct_rule = route_rules
+            .iter()
+            .find(|r| {
+                r.get("outbound").and_then(Value::as_str) == Some("direct")
+                    && r.get("rule_set")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.iter().any(|v| v == "geoip-ru"))
+            })
+            .expect("exclude_direct geoip rule must be emitted");
+        assert_eq!(
+            geo_direct_rule.get("source_mac_address"),
+            Some(&json!(["aa:bb:cc:dd:ee:01"])),
+            "exclude_direct geoip rule must keep MAC device scope: {geo_direct_rule}"
+        );
+
+        let aaaa_rules = cfg["dns"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r.get("query_type") == Some(&json!(["AAAA"])))
+            .collect::<Vec<_>>();
+        assert!(
+            aaaa_rules
+                .iter()
+                .any(|r| { r.get("source_mac_address") == Some(&json!(["aa:bb:cc:dd:ee:01"])) }),
+            "AAAA rule must carry source_mac_address when section scopes only by MAC: {aaaa_rules:?}"
+        );
+    }
+
+    #[test]
+    fn test_p1_hyphenated_mac_lookup_and_fakeip_mac_scoped_pre_resolve() {
+        let arp = "IP address       HW type     Flags       HW address            Mask     Device\n192.168.1.50     0x1         0x2         aa:bb:cc:11:22:33     *        br-lan\n";
+        let resolved =
+            resolve_device_targets_with_tables(&["AA-BB-CC-11-22-33".to_string()], arp, "");
+        assert_eq!(resolved, vec!["192.168.1.50/32".to_string()]);
+
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.fakeip_enabled = true;
+        store.outbound_sources = vec![OutboundSource {
+            id: "src_vpn".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+        store.sections.clear();
+        store.sections.push(RoutingSection {
+            id: "sec_mac_fakeip".to_string(),
+            enabled: true,
+            label: "MAC FakeIP".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_vpn".to_string()],
+            geoip_codes: vec!["ru".to_string()],
+            geoip_mode: "exclude_direct".to_string(),
+            user_subnets: vec!["203.0.113.0/24".to_string()],
+            resolve_real_ip_for_routing: true,
+            source_macs: vec!["AA-BB-CC-DD-EE-01".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config_with_wan6(&store, false)
+            .expect("compile fakeip + MAC-scoped section");
+        let resolve_rules = cfg["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r.get("action").and_then(Value::as_str) == Some("resolve"))
+            .collect::<Vec<_>>();
+        assert!(
+            !resolve_rules.is_empty(),
+            "expected at least one resolve rule"
+        );
+        for rr in &resolve_rules {
+            assert_eq!(
+                rr.get("source_mac_address"),
+                Some(&json!(["aa:bb:cc:dd:ee:01"])),
+                "MAC-scoped section must never emit unscoped global resolve rule under FakeIP: {rr}"
+            );
+        }
     }
 }

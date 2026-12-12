@@ -3093,6 +3093,7 @@ impl CoreManager {
             reload_guard_opt = Some(self.reload_lock.lock().await);
         }
         Self::invalidate_clash_cred_cache();
+        net_stack::set_ebpf_runtime_fallback_active(false);
         *self.last_synced_network_id.lock().await = None;
 
         let bin_path = self.resolve_bin_path().await;
@@ -3433,7 +3434,13 @@ impl CoreManager {
     ) -> String {
         let mut hasher = Sha256::new();
         hasher.update(store.settings.proxy_mode.as_bytes());
-        hasher.update([u8::from(safe_minimal_active), u8::from(wan6_available)]);
+        hasher.update([
+            u8::from(safe_minimal_active),
+            u8::from(wan6_available),
+            u8::from(
+                store.settings.proxy_mode == "ebpf" && net_stack::ebpf_runtime_fallback_active(),
+            ),
+        ]);
         hasher.update([
             u8::from(store.settings.tcp_bbr),
             u8::from(store.settings.smart_queue),
@@ -3606,6 +3613,7 @@ impl CoreManager {
             false
         };
         self.stop_locked().await;
+        net_stack::set_ebpf_runtime_fallback_active(false);
         let teardown_res =
             net_stack::teardown_network_stack_with_mode_checked(keep_fail_closed).await;
         let mut live = self.state.live.write().await;
@@ -3920,6 +3928,11 @@ impl CoreManager {
             anyhow::bail!("config downgraded to safe_minimal during reload: {detail}");
         }
         Self::invalidate_clash_cred_cache();
+        if store_snapshot.settings.proxy_mode != "ebpf"
+            || !store_snapshot.settings.ebpf_auto_fallback_tproxy
+        {
+            net_stack::set_ebpf_runtime_fallback_active(false);
+        }
         self.state.live.write().await.safe_minimal_active = safe_minimal_active;
         let cfg_path = cfg_path_buf.to_string_lossy().to_string();
         let desired_net_fp = Self::compute_net_stack_fingerprint(
@@ -5742,13 +5755,52 @@ impl CoreManager {
     /// Check live `/tachyon/ebpf/status` after core start/reload and restore classic
     /// TProxy nftables rules if `tachyon-core` had to fall back to `fallback_tproxy`.
     pub async fn reconcile_ebpf_runtime_fallback(&self, store: &crate::store::RouterStoreData) {
+        self.reconcile_ebpf_runtime_fallback_with_attempts(store, 5)
+            .await;
+    }
+
+    async fn reconcile_ebpf_runtime_fallback_periodic(
+        &self,
+        store: &crate::store::RouterStoreData,
+    ) {
+        self.reconcile_ebpf_runtime_fallback_with_attempts(store, 1)
+            .await;
+    }
+
+    async fn reconcile_ebpf_runtime_fallback_with_attempts(
+        &self,
+        store: &crate::store::RouterStoreData,
+        max_attempts: usize,
+    ) {
         if store.settings.proxy_mode != "ebpf" || !store.settings.ebpf_auto_fallback_tproxy {
+            net_stack::set_ebpf_runtime_fallback_active(false);
             return;
         }
-        let Ok(status) = self
-            .clash_request("GET", "/tachyon/ebpf/status", None)
-            .await
-        else {
+        let attempts = max_attempts.max(1);
+        let mut status_opt = None;
+        for attempt in 0..attempts {
+            if let Ok(status) = self
+                .clash_request("GET", "/tachyon/ebpf/status", None)
+                .await
+            {
+                let active = status
+                    .get("active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let fallback_active = status
+                    .get("fallback_active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                status_opt = Some(status);
+                if active || fallback_active || attempt + 1 == attempts {
+                    break;
+                }
+            } else if attempt + 1 == attempts {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let Some(status) = status_opt else {
             return;
         };
         let active = status
@@ -5760,6 +5812,25 @@ impl CoreManager {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if !fallback_active && active {
+            if net_stack::ebpf_runtime_fallback_active() {
+                net_stack::set_ebpf_runtime_fallback_active(false);
+                if boxed_fut(|| net_stack::apply_network_stack(store))
+                    .await
+                    .is_ok()
+                {
+                    *self.last_net_stack_fingerprint.lock().await = None;
+                    self.state.live.write().await.push_event(
+                        "info",
+                        "net_stack",
+                        "eBPF TC runtime active; restored eBPF network stack",
+                    );
+                }
+            }
+            return;
+        }
+        let prev_fallback = net_stack::ebpf_runtime_fallback_active();
+        net_stack::set_ebpf_runtime_fallback_active(true);
+        if prev_fallback && net_stack::check_nft_table_active_for_mode("ebpf").await {
             return;
         }
         let reason = status
@@ -11059,6 +11130,10 @@ impl CoreManager {
 
         // Every 5 ticks (15s), run Reconciler checks (`nftables` drift & adaptive LAN devices refresh via `/tachyon/devices`)
         if tick_count.is_multiple_of(5) {
+            if core_alive && proxy_mode == "ebpf" {
+                let ebpf_store = { self.state.data.read().await.clone() };
+                boxed_fut(|| self.reconcile_ebpf_runtime_fallback_periodic(&ebpf_store)).await;
+            }
             let nft_ok = Self::check_nft_table_active_boxed(&proxy_mode).await;
 
             let devices_opt = if telemetry_active && !data_plane_busy {
