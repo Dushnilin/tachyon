@@ -1047,8 +1047,8 @@ pub(crate) fn build_temp_probe_core_config_with_route(
 /// per-inbound tunnel-internal DNS resolution, and pre/post-resolve SSRF IP guards.
 pub(crate) fn build_temp_probe_core_config_with_options(
     inbounds: Vec<Value>,
-    endpoints: Vec<Value>,
-    outbounds: Vec<Value>,
+    mut endpoints: Vec<Value>,
+    mut outbounds: Vec<Value>,
     inbound_rules: Vec<Value>,
     tunnel_dns_pairs: &[(String, String)],
     clash_port: u16,
@@ -1154,6 +1154,15 @@ pub(crate) fn build_temp_probe_core_config_with_options(
             "timeout": "3s",
             "servers": [cf_tag, gg_tag]
         }));
+        let resolver_tag = format!("dns-{out_tag}");
+        for item in endpoints.iter_mut().chain(outbounds.iter_mut()) {
+            if item.get("tag").and_then(Value::as_str) == Some(out_tag.as_str())
+                && let Some(map) = item.as_object_mut()
+            {
+                map.entry("domain_resolver".to_string())
+                    .or_insert_with(|| Value::String(resolver_tag.clone()));
+            }
+        }
     }
 
     let mut route_obj = json!({
@@ -1363,6 +1372,13 @@ pub(super) async fn verify_candidates_batch_isolated(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(target_os = "linux")]
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
     let Ok(mut child) = cmd.spawn() else {
         stats.startup_error = Some("failed to spawn tachyon-core".to_string());
         return stats;

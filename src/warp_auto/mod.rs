@@ -151,6 +151,42 @@ pub async fn start_warp_auto_scan_async(
             "error": format!("Источник WARP Auto '{target}' не найден")
         });
     }
+    if !crate::is_daemon_process() {
+        if get_scan_progress(&target).running {
+            return json!({
+                "ok": true,
+                "success": true,
+                "already_running": true,
+                "source_id": target,
+            });
+        }
+        let exe = std::env::current_exe()
+            .unwrap_or_else(|_| crate::platform::paths().bin_dir.join("tachyon"));
+        let force_arg = if force { "1" } else { "0" };
+        match std::process::Command::new(exe)
+            .args(["warp_auto_scan", &target, force_arg])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(_) => {
+                return json!({
+                    "ok": true,
+                    "success": true,
+                    "started": true,
+                    "source_id": target,
+                });
+            }
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "success": false,
+                    "error": format!("failed to spawn background warp_auto_scan: {e}")
+                });
+            }
+        }
+    }
     let Some(reg) = ActiveScanRegistration::try_register(&target) else {
         return json!({
             "ok": true,

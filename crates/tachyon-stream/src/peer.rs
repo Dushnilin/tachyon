@@ -20,6 +20,10 @@ use crate::tracker::parse_compact_peers_v4;
 
 const BT_HEADER: &[u8; 20] = b"\x13BitTorrent protocol";
 const BLOCK_SIZE: usize = 16 * 1024;
+const MAX_IN_FLIGHT_BLOCKS: usize = 32;
+const PIECE_STALL_TIMEOUT: Duration = Duration::from_secs(15);
+const CHOKED_NEED_WORK_TIMEOUT: Duration = Duration::from_secs(35);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(45);
 const METADATA_PIECE_SIZE: usize = 16 * 1024;
 const LOCAL_UT_METADATA_ID: u8 = 1;
 const LOCAL_UT_PEX_ID: u8 = 2;
@@ -91,6 +95,79 @@ async fn send_ut_metadata_request(
     send_bt_message(stream, 20, &payload).await
 }
 
+async fn send_keepalive(stream: &mut TcpStream) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(5), stream.write_all(&[0, 0, 0, 0])).await??;
+    Ok(())
+}
+
+/// Cancel-safe BitTorrent frame reader safe for `tokio::select!`.
+struct PeerFrameReader {
+    buf: Vec<u8>,
+    read_pos: usize,
+}
+
+impl PeerFrameReader {
+    fn new() -> Self {
+        Self {
+            buf: Vec::with_capacity(32 * 1024),
+            read_pos: 0,
+        }
+    }
+
+    fn try_decode_frame(&mut self) -> Result<Option<(u8, Vec<u8>)>> {
+        loop {
+            let avail = self.buf.len().saturating_sub(self.read_pos);
+            if avail < 4 {
+                self.maybe_compact();
+                return Ok(None);
+            }
+            let hdr = &self.buf[self.read_pos..self.read_pos + 4];
+            let len = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+            if len == 0 {
+                self.read_pos += 4;
+                continue;
+            }
+            if len > 4 * 1024 * 1024 {
+                bail!("peer wire message too large: {len}");
+            }
+            if avail < 4 + len {
+                self.maybe_compact();
+                return Ok(None);
+            }
+            let id = self.buf[self.read_pos + 4];
+            let payload = self.buf[self.read_pos + 5..self.read_pos + 4 + len].to_vec();
+            self.read_pos += 4 + len;
+            self.maybe_compact();
+            return Ok(Some((id, payload)));
+        }
+    }
+
+    fn maybe_compact(&mut self) {
+        if self.read_pos == self.buf.len() {
+            self.buf.clear();
+            self.read_pos = 0;
+        } else if self.read_pos >= 65_536 {
+            self.buf.drain(..self.read_pos);
+            self.read_pos = 0;
+        }
+    }
+
+    async fn read_next_frame(&mut self, stream: &mut TcpStream) -> Result<(u8, Vec<u8>)> {
+        loop {
+            if let Some(frame) = self.try_decode_frame()? {
+                return Ok(frame);
+            }
+            let mut tmp = [0u8; 16 * 1024];
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                bail!("peer stream closed");
+            }
+            self.buf.extend_from_slice(&tmp[..n]);
+        }
+    }
+}
+
+#[cfg(test)]
 async fn read_bt_message(
     stream: &mut TcpStream,
     timeout: Duration,
@@ -119,8 +196,11 @@ struct InFlightPiece {
     total_len: usize,
     buf: Vec<u8>,
     received_blocks: Vec<bool>,
+    requested_blocks: Vec<bool>,
     num_blocks: usize,
     completed_blocks: usize,
+    in_flight_blocks: usize,
+    last_progress: tokio::time::Instant,
     storage: Arc<PieceStorage>,
 }
 
@@ -141,14 +221,24 @@ impl InFlightPiece {
             total_len,
             buf: vec![0u8; total_len],
             received_blocks: vec![false; num_blocks],
+            requested_blocks: vec![false; num_blocks],
             num_blocks,
             completed_blocks: 0,
+            in_flight_blocks: 0,
+            last_progress: tokio::time::Instant::now(),
             storage,
         }
     }
 
-    async fn send_requests(&self, stream: &mut TcpStream) -> Result<()> {
+    async fn pump_requests(&mut self, stream: &mut TcpStream) -> Result<bool> {
+        let mut sent_any = false;
         for block_idx in 0..self.num_blocks {
+            if self.in_flight_blocks >= MAX_IN_FLIGHT_BLOCKS {
+                break;
+            }
+            if self.received_blocks[block_idx] || self.requested_blocks[block_idx] {
+                continue;
+            }
             let begin = block_idx * BLOCK_SIZE;
             let len = (self.total_len - begin).min(BLOCK_SIZE);
             let mut req = [0u8; 12];
@@ -156,24 +246,32 @@ impl InFlightPiece {
             req[4..8].copy_from_slice(&(begin as u32).to_be_bytes());
             req[8..12].copy_from_slice(&(len as u32).to_be_bytes());
             send_bt_message(stream, 6, &req).await?;
+            self.requested_blocks[block_idx] = true;
+            self.in_flight_blocks += 1;
+            sent_any = true;
         }
-        Ok(())
+        Ok(sent_any)
     }
 
-    fn apply_block(&mut self, begin: usize, block: &[u8]) -> bool {
+    fn apply_block(&mut self, begin: usize, block: &[u8]) -> (bool, bool) {
         if begin + block.len() > self.total_len || !begin.is_multiple_of(BLOCK_SIZE) {
-            return false;
+            return (false, false);
         }
         let b_idx = begin / BLOCK_SIZE;
         if b_idx >= self.num_blocks {
-            return false;
+            return (false, false);
         }
         self.buf[begin..begin + block.len()].copy_from_slice(block);
-        if !self.received_blocks[b_idx] {
+        let is_new = !self.received_blocks[b_idx];
+        if is_new {
             self.received_blocks[b_idx] = true;
             self.completed_blocks += 1;
+            if self.requested_blocks[b_idx] {
+                self.in_flight_blocks = self.in_flight_blocks.saturating_sub(1);
+            }
+            self.last_progress = tokio::time::Instant::now();
         }
-        self.completed_blocks >= self.num_blocks
+        (is_new, self.completed_blocks >= self.num_blocks)
     }
 }
 
@@ -206,8 +304,14 @@ pub async fn run_peer_session(
     send_bt_message(&mut stream, 2, &[]).await?;
 
     let mut peer_choking = true;
+    let mut choked_since = Some(tokio::time::Instant::now());
+    let mut last_tx_at = tokio::time::Instant::now();
     let mut peer_has: Vec<bool> = Vec::new();
     let mut active_piece: Option<InFlightPiece> = None;
+    let mut frame_reader = PeerFrameReader::new();
+    let mut maint_tick = tokio::time::interval(Duration::from_secs(5));
+    maint_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    maint_tick.tick().await;
 
     // BEP-9 metadata assembly state
     let mut peer_ut_metadata_id: Option<u8> = None;
@@ -219,14 +323,15 @@ pub async fn run_peer_session(
         if *shutdown_rx.borrow() {
             return Ok(());
         }
-        if let Some(storage) = (cb.get_storage)()
+        let storage_opt = (cb.get_storage)();
+        if let Some(ref storage) = storage_opt
             && storage.is_closed()
         {
             return Ok(());
         }
 
         // Request metadata if needed
-        if (cb.get_storage)().is_none()
+        if storage_opt.is_none()
             && let Some(ext_id) = peer_ut_metadata_id
             && peer_metadata_size > 0
             && !meta_requested
@@ -236,47 +341,86 @@ pub async fn run_peer_session(
             for i in 0..count {
                 let _ = send_ut_metadata_request(&mut stream, ext_id, i).await;
             }
+            last_tx_at = tokio::time::Instant::now();
         }
+
+        // Register work_ready waiter BEFORE pick_next_piece so no wakeup is lost.
+        let work_notify_storage = if !peer_choking && active_piece.is_none() {
+            storage_opt.clone()
+        } else {
+            None
+        };
+        let mut work_fut = std::pin::pin!(async {
+            if let Some(ref st) = work_notify_storage {
+                st.work_ready.notified().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        });
 
         // Start downloading next prioritized piece if unchoked and idle
         if !peer_choking
             && active_piece.is_none()
-            && let Some(storage) = (cb.get_storage)()
+            && let Some(ref storage) = storage_opt
         {
             let total = storage.meta.piece_hashes.len();
             if peer_has.len() < total {
                 peer_has.resize(total, false);
             }
             if let Some(next_idx) = storage.pick_next_piece(&peer_has) {
-                let inflight = InFlightPiece::new(Arc::clone(&storage), next_idx);
-                inflight.send_requests(&mut stream).await?;
+                let mut inflight = InFlightPiece::new(Arc::clone(storage), next_idx);
+                if inflight.pump_requests(&mut stream).await? {
+                    last_tx_at = tokio::time::Instant::now();
+                }
                 active_piece = Some(inflight);
             }
         }
 
-        let msg_opt = tokio::select! {
+        let (id, payload) = tokio::select! {
             _ = shutdown_rx.changed() => return Ok(()),
-            res = read_bt_message(&mut stream, Duration::from_secs(12)) => {
-                match res {
-                    Ok(v) => v,
-                    Err(e) => {
-                        // Timed out waiting on idle peer: re-check scheduler
-                        if e.to_string().contains("deadline has elapsed") {
-                            continue;
-                        }
-                        return Err(e);
-                    }
+            () = &mut work_fut, if !peer_choking && active_piece.is_none() => {
+                continue;
+            }
+            _ = maint_tick.tick() => {
+                if let Some(ref inf) = active_piece
+                    && inf.last_progress.elapsed() >= PIECE_STALL_TIMEOUT
+                {
+                    drop(active_piece.take());
+                    bail!("peer piece transfer stalled");
                 }
+                if peer_choking
+                    && let Some(since) = choked_since
+                    && since.elapsed() >= CHOKED_NEED_WORK_TIMEOUT
+                    && let Some(ref storage) = storage_opt
+                    && storage.has_pending_reader_work(&peer_has)
+                {
+                    bail!("peer remained choked while stream needs pieces");
+                }
+                if last_tx_at.elapsed() >= KEEPALIVE_INTERVAL {
+                    send_keepalive(&mut stream).await?;
+                    last_tx_at = tokio::time::Instant::now();
+                }
+                continue;
+            }
+            res = frame_reader.read_next_frame(&mut stream) => {
+                res?
             }
         };
 
-        let Some((id, payload)) = msg_opt else {
-            continue;
-        };
-
         match id {
-            0 => peer_choking = true,
-            1 => peer_choking = false,
+            0 => {
+                peer_choking = true;
+                if choked_since.is_none() {
+                    choked_since = Some(tokio::time::Instant::now());
+                }
+                // BEP-3: Choke discards all pending block requests on the remote peer;
+                // release the piece from `in_flight` immediately so unchoked peers can fetch it.
+                active_piece = None;
+            }
+            1 => {
+                peer_choking = false;
+                choked_since = None;
+            }
             4 if payload.len() >= 4 => {
                 let idx =
                     u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
@@ -301,19 +445,27 @@ pub async fn run_peer_session(
                 let begin =
                     u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
                 let block = &payload[8..];
-                let finished = if let Some(ref mut inf) = active_piece
+                let (accepted_new, finished) = if let Some(ref mut inf) = active_piece
                     && inf.piece_idx == idx
                 {
                     inf.apply_block(begin, block)
                 } else {
-                    false
+                    (false, false)
                 };
-                if finished && let Some(inf) = active_piece.take() {
-                    let buf = inf.buf.clone();
-                    let storage = Arc::clone(&inf.storage);
-                    let piece_idx = inf.piece_idx;
-                    drop(inf);
-                    let _ = storage.store_verified_piece(piece_idx, buf);
+                if finished {
+                    if let Some(mut inf) = active_piece.take() {
+                        let buf = std::mem::take(&mut inf.buf);
+                        let storage = Arc::clone(&inf.storage);
+                        let piece_idx = inf.piece_idx;
+                        drop(inf);
+                        let _ = storage.store_verified_piece(piece_idx, buf);
+                    }
+                } else if accepted_new
+                    && !peer_choking
+                    && let Some(ref mut inf) = active_piece
+                    && inf.pump_requests(&mut stream).await?
+                {
+                    last_tx_at = tokio::time::Instant::now();
                 }
             }
             20 if !payload.is_empty() => {
@@ -478,4 +630,171 @@ pub(crate) async fn spawn_mock_bt_seed(
     });
 
     (addr, stop_tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bencode::{self, BValue};
+    use tokio::sync::Semaphore;
+
+    fn build_large_test_torrent(
+        num_pieces: usize,
+        piece_len: usize,
+    ) -> (Arc<TorrentMeta>, Vec<Vec<u8>>) {
+        let mut pieces_bytes = Vec::new();
+        let mut raw_pieces = Vec::new();
+        for i in 0..num_pieces {
+            let chunk = vec![(i as u8).wrapping_add(0x31); piece_len];
+            pieces_bytes.extend_from_slice(&Sha1::digest(&chunk));
+            raw_pieces.push(chunk);
+        }
+        let total_size = (num_pieces * piece_len) as i64;
+        let mut info = BTreeMap::new();
+        info.insert(b"length".to_vec(), BValue::Int(total_size));
+        info.insert(b"name".to_vec(), BValue::Bytes(b"heavy.mkv".to_vec()));
+        info.insert(b"piece length".to_vec(), BValue::Int(piece_len as i64));
+        info.insert(b"pieces".to_vec(), BValue::Bytes(pieces_bytes));
+        let mut root = BTreeMap::new();
+        root.insert(b"info".to_vec(), BValue::Dict(info));
+        let raw = bencode::encode(&BValue::Dict(root));
+        (
+            Arc::new(crate::metainfo::parse_torrent_bytes(&raw).unwrap()),
+            raw_pieces,
+        )
+    }
+
+    #[tokio::test]
+    async fn peer_session_pipelines_reqq_and_recovers_from_choke_without_hanging() {
+        // 2 pieces of 2 MiB each (128 blocks per piece > peer's 48-block reqq limit!)
+        let piece_len = 2 * 1024 * 1024;
+        let (meta, pieces) = build_large_test_torrent(2, piece_len);
+        let storage = PieceStorage::new(Arc::clone(&meta), 4 * 1024 * 1024, 2, None);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let meta_srv = Arc::clone(&meta);
+        let pieces_srv = Arc::new(pieces.clone());
+
+        let srv = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut peer_hs = [0u8; 68];
+            stream.read_exact(&mut peer_hs).await.unwrap();
+            let my_hs = build_handshake(&meta_srv.info_hash, b"-TS0001-REQQSEED0000");
+            stream.write_all(&my_hs).await.unwrap();
+            let _ = send_ext_handshake(&mut stream, Some(meta_srv.raw_info.len())).await;
+            let _ = send_bt_message(&mut stream, 5, &[0b1100_0000]).await;
+            let _ = send_bt_message(&mut stream, 1, &[]).await; // Unchoke
+
+            const MAX_REQQ: usize = 48;
+            let mut queue: std::collections::VecDeque<(usize, usize, usize)> =
+                std::collections::VecDeque::new();
+            let mut sent_blocks = 0usize;
+            let mut did_mid_piece_choke = false;
+
+            loop {
+                // Drain at most 4 queued blocks before reading more requests so burst >48 overflows reqq!
+                let mut drained = 0;
+                while drained < 4
+                    && let Some((idx, begin, len)) = queue.pop_front()
+                {
+                    drained += 1;
+                    sent_blocks += 1;
+                    if !did_mid_piece_choke && sent_blocks == 10 {
+                        did_mid_piece_choke = true;
+                        // BEP-3: Choke drops all pending requests on the remote peer!
+                        queue.clear();
+                        let _ = send_bt_message(&mut stream, 0, &[]).await;
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        let _ = send_bt_message(&mut stream, 1, &[]).await;
+                        break;
+                    }
+                    if let Some(p) = pieces_srv.get(idx)
+                        && let Some(slice) = p.get(begin..begin + len)
+                    {
+                        let mut resp = Vec::with_capacity(8 + slice.len());
+                        resp.extend_from_slice(&(idx as u32).to_be_bytes());
+                        resp.extend_from_slice(&(begin as u32).to_be_bytes());
+                        resp.extend_from_slice(slice);
+                        if send_bt_message(&mut stream, 7, &resp).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+
+                let read_res = if queue.is_empty() {
+                    read_bt_message(&mut stream, Duration::from_secs(5)).await
+                } else {
+                    match tokio::time::timeout(
+                        Duration::from_millis(2),
+                        read_bt_message(&mut stream, Duration::from_secs(1)),
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(_) => continue,
+                    }
+                };
+                let Ok(Some((id, payload))) = read_res else {
+                    if queue.is_empty() {
+                        break;
+                    }
+                    continue;
+                };
+                if id == 6 && payload.len() == 12 {
+                    // Enforce realistic BitTorrent peer reqq cap: drop excess requests!
+                    if queue.len() < MAX_REQQ {
+                        let idx =
+                            u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])
+                                as usize;
+                        let begin =
+                            u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]])
+                                as usize;
+                        let len =
+                            u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]])
+                                as usize;
+                        queue.push_back((idx, begin, len));
+                    }
+                }
+            }
+        });
+
+        let storage_cb = Arc::clone(&storage);
+        let cb = Arc::new(PeerCallbacks {
+            info_hash: meta.info_hash,
+            peer_id: *b"-TS0001-CLIENT000000",
+            trackers: Vec::new(),
+            direct_bypass: false,
+            get_storage: Arc::new(move || Some(Arc::clone(&storage_cb))),
+            on_metadata: Arc::new(|_| {}),
+            on_discovered_peers: Arc::new(|_| {}),
+        });
+        let g_sem = Arc::new(Semaphore::new(4));
+        let t_sem = Arc::new(Semaphore::new(4));
+        let (sh_tx, sh_rx) = tokio::sync::watch::channel(false);
+        let peer_task = tokio::spawn(run_peer_session(
+            addr,
+            cb,
+            g_sem.acquire_owned().await.unwrap(),
+            t_sem.acquire_owned().await.unwrap(),
+            sh_rx,
+        ));
+
+        let lease = storage.register_reader(0);
+        let slice0 = storage
+            .read_piece_slice_blocking(&lease, 0, 0, 1024, Duration::from_secs(3))
+            .await
+            .expect("piece 0 must complete despite reqq=48 and mid-piece Choke/Unchoke");
+        assert_eq!(&slice0[..], &pieces[0][..1024]);
+
+        let slice1 = storage
+            .read_piece_slice_blocking(&lease, 1, 0, 1024, Duration::from_secs(3))
+            .await
+            .expect("piece 1 must stream right after piece 0");
+        assert_eq!(&slice1[..], &pieces[1][..1024]);
+
+        let _ = sh_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(1), peer_task).await;
+        srv.abort();
+    }
 }

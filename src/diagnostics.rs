@@ -2447,11 +2447,16 @@ fn inbound_only_wireguard_endpoint_tags(config: &Value) -> Vec<String> {
                 });
             let final_outbound = json_value_references_tag(final_outbound, tag);
             let route_inbound = json_tree_references_tag(rules, "inbound", tag)
+                || json_tree_references_tag(rules, "listener", tag)
                 || rules.and_then(Value::as_array).is_some_and(|arr| {
                     arr.iter().filter_map(Value::as_str).any(|s| {
                         let lhs = s.split_once("->").map(|(l, _)| l).unwrap_or(s);
-                        lhs.split(&[',', ' ', '&', ';'][..])
-                            .any(|tok| tok.trim() == format!("inbound:{tag}"))
+                        lhs.split('&').any(|cond| {
+                            let tok = cond.trim();
+                            tok.strip_prefix("inbound:")
+                                .or_else(|| tok.strip_prefix("listener:"))
+                                .is_some_and(|list| list.split(',').any(|t| t.trim() == tag))
+                        })
                     })
                 });
             let detour_reference = json_tree_references_tag(Some(config), "detour", tag);
@@ -12508,11 +12513,32 @@ fn read_fakeip_probe_proxy_port_from_str(raw: &str) -> u16 {
             .and_then(Value::as_array)
             .is_some_and(|rules| {
                 rules.iter().any(|rule| {
-                    let inbound_matches = rule
-                        .get("inbound")
+                    if let Some(dsl) = rule.as_str() {
+                        let Some((lhs, rhs)) = dsl.split_once("->") else {
+                            return false;
+                        };
+                        let inbound_matches = lhs.split('&').any(|cond| {
+                            cond.trim()
+                                .strip_prefix("listener:")
+                                .or_else(|| cond.trim().strip_prefix("inbound:"))
+                                .is_some_and(|list| {
+                                    list.split(',').any(|t| t.trim() == "tg-bot-in")
+                                })
+                        });
+                        let o = rhs.trim();
+                        return inbound_matches
+                            && !o.is_empty()
+                            && o != "direct"
+                            && o != "block"
+                            && o != "reject"
+                            && o != "hijack-dns"
+                            && !o.starts_with("desync-");
+                    }
+                    let inbound_root = rule.get("inbound").or_else(|| rule.get("listener"));
+                    let inbound_matches = inbound_root
                         .and_then(Value::as_array)
                         .is_some_and(|ibs| ibs.iter().any(|x| x.as_str() == Some("tg-bot-in")))
-                        || rule.get("inbound").and_then(Value::as_str) == Some("tg-bot-in");
+                        || inbound_root.and_then(Value::as_str) == Some("tg-bot-in");
                     let target_out = rule
                         .get("outbound")
                         .or_else(|| rule.get("to"))
@@ -17767,5 +17793,43 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert!(parsed.get("config").is_some());
         assert!(parsed.get("logs").is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_diagnostics_v1_dsl_inbound_wireguard_and_fakeip_port() {
+        let v1_doc = json!({
+            "schema": "tachyon/v1",
+            "listeners": [
+                { "id": "tg-bot-in", "type": "mixed", "listen": "127.0.0.1:17899" },
+                { "id": "service-mixed-in", "type": "mixed", "listen": "127.0.0.1:4534" }
+            ],
+            "upstreams": [
+                {
+                    "id": "srv-wg-home",
+                    "type": "wireguard",
+                    "private_key": "aaaa",
+                    "peers": [{ "public_key": "bbbb" }]
+                },
+                { "id": "sel-MAIN", "type": "select", "members": ["direct"] },
+                { "id": "direct", "type": "direct" }
+            ],
+            "routing": {
+                "rules": [
+                    "listener:srv-wg-home -> sel-MAIN",
+                    "listener:tg-bot-in -> sel-MAIN"
+                ],
+                "default": "direct"
+            }
+        });
+        assert_eq!(
+            inbound_only_wireguard_endpoint_tags(&v1_doc),
+            vec!["srv-wg-home".to_string()],
+            "v1 listener:<tag> rule must mark WG server endpoint as inbound-only"
+        );
+        assert_eq!(
+            read_fakeip_probe_proxy_port_from_str(&v1_doc.to_string()),
+            17899,
+            "v1 listener:tg-bot-in -> sel-MAIN must select tg-bot-in proxy port"
+        );
     }
 }
