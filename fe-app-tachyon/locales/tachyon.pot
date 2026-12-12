@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-11 15:33+0300\n"
-"PO-Revision-Date: 2026-12-11 15:33+0300\n"
+"POT-Creation-Date: 2026-12-12 11:09+0300\n"
+"PO-Revision-Date: 2026-12-12 11:09+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -627,7 +627,7 @@ msgstr ""
 msgid "Active node unavailable"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:243
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:244
 msgid "Active routes"
 msgstr ""
 
@@ -1121,8 +1121,8 @@ msgstr ""
 msgid "All servers"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:255
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:384
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:256
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:394
 msgid "All services"
 msgstr ""
 
@@ -1648,7 +1648,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/initController.ts:4306
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2349
 #: src/tachyon/tabs/diagnostic/partials/renderCoreTelemetry.ts:916
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:36
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:37
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:791
 msgid "Auto"
 msgstr ""
@@ -1997,8 +1997,8 @@ msgstr ""
 msgid "Avail"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:124
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:355
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:125
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:364
 #: src/tachyon/tabs/updates/initController.ts:2246
 msgid "Available"
 msgstr ""
@@ -2023,7 +2023,7 @@ msgstr ""
 msgid "Average latency across URLs"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:357
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:367
 msgid "Avg. latency"
 msgstr ""
 
@@ -2153,7 +2153,7 @@ msgstr ""
 msgid "Base preset"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:56
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:57
 msgid "Basic connectivity"
 msgstr ""
 
@@ -2419,16 +2419,16 @@ msgstr ""
 msgid "Browser"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:101
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:138
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:120
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:157
 msgid "Browser FakeIP check could not be completed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:141
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:160
 msgid "Browser is not using FakeIP"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:140
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:159
 msgid "Browser is using FakeIP correctly"
 msgstr ""
 
@@ -2821,11 +2821,11 @@ msgstr ""
 msgid "Check addresses with sensitive parts removed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:906
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:931
 msgid "Check again"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:806
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:820
 msgid "Check all"
 msgstr ""
 
@@ -2834,9 +2834,13 @@ msgstr ""
 msgid "Check completed!"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:661
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:787
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:675
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:801
 msgid "Check domain"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:108
+msgid "Check init.d for a separate tachyon-core or sing-box startup script"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:4472
@@ -2846,7 +2850,7 @@ msgstr ""
 msgid "Check interval"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:274
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:275
 msgid "Check mode:"
 msgstr ""
 
@@ -2892,7 +2896,7 @@ msgid "Checking transfer code..."
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:17
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:35
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:36
 #: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:193
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:17
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:141
@@ -2928,7 +2932,7 @@ msgid "Checks failed"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/checks/getCheckItemsMeta.ts:23
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:93
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:112
 #: src/tachyon/tabs/diagnostic/helpers/getMeta.ts:13
 msgid "Checks passed"
 msgstr ""
@@ -3397,8 +3401,8 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:776
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:180
 #: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:811
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:176
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:912
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:177
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:937
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:263
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:296
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1274
@@ -4122,7 +4126,11 @@ msgstr ""
 msgid "Core restart required for applied changes"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:151
+#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:105
+msgid "Core startup management"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:170
 msgid "Could not compare FakeIP and control public IPs"
 msgstr ""
 
@@ -4275,7 +4283,7 @@ msgstr ""
 msgid "Currently unavailable"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:58
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:59
 msgid "Custom"
 msgstr ""
 
@@ -4375,7 +4383,7 @@ msgstr ""
 msgid "Custom direct domains/games (optional)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:57
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:58
 msgid "Custom domains"
 msgstr ""
 
@@ -5212,8 +5220,8 @@ msgstr ""
 #: src/helpers/priorityTiersEditor.ts:454
 #: src/tachyon/helpers/humanizeTag.ts:240
 #: src/tachyon/tabs/diagnostic/partials/renderCoreTelemetry.ts:417
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:26
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:33
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:27
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:34
 #: src/views/server.ts:6997
 msgid "Direct"
 msgstr ""
@@ -5307,7 +5315,7 @@ msgstr ""
 msgid "Direct connection (WAN): Public IP matches your ISP. Under selective routing (by domains or blocklists), unblocked resources bypass the proxy — this is standard operation."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:156
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:175
 msgid "Direct connection via ISP"
 msgstr ""
 
@@ -6140,7 +6148,7 @@ msgstr ""
 msgid "Enter a display name of up to 200 bytes without control characters"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:652
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:666
 msgid "Enter a domain or IP to check (e.g. example.com)..."
 msgstr ""
 
@@ -7025,7 +7033,7 @@ msgstr ""
 msgid "Failed to parse file:"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:229
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:230
 msgid "Failed to parse target list."
 msgstr ""
 
@@ -7167,8 +7175,8 @@ msgstr ""
 msgid "Failed to start fuzzer"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:211
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:941
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:212
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:966
 msgid "Failed to start service check."
 msgstr ""
 
@@ -7384,11 +7392,11 @@ msgstr ""
 msgid "Fake packets reached remote server (HTTP 400 Bad Request)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:128
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:147
 msgid "FakeIP DNS does not work"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:127
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:146
 msgid "FakeIP DNS works"
 msgstr ""
 
@@ -7396,15 +7404,19 @@ msgstr ""
 msgid "FakeIP Table"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:153
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:172
 msgid "FakeIP and control checks use different public IPs"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:154
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:173
 msgid "FakeIP and control checks use the same public IP"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:96
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:50
+msgid "FakeIP disabled in settings"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:115
 msgid "FakeIP works; public IP comparison is inconclusive"
 msgstr ""
 
@@ -7522,7 +7534,7 @@ msgstr ""
 msgid "Filter by Source IP"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:433
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:443
 msgid "Filter by service:"
 msgstr ""
 
@@ -9089,10 +9101,6 @@ msgstr ""
 msgid "Init payload (I1)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:108
-msgid "Init.d conflict"
-msgstr ""
-
 #: src/tachyon/studioDeck.ts:1180
 msgid "Initial UDP packet adaptation for game servers with built-in STUN profile (without routing through VPN)"
 msgstr ""
@@ -10429,8 +10437,8 @@ msgstr ""
 msgid "Loading servers..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:148
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:192
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:149
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:193
 msgid "Loading service list..."
 msgstr ""
 
@@ -11497,7 +11505,7 @@ msgstr ""
 msgid "No changes require core restart (will apply seamlessly without disconnect)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:237
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:238
 msgid "No check targets found in the configuration."
 msgstr ""
 
@@ -11840,7 +11848,7 @@ msgstr ""
 msgid "Not installed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:122
+#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:125
 msgid "Not listening"
 msgstr ""
 
@@ -12845,7 +12853,7 @@ msgstr ""
 msgid "Pending"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:99
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:100
 msgid "Pending..."
 msgstr ""
 
@@ -13613,7 +13621,7 @@ msgstr ""
 msgid "Provider status is normal"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:30
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:31
 msgid "Proxy"
 msgstr ""
 
@@ -14735,7 +14743,7 @@ msgid "Round-Robin Pool"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2803
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:452
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:462
 #: src/tachyon/tabs/monitoring/initController.ts:1525
 #: src/tachyon/tabs/monitoring/initController.ts:1720
 msgid "Route"
@@ -15433,7 +15441,7 @@ msgstr ""
 msgid "Search Mode"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:405
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:415
 msgid "Search domain or service..."
 msgstr ""
 
@@ -15883,7 +15891,7 @@ msgstr ""
 msgid "Selection Algorithm"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:158
+#: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:177
 msgid "Selective TProxy: test domain uses direct path"
 msgstr ""
 
@@ -16218,7 +16226,7 @@ msgstr ""
 msgid "Service & Geo Lists"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:447
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:457
 msgid "Service / Target"
 msgstr ""
 
@@ -16250,7 +16258,7 @@ msgstr ""
 msgid "Service action failed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:184
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:185
 msgid "Service availability check"
 msgstr ""
 
@@ -16974,7 +16982,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2064
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:216
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:116
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:489
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:499
 #: src/views/balancers.ts:35
 #: src/views/outbounds.ts:36
 #: src/views/parental.ts:1084
@@ -17871,19 +17879,15 @@ msgstr ""
 msgid "Tachyon Core Routing"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:105
-msgid "Tachyon Core autostart disabled"
-msgstr ""
-
 #: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:82
 msgid "Tachyon Core installed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:117
+#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:120
 msgid "Tachyon Core listening ports"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:112
+#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:115
 msgid "Tachyon Core process running"
 msgstr ""
 
@@ -18261,8 +18265,8 @@ msgstr ""
 msgid "Testing upstream DNS resolvers..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:108
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:811
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:109
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:825
 msgid "Testing..."
 msgstr ""
 
@@ -18619,7 +18623,7 @@ msgstr ""
 msgid "Total session upload"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:354
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:363
 msgid "Total targets"
 msgstr ""
 
@@ -18913,7 +18917,7 @@ msgstr ""
 msgid "UDP (Unprotected DNS)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:65
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:66
 msgid "UDP / QUIC protocols"
 msgstr ""
 
@@ -19090,8 +19094,8 @@ msgstr ""
 msgid "Unavailability timeout"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:133
-#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:356
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:134
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:365
 #: src/views/dns_speed_test.ts:203
 #: src/views/dns_speed_test.ts:73
 msgid "Unavailable"
@@ -21254,6 +21258,10 @@ msgstr ""
 
 #: src/views/section.ts:5144
 msgid "Нажмите на готовый стиль бейджа или выберите произвольные цвета пипеткой"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:310
+msgid "Нет результата"
 msgstr ""
 
 #: src/views/section.ts:5165

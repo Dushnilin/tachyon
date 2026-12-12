@@ -1374,8 +1374,19 @@ pub(super) async fn verify_candidates_batch_isolated(
         .kill_on_drop(true);
     #[cfg(target_os = "linux")]
     unsafe {
+        unsafe extern "C" {
+            fn prctl(
+                option: core::ffi::c_int,
+                arg2: core::ffi::c_ulong,
+                arg3: core::ffi::c_ulong,
+                arg4: core::ffi::c_ulong,
+                arg5: core::ffi::c_ulong,
+            ) -> core::ffi::c_int;
+        }
+        const PR_SET_PDEATHSIG: core::ffi::c_int = 1;
+        const SIGKILL: core::ffi::c_ulong = 9;
         cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            let _ = prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
             Ok(())
         });
     }
