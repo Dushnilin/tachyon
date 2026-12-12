@@ -5121,16 +5121,23 @@ async fn try_fast_diag_and_ruleset(
             }
         }
         "get_router_network_env" => {
-            let (ip_res, ip6_res, host_res, ports_res) = tokio::join!(
+            let (ip_res, ip6_res, host_res, ports_res, ddns_res) = tokio::join!(
                 tokio::task::spawn_blocking(sys_info::detect_router_ips),
                 tokio::task::spawn_blocking(sys_info::detect_router_ipv6_ips),
                 tokio::task::spawn_blocking(sys_info::read_router_hostname),
                 tokio::task::spawn_blocking(detect_busy_listen_ports),
+                tokio::task::spawn_blocking(detect_openwrt_ddns_domain),
             );
             let (lan_ip, wan_ip) = ip_res.unwrap_or_default();
             let (lan_ipv6, wan_ipv6, wan6_prefixes) = ip6_res.unwrap_or_default();
             let wan6_prefix = wan6_prefixes.first().cloned().unwrap_or_default();
             let (busy_tcp_ports, busy_udp_ports) = ports_res.unwrap_or_default();
+            let ddns_domain = ddns_res.unwrap_or_default();
+            let wan_ip_for_ext = wan_ip.clone();
+            let cached_external_ip =
+                tokio::task::spawn_blocking(move || detect_external_wan_ip_cached(&wan_ip_for_ext))
+                    .await
+                    .unwrap_or_default();
             let recommended_ports = choose_recommended_ports(&busy_tcp_ports, &busy_udp_ports);
             let mut wan_ips = Vec::new();
             if !wan_ip.is_empty() {
@@ -5139,6 +5146,19 @@ async fn try_fast_diag_and_ruleset(
             if !wan_ipv6.is_empty() {
                 wan_ips.push(wan_ipv6.clone());
             }
+            let wan_v4_public = !wan_ip.is_empty() && is_public_routable_ip(&wan_ip);
+            let wan_v6_public = !wan_ipv6.is_empty() && is_public_routable_ip(&wan_ipv6);
+            let public_host = if !ddns_domain.is_empty() {
+                ddns_domain.clone()
+            } else if !cached_external_ip.is_empty() {
+                cached_external_ip.clone()
+            } else if wan_v4_public {
+                wan_ip.clone()
+            } else if wan_v6_public {
+                wan_ipv6.clone()
+            } else {
+                wan_ip.clone()
+            };
             let hostname = host_res.unwrap_or_default();
             let s = serde_json::to_string(&json!({
                 "success": true,
@@ -5148,7 +5168,11 @@ async fn try_fast_diag_and_ruleset(
                 "lan_ipv6": lan_ipv6,
                 "wan6_prefix": wan6_prefix,
                 "wan_ips": wan_ips,
-                "public_ip": wan_ip,
+                "has_ddns": !ddns_domain.is_empty(),
+                "ddns_domain": ddns_domain,
+                "cached_external_ip": cached_external_ip,
+                "public_host": public_host,
+                "public_ip": if !cached_external_ip.is_empty() { &cached_external_ip } else { &wan_ip },
                 "hostname": hostname,
                 "router_hostname": hostname,
                 "busy_tcp_ports": busy_tcp_ports,
@@ -10211,7 +10235,7 @@ fn check_proc_port_listening(_listen: &str, _port: u16, _required_proto: &str) -
     -1
 }
 
-#[cfg(any(all(target_os = "linux", feature = "server-inbounds"), test))]
+#[cfg(any(feature = "server-inbounds", test))]
 fn collect_local_router_ips(
     wan_ip: &str,
     wan_ipv6: &str,
@@ -11246,8 +11270,10 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
             break;
         }
     }
-    let (_lan_ip, wan_ip) = sys_info::detect_router_ips();
-    let (_lan_ipv6, wan_ipv6, _) = sys_info::detect_router_ipv6_ips();
+    let (lan_ip, wan_ip) = sys_info::detect_router_ips();
+    let (lan_ipv6, wan_ipv6, _) = sys_info::detect_router_ipv6_ips();
+    let ddns_domain = detect_openwrt_ddns_domain();
+    let external_ip = detect_external_wan_ip_cached(&wan_ip);
     let wan_ipv6_public = i32::from(!wan_ipv6.is_empty() && is_public_routable_ip(&wan_ipv6));
     let wan_public =
         i32::from((!wan_ip.is_empty() && is_public_routable_ip(&wan_ip)) || wan_ipv6_public == 1);
@@ -11283,6 +11309,10 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
     };
     #[cfg(target_os = "linux")]
     let mut uci_fw_cache: Option<String> = None;
+
+    #[cfg(not(target_os = "linux"))]
+    let ip_addr_out = String::new();
+    let router_owned_ips = collect_local_router_ips(&wan_ip, &wan_ipv6, &lan_ip, &ip_addr_out);
 
     let mut items = Vec::new();
     let mut enabled_count = 0usize;
@@ -11499,7 +11529,8 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
 
         let public_host = srv.public_host.trim().to_string();
         let mut public_host_ips_vec = Vec::new();
-        let (mut resolved, mut public_ip, mut matches_wan) = (-1i32, -1i32, -1i32);
+        let (mut resolved, mut public_ip, mut matches_wan, mut public_host_local) =
+            (-1i32, -1i32, -1i32, 0i32);
         if srv.protocol != "json_inbound"
             && !(is_ts && public_host.is_empty())
             && !public_host.is_empty()
@@ -11527,10 +11558,21 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                         .iter()
                         .all(|ip| is_public_routable_ip(ip)),
                 );
-                if wan_public == 1 {
+                if public_ip == 0 {
+                    public_host_local = i32::from(evaluate_public_host_locality(
+                        &public_host_ips_vec,
+                        &router_owned_ips,
+                        &lan_ip,
+                        &lan_ipv6,
+                        &wan_ip,
+                        &wan_ipv6,
+                    ));
+                }
+                if wan_public == 1 || (public_ip == 1 && !external_ip.is_empty()) {
                     matches_wan = i32::from(public_host_ips_vec.iter().any(|ip| {
                         (!wan_ip.is_empty() && ip == &wan_ip)
                             || (!wan_ipv6.is_empty() && ip == &wan_ipv6)
+                            || (!external_ip.is_empty() && ip == &external_ip)
                     }));
                 }
             }
@@ -11568,6 +11610,7 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
             "public_host_resolved": resolved,
             "public_host_public": public_ip,
             "public_host_matches_wan": matches_wan,
+            "public_host_local": public_host_local,
         }));
     }
 
@@ -11576,6 +11619,9 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
         "enabled_count": enabled_count,
         "config_path": config_path,
         "wan_ip": wan_ip,
+        "lan_ip": lan_ip,
+        "external_ip": external_ip,
+        "ddns_domain": ddns_domain,
         "wan_ipv6": wan_ipv6,
         "wan_ipv6_public": wan_ipv6_public,
         "wan_public": wan_public,
@@ -11607,6 +11653,210 @@ fn is_public_routable_ip(ip_str: &str) -> bool {
             let seg0 = v6.segments()[0];
             !((seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80)
         }
+    }
+}
+
+#[cfg(feature = "server-inbounds")]
+fn evaluate_public_host_locality(
+    resolved_ips: &[String],
+    router_owned_ips: &[String],
+    lan_ip: &str,
+    lan_ipv6: &str,
+    wan_ip: &str,
+    wan_ipv6: &str,
+) -> bool {
+    !resolved_ips.is_empty()
+        && resolved_ips.iter().all(|ip| {
+            (!wan_ip.is_empty() && ip == wan_ip)
+                || (!lan_ip.is_empty() && ip == lan_ip)
+                || (!wan_ipv6.is_empty() && ip == wan_ipv6)
+                || (!lan_ipv6.is_empty() && ip == lan_ipv6)
+                || router_owned_ips.iter().any(|owned| owned == ip)
+        })
+}
+
+#[cfg_attr(not(all(target_os = "linux", not(test))), allow(dead_code))]
+fn parse_openwrt_ddns_domain_from_uci(raw: &str) -> String {
+    let mut in_service = false;
+    let mut enabled = false;
+    let mut lookup_host = String::new();
+    let mut domain = String::new();
+
+    let flush_section = |in_srv: bool, en: bool, lh: &str, dom: &str| -> Option<String> {
+        if !in_srv || !en {
+            return None;
+        }
+        let candidate = if !lh.is_empty() { lh } else { dom }.trim();
+        if candidate.is_empty()
+            || !candidate.contains('.')
+            || candidate.eq_ignore_ascii_case("yourhost.example.com")
+            || candidate.ends_with(".example.com")
+        {
+            return None;
+        }
+        Some(candidate.to_string())
+    };
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("config ") {
+            if let Some(found) = flush_section(in_service, enabled, &lookup_host, &domain) {
+                return found;
+            }
+            let kind = rest.split_whitespace().next().unwrap_or("");
+            in_service = kind == "service";
+            enabled = false;
+            lookup_host.clear();
+            domain.clear();
+            continue;
+        }
+        if !in_service {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("option ") {
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let key = parts.next().unwrap_or("").trim();
+            let val = parts
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('\'')
+                .trim_matches('"')
+                .trim();
+            match key {
+                "enabled" => enabled = val == "1" || val.eq_ignore_ascii_case("true"),
+                "lookup_host" => lookup_host = val.to_string(),
+                "domain" => domain = val.to_string(),
+                _ => {}
+            }
+        }
+    }
+    flush_section(in_service, enabled, &lookup_host, &domain).unwrap_or_default()
+}
+
+fn detect_openwrt_ddns_domain() -> String {
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        for p in ["/etc/config/ddns", "/opt/etc/config/ddns"] {
+            if let Ok(raw) = std::fs::read_to_string(p) {
+                let d = parse_openwrt_ddns_domain_from_uci(&raw);
+                if !d.is_empty() {
+                    return d;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+#[cfg_attr(not(all(target_os = "linux", not(test))), allow(dead_code))]
+fn parse_cloudflare_trace_ip(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        if let Some(ip) = line.trim().strip_prefix("ip=") {
+            let trimmed = ip.trim();
+            if is_public_routable_ip(trimmed) {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn detect_external_wan_ip_cached(wan_ip: &str) -> String {
+    let wan_trimmed = wan_ip.trim();
+    if !wan_trimmed.is_empty() && is_public_routable_ip(wan_trimmed) {
+        return wan_trimmed.to_string();
+    }
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let cache_path = crate::store::runtime_state_dir().join("external-wan-ip.json");
+        if let Ok(raw) = std::fs::read_to_string(&cache_path)
+            && let Ok(cached) = serde_json::from_str::<Value>(&raw)
+            && cached.get("wan_ip").and_then(Value::as_str) == Some(wan_trimmed)
+        {
+            let ts = cached.get("ts").and_then(Value::as_u64).unwrap_or(0);
+            let ext = cached
+                .get("external_ip")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let ttl = if ext.is_empty() { 60 } else { 300 };
+            if now.saturating_sub(ts) < ttl {
+                return ext.to_string();
+            }
+        }
+
+        let mut detected = String::new();
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+        {
+            detected = rt.block_on(async {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                for target in ["1.1.1.1:80", "1.0.0.1:80"] {
+                    let Ok(addr) = target.parse::<std::net::SocketAddr>() else {
+                        continue;
+                    };
+                    let Ok(Ok(mut stream)) = tokio::time::timeout(
+                        Duration::from_millis(1200),
+                        crate::net_stack::connect_tcp_bypass(addr),
+                    )
+                    .await
+                    else {
+                        continue;
+                    };
+                    let host = addr.ip();
+                    let req = format!(
+                        "GET /cdn-cgi/trace HTTP/1.1\r\nHost: {host}\r\nUser-Agent: tachyon\r\nConnection: close\r\n\r\n"
+                    );
+                    let io_res = tokio::time::timeout(Duration::from_millis(1200), async {
+                        stream.write_all(req.as_bytes()).await?;
+                        let mut buf = [0u8; 2048];
+                        let mut total = 0usize;
+                        while total < buf.len() {
+                            match stream.read(&mut buf[total..]).await {
+                                Ok(0) => break,
+                                Ok(n) => total += n,
+                                Err(_) => break,
+                            }
+                        }
+                        Ok::<String, std::io::Error>(
+                            String::from_utf8_lossy(&buf[..total]).into_owned(),
+                        )
+                    })
+                    .await;
+                    if let Ok(Ok(body)) = io_res
+                        && let Some(ip) = parse_cloudflare_trace_ip(&body)
+                    {
+                        return ip;
+                    }
+                }
+                String::new()
+            });
+        }
+
+        let _ = std::fs::create_dir_all(crate::store::runtime_state_dir());
+        let _ = std::fs::write(
+            &cache_path,
+            serde_json::to_string(&json!({
+                "wan_ip": wan_trimmed,
+                "external_ip": detected,
+                "ts": now,
+            }))
+            .unwrap_or_default(),
+        );
+        detected
+    }
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    {
+        String::new()
     }
 }
 
@@ -27061,6 +27311,81 @@ routing:
             !has_route_rule_for_inbound(Some(&parsed), "srv-other"),
             "unrelated tag must not match"
         );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_check_inbounds_router_local_public_host_and_ddns_parser() {
+        let (_lan_ip, wan_ip) = sys_info::detect_router_ips();
+        let tmp_dir =
+            std::env::temp_dir().join(format!("tachyon_chk_inb_nat_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let cfg_path = tmp_dir.join("tachyon.yaml");
+        std::fs::write(
+            &cfg_path,
+            "schema: tachyon/v1\nupstreams:\n  - id: srv-srv_Tachyon_AmneziaWG\n    type: wireguard\n    listen_port: 51820\nrouting:\n  default: direct\n  rules:\n    - action: sniff\n",
+        )
+        .expect("write tachyon.yaml");
+
+        let mut store = crate::store::RouterStoreData::factory_defaults();
+        store.settings.core_config_path = cfg_path.to_string_lossy().into_owned();
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_Tachyon_AmneziaWG".to_string(),
+            enabled: true,
+            label: "Tachyon AmneziaWG".to_string(),
+            protocol: "awg".to_string(),
+            routing_mode: "rules".to_string(),
+            listen: "::".to_string(),
+            listen_port: 51820,
+            public_host: wan_ip.clone(),
+            ..Default::default()
+        });
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_foreign_priv".to_string(),
+            enabled: true,
+            label: "Foreign Private".to_string(),
+            protocol: "awg".to_string(),
+            routing_mode: "rules".to_string(),
+            listen: "::".to_string(),
+            listen_port: 51821,
+            public_host: "10.254.253.252".to_string(),
+            ..Default::default()
+        });
+
+        let res = build_check_inbounds_result(&store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        assert_eq!(res["items"][0]["routes_configured"], 1);
+        assert_eq!(
+            res["items"][0]["public_host_local"], 1,
+            "public_host matching router WAN/LAN IP must set public_host_local=1: {res}"
+        );
+        assert_eq!(
+            res["items"][1]["public_host_local"], 0,
+            "foreign private IP not owned by router must set public_host_local=0: {res}"
+        );
+    }
+
+    #[test]
+    fn test_openwrt_ddns_and_cloudflare_trace_parsers() {
+        let ddns_uci = "\
+config service 'myddns_ipv4'
+\toption enabled '0'
+\toption lookup_host 'yourhost.example.com'
+
+config service 'home_ddns'
+\toption enabled '1'
+\toption lookup_host 'router.myhome.net'
+";
+        assert_eq!(
+            parse_openwrt_ddns_domain_from_uci(ddns_uci),
+            "router.myhome.net"
+        );
+        assert_eq!(
+            parse_cloudflare_trace_ip("fl=21f1\nh=1.1.1.1\nip=85.140.10.20\nts=123\n"),
+            Some("85.140.10.20".to_string())
+        );
+        assert_eq!(parse_cloudflare_trace_ip("ip=10.121.160.41\n"), None);
     }
 }
 

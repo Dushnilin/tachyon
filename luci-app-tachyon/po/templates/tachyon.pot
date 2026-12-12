@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 11:09+0300\n"
-"PO-Revision-Date: 2026-12-12 11:09+0300\n"
+"POT-Creation-Date: 2026-12-12 12:57+0300\n"
+"PO-Revision-Date: 2026-12-12 12:57+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -2653,7 +2653,7 @@ msgid "Cannot read the loaded rule-set: %s"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:29
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:205
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:234
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:32
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:46
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:155
@@ -2897,7 +2897,7 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:17
 #: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:36
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:193
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:222
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:17
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:141
 #: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:16
@@ -5532,7 +5532,7 @@ msgstr ""
 msgid "Does not look like a GitHub token (expected ghp_… / github_pat_… or a 40-hex classic token)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:67
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:87
 msgid "Does not resolve"
 msgstr ""
 
@@ -7599,11 +7599,11 @@ msgstr ""
 msgid "Firewall (nftables)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:154
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:183
 msgid "Firewall WAN port"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:172
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:201
 msgid "Firewall status unavailable"
 msgstr ""
 
@@ -7935,7 +7935,7 @@ msgstr ""
 msgid "Generate in Tailscale Admin Console"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:102
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:131
 msgid "Generated inbound"
 msgstr ""
 
@@ -10255,7 +10255,7 @@ msgstr ""
 msgid "Listening"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:141
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:170
 msgid "Listening port"
 msgstr ""
 
@@ -11517,7 +11517,7 @@ msgstr ""
 msgid "No configured WAN DNS address was observed in the proxy probe. Resolver ownership does not verify DNS encryption."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:33
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:34
 msgid "No conflict detected"
 msgstr ""
 
@@ -11546,7 +11546,7 @@ msgstr ""
 msgid "No domains detected yet"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:220
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:249
 msgid "No enabled server inbounds configured"
 msgstr ""
 
@@ -11632,7 +11632,7 @@ msgstr ""
 msgid "No peers configured yet."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:112
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:141
 msgid "No public firewall port required"
 msgstr ""
 
@@ -11814,7 +11814,7 @@ msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:4988
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1999
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:59
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:79
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:281
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:317
 msgid "Not configured"
@@ -11826,8 +11826,8 @@ msgstr ""
 msgid "Not connected"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:242
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:83
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:111
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:271
 msgid "Not detected"
 msgstr ""
 
@@ -11852,11 +11852,11 @@ msgstr ""
 msgid "Not listening"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:75
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:103
 msgid "Not public"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:170
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:199
 msgid "Not required for this listen address"
 msgstr ""
 
@@ -13096,7 +13096,7 @@ msgstr ""
 msgid "Port cannot be empty"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:20
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:21
 msgid "Port conflict"
 msgstr ""
 
@@ -13725,7 +13725,7 @@ msgstr ""
 msgid "Public IP Address Isolation"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:253
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:282
 msgid "Public IP not required for this configuration"
 msgstr ""
 
@@ -13733,7 +13733,7 @@ msgstr ""
 msgid "Public Key"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:41
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:61
 #: src/views/server.ts:6956
 #: src/views/server.ts:8876
 msgid "Public host"
@@ -14670,10 +14670,10 @@ msgstr ""
 msgid "Reusable service lists, domain/IP sets, and boolean rules (AND / OR / NOT) attached to routing sections."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:159
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:160
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:162
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:163
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:188
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:189
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:191
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:192
 #: src/views/server.ts:6877
 msgid "Reverse proxy mode"
 msgstr ""
@@ -15023,9 +15023,9 @@ msgstr ""
 msgid "Routing rule target: detected domains are saved to the group's rules, and the group's own logic selects the active member."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:116
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:127
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:177
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:145
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:156
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:206
 msgid "Routing rules"
 msgstr ""
 
@@ -16599,7 +16599,7 @@ msgstr ""
 msgid "Skipped loopback:"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:169
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:198
 msgid "Skipped: auto-open in firewall is disabled"
 msgstr ""
 
@@ -18019,11 +18019,11 @@ msgstr ""
 msgid "Tailscale control URL"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:252
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:281
 msgid "Tailscale does not require public WAN"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:111
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:140
 msgid "Tailscale endpoint"
 msgstr ""
 
@@ -19611,7 +19611,7 @@ msgstr ""
 msgid "Use this subscription. A disabled one is neither downloaded nor added to the config"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:26
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:27
 msgid "Used by"
 msgstr ""
 
@@ -19933,7 +19933,7 @@ msgstr ""
 msgid "Voice and text chat"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:83
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:111
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:257
 msgid "WAN"
 msgstr ""
@@ -19955,7 +19955,7 @@ msgstr ""
 msgid "WAN network flaps:"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:260
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:319
 msgid "WAN public IP"
 msgstr ""
 
@@ -20361,6 +20361,10 @@ msgstr ""
 msgid "back-reference"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:307
+msgid "behind ISP NAT"
+msgstr ""
+
 #: src/views/settings.ts:2288
 msgid "chars"
 msgstr ""
@@ -20615,7 +20619,7 @@ msgstr ""
 msgid "entries"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:162
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:191
 msgid "external port"
 msgstr ""
 
@@ -20693,8 +20697,8 @@ msgstr ""
 msgid "inherited from balancer"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:162
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:163
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:191
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:192
 msgid "internal port closed on WAN"
 msgstr ""
 
@@ -20729,6 +20733,10 @@ msgstr ""
 #: src/tachyon/tabs/monitoring/filters.ts:936
 #: src/tachyon/tabs/monitoring/filters.ts:991
 msgid "local"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:96
+msgid "local / behind NAT"
 msgstr ""
 
 #: src/validators/validateRegex.ts:38
@@ -21109,7 +21117,7 @@ msgstr ""
 #: src/tachyon/services/systemInfo.service.ts:14
 #: src/tachyon/services/systemInfo.service.ts:20
 #: src/tachyon/services/systemInfo.service.ts:21
-#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:26
+#: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:27
 #: src/tachyon/tabs/updates/editionCard.ts:72
 #: src/tachyon/tabs/updates/mutations.ts:20
 msgid "unknown"
