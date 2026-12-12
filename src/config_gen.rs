@@ -27184,6 +27184,27 @@ fn build_balancer_outbound(
     obj.insert("outbounds".into(), json!(tags));
     obj.insert("mode".into(), json!(effective_mode));
     obj.insert("url".into(), json!(testing_url));
+    let mut extra_urls: Vec<String> = Vec::new();
+    for raw_extra in bal.testing_urls.iter().chain(bal.health_urls.iter()) {
+        let u = raw_extra.trim();
+        if (u.starts_with("http://") || u.starts_with("https://"))
+            && u != testing_url
+            && !extra_urls.iter().any(|existing| existing == u)
+        {
+            extra_urls.push(u.to_string());
+        }
+    }
+    if !extra_urls.is_empty() {
+        obj.insert("urls".into(), json!(extra_urls));
+        let strat_raw = bal.multi_url_strategy.trim().to_ascii_lowercase();
+        let eff_strat = match strat_raw.as_str() {
+            "best_case" => "best_case",
+            "best_case_target" => "best_case_target",
+            "average" => "average",
+            _ => "worst_case",
+        };
+        obj.insert("multi_url_strategy".into(), json!(eff_strat));
+    }
     obj.insert(
         "interval".into(),
         json!(format!("{}s", bal.check_interval.max(15))),
@@ -48817,5 +48838,80 @@ proxies:
                 .any(|c| c["cidr"] == "192.168.1.50" && c["action"] == "direct")
         );
         assert_eq!(cfg["route"]["default_mark"], 1073741824);
+    }
+
+    #[test]
+    fn test_urltest_failover_and_priority_emit_multi_url_and_strategy() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_multi".into(),
+            name: "MultiSrc".into(),
+            enabled: true,
+            source_type: "urls".into(),
+            proxy_links: vec![
+                "vless://11111111-2222-3333-4444-555555555555@198.51.100.10:443?type=tcp#NodeA"
+                    .into(),
+                "vless://22222222-2222-3333-4444-555555555555@198.51.100.11:443?type=tcp#NodeB"
+                    .into(),
+            ],
+            ..Default::default()
+        });
+        let bal = crate::store::BalancerConfig {
+            id: "failover_multi".into(),
+            enabled: true,
+            name: "FailoverMulti".into(),
+            balancer_type: "urltest".into(),
+            mode: "failover".into(),
+            testing_url: "https://www.gstatic.com/generate_204".into(),
+            testing_urls: vec![
+                "https://cp.cloudflare.com/generate_204".into(),
+                "https://www.gstatic.com/generate_204".into(),
+            ],
+            multi_url_strategy: "best_case".into(),
+            check_interval: 60,
+            ..Default::default()
+        };
+        store.balancers.push(bal);
+
+        let sec = crate::store::RoutingSection {
+            id: "sec_multi".into(),
+            label: "SecMulti".into(),
+            enabled: true,
+            action: "proxy".into(),
+            connection_type: "vless".into(),
+            outbound_source_refs: vec!["src_multi".into()],
+            balancer_refs: vec!["failover_multi".into()],
+            user_domains: vec!["example.org".into()],
+            ..Default::default()
+        };
+        store.sections.push(sec);
+
+        let cfg = compile_core_config(&store).expect("compile multi-url failover");
+        let bal_out = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["type"] == "urltest" && o["mode"] == "failover")
+            .expect("compiled failover urltest outbound");
+        assert_eq!(bal_out["url"], "https://www.gstatic.com/generate_204");
+        assert_eq!(
+            bal_out["urls"],
+            json!(["https://cp.cloudflare.com/generate_204"]),
+            "compiled failover urltest must emit additional testing_urls: {bal_out}"
+        );
+        assert_eq!(bal_out["multi_url_strategy"], "best_case");
+
+        let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&cfg);
+        let v1_bal = v1["upstreams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["type"] == "fallback")
+            .expect("v1 fallback upstream");
+        assert_eq!(
+            v1_bal["urls"],
+            json!(["https://cp.cloudflare.com/generate_204"])
+        );
+        assert_eq!(v1_bal["multi_url_strategy"], "best_case");
     }
 }

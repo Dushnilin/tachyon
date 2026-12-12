@@ -223,6 +223,22 @@ struct IpcExecRpcEnvelope {
     result: Vec<IpcExecRpcItem>,
 }
 
+static IS_DAEMON_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
+pub(crate) fn is_daemon_process() -> bool {
+    IS_DAEMON_PROCESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn cli_forward_read_timeout_secs(subcommand: Option<&str>) -> u64 {
+    match subcommand {
+        Some("generate_warp") => 45,
+        Some("warp_auto_scan") => 130,
+        Some("ai_doctor") => 180,
+        _ => 25,
+    }
+}
+
 fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
     let port = resolve_cli_forward_port();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
@@ -244,11 +260,7 @@ fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
         }
     }
     let mut stream = stream?;
-    let read_timeout_secs = match args.first().map(String::as_str) {
-        Some("generate_warp") => 45,
-        Some("ai_doctor") => 180,
-        _ => 25,
-    };
+    let read_timeout_secs = cli_forward_read_timeout_secs(args.first().map(String::as_str));
     let _ = stream.set_read_timeout(Some(Duration::from_secs(read_timeout_secs)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
@@ -1746,6 +1758,7 @@ fn main() -> anyhow::Result<()> {
                 adguard_hosts::spawn_adguard_hosts_loop(Arc::clone(&state), Arc::clone(&core));
                 #[cfg(feature = "smart-detect")]
                 smart_detect::spawn_smart_detect_loop(Arc::clone(&state), Arc::clone(&core));
+                IS_DAEMON_PROCESS.store(true, std::sync::atomic::Ordering::Relaxed);
                 #[cfg(feature = "tg-bot")]
                 tg_bot::spawn_tg_bot_loop(Arc::clone(&state), Arc::clone(&core));
                 #[cfg(feature = "stream")]

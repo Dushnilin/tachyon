@@ -3981,3 +3981,51 @@ fn cleanup_stale_warp_probe_artifacts_removes_orphan_dirs() {
         "stale tachyon_warp_probe_* directory must be cleaned up"
     );
 }
+
+#[test]
+fn temp_probe_config_binds_tunnel_domain_resolver_on_probe_nodes() {
+    let cfg = build_temp_probe_core_config_with_options(
+        vec![json!({
+            "type": "mixed",
+            "tag": "in-wprobe-0",
+            "listen": "127.0.0.1",
+            "listen_port": 18080
+        })],
+        vec![json!({
+            "type": "wireguard",
+            "tag": "wprobe-0",
+            "address": ["172.16.0.2/32"]
+        })],
+        vec![
+            json!({
+                "type": "masque",
+                "tag": "wprobe-1",
+                "server": "162.159.198.1",
+                "server_port": 443
+            }),
+            json!({ "type": "direct", "tag": "direct" }),
+        ],
+        vec![
+            json!({ "inbound": ["in-wprobe-0"], "outbound": "wprobe-0" }),
+            json!({ "inbound": ["in-wprobe-1"], "outbound": "wprobe-1" }),
+        ],
+        &[
+            ("in-wprobe-0".to_string(), "wprobe-0".to_string()),
+            ("in-wprobe-1".to_string(), "wprobe-1".to_string()),
+        ],
+        19090,
+        &ProbeCoreRouteSettings::default(),
+    );
+    assert_eq!(
+        cfg["endpoints"][0]["domain_resolver"], "dns-wprobe-0",
+        "probe wireguard endpoint must bind domain_resolver to its tunnel DNS so Clash /delay avoids WAN FakeIP"
+    );
+    assert_eq!(
+        cfg["outbounds"][0]["domain_resolver"], "dns-wprobe-1",
+        "probe masque outbound must bind domain_resolver to its tunnel DNS so Clash /delay avoids WAN FakeIP"
+    );
+    assert_eq!(
+        crate::cli_forward_read_timeout_secs(Some("warp_auto_scan")),
+        130
+    );
+}

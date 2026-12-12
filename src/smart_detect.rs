@@ -1056,19 +1056,27 @@ async fn resolve_live_leaf_outbounds(
     resolved
 }
 
+fn build_delay_batch_probe_payload(
+    domain: &str,
+    outbound_tags: &[String],
+    timeout_ms: u64,
+) -> Value {
+    let url = format!("https://{domain}/");
+    json!({
+        "names": outbound_tags,
+        "url": url,
+        "timeout": timeout_ms,
+        "record_health": false,
+    })
+}
+
 async fn run_delay_batch_probe(
     core: &Arc<CoreManager>,
     domain: &str,
     outbound_tags: &[String],
     timeout_ms: u64,
 ) -> anyhow::Result<Value> {
-    let url = format!("https://{domain}/");
-    let body = json!({
-        "names": outbound_tags,
-        "url": url,
-        "timeout": timeout_ms,
-    })
-    .to_string();
+    let body = build_delay_batch_probe_payload(domain, outbound_tags, timeout_ms).to_string();
     Box::pin(core.clash_request("POST", "/tachyon/delay-batch", Some(&body))).await
 }
 
@@ -5800,5 +5808,16 @@ mod tests {
 
         mock_clash.abort();
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_delay_batch_probe_payload_disables_health_recording() {
+        let tags = vec!["direct".to_string(), "primary-hy2".to_string()];
+        let payload = build_delay_batch_probe_payload("ru.app.chat.global.xiaomi.net", &tags, 5000);
+        assert_eq!(
+            payload.get("record_health"),
+            Some(&json!(false)),
+            "smart_detect diagnostic delay-batch probes must set record_health=false: {payload}"
+        );
     }
 }

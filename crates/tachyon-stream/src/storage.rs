@@ -112,6 +112,7 @@ struct StorageInner {
     in_flight: HashSet<usize>,
     active_readers: HashMap<usize, usize>, // reader_id -> current piece_idx
     pinned_pieces: HashSet<usize>,         // file head/tail pieces
+    satisfied_pins: HashSet<usize>,        // pinned pieces already fetched at least once
     cached_bytes: usize,
     max_cache_bytes: usize,
     touch_seq: usize,
@@ -142,6 +143,7 @@ pub struct PieceStorage {
     pub meta: Arc<TorrentMeta>,
     inner: StdMutex<StorageInner>,
     piece_ready: Notify,
+    pub work_ready: Notify,
     closed: AtomicBool,
     bytes_downloaded: AtomicUsize,
 }
@@ -182,6 +184,7 @@ impl PieceStorage {
                 in_flight: HashSet::new(),
                 active_readers: HashMap::new(),
                 pinned_pieces: pinned,
+                satisfied_pins: HashSet::new(),
                 cached_bytes: 0,
                 max_cache_bytes: max_cache_bytes.max(64 * 1024),
                 touch_seq: 0,
@@ -191,6 +194,7 @@ impl PieceStorage {
                 disk_dir: verified_disk_dir,
             }),
             piece_ready: Notify::new(),
+            work_ready: Notify::new(),
             closed: AtomicBool::new(false),
             bytes_downloaded: AtomicUsize::new(0),
         })
@@ -199,6 +203,7 @@ impl PieceStorage {
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.piece_ready.notify_waiters();
+        self.work_ready.notify_waiters();
     }
 
     pub fn is_closed(&self) -> bool {
@@ -210,6 +215,8 @@ impl PieceStorage {
         g.max_cache_bytes = max_cache_bytes.max(64 * 1024);
         g.readahead_pieces = readahead_pieces.max(2);
         Self::evict_to_fit_locked(&mut g, 0);
+        drop(g);
+        self.work_ready.notify_waiters();
     }
 
     pub fn pin_file_head_and_tail(&self, file_id: Option<usize>) {
@@ -217,12 +224,15 @@ impl PieceStorage {
             let (first, last) = self.meta.file_piece_range(f);
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.pinned_pieces.clear();
+            g.satisfied_pins.clear();
             for idx in first..=(first + 1).min(last) {
                 g.pinned_pieces.insert(idx);
             }
             for idx in last.saturating_sub(1)..=last {
                 g.pinned_pieces.insert(idx);
             }
+            drop(g);
+            self.work_ready.notify_waiters();
         }
     }
 
@@ -233,6 +243,7 @@ impl PieceStorage {
         g.active_readers.insert(id, initial_piece);
         drop(g);
         self.piece_ready.notify_waiters();
+        self.work_ready.notify_waiters();
         ReaderLease {
             storage: Arc::clone(self),
             reader_id: id,
@@ -241,7 +252,11 @@ impl PieceStorage {
 
     fn update_reader(&self, reader_id: usize, piece_idx: usize) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.active_readers.insert(reader_id, piece_idx);
+        let prev = g.active_readers.insert(reader_id, piece_idx);
+        drop(g);
+        if prev != Some(piece_idx) {
+            self.work_ready.notify_waiters();
+        }
     }
 
     fn remove_reader(&self, reader_id: usize) {
@@ -295,6 +310,9 @@ impl PieceStorage {
         let disk_target = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.in_flight.remove(&piece_idx);
+            if g.pinned_pieces.contains(&piece_idx) {
+                g.satisfied_pins.insert(piece_idx);
+            }
             g.verified_total_pieces = g.verified_total_pieces.saturating_add(1);
             g.disk_dir
                 .as_ref()
@@ -334,7 +352,33 @@ impl PieceStorage {
 
     pub fn release_in_flight(&self, piece_idx: usize) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.in_flight.remove(&piece_idx);
+        let removed = g.in_flight.remove(&piece_idx);
+        drop(g);
+        if removed {
+            self.work_ready.notify_waiters();
+        }
+    }
+
+    pub fn has_pending_reader_work(&self, peer_has: &[bool]) -> bool {
+        let total = self.meta.piece_hashes.len();
+        if total == 0 {
+            return false;
+        }
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.active_readers.is_empty() {
+            return false;
+        }
+        let window = g
+            .readahead_pieces
+            .min((g.max_cache_bytes / self.meta.piece_length.max(1)).max(1));
+        g.active_readers.values().any(|&rp| {
+            let end = rp.saturating_add(window).min(total.saturating_sub(1));
+            (rp..=end).any(|idx| {
+                peer_has.get(idx).copied().unwrap_or(false)
+                    && !g.pieces.contains_key(&idx)
+                    && !g.in_flight.contains(&idx)
+            })
+        })
     }
 
     fn evict_to_fit_locked(g: &mut StorageInner, incoming_len: usize) {
@@ -343,14 +387,25 @@ impl PieceStorage {
         }
         let min_reader = g.active_readers.values().copied().min();
         let reader_positions: Vec<usize> = g.active_readers.values().copied().collect();
+        let piece_len = (g.max_cache_bytes / g.pieces.len().max(1)).max(64 * 1024);
+        let approx_cap = (g.max_cache_bytes / piece_len).max(1);
+        let eff_window = g.readahead_pieces.min(
+            approx_cap
+                .saturating_sub(reader_positions.len().max(1))
+                .max(1),
+        );
 
         while g.cached_bytes + incoming_len > g.max_cache_bytes && !g.pieces.is_empty() {
-            // Protect active reader pieces first; evict chunks behind readers or farthest ahead.
+            // Protect active reader pieces first, then immediate readahead window, then pinned pieces;
+            // evict chunks behind readers or farthest ahead first.
             let candidate = g
                 .pieces
                 .iter()
                 .filter(|&(&idx, _)| !reader_positions.contains(&idx))
                 .max_by_key(|&(&idx, cp)| {
+                    let in_readahead = reader_positions
+                        .iter()
+                        .any(|&rp| idx > rp && idx <= rp.saturating_add(eff_window));
                     let is_pinned = g.pinned_pieces.contains(&idx);
                     let behind_reader = min_reader.is_some_and(|mr| idx < mr);
                     let dist = reader_positions
@@ -359,7 +414,7 @@ impl PieceStorage {
                         .min()
                         .unwrap_or(1_000_000);
                     let age = g.touch_seq.saturating_sub(cp.last_touch_seq);
-                    (!is_pinned, behind_reader, dist, age)
+                    (!in_readahead, !is_pinned, behind_reader, dist, age)
                 })
                 .map(|(&idx, _)| idx)
                 .or_else(|| {
@@ -405,20 +460,34 @@ impl PieceStorage {
             }
         }
 
-        // 2. Pinned head and tail pieces (MKV cues / MP4 moov atom)
-        let mut pinned: Vec<usize> = g.pinned_pieces.iter().copied().collect();
-        pinned.sort_unstable();
-        for &pp in &pinned {
-            if is_eligible(pp, &g) {
-                g.in_flight.insert(pp);
-                return Some(pp);
+        // 2. Pinned head and tail pieces (MKV cues / MP4 moov atom), fetched at most once
+        // in the background so small RAM caches never enter a pin-evict-redownload loop.
+        let piece_len = self.meta.piece_length.max(1);
+        let cache_piece_cap = (g.max_cache_bytes / piece_len).max(1);
+        let max_bg_pins = if cache_piece_cap <= 3 {
+            2
+        } else {
+            g.pinned_pieces.len()
+        };
+        if g.satisfied_pins.len() < max_bg_pins {
+            let mut pinned: Vec<usize> = g
+                .pinned_pieces
+                .iter()
+                .copied()
+                .filter(|idx| !g.satisfied_pins.contains(idx))
+                .collect();
+            pinned.sort_unstable();
+            for &pp in &pinned {
+                if is_eligible(pp, &g) {
+                    g.in_flight.insert(pp);
+                    return Some(pp);
+                }
             }
         }
 
-        // 3. Readahead window ahead of active readers (bounded so we don't thrash cache)
-        let window = g
-            .readahead_pieces
-            .min((g.max_cache_bytes / self.meta.piece_length.max(1)).max(2));
+        // 3. Readahead window ahead of active readers (bounded to cache capacity so we don't thrash)
+        let max_window = cache_piece_cap.saturating_sub(1).max(1);
+        let window = g.readahead_pieces.min(max_window);
         for &rp in &reader_pieces {
             let end = rp.saturating_add(window).min(total.saturating_sub(1));
             for idx in rp..=end {
@@ -481,6 +550,9 @@ impl PieceStorage {
         lease.set_position(piece_idx);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
+            let wait_fut = self.piece_ready.notified();
+            tokio::pin!(wait_fut);
+            wait_fut.as_mut().enable();
             if let Some(bytes) = self.try_get_piece_slice(piece_idx, offset, len) {
                 return Ok(bytes);
             }
@@ -491,7 +563,6 @@ impl PieceStorage {
             if now >= deadline {
                 anyhow::bail!("timed out waiting for piece {piece_idx}");
             }
-            let wait_fut = self.piece_ready.notified();
             let _ = tokio::time::timeout(deadline - now, wait_fut).await;
         }
     }
@@ -613,5 +684,34 @@ mod tests {
         let bad = vec![0xff; 64 * 1024];
         assert!(storage.store_verified_piece(2, bad).is_err());
         assert!(!storage.has_piece(2));
+    }
+
+    #[test]
+    fn small_cache_with_large_pieces_advances_readahead_without_pin_thrashing() {
+        // 10 pieces of 64 KiB, RAM cache fits only 3 pieces (like 32 MiB cache with 8-10 MiB pieces),
+        // while head+tail pins 4 pieces {0, 1, 8, 9}.
+        let (meta, raw_pieces) = make_test_meta(10, 64 * 1024);
+        let storage = PieceStorage::new(meta, 3 * 64 * 1024, 2, None);
+        let all_have = vec![true; 10];
+
+        let _lease = storage.register_reader(3);
+        let mut picked_seq = Vec::new();
+        for _ in 0..7 {
+            if let Some(idx) = storage.pick_next_piece(&all_have) {
+                picked_seq.push(idx);
+                storage
+                    .store_verified_piece(idx, raw_pieces[idx].clone())
+                    .unwrap();
+            }
+        }
+        assert!(
+            picked_seq.contains(&4),
+            "scheduler must reach readahead piece 4 instead of thrashing pinned pieces endlessly, picked: {picked_seq:?}"
+        );
+        assert!(
+            storage.has_piece(3),
+            "active reader piece 3 must remain cached"
+        );
+        assert!(storage.has_piece(4), "readahead piece 4 must remain cached");
     }
 }

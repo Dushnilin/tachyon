@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-11 17:26+0300\n"
-"PO-Revision-Date: 2026-12-11 17:26+0300\n"
+"POT-Creation-Date: 2026-12-12 14:09+0300\n"
+"PO-Revision-Date: 2026-12-12 14:09+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -1970,6 +1970,9 @@ msgstr "Проверка завершена!"
 msgid "Check domain"
 msgstr "Проверить домен"
 
+msgid "Check init.d for a separate tachyon-core or sing-box startup script"
+msgstr "Проверьте отдельный автозапуск tachyon-core или sing-box в init.d"
+
 msgid "Check interval"
 msgstr "Интервал проверки"
 
@@ -2812,6 +2815,9 @@ msgstr "Время решения ядра"
 
 msgid "Core restart required for applied changes"
 msgstr ""
+
+msgid "Core startup management"
+msgstr "Управление запуском ядра"
 
 msgid "Could not compare FakeIP and control public IPs"
 msgstr "Не удалось сравнить публичные IP FakeIP и контрольной проверки"
@@ -5057,6 +5063,9 @@ msgstr "FakeIP и контрольная проверка используют �
 msgid "FakeIP and control checks use the same public IP"
 msgstr "FakeIP и контрольная проверка используют один публичный IP"
 
+msgid "FakeIP disabled in settings"
+msgstr "FakeIP отключён в настройках"
+
 msgid "FakeIP works; public IP comparison is inconclusive"
 msgstr "FakeIP работает; сравнение публичных IP не дает однозначного результата"
 
@@ -6241,9 +6250,6 @@ msgstr "Размер мусора init-пакета (S1)"
 
 msgid "Init payload (I1)"
 msgstr "Полезный груз init (I1)"
-
-msgid "Init.d conflict"
-msgstr "Конфликт init.d"
 
 msgid "Initial UDP packet adaptation for game servers with built-in STUN profile (without routing through VPN)"
 msgstr "Адаптация начальных UDP-пакетов к игровым серверам со встроенным STUN-профилем (без маршрутизации через VPN)"
@@ -12251,9 +12257,6 @@ msgstr "JSON outbound для Tachyon Core"
 msgid "Tachyon Core Routing"
 msgstr "Маршрутизация Tachyon Core"
 
-msgid "Tachyon Core autostart disabled"
-msgstr "Автостарт Tachyon Core отключен"
-
 msgid "Tachyon Core installed"
 msgstr "Tachyon Core установлен"
 
@@ -14501,6 +14504,9 @@ msgstr "Mint Green — #6ee7b7"
 msgid "Нажмите на готовый стиль бейджа или выберите произвольные цвета пипеткой"
 msgstr "Click a ready-made badge theme or use the color pickers to set background and text colors"
 
+msgid "Нет результата"
+msgstr ""
+
 msgid "Оранж"
 msgstr "Orange"
 
@@ -14611,6 +14617,12 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Init.d conflict"
+msgstr "Конфликт init.d"
+
+msgid "Tachyon Core autostart disabled"
+msgstr "Автостарт Tachyon Core отключен"
 
 msgid "Subscription settings saved. Use Save & Apply to activate them."
 msgstr "Настройки подписки сохранены. Нажмите «Сохранить и применить», чтобы включить их."

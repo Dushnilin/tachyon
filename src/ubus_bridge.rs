@@ -10880,18 +10880,47 @@ fn inbound_required_proto(srv: &crate::store::InboundServer) -> &'static str {
 }
 
 #[cfg(feature = "server-inbounds")]
-fn has_route_rule_for_inbound(sb_config: Option<&Value>, tag: &str) -> bool {
-    let Some(rules) = sb_config
-        .and_then(|c| c.get("route"))
-        .and_then(|r| r.get("rules"))
+fn route_rules_slice(sb_config: Option<&Value>) -> Option<&[Value]> {
+    sb_config
+        .and_then(|c| {
+            c.pointer("/route/rules")
+                .or_else(|| c.pointer("/routing/rules"))
+        })
         .and_then(Value::as_array)
-    else {
+        .map(Vec::as_slice)
+}
+
+#[cfg(feature = "server-inbounds")]
+fn v1_dsl_rule_matches_inbound(dsl: &str, tag: &str) -> bool {
+    let lhs = dsl.split_once("->").map(|(l, _)| l).unwrap_or(dsl);
+    for cond in lhs.split('&') {
+        let tok = cond.trim();
+        let list = tok
+            .strip_prefix("listener:")
+            .or_else(|| tok.strip_prefix("inbound:"));
+        if let Some(raw_list) = list
+            && raw_list.split(',').any(|item| item.trim() == tag)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(feature = "server-inbounds")]
+fn has_route_rule_for_inbound(sb_config: Option<&Value>, tag: &str) -> bool {
+    let Some(rules) = route_rules_slice(sb_config) else {
         return false;
     };
-    rules.iter().any(|rule| match rule.get("inbound") {
-        Some(Value::String(s)) => s == tag,
-        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(tag)),
-        _ => false,
+    rules.iter().any(|rule| {
+        if let Some(dsl) = rule.as_str() {
+            return v1_dsl_rule_matches_inbound(dsl, tag);
+        }
+        match rule.get("inbound").or_else(|| rule.get("listener")) {
+            Some(Value::String(s)) => s == tag,
+            Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(tag)),
+            _ => false,
+        }
     })
 }
 
@@ -11454,11 +11483,7 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
         } else if routing_mode == "rules" {
             i32::from(
                 runtime_exists == 1
-                    && sb_config
-                        .as_ref()
-                        .and_then(|c| c.pointer("/route/rules"))
-                        .and_then(Value::as_array)
-                        .is_some_and(|r| !r.is_empty()),
+                    && route_rules_slice(sb_config.as_ref()).is_some_and(|r| !r.is_empty()),
             )
         } else {
             let route_tag = if srv.protocol == "shadowtls" {
@@ -27013,6 +27038,29 @@ tls=TLSv1.3
         assert_eq!(busy_both["vless"], 2053);
         assert_eq!(busy_both["hysteria2"], 8443);
         assert_eq!(busy_both["awg"], 4500);
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_check_inbounds_recognizes_tachyon_v1_routing_rules() {
+        let yaml_raw = r#"
+schema: tachyon/v1
+routing:
+  rules:
+    - listener:srv-tailscale-flint2 & port:53 -> hijack-dns
+    - "listener:srv-tailscale-flint2 & cidr:127.0.0.0/8,::1/128 -> lo-direct-out"
+    - listener:srv-tailscale-flint2 -> sel-MAIN
+  default: direct
+"#;
+        let parsed = crate::yaml_codec::parse_json_or_yaml(yaml_raw).expect("parse v1 yaml");
+        assert!(
+            has_route_rule_for_inbound(Some(&parsed), "srv-tailscale-flint2"),
+            "has_route_rule_for_inbound must match listener:<tag> in tachyon/v1 routing.rules"
+        );
+        assert!(
+            !has_route_rule_for_inbound(Some(&parsed), "srv-other"),
+            "unrelated tag must not match"
+        );
     }
 }
 

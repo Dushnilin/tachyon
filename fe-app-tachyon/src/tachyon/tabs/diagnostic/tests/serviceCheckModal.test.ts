@@ -231,11 +231,16 @@ describe('renderServiceCheckModal', () => {
       await vi.runAllTimersAsync();
       const root = mocks.showModal.mock.calls[0][1];
       const badges = collectNodes(root, (n) => n.tagName === 'SPAN');
-      expect(badges.filter((n) => n.textContent === 'No result')).toHaveLength(3);
+      expect(badges.filter((n) => n.textContent === 'No result')).toHaveLength(
+        3,
+      );
       expect(badges.some((n) => n.textContent === 'Testing...')).toBe(false);
       const totals = collectNodes(root, (n) => n.tagName === 'B');
       expect(totals.slice(0, 4).map((n) => n.textContent)).toEqual([
-        '3', '0', '0', '3',
+        '3',
+        '0',
+        '0',
+        '3',
       ]);
     } finally {
       vi.useRealTimers();
