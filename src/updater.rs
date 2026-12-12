@@ -438,20 +438,30 @@ pub fn same_release_build_differs(
     local_fp: &str,
     remote_fp: &str,
 ) -> bool {
-    let l_sha = local_sha.trim().to_ascii_lowercase();
-    let r_sha = remote_sha.trim().to_ascii_lowercase();
-    if is_valid_commit_sha(&l_sha) && is_valid_commit_sha(&r_sha) {
-        let prefix_len = l_sha.len().min(r_sha.len());
-        return l_sha[..prefix_len] != r_sha[..prefix_len];
+    fn compare_sha(left: &str, right: &str) -> Option<bool> {
+        let (a, b) = (left.trim(), right.trim());
+        if !is_valid_commit_sha(a) || !is_valid_commit_sha(b) {
+            return None;
+        }
+        let len = a.len().min(b.len());
+        Some(!a[..len].eq_ignore_ascii_case(&b[..len]))
+    }
+    if let Some(differs) = compare_sha(local_sha, remote_sha) {
+        return differs;
     }
 
     let l_fp = local_fp.trim();
     let r_fp = remote_fp.trim();
-    if !l_fp.is_empty() && !r_fp.is_empty() {
-        return l_fp != r_fp;
+    // A missing tag SHA can turn a sha: identity into build: metadata.
+    // Different sources alone are not evidence of a same-version rebuild.
+    match (l_fp.split_once(':'), r_fp.split_once(':')) {
+        (Some(("sha", a)), Some(("sha", b))) => compare_sha(a, b).unwrap_or(false),
+        (Some((kind, a)), Some((other, b))) => {
+            kind == other && !a.is_empty() && !b.is_empty() && a != b
+        }
+        (None, None) => !l_fp.is_empty() && !r_fp.is_empty() && l_fp != r_fp,
+        _ => false,
     }
-
-    false
 }
 
 fn build_state_path(data_dir: &Path) -> PathBuf {
@@ -8883,6 +8893,27 @@ CPU implementer\t: 0x41
 
     #[test]
     fn test_same_release_build_differs_matrix() {
+        for (left, right) in [
+            ("sha:1842964c", "build:2026-12-12T13:43:35Z"),
+            ("sha:1842964c", "digest:abcd"),
+            ("digest:abcd", "build:2026-12-12T13:43:35Z"),
+            ("sha:1842964c", "sha:1842964CAAAA"),
+        ] {
+            assert!(!same_release_build_differs("1842964c", "", left, right));
+            assert!(!same_release_build_differs("", "1842964c", right, left));
+        }
+        assert!(same_release_build_differs(
+            "",
+            "",
+            "digest:aaa",
+            "digest:bbb"
+        ));
+        assert!(same_release_build_differs(
+            "",
+            "",
+            "sha:1842964c",
+            "sha:abcdef0"
+        ));
         assert!(!same_release_build_differs(
             "6c85a10",
             "6C85A10EB4CA6C0E4C38368E0428212B0B3ADEE2",
