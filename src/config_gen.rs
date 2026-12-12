@@ -14906,7 +14906,7 @@ fn resolve_device_targets_with_tables(
             let cols: Vec<&str> = line.split_whitespace().collect();
             if cols.len() >= 4
                 && cols[2] != "0x0"
-                && let Some(mac) = crate::store::normalize_mac_address(cols[3])
+                && let Some(mac) = crate::store::normalize_lladdr(cols[3])
                 && mac != "00:00:00:00:00:00"
                 && let Ok(v4) = cols[0].parse::<std::net::Ipv4Addr>()
             {
@@ -14920,7 +14920,7 @@ fn resolve_device_targets_with_tables(
         for line in leases_content.lines() {
             let cols: Vec<&str> = line.split_whitespace().collect();
             if cols.len() >= 3
-                && let Some(mac) = crate::store::normalize_mac_address(cols[1])
+                && let Some(mac) = crate::store::normalize_lladdr(cols[1])
                 && let Ok(v4) = cols[2].parse::<std::net::Ipv4Addr>()
             {
                 let cidr = format!("{v4}/32");
@@ -14935,7 +14935,7 @@ fn resolve_device_targets_with_tables(
     let mut out = Vec::new();
     for raw in items {
         let tok = raw.trim();
-        if let Some(mac) = crate::store::normalize_mac_address(tok) {
+        if let Some(mac) = crate::store::normalize_lladdr(tok) {
             if let Some(ips) = mac_to_ips.get(&mac) {
                 for cidr in ips {
                     if !out.contains(cidr) {
@@ -18271,14 +18271,14 @@ fn merge_mac_scope_with_fallback(
     let mut macs = Vec::new();
     match extracted {
         Some(Value::String(s)) => {
-            if let Some(m) = crate::store::normalize_mac_address(&s) {
+            if let Some(m) = crate::store::normalize_lladdr(&s) {
                 push_unique_str(&mut macs, &m);
             }
         }
         Some(Value::Array(arr)) => {
             for item in arr {
                 if let Some(s) = item.as_str()
-                    && let Some(m) = crate::store::normalize_mac_address(s)
+                    && let Some(m) = crate::store::normalize_lladdr(s)
                 {
                     push_unique_str(&mut macs, &m);
                 }
@@ -18286,7 +18286,7 @@ fn merge_mac_scope_with_fallback(
         }
         _ => {}
     }
-    for m in crate::store::collect_normalized_macs(fallback_macs) {
+    for m in crate::store::collect_normalized_lladdrs(fallback_macs) {
         push_unique_str(&mut macs, &m);
     }
     (!macs.is_empty()).then(|| json!(macs))
@@ -19630,7 +19630,7 @@ fn compile_core_config_with_rt_dir(
                     } else {
                         Vec::new()
                     };
-                    let macs = crate::store::collect_normalized_macs(&sec.source_macs);
+                    let macs = crate::store::collect_normalized_lladdrs(&sec.source_macs);
                     if cidrs.is_empty() && macs.is_empty() {
                         client_scope_ok = false;
                     } else {
@@ -24120,7 +24120,7 @@ fn apply_section_rule_augmentations(rule: &mut Value, sec: &RoutingSection) {
         sec.override_port,
         &sec.udp_timeout,
     );
-    let macs = crate::store::collect_normalized_macs(&sec.source_macs);
+    let macs = crate::store::collect_normalized_lladdrs(&sec.source_macs);
     let hostnames: Vec<String> = sec
         .source_hostnames
         .iter()
@@ -28939,7 +28939,7 @@ fn collect_atomic_condition_parts_with_tables(
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(mac) = crate::store::normalize_mac_address(trimmed) {
+        if let Some(mac) = crate::store::normalize_lladdr(trimmed) {
             push_unique_str(&mut mac_targets, &mac);
         } else {
             cidr_targets.push(trimmed.to_string());
@@ -28950,7 +28950,7 @@ fn collect_atomic_condition_parts_with_tables(
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(mac) = crate::store::normalize_mac_address(trimmed) {
+        if let Some(mac) = crate::store::normalize_lladdr(trimmed) {
             push_unique_str(&mut mac_targets, &mac);
         } else {
             invalid_mac_target = true;

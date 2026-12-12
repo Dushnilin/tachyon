@@ -532,7 +532,7 @@ fn push_selective_ip_unique(
     if t.is_empty() {
         return;
     }
-    if let Some(low) = crate::store::normalize_mac_address(t) {
+    if let Some(low) = crate::store::normalize_lladdr(t) {
         if let Some(ref mut m) = macs
             && seen_macs.insert(low.clone())
         {
@@ -1545,8 +1545,8 @@ fn append_client_exclusion_returns(out: &mut String, excluded_ips: &[String]) {
             let _ = writeln!(out, "        ip saddr {tok} return");
         } else if tok.parse::<std::net::Ipv6Addr>().is_ok() {
             let _ = writeln!(out, "        ip6 saddr {tok} return");
-        } else if let Some(mac) = crate::store::normalize_mac_address(tok) {
-            let _ = writeln!(out, "        ether saddr {mac} return");
+        } else if let Some(lladdr) = crate::store::normalize_lladdr(tok) {
+            let _ = writeln!(out, "        ether saddr {lladdr} return");
         }
     }
 }
@@ -1584,10 +1584,10 @@ fn append_ebpf_frag_client_exclusion_returns(out: &mut String, excluded_ips: &[S
                 out,
                 "        ip6 saddr {tok} meta mark set meta mark & 0x5fffffff return"
             );
-        } else if let Some(mac) = crate::store::normalize_mac_address(tok) {
+        } else if let Some(lladdr) = crate::store::normalize_lladdr(tok) {
             let _ = writeln!(
                 out,
-                "        ether saddr {mac} meta mark set meta mark & 0x5fffffff return",
+                "        ether saddr {lladdr} meta mark set meta mark & 0x5fffffff return",
             );
         }
     }
@@ -1649,14 +1649,14 @@ fn append_excluded_dns_redirects(
                 out,
                 "        ip6 saddr {tok} fib daddr type local udp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
             );
-        } else if let Some(mac) = crate::store::normalize_mac_address(tok) {
+        } else if let Some(lladdr) = crate::store::normalize_lladdr(tok) {
             let _ = writeln!(
                 out,
-                "        ether saddr {mac} fib daddr type local tcp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+                "        ether saddr {lladdr} fib daddr type local tcp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
             );
             let _ = writeln!(
                 out,
-                "        ether saddr {mac} fib daddr type local udp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
+                "        ether saddr {lladdr} fib daddr type local udp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
             );
         }
     }
@@ -1720,22 +1720,22 @@ fn append_game_console_udp_returns(
                     "        ip6 saddr {tok} meta l4proto udp return comment \"tachyon-game-console-udp\""
                 );
             }
-        } else if let Some(mac) = crate::store::normalize_mac_address(tok) {
+        } else if let Some(lladdr) = crate::store::normalize_lladdr(tok) {
             if store.settings.fakeip_enabled {
                 let _ = writeln!(
                     out,
-                    "        ether saddr {mac} ip daddr != {fakeip_v4} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                    "        ether saddr {lladdr} ip daddr != {fakeip_v4} meta l4proto udp return comment \"tachyon-game-console-udp\""
                 );
                 if ipv6_active {
                     let _ = writeln!(
                         out,
-                        "        ether saddr {mac} ip6 daddr != {fakeip_v6} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                        "        ether saddr {lladdr} ip6 daddr != {fakeip_v6} meta l4proto udp return comment \"tachyon-game-console-udp\""
                     );
                 }
             } else {
                 let _ = writeln!(
                     out,
-                    "        ether saddr {mac} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                    "        ether saddr {lladdr} meta l4proto udp return comment \"tachyon-game-console-udp\""
                 );
             }
         }
@@ -2794,15 +2794,15 @@ pub(crate) fn parse_guest_device_buckets(
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut v4 = Vec::new();
     let mut v6 = Vec::new();
-    let mut macs = Vec::new();
+    let mut lladdrs = Vec::new();
     for raw in items {
         let g = raw.trim();
         if g.is_empty() {
             continue;
         }
-        if let Some(mac) = crate::store::normalize_mac_address(g) {
-            if !macs.contains(&mac) {
-                macs.push(mac);
+        if let Some(lladdr) = crate::store::normalize_lladdr(g) {
+            if !lladdrs.contains(&lladdr) {
+                lladdrs.push(lladdr);
             }
         } else if let Some((ip_part, prefix_part)) = g.split_once('/') {
             if let (Ok(_), Ok(p)) = (
@@ -2836,7 +2836,7 @@ pub(crate) fn parse_guest_device_buckets(
             }
         }
     }
-    (v4, v6, macs)
+    (v4, v6, lladdrs)
 }
 
 #[cfg(feature = "parental")]
@@ -3177,22 +3177,22 @@ pub(crate) fn collect_parental_blocked_macs(store: &RouterStoreData) -> Vec<Stri
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let mut blocked_macs: Vec<String> = Vec::new();
+    let mut blocked_lladdrs: Vec<String> = Vec::new();
     for prof in store.profiles.iter().filter(|p| p.enabled) {
         let paused = prof.paused_until_unix > now_unix;
         let quota_exhausted =
             prof.daily_quota_minutes > 0 && prof.used_minutes_today >= prof.daily_quota_minutes;
         if paused || quota_exhausted {
             for dev in &prof.device_ips {
-                if let Some(mac) = crate::store::normalize_mac_address(dev)
-                    && !blocked_macs.contains(&mac)
+                if let Some(lladdr) = crate::store::normalize_lladdr(dev)
+                    && !blocked_lladdrs.contains(&lladdr)
                 {
-                    blocked_macs.push(mac);
+                    blocked_lladdrs.push(lladdr);
                 }
             }
         }
     }
-    blocked_macs
+    blocked_lladdrs
 }
 
 #[cfg(not(feature = "parental"))]
@@ -3200,22 +3200,25 @@ pub(crate) fn collect_parental_blocked_macs(_store: &RouterStoreData) -> Vec<Str
     Vec::new()
 }
 
-pub(crate) fn collect_bypass_macs(store: &RouterStoreData, blocked_macs: &[String]) -> Vec<String> {
-    let mut bypass_macs: Vec<String> = Vec::new();
+pub(crate) fn collect_bypass_macs(
+    store: &RouterStoreData,
+    blocked_lladdrs: &[String],
+) -> Vec<String> {
+    let mut bypass_lladdrs: Vec<String> = Vec::new();
     for sec in store.sections.iter().filter(|s| {
         s.enabled
             && (matches!(s.action.as_str(), "direct" | "bypass") || s.connection_type == "direct")
     }) {
         for dev in &sec.fully_routed_ips {
-            if let Some(mac) = crate::store::normalize_mac_address(dev)
-                && !blocked_macs.contains(&mac)
-                && !bypass_macs.contains(&mac)
+            if let Some(lladdr) = crate::store::normalize_lladdr(dev)
+                && !blocked_lladdrs.contains(&lladdr)
+                && !bypass_lladdrs.contains(&lladdr)
             {
-                bypass_macs.push(mac);
+                bypass_lladdrs.push(lladdr);
             }
         }
     }
-    bypass_macs
+    bypass_lladdrs
 }
 
 #[cfg(any(target_os = "linux", test))]

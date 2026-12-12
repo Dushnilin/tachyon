@@ -7840,7 +7840,7 @@ impl RouterStoreData {
                         expression: b.opt("expression").unwrap_or("").to_string(),
                         invert: b.opt("invert").is_some_and(parse_bool),
                         fully_routed_ips: b.clean_tokens(&["fully_routed_ips"]),
-                        source_macs: collect_normalized_macs(
+                        source_macs: collect_normalized_lladdrs(
                             b.clean_tokens(&["source_macs"])
                                 .iter()
                                 .chain(client_ip_tokens.iter()),
@@ -9227,7 +9227,7 @@ impl RouterStoreData {
                             .unwrap_or("")
                             .to_string(),
                         ipv6_support: b.opt("ipv6_support").unwrap_or("").trim().to_string(),
-                        source_macs: collect_normalized_macs(
+                        source_macs: collect_normalized_lladdrs(
                             b.clean_tokens(&["source_macs", "source_mac_address"])
                                 .iter()
                                 .chain(source_ip_tokens.iter()),
@@ -11903,7 +11903,7 @@ where
     out
 }
 
-fn valid_mac_separator(t: &str) -> Option<char> {
+fn valid_lladdr_separator(t: &str) -> Option<char> {
     if t.len() != 17 {
         return None;
     }
@@ -11922,9 +11922,9 @@ fn valid_mac_separator(t: &str) -> Option<char> {
     (count == 6).then_some(sep)
 }
 
-pub fn normalize_mac_address(s: &str) -> Option<String> {
+pub fn normalize_lladdr(s: &str) -> Option<String> {
     let t = s.trim();
-    let sep = valid_mac_separator(t)?;
+    let sep = valid_lladdr_separator(t)?;
     let mut lower = t.to_ascii_lowercase();
     if sep == '-' {
         lower = lower.replace('-', ":");
@@ -11932,23 +11932,23 @@ pub fn normalize_mac_address(s: &str) -> Option<String> {
     Some(lower)
 }
 
-pub(crate) fn collect_normalized_macs<'a, I>(tokens: I) -> Vec<String>
+pub(crate) fn collect_normalized_lladdrs<'a, I>(tokens: I) -> Vec<String>
 where
     I: IntoIterator<Item = &'a String>,
 {
-    let mut macs = Vec::new();
+    let mut addrs = Vec::new();
     for t in tokens {
-        if let Some(m) = normalize_mac_address(t)
-            && !macs.contains(&m)
+        if let Some(m) = normalize_lladdr(t)
+            && !addrs.contains(&m)
         {
-            macs.push(m);
+            addrs.push(m);
         }
     }
-    macs
+    addrs
 }
 
 pub fn is_mac_address(s: &str) -> bool {
-    valid_mac_separator(s.trim()).is_some()
+    valid_lladdr_separator(s.trim()).is_some()
 }
 
 fn strip_uci_inline_comment(line: &str) -> &str {

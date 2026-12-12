@@ -6121,7 +6121,7 @@ fn peer_matches_device_list(
     peer_addr: Option<std::net::IpAddr>,
     peer_mac: Option<&str>,
 ) -> bool {
-    let mac_lower = peer_mac.and_then(crate::store::normalize_mac_address);
+    let mac_lower = peer_mac.and_then(crate::store::normalize_lladdr);
     let norm_peer = peer_addr.map(normalize_ip_addr);
     let peer_ip_str = norm_peer.map(|ip| ip.to_string());
 
@@ -6130,7 +6130,7 @@ fn peer_matches_device_list(
         if entry.is_empty() {
             continue;
         }
-        if let Some(entry_mac) = crate::store::normalize_mac_address(entry) {
+        if let Some(entry_mac) = crate::store::normalize_lladdr(entry) {
             if mac_lower.as_deref() == Some(entry_mac.as_str()) {
                 return true;
             }
@@ -6206,7 +6206,7 @@ fn resolve_peer_mac_from_tables(
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 4
             && parts[2] != "0x0"
-            && let Some(mac) = crate::store::normalize_mac_address(parts[3])
+            && let Some(mac) = crate::store::normalize_lladdr(parts[3])
             && mac != "00:00:00:00:00:00"
             && parse_peer_ip(parts[0]).map(normalize_ip_addr) == Some(target_ip)
         {
@@ -6217,7 +6217,7 @@ fn resolve_peer_mac_from_tables(
     for line in leases_raw.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 3
-            && let Some(mac) = crate::store::normalize_mac_address(parts[1])
+            && let Some(mac) = crate::store::normalize_lladdr(parts[1])
             && parse_peer_ip(parts[2]).map(normalize_ip_addr) == Some(target_ip)
         {
             return Some(mac);
@@ -6225,7 +6225,7 @@ fn resolve_peer_mac_from_tables(
     }
 
     for (key_ip, meta) in device_registry {
-        let Some(mac) = crate::store::normalize_mac_address(&meta.mac) else {
+        let Some(mac) = crate::store::normalize_lladdr(&meta.mac) else {
             continue;
         };
         let matches = parse_peer_ip(key_ip).map(normalize_ip_addr) == Some(target_ip)
@@ -6275,7 +6275,7 @@ async fn resolve_peer_mac_if_needed(
             let tokens: Vec<&str> = line.split_whitespace().collect();
             for win in tokens.windows(2) {
                 if win[0] == "lladdr"
-                    && let Some(mac) = crate::store::normalize_mac_address(win[1])
+                    && let Some(mac) = crate::store::normalize_lladdr(win[1])
                 {
                     return Some(mac);
                 }

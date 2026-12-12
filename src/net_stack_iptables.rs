@@ -458,9 +458,9 @@ fn split_excluded_client_entries(items: &[String]) -> (Vec<String>, Vec<String>,
         if tok.is_empty() {
             continue;
         }
-        if let Some(mac) = crate::store::normalize_mac_address(tok) {
-            if !macs.contains(&mac) {
-                macs.push(mac);
+        if let Some(lladdr) = crate::store::normalize_lladdr(tok) {
+            if !macs.contains(&lladdr) {
+                macs.push(lladdr);
             }
         } else if let Some((ip_part, prefix_part)) = tok.split_once('/') {
             if let (Ok(_), Ok(p)) = (
