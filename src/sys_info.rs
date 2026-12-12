@@ -291,15 +291,23 @@ pub fn find_all_running_processes_by_name(comm_name: &str) -> Vec<u32> {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn runtime_storage_path(dir: &Path) -> std::path::PathBuf {
+    // On Entware /var/run may point into a different mount under /tmp.
+    // Keep the lexical path during early startup if the directory is absent.
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+}
+
 /// Check whether `dir` is backed by RAM `tmpfs` (never `/opt` USB external storage).
 pub fn is_runtime_dir_on_tmpfs(dir: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
+        let dir = runtime_storage_path(dir);
         let s = dir.to_string_lossy();
         if s == "/opt" || s.starts_with("/opt/") {
             return false;
         }
-        platform::detect_storage_info(dir).kind == platform::StorageKind::TmpfsOnly
+        platform::detect_storage_info(&dir).kind == platform::StorageKind::TmpfsOnly
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1642,6 +1650,33 @@ pub fn read_router_hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_runtime_storage_path_existing_and_missing() {
+        let dir = std::env::current_dir().unwrap();
+        let nested = dir.join("src").join("..");
+        assert_eq!(runtime_storage_path(&nested), dir.canonicalize().unwrap());
+        let missing = dir.join("missing-runtime-fixture").join("tachyon");
+        assert_eq!(runtime_storage_path(&missing), missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_runtime_storage_path_follows_run_symlink() {
+        let root = std::env::temp_dir().join(format!("tachyon-run-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let tmp = root.join("tmp");
+        std::fs::create_dir_all(tmp.join("run/tachyon")).unwrap();
+        std::os::unix::fs::symlink(tmp.join("run"), root.join("run")).unwrap();
+        let mounts = format!(
+            "root / ext4 rw 0 0\ntmpfs {} tmpfs rw 0 0\n",
+            tmp.canonicalize().unwrap().display()
+        );
+        let resolved = runtime_storage_path(&root.join("run/tachyon"));
+        let storage = platform::detect_storage_info_from_mounts(&resolved, &mounts);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(storage.kind, platform::StorageKind::TmpfsOnly);
+    }
 
     #[test]
     fn test_evaluate_smp_load_busy_single_and_quad_core() {

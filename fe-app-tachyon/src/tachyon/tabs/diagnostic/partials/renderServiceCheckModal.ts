@@ -2,6 +2,7 @@ import { callBaseMethod } from '../../../methods/shell/callBaseMethod';
 import { renderButton } from '../../../../partials';
 import { renderZapIcon } from '../../../../icons';
 import { Tachyon } from '../../../types';
+import { tr as translate } from '../../../helpers/i18n';
 
 interface ServiceCheckTarget {
   section: string;
@@ -306,6 +307,14 @@ export function renderServiceCheckModal() {
           },
           '0',
         );
+        const noResult = translate('Нет результата', 'No result');
+        const missingStatEl = E(
+          'b',
+          {
+            style: `font-size: 18px; font-weight: 600; color: #f59e0b; display: block; margin-top: 4px; ${monoStyle}`,
+          },
+          '0',
+        );
         const latencyStatEl = E(
           'b',
           {
@@ -354,6 +363,7 @@ export function renderServiceCheckModal() {
             createStatCard(_('Total targets'), totalStatEl, '#71717a'),
             createStatCard(_('Available'), passedStatEl, '#10b981'),
             createStatCard(_('Unavailable'), failedStatEl, '#ef4444'),
+            createStatCard(noResult, missingStatEl, '#f59e0b'),
             createStatCard(_('Avg. latency'), latencyStatEl, '#3b82f6'),
           ],
         );
@@ -523,7 +533,8 @@ export function renderServiceCheckModal() {
         const rowMap: {
           target: ServiceCheckTarget;
           tr: HTMLElement;
-          result?: ServiceCheckResult;
+          // Undefined while pending, null when the RPC returned no measurement.
+          result?: ServiceCheckResult | null;
         }[] = [];
 
         targets.forEach((item, index) => {
@@ -613,10 +624,12 @@ export function renderServiceCheckModal() {
         const updateSummaryStats = () => {
           let passed = 0;
           let failed = 0;
+          let missing = 0;
           let totalLat = 0;
           let countLat = 0;
 
           rowMap.forEach(({ result }) => {
+            if (result === null) missing++;
             if (result) {
               if (result.success) passed++;
               else failed++;
@@ -631,6 +644,7 @@ export function renderServiceCheckModal() {
 
           passedStatEl.textContent = `${passed}`;
           failedStatEl.textContent = `${failed}`;
+          missingStatEl.textContent = `${missing}`;
           latencyStatEl.textContent =
             countLat > 0 ? `${Math.round(totalLat / countLat)} ms` : '-';
         };
@@ -839,6 +853,10 @@ export function renderServiceCheckModal() {
                   const itemObj = targetRows[nextIdx++];
                   const { target, tr } = itemObj;
 
+                  delete itemObj.result;
+                  for (let index = 2; index <= 5; index++) {
+                    (tr.childNodes[index] as HTMLElement).textContent = '-';
+                  }
                   const badgeCell = tr.childNodes[6] as HTMLElement;
                   badgeCell.innerHTML = '';
                   badgeCell.appendChild(renderStatusBadge('', true));
@@ -858,7 +876,10 @@ export function renderServiceCheckModal() {
                           ? JSON.parse(cRes.data)
                           : cRes.data || [];
 
-                      if (cResults && cResults.length > 0) {
+                      if (
+                        Array.isArray(cResults) &&
+                        typeof cResults[0]?.success === 'boolean'
+                      ) {
                         const cItem: ServiceCheckResult = cResults[0];
                         itemObj.result = cItem;
 
@@ -889,8 +910,12 @@ export function renderServiceCheckModal() {
                       }
                     }
                   } catch (_e) {
+                    itemObj.result = null;
+                  }
+                  if (!itemObj.result) {
+                    itemObj.result = null;
                     badgeCell.innerHTML = '';
-                    badgeCell.appendChild(renderStatusBadge('Failed'));
+                    badgeCell.appendChild(renderStatusBadge(noResult));
                   }
 
                   completedCount++;
