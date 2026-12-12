@@ -2084,7 +2084,7 @@ fn compile_guard(
                 for proto in ["udp", "tcp"] {
                     let _ = writeln!(
                         out,
-                        "-A TACHYON_KILLSWITCH_IN -i {src}{check} -p {proto} --dport {port} -j DROP"
+                        "-A TACHYON_KILLSWITCH_IN -i {src} -p {proto}{check} --dport {port} -j DROP"
                     );
                 }
             }
@@ -3731,18 +3731,15 @@ pub async fn hold_iptables_kill_switch(store: &RouterStoreData) -> Option<String
         return None;
     };
     if cfg!(target_os = "linux") {
+        if store.settings.selected_policies() {
+            if let Err(err) = keenetic::sync_guard(store, true).await {
+                eprintln!("[tachyon] Keenetic kill switch failed: {err:#}");
+            }
+            // This return value is the policy veto, even if the kernel refused it.
+            return Some(veto);
+        }
         let ifaces = kill_switch_source_interfaces(&store.settings);
-        let selected = store.settings.selected_policies();
-        let scope = if selected {
-            crate::keenetic_policy::guard_scope(&store.settings).await
-        } else {
-            None
-        };
-        let rules = if selected {
-            compile_guard(&ifaces, Some(store), false, scope.as_ref())
-        } else {
-            compile_iptables_kill_switch(&ifaces)
-        };
+        let rules = compile_iptables_kill_switch(&ifaces);
         if let (Some(ipt_bin), Some(ipt_restore)) = select_iptables_pair(false)
             && run_stdin_command(&ipt_restore, &["--noflush"], &rules)
                 .await
@@ -3758,11 +3755,6 @@ pub async fn hold_iptables_kill_switch(store: &RouterStoreData) -> Option<String
             )
             .await;
         }
-        let rules = if selected {
-            compile_guard(&ifaces, Some(store), true, scope.as_ref())
-        } else {
-            rules
-        };
         if let (Some(ip6_bin), Some(ip6_restore)) = select_iptables_pair(true)
             && run_stdin_command(&ip6_restore, &["--noflush"], &rules)
                 .await

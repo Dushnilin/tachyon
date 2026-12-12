@@ -244,24 +244,28 @@ fn verify_dispatch(
     Ok(())
 }
 
-// iptables -S spells out the transport match, masks host bits and may
-// omit a /0 source. Keep ordering: a LAN redirect shadows later sources.
+// iptables -S spells out the transport match, masks host bits and may omit a /0 source.
+fn normalized_rule(rule: &str) -> String {
+    let rule = rule.replace(" -m udp ", " ").replace(" -m tcp ", " ");
+    if let Some((src, rest)) = rule.strip_prefix("-s ").and_then(|s| s.split_once(' '))
+        && let Some(net) = crate::store::mask_cidr(src)
+    {
+        if net.ends_with("/0") {
+            return rest.to_owned();
+        }
+        return format!("-s {net} {rest}");
+    }
+    rule
+}
+
+// Keep ordering: a LAN redirect shadows later sources.
 fn dns_redirects(rules: &str) -> impl Iterator<Item = String> + '_ {
     rules.lines().filter_map(|line| {
         let rule = line.strip_prefix("-A TACHYON_POLICY_DNS ")?;
         if !rule.contains(" -j REDIRECT ") {
             return None;
         }
-        let rule = rule.replace(" -m udp ", " ").replace(" -m tcp ", " ");
-        if let Some((src, rest)) = rule.strip_prefix("-s ").and_then(|s| s.split_once(' '))
-            && let Some(net) = crate::store::mask_cidr(src)
-        {
-            if net.ends_with("/0") {
-                return Some(rest.to_owned());
-            }
-            return Some(format!("-s {net} {rest}"));
-        }
-        Some(rule)
+        Some(normalized_rule(rule))
     })
 }
 
@@ -425,7 +429,9 @@ pub(super) async fn finish(store: &RouterStoreData, ok: bool) -> Result<()> {
         check_kernel(store, None, true).await?;
     } else if ok {
         let _ = std::fs::remove_file(event_path("enabled"));
-        let _ = std::fs::remove_file(event_path("blocked"));
+        for v6 in [false, true] {
+            let _ = std::fs::remove_file(guard_cleanup_path(v6));
+        }
         let _ = std::fs::remove_file(event_path("pending"));
     }
     keenetic_policy::applied(s, ok).await
@@ -472,6 +478,168 @@ pub(super) async fn apply_selected(store: &RouterStoreData) -> Result<()> {
     Ok(())
 }
 
+const GUARD_HOOKS: [(&str, &str); 2] = [
+    ("FORWARD", "TACHYON_KILLSWITCH"),
+    ("INPUT", "TACHYON_KILLSWITCH_IN"),
+];
+
+// Commit both hooks with their chains. Never use a failed -C as evidence
+// that an insert is necessary, or delete an NDM rule by its position.
+fn guard_transaction(live: &str, desired: Option<&str>) -> Result<String> {
+    let mut rules = desired
+        .unwrap_or("*filter\nCOMMIT\n")
+        .strip_suffix("COMMIT\n")
+        .ok_or_else(|| anyhow::anyhow!("Invalid kill switch section"))?
+        .to_owned();
+    for (chain, target) in GUARD_HOOKS {
+        let jump = format!("-A {chain} -j {target}");
+        for _ in live.lines().filter(|l| *l == jump) {
+            writeln!(rules, "-D {chain} -j {target}")?;
+        }
+        if desired.is_some() {
+            writeln!(rules, "-I {chain} 1 -j {target}")?;
+        }
+    }
+    rules.push_str("COMMIT\n");
+    Ok(rules)
+}
+
+fn guard_rules<'a>(rules: &'a str, prefix: &'a str) -> impl Iterator<Item = String> + 'a {
+    rules.lines().filter_map(move |l| {
+        let rule = l.strip_prefix(prefix)?;
+        let mut rule = normalized_rule(rule).replace("/0xffffffff", "");
+        if rule.starts_with("-m mac --mac-source ") {
+            rule.make_ascii_lowercase();
+        }
+        Some(rule)
+    })
+}
+
+fn verify_guard(live: &str, desired: Option<&str>) -> Result<()> {
+    for (chain, target) in GUARD_HOOKS {
+        let jump = format!("-A {chain} -j {target}");
+        let count = live.lines().filter(|l| *l == jump).count();
+        ensure!(
+            count == usize::from(desired.is_some()),
+            "Unexpected kill switch hook count in {chain}"
+        );
+        if let Some(rules) = desired {
+            let prefix = format!("-A {chain} ");
+            ensure!(
+                live.lines().find(|l| l.starts_with(&prefix)) == Some(jump.as_str()),
+                "Kill switch is not first in {chain}"
+            );
+            let prefix = format!("-A {target} ");
+            ensure!(
+                guard_rules(live, &prefix).eq(guard_rules(rules, &prefix)),
+                "Kill switch rules changed in {target}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn guard_cleanup_path(v6: bool) -> std::path::PathBuf {
+    event_path(if v6 {
+        "guard-cleanup-v6"
+    } else {
+        "guard-cleanup-v4"
+    })
+}
+
+fn needs_ipv6_guard(hold: bool, active: bool, tools: bool, tables: Option<&str>) -> bool {
+    if hold {
+        return active || (tools && tables.is_some());
+    }
+    // An unloaded filter table cannot retain a previous guard. When the
+    // table exists, losing the tools is not proof that the hooks are gone.
+    tables.is_some_and(|s| proc_table_contains_token(s, "filter"))
+}
+
+async fn sync_guard_family(v6: bool, active: bool, desired: Option<&str>) -> Result<()> {
+    let cleanup = guard_cleanup_path(v6);
+    if desired.is_none() && !cleanup.try_exists()? {
+        return Ok(());
+    }
+    let (bin, restore) = select_iptables_pair(v6);
+    if v6 {
+        let tables = match std::fs::read_to_string("/proc/net/ip6_tables_names") {
+            Ok(s) => Some(s),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if !needs_ipv6_guard(
+            desired.is_some(),
+            active,
+            bin.is_some() && restore.is_some(),
+            tables.as_deref(),
+        ) {
+            if desired.is_none() {
+                std::fs::remove_file(cleanup)?;
+            }
+            return Ok(());
+        }
+    }
+    let bin = bin.ok_or_else(|| anyhow::anyhow!("Missing iptables"))?;
+    let before = listing(&bin, "filter").await?;
+    if desired.is_none() && verify_guard(&before, None).is_ok() {
+        std::fs::remove_file(cleanup)?;
+        return Ok(());
+    }
+    let restore = restore.ok_or_else(|| anyhow::anyhow!("Missing iptables-restore"))?;
+    let transaction = guard_transaction(&before, desired)?;
+    // Record a cleanup obligation before the first possible mutation, even
+    // if the subsequent readback fails. This is not a successful-block flag.
+    if desired.is_some() {
+        crate::crypto_gen::write_bytes_with_mode_if_changed(&cleanup, b"1\n", 0o600)?;
+    }
+    run_stdin_command(&restore, &["--noflush"], &transaction).await?;
+    verify_guard(&listing(&bin, "filter").await?, desired)?;
+    if desired.is_none() {
+        std::fs::remove_file(cleanup)?;
+    }
+    Ok(())
+}
+
+pub(super) async fn sync_guard(store: &RouterStoreData, hold: bool) -> Result<()> {
+    let s = &store.settings;
+    let plan = if hold {
+        Some((
+            kill_switch_source_interfaces(s),
+            keenetic_policy::guard_scope(s).await,
+        ))
+    } else {
+        None
+    };
+    let dual = hold
+        && crate::store::resolve_effective_ipv6_state(
+            s,
+            crate::store::detect_wan6_runtime_available(),
+        )
+        .is_active();
+    let mut errors = Vec::new();
+    for v6 in [false, true] {
+        let desired = plan
+            .as_ref()
+            .map(|(ifaces, scope)| compile_guard(ifaces, Some(store), v6, scope.as_ref()));
+        // A failure in one family must neither widen the scope nor skip the other.
+        if let Err(err) = sync_guard_family(v6, dual, desired.as_deref()).await {
+            let family = if v6 { "IPv6" } else { "IPv4" };
+            errors.push(format!("{family}: {err:#}"));
+        }
+    }
+    ensure!(
+        errors.is_empty(),
+        "{}: {}",
+        s.policy_text(
+            "Не удалось обновить аварийную блокировку",
+            "Kill switch update failed"
+        ),
+        errors.join(", ")
+    );
+    Ok(())
+}
+
 pub(crate) async fn refresh_if_needed(
     core: &crate::core_mgr::CoreManager,
     periodic: bool,
@@ -495,19 +663,18 @@ pub(crate) async fn refresh_if_needed(
         return Ok(());
     }
     let result = check_or_repair(&mut store).await;
-    if result.is_err() {
+    if let Err(err) = &result {
         keenetic_policy::applied(&store.settings, false).await?;
-        if direct_fallback_veto(&store).is_some() {
-            hold_iptables_kill_switch(&store).await;
-            crate::crypto_gen::write_bytes_with_mode_if_changed(
-                event_path("blocked"),
-                b"1\n",
-                0o600,
-            )?;
+        if direct_fallback_veto(&store).is_some()
+            && let Err(guard) = sync_guard(&store, true).await
+        {
+            anyhow::bail!("{err:#}. {guard:#}");
         }
-    } else if event_path("blocked").exists() && !core.is_manually_stopped() {
-        release_iptables_kill_switch(&store).await;
-        let _ = std::fs::remove_file(event_path("blocked"));
+    } else if !core.is_manually_stopped()
+        && let Err(err) = sync_guard(&store, false).await
+    {
+        keenetic_policy::applied(&store.settings, false).await?;
+        return Err(err);
     }
     result
 }
@@ -808,6 +975,79 @@ mod tests {
                 }
                 assert!(rules.contains("-A TACHYON_TPROXY -p tcp -m socket -j TACHYON_DIVERT"));
             }
+        }
+    }
+
+    #[test]
+    fn optional_ipv6_guard_requires_a_backend_and_rechecks_prior_hooks() {
+        let filter = Some("mangle\nfilter\n");
+        assert!(!needs_ipv6_guard(true, false, false, filter));
+        assert!(!needs_ipv6_guard(true, false, true, None));
+        assert!(needs_ipv6_guard(true, false, true, filter));
+        assert!(needs_ipv6_guard(true, true, false, None));
+        assert!(!needs_ipv6_guard(false, false, false, Some("mangle\n")));
+        assert!(!needs_ipv6_guard(false, false, true, None));
+        assert!(needs_ipv6_guard(false, false, false, filter));
+    }
+
+    #[test]
+    fn guard_replaces_only_its_own_jumps_in_a_single_commit() {
+        let live = "-A FORWARD -j TACHYON_KILLSWITCH\n-A FORWARD -j NDM\n-A FORWARD -j TACHYON_KILLSWITCH\n-A INPUT -i lo -j ACCEPT\n";
+        let rules = guard_transaction(live, Some("*filter\nCOMMIT\n")).unwrap();
+        assert_eq!(
+            rules,
+            "*filter\n-D FORWARD -j TACHYON_KILLSWITCH\n-D FORWARD -j TACHYON_KILLSWITCH\n-I FORWARD 1 -j TACHYON_KILLSWITCH\n-I INPUT 1 -j TACHYON_KILLSWITCH_IN\nCOMMIT\n"
+        );
+        let release = guard_transaction(live, None).unwrap();
+        assert_eq!(
+            release,
+            "*filter\n-D FORWARD -j TACHYON_KILLSWITCH\n-D FORWARD -j TACHYON_KILLSWITCH\nCOMMIT\n"
+        );
+        assert!(verify_guard(live, None).is_err());
+        assert!(verify_guard("-A FORWARD -j NDM\n", None).is_ok());
+    }
+
+    #[test]
+    fn guard_readback_rejects_missing_shadowed_duplicate_or_widened_rules() {
+        let d = sample();
+        let guard = compile_guard(
+            &["br0".into()],
+            Some(&d),
+            false,
+            d.settings.keenetic_scope.as_ref(),
+        );
+        let input = "-A INPUT -j TACHYON_KILLSWITCH_IN\n";
+        let forward = "-A FORWARD -j TACHYON_KILLSWITCH\n";
+        let mut live = format!("{input}{forward}");
+        for chain in ["TACHYON_KILLSWITCH", "TACHYON_KILLSWITCH_IN"] {
+            writeln!(live, "-A {chain} -s 192.0.2.0/28 -j RETURN").unwrap();
+            writeln!(
+                live,
+                "-A {chain} -m mac --mac-source AA:BB:CC:DD:EE:02 -j RETURN"
+            )
+            .unwrap();
+        }
+        let mark = "-m conntrack --ctdir ORIGINAL -m connmark --mark 0xffffaaa/0xffffffff";
+        writeln!(live, "-A TACHYON_KILLSWITCH -i br0 -o br0 -j RETURN").unwrap();
+        writeln!(live, "-A TACHYON_KILLSWITCH -i br0 {mark} -j DROP").unwrap();
+        for port in [53, 853] {
+            for protocol in ["udp", "tcp"] {
+                writeln!(live, "-A TACHYON_KILLSWITCH_IN -i br0 -p {protocol} {mark} -m {protocol} --dport {port} -j DROP").unwrap();
+            }
+        }
+        verify_guard(&live, Some(&guard)).unwrap();
+        for broken in [
+            live.replace(input, ""),
+            live.replace(forward, ""),
+            format!("-A FORWARD -j ACCEPT\n{live}"),
+            format!("{live}{input}"),
+            live.replace("0xffffaaa", "0xffffaab"),
+            live.replace(&format!(" {mark}"), ""),
+            live.replace("--dport 853", "--dport 854"),
+            live.replace("192.0.2.0/28", "192.0.2.0/24"),
+            format!("{live}-A TACHYON_KILLSWITCH -i br0 -j DROP\n"),
+        ] {
+            assert!(verify_guard(&broken, Some(&guard)).is_err());
         }
     }
 
