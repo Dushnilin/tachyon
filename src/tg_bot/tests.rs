@@ -5,6 +5,13 @@ use std::sync::atomic::Ordering;
 
 static TEST_DIR_SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
 
+// Both eviction tests fill the process-wide cache. Keep their insertions
+// from evicting each other's tokens between assertions.
+fn callback_cache_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn prompt_test_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
@@ -156,6 +163,7 @@ fn test_escape_html_escapes_special_chars() {
 
 #[test]
 fn test_cb_btn_direct_and_tokenized_with_cap_512() {
+    let _guard = callback_cache_test_guard();
     // 60 bytes goes verbatim
     let exact_60 = "a".repeat(60);
     let btn_60 = cb_btn("Exact60", &exact_60);
@@ -3830,6 +3838,7 @@ fn test_outbox_quiet_hours_critical_bypass_flag() {
 
 #[test]
 fn test_cb_btn_lru_refreshes_popular_token() {
+    let _guard = callback_cache_test_guard();
     let prefix = format!(
         "lru_cb_test_{}_{}_",
         std::process::id(),
