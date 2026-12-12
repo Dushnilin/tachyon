@@ -3053,7 +3053,7 @@ async fn dispatch_api(
                     }
                     // Drop stale Mieru port-range when the primary listen_port moves outside it.
                     if srv.protocol.eq_ignore_ascii_case("mieru")
-                        && srv.listen_port != existing.listen_port
+                        && srv.listen_port > 0
                         && !srv.listen_port_range.trim().is_empty()
                         && srv.listen_port_range.trim() == existing.listen_port_range.trim()
                         && !crate::store::port_in_range_spec(
@@ -3120,9 +3120,14 @@ async fn dispatch_api(
                     return send_json(stream, 404, &json!({"error": "server not found"})).await;
                 };
                 let eff_host = resolve_effective_sub_host(&d, host_hdr);
-                let uri = config_gen::build_server_share_uri(srv, eff_host.as_deref());
+                let host_for_srv = if srv.public_host.trim().is_empty() {
+                    eff_host.as_deref()
+                } else {
+                    None
+                };
+                let uri = config_gen::build_server_share_uri(srv, host_for_srv);
                 let wg_conf = if srv.protocol == "awg" || srv.protocol == "wireguard" {
-                    config_gen::build_server_wg_conf(srv, eff_host.as_deref())
+                    config_gen::build_server_wg_conf(srv, host_for_srv)
                 } else {
                     String::new()
                 };
@@ -3179,6 +3184,11 @@ async fn dispatch_api(
                     return send_json(stream, 404, &json!({"error": "server not found"})).await;
                 };
                 let eff_host = resolve_effective_sub_host(&d, host_hdr);
+                let host_for_srv = if srv.public_host.trim().is_empty() {
+                    eff_host.as_deref()
+                } else {
+                    None
+                };
                 let sub_tok = d.settings.server_subscription_token.trim();
                 let is_wg = matches!(srv.protocol.as_str(), "awg" | "wireguard");
                 let now_secs = crate::store::unix_now_secs();
@@ -3206,9 +3216,9 @@ async fn dispatch_api(
                             active_count += 1;
                             "active"
                         };
-                        let uri = config_gen::build_client_share_uri(srv, c, eff_host.as_deref());
+                        let uri = config_gen::build_client_share_uri(srv, c, host_for_srv);
                         let wg_conf = if is_wg {
-                            config_gen::build_client_wg_conf(srv, c, eff_host.as_deref())
+                            config_gen::build_client_wg_conf(srv, c, host_for_srv)
                         } else {
                             String::new()
                         };
@@ -3488,8 +3498,13 @@ async fn dispatch_api(
                         }
                     }
                 }
+                let host_for_srv = if srv.public_host.trim().is_empty() {
+                    eff_host.as_deref()
+                } else {
+                    None
+                };
                 let wg_conf = if is_wg {
-                    config_gen::build_client_wg_conf(srv, &next, eff_host.as_deref())
+                    config_gen::build_client_wg_conf(srv, &next, host_for_srv)
                 } else {
                     String::new()
                 };
@@ -10376,6 +10391,389 @@ mod tests {
         assert_eq!(p2p, "10.8.0.2/32");
         let full = allocate_next_wg_client_ip("10.8.0.1/30", &["10.8.0.2/32".to_string()]);
         assert!(full.is_err());
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    async fn call_test_dispatch_api(
+        state: &Arc<AppState>,
+        core: &Arc<CoreManager>,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: &[u8],
+        host_hdr: Option<&str>,
+    ) -> Value {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test api listener");
+        let addr = listener.local_addr().expect("local addr");
+        let cli_fut = TcpStream::connect(addr);
+        let acc_fut = listener.accept();
+        let (cli_res, acc_res) = tokio::join!(cli_fut, acc_fut);
+        let mut cli = cli_res.expect("connect test api client");
+        let (mut srv_stream, _) = acc_res.expect("accept test api server");
+
+        Box::pin(dispatch_api(
+            &mut srv_stream,
+            state,
+            core,
+            method,
+            path,
+            query,
+            body,
+            host_hdr,
+        ))
+        .await
+        .expect("dispatch_api ok");
+        drop(srv_stream);
+
+        let mut raw = Vec::new();
+        cli.read_to_end(&mut raw).await.expect("read api response");
+        let pos = find_header_end(&raw).expect("http header separator");
+        serde_json::from_slice(&raw[pos..]).expect("json response body")
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    fn run_api_test_with_large_stack<F>(fut: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        std::thread::Builder::new()
+            .name("api-test-16m".to_string())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build tokio current-thread runtime");
+                rt.block_on(fut);
+            })
+            .expect("spawn api-test-16m")
+            .join()
+            .expect("api-test-16m panicked");
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_server_share_and_clients_preserve_public_host_and_fallback_to_eff_host() {
+        run_api_test_with_large_stack(async move {
+            let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon-api-share-host-{}-{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+            let core = CoreManager::new(Arc::clone(&state));
+            core.set_manual_stop(true);
+
+            let srv_kp = crypto_gen::generate_wg_keypair();
+            let cli_kp = crypto_gen::generate_wg_keypair();
+            {
+                let mut d = state.data.write().await;
+                d.settings.server_subscription_host.clear();
+                d.servers = vec![
+                    InboundServer {
+                        id: "srv_vless".to_string(),
+                        enabled: true,
+                        label: "Edge VLESS".to_string(),
+                        protocol: "vless".to_string(),
+                        listen_port: 8443,
+                        public_host: "vpn.example.com".to_string(),
+                        security: "none".to_string(),
+                        server_uuid: "11111111-1111-4111-8111-111111111111".to_string(),
+                        clients_managed: true,
+                        clients: vec![crate::store::InboundClient {
+                            id: "cli_1".to_string(),
+                            name: "Alice".to_string(),
+                            enabled: true,
+                            uuid: "22222222-2222-4222-8222-222222222222".to_string(),
+                            sub_id: "subalice1".to_string(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    InboundServer {
+                        id: "srv_awg".to_string(),
+                        enabled: true,
+                        label: "Edge AWG".to_string(),
+                        protocol: "awg".to_string(),
+                        listen_port: 51820,
+                        public_host: "vpn.example.com".to_string(),
+                        awg_local_address: "10.8.0.1/24".to_string(),
+                        awg_private_key: srv_kp.private_key.clone(),
+                        awg_server_public_key: srv_kp.public_key.clone(),
+                        awg_client_private_key: cli_kp.private_key.clone(),
+                        awg_peer_public_key: cli_kp.public_key.clone(),
+                        awg_client_address: "10.8.0.2/32".to_string(),
+                        clients_managed: true,
+                        clients: vec![crate::store::InboundClient {
+                            id: "peer_1".to_string(),
+                            name: "Laptop".to_string(),
+                            enabled: true,
+                            sub_id: "subpeer1".to_string(),
+                            wg_public_key: cli_kp.public_key.clone(),
+                            wg_private_key: cli_kp.private_key.clone(),
+                            wg_client_ip: "10.8.0.2/32".to_string(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ];
+            }
+
+            // Configured public_host must win over LAN Host header across share & client endpoints.
+            let share_vless = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/share",
+                "id=srv_vless",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                share_vless["uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("@vpn.example.com:8443"),
+                "share URI must preserve public_host: {share_vless}"
+            );
+
+            let share_awg = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/share",
+                "id=srv_awg",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                share_awg["wg_conf"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Endpoint = vpn.example.com:51820"),
+                "share wg_conf must preserve public_host: {share_awg}"
+            );
+
+            let clients_vless = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/clients",
+                "server_id=srv_vless",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                clients_vless["clients"][0]["uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("@vpn.example.com:8443"),
+                "client share URI must preserve public_host: {clients_vless}"
+            );
+
+            let clients_awg = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/clients",
+                "server_id=srv_awg",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                clients_awg["clients"][0]["wg_conf"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Endpoint = vpn.example.com:51820"),
+                "client wg_conf must preserve public_host: {clients_awg}"
+            );
+
+            let post_body = serde_json::to_vec(&json!({
+                "server_id": "srv_awg",
+                "client": { "id": "peer_2", "name": "Phone" }
+            }))
+            .unwrap();
+            let created_awg = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/servers/clients",
+                "",
+                &post_body,
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                created_awg["wg_conf"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Endpoint = vpn.example.com:51820"),
+                "POST /api/servers/clients wg_conf must preserve public_host: {created_awg}"
+            );
+
+            // Empty public_host must fall back to eff_host from Host header.
+            {
+                let mut d = state.data.write().await;
+                for s in &mut d.servers {
+                    s.public_host.clear();
+                }
+            }
+
+            let share_vless_lan = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/share",
+                "id=srv_vless",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                share_vless_lan["uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("@192.168.10.1:8443"),
+                "empty public_host must fall back to eff_host: {share_vless_lan}"
+            );
+
+            let clients_vless_lan = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/clients",
+                "server_id=srv_vless",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                clients_vless_lan["clients"][0]["uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("@192.168.10.1:8443"),
+                "client URI with empty public_host must fall back to eff_host: {clients_vless_lan}"
+            );
+
+            let post_body_lan = serde_json::to_vec(&json!({
+                "server_id": "srv_awg",
+                "client": { "id": "peer_3", "name": "Tablet" }
+            }))
+            .unwrap();
+            let created_awg_lan = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/servers/clients",
+                "",
+                &post_body_lan,
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                created_awg_lan["wg_conf"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Endpoint = 192.168.10.1:51820"),
+                "POST client wg_conf with empty public_host must fall back to eff_host: {created_awg_lan}"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_server_save_clears_stale_mieru_port_range_even_on_resave() {
+        run_api_test_with_large_stack(async move {
+            let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon-api-mieru-save-{}-{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+            let core = CoreManager::new(Arc::clone(&state));
+            core.set_manual_stop(true);
+
+            // 1) Existing server already has changed listen_port (8443) + stale listen_port_range ("2012-2022").
+            let stale_srv = InboundServer {
+                id: "srv_mieru".to_string(),
+                enabled: true,
+                label: "Mieru Edge".to_string(),
+                protocol: "mieru".to_string(),
+                listen_port: 8443,
+                listen_port_range: "2012-2022".to_string(),
+                server_username: "alice".to_string(),
+                password: "secretpassword".to_string(),
+                mieru_transport: "TCP".to_string(),
+                ..Default::default()
+            };
+            {
+                let mut d = state.data.write().await;
+                d.servers = vec![stale_srv.clone()];
+            }
+
+            let save_body = serde_json::to_vec(&stale_srv).unwrap();
+            let resp = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/servers/save",
+                "",
+                &save_body,
+                None,
+            )
+            .await;
+            assert_eq!(resp["ok"], true, "save failed: {resp}");
+            {
+                let d = state.data.read().await;
+                assert_eq!(d.servers[0].listen_port, 8443);
+                assert_eq!(
+                    d.servers[0].listen_port_range, "",
+                    "re-saving an already-changed port outside stale range must clear listen_port_range"
+                );
+            }
+
+            // 2) Active port inside valid range must keep listen_port_range intact.
+            let in_range_srv = InboundServer {
+                listen_port: 2012,
+                listen_port_range: "2012-2022".to_string(),
+                ..stale_srv
+            };
+            {
+                let mut d = state.data.write().await;
+                d.servers = vec![in_range_srv.clone()];
+            }
+            let in_range_body = serde_json::to_vec(&in_range_srv).unwrap();
+            let resp2 = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/servers/save",
+                "",
+                &in_range_body,
+                None,
+            )
+            .await;
+            assert_eq!(resp2["ok"], true, "in-range save failed: {resp2}");
+            {
+                let d = state.data.read().await;
+                assert_eq!(d.servers[0].listen_port, 2012);
+                assert_eq!(d.servers[0].listen_port_range, "2012-2022");
+            }
+
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 }
 
