@@ -582,19 +582,18 @@ async fn sync_guard_family(v6: bool, active: bool, desired: Option<&str>) -> Res
     }
     let bin = bin.ok_or_else(|| anyhow::anyhow!("Missing iptables"))?;
     let before = listing(&bin, "filter").await?;
-    if desired.is_none() && verify_guard(&before, None).is_ok() {
-        std::fs::remove_file(cleanup)?;
-        return Ok(());
-    }
-    let restore = restore.ok_or_else(|| anyhow::anyhow!("Missing iptables-restore"))?;
-    let transaction = guard_transaction(&before, desired)?;
     // Record a cleanup obligation before the first possible mutation, even
     // if the subsequent readback fails. This is not a successful-block flag.
     if desired.is_some() {
         crate::crypto_gen::write_bytes_with_mode_if_changed(&cleanup, b"1\n", 0o600)?;
     }
-    run_stdin_command(&restore, &["--noflush"], &transaction).await?;
-    verify_guard(&listing(&bin, "filter").await?, desired)?;
+    // Keep counters intact across periodic checks of a healthy guard.
+    if verify_guard(&before, desired).is_err() {
+        let restore = restore.ok_or_else(|| anyhow::anyhow!("Missing iptables-restore"))?;
+        let transaction = guard_transaction(&before, desired)?;
+        run_stdin_command(&restore, &["--noflush"], &transaction).await?;
+        verify_guard(&listing(&bin, "filter").await?, desired)?;
+    }
     if desired.is_none() {
         std::fs::remove_file(cleanup)?;
     }
@@ -647,7 +646,24 @@ pub(crate) async fn refresh_if_needed(
     if !crate::platform::is_keenetic() || core.is_manually_stopped() {
         return Ok(());
     }
-    let event = std::fs::remove_file(event_path("pending")).is_ok();
+    refresh_with(
+        core,
+        periodic,
+        &event_path("pending"),
+        check_or_repair,
+        sync_guard,
+    )
+    .await
+}
+
+async fn refresh_with(
+    core: &crate::core_mgr::CoreManager,
+    periodic: bool,
+    pending: &Path,
+    check: impl AsyncFnOnce(&mut RouterStoreData) -> Result<()>,
+    sync: impl AsyncFnOnce(&RouterStoreData, bool) -> Result<()>,
+) -> Result<()> {
+    let event = std::fs::remove_file(pending).is_ok();
     if !periodic && !event {
         return Ok(());
     }
@@ -662,19 +678,23 @@ pub(crate) async fn refresh_if_needed(
     if core.is_manually_stopped() {
         return Ok(());
     }
-    let result = check_or_repair(&mut store).await;
+    let result = check(&mut store).await;
     if let Err(err) = &result {
         keenetic_policy::applied(&store.settings, false).await?;
         if direct_fallback_veto(&store).is_some()
-            && let Err(guard) = sync_guard(&store, true).await
+            && let Err(guard) = sync(&store, true).await
         {
             anyhow::bail!("{err:#}. {guard:#}");
         }
-    } else if !core.is_manually_stopped()
-        && let Err(err) = sync_guard(&store, false).await
-    {
-        keenetic_policy::applied(&store.settings, false).await?;
-        return Err(err);
+    } else if !core.is_manually_stopped() {
+        // A healthy NDM classifier says nothing about recovery of the core.
+        // Safe minimal still routes directly, and NDM may have lost a hook.
+        let minimal = core.state.live.read().await.safe_minimal_active;
+        let hold = minimal && direct_fallback_veto(&store).is_some();
+        if let Err(err) = sync(&store, hold).await {
+            keenetic_policy::applied(&store.settings, false).await?;
+            return Err(err);
+        }
     }
     result
 }
@@ -988,6 +1008,63 @@ mod tests {
         assert!(!needs_ipv6_guard(false, false, false, Some("mangle\n")));
         assert!(!needs_ipv6_guard(false, false, true, None));
         assert!(needs_ipv6_guard(false, false, false, filter));
+    }
+
+    #[tokio::test]
+    async fn periodic_and_ndm_refresh_keep_guard_until_safe_minimal_ends() {
+        let dir =
+            std::env::temp_dir().join(format!("tachyon-refresh-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let state = crate::store::AppState::load_or_create(dir.join("tachyon.yaml")).unwrap();
+        let core = crate::core_mgr::CoreManager::new(state.clone());
+        let pending = dir.join("keenetic-policy.pending");
+        let mut store = sample();
+        store.settings.emergency_direct_bypass = false;
+        *state.data.write().await = store;
+        state.live.write().await.safe_minimal_active = true;
+
+        let refresh = async |periodic: bool| {
+            let mut action = None;
+            refresh_with(
+                &core,
+                periodic,
+                &pending,
+                async |_| Ok(()),
+                async |_, hold| {
+                    assert!(core.reload_lock.try_lock().is_err());
+                    assert!(state.live.try_write().is_ok());
+                    action = Some(hold);
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+            action
+        };
+        assert_eq!(refresh(true).await, Some(true));
+        std::fs::write(&pending, b"1\n").unwrap();
+        assert_eq!(refresh(false).await, Some(true));
+        assert_eq!(refresh(false).await, None);
+        state.live.write().await.safe_minimal_active = false;
+        assert_eq!(refresh(true).await, Some(false));
+
+        state.live.write().await.safe_minimal_active = true;
+        state.data.write().await.settings.emergency_direct_bypass = true;
+        assert_eq!(refresh(true).await, Some(false));
+        state
+            .data
+            .write()
+            .await
+            .sections
+            .push(crate::store::RoutingSection {
+                enabled: true,
+                action: "proxy".into(),
+                fail_policy: "block".into(),
+                ..Default::default()
+            });
+        std::fs::write(&pending, b"1\n").unwrap();
+        assert_eq!(refresh(false).await, Some(true));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
