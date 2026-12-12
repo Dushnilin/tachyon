@@ -9,7 +9,7 @@
 //!   and policy routing rules cleanly on teardown.
 
 mod keenetic;
-pub(crate) use keenetic::{refresh_if_needed, validate_policy_kernel};
+pub(crate) use keenetic::{queue_policy_refresh, refresh_if_needed, validate_policy_kernel};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Stdio;
@@ -4237,7 +4237,12 @@ pub async fn inspect_iptables_active(proxy_mode: &str, check_ipv6: bool) -> Ipta
 
 /// Check whether all required Tachyon iptables jump rules are currently active in the kernel.
 pub async fn check_iptables_active(proxy_mode: &str) -> bool {
-    let ipv6_active = crate::store::load_cached_wan6_runtime_state().wan6_available;
+    let mut ipv6_active = crate::store::load_cached_wan6_runtime_state().wan6_available;
+    if crate::platform::is_keenetic()
+        && let Some(applied) = crate::keenetic_policy::applied_ipv6().await
+    {
+        ipv6_active = applied;
+    }
     inspect_iptables_active(proxy_mode, ipv6_active)
         .await
         .active

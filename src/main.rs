@@ -1355,6 +1355,14 @@ fn main() -> anyhow::Result<()> {
             }
             "reconcile-net" | "reconcile_net" => {
                 let d = state.data.read().await.clone();
+                // NDM can call the hook before the daemon has created its
+                // selected-mode marker. Its own RCI server must stay free.
+                if d.settings.selected_policies()
+                    && platform::is_keenetic()
+                    && std::env::var("TACHYON_NDM_HOOK").as_deref() == Ok("1")
+                {
+                    return net_stack_iptables::queue_policy_refresh();
+                }
                 if d.settings.proxy_mode == "ebpf"
                     && d.settings.ebpf_auto_fallback_tproxy
                     && let Ok(status) = core

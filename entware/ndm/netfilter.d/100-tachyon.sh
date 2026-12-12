@@ -327,7 +327,7 @@ fi
 date +%s >"${LOCK_DIR}/ts" 2>/dev/null || true
 trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 
-if "$PROG" reconcile-net >/dev/null 2>&1; then
+if TACHYON_NDM_HOOK=1 "$PROG" reconcile-net >/dev/null 2>&1; then
     if _partial_flush_detected; then
         rm -f "$FINGERPRINT_FILE" 2>/dev/null || true
     else
@@ -344,7 +344,7 @@ _pass=0
 while [ -f "$PENDING_FLAG" ] && [ "$_pass" -lt 4 ]; do
     rm -f "$PENDING_FLAG" 2>/dev/null || true
     sleep 1
-    if "$PROG" reconcile-net >/dev/null 2>&1; then
+    if TACHYON_NDM_HOOK=1 "$PROG" reconcile-net >/dev/null 2>&1; then
         if _partial_flush_detected; then
             rm -f "$FINGERPRINT_FILE" 2>/dev/null || true
         else

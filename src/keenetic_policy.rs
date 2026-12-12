@@ -136,6 +136,7 @@ struct Discovery {
     error: Option<RciError>,
     ready: bool,
     applied: Option<Scope>,
+    applied_ipv6: Option<bool>,
     last_failure: bool,
 }
 static DISCOVERY: LazyLock<Mutex<Discovery>> = LazyLock::new(|| Mutex::new(Discovery::default()));
@@ -347,10 +348,36 @@ pub async fn applied(s: &GlobalSettings, ok: bool) -> Result<()> {
     let mut d = DISCOVERY.lock().await;
     d.last_failure = !ok;
     if ok {
-        remember_removed(s, &[], true)?;
-        d.applied = s.keenetic_scope.clone();
+        if s.selected_policies() {
+            remember_removed(s, &[], true)?;
+            d.applied = s.keenetic_scope.clone();
+            d.applied_ipv6 = Some(
+                crate::store::resolve_effective_ipv6_state(
+                    s,
+                    crate::store::detect_wan6_runtime_available(),
+                )
+                .is_active(),
+            );
+        } else {
+            d.applied = None;
+            d.applied_ipv6 = None;
+            // A damaged deletion record must not prevent recovery via "all".
+            if let Err(e) = std::fs::remove_file(disabled_path())
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("[tachyon] Cannot clear removed Keenetic policies: {e}");
+            }
+        }
     }
     Ok(())
+}
+
+pub async fn applied_ipv6() -> Option<bool> {
+    DISCOVERY.lock().await.applied_ipv6
+}
+
+pub async fn verified() {
+    DISCOVERY.lock().await.last_failure = false;
 }
 
 pub async fn current() -> Option<Scope> {
