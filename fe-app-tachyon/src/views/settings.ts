@@ -4149,6 +4149,237 @@ function preserveHiddenTabOptions(section) {
   }
 }
 
+function createKeeneticPoliciesOption(section, capabilities) {
+  const option = section.taboption(
+    'network',
+    form.Value,
+    'keenetic_policy_mode',
+    _tr('Политики доступа Keenetic', 'Keenetic connection policies'),
+    _tr(
+      'Назначайте устройства политикам в Keenetic. Выбор действует для новых соединений и DNS на выбранных интерфейсах. Глобальные исключения сохраняют приоритет.',
+      'Assign devices in Keenetic. Selection applies to new connections and DNS on the chosen interfaces. Global exclusions still take priority.',
+    ),
+  );
+  option.retain = true;
+  // The main map compares the single mode value. The selection can change
+  // while the mode remains "selected", so compare both values in save().
+  option.forcewrite = true;
+  const load = option.load;
+  option.load = async function (id) {
+    await capabilities?.loadPlatform?.();
+    return load?.call(this, id);
+  };
+  option.checkDepends = () => Boolean(capabilities?.keeneticPolicies);
+  let editor;
+  option.renderWidget = function (id) {
+    if (!option.checkDepends()) return E('span');
+    const raw = uci.get(UCI_PACKAGE, id, 'keenetic_policy_ids');
+    const stored = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    const chosen = new Set(stored);
+    const savedMode = uci.get(UCI_PACKAGE, id, 'keenetic_policy_mode') || 'all';
+    const mode = E(
+      'select',
+      { class: 'cbi-input-select', 'aria-label': option.title },
+      [
+        E('option', { value: 'all' }, _tr('Все политики', 'All policies')),
+        E(
+          'option',
+          { value: 'selected' },
+          _tr('Только выбранные', 'Selected policies only'),
+        ),
+      ],
+    );
+    mode.value = savedMode === 'selected' ? 'selected' : 'all';
+    const refresh = E(
+      'button',
+      { type: 'button', class: 'cbi-button cbi-button-neutral' },
+      _tr('Обновить', 'Refresh'),
+    );
+    const status = E('div', {
+      role: 'status',
+      style: 'overflow-wrap:anywhere',
+    });
+    const choices = E('div', { style: 'display:grid;gap:.45rem' });
+    const panel = E('div', { style: 'margin-top:.65rem;min-width:0' }, [
+      refresh,
+      status,
+      choices,
+    ]);
+    const busy = _tr(
+      'Получаем политики Keenetic…',
+      'Reading Keenetic policies…',
+    );
+    const unavailable = _tr(
+      'Список недоступен. Проверьте RCI и обновите список.',
+      'Unable to read policies. Check RCI and refresh.',
+    );
+    const selectOne = _tr(
+      'Выберите хотя бы одну политику.',
+      'Select at least one policy.',
+    );
+    let ready = false;
+    let blocked = new Set();
+    function show(data) {
+      ready = data.status === 'ok';
+      const policies = Array.isArray(data.policies) ? data.policies : [];
+      blocked = new Set(data.removed || []);
+      const messages = [];
+      if (!ready) {
+        const errors = {
+          token_required: _tr(
+            'Keenetic требует авторизацию.',
+            'Keenetic requires authentication.',
+          ),
+          access_denied: _tr(
+            'Keenetic отклонил запрос. Проверьте права токена.',
+            'Keenetic rejected the request. Check token permissions.',
+          ),
+          invalid_token_file: _tr(
+            'Не удалось прочитать файл токена.',
+            'Cannot read the token file.',
+          ),
+          invalid_response: _tr(
+            'Keenetic вернул некорректный ответ.',
+            'Invalid response from Keenetic.',
+          ),
+        };
+        messages.push(errors[data.status] || unavailable);
+        if (
+          ['token_required', 'access_denied', 'invalid_token_file'].includes(
+            data.status,
+          )
+        ) {
+          messages.push(
+            _tr(
+              'На роутере по SSH выполните tachyon keenetic-token, затем обновите список.',
+              'Run tachyon keenetic-token over SSH on the router, then refresh.',
+            ),
+          );
+        }
+        if (data.stale)
+          messages.push(
+            _tr(
+              'Предыдущий список доступен только для чтения.',
+              'Showing the previous list in read-only mode.',
+            ),
+          );
+      } else if (!policies.length) {
+        messages.push(
+          _tr('В Keenetic пока нет политик.', 'No policies found in Keenetic.'),
+        );
+      }
+      if (data.apply_failed)
+        messages.push(
+          _tr(
+            'Проверьте правила перехвата. Последнее применение завершилось ошибкой.',
+            'Last apply failed. Check interception rules.',
+          ),
+        );
+      const rows = new Map(policies.map((p) => [p.id, p]));
+      for (const saved of chosen)
+        if (!rows.has(saved)) {
+          rows.set(saved, { id: saved });
+          blocked.add(saved);
+        }
+      if (ready && blocked.size)
+        messages.push(
+          _tr(
+            'Политика исчезла. Сначала сохраните настройки без неё. Затем её можно выбрать заново.',
+            'A policy disappeared. Save without it before selecting it again.',
+          ),
+        );
+      choices.replaceChildren();
+      for (const [key, p] of rows) {
+        const box = E('input', { type: 'checkbox', value: key });
+        box.checked = chosen.has(key);
+        box.disabled = !ready || (blocked.has(key) && !box.checked);
+        box.addEventListener('change', () => {
+          if (box.checked) chosen.add(key);
+          else chosen.delete(key);
+          if (blocked.has(key)) box.disabled = true;
+        });
+        const label = p.description ? p.description + ' · ' + key : key;
+        const row = E(
+          'label',
+          {
+            style:
+              'display:flex;align-items:baseline;gap:.55rem;overflow-wrap:anywhere;flex-wrap:wrap',
+          },
+          [
+            box,
+            E('span', { style: 'flex:1;min-width:6em' }, [
+              document.createTextNode(label),
+            ]),
+          ],
+        );
+        if (data.excluded?.includes(key)) {
+          row.appendChild(
+            E(
+              'small',
+              {},
+              _tr('Есть ручные исключения', 'Manual exclusions apply'),
+            ),
+          );
+        }
+        if (data.applied?.[key]) {
+          row.appendChild(
+            E('code', {}, '0x' + Number(data.applied[key]).toString(16)),
+          );
+        }
+        choices.appendChild(row);
+      }
+      status.textContent = messages.join(' ');
+    }
+    async function read(manual) {
+      if (refresh.disabled) return;
+      ready = false;
+      refresh.disabled = true;
+      status.textContent = busy;
+      choices.replaceChildren();
+      try {
+        const args = ['get_keenetic_policies'];
+        if (manual) args.push('refresh');
+        const result = await fs.exec('/usr/bin/tachyon', args);
+        show(result?.code === 0 ? JSON.parse(result.stdout) : {});
+      } catch {
+        show({});
+      } finally {
+        refresh.disabled = false;
+      }
+    }
+    const change = () => {
+      panel.hidden = mode.value === 'all';
+      if (!panel.hidden) void read(false);
+    };
+    refresh.addEventListener('click', () => read(true));
+    mode.addEventListener('change', change);
+    change();
+    editor = {
+      save() {
+        const selected = mode.value === 'selected';
+        if (selected) {
+          if (!ready) throw new TypeError(status.textContent || unavailable);
+          if (!chosen.size || [...chosen].some((key) => blocked.has(key)))
+            throw new TypeError(status.textContent || selectOne);
+        }
+        if (savedMode !== mode.value)
+          uci.set(UCI_PACKAGE, id, 'keenetic_policy_mode', mode.value);
+        if (
+          selected &&
+          (chosen.size !== stored.length || stored.some((v) => !chosen.has(v)))
+        )
+          uci.set(UCI_PACKAGE, id, 'keenetic_policy_ids', [...chosen]);
+        else if (!selected && stored.length)
+          uci.unset(UCI_PACKAGE, id, 'keenetic_policy_ids');
+      },
+    };
+    return E('div', {}, [mode, panel]);
+  };
+  option.parse = async function () {
+    if (option.checkDepends()) editor?.save();
+  };
+}
+
 function createSettingsContent(section, capabilities) {
   section.tab(
     'navigation',
@@ -5950,6 +6181,8 @@ function createSettingsContent(section, capabilities) {
     }
     return true;
   };
+
+  createKeeneticPoliciesOption(section, capabilities);
 
   const excludedIpsOpt = section.taboption(
     'network',

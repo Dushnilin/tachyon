@@ -1975,6 +1975,27 @@
       }
     },
     {
+      "name": "get_keenetic_policies",
+      "cli_command": "get_keenetic_policies",
+      "category": "diagnostics",
+      "acl": "read",
+      "description": "Discover Keenetic connection policies and check RCI access",
+      "async": false,
+      "timeout_ms": 10000,
+      "params": [
+        {
+          "name": "arg1",
+          "type": "string",
+          "required": false,
+          "description": "refresh to manually retry a previously rejected RCI credential"
+        }
+      ],
+      "returns": {
+        "type": "object",
+        "description": "Policies, active marks, manual exclusion conflicts and access status"
+      }
+    },
+    {
       "name": "get_lite_mode",
       "cli_command": "get_lite_mode",
       "category": "system",
