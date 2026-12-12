@@ -212,39 +212,42 @@ fn verify_dispatch(
     Ok(())
 }
 
-fn verify_dns_targets(nat: &str, store: &RouterStoreData, v6: bool, dual: bool) -> Result<()> {
-    let port = effective_entware_dns_port(store);
-    let (src4, src6) = crate::config_gen::collect_source_aware_dns_cidrs(store, dual);
-    let sources = if v6 { src6.len() } else { src4.len() };
-    let redirects: Vec<_> = nat
-        .lines()
-        .filter(|l| {
-            l.starts_with("-A TACHYON_POLICY_DNS ")
-                && l.contains(" --dport 53 -j REDIRECT --to-ports ")
-        })
-        .collect();
-    for proto in ["tcp", "udp"] {
-        let protocol = format!(" -p {proto} ");
-        let dest = format!(" --to-ports {port}");
-        for lan in collect_managed_lan_ifaces(store) {
-            let iface = format!(" -i {lan} ");
-            ensure!(
-                redirects
-                    .iter()
-                    .any(|l| l.contains(&iface) && l.contains(&protocol) && l.ends_with(&dest)),
-                "Missing {proto} DNS redirect on {lan}"
-            );
+// iptables -S spells out the transport match, masks host bits and may
+// omit a /0 source. Keep ordering: a LAN redirect shadows later sources.
+fn dns_redirects(rules: &str) -> impl Iterator<Item = String> + '_ {
+    rules.lines().filter_map(|line| {
+        let rule = line.strip_prefix("-A TACHYON_POLICY_DNS ")?;
+        if !rule.contains(" -j REDIRECT ") {
+            return None;
         }
-        let src_dest = format!(" --to-ports {}", crate::config_gen::SOURCE_DNS_INBOUND_PORT);
-        ensure!(
-            redirects
-                .iter()
-                .filter(|l| l.contains(" -s ") && l.contains(&protocol) && l.ends_with(&src_dest))
-                .count()
-                == sources,
-            "Missing source-specific {proto} DNS redirect"
-        );
-    }
+        let rule = rule.replace(" -m udp ", " ").replace(" -m tcp ", " ");
+        if let Some((src, rest)) = rule.strip_prefix("-s ").and_then(|s| s.split_once(' '))
+            && let Some(net) = crate::store::mask_cidr(src)
+        {
+            if net.ends_with("/0") {
+                return Some(rest.to_owned());
+            }
+            return Some(format!("-s {net} {rest}"));
+        }
+        Some(rule)
+    })
+}
+
+fn verify_dns_targets(nat: &str, store: &RouterStoreData, v6: bool, dual: bool) -> Result<()> {
+    let mut desired = String::new();
+    append_dns_redirects(
+        &mut desired,
+        "TACHYON_POLICY_DNS",
+        store,
+        &collect_managed_lan_ifaces(store),
+        v6,
+        dual,
+        effective_entware_dns_port(store),
+    );
+    ensure!(
+        dns_redirects(nat).eq(dns_redirects(&desired)),
+        "Missing or out-of-date Keenetic DNS redirects"
+    );
     Ok(())
 }
 
@@ -588,6 +591,42 @@ mod tests {
         let empty = rules.replace("-A TACHYON_POLICY_FWD -j REJECT", "");
         verify_dispatch(&empty, &d, "TACHYON_FORWARD", "TACHYON_POLICY_FWD", false).unwrap();
         assert!(verify_leak_guard(&empty).is_err());
+    }
+
+    #[test]
+    fn dns_redirects_must_match_sources_and_precede_the_lan_fallback() {
+        let mut d = sample();
+        d.sections.push(crate::store::RoutingSection {
+            action: "dns".into(),
+            enabled: true,
+            dns_use_wan: true,
+            source_ip_cidr: vec!["192.0.2.45/32".into(), "2001:db8::45/64".into()],
+            ..Default::default()
+        });
+        let (v4, v6) = compile_iptables_tproxy_ruleset(&d, true, 1053);
+        for (v6, rules, src, canonical, other) in [
+            (false, v4, "192.0.2.45/32", "192.0.2.45", "192.0.2.46/32"),
+            (
+                true,
+                v6.unwrap(),
+                "2001:db8::45/64",
+                "2001:db8::/64",
+                "2001:db8:1::/64",
+            ),
+        ] {
+            let live = rules
+                .replace(src, canonical)
+                .replace("-p udp --dport", "-p udp -m udp --dport")
+                .replace("-p tcp --dport", "-p tcp -m tcp --dport");
+            let verify = |s: &str| verify_dns_targets(s, &d, v6, true);
+            verify(&live).unwrap();
+            let source = format!("-A TACHYON_POLICY_DNS -s {canonical} -p udp ");
+            let line = live.lines().find(|l| l.starts_with(&source)).unwrap();
+            let stale = live.replace(line, &line.replace(canonical, other));
+            assert!(verify(&stale).is_err());
+            let shadowed = format!("{}\n{line}", live.replace(line, ""));
+            assert!(verify(&shadowed).is_err());
+        }
     }
 
     #[test]

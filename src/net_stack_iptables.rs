@@ -856,7 +856,18 @@ fn append_dns_nat_chain(
     }
 
     append_excl_src_returns(out, chain, ipv6, has_excl_mac, store, caps);
+    append_dns_redirects(out, chain, store, lan_ifaces, ipv6, ipv6_active, dns_port);
+}
 
+fn append_dns_redirects(
+    out: &mut String,
+    chain: &str,
+    store: &RouterStoreData,
+    lan_ifaces: &[String],
+    ipv6: bool,
+    ipv6_active: bool,
+    dns_port: u16,
+) {
     let (src_v4, src_v6) = crate::config_gen::collect_source_aware_dns_cidrs(store, ipv6_active);
     let src_cidrs = if ipv6 { &src_v6 } else { &src_v4 };
     let src_port = crate::config_gen::SOURCE_DNS_INBOUND_PORT;
