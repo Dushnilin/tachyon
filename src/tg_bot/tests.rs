@@ -4,6 +4,20 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 static TEST_DIR_SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
+static CB_TOKENS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_and_reset_cb_tokens_for_test() -> std::sync::MutexGuard<'static, ()> {
+    let guard = CB_TOKENS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut store = callback_token_store()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    store.map.clear();
+    store.rev.clear();
+    store.order.clear();
+    guard
+}
 
 fn prompt_test_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -156,6 +170,7 @@ fn test_escape_html_escapes_special_chars() {
 
 #[test]
 fn test_cb_btn_direct_and_tokenized_with_cap_512() {
+    let _cb_lock = lock_and_reset_cb_tokens_for_test();
     // 60 bytes goes verbatim
     let exact_60 = "a".repeat(60);
     let btn_60 = cb_btn("Exact60", &exact_60);
@@ -3830,6 +3845,7 @@ fn test_outbox_quiet_hours_critical_bypass_flag() {
 
 #[test]
 fn test_cb_btn_lru_refreshes_popular_token() {
+    let _cb_lock = lock_and_reset_cb_tokens_for_test();
     let prefix = format!(
         "lru_cb_test_{}_{}_",
         std::process::id(),

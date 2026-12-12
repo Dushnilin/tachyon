@@ -3768,19 +3768,36 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
             { style: 'margin:0 0 6px 0;white-space:pre-wrap;font-size:11px;' },
             pacCode,
           ),
-          E(
-            'button',
-            {
-              class: 'btn cbi-button cbi-button-neutral',
-              type: 'button',
-              style: 'padding:2px 8px;font-size:11px;',
-              click: (ev) => {
-                ev.preventDefault();
-                copyText(pacCode);
+          E('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;' }, [
+            E(
+              'button',
+              {
+                class: 'btn cbi-button cbi-button-neutral',
+                type: 'button',
+                style: 'padding:2px 8px;font-size:11px;',
+                click: (ev) => {
+                  ev.preventDefault();
+                  copyText(pacCode);
+                },
               },
-            },
-            _('Copy PAC snippet'),
-          ),
+              _('Copy PAC snippet'),
+            ),
+            E(
+              'button',
+              {
+                class: 'btn cbi-button cbi-button-neutral',
+                type: 'button',
+                style: 'padding:2px 8px;font-size:11px;',
+                click: (ev) => {
+                  ev.preventDefault();
+                  copyText(
+                    `data:application/x-ns-proxy-autoconfig;charset=utf-8,${encodeURIComponent(pacCode)}`,
+                  );
+                },
+              },
+              _('Copy PAC URL'),
+            ),
+          ]),
         ],
       ),
     );
@@ -3810,6 +3827,7 @@ const MULTI_USER_SERVER_PROTOCOLS = new Set([
   'socks',
   'mixed',
   'naive',
+  'mieru',
   'tewfai',
   'wdtt',
   'awg',
@@ -6949,6 +6967,18 @@ function createServerContent(section, options = {}) {
   o.placeholder = '443, 2000-2010';
   o.validate = validateListenPort;
   addPortProtocolDepends(o, true);
+  o.write = function (sectionId, formvalue) {
+    const raw = `${formvalue ?? ''}`.trim();
+    const protocol = getCurrentOptionValue(
+      sectionId,
+      'protocol',
+      getProtocol(sectionId),
+    );
+    if (protocol === 'mieru' && /^[0-9]+$/.test(raw)) {
+      uci.unset(UCI_PACKAGE, sectionId, 'listen_port_range');
+    }
+    return uci.set(UCI_PACKAGE, sectionId, 'listen_port', raw);
+  };
 
   o = section.option(
     form.Value,
