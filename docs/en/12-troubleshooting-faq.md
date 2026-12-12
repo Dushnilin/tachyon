@@ -28,6 +28,29 @@ If traffic stops forwarding or fails after configuration changes, run these base
 
 ## Common Issues and Resolutions
 
+### KeeneticOS RCI Access Tokens
+
+KeeneticOS 5.2 deprecates unauthenticated loopback RCI requests. If the router logs
+`obsoleted unauthenticated loopback RCI access will be removed soon` during device
+discovery, create a dedicated access token under **Management -> Users and Access
+-> Access Tokens** as described in the [official Keenetic documentation](https://support.keenetic.ua/start/kn-1112/en/145107-access-tokens.html).
+
+On the router, store only the token value in `/opt/etc/tachyon-rci.token`, using
+a local editor or another secure file transfer method. Make the file owned by
+the Tachyon service account (normally `root`) with permissions `0600`. Do not
+paste the token into shell commands, logs, reports, or chat. Keep it outside
+`/opt/etc/tachyon/` so configuration exports and snapshots do not include it.
+
+Tachyon reads this file for each RCI request and sends the `X-NDMA-TKN` header to
+`127.0.0.1:79` for firmware metadata, LAN devices, and interfaces. Replacing the
+file takes effect on the next request; existing UI caches may take time to refresh.
+Tokens are never created or revoked automatically. If a token is revoked, replace
+the file with a new token. An unreadable, empty, oversized (over 1024 bytes), or
+malformed file stops the request; an authentication denial never retries anonymously.
+With no token file, older firmware retains its existing unauthenticated behavior.
+Removing the file restores that behavior; on firmware requiring tokens, RCI data
+will remain unavailable until a valid token is installed.
+
 ### 1. A Section Is Quarantined (`quarantined_sections`)
 
 When compiling runtime configs, `tachyon-core` validates every outbound node and rule set. If one section contains an invalid URL or malformed parameter, it is quarantined (`/var/run/tachyon/section-errors.json`) so **all other healthy sections keep running uninterrupted**.

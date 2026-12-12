@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const RCI_DEFAULT_PORT: u16 = 79;
+// Keep credentials outside Tachyon's exported configuration directory.
+const RCI_TOKEN_FILE: &str = "/opt/etc/tachyon-rci.token";
+const RCI_MAX_TOKEN_BYTES: usize = 1024;
 const RCI_TIMEOUT: Duration = Duration::from_millis(1500);
 const RCI_MAX_HEADER_BYTES: usize = 16 * 1024;
 const RCI_MAX_BODY_BYTES: usize = 512 * 1024;
@@ -315,12 +319,46 @@ fn inspect_expected_total_len(buf: &[u8]) -> Option<Result<Option<usize>, ()>> {
     Some(Ok(None))
 }
 
-async fn fetch_rci_get_from(addr: SocketAddr, path: &str) -> Option<String> {
+async fn read_rci_token(path: &Path) -> Result<Option<String>, ()> {
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let mut bytes = Vec::new();
+    file.take((RCI_MAX_TOKEN_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| ())?;
+    if bytes.len() > RCI_MAX_TOKEN_BYTES {
+        return Err(());
+    }
+    let token = std::str::from_utf8(&bytes).map_err(|_| ())?.trim();
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(());
+    }
+    Ok(Some(token.to_owned()))
+}
+
+async fn fetch_rci_get_with_token_file(
+    addr: SocketAddr,
+    path: &str,
+    token_file: &Path,
+) -> Option<String> {
+    // A configured but unreadable/invalid token must never downgrade to anonymous access.
+    let token = read_rci_token(token_file).await.ok()?;
+    fetch_rci_get_from(addr, path, token.as_deref()).await
+}
+
+async fn fetch_rci_get_from(addr: SocketAddr, path: &str, token: Option<&str>) -> Option<String> {
     let max_wire_bytes = RCI_MAX_HEADER_BYTES + RCI_MAX_BODY_BYTES + 4;
     let fut = async move {
         let mut stream = TcpStream::connect(addr).await.ok()?;
+        let auth = token
+            .map(|token| format!("X-NDMA-TKN: {token}\r\n"))
+            .unwrap_or_default();
         let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n{auth}Connection: close\r\n\r\n",
             addr
         );
         stream.write_all(req.as_bytes()).await.ok()?;
@@ -368,13 +406,24 @@ fn rci_default_addr() -> SocketAddr {
 
 /// Query Keenetic local RCI `/rci/show/version`.
 pub async fn fetch_rci_version() -> Option<KeeneticVersionInfo> {
-    let raw = fetch_rci_get_from(rci_default_addr(), "/rci/show/version").await?;
+    let raw = fetch_rci_get_with_token_file(
+        rci_default_addr(),
+        "/rci/show/version",
+        Path::new(RCI_TOKEN_FILE),
+    )
+    .await?;
     parse_rci_version_json(&raw)
 }
 
 /// Query Keenetic local RCI `/rci/show/ip/hotspot`.
 pub async fn fetch_rci_hotspot_devices() -> Vec<KeeneticHostEntry> {
-    match fetch_rci_get_from(rci_default_addr(), "/rci/show/ip/hotspot").await {
+    match fetch_rci_get_with_token_file(
+        rci_default_addr(),
+        "/rci/show/ip/hotspot",
+        Path::new(RCI_TOKEN_FILE),
+    )
+    .await
+    {
         Some(raw) => parse_rci_hotspot_json(&raw),
         None => Vec::new(),
     }
@@ -382,7 +431,13 @@ pub async fn fetch_rci_hotspot_devices() -> Vec<KeeneticHostEntry> {
 
 /// Query Keenetic local RCI `/rci/show/interface`.
 pub async fn fetch_rci_interfaces() -> Vec<String> {
-    match fetch_rci_get_from(rci_default_addr(), "/rci/show/interface").await {
+    match fetch_rci_get_with_token_file(
+        rci_default_addr(),
+        "/rci/show/interface",
+        Path::new(RCI_TOKEN_FILE),
+    )
+    .await
+    {
         Some(raw) => parse_rci_interfaces_json(&raw),
         None => Vec::new(),
     }
@@ -392,6 +447,123 @@ pub async fn fetch_rci_interfaces() -> Vec<String> {
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    fn token_test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("tachyon-rci-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn test_rci_token_file_validation_fails_closed() {
+        let dir = token_test_dir("validation");
+        let path = dir.join("token");
+        assert_eq!(read_rci_token(&path).await, Ok(None));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        for value in [
+            Vec::new(),
+            b" \r\n".to_vec(),
+            b"fake\r\nInjected: header".to_vec(),
+            b"two words".to_vec(),
+            vec![0xff],
+            vec![b'a'; RCI_MAX_TOKEN_BYTES + 1],
+        ] {
+            tokio::fs::write(&path, value).await.unwrap();
+            assert!(read_rci_token(&path).await.is_err());
+            assert!(
+                fetch_rci_get_with_token_file(addr, "/rci/show/version", &path)
+                    .await
+                    .is_none()
+            );
+        }
+        // A directory cannot be read as a token, even when tests run as root.
+        assert!(
+            fetch_rci_get_with_token_file(addr, "/rci/show/version", &dir)
+                .await
+                .is_none()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_rci_token_file_on_wire_rotation_legacy_and_denial() {
+        let dir = token_test_dir("wire");
+        let path = dir.join("token");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for (endpoint, expected_token, status) in [
+                ("/rci/show/version", None, "200 OK"),
+                ("/rci/show/version", Some("fake-token-one"), "200 OK"),
+                ("/rci/show/ip/hotspot", Some("fake-token-two"), "200 OK"),
+                (
+                    "/rci/show/interface",
+                    Some("fake-token-two"),
+                    "403 Forbidden",
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).await.unwrap();
+                    request.push(byte[0]);
+                    assert!(request.len() < 4096);
+                }
+                let request = String::from_utf8(request).unwrap();
+                assert!(request.starts_with(&format!("GET {endpoint} HTTP/1.1\r\n")));
+                let headers: Vec<_> = request
+                    .lines()
+                    .filter(|line| line.starts_with("X-NDMA-TKN:"))
+                    .collect();
+                let expected = expected_token.map(|token| format!("X-NDMA-TKN: {token}"));
+                assert_eq!(
+                    headers,
+                    expected.iter().map(String::as_str).collect::<Vec<_>>()
+                );
+                stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await.unwrap();
+            }
+            // A rejected credential must not trigger an anonymous retry.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        assert_eq!(
+            fetch_rci_get_with_token_file(addr, "/rci/show/version", &path)
+                .await
+                .as_deref(),
+            Some("{}")
+        );
+        tokio::fs::write(&path, "fake-token-one\r\n").await.unwrap();
+        assert_eq!(
+            fetch_rci_get_with_token_file(addr, "/rci/show/version", &path)
+                .await
+                .as_deref(),
+            Some("{}")
+        );
+        tokio::fs::write(&path, "fake-token-two\n").await.unwrap();
+        assert_eq!(
+            fetch_rci_get_with_token_file(addr, "/rci/show/ip/hotspot", &path)
+                .await
+                .as_deref(),
+            Some("{}")
+        );
+        assert!(
+            fetch_rci_get_with_token_file(addr, "/rci/show/interface", &path)
+                .await
+                .is_none()
+        );
+        server.await.unwrap();
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
 
     #[test]
     fn test_parse_rci_version_json_real_payload() {
@@ -541,18 +713,18 @@ mod tests {
             }
         });
 
-        let raw1 = fetch_rci_get_from(addr, "/rci/show/version")
+        let raw1 = fetch_rci_get_from(addr, "/rci/show/version", None)
             .await
             .expect("first response");
         let ver = parse_rci_version_json(&raw1).expect("parsed version");
         assert_eq!(ver.model, "Peak (KN-2710)");
 
-        let raw2 = fetch_rci_get_from(addr, "/rci/show/interface")
+        let raw2 = fetch_rci_get_from(addr, "/rci/show/interface", None)
             .await
             .expect("chunked response");
         assert_eq!(parse_rci_interfaces_json(&raw2), vec!["Bridge0"]);
 
-        let raw3 = fetch_rci_get_from(addr, "/rci/show/huge").await;
+        let raw3 = fetch_rci_get_from(addr, "/rci/show/huge", None).await;
         assert!(raw3.is_none());
 
         server.await.unwrap();
