@@ -54,6 +54,22 @@ describe('runTachyonCoreCheck', () => {
     expect(lastCall?.state).toBe('success');
   });
 
+  it('warns about a separate init script without claiming a startup failure', async () => {
+    mocks.checkTachyonCore.mockResolvedValue({
+      success: true,
+      data: { ...healthy, tachyon_core_autostart_disabled: 0 },
+    });
+    await runTachyonCoreCheck();
+    const result = mocks.updateCheckStore.mock.calls.slice(-1)[0]?.[0];
+    expect(result.state).toBe('warning');
+    expect(result.items).toContainEqual(
+      expect.objectContaining({
+        state: 'warning',
+        value: expect.stringContaining('init.d'),
+      }),
+    );
+  });
+
   it('throws when Tachyon Core process is not running', async () => {
     mocks.checkTachyonCore.mockResolvedValue({
       success: true,

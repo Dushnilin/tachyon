@@ -5,6 +5,7 @@ import { getDashboardSections } from '../../../methods/custom/getDashboardSectio
 import { store, type IDiagnosticsChecksItem } from '../../../services';
 import { updateCheckStore } from './updateCheckStore';
 import { getMeta } from '../helpers/getMeta';
+import { tr } from '../../../helpers/i18n';
 
 const PROXY_ACTIONS = new Set([
   'connection',
@@ -38,6 +39,24 @@ export async function runFakeIPCheck() {
   });
 
   const routerFakeIPResponse = await TachyonShellMethods.checkFakeIP();
+  if (
+    routerFakeIPResponse.success &&
+    routerFakeIPResponse.data.fakeip_enabled === false
+  ) {
+    updateCheckStore({
+      order,
+      code,
+      title,
+      description: tr(
+        'FakeIP отключён в настройках',
+        'FakeIP disabled in settings',
+      ),
+      state: 'skipped',
+      items: [],
+    });
+    return;
+  }
+
   const checkFakeIPResponse = await RemoteFakeIPMethods.getFakeIpCheck();
   const checkIPResponse = await RemoteFakeIPMethods.getIpCheck();
   const browserFakeIPCheckUnavailable = !checkFakeIPResponse.success;
