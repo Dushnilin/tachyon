@@ -2716,6 +2716,7 @@ impl CoreManager {
     async fn prepare_and_write_validated_core_config(
         &self,
         store_snapshot: &crate::store::RouterStoreData,
+        wan6_available: bool,
         initial_cfg: Value,
         seed_errors: BTreeMap<String, String>,
         reject_safe_minimal: bool,
@@ -2800,7 +2801,14 @@ impl CoreManager {
         };
 
         crate::keenetic_policy::validate(store_snapshot)?;
-        crate::keenetic_policy::validate_listeners(&store_snapshot.settings, &prepared_cfg)?;
+        let ipv6_active =
+            crate::store::resolve_effective_ipv6_state(&store_snapshot.settings, wan6_available)
+                .is_active();
+        crate::keenetic_policy::validate_listeners(
+            &store_snapshot.settings,
+            &prepared_cfg,
+            ipv6_active,
+        )?;
         Self::ensure_no_safe_minimal_downgrade(&quarantined, reject_safe_minimal)?;
         Self::write_section_errors(&quarantined);
         if !quarantined.is_empty() {
@@ -3046,6 +3054,7 @@ impl CoreManager {
         let (cfg_path, mut prepared_cfg, mut quarantined) = match boxed_fut(|| {
             self.prepare_and_write_validated_core_config(
                 &store_snapshot,
+                startup_wan6.wan6_available,
                 cfg_val,
                 seed_errors,
                 false,
@@ -3374,6 +3383,7 @@ impl CoreManager {
             if let Ok((re_cfg_path, re_prepared_cfg, re_quarantined)) = boxed_fut(|| {
                 self.prepare_and_write_validated_core_config(
                     &store_snapshot,
+                    post_net_wan6.wan6_available,
                     re_cfg_val,
                     re_seed_errors,
                     false,
@@ -3921,6 +3931,7 @@ impl CoreManager {
         let (cfg_path_buf, prepared_cfg, quarantined) = boxed_fut(|| {
             self.prepare_and_write_validated_core_config(
                 &store_snapshot,
+                reload_wan6.wan6_available,
                 cfg_val,
                 seed_errors,
                 reject_safe_minimal,

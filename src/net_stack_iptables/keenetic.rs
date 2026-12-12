@@ -741,12 +741,38 @@ mod tests {
                 "{v4}"
             );
         }
-        d.settings.dont_touch_dhcp = true;
-        assert!(
-            !compile_iptables_tproxy_ruleset(&d, false, 1053)
-                .0
-                .contains(" -j REDIRECT")
-        );
+    }
+
+    #[test]
+    fn external_dns_leaves_tproxy_only_for_active_redirects() {
+        let mut d = sample();
+        let mut caps = EntwareNetCaps::full_for_preview();
+        for (untouched, redirect, port) in [
+            (false, true, 1053),
+            (true, true, 1053),
+            (false, false, 1053),
+            (false, true, 0),
+        ] {
+            d.settings.dont_touch_dhcp = untouched;
+            caps.has_redirect = redirect;
+            let (v4, v6) = compile_iptables_tproxy_ruleset_with_caps(&d, true, port, &caps);
+            let active = !untouched && redirect && port != 0;
+            for rules in [v4, v6.unwrap()] {
+                for proto in ["tcp", "udp"] {
+                    assert_eq!(
+                        rules.contains(&format!(
+                            "-A TACHYON_TPROXY ! -i lo -p {proto} --dport 53 -j RETURN"
+                        )),
+                        active
+                    );
+                    assert_eq!(
+                        rules.contains(&format!("-p {proto} --dport 53 -j REDIRECT")),
+                        active
+                    );
+                }
+                assert!(rules.contains("-A TACHYON_TPROXY -p tcp -m socket -j TACHYON_DIVERT"));
+            }
+        }
     }
 
     #[test]

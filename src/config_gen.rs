@@ -18127,6 +18127,7 @@ pub(crate) fn resolve_section_selector_members_and_default(
 pub(crate) fn resolve_dns_inbound_bind(
     platform: crate::platform::PlatformKind,
     settings: &GlobalSettings,
+    ipv6_active: bool,
 ) -> (&'static str, u16) {
     if platform.is_entware() {
         if settings
@@ -18141,7 +18142,8 @@ pub(crate) fn resolve_dns_inbound_bind(
             } else {
                 1053
             };
-            ("0.0.0.0", port)
+            let dual = ipv6_active && platform.is_keenetic() && settings.selected_policies();
+            (if dual { "::" } else { "0.0.0.0" }, port)
         }
     } else {
         ("127.0.0.42", 53)
@@ -18508,9 +18510,12 @@ fn compile_core_config_with_rt_dir(
         }
     }
 
-    // Dedicated DNS inbound (`127.0.0.42:53` on OpenWrt; `0.0.0.0:<port>` on Entware)
-    let (dns_in_listen, dns_in_port) =
-        resolve_dns_inbound_bind(crate::platform::detect_platform(), &store.settings);
+    // Keep the Entware listener and both address families of REDIRECT in sync.
+    let (dns_in_listen, dns_in_port) = resolve_dns_inbound_bind(
+        crate::platform::detect_platform(),
+        &store.settings,
+        ipv6_active,
+    );
     inbounds.push(json!({
         "type": "direct",
         "tag": "dns-in",
@@ -22152,7 +22157,7 @@ fn compile_core_config_with_rt_dir(
             "detour": http_detour
         }]);
     }
-    crate::keenetic_policy::validate_listeners(&store.settings, &root_cfg)?;
+    crate::keenetic_policy::validate_listeners(&store.settings, &root_cfg, ipv6_active)?;
     Ok(root_cfg)
 }
 
@@ -22513,8 +22518,11 @@ pub fn compile_safe_minimal_core_config_with_wan6(
             "udp_fragment": true
         }),
     };
-    let (dns_in_listen, dns_in_port) =
-        resolve_dns_inbound_bind(crate::platform::detect_platform(), &store.settings);
+    let (dns_in_listen, dns_in_port) = resolve_dns_inbound_bind(
+        crate::platform::detect_platform(),
+        &store.settings,
+        ipv6_active,
+    );
     let dns_inbound = json!({
         "type": "direct",
         "tag": "dns-in",
@@ -41178,23 +41186,45 @@ proxies:
     fn test_resolve_dns_inbound_bind_openwrt_and_entware_modes() {
         let mut settings = GlobalSettings::default();
         assert_eq!(
-            resolve_dns_inbound_bind(crate::platform::PlatformKind::OpenWrt, &settings),
+            resolve_dns_inbound_bind(crate::platform::PlatformKind::OpenWrt, &settings, true),
             ("127.0.0.42", 53)
         );
         settings.entware_dns_mode = "redirect".to_string();
         settings.entware_dns_port = 1053;
         assert_eq!(
-            resolve_dns_inbound_bind(crate::platform::PlatformKind::KeeneticEntware, &settings),
+            resolve_dns_inbound_bind(
+                crate::platform::PlatformKind::KeeneticEntware,
+                &settings,
+                true
+            ),
+            ("0.0.0.0", 1053)
+        );
+        settings.keenetic_policy_mode = "selected".into();
+        let keenetic = crate::platform::PlatformKind::KeeneticEntware;
+        assert_eq!(
+            resolve_dns_inbound_bind(keenetic, &settings, true),
+            ("::", 1053)
+        );
+        assert_eq!(
+            resolve_dns_inbound_bind(keenetic, &settings, false),
             ("0.0.0.0", 1053)
         );
         settings.entware_dns_port = 5353;
         assert_eq!(
-            resolve_dns_inbound_bind(crate::platform::PlatformKind::MerlinEntware, &settings),
+            resolve_dns_inbound_bind(
+                crate::platform::PlatformKind::MerlinEntware,
+                &settings,
+                true
+            ),
             ("0.0.0.0", 5353)
         );
         settings.entware_dns_mode = "override".to_string();
         assert_eq!(
-            resolve_dns_inbound_bind(crate::platform::PlatformKind::KeeneticEntware, &settings),
+            resolve_dns_inbound_bind(
+                crate::platform::PlatformKind::KeeneticEntware,
+                &settings,
+                true
+            ),
             ("0.0.0.0", 53)
         );
     }

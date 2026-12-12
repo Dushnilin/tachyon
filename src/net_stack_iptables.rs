@@ -792,6 +792,17 @@ fn append_direct_exclusions(out: &mut String, chain: &str, store: &RouterStoreDa
     }
 }
 
+fn dns_redirect_active(store: &RouterStoreData, dns_port: u16, caps: &EntwareNetCaps) -> bool {
+    !store.settings.dont_touch_dhcp
+        && !store
+            .settings
+            .entware_dns_mode
+            .trim()
+            .eq_ignore_ascii_case("override")
+        && dns_port != 0
+        && caps.has_redirect
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_dns_nat_chain(
     out: &mut String,
@@ -804,12 +815,7 @@ fn append_dns_nat_chain(
     has_excl_mac: bool,
     caps: &EntwareNetCaps,
 ) {
-    let override_mode = store
-        .settings
-        .entware_dns_mode
-        .trim()
-        .eq_ignore_ascii_case("override");
-    if store.settings.dont_touch_dhcp || override_mode || dns_port == 0 || !caps.has_redirect {
+    if !dns_redirect_active(store, dns_port, caps) {
         return;
     }
 
@@ -1446,19 +1452,19 @@ fn compile_tproxy_family_ruleset(
         );
     }
 
-    if selected {
+    if selected && dns_redirect_active(store, dns_port, caps) {
         for proto in ["tcp", "udp"] {
             let _ = writeln!(
                 out,
                 "-A {target_pre_chain} ! -i lo -p {proto} --dport 53 -j RETURN"
             );
         }
-        if caps.has_socket_match {
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -p tcp -m socket -j TACHYON_DIVERT"
-            );
-        }
+    }
+    if selected && caps.has_socket_match {
+        let _ = writeln!(
+            out,
+            "-A {target_pre_chain} -p tcp -m socket -j TACHYON_DIVERT"
+        );
     }
 
     // FPTN server endpoints, NTP, TorrServer ports

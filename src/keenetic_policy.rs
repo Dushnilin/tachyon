@@ -38,7 +38,7 @@ pub fn validate(store: &RouterStoreData) -> Result<()> {
 
 // Check the effective listeners, including both legacy and v1 overlays.
 // Redirecting only selected DNS clients requires the firmware to keep :53.
-pub fn validate_listeners(s: &GlobalSettings, config: &Value) -> Result<()> {
+pub fn validate_listeners(s: &GlobalSettings, config: &Value, ipv6_active: bool) -> Result<()> {
     if !s.selected_policies() {
         return Ok(());
     }
@@ -53,7 +53,13 @@ pub fn validate_listeners(s: &GlobalSettings, config: &Value) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("Cannot verify DNS listeners in the core overlay"))?;
         &overlay
     };
-    let expected = crate::config_gen::resolve_dns_inbound_bind(PlatformKind::KeeneticEntware, s).1;
+    let (addr, expected) =
+        crate::config_gen::resolve_dns_inbound_bind(PlatformKind::KeeneticEntware, s, ipv6_active);
+    let endpoint = if ipv6_active {
+        format!("[::]:{expected}")
+    } else {
+        format!("{addr}:{expected}")
+    };
     let mut found = false;
     for inbound in effective
         .get("listeners")
@@ -73,9 +79,7 @@ pub fn validate_listeners(s: &GlobalSettings, config: &Value) -> Result<()> {
         );
         if crate::yaml_codec::extract_inbound_tag(inbound) == "dns-in" {
             ensure!(
-                !found
-                    && port == Some(expected)
-                    && (listen == "0.0.0.0" || listen == format!("0.0.0.0:{expected}")),
+                !found && port == Some(expected) && (listen == addr || listen == endpoint),
                 "Keenetic DNS listener does not match the configured redirect"
             );
             found = true;
@@ -104,7 +108,7 @@ fn validate_for(store: &RouterStoreData, platform: PlatformKind, fw: FirewallKin
     );
     ensure!(
         s.entware_dns_mode.eq_ignore_ascii_case("redirect")
-            && crate::config_gen::resolve_dns_inbound_bind(platform, s).1 != 53,
+            && crate::config_gen::resolve_dns_inbound_bind(platform, s, false).1 != 53,
         "Selected policies require Entware DNS redirect on a port other than 53 (or disable DNS interception and keep port 53 free)"
     );
     let managed = crate::net_stack::collect_managed_lan_ifaces(store);
@@ -484,7 +488,14 @@ mod tests {
         let mut s = candidate().settings;
         s.entware_dns_port = 1053;
         let cfg = json!({"inbounds":[{"tag":"dns-in","listen":"0.0.0.0","listen_port":1053}]});
-        assert!(validate_listeners(&s, &cfg).is_ok());
+        assert!(validate_listeners(&s, &cfg, false).is_ok());
+        assert!(validate_listeners(&s, &cfg, true).is_err());
+        let dual = json!({"inbounds":[{"tag":"dns-in","listen":"::","listen_port":1053}]});
+        assert!(validate_listeners(&s, &dual, true).is_ok());
+        assert!(validate_listeners(&s, &dual, false).is_err());
+        let v1 = json!({"listeners":[{"id":"dns-in","listen":"[::]:1053"}]});
+        assert!(validate_listeners(&s, &v1, true).is_ok());
+        assert!(validate_listeners(&s, &v1, false).is_err());
         let path = std::env::temp_dir().join(format!(
             "tachyon-policy-overlay-{}.json",
             std::process::id()
@@ -496,10 +507,12 @@ mod tests {
             json!({"listeners":[{"id":"extra","listen":"[::]:53"}]}),
         ] {
             std::fs::write(&path, overlay.to_string()).unwrap();
-            assert!(validate_listeners(&s, &cfg).is_err());
+            assert!(validate_listeners(&s, &cfg, false).is_err());
+            assert!(validate_listeners(&s, &dual, true).is_err());
         }
         std::fs::write(&path, "{}").unwrap();
-        assert!(validate_listeners(&s, &cfg).is_ok());
+        assert!(validate_listeners(&s, &cfg, false).is_ok());
+        assert!(validate_listeners(&s, &dual, true).is_ok());
         std::fs::remove_file(path).unwrap();
     }
     #[test]
