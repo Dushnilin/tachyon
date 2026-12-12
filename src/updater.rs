@@ -6654,6 +6654,19 @@ pub(crate) async fn sync_missing_remote_plain_lists(
     }
 }
 
+fn report_list_apply(mut report: Value, apply: anyhow::Result<()>) -> Value {
+    if apply.is_err() {
+        // Core errors may include private URLs or configuration details.
+        report["ok"] = json!(false);
+        report["result"]["apply_failed"] = json!(true);
+        let summary = report["result"]["message"].as_str().unwrap_or_default();
+        report["result"]["message"] = json!(format!(
+            "Не удалось применить изменения списков в Tachyon Core. {summary}"
+        ));
+    }
+    report
+}
+
 async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
     let low_ram = {
         #[cfg(target_os = "linux")]
@@ -6793,9 +6806,11 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             last_error = outcome.last_error.clone();
         }
     }
-    if any_changed && !core.is_manually_stopped() {
-        let _ = core.apply_or_reload().await;
-    }
+    let apply = if any_changed && !core.is_manually_stopped() {
+        core.apply_or_reload().await
+    } else {
+        Ok(())
+    };
     let synced_total = downloaded_fresh + unchanged_count + not_modified_count + kept_cached;
     let cnt = if synced_total > 0 {
         synced_total
@@ -6840,8 +6855,8 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             }
         });
     }
-    if failed_count > 0 {
-        return json!({
+    let report = if failed_count > 0 {
+        json!({
             "ok": true,
             "result": {
                 "lists_count": cnt,
@@ -6856,22 +6871,24 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
                 "rulesets_dir": rulesets_dir.to_string_lossy(),
                 "message": format!("Обновлено списков: {downloaded_fresh}, без изменений: {}, из кеша: {kept_cached}, ошибок загрузки: {failed_count}", unchanged_count + not_modified_count)
             }
-        });
-    }
-    json!({
-        "ok": true,
-        "result": {
-            "lists_count": cnt,
-            "downloaded_count": downloaded_fresh,
-            "not_modified": not_modified_count,
-            "unchanged": unchanged_count,
-            "cached_count": kept_cached,
-            "failed_count": 0,
-            "changed": any_changed,
-            "rulesets_dir": rulesets_dir.to_string_lossy(),
-            "message": format!("Списки проверены: обновлено {downloaded_fresh}, без изменений {}", unchanged_count + not_modified_count)
-        }
-    })
+        })
+    } else {
+        json!({
+            "ok": true,
+            "result": {
+                "lists_count": cnt,
+                "downloaded_count": downloaded_fresh,
+                "not_modified": not_modified_count,
+                "unchanged": unchanged_count,
+                "cached_count": kept_cached,
+                "failed_count": 0,
+                "changed": any_changed,
+                "rulesets_dir": rulesets_dir.to_string_lossy(),
+                "message": format!("Списки проверены: обновлено {downloaded_fresh}, без изменений {}", unchanged_count + not_modified_count)
+            }
+        })
+    };
+    report_list_apply(report, apply)
 }
 
 pub async fn start_list_update_async(core: &Arc<CoreManager>) -> Value {
@@ -8022,6 +8039,24 @@ pub async fn safe_update_rollback(state: &Arc<store::AppState>, core: &Arc<CoreM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_update_reports_apply_failure_without_leaking_core_error() {
+        for partial in [false, true] {
+            let report = json!({"ok": true, "result": {
+                "message": "download summary", "partial": partial, "downloaded_count": 2
+            }});
+            assert_eq!(report_list_apply(report.clone(), Ok(())), report);
+            let failed = report_list_apply(report, Err(anyhow::anyhow!("private-url")));
+            assert_eq!(failed["ok"], false);
+            assert_eq!(failed["result"]["apply_failed"], true);
+            assert_eq!(failed["result"]["partial"], partial);
+            assert_eq!(failed["result"]["downloaded_count"], 2);
+            let message = failed["result"]["message"].as_str().unwrap();
+            assert!(message.contains("Tachyon Core") && message.contains("download summary"));
+            assert!(!failed.to_string().contains("private-url"));
+        }
+    }
 
     #[test]
     fn test_version_comparison_and_status() {
