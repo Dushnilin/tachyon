@@ -925,6 +925,19 @@ async fn run_route_trace(state: &Arc<AppState>, core: &Arc<CoreManager>, body: &
     res
 }
 
+fn fuzzer_response(results: &[diagnostics::FuzzerStrategyResult]) -> Value {
+    let best = results
+        .iter()
+        .filter(|result| result.success)
+        .min_by_key(|result| result.latency_ms);
+    json!({
+        "recommended_preset": best.map(|result| result.preset.as_str()),
+        "best_latency_ms": best.map(|result| result.latency_ms),
+        "strategies": results,
+        "results": results,
+    })
+}
+
 async fn handle_config_plan(
     stream: &mut TcpStream,
     state: &Arc<AppState>,
@@ -4356,19 +4369,7 @@ async fn dispatch_api(
                 .and_then(Value::as_str)
                 .unwrap_or("www.youtube.com");
             let res = diagnostics::run_desync_fuzzer(target).await;
-            let best_preset = res.first().map(|r| r.preset.as_str()).unwrap_or("adaptive");
-            let best_lat = res.first().map(|r| r.latency_ms).unwrap_or(28);
-            send_json(
-                stream,
-                200,
-                &json!({
-                    "recommended_preset": best_preset,
-                    "best_latency_ms": best_lat,
-                    "strategies": res,
-                    "results": res,
-                }),
-            )
-            .await
+            send_json(stream, 200, &fuzzer_response(&res)).await
         }
         ("POST", "/api/diagnostics/sni-scan") | ("POST", "/api/diagnostics/sni-scanner") => {
             let custom = serde_json::from_slice::<Value>(body)
@@ -8440,6 +8441,45 @@ mod p5_api_contract_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe_result(
+        preset: &str,
+        success: bool,
+        latency_ms: u32,
+    ) -> diagnostics::FuzzerStrategyResult {
+        diagnostics::FuzzerStrategyResult {
+            preset: preset.to_owned(),
+            label: preset.to_owned(),
+            success,
+            latency_ms,
+        }
+    }
+
+    #[test]
+    fn test_fuzzer_response_no_success() {
+        for results in [vec![], vec![probe_result("adaptive", false, 0)]] {
+            let data = fuzzer_response(&results);
+            assert_eq!(data.get("recommended_preset"), Some(&Value::Null));
+            assert_eq!(data.get("best_latency_ms"), Some(&Value::Null));
+            assert_eq!(data["results"], json!(results));
+            assert_eq!(data["strategies"], data["results"]);
+        }
+    }
+
+    #[test]
+    fn test_fuzzer_response_best_success_preserves_order() {
+        let results = [
+            probe_result("adaptive", false, 0),
+            probe_result("tls_split", true, 60),
+            probe_result("multisplit", true, 12),
+            probe_result("disorder", true, 12),
+        ];
+        let data = fuzzer_response(&results);
+        assert_eq!(data["recommended_preset"], "multisplit");
+        assert_eq!(data["best_latency_ms"], 12);
+        assert_eq!(data["results"], json!(results));
+        assert_eq!(data["strategies"], data["results"]);
+    }
 
     fn set_telegram_router_name(store: &mut RouterStoreData, name: &str) {
         #[cfg(feature = "tg-bot")]
