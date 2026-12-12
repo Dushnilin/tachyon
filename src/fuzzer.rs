@@ -5510,6 +5510,852 @@ pub async fn start_benchmark_with_profile(
     })
 }
 
+// ── Deep Network Path Inspector (`tachyon-core inspect`) ──────────────────────
+
+static INSPECT_STATE: OnceLock<Mutex<Value>> = OnceLock::new();
+static INSPECT_ABORT: AtomicBool = AtomicBool::new(false);
+static INSPECT_ACTIVE_PID: AtomicU32 = AtomicU32::new(0);
+static INSPECT_JOB_SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
+static INSPECT_ACTIVE_GEN: PortableAtomicU64 = PortableAtomicU64::new(0);
+static INSPECT_START_GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static INSPECT_TASK_SLOT: OnceLock<tokio::sync::Mutex<FuzzerTaskSlot>> = OnceLock::new();
+
+fn inspect_state_file() -> std::path::PathBuf {
+    crate::store::runtime_state_dir().join("fuzzer-inspect-state.json")
+}
+
+fn inspect_start_gate() -> &'static tokio::sync::Mutex<()> {
+    INSPECT_START_GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn inspect_task_slot() -> &'static tokio::sync::Mutex<FuzzerTaskSlot> {
+    INSPECT_TASK_SLOT.get_or_init(|| tokio::sync::Mutex::new(FuzzerTaskSlot::default()))
+}
+
+fn save_inspect_state(val: &Value) {
+    let mtx = INSPECT_STATE.get_or_init(|| Mutex::new(Value::Null));
+    if let Ok(mut g) = mtx.lock() {
+        *g = val.clone();
+    }
+    let path = inspect_state_file();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(raw) = serde_json::to_string(val) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, raw.as_bytes()).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+fn save_inspect_state_if_gen(run_gen: u64, val: &Value) -> bool {
+    if INSPECT_ACTIVE_GEN.load(Ordering::Acquire) != run_gen {
+        return false;
+    }
+    save_inspect_state(val);
+    true
+}
+
+fn load_inspect_state() -> Value {
+    let mtx = INSPECT_STATE.get_or_init(|| Mutex::new(Value::Null));
+    if let Ok(g) = mtx.lock()
+        && !g.is_null()
+    {
+        return g.clone();
+    }
+    let path = inspect_state_file();
+    if let Ok(raw) = std::fs::read_to_string(&path)
+        && let Ok(mut parsed) = serde_json::from_str::<Value>(&raw)
+    {
+        if parsed.get("running").and_then(Value::as_bool) == Some(true)
+            && let Some(obj) = parsed.as_object_mut()
+        {
+            obj.insert("running".into(), json!(false));
+            obj.insert("phase".into(), json!("interrupted"));
+        }
+        return parsed;
+    }
+    json!({
+        "running": false,
+        "phase": "idle",
+        "job_id": null,
+        "completed": 0,
+        "total": 0,
+        "progress_lines": [],
+        "report": null,
+        "error": null
+    })
+}
+
+async fn kill_active_inspect_pid() {
+    let pid = INSPECT_ACTIVE_PID.swap(0, Ordering::SeqCst);
+    if pid > 1 && cfg!(target_os = "linux") {
+        let mut cmd = Command::new("kill");
+        cmd.args(["-9", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let _ = tokio::time::timeout(Duration::from_secs(2), cmd.status()).await;
+    }
+}
+
+async fn stop_active_inspect_locked() {
+    INSPECT_ABORT.store(true, Ordering::SeqCst);
+    INSPECT_ACTIVE_GEN.fetch_add(1, Ordering::AcqRel);
+
+    let (prev_abort, prev_handle) = {
+        let mut slot = inspect_task_slot().lock().await;
+        slot.active_gen = INSPECT_ACTIVE_GEN.load(Ordering::Acquire);
+        (slot.abort_flag.take(), slot.task_handle.take())
+    };
+    if let Some(flag) = prev_abort {
+        flag.store(true, Ordering::SeqCst);
+    }
+
+    kill_active_inspect_pid().await;
+
+    if let Some(mut handle) = prev_handle
+        && tokio::time::timeout(Duration::from_millis(300), &mut handle)
+            .await
+            .is_err()
+    {
+        handle.abort();
+        let _ = handle.await;
+    }
+}
+
+/// Convert a structured `tachyon_desync` JSON profile emitted by `tachyon-core inspect`
+/// into the `key=value` strategy argument string accepted by `apply_desync_args_to_section_map`
+/// and `fuzzer_apply`. Never applies anything automatically.
+pub fn tachyon_desync_json_to_apply_args(profile: &Value) -> Option<String> {
+    let obj = profile.as_object()?;
+    let mode = obj
+        .get("desync_mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "none")?;
+    let preset = obj
+        .get("desync_preset")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("custom");
+
+    let mut parts: Vec<String> = Vec::with_capacity(12);
+    if !preset.eq_ignore_ascii_case("custom") {
+        parts.push(format!("preset={preset}"));
+    }
+    parts.push(format!("mode={mode}"));
+
+    if let Some(fool) = obj
+        .get("desync_fooling")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("fooling={fool}"));
+    }
+    if let Some(sp) = obj
+        .get("desync_split_pos")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("split_pos={sp}"));
+    }
+    if let Some(ttl) = obj
+        .get("desync_fake_ttl")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0 && n <= 128)
+    {
+        parts.push(format!("fake_ttl={ttl}"));
+    }
+    if let Some(sni) = obj
+        .get("desync_fake_sni")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("fake_sni={sni}"));
+    }
+    if let Some(rep) = obj
+        .get("desync_repeats")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0 && n <= 100)
+    {
+        parts.push(format!("repeats={rep}"));
+    }
+    if obj.get("desync_tlsrec_first").and_then(Value::as_bool) == Some(true) {
+        parts.push("tlsrec_first=1".to_string());
+    }
+    if obj.get("desync_host_fake").and_then(Value::as_bool) == Some(true) {
+        parts.push("host_fake=1".to_string());
+    }
+    if let Some(ovl) = obj
+        .get("desync_seqovl")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0 && n <= 1400)
+    {
+        parts.push(format!("seqovl={ovl}"));
+    }
+    if let Some(ws) = obj
+        .get("desync_wsize")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+    {
+        parts.push(format!("wsize={ws}"));
+    }
+    if let Some(wsc) = obj
+        .get("desync_wscale")
+        .and_then(Value::as_u64)
+        .filter(|&n| n <= 14)
+    {
+        parts.push(format!("wscale={wsc}"));
+    }
+    if obj.get("desync_ipfrag").and_then(Value::as_bool) == Some(true) {
+        parts.push("ipfrag=1".to_string());
+    }
+    if let Some(fp) = obj
+        .get("desync_fake_payload")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("fake_payload={fp}"));
+    }
+    Some(parts.join(" "))
+}
+
+pub fn enrich_inspect_report_with_apply_args(report: &mut Value) {
+    if let Some(rec) = report
+        .get_mut("recommendation")
+        .and_then(Value::as_object_mut)
+    {
+        let primary_args = rec
+            .get("tachyon_desync")
+            .and_then(tachyon_desync_json_to_apply_args);
+        let secondary_args = rec
+            .get("secondary_tachyon_desync")
+            .and_then(tachyon_desync_json_to_apply_args);
+        rec.insert(
+            "primary_apply_args".into(),
+            primary_args.map_or(Value::Null, Value::String),
+        );
+        rec.insert(
+            "secondary_apply_args".into(),
+            secondary_args.map_or(Value::Null, Value::String),
+        );
+    }
+    if let Some(items) = report.get_mut("failures").and_then(Value::as_array_mut) {
+        for item in items {
+            if let Some(obj) = item.as_object_mut() {
+                let args = obj
+                    .get("tachyon_desync")
+                    .and_then(tachyon_desync_json_to_apply_args);
+                obj.insert("apply_args".into(), args.map_or(Value::Null, Value::String));
+            }
+        }
+    }
+}
+
+fn sanitize_inspect_host_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return None;
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or("").trim();
+    let host_only = if authority.starts_with('[') {
+        authority
+            .strip_prefix('[')
+            .and_then(|s| s.split(']').next())
+            .unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let host = host_only
+        .trim_start_matches("*.")
+        .trim_start_matches('.')
+        .trim()
+        .to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 || host.starts_with('-') {
+        return None;
+    }
+    let valid_chars = host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'));
+    if !valid_chars || (!host.contains('.') && !host.contains(':')) {
+        return None;
+    }
+    Some(host)
+}
+
+pub fn parse_inspect_progress_line(line: &str) -> Option<(usize, usize)> {
+    let rest = line.trim().strip_prefix('[')?;
+    let (head, _) = rest.split_once(']')?;
+    let (done_s, total_s) = head.split_once('/')?;
+    let done = done_s.trim().parse::<usize>().ok()?;
+    let total = total_s.trim().parse::<usize>().ok()?;
+    (total > 0).then_some((done, total))
+}
+
+fn resolve_community_ruleset_path(rulesets_dir: &Path, name: &str) -> Option<String> {
+    let candidate = rulesets_dir.join(format!("community-{name}.trs"));
+    if candidate.is_file() {
+        return Some(candidate.to_string_lossy().into_owned());
+    }
+    None
+}
+
+pub fn build_inspect_audit_cli_args(
+    target: &str,
+    custom_targets: &str,
+    brute: bool,
+    verify_kb: u32,
+    probe_protocols: bool,
+    rulesets_dir: &Path,
+) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = vec![
+        "audit".to_string(),
+        "--routing-mark".to_string(),
+        format!("0x{SANDBOX_ROUTING_MARK:x}"),
+        "--format".to_string(),
+        "json".to_string(),
+        "--show-ok".to_string(),
+        "--confirm-runs".to_string(),
+        "2".to_string(),
+        "--concurrency".to_string(),
+        "4".to_string(),
+        "--verify-kb".to_string(),
+        verify_kb.clamp(33, 256).to_string(),
+    ];
+
+    if brute {
+        args.push("--brute".to_string());
+        args.push("--max-attempts".to_string());
+        args.push("22".to_string());
+    } else {
+        args.push("--max-attempts".to_string());
+        args.push("14".to_string());
+    }
+
+    if probe_protocols {
+        args.push("--probe-protocols".to_string());
+    } else {
+        args.push("--no-proto-probe".to_string());
+    }
+
+    let target_key = target.trim().to_ascii_lowercase();
+    let custom_hosts: Vec<String> = custom_targets
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
+        .filter_map(sanitize_inspect_host_token)
+        .take(32)
+        .collect();
+
+    if !custom_hosts.is_empty() && (target_key.is_empty() || target_key == "custom") {
+        args.extend(custom_hosts);
+        return Ok(args);
+    }
+
+    if let Some(file_name) = target.trim().strip_prefix("trs:") {
+        let base = file_name.trim();
+        let safe_name = !base.is_empty()
+            && !base.contains("..")
+            && !base.contains('/')
+            && !base.contains('\\')
+            && base
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            && (base.ends_with(".trs") || base.ends_with(".srs"));
+        if !safe_name {
+            return Err("Некорректное имя файла ruleset для инспектора".to_string());
+        }
+        let full = rulesets_dir.join(base);
+        if !full.is_file() {
+            return Err(format!("Файл ruleset не найден: {}", full.display()));
+        }
+        if base.ends_with(".srs") {
+            args.push("--srs".to_string());
+        } else {
+            args.push("--trs".to_string());
+        }
+        args.push(full.to_string_lossy().into_owned());
+        args.push("--limit".to_string());
+        args.push("12".to_string());
+        return Ok(args);
+    }
+
+    let add_ruleset_or_domains =
+        |args: &mut Vec<String>, rs_name: &str, limit: &str, fallback: &[&str]| {
+            if let Some(p) = resolve_community_ruleset_path(rulesets_dir, rs_name) {
+                args.push("--trs".to_string());
+                args.push(p);
+                args.push("--limit".to_string());
+                args.push(limit.to_string());
+            } else {
+                for h in fallback {
+                    args.push((*h).to_string());
+                }
+            }
+        };
+
+    match target_key.as_str() {
+        "" | "youtube_suite" | "youtube" | "youtube_web" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "youtube",
+                "10",
+                &[
+                    "youtube.com",
+                    "youtu.be",
+                    "googlevideo.com",
+                    "youtubei.googleapis.com",
+                ],
+            );
+        }
+        "discord_suite" | "discord" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "discord",
+                "16",
+                &[
+                    "discord.com",
+                    "discord.gg",
+                    "discord.media",
+                    "discordapp.com",
+                ],
+            );
+        }
+        "cloudfront" => {
+            for h in [
+                "aws.amazon.com",
+                "soundcloud.com",
+                "d1.awsstatic.com",
+                "download.docker.com",
+                "d1wqtxts1xzle7.cloudfront.net",
+                "canva.com",
+            ] {
+                args.push(h.to_string());
+            }
+        }
+        "cloudflare" => {
+            for h in [
+                "discord.com",
+                "cloudflare.com",
+                "patreon.com",
+                "quora.com",
+                "www.epicgames.com",
+            ] {
+                args.push(h.to_string());
+            }
+        }
+        "meta" | "instagram" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "meta",
+                "10",
+                &["instagram.com", "facebook.com", "fbcdn.net"],
+            );
+        }
+        "telegram" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "telegram",
+                "10",
+                &["web.telegram.org", "telegram.org", "t.me"],
+            );
+        }
+        "twitter" | "x" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "twitter",
+                "10",
+                &["x.com", "twitter.com", "twimg.com"],
+            );
+        }
+        "twitch" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "twitch",
+                "10",
+                &["twitch.tv", "static-cdn.jtvnw.net"],
+            );
+        }
+        "roblox" => {
+            add_ruleset_or_domains(&mut args, "roblox", "10", &["roblox.com", "www.roblox.com"]);
+        }
+        "ai_all" | "ai" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "ai_all",
+                "12",
+                &[
+                    "chatgpt.com",
+                    "api.openai.com",
+                    "claude.ai",
+                    "gemini.google.com",
+                ],
+            );
+        }
+        _ => {
+            if !custom_hosts.is_empty() {
+                args.extend(custom_hosts);
+            } else if let Some(single) = sanitize_inspect_host_token(target) {
+                args.push(single);
+            } else {
+                return Err("Укажите корректный пресет цели или список доменов".to_string());
+            }
+        }
+    }
+
+    Ok(args)
+}
+
+async fn resolve_inspect_invocation(
+    bin_path: &str,
+) -> Result<(String, Vec<String>, &'static str), String> {
+    if !bin_path.trim().is_empty() && Path::new(bin_path).exists() {
+        let mut cmd = Command::new(bin_path);
+        cmd.args(["version", "--json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(3), cmd.output()).await
+            && out.status.success()
+            && let Ok(parsed) = serde_json::from_slice::<Value>(&out.stdout)
+            && parsed.get("inspect").and_then(Value::as_bool) == Some(true)
+        {
+            return Ok((
+                bin_path.to_string(),
+                vec!["inspect".to_string()],
+                "embedded",
+            ));
+        }
+    }
+
+    for standalone in [
+        "/usr/bin/tachyon-inspect",
+        "/opt/bin/tachyon-inspect",
+        "/tmp/tachyon-inspect",
+    ] {
+        if Path::new(standalone).is_file() {
+            return Ok((standalone.to_string(), Vec::new(), "standalone"));
+        }
+    }
+
+    Err(
+        "Встроенный модуль inspect отсутствует в текущей сборке tachyon-core (нужна full-сборка с фичей inspect или standalone-бинарник /tmp/tachyon-inspect)"
+            .to_string(),
+    )
+}
+
+pub fn get_inspect_status() -> Value {
+    load_inspect_state()
+}
+
+pub async fn stop_inspect() -> Value {
+    let _gate = inspect_start_gate().lock().await;
+    stop_active_inspect_locked().await;
+    let mut cur = load_inspect_state();
+    if let Some(obj) = cur.as_object_mut() {
+        obj.insert("running".into(), json!(false));
+        obj.insert("aborted".into(), json!(true));
+        obj.insert("phase".into(), json!("aborted"));
+        obj.insert("finished_at".into(), json!(unix_now_secs()));
+    }
+    save_inspect_state(&cur);
+    json!({
+        "success": true,
+        "running": false,
+        "aborted": true,
+        "message": "Анализ инспектора остановлен"
+    })
+}
+
+pub async fn start_inspect_audit(
+    bin_path: String,
+    target: &str,
+    custom_targets: &str,
+    brute: bool,
+    verify_kb: u32,
+    probe_protocols: bool,
+) -> Value {
+    let _gate = inspect_start_gate().lock().await;
+
+    let (exec_bin, prefix_args, backend_kind) = match resolve_inspect_invocation(&bin_path).await {
+        Ok(v) => v,
+        Err(err) => {
+            return json!({
+                "success": false,
+                "running": false,
+                "error": err
+            });
+        }
+    };
+
+    let rulesets_dir = Path::new("/etc/tachyon/rulesets");
+    let audit_args = match build_inspect_audit_cli_args(
+        target,
+        custom_targets,
+        brute,
+        verify_kb,
+        probe_protocols,
+        rulesets_dir,
+    ) {
+        Ok(v) => v,
+        Err(err) => {
+            return json!({
+                "success": false,
+                "running": false,
+                "error": err
+            });
+        }
+    };
+
+    stop_active_inspect_locked().await;
+
+    let run_gen = INSPECT_ACTIVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let run_abort = Arc::new(AtomicBool::new(false));
+    INSPECT_ABORT.store(false, Ordering::SeqCst);
+
+    let job_id = format!(
+        "inspect-{}-{}",
+        unix_now_secs(),
+        INSPECT_JOB_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let started_at = unix_now_secs();
+    let target_owned = if target.trim().is_empty() {
+        "custom".to_string()
+    } else {
+        target.trim().to_string()
+    };
+    let custom_owned = custom_targets.trim().to_string();
+
+    let init_state = json!({
+        "success": true,
+        "running": true,
+        "aborted": false,
+        "phase": "probing",
+        "job_id": job_id,
+        "backend": backend_kind,
+        "target": target_owned,
+        "custom_targets": custom_owned,
+        "brute": brute,
+        "verify_kb": verify_kb.clamp(33, 256),
+        "probe_protocols": probe_protocols,
+        "started_at": started_at,
+        "finished_at": null,
+        "completed": 0,
+        "total": 0,
+        "current_line": "Запуск сетевого анализатора...",
+        "progress_lines": [],
+        "report": null,
+        "error": null
+    });
+    save_inspect_state(&init_state);
+
+    let job_id_ret = job_id.clone();
+    let target_ret = target_owned.clone();
+    let worker_abort = Arc::clone(&run_abort);
+
+    let handle = tokio::spawn(async move {
+        use tokio::io::AsyncBufReadExt as _;
+
+        let mut cmd = Command::new(&exec_bin);
+        cmd.args(&prefix_args)
+            .args(&audit_args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                let mut st = init_state;
+                if let Some(o) = st.as_object_mut() {
+                    o.insert("running".into(), json!(false));
+                    o.insert("phase".into(), json!("error"));
+                    o.insert("finished_at".into(), json!(unix_now_secs()));
+                    o.insert(
+                        "error".into(),
+                        json!(format!("Не удалось запустить inspect: {err}")),
+                    );
+                }
+                let _ = save_inspect_state_if_gen(run_gen, &st);
+                return;
+            }
+        };
+
+        if let Some(pid) = child.id() {
+            INSPECT_ACTIVE_PID.store(pid, Ordering::SeqCst);
+        }
+
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+
+        let stdout_task = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt as _;
+            let mut buf = Vec::new();
+            if let Some(out) = stdout_pipe {
+                let mut limited = out.take(2 * 1024 * 1024);
+                let _ = limited.read_to_end(&mut buf).await;
+                let mut rest = limited.into_inner();
+                let _ = tokio::io::copy(&mut rest, &mut tokio::io::sink()).await;
+            }
+            buf
+        });
+
+        let mut state = init_state;
+        let mut progress_lines: Vec<String> = Vec::new();
+        let timeout_secs: u64 = if brute { 360 } else { 180 };
+
+        let run_res = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+            if let Some(err_pipe) = stderr_pipe {
+                let mut reader = tokio::io::BufReader::new(err_pipe).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    if worker_abort.load(Ordering::Acquire)
+                        || INSPECT_ABORT.load(Ordering::Acquire)
+                        || INSPECT_ACTIVE_GEN.load(Ordering::Acquire) != run_gen
+                    {
+                        let _ = child.kill().await;
+                        break;
+                    }
+                    let trimmed = line.trim().to_string();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some((done, total)) = parse_inspect_progress_line(&trimmed)
+                        && let Some(o) = state.as_object_mut()
+                    {
+                        o.insert("completed".into(), json!(done));
+                        o.insert("total".into(), json!(total));
+                    }
+                    progress_lines.push(trimmed.clone());
+                    if progress_lines.len() > 40 {
+                        progress_lines.remove(0);
+                    }
+                    if let Some(o) = state.as_object_mut() {
+                        o.insert("current_line".into(), json!(trimmed));
+                        o.insert("progress_lines".into(), json!(progress_lines));
+                    }
+                    if !save_inspect_state_if_gen(run_gen, &state) {
+                        let _ = child.kill().await;
+                        break;
+                    }
+                }
+            }
+            child.wait().await
+        })
+        .await;
+
+        let timed_out = run_res.is_err();
+        let exit_status = match run_res {
+            Ok(status) => status,
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "inspect timeout",
+                ))
+            }
+        };
+        INSPECT_ACTIVE_PID.store(0, Ordering::SeqCst);
+        if timed_out {
+            stdout_task.abort();
+        }
+        let stdout_bytes = if timed_out {
+            Vec::new()
+        } else {
+            stdout_task.await.unwrap_or_default()
+        };
+
+        if worker_abort.load(Ordering::Acquire)
+            || INSPECT_ABORT.load(Ordering::Acquire)
+            || INSPECT_ACTIVE_GEN.load(Ordering::Acquire) != run_gen
+        {
+            return;
+        }
+
+        let stdout_str = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+        let exit_ok = !timed_out && exit_status.as_ref().is_ok_and(|s| s.success());
+        let parsed_report = if timed_out {
+            None
+        } else {
+            serde_json::from_str::<Value>(&stdout_str)
+                .ok()
+                .map(|mut v| {
+                    enrich_inspect_report_with_apply_args(&mut v);
+                    v
+                })
+        };
+
+        if let Some(o) = state.as_object_mut() {
+            o.insert("running".into(), json!(false));
+            o.insert("finished_at".into(), json!(unix_now_secs()));
+            if let Some(rep) = parsed_report {
+                if let Some(tot) = rep
+                    .pointer("/summary/total_targets")
+                    .and_then(Value::as_u64)
+                {
+                    o.insert("completed".into(), json!(tot));
+                    o.insert("total".into(), json!(tot));
+                }
+                o.insert("phase".into(), json!("completed"));
+                o.insert("report".into(), rep);
+                o.insert("error".into(), Value::Null);
+            } else {
+                let err_msg = if timed_out {
+                    format!("Превышено время ожидания анализа ({timeout_secs} с)")
+                } else if !exit_ok {
+                    let last_line = progress_lines.last().cloned().unwrap_or_default();
+                    if last_line.is_empty() {
+                        format!(
+                            "inspect завершился с ошибкой ({:?})",
+                            exit_status.ok().and_then(|s| s.code())
+                        )
+                    } else {
+                        last_line
+                    }
+                } else {
+                    "Не удалось разобрать JSON-отчёт инспектора".to_string()
+                };
+                o.insert("phase".into(), json!("error"));
+                o.insert("error".into(), json!(err_msg));
+            }
+        }
+        let _ = save_inspect_state_if_gen(run_gen, &state);
+
+        if INSPECT_ACTIVE_GEN.load(Ordering::Acquire) == run_gen
+            && let Ok(mut slot) = inspect_task_slot().try_lock()
+            && slot.active_gen == run_gen
+        {
+            slot.abort_flag = None;
+            slot.task_handle = None;
+        }
+    });
+
+    {
+        let mut slot = inspect_task_slot().lock().await;
+        slot.active_gen = run_gen;
+        slot.abort_flag = Some(run_abort);
+        slot.task_handle = Some(handle);
+    }
+
+    json!({
+        "success": true,
+        "running": true,
+        "job_id": job_id_ret,
+        "backend": backend_kind,
+        "target": target_ret,
+        "message": "Глубокий анализ инспектора запущен"
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7145,5 +7991,76 @@ nameserver 213.180.193.3
                 "server": "dns-custom-hosts",
             })
         );
+    }
+
+    #[test]
+    fn inspect_profile_converts_to_valid_fuzzer_apply_args() {
+        let profile = json!({
+            "desync_preset": "custom",
+            "desync_mode": "multi_disorder",
+            "desync_fooling": "badseq_badack_badsum",
+            "desync_split_pos": "1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1",
+            "desync_fake_ttl": 0,
+            "desync_fake_sni": "ozon.ru",
+            "desync_repeats": 0,
+            "desync_tlsrec_first": true,
+            "desync_host_fake": false,
+            "desync_seqovl": 0,
+            "desync_wsize": 1,
+            "desync_wscale": 6,
+            "desync_ipfrag": false,
+            "desync_fake_payload": ""
+        });
+        let args = tachyon_desync_json_to_apply_args(&profile).expect("apply args");
+        assert!(!args.contains("preset=custom"));
+        assert!(args.contains("mode=multi_disorder"));
+        assert!(args.contains("fooling=badseq_badack_badsum"));
+        assert!(args.contains("split_pos=1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1"));
+        assert!(args.contains("tlsrec_first=1"));
+        assert!(args.contains("wsize=1"));
+        assert!(args.contains("wscale=6"));
+
+        let mut sec = Map::new();
+        apply_desync_args_to_section_map(&mut sec, &args);
+        assert_eq!(sec.get("desync_mode"), Some(&json!("multi_disorder")));
+        assert_eq!(
+            sec.get("desync_fooling"),
+            Some(&json!("badseq_badack_badsum"))
+        );
+        assert_eq!(sec.get("desync_tlsrec_first"), Some(&json!("1")));
+        assert_eq!(sec.get("desync_wscale"), Some(&json!("6")));
+        assert_eq!(sec.get("desync_preset"), Some(&json!("custom")));
+        let opts_str = sec
+            .get("desync_opts")
+            .and_then(Value::as_str)
+            .expect("desync_opts");
+        assert!(!opts_str.contains("preset=custom"));
+    }
+
+    #[test]
+    fn inspect_cli_args_reject_path_traversal_and_parse_progress() {
+        let dir = std::env::temp_dir();
+        assert!(
+            build_inspect_audit_cli_args("trs:../secret.trs", "", false, 64, true, &dir).is_err()
+        );
+        let ok = build_inspect_audit_cli_args(
+            "custom",
+            "https://youtube.com/watch?v=1, discord.com:443, --badflag",
+            true,
+            128,
+            true,
+            &dir,
+        )
+        .expect("custom inspect args");
+        assert!(ok.contains(&"--brute".to_string()));
+        assert!(ok.contains(&"--probe-protocols".to_string()));
+        assert!(ok.contains(&"youtube.com".to_string()));
+        assert!(ok.contains(&"discord.com".to_string()));
+        assert!(!ok.contains(&"--badflag".to_string()));
+        assert_eq!(
+            parse_inspect_progress_line("[3/10] youtube.com -> solved_by_desync (5000 ms)"),
+            Some((3, 10))
+        );
+        assert_eq!(parse_inspect_progress_line("sampled 10 targets"), None);
     }
 }

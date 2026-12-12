@@ -23,6 +23,16 @@ use crate::store::{InboundClient, InboundServer};
 
 const DIRECT_DOWNLOAD_HTTP_CLIENT_TAG: &str = "tachyon-download-direct";
 pub(crate) const SOURCE_DNS_INBOUND_PORT: u16 = 1603;
+pub(crate) const EXCLUDED_DNS_INBOUND_PORT: u16 = 1604;
+
+pub(crate) fn has_excluded_dns_bypass(store: &RouterStoreData) -> bool {
+    store.settings.fakeip_enabled
+        && store
+            .settings
+            .excluded_ips
+            .iter()
+            .any(|s| !s.trim().is_empty())
+}
 
 /// Universal URI parser converting a proxy link into a `ParsedProxyNode` with native `tachyon-core` JSON.
 /// Decode all servers from an FPTN token (`fptn:`, `fptn://`, `fptnb:`, `fptnb://`, or raw JSON)
@@ -6974,6 +6984,9 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
         }
         match key {
             "preset" => {
+                if val.eq_ignore_ascii_case("custom") {
+                    continue;
+                }
                 let p = if val == "adaptive" { "auto" } else { val };
                 if p.eq_ignore_ascii_case("auto") {
                     is_auto_preset = true;
@@ -18318,6 +18331,7 @@ fn compile_core_config_with_rt_dir(
     let ipv6_active = ipv6_state.is_active();
     let (source_dns_v4, source_dns_v6) = collect_source_aware_dns_cidrs(store, ipv6_active);
     let has_source_dns = !source_dns_v4.is_empty() || !source_dns_v6.is_empty();
+    let has_excluded_dns = has_excluded_dns_bypass(store);
     let mut inbounds: Vec<Value> = Vec::new();
     let mut outbounds: Vec<Value> = Vec::new();
     let mut rules: Vec<Value> = Vec::new();
@@ -18448,6 +18462,14 @@ fn compile_core_config_with_rt_dir(
             "tag": "source-dns-in",
             "listen": if ipv6_active { "::" } else { "0.0.0.0" },
             "listen_port": SOURCE_DNS_INBOUND_PORT
+        }));
+    }
+    if has_excluded_dns {
+        inbounds.push(json!({
+            "type": "direct",
+            "tag": "excluded-dns-in",
+            "listen": if ipv6_active { "::" } else { "0.0.0.0" },
+            "listen_port": EXCLUDED_DNS_INBOUND_PORT
         }));
     }
 
@@ -18592,11 +18614,13 @@ fn compile_core_config_with_rt_dir(
     rules.push(json!({
         "action": "sniff"
     }));
-    let dns_hijack_inbounds: Vec<&'static str> = if has_source_dns {
-        vec!["dns-in", "source-dns-in"]
-    } else {
-        vec!["dns-in"]
-    };
+    let mut dns_hijack_inbounds: Vec<&'static str> = vec!["dns-in"];
+    if has_source_dns {
+        dns_hijack_inbounds.push("source-dns-in");
+    }
+    if has_excluded_dns {
+        dns_hijack_inbounds.push("excluded-dns-in");
+    }
     rules.push(json!({
         "inbound": dns_hijack_inbounds,
         "action": "hijack-dns"
@@ -21602,6 +21626,11 @@ fn compile_core_config_with_rt_dir(
         if has_source_dns && !local_dns_inbounds.iter().any(|s| s == "source-dns-in") {
             local_dns_inbounds.push("source-dns-in".to_string());
         }
+        if has_excluded_dns_bypass(store)
+            && !local_dns_inbounds.iter().any(|s| s == "excluded-dns-in")
+        {
+            local_dns_inbounds.push("excluded-dns-in".to_string());
+        }
         let managed_dnsmasq = !store.settings.dont_touch_dhcp
             && crate::platform::has_managed_dnsmasq(store.settings.dont_touch_dhcp);
         let mut local_domain_suffixes = if store.settings.dns_mdns_enabled {
@@ -21806,6 +21835,13 @@ fn compile_core_config_with_rt_dir(
             dns_rules_vec.push(json!({
                 "match_response": true,
                 "action": "respond"
+            }));
+        }
+        if has_excluded_dns_bypass(store) {
+            dns_rules_vec.push(json!({
+                "action": "route",
+                "inbound": ["excluded-dns-in"],
+                "server": "dns-remote"
             }));
         }
         if store.settings.fakeip_enabled {
@@ -22578,6 +22614,18 @@ pub fn compile_safe_minimal_core_config_with_wan6(
         dns_rules_vec.push(boot_rule);
     }
 
+    let mut safe_inbounds = vec![primary_inbound, dns_inbound];
+    let mut safe_hijack_inbounds = vec!["dns-in"];
+    if has_excluded_dns_bypass(store) {
+        safe_inbounds.push(json!({
+            "type": "direct",
+            "tag": "excluded-dns-in",
+            "listen": if ipv6_active { "::" } else { "0.0.0.0" },
+            "listen_port": EXCLUDED_DNS_INBOUND_PORT
+        }));
+        safe_hijack_inbounds.push("excluded-dns-in");
+    }
+
     json!({
         "log": {
             "level": crate::store::normalize_core_log_level(&store.settings.log_level),
@@ -22591,7 +22639,7 @@ pub fn compile_safe_minimal_core_config_with_wan6(
             "reverse_mapping": true
         },
         "endpoints": [],
-        "inbounds": [primary_inbound, dns_inbound],
+        "inbounds": safe_inbounds,
         "outbounds": [
             { "type": "direct", "tag": "direct" },
             { "type": "block", "tag": "block" }
@@ -22599,7 +22647,7 @@ pub fn compile_safe_minimal_core_config_with_wan6(
         "route": {
             "rules": [
                 { "action": "sniff" },
-                { "inbound": ["dns-in"], "action": "hijack-dns" }
+                { "inbound": safe_hijack_inbounds, "action": "hijack-dns" }
             ],
             "rule_set": [],
             "final": final_outbound,
@@ -48913,5 +48961,91 @@ proxies:
             json!(["https://cp.cloudflare.com/generate_204"])
         );
         assert_eq!(v1_bal["multi_url_strategy"], "best_case");
+    }
+
+    #[cfg(feature = "fuzzer")]
+    #[test]
+    fn test_inspect_custom_profile_omits_preset_custom_in_compiled_outbound() {
+        let profile = json!({
+            "desync_preset": "custom",
+            "desync_mode": "multi_disorder",
+            "desync_fooling": "badseq_badack_badsum",
+            "desync_split_pos": "1,sniext+1,host+1",
+            "desync_fake_sni": "ozon.ru",
+            "desync_tlsrec_first": true,
+            "desync_wsize": 1,
+            "desync_wscale": 6
+        });
+        let args = crate::fuzzer::tachyon_desync_json_to_apply_args(&profile).expect("apply args");
+        let mut sec_map = serde_json::Map::new();
+        crate::fuzzer::apply_desync_args_to_section_map(&mut sec_map, &args);
+        let opts_str = sec_map
+            .get("desync_opts")
+            .and_then(Value::as_str)
+            .expect("desync_opts");
+
+        let compiled = parse_desync_args_to_outbound(opts_str, "desync-test", false);
+        assert_eq!(compiled["mode"], "multi_disorder");
+        assert!(
+            compiled.get("preset").is_none(),
+            "preset=custom must never be emitted to tachyon-core outbound JSON: {compiled}"
+        );
+    }
+
+    #[test]
+    fn test_parse_desync_args_ignores_preset_custom() {
+        let legacy =
+            parse_desync_args_to_outbound("preset=custom mode=fake_split", "desync-legacy", false);
+        assert_eq!(legacy["mode"], "fake_split");
+        assert!(
+            legacy.get("preset").is_none(),
+            "legacy preset=custom in desync_opts must be ignored: {legacy}"
+        );
+    }
+
+    #[test]
+    fn test_excluded_ips_emits_excluded_dns_in_bypassing_fakeip() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.fakeip_enabled = true;
+        store.settings.excluded_ips = vec!["192.168.1.50".into()];
+
+        let cfg = compile_core_config(&store).expect("compile excluded_ips DNS config");
+        let excluded_in = cfg["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "excluded-dns-in")
+            .expect("excluded-dns-in inbound must be emitted");
+        assert_eq!(excluded_in["type"], "direct");
+        assert_eq!(excluded_in["listen_port"], EXCLUDED_DNS_INBOUND_PORT);
+
+        let hijack = cfg["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["action"] == "hijack-dns")
+            .expect("hijack-dns rule");
+        assert!(
+            hijack["inbound"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "excluded-dns-in"),
+            "excluded-dns-in must participate in hijack-dns: {hijack}"
+        );
+
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        let excl_pos = dns_rules
+            .iter()
+            .position(|r| r["inbound"] == json!(["excluded-dns-in"]) && r["server"] == "dns-remote")
+            .expect("excluded-dns-in must route to dns-remote");
+        let fakeip_pos = dns_rules
+            .iter()
+            .position(|r| r["server"] == "dns-fakeip")
+            .expect("dns-fakeip rule");
+        assert!(
+            excl_pos < fakeip_pos,
+            "excluded-dns-in rule must precede dns-fakeip rule: {dns_rules:?}"
+        );
     }
 }

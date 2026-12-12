@@ -1597,6 +1597,73 @@ export const TachyonShellMethods = {
     };
   },
 
+  startFuzzerInspect: async (
+    target: string,
+    customTargets = '',
+    brute = false,
+    verifyKb = 64,
+    probeProtocols = true,
+  ): Promise<Tachyon.MethodResponse<Tachyon.FuzzerInspectStatusResponse>> => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [
+        Tachyon.AvailableMethods.FUZZER_INSPECT_START,
+        target,
+        customTargets,
+        brute ? '1' : '0',
+        String(verifyKb),
+        probeProtocols ? '1' : '0',
+      ],
+      timeout: 30000,
+    });
+    const parsed = parseJsonObjectOutput<Tachyon.FuzzerInspectStatusResponse>(
+      response.stdout,
+    );
+    if ((response.code ?? 1) === 0 && parsed?.success) {
+      return { success: true, data: parsed };
+    }
+    return {
+      success: false,
+      error:
+        parsed?.error || response.stderr || _('Failed to start path inspector'),
+    };
+  },
+
+  getFuzzerInspectStatus: async (): Promise<
+    Tachyon.MethodResponse<Tachyon.FuzzerInspectStatusResponse>
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.FUZZER_INSPECT_STATUS],
+      timeout: 15000,
+    });
+    const parsed = parseJsonObjectOutput<Tachyon.FuzzerInspectStatusResponse>(
+      response.stdout,
+    );
+    if ((response.code ?? 1) === 0 && parsed) {
+      return { success: true, data: parsed };
+    }
+    return {
+      success: false,
+      error: response.stderr || _('Failed to get path inspector status'),
+    };
+  },
+
+  stopFuzzerInspect: async (): Promise<Tachyon.MethodResponse<void>> => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.FUZZER_INSPECT_STOP],
+      timeout: 15000,
+    });
+    if ((response.code ?? 1) === 0) {
+      return { success: true, data: undefined };
+    }
+    return {
+      success: false,
+      error: response.stderr || _('Failed to stop path inspector'),
+    };
+  },
+
   applyFuzzerStrategy: async (
     engine: string,
     args: string,

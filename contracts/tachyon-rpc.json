@@ -1623,6 +1623,79 @@
       }
     },
     {
+      "name": "fuzzer_inspect_start",
+      "cli_command": "fuzzer_inspect_start",
+      "category": "fuzzer",
+      "acl": "write",
+      "description": "start embedded tachyon-core inspect path analysis",
+      "async": false,
+      "timeout_ms": 60000,
+      "params": [
+        {
+          "name": "arg1",
+          "type": "string",
+          "required": false,
+          "description": "target preset or trs:<file>"
+        },
+        {
+          "name": "arg2",
+          "type": "string",
+          "required": false,
+          "description": "custom comma-separated domains or URLs"
+        },
+        {
+          "name": "arg3",
+          "type": "string",
+          "required": false,
+          "description": "brute mode flag (0 or 1)"
+        },
+        {
+          "name": "arg4",
+          "type": "string",
+          "required": false,
+          "description": "verification payload size in KiB (33..256)"
+        },
+        {
+          "name": "arg5",
+          "type": "string",
+          "required": false,
+          "description": "probe tunnel protocols flag (0 or 1)"
+        }
+      ],
+      "returns": {
+        "type": "object",
+        "description": "command output"
+      }
+    },
+    {
+      "name": "fuzzer_inspect_status",
+      "cli_command": "fuzzer_inspect_status",
+      "category": "fuzzer",
+      "acl": "read",
+      "description": "read embedded inspect progress and structured report",
+      "async": false,
+      "timeout_ms": 5000,
+      "params": [],
+      "returns": {
+        "type": "object",
+        "description": "command output"
+      }
+    },
+    {
+      "name": "fuzzer_inspect_stop",
+      "cli_command": "fuzzer_inspect_stop",
+      "category": "fuzzer",
+      "acl": "write",
+      "description": "abort running embedded inspect job",
+      "async": false,
+      "timeout_ms": 15000,
+      "params": [],
+      "returns": {
+        "type": "object",
+        "description": "command output"
+      }
+    },
+    {
       "name": "fuzzer_presets_info",
       "cli_command": "fuzzer_presets_info",
       "category": "fuzzer",

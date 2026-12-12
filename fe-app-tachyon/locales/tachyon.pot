@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 12:57+0300\n"
-"PO-Revision-Date: 2026-12-12 12:57+0300\n"
+"POT-Creation-Date: 2026-12-12 16:21+0300\n"
+"PO-Revision-Date: 2026-12-12 16:21+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -45,7 +45,7 @@ msgstr ""
 msgid "+ Add JSON outbound"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1522
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1547
 msgid "+ Add Strategy"
 msgstr ""
 
@@ -73,7 +73,7 @@ msgstr ""
 msgid "+ Custom Theme"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1303
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1328
 msgid "+ add"
 msgstr ""
 
@@ -126,6 +126,10 @@ msgstr ""
 
 #: src/views/section.ts:4116
 msgid "-- Select or type port/range --"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2742
+msgid "-- Select rule section for manual apply --"
 msgstr ""
 
 #: src/views/section.ts:16639
@@ -200,8 +204,16 @@ msgstr ""
 msgid "12-color palette editor with live preview"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:721
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2711
+msgid "128 KiB (Balanced)"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:745
 msgid "15 min — Quick"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2712
+msgid "192 KiB (Deep streaming check)"
 msgstr ""
 
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:19
@@ -258,7 +270,7 @@ msgstr ""
 msgid "3. Displayed Routing Section Types"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:722
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:746
 msgid "30 min — Standard"
 msgstr ""
 
@@ -266,11 +278,11 @@ msgstr ""
 msgid "32 KB verified"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2178
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2993
 msgid "32KB Streamed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:726
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:750
 msgid "45 min — Deep (Recommended)"
 msgstr ""
 
@@ -278,8 +290,12 @@ msgstr ""
 msgid "50% → Auto 100%"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:728
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:752
 msgid "60 min — Exhaustive"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2709
+msgid "64 KiB (Fast, detects 16 KiB cap)"
 msgstr ""
 
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:23
@@ -318,7 +334,7 @@ msgstr ""
 msgid "AI Chat Assistant"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1719
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1744
 msgid "AI Diagnostics & Strategy Rationale"
 msgstr ""
 
@@ -330,7 +346,7 @@ msgstr ""
 msgid "AI Doctor Language"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:246
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:264
 msgid "AI Doctor RAG"
 msgstr ""
 
@@ -348,11 +364,15 @@ msgstr ""
 msgid "AI Provider"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1747
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2680
+msgid "AI Services"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1772
 msgid "AI Strategy Synthesizer"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3350
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4165
 msgid "AI Synthesis Error"
 msgstr ""
 
@@ -364,15 +384,15 @@ msgstr ""
 msgid "AI service error"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3303
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4118
 msgid "AI successfully synthesized custom strategies!"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3349
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4164
 msgid "AI synthesis failed"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1807
+#: src/tachyon/methods/shell/index.ts:1874
 msgid "AI synthesis timed out waiting for LLM response"
 msgstr ""
 
@@ -463,6 +483,7 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2796
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:972
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2453
 #: src/views/section.ts:11018
 #: src/views/section.ts:11156
 msgid "Action"
@@ -491,8 +512,8 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:3092
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:303
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1198
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1606
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1222
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1631
 msgid "Actions"
 msgstr ""
 
@@ -603,11 +624,11 @@ msgstr ""
 msgid "Active Sessions"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2908
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3723
 msgid "Active TCP RST"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2826
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3641
 msgid "Active TCP RST received on transit path during TLS ClientHello."
 msgstr ""
 
@@ -680,7 +701,7 @@ msgstr ""
 msgid "Adaptive 3.0 Auto-Learning (auto_tune)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1994
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2019
 msgid "Adaptive L3 Desync & Address Scoreboard"
 msgstr ""
 
@@ -688,11 +709,11 @@ msgstr ""
 msgid "Adaptive Probe Scheduling"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2906
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3721
 msgid "Adaptive Repeat Restriction"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:696
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:720
 msgid "Adaptive Smart Fuzzing (Genetic / Prior Seeds)"
 msgstr ""
 
@@ -712,7 +733,7 @@ msgstr ""
 msgid "Add Connection (Setup Wizard)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1568
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1593
 msgid "Add Custom Strategy"
 msgstr ""
 
@@ -983,7 +1004,7 @@ msgid "Algorithm"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1519
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1074
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1098
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:25
 #: src/tachyon/tabs/monitoring/initController.ts:1100
 #: src/tachyon/tabs/monitoring/render.ts:66
@@ -1419,11 +1440,11 @@ msgstr ""
 msgid "An unexpected error occurred."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2847
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3662
 msgid "Analysis inconclusive."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2494
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3309
 msgid "Analyzing transit route behavior..."
 msgstr ""
 
@@ -1473,22 +1494,27 @@ msgstr ""
 msgid "App Version"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3401
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3463
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4216
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4278
 msgid "Applied"
 msgstr ""
 
 #: src/tachyon/commandPalette.ts:467
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2441
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2468
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3256
 msgid "Apply"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1045
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1069
 msgid "Apply Best Match"
 msgstr ""
 
 #: src/views/settings.ts:2806
 msgid "Apply Configuration"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2374
+msgid "Apply Fallback Strategy"
 msgstr ""
 
 #: src/tachyon/themes/themeControls.ts:485
@@ -1499,7 +1525,11 @@ msgstr ""
 msgid "Apply Preset & Launch in 1 Click"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2962
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2365
+msgid "Apply Primary Strategy"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3777
 msgid "Apply Recommended"
 msgstr ""
 
@@ -1509,7 +1539,7 @@ msgstr ""
 msgid "Apply Recommended DNS"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:752
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:776
 msgid "Apply Strategy To"
 msgstr ""
 
@@ -1552,7 +1582,7 @@ msgstr ""
 msgid "Applying..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1600
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1625
 msgid "Arguments"
 msgstr ""
 
@@ -1649,7 +1679,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2349
 #: src/tachyon/tabs/diagnostic/partials/renderCoreTelemetry.ts:916
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:37
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:791
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:815
 msgid "Auto"
 msgstr ""
 
@@ -1760,18 +1790,18 @@ msgstr ""
 msgid "Auto-Tune & Benchmark DNS"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2710
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2726
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3525
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3541
 msgid "Auto-applied best strategy"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:980
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1004
 msgid "Auto-apply best strategy"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2715
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2731
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2737
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3530
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3546
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3552
 msgid "Auto-apply failed"
 msgstr ""
 
@@ -1972,7 +2002,7 @@ msgstr ""
 msgid "Automatically rotate strategies on RST/cutoff/throttling (<45 KiB/s) and persist working profile per SNI in cache.db."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1759
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1784
 msgid "Automatically runs a diagnostic probe against the target service, evaluates transit packet filtering behavior, and synthesizes 3-5 custom desync profiles."
 msgstr ""
 
@@ -2170,15 +2200,15 @@ msgstr ""
 msgid "Belarus (by)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:243
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:260
 msgid "Benchmark & Test"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1793
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1818
 msgid "Benchmark History"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:737
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:761
 msgid "Benchmark Timeout"
 msgstr ""
 
@@ -2186,11 +2216,11 @@ msgstr ""
 msgid "Benchmark completed successfully"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2529
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3344
 msgid "Benchmark completed! Optimal strategy identified."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2540
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3355
 msgid "Benchmark completed. No working desync profile found for this target."
 msgstr ""
 
@@ -2198,9 +2228,9 @@ msgstr ""
 msgid "Benchmark measures actual latency and resolution reliability of major DNS servers (UDP 53 and encrypted DoH) directly from your router to find the fastest, unblocked upstream for your ISP."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2522
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2538
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3123
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3337
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3353
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3938
 msgid "Benchmark stopped"
 msgstr ""
 
@@ -2208,11 +2238,11 @@ msgstr ""
 msgid "Benchmarking DNS..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3200
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4015
 msgid "Benchmarking desync profiles in isolated sandbox..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1014
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1038
 msgid "Benchmarking in progress..."
 msgstr ""
 
@@ -2224,7 +2254,7 @@ msgstr ""
 msgid "Bento Cards View"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1863
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1888
 msgid "Best Strategy"
 msgstr ""
 
@@ -2245,7 +2275,7 @@ msgstr ""
 msgid "Bidirectional (default)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:831
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:855
 msgid "Bind Strategy to LAN Devices"
 msgstr ""
 
@@ -2438,6 +2468,10 @@ msgstr ""
 msgid "Browsing"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2861
+msgid "Brute mode (test all 22 strategies)"
+msgstr ""
+
 #: src/tachyon/tabs/diagnostic/initController.ts:1775
 msgid "Bug report downloaded"
 msgstr ""
@@ -2545,11 +2579,11 @@ msgstr ""
 msgid "CPU Load & Temp"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:545
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:569
 msgid "CS2 / Faceit + Discord (Games + UDP)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:425
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:449
 msgid "CS2 / Faceit / Cybershoke (Web + API + UDP)"
 msgstr ""
 
@@ -2635,7 +2669,7 @@ msgstr ""
 msgid "Cancelled"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3438
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4253
 msgid "Cannot apply"
 msgstr ""
 
@@ -2765,7 +2799,7 @@ msgstr ""
 msgid "Channel: Stable"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:441
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:465
 msgid "ChatGPT / OpenAI Suite"
 msgstr ""
 
@@ -3044,23 +3078,23 @@ msgstr ""
 msgid "Clash Modes (clash_mode)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2914
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3729
 msgid "Class L0-: Direct Split (No Fake)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2916
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3731
 msgid "Class L0-seqovl: Sequence Overlap"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2915
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3730
 msgid "Class L0: Reverse Disorder (No Fake)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2917
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3732
 msgid "Class L2: Split + Fake Injection"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2918
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3733
 msgid "Class Window: TCP Window Clamp"
 msgstr ""
 
@@ -3090,7 +3124,7 @@ msgstr ""
 msgid "Clear DNS cache"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1802
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1827
 msgid "Clear History"
 msgstr ""
 
@@ -3405,8 +3439,8 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:937
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:263
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:296
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1274
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3534
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1299
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4350
 #: src/tachyon/tabs/diagnostic/partials/renderSupportModal.ts:456
 #: src/tachyon/tabs/monitoring/initController.ts:1536
 #: src/tachyon/tabs/monitoring/initController.ts:1725
@@ -3463,8 +3497,16 @@ msgstr ""
 msgid "Closed"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2673
+msgid "CloudFront CDN"
+msgstr ""
+
 #: src/views/section.ts:14137
 msgid "Cloudflare API access token"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2674
+msgid "Cloudflare CDN"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:2571
@@ -3518,7 +3560,7 @@ msgstr ""
 msgid "Color Themes"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:701
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:725
 msgid "Combinatorial Deep Fuzzing (~150-300+)"
 msgstr ""
 
@@ -3693,7 +3735,7 @@ msgstr ""
 msgid "Configuration History & Rollback"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2179
+#: src/tachyon/methods/shell/index.ts:2246
 msgid "Configuration applied"
 msgstr ""
 
@@ -3808,6 +3850,10 @@ msgstr ""
 
 #: src/tachyon/tabs/updates/safeUpdateBanner.ts:413
 msgid "Confirmation window"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2263
+msgid "Confirmed 100% (2/2 consecutive runs)"
 msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:4985
@@ -3963,11 +4009,11 @@ msgstr ""
 msgid "Contrast scheme"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2896
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3711
 msgid "Control SNI Failed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2895
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3710
 msgid "Control SNI OK"
 msgstr ""
 
@@ -4308,6 +4354,7 @@ msgid "Custom Domain Resolver for Interface"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:5329
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2681
 msgid "Custom Domains"
 msgstr ""
 
@@ -4344,7 +4391,7 @@ msgstr ""
 msgid "Custom Raw JSON Outbound (Tachyon Core)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:461
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:485
 msgid "Custom Target URL(s)..."
 msgstr ""
 
@@ -4423,7 +4470,7 @@ msgstr ""
 msgid "Custom raw outbound or endpoint JSON for tachyon-core"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1551
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1576
 msgid "Custom strategy added!"
 msgstr ""
 
@@ -4545,11 +4592,11 @@ msgstr ""
 msgid "DNS Resolution"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2912
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3727
 msgid "DNS Resolution Failed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2809
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3624
 msgid "DNS Resolution Filtering"
 msgstr ""
 
@@ -4648,7 +4695,7 @@ msgstr ""
 msgid "DNS resolution"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2830
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3645
 msgid "DNS resolution failed or returned an invalid address on the upstream path."
 msgstr ""
 
@@ -4754,7 +4801,7 @@ msgstr ""
 msgid "DOWNLINK (RX)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1858
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1883
 msgid "DPI Type"
 msgstr ""
 
@@ -4845,11 +4892,11 @@ msgstr ""
 msgid "Data source"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2174
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2989
 msgid "Data transfer verified: streamed >= 32KB without throttling or disconnect"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1848
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1873
 msgid "Date"
 msgstr ""
 
@@ -4978,7 +5025,7 @@ msgstr ""
 #: src/tachyon/studioDeck.ts:7010
 #: src/tachyon/studioDeck.ts:7268
 #: src/tachyon/studioDeck.ts:7331
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1658
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1683
 #: src/views/outbounds.ts:3166
 #: src/views/server.ts:4314
 #: src/views/server.ts:4598
@@ -5047,7 +5094,7 @@ msgstr ""
 msgid "Desync Mode"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1402
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1427
 msgid "Desync Modes (--mode)"
 msgstr ""
 
@@ -5072,6 +5119,10 @@ msgstr ""
 #: src/views/outbounds.ts:10973
 #: src/views/section.ts:14641
 msgid "Desync Strategy String (Fuzzer / CLI)"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2275
+msgid "Desync ineffective: tunnel recommended"
 msgstr ""
 
 #: src/tachyon/switchHistory.ts:128
@@ -5133,7 +5184,7 @@ msgstr ""
 msgid "Device Pool"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:804
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:828
 msgid "Device Profile"
 msgstr ""
 
@@ -5245,7 +5296,7 @@ msgstr ""
 msgid "Direct Bypass"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2919
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3734
 msgid "Direct Clean"
 msgstr ""
 
@@ -5261,7 +5312,7 @@ msgstr ""
 msgid "Direct Connection (Fallback)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2813
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3628
 msgid "Direct Connectivity Verified"
 msgstr ""
 
@@ -5417,8 +5468,12 @@ msgstr ""
 msgid "Discard draft"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:421
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:445
 msgid "Discord (Gateway + Voice + CDN)"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2671
+msgid "Discord (community-discord.trs)"
 msgstr ""
 
 #: src/tachyon/appShell.ts:3710
@@ -6749,7 +6804,7 @@ msgstr ""
 msgid "Failed queries count as 5000 ms in statistics. All times are measured from the router."
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2173
+#: src/tachyon/methods/shell/index.ts:2240
 msgid "Failed to apply DNS configuration"
 msgstr ""
 
@@ -6767,7 +6822,7 @@ msgstr ""
 msgid "Failed to apply configuration"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1738
+#: src/tachyon/methods/shell/index.ts:1805
 msgid "Failed to apply device-scoped strategy"
 msgstr ""
 
@@ -6779,9 +6834,9 @@ msgstr ""
 msgid "Failed to apply section appearance"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1638
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3415
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3476
+#: src/tachyon/methods/shell/index.ts:1705
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4230
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4291
 msgid "Failed to apply strategy"
 msgstr ""
 
@@ -6789,7 +6844,7 @@ msgstr ""
 msgid "Failed to apply transfer code"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2020
+#: src/tachyon/methods/shell/index.ts:2087
 msgid "Failed to auto-apply strategy"
 msgstr ""
 
@@ -6799,7 +6854,7 @@ msgstr ""
 msgid "Failed to change language"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2438
+#: src/tachyon/methods/shell/index.ts:2505
 #: src/tachyon/tabs/updates/editionCard.ts:310
 msgid "Failed to check edition switch readiness"
 msgstr ""
@@ -6817,7 +6872,7 @@ msgstr ""
 msgid "Failed to clear flight recorder"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2065
+#: src/tachyon/methods/shell/index.ts:2132
 msgid "Failed to clear fuzzer history"
 msgstr ""
 
@@ -6833,7 +6888,7 @@ msgstr ""
 msgid "Failed to close connections"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3353
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4168
 msgid "Failed to communicate with AI provider"
 msgstr ""
 
@@ -6841,7 +6896,7 @@ msgstr ""
 msgid "Failed to compare snapshot"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2518
+#: src/tachyon/methods/shell/index.ts:2585
 #: src/tachyon/tabs/updates/safeUpdateBanner.ts:237
 msgid "Failed to confirm update"
 msgstr ""
@@ -6867,7 +6922,7 @@ msgstr ""
 msgid "Failed to delete snapshot"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1992
+#: src/tachyon/methods/shell/index.ts:2059
 msgid "Failed to detect DPI type"
 msgstr ""
 
@@ -6888,8 +6943,8 @@ msgstr ""
 msgid "Failed to execute"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2244
-#: src/tachyon/methods/shell/index.ts:2270
+#: src/tachyon/methods/shell/index.ts:2311
+#: src/tachyon/methods/shell/index.ts:2337
 msgid "Failed to execute IP and DNS leak check"
 msgstr ""
 
@@ -6901,7 +6956,7 @@ msgstr ""
 msgid "Failed to export snapshot"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2384
+#: src/tachyon/methods/shell/index.ts:2451
 msgid "Failed to export transfer ticket"
 msgstr ""
 
@@ -6913,7 +6968,7 @@ msgstr ""
 msgid "Failed to fetch releases"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2494
+#: src/tachyon/methods/shell/index.ts:2561
 msgid "Failed to fetch safe update status"
 msgstr ""
 
@@ -6939,15 +6994,15 @@ msgstr ""
 msgid "Failed to generate transfer code"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2119
+#: src/tachyon/methods/shell/index.ts:2186
 msgid "Failed to get DNS benchmark status"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2042
+#: src/tachyon/methods/shell/index.ts:2109
 msgid "Failed to get fuzzer history"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1896
+#: src/tachyon/methods/shell/index.ts:1963
 msgid "Failed to get fuzzer patterns"
 msgstr ""
 
@@ -6955,8 +7010,12 @@ msgstr ""
 msgid "Failed to get fuzzer status"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1685
+#: src/tachyon/methods/shell/index.ts:1752
 msgid "Failed to get fuzzer strategies"
+msgstr ""
+
+#: src/tachyon/methods/shell/index.ts:1648
+msgid "Failed to get path inspector status"
 msgstr ""
 
 #: src/views/settings.ts:2126
@@ -6967,7 +7026,7 @@ msgstr ""
 msgid "Failed to import theme file"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2406
+#: src/tachyon/methods/shell/index.ts:2473
 msgid "Failed to import transfer ticket"
 msgstr ""
 
@@ -6983,8 +7042,8 @@ msgstr ""
 msgid "Failed to load DNS statistics:"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2363
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1978
+#: src/tachyon/methods/shell/index.ts:2430
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2003
 msgid "Failed to load L3 scoreboard"
 msgstr ""
 
@@ -6992,11 +7051,11 @@ msgstr ""
 msgid "Failed to load change history"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1709
+#: src/tachyon/methods/shell/index.ts:1776
 msgid "Failed to load device profiles"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1953
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1978
 msgid "Failed to load history"
 msgstr ""
 
@@ -7071,7 +7130,7 @@ msgstr ""
 msgid "Failed to reorder sections: UCI API unavailable"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1971
+#: src/tachyon/methods/shell/index.ts:2038
 msgid "Failed to reset fuzzer patterns"
 msgstr ""
 
@@ -7097,7 +7156,7 @@ msgstr ""
 msgid "Failed to rollback config"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2542
+#: src/tachyon/methods/shell/index.ts:2609
 #: src/tachyon/tabs/updates/safeUpdateBanner.ts:267
 msgid "Failed to rollback update"
 msgstr ""
@@ -7123,11 +7182,11 @@ msgstr ""
 msgid "Failed to save configuration:"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1929
+#: src/tachyon/methods/shell/index.ts:1996
 msgid "Failed to save fuzzer patterns"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1460
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1485
 msgid "Failed to save patterns"
 msgstr ""
 
@@ -7152,12 +7211,12 @@ msgid "Failed to set temporary override"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:5766
-#: src/tachyon/methods/shell/index.ts:2095
+#: src/tachyon/methods/shell/index.ts:2162
 msgid "Failed to start DNS benchmark"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:438
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3249
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4064
 msgid "Failed to start benchmark"
 msgstr ""
 
@@ -7166,13 +7225,17 @@ msgstr ""
 msgid "Failed to start bot"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2470
+#: src/tachyon/methods/shell/index.ts:2537
 #: src/tachyon/tabs/updates/editionCard.ts:107
 msgid "Failed to start edition switch"
 msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:1560
 msgid "Failed to start fuzzer"
+msgstr ""
+
+#: src/tachyon/methods/shell/index.ts:1628
+msgid "Failed to start path inspector"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:212
@@ -7184,7 +7247,7 @@ msgstr ""
 msgid "Failed to start watchdog"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2139
+#: src/tachyon/methods/shell/index.ts:2206
 msgid "Failed to stop DNS benchmark"
 msgstr ""
 
@@ -7195,6 +7258,10 @@ msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:1596
 msgid "Failed to stop fuzzer"
+msgstr ""
+
+#: src/tachyon/methods/shell/index.ts:1663
+msgid "Failed to stop path inspector"
 msgstr ""
 
 #: src/views/settings.ts:1159
@@ -7223,8 +7290,8 @@ msgstr ""
 msgid "Failed to switch update channel"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1802
-#: src/tachyon/methods/shell/index.ts:1865
+#: src/tachyon/methods/shell/index.ts:1869
+#: src/tachyon/methods/shell/index.ts:1932
 msgid "Failed to synthesize AI strategies"
 msgstr ""
 
@@ -7372,7 +7439,7 @@ msgstr ""
 msgid "Fake Repeats"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1429
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1454
 msgid "Fake Repeats (--repeats)"
 msgstr ""
 
@@ -7380,15 +7447,15 @@ msgstr ""
 msgid "Fake SNI Domain (Whitelist)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1423
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1448
 msgid "Fake SNI Hosts (--fake-sni)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1417
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1442
 msgid "Fake TTLs (--fake-ttl)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2204
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3019
 msgid "Fake packets reached remote server (HTTP 400 Bad Request)"
 msgstr ""
 
@@ -7478,7 +7545,7 @@ msgstr ""
 msgid "Family Profiles Settings"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1094
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1118
 msgid "Fast (>1MB/s)"
 msgstr ""
 
@@ -7550,7 +7617,7 @@ msgstr ""
 msgid "Filter the servers that will be displayed on the dashboard."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1064
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1088
 msgid "Filter:"
 msgstr ""
 
@@ -7733,7 +7800,7 @@ msgstr ""
 msgid "Forward Error Correction (FEC)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2522
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3337
 msgid "Found"
 msgstr ""
 
@@ -7874,7 +7941,7 @@ msgstr ""
 msgid "Gaming"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:429
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:453
 msgid "Gaming & Voice UDP (STUN + Source)"
 msgstr ""
 
@@ -8116,7 +8183,7 @@ msgstr ""
 msgid "HTTP Carrier (vHTTP)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2911
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3726
 msgid "HTTP Post-Handshake Drop"
 msgstr ""
 
@@ -8404,12 +8471,12 @@ msgstr ""
 
 #: src/tachyon/commandPalette.ts:175
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:704
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:247
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:265
 msgid "History"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2070
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1806
+#: src/tachyon/methods/shell/index.ts:2137
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1831
 msgid "History cleared"
 msgstr ""
 
@@ -8420,6 +8487,10 @@ msgstr ""
 
 #: src/views/settings.ts:11359
 msgid "Home Router / Office / Dacha"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2450
+msgid "Hop"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:298
@@ -8557,7 +8628,7 @@ msgstr ""
 msgid "IP Addresses (IP CIDR)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2810
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3625
 msgid "IP Unreachable (TCP SYN Timeout)"
 msgstr ""
 
@@ -8565,7 +8636,7 @@ msgstr ""
 msgid "IP addresses pinged through the primary WAN interface to verify internet connectivity (default: 77.88.8.8, 1.1.1.1, 8.8.8.8)."
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2252
+#: src/tachyon/methods/shell/index.ts:2319
 msgid "IP and DNS leak check timed out"
 msgstr ""
 
@@ -8573,11 +8644,11 @@ msgstr ""
 msgid "IP tunnel mode"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2904
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3719
 msgid "IP-Level Loss"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3099
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3914
 msgid "IP-level filtering detected! The resource is unreachable at the network layer (no TCP SYN response). Packet desynchronization (Native Desync) cannot traverse an IP-level limit — configure proxy/VPN routing for this domain."
 msgstr ""
 
@@ -9109,7 +9180,7 @@ msgstr ""
 msgid "Initial selection"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3174
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3989
 msgid "Initializing benchmark in sandbox..."
 msgstr ""
 
@@ -9146,7 +9217,7 @@ msgstr ""
 msgid "Inspect"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:445
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:469
 msgid "Instagram / Meta (Web + CDN)"
 msgstr ""
 
@@ -9805,7 +9876,7 @@ msgstr ""
 msgid "Isolate Local LAN"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2840
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3655
 msgid "Isolated sandbox failed to probe external WAN (check DNS and nftables routing mark)."
 msgstr ""
 
@@ -10010,7 +10081,7 @@ msgstr ""
 msgid "L3 IP Fragmentation (ipfrag)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:248
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:266
 msgid "L3 Scoreboard"
 msgstr ""
 
@@ -10090,7 +10161,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:64
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:117
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:969
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2046
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2071
 msgid "Latency"
 msgstr ""
 
@@ -10395,7 +10466,7 @@ msgstr ""
 msgid "Loaded!"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1967
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1992
 msgid "Loading L3 packet telemetry..."
 msgstr ""
 
@@ -10652,7 +10723,7 @@ msgstr ""
 msgid "MTU (optional)"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2346
+#: src/tachyon/methods/shell/index.ts:2413
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:74
 msgid "MTU scan failed"
 msgstr ""
@@ -10716,6 +10787,10 @@ msgstr ""
 
 #: src/views/outbounds.ts:3479
 msgid "Manual URL Reachability Tester"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2430
+msgid "Manual apply only: nothing is modified until you click Apply. Target rule section is selected above."
 msgstr ""
 
 #: src/views/settings.ts:8770
@@ -10909,6 +10984,10 @@ msgstr ""
 msgid "Messengers"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2675
+msgid "Meta / Instagram"
+msgstr ""
+
 #: src/views/server.ts:7353
 msgid "Method"
 msgstr ""
@@ -10951,7 +11030,7 @@ msgstr ""
 msgid "Min latency"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3062
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3877
 msgid "Minimal Recommended Strategy"
 msgstr ""
 
@@ -11204,11 +11283,11 @@ msgstr ""
 msgid "Must be a port (1 - 65535) or port range (e.g. 1000-2000)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:703
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:727
 msgid "My Custom Strategies Only"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:245
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:263
 msgid "My Strategies"
 msgstr ""
 
@@ -11228,7 +11307,7 @@ msgstr ""
 msgid "NaiveProxy tunnel over HTTPS / HTTP/3 QUIC"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1599
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1624
 #: src/tachyon/tabs/monitoring/initController.ts:2746
 msgid "Name"
 msgstr ""
@@ -11246,7 +11325,7 @@ msgstr ""
 msgid "Native Desync"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1398
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1423
 msgid "Native Desync (tachyon-core) Matrix Patterns"
 msgstr ""
 
@@ -11292,7 +11371,7 @@ msgstr ""
 msgid "Network & Route Verification"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3005
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3820
 msgid "Network Filter Diagnosis"
 msgstr ""
 
@@ -11419,11 +11498,11 @@ msgstr ""
 msgid "No active DHCP clients found on local network."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2034
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2059
 msgid "No active L3 domain/address observations yet."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:844
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:868
 msgid "No active LAN devices reported yet"
 msgstr ""
 
@@ -11461,7 +11540,7 @@ msgstr ""
 msgid "No animation"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:345
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:369
 msgid "No applicable rule sections found"
 msgstr ""
 
@@ -11477,11 +11556,11 @@ msgstr ""
 msgid "No benchmark data yet. Click \"Start Benchmark\" to begin."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1831
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1856
 msgid "No benchmark history yet. Run a benchmark to see results here."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1213
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1237
 msgid "No benchmark results yet. Configure options and click \"Start Benchmark\"."
 msgstr ""
 
@@ -11525,7 +11604,7 @@ msgstr ""
 msgid "No critical incidents or crashes recorded in the journal."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1625
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1650
 msgid "No custom strategies added yet."
 msgstr ""
 
@@ -11644,6 +11723,10 @@ msgstr ""
 msgid "No response from rule tracer."
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2271
+msgid "No restrictions detected on plain TCP"
+msgstr ""
+
 #: src/tachyon/tabs/monitoring/initController.ts:837
 msgid "No routes"
 msgstr ""
@@ -11690,7 +11773,7 @@ msgstr ""
 msgid "No specific domain filters are attached to this section — matches traffic by section priority."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2105
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2920
 msgid "No strategies match the active filter."
 msgstr ""
 
@@ -11724,7 +11807,7 @@ msgstr ""
 msgid "No versions found"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3485
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4300
 msgid "No working strategy to apply"
 msgstr ""
 
@@ -12317,7 +12400,7 @@ msgstr ""
 msgid "Optional boolean expression combining Condition IDs with AND / OR / NOT, e.g. baned_domains AND my_devices."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1690
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1715
 msgid "Optional context (e.g. \"Rostelecom, YouTube 4K buffering is slow\")..."
 msgstr ""
 
@@ -12414,7 +12497,7 @@ msgstr ""
 msgid "Optional: select routing Sections that should use this group"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:819
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:843
 msgid "Optional: select specific LAN devices to create a priority per-device rule above general desync sections."
 msgstr ""
 
@@ -12651,6 +12734,10 @@ msgstr ""
 msgid "Parsed records:"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2267
+msgid "Partial (some targets require tunnel)"
+msgstr ""
+
 #: src/views/conditions.ts:462
 msgid "Partial presence match — other AND conditions not supplied"
 msgstr ""
@@ -12766,6 +12853,22 @@ msgstr ""
 msgid "Path"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:261
+msgid "Path Inspector"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2784
+msgid "Path Inspector error"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2252
+msgid "Path Inspector run was stopped."
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2183
+msgid "Path Inspector running"
+msgstr ""
+
 #: src/validators/validatePath.ts:7
 msgid "Path cannot be empty"
 msgstr ""
@@ -12782,23 +12885,23 @@ msgstr ""
 msgid "Path must end with cache.db"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:244
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:262
 msgid "Pattern Builder"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1475
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1500
 msgid "Patterns reset to defaults!"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1961
+#: src/tachyon/methods/shell/index.ts:2028
 msgid "Patterns reset to factory defaults"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1923
+#: src/tachyon/methods/shell/index.ts:1990
 msgid "Patterns saved successfully"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1458
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1483
 msgid "Patterns saved successfully!"
 msgstr ""
 
@@ -12977,6 +13080,7 @@ msgstr ""
 msgid "Please enter a valid Group ID."
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2770
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:60
 msgid "Please enter at least one domain or URL"
 msgstr ""
@@ -13002,11 +13106,11 @@ msgstr ""
 msgid "Please paste at least one share link"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3422
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4237
 msgid "Please select an applicable rule section to apply this strategy"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1536
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1561
 msgid "Please specify strategy name and arguments"
 msgstr ""
 
@@ -13149,7 +13253,7 @@ msgstr ""
 msgid "Ports must be between 1 and 65535"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2905
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3720
 msgid "Post-Handshake Cap (16-32 KB)"
 msgstr ""
 
@@ -13268,7 +13372,7 @@ msgstr ""
 msgid "Preparing"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3179
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3994
 msgid "Preparing desync profiles and isolated tachyon-core sandbox..."
 msgstr ""
 
@@ -13469,6 +13573,10 @@ msgstr ""
 msgid "Proactive Handover Rotation (sec)"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2564
+msgid "Probability"
+msgstr ""
+
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:910
 msgid "Probe"
 msgstr ""
@@ -13518,6 +13626,7 @@ msgid "Probing all..."
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/initController.ts:1490
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2188
 msgid "Probing..."
 msgstr ""
 
@@ -13779,7 +13888,7 @@ msgstr ""
 msgid "QUIC (HTTP/3)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:457
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:481
 msgid "QUIC / HTTP/3 (UDP 443)"
 msgstr ""
 
@@ -13825,7 +13934,7 @@ msgstr ""
 msgid "Quick Actions"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:691
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:715
 msgid "Quick Benchmark (Presets ~30+)"
 msgstr ""
 
@@ -13837,7 +13946,7 @@ msgstr ""
 msgid "Quick Setup Wizard"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:517
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:541
 msgid "Quick combo:"
 msgstr ""
 
@@ -13890,7 +13999,7 @@ msgstr ""
 msgid "Quota exceeded"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1752
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1777
 msgid "RAG Knowledge Base + Live Route Probe Context"
 msgstr ""
 
@@ -13967,6 +14076,10 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:965
 msgid "Rank"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2870
+msgid "Rank tunnel protocols"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:66
@@ -14094,6 +14207,10 @@ msgstr ""
 msgid "Recent events"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2566
+msgid "Recommendation"
+msgstr ""
+
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:219
 msgid "Recommended DNS Configuration"
 msgstr ""
@@ -14106,8 +14223,16 @@ msgstr ""
 msgid "Recommended Quick Fixes:"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2968
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3783
 msgid "Recommended Strategy"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2614
+msgid "Recommended Tunnel Protocols (if Desync is not enough)"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2404
+msgid "Recommended strategy"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:73
@@ -14165,8 +14290,8 @@ msgstr ""
 #: src/tachyon/switchHistory.ts:441
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:421
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:503
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1797
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1997
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1822
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2022
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:578
 msgid "Refresh"
 msgstr ""
@@ -14343,7 +14468,7 @@ msgstr ""
 msgid "Rendezvous HRW hashing keeps each client + eTLD+1 domain pinned to the same healthy exit IP"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2946
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3761
 msgid "Repeat"
 msgstr ""
 
@@ -14414,7 +14539,7 @@ msgstr ""
 msgid "Reset to Default"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1465
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1490
 msgid "Reset to Factory Defaults"
 msgstr ""
 
@@ -14693,6 +14818,10 @@ msgstr ""
 
 #: src/views/section.ts:15101
 msgid "Roaming / Handover"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2679
+msgid "Roblox"
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:680
@@ -15042,7 +15171,7 @@ msgstr ""
 msgid "Routing sections"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:453
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:477
 msgid "RuTracker Suite"
 msgstr ""
 
@@ -15137,6 +15266,14 @@ msgstr ""
 msgid "Run Diagnostic"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2766
+msgid "Run Path Inspector"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2151
+msgid "Run Path Inspector to diagnose exact stage/hop restrictions, verify working packet segmentation (2/2 consecutive runs), and rank tunnel protocols. Strategies are never applied automatically. Review the report and click Apply only if you want to save them."
+msgstr ""
+
 #: src/tachyon/tabs/diagnostic/partials/renderAvailableActions.ts:273
 #: src/tachyon/tabs/diagnostic/partials/renderDiagnosticsModal.ts:186
 msgid "Run doctor repair"
@@ -15181,7 +15318,7 @@ msgstr ""
 msgid "Running TCP/TLS check..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2095
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2910
 msgid "Running benchmarks..."
 msgstr ""
 
@@ -15310,11 +15447,11 @@ msgstr ""
 msgid "Same as LuCI (default)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2811
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3626
 msgid "Sandbox Execution Error"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2913
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3728
 msgid "Sandbox Probe Failed"
 msgstr ""
 
@@ -15350,7 +15487,7 @@ msgstr ""
 msgid "Save & update subscriptions once to populate the server cache."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1452
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1477
 msgid "Save Custom Patterns"
 msgstr ""
 
@@ -15426,8 +15563,8 @@ msgstr ""
 msgid "Scheduled auto-update time"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1190
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1871
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1214
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1896
 msgid "Score"
 msgstr ""
 
@@ -15437,7 +15574,7 @@ msgstr ""
 msgid "Search"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:712
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:736
 msgid "Search Mode"
 msgstr ""
 
@@ -15678,7 +15815,7 @@ msgstr ""
 msgid "Select a preset text color or enter any HEX/CSS color (leave empty for automatic palette)"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1613
+#: src/tachyon/methods/shell/index.ts:1680
 msgid "Select a routing section or outbound source"
 msgstr ""
 
@@ -16167,7 +16304,7 @@ msgstr ""
 msgid "Server probe failed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2208
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3023
 msgid "Server received fakes"
 msgstr ""
 
@@ -16183,7 +16320,7 @@ msgstr ""
 msgid "Server unavailable"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2909
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3724
 msgid "ServerHello Timeout"
 msgstr ""
 
@@ -16679,7 +16816,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/exitCountry.ts:165
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:3079
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:1073
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2042
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2067
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:288
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:320
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:363
@@ -16773,7 +16910,8 @@ msgstr ""
 msgid "Specify different files"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1182
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1206
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2451
 msgid "Speed"
 msgstr ""
 
@@ -16781,11 +16919,11 @@ msgstr ""
 msgid "Speedtest (10–100 MB)"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2300
+#: src/tachyon/methods/shell/index.ts:2367
 msgid "Speedtest failed"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2318
+#: src/tachyon/methods/shell/index.ts:2385
 msgid "Speedtest status failed"
 msgstr ""
 
@@ -16794,7 +16932,7 @@ msgstr ""
 msgid "Split Delay (ms)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1435
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1460
 msgid "Split Delays ms (--split-delay)"
 msgstr ""
 
@@ -16804,7 +16942,7 @@ msgstr ""
 msgid "Split Position"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1408
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1433
 msgid "Split Positions (--split-pos)"
 msgstr ""
 
@@ -16846,11 +16984,15 @@ msgstr ""
 msgid "Stage"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2508
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2449
+msgid "Stage / Cause"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3323
 msgid "Stage 1: Exploration Scan"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2501
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3316
 msgid "Stage 2: Stability Verification"
 msgstr ""
 
@@ -16899,9 +17041,9 @@ msgid "Start"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:298
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1258
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2642
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3253
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1283
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3457
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4068
 msgid "Start Benchmark"
 msgstr ""
 
@@ -16953,6 +17095,10 @@ msgstr ""
 msgid "Starting lists update..."
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2210
+msgid "Starting probe..."
+msgstr ""
+
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:176
 msgid "Starting speedtest..."
 msgstr ""
@@ -16983,6 +17129,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:216
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:116
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:499
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2448
 #: src/views/balancers.ts:35
 #: src/views/outbounds.ts:36
 #: src/views/parental.ts:1084
@@ -16996,7 +17143,7 @@ msgstr ""
 msgid "Status / Latency"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1166
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1190
 msgid "Status / Suite"
 msgstr ""
 
@@ -17026,13 +17173,14 @@ msgid "Sticky Hash Components"
 msgstr ""
 
 #: src/tachyon/appShell.ts:1515
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2797
 #: src/views/settings.ts:1082
 msgid "Stop"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2631
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3157
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3320
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3446
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3972
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4135
 msgid "Stop Benchmark"
 msgstr ""
 
@@ -17080,7 +17228,7 @@ msgid "Stopped"
 msgstr ""
 
 #: src/tachyon/appShell.ts:1459
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3120
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3935
 msgid "Stopping..."
 msgstr ""
 
@@ -17104,50 +17252,51 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2789
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4491
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4662
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2452
 msgid "Strategy"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1158
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1182
 msgid "Strategy & Parameters"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2044
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2069
 msgid "Strategy / State"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3546
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3561
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3600
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4362
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4377
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4416
 msgid "Strategy Fuzzer & Auto-Tuner"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1511
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1536
 msgid "Strategy Name"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3394
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3457
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4209
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4272
 msgid "Strategy applied successfully and service reloaded!"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3220
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3236
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4035
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4051
 msgid "Strategy benchmark started"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1665
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1690
 msgid "Strategy deleted"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2135
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2950
 msgid "Strategy preset source"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2808
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3623
 msgid "Stream Degradation / Throttling"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2834
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3649
 msgid "Stream throughput degradation detected during payload transfer."
 msgstr ""
 
@@ -17449,16 +17598,16 @@ msgstr ""
 msgid "Syntax errors"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1698
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3358
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1723
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4173
 msgid "Synthesize with AI"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3293
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4108
 msgid "Synthesizing custom desync profiles..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3283
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4098
 msgid "Synthesizing..."
 msgstr ""
 
@@ -17571,7 +17720,7 @@ msgstr ""
 msgid "TCP Out-of-Band (URG byte at SNI)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2807
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3622
 msgid "TCP Reset on Transit Node"
 msgstr ""
 
@@ -17608,7 +17757,7 @@ msgstr ""
 msgid "TCP Window Clamp Bytes (wsize)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2822
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3637
 msgid "TCP connect timed out before TLS handshake — endpoint is unreachable at the IP layer. Packet desync does not apply; route this domain via a proxy/tunnel outbound."
 msgstr ""
 
@@ -17628,35 +17777,35 @@ msgstr ""
 msgid "TLS / HTTPS"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2910
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3725
 msgid "TLS 1.2 + 1.3 SNI Filtering"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2900
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3715
 msgid "TLS 1.2 Limited"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2899
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3714
 msgid "TLS 1.2 OK"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2901
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3716
 msgid "TLS 1.2 Only SNI Filtering"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2902
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3717
 msgid "TLS 1.2 Unsupported by Server"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2898
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3713
 msgid "TLS 1.3 Limited"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2897
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3712
 msgid "TLS 1.3 OK"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2907
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3722
 msgid "TLS 1.3 Only SNI Filtering"
 msgstr ""
 
@@ -17664,7 +17813,7 @@ msgstr ""
 msgid "TLS 1.3 REALITY inbound server without owning a domain name"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2903
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3718
 msgid "TLS 1.3 Unsupported by Server"
 msgstr ""
 
@@ -17781,7 +17930,7 @@ msgstr ""
 msgid "TPROXY LO"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1174
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1198
 msgid "TTFB"
 msgstr ""
 
@@ -17851,8 +18000,8 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:486
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:500
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:511
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3389
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3453
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4204
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4268
 #: src/views/settings.ts:9289
 msgid "Tachyon"
 msgstr ""
@@ -18037,8 +18186,9 @@ msgstr ""
 msgid "Tailscale ping failed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1853
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2043
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1878
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2068
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2447
 #: src/views/parental.ts:837
 msgid "Target"
 msgstr ""
@@ -18068,11 +18218,19 @@ msgstr ""
 msgid "Target Routing Section for All Inbound Traffic"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2817
+msgid "Target Ruleset / Service"
+msgstr ""
+
 #: src/views/parental.ts:1195
 msgid "Target Scope"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:670
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2831
+msgid "Target Section (for manual Apply button)"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:694
 msgid "Target Services / Suites (select one or multiple for unified strategy)"
 msgstr ""
 
@@ -18084,7 +18242,7 @@ msgstr ""
 msgid "Target URL to test (e.g. https://rutracker.org or https://www.gstatic.com/generate_204)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2845
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3660
 msgid "Target endpoint reachable directly without packet desync."
 msgstr ""
 
@@ -18109,11 +18267,12 @@ msgstr ""
 msgid "Teen"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2676
 #: src/views/parental.ts:477
 msgid "Telegram"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:449
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:473
 msgid "Telegram (Web + Bot API)"
 msgstr ""
 
@@ -18270,7 +18429,7 @@ msgstr ""
 msgid "Testing..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2551
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3366
 msgid "Testing:"
 msgstr ""
 
@@ -18421,7 +18580,7 @@ msgstr ""
 msgid "This will replace the current Tachyon settings with the snapshot"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2193
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3008
 msgid "Throttled at 16KB"
 msgstr ""
 
@@ -18756,11 +18915,11 @@ msgstr ""
 msgid "Transient connection error"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2865
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3680
 msgid "Transit Path Diagnostics"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2189
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3004
 msgid "Transit throttling: stream cut off after ~16KB payload transfer"
 msgstr ""
 
@@ -18768,6 +18927,7 @@ msgstr ""
 #: src/helpers/formatOutboundType.ts:461
 #: src/helpers/formatOutboundType.ts:463
 #: src/helpers/formatOutboundType.ts:471
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2565
 #: src/views/outbounds.ts:1855
 #: src/views/outbounds.ts:1857
 #: src/views/section.ts:14019
@@ -18873,6 +19033,10 @@ msgstr ""
 msgid "Tunnel Network (CIDR)"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2563
+msgid "Tunnel Protocol"
+msgstr ""
+
 #: src/views/server.ts:3910
 msgid "Tunnel subnet"
 msgstr ""
@@ -18886,7 +19050,11 @@ msgstr ""
 msgid "Turkey (tr)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:433
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2678
+msgid "Twitch"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:457
 msgid "Twitch (Live Stream + HLS CDN)"
 msgstr ""
 
@@ -19101,8 +19269,12 @@ msgstr ""
 msgid "Unavailable"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2812
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3627
 msgid "Unclassified Transit Filtering"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2279
+msgid "Unconfirmed (RAW sockets unavailable)"
 msgstr ""
 
 #: src/views/section.ts:13694
@@ -19200,9 +19372,10 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/initController.ts:1051
 #: src/tachyon/tabs/diagnostic/initController.ts:1110
 #: src/tachyon/tabs/diagnostic/initController.ts:1168
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2715
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2731
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3248
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2784
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3530
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3546
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4063
 msgid "Unknown error"
 msgstr ""
 
@@ -19219,7 +19392,7 @@ msgstr ""
 msgid "Unlimited (∞)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:729
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:753
 msgid "Unlimited — Wait for all tests"
 msgstr ""
 
@@ -19570,7 +19743,7 @@ msgstr ""
 msgid "Use another section as an intermediate hop to connect to servers in this section. Does not apply to network interfaces or JSON outbounds."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:623
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:647
 msgid "Use domains from section"
 msgstr ""
 
@@ -19655,7 +19828,7 @@ msgstr ""
 msgid "User ID / UUID"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1547
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1572
 msgid "User custom strategy"
 msgstr ""
 
@@ -19854,6 +20027,10 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:211
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:554
 msgid "Verdict"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2821
+msgid "Verification Payload"
 msgstr ""
 
 #: src/views/section.ts:17799
@@ -20212,7 +20389,7 @@ msgstr ""
 msgid "Winning Section (Exact Match)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2045
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2070
 msgid "Wins / Fails"
 msgstr ""
 
@@ -20279,11 +20456,11 @@ msgid "Workers"
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:701
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1879
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1904
 msgid "Working"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1084
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1108
 msgid "Working only"
 msgstr ""
 
@@ -20291,7 +20468,11 @@ msgstr ""
 msgid "Worst-case (Max latency across URLs — penalizes slow routes)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:437
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2677
+msgid "X / Twitter"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:461
 msgid "X / Twitter (API + Media CDN)"
 msgstr ""
 
@@ -20319,15 +20500,19 @@ msgstr ""
 msgid "You can select Output Network Interface, by default autodetect"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:417
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:441
 msgid "YouTube (Web + 4K Stream + CDN)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:526
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2666
+msgid "YouTube (community-youtube.trs)"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:550
 msgid "YouTube + Discord + CS2"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:560
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:584
 msgid "YouTube Only"
 msgstr ""
 
@@ -20382,7 +20567,7 @@ msgstr ""
 msgid "conditional or recursive group"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2870
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3685
 msgid "confidence"
 msgstr ""
 
@@ -20611,7 +20796,7 @@ msgstr ""
 msgid "endhost-1 (1 byte before end of hostname)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2296
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3111
 msgid "endpoints OK"
 msgstr ""
 
@@ -21040,7 +21225,7 @@ msgstr ""
 msgid "srv"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2273
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3088
 msgid "stability (3x)"
 msgstr ""
 
@@ -21057,7 +21242,7 @@ msgstr ""
 msgid "stopped"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3438
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4253
 msgid "strategy to section configured for"
 msgstr ""
 
@@ -21070,10 +21255,10 @@ msgid "tachyon-core Light is installed while inbound servers are enabled in conf
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:2679
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1490
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1530
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3132
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3263
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1515
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1555
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3947
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:4078
 msgid "tachyon-core binary is not installed on the router"
 msgstr ""
 
@@ -21151,7 +21336,7 @@ msgstr ""
 msgid "warning"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2522
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3337
 msgid "working strategies"
 msgstr ""
 
