@@ -296,6 +296,7 @@ fn verify_leak_guard(filter: &str) -> Result<()> {
 }
 
 async fn check_kernel(store: &RouterStoreData, stale: Option<&Scope>, verify: bool) -> Result<()> {
+    let s = &store.settings;
     let state = crate::store::resolve_effective_ipv6_state(
         &store.settings,
         crate::store::detect_wan6_runtime_available(),
@@ -309,44 +310,70 @@ async fn check_kernel(store: &RouterStoreData, stale: Option<&Scope>, verify: bo
             continue;
         }
         let (Some(bin), Some(_)) = select_iptables_pair(v6) else {
-            anyhow::bail!("Missing {stem}tables tools")
+            anyhow::bail!(
+                "{} {stem}tables",
+                s.policy_text("Не найдены утилиты", "Missing tools for")
+            )
         };
         let intercept = !v6 || dual;
         let raw = std::fs::read_to_string(format!("/proc/net/{stem}_tables_matches"))?;
         ensure!(
             matches_available(&raw, intercept),
-            "Missing {stem}tables policy matches"
+            "{} {stem}tables",
+            s.policy_text(
+                "Не загружены модули для проверки меток и клиентов в",
+                "Missing policy matches for"
+            )
         );
         if intercept {
             let live = listing(&bin, "mangle").await?;
             if !empty_selection(store) {
-                let (_, marks) = classifier(&live, v6)?;
+                let (_, marks) = classifier(&live, v6).map_err(|e| {
+                    if s.lang.trim().eq_ignore_ascii_case("ru") {
+                        e.context(format!("Проверьте цепочку {} в {stem}tables. Keenetic не присваивает метки политик или не сохраняет их в conntrack.", anchor(v6)))
+                    } else { e }
+                })?;
                 if let Some(scope) = stale {
                     ensure!(
                         scope.bindings.values().all(|mark| marks.contains(mark)),
-                        "Cached policy marks no longer confirmed by {stem}tables"
+                        "{} {stem}tables",
+                        s.policy_text(
+                            "Сохранённые метки политик не подтверждены в",
+                            "Cached policy marks no longer confirmed by"
+                        )
                     );
                 }
             }
             if verify {
-                ensure!(ordered(&live, v6), "Keenetic TProxy hook order changed");
+                ensure!(
+                    ordered(&live, v6),
+                    s.policy_text(
+                        "Изменился порядок правил TProxy в Keenetic.",
+                        "Keenetic TProxy hook order changed"
+                    )
+                );
                 verify_dispatch(&live, store, "TACHYON_PREROUTING", "TACHYON_TPROXY", true)?;
             }
             let targets = std::fs::read_to_string(format!("/proc/net/{stem}_tables_targets"))?;
             ensure!(
                 proc_table_contains_token(&targets, "TPROXY"),
-                "Missing {stem}tables TPROXY target"
+                "{} TPROXY ({stem}tables)",
+                s.policy_text("Недоступен модуль", "Missing target")
             );
             if !store.settings.dont_touch_dhcp {
                 ensure!(
                     proc_table_contains_token(&targets, "REDIRECT"),
-                    "Missing {stem}tables REDIRECT target"
+                    "{} REDIRECT ({stem}tables)",
+                    s.policy_text("Недоступен модуль", "Missing target")
                 );
                 let nat = listing(&bin, "nat").await?;
                 if verify {
                     ensure!(
                         prerouting(&nat).next() == Some(DNS),
-                        "Keenetic DNS hook order changed"
+                        s.policy_text(
+                            "Изменился порядок правил DNS в Keenetic.",
+                            "Keenetic DNS hook order changed"
+                        )
                     );
                     verify_dispatch(&nat, store, "TACHYON_DNS_NAT", "TACHYON_POLICY_DNS", false)?;
                     verify_dns_targets(&nat, store, v6, dual)?;
@@ -360,7 +387,10 @@ async fn check_kernel(store: &RouterStoreData, stale: Option<&Scope>, verify: bo
             }
             ensure!(
                 iptables_s_has_jump(&filter, "FORWARD", "TACHYON_FORWARD"),
-                "Missing Keenetic forward hook"
+                s.policy_text(
+                    "Отсутствует переход из цепочки FORWARD в Keenetic.",
+                    "Missing Keenetic forward hook"
+                )
             );
             verify_dispatch(
                 &filter,

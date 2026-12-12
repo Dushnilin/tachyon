@@ -40,6 +40,7 @@ The prompt hides input. Tachyon verifies access to the policy list and saves
 the token to `/opt/etc/tachyon-rci/token` (file mode `0600`, directory mode
 `0700`). Keep the token out of command arguments, Tachyon settings and chat.
 The legacy file `/opt/etc/tachyon-rci.token` is used only if the new file is absent.
+If set, `TACHYON_ROOT` replaces `/opt` in both paths.
 
 On firmware with token generation via `ndmc`, run
 `tachyon keenetic-token --generate` and confirm with `YES` to issue a separate
@@ -50,8 +51,8 @@ and revoke any unused token. After reboot, verify access with
 Tachyon sends `X-NDMA-TKN` only to `127.0.0.1:79` for firmware metadata, LAN
 devices, interfaces and policies. Older firmware can still serve anonymous
 requests when both files are absent. An unreadable or malformed token file
-stops the request. An authentication denial pauses background requests until
-the credential changes or a manual check succeeds.
+stops the request. After a `401` or `403`, Tachyon pauses background requests
+for 30 seconds. Change the token or click **Refresh** to retry immediately.
 
 ### Selecting Keenetic connection policies
 
@@ -59,6 +60,9 @@ Under **Settings → Network & TUN → Keenetic connection policies**, keep
 **All policies** (the default) or choose **Selected policies only**. Check
 one or more policies discovered on the router and save. From then on, move
 devices between policies in Keenetic.
+You can select a policy with no clients once Keenetic assigns it a mark.
+Policies without a mark are disabled. Click **Refresh** after the mark appears.
+Tachyon also recognizes policies created through the Keenetic CLI.
 
 Only IDs are stored in YAML. This example selects one policy.
 
@@ -72,8 +76,10 @@ router:
 - Selection requires Keenetic Entware with iptables, TProxy, explicit LAN
   interfaces and either `split` or `full_tunnel` routing.
 - Keep port 53 available for Keenetic. Use `entware_dns_mode: redirect`
-  with port 1053 or another available port. Use `dont_touch_dhcp: true`
-  to disable DNS redirection. The `override` mode is incompatible with selection.
+  with port 1053 or another available port. With **Selected policies only**
+  and active IPv6, the default DNS listener binds to `[::]:1053`.
+  With `dont_touch_dhcp: true`, DNS redirection is disabled and ordinary TProxy
+  rules apply to external DNS servers. The `override` mode is incompatible with selection.
 - For new connections, Tachyon checks the connection mark assigned by Keenetic.
   Manual IP, CIDR and MAC exclusions take precedence. Existing connections and
   cached DNS answers are retained. Explicit proxies and router-originated

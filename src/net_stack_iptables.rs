@@ -3228,7 +3228,7 @@ where
                 && caps.has_addrtype
                 && caps.has_conntrack
                 && (store.settings.dont_touch_dhcp || caps.has_redirect),
-            "Missing kernel match or DNS REDIRECT support for Keenetic policies"
+            store.settings.policy_text("Для политик Keenetic нужны модули ядра mac, addrtype, conntrack и поддержка REDIRECT при перехвате DNS.", "Missing kernel match or DNS REDIRECT support for Keenetic policies")
         );
     }
     let ipv6_state = crate::store::resolve_effective_ipv6_state(&store.settings, wan6_available);

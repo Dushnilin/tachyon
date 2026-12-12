@@ -20,6 +20,18 @@ pub struct Scope {
 }
 
 impl GlobalSettings {
+    pub(crate) fn policy_text(&self, ru: &'static str, en: &'static str) -> &'static str {
+        if self.lang.trim().eq_ignore_ascii_case("ru") {
+            ru
+        } else {
+            en
+        }
+    }
+
+    fn rci_error(&self, err: RciError) -> anyhow::Error {
+        anyhow::anyhow!(err.message(self.lang.trim().eq_ignore_ascii_case("ru")))
+    }
+
     pub fn selected_policies(&self) -> bool {
         self.keenetic_policy_mode == "selected"
     }
@@ -50,7 +62,12 @@ pub fn validate_listeners(s: &GlobalSettings, config: &Value, ipv6_active: bool)
             config,
             &s.core_overlay_path,
         )
-        .map_err(|_| anyhow::anyhow!("Cannot verify DNS listeners in the core overlay"))?;
+        .map_err(|_| {
+            anyhow::anyhow!(s.policy_text(
+                "Не удалось проверить адреса и порты DNS в файле переопределений ядра.",
+                "Cannot verify DNS listeners in the core overlay"
+            ))
+        })?;
         &overlay
     };
     let (addr, expected) =
@@ -75,19 +92,25 @@ pub fn validate_listeners(s: &GlobalSettings, config: &Value, ipv6_active: bool)
             .unwrap_or_default();
         ensure!(
             port != Some(53) && !listen.ends_with(":53"),
-            "Keenetic policies require port 53 to remain available for the firmware"
+            s.policy_text(
+                "Оставьте порт 53 свободным для DNS Keenetic.",
+                "Keenetic policies require port 53 to remain available for the firmware"
+            )
         );
         if crate::yaml_codec::extract_inbound_tag(inbound) == "dns-in" {
             ensure!(
                 !found && port == Some(expected) && (listen == addr || listen == endpoint),
-                "Keenetic DNS listener does not match the configured redirect"
+                s.policy_text("Адрес или порт DNS в конфигурации ядра не соответствует перенаправлению на Keenetic.", "Keenetic DNS listener does not match the configured redirect")
             );
             found = true;
         }
     }
     ensure!(
         found || s.dont_touch_dhcp,
-        "Missing Keenetic DNS redirect listener"
+        s.policy_text(
+            "В конфигурации ядра отсутствует входящее подключение dns-in для перенаправления DNS.",
+            "Missing Keenetic DNS redirect listener"
+        )
     );
     Ok(())
 }
@@ -96,20 +119,29 @@ fn validate_for(store: &RouterStoreData, platform: PlatformKind, fw: FirewallKin
     let s = &store.settings;
     ensure!(
         s.selected_policies(),
-        "keenetic_policy_mode must be all or selected"
+        s.policy_text(
+            "Для keenetic_policy_mode укажите all или selected.",
+            "keenetic_policy_mode must be all or selected"
+        )
     );
     ensure!(
         platform.is_keenetic() && fw == FirewallKind::Iptables && s.proxy_mode == "tproxy",
-        "Selected policies require Keenetic Entware with iptables and TProxy"
+        s.policy_text(
+            "Для выбора политик нужен Keenetic с Entware, iptables и TProxy.",
+            "Selected policies require Keenetic Entware with iptables and TProxy"
+        )
     );
     ensure!(
         matches!(s.routing_strategy.as_str(), "split" | "full_tunnel"),
-        "Unsupported routing strategy for Keenetic policies"
+        s.policy_text(
+            "Для политик Keenetic выберите стратегию split или full_tunnel.",
+            "Unsupported routing strategy for Keenetic policies"
+        )
     );
     ensure!(
         s.entware_dns_mode.eq_ignore_ascii_case("redirect")
             && crate::config_gen::resolve_dns_inbound_bind(platform, s, false).1 != 53,
-        "Selected policies require Entware DNS redirect on a port other than 53 (or disable DNS interception and keep port 53 free)"
+        s.policy_text("Выберите режим DNS redirect и порт, отличный от 53. Порт 53 нужен прошивке Keenetic.", "Selected policies require Entware DNS redirect on a port other than 53 (or disable DNS interception and keep port 53 free)")
     );
     let managed = crate::net_stack::collect_managed_lan_ifaces(store);
     ensure!(
@@ -119,7 +151,10 @@ fn validate_for(store: &RouterStoreData, platform: PlatformKind, fw: FirewallKin
                     && !i.ends_with('+')
                     && crate::net_stack::sanitize_iface_name(i).is_some()
             }),
-        "Select explicit LAN interfaces for Keenetic policies"
+        s.policy_text(
+            "Явно укажите интерфейсы локальной сети для политик Keenetic.",
+            "Select explicit LAN interfaces for Keenetic policies"
+        )
     );
     let ids = &s.keenetic_policy_ids;
     ensure!(
@@ -127,7 +162,7 @@ fn validate_for(store: &RouterStoreData, platform: PlatformKind, fw: FirewallKin
             && ids.len() <= 256
             && ids.iter().all(|id| rci::valid_policy_id(id))
             && ids.iter().collect::<BTreeSet<_>>().len() == ids.len(),
-        "Select one or more distinct Keenetic policies"
+        s.policy_text("Выберите хотя бы одну политику Keenetic. Проверьте идентификаторы и удалите дубликаты.", "Select one or more distinct Keenetic policies")
     );
     Ok(())
 }
@@ -265,12 +300,13 @@ pub async fn preflight(store: &RouterStoreData) -> Result<Scope> {
     let mut d = DISCOVERY.lock().await;
     d.error = d.refresh(s, false).await.err();
     if let Some(err) = d.error {
-        return Err(err.into());
+        return Err(s.rci_error(err));
     }
     let scope = resolve(s, &d.catalog, &removed()?, &d.denied);
     ensure!(
         scope.bindings.len() == s.keenetic_policy_ids.len(),
-        "Unknown or removed Keenetic policy. Save without the missing ID before selecting it again."
+        s.policy_text("Политика отсутствует, удалена или не имеет метки. Обновите список и сохраните настройки без неё.",
+        "Unknown, removed or inactive Keenetic policy. Refresh the list and save without it.")
     );
     drop(d);
     crate::net_stack_iptables::validate_policy_kernel(store).await?;
@@ -362,7 +398,12 @@ pub async fn runtime(s: &GlobalSettings) -> Result<(Scope, bool)> {
     let mut d = DISCOVERY.lock().await;
     d.error = d.refresh(s, false).await.err();
     if let Some(err) = d.error {
-        let scope = cached_scope(s, d.applied.as_ref().ok_or(err)?, &removed()?).ok_or(err)?;
+        let scope = cached_scope(
+            s,
+            d.applied.as_ref().ok_or_else(|| s.rci_error(err))?,
+            &removed()?,
+        )
+        .ok_or_else(|| s.rci_error(err))?;
         return Ok((scope, true));
     }
     let disabled = remember_removed(s, &d.catalog, false)?;
@@ -570,6 +611,32 @@ mod tests {
                 .is_empty()
         );
     }
+    #[test]
+    fn ui_errors_follow_settings_language_and_cli_errors_are_readable() {
+        let mut d = candidate();
+        d.settings.keenetic_policy_ids.clear();
+        let error = |d: &RouterStoreData| {
+            validate_for(d, PlatformKind::KeeneticEntware, FirewallKind::Iptables)
+                .unwrap_err()
+                .to_string()
+        };
+        d.settings.lang = "ru".into();
+        assert!(error(&d).contains("Выберите"));
+        assert!(
+            d.settings
+                .rci_error(RciError::TokenRequired)
+                .to_string()
+                .contains("токен")
+        );
+        d.settings.lang = "en".into();
+        assert!(error(&d).contains("Select"));
+        assert!(
+            RciError::TokenRequired
+                .to_string()
+                .contains("tachyon keenetic-token")
+        );
+    }
+
     #[test]
     fn custom_ids_and_inactive_policies_never_bind_mark_zero() {
         let mut s = candidate().settings;
