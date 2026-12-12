@@ -301,15 +301,32 @@ fn cached_scope(s: &GlobalSettings, scope: &Scope, disabled: &BTreeSet<String>) 
         .then_some(scope)
 }
 
+// Guard placement must not depend on the very kernel check that failed.
+// Only an unresolved cold start can require the bridge-wide fallback.
+fn known_guard_scope(
+    s: &GlobalSettings,
+    d: &Discovery,
+    disabled: &BTreeSet<String>,
+) -> Option<Scope> {
+    if d.ready && d.error.is_none() {
+        return Some(resolve(s, &d.catalog, disabled, &d.denied));
+    }
+    s.keenetic_scope
+        .as_ref()
+        .or(d.applied.as_ref())
+        .and_then(|scope| cached_scope(s, scope, disabled))
+        .or_else(|| {
+            if !d.ready {
+                return None;
+            }
+            let known = resolve(s, &d.catalog, disabled, &d.denied);
+            cached_scope(s, &known, disabled)
+        })
+}
+
 pub async fn guard_scope(s: &GlobalSettings) -> Option<Scope> {
     let d = DISCOVERY.lock().await;
-    let disabled = removed().ok()?;
-    let scope = cached_scope(s, d.applied.as_ref()?, &disabled)?;
-    if d.error.is_none() && resolve(s, &d.catalog, &disabled, &d.denied).bindings != scope.bindings
-    {
-        return None;
-    }
-    Some(scope)
+    known_guard_scope(s, &d, &removed().unwrap_or_default())
 }
 
 // Never restore a removed ID or an old assignment of a recycled mark. A
@@ -485,6 +502,34 @@ mod tests {
         assert!(validate_listeners(&s, &cfg).is_ok());
         std::fs::remove_file(path).unwrap();
     }
+    #[test]
+    fn guard_survives_kernel_failure_and_absent_clients() {
+        let s = candidate().settings;
+        let mut d = Discovery::default();
+        let disabled = BTreeSet::new();
+        assert_eq!(known_guard_scope(&s, &d, &disabled), None);
+        d.ready = true;
+        d.catalog = rci::parse_policies(r#"{"Policy2":{"mark":"ffffaaa"}}"#).unwrap();
+        let known = known_guard_scope(&s, &d, &disabled).unwrap();
+        assert_eq!(known.bindings["Policy2"], 0xffffaaa);
+        d.applied = Some(known.clone());
+        d.error = Some(RciError::Unavailable);
+        assert_eq!(known_guard_scope(&s, &d, &disabled), Some(known));
+        d.error = None;
+        d.catalog[0].mark = 0xffffaab;
+        assert_eq!(
+            known_guard_scope(&s, &d, &disabled).unwrap().bindings["Policy2"],
+            0xffffaab
+        );
+        d.catalog.clear();
+        assert!(
+            known_guard_scope(&s, &d, &disabled)
+                .unwrap()
+                .bindings
+                .is_empty()
+        );
+    }
+
     #[test]
     fn stale_bindings_cannot_be_extended_or_resurrected() {
         let mut s = candidate().settings;

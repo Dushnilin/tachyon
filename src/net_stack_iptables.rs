@@ -3728,7 +3728,7 @@ pub async fn hold_iptables_kill_switch(store: &RouterStoreData) -> Option<String
         let ifaces = kill_switch_source_interfaces(&store.settings);
         let selected = store.settings.selected_policies();
         let scope = if selected {
-            keenetic::guard_scope(store).await
+            crate::keenetic_policy::guard_scope(&store.settings).await
         } else {
             None
         };

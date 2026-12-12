@@ -19,8 +19,8 @@ fn prerouting(rules: &str) -> impl Iterator<Item = &str> {
     rules.lines().filter(|l| l.starts_with("-A PREROUTING "))
 }
 
-// Require a full-width MARK followed by CONNMARK --save-mark with the same
-// selector. An empty/stub chain during a firmware rebuild is not a classifier.
+// The classifier remains installed even when no clients have a policy.
+// Accept an empty chain, but never accept half of a MARK/CONNMARK pair.
 fn classifier(mangle: &str, v6: bool) -> Result<(usize, std::collections::BTreeSet<u32>)> {
     let name = anchor(v6);
     let jump = format!("-A PREROUTING -j {name}");
@@ -36,15 +36,19 @@ fn classifier(mangle: &str, v6: bool) -> Result<(usize, std::collections::BTreeS
     let prefix = format!("-A {name} ");
     let mut previous = None;
     for rule in mangle.lines().filter_map(|l| l.strip_prefix(&prefix)) {
-        if let Some((selector, mark)) = previous.take()
-            && let Some(suffix) = rule.strip_prefix(selector)
-            && matches!(
-                suffix,
-                "-j CONNMARK --save-mark"
-                    | "-j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff"
-            )
-        {
+        if let Some((selector, mark)) = previous.take() {
+            ensure!(
+                matches!(
+                    rule.strip_prefix(selector),
+                    Some(
+                        "-j CONNMARK --save-mark"
+                            | "-j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff"
+                    )
+                ),
+                "NDM classifier {name} does not save full policy marks"
+            );
             marks.insert(mark);
+            continue;
         }
         if let Some((selector, value)) = rule
             .split_once("-j MARK --set-xmark ")
@@ -57,11 +61,17 @@ fn classifier(mangle: &str, v6: bool) -> Result<(usize, std::collections::BTreeS
             && mark != 0
         {
             previous = Some((selector, mark));
+        } else {
+            ensure!(
+                !rule.contains("-j MARK ") && !rule.contains("-j CONNMARK --save-mark"),
+                "Incomplete NDM classifier {name}"
+            );
         }
     }
     ensure!(
-        !marks.is_empty(),
-        "NDM classifier {name} does not save full policy marks"
+        previous.is_none()
+            && (!marks.is_empty() || mangle.lines().any(|l| l == format!("-N {name}"))),
+        "Incomplete NDM classifier {name}"
     );
     Ok((index + 2, marks))
 }
@@ -165,13 +175,34 @@ pub(super) async fn prepare_hooks(
     Ok(())
 }
 
-fn matches_available(raw: &str) -> bool {
-    ["mark", "connmark", "conntrack", "mac", "addrtype"]
+fn matches_available(raw: &str, intercept: bool) -> bool {
+    ["connmark", "conntrack", "mac"]
         .iter()
         .all(|m| proc_table_contains_token(raw, m))
+        && (!intercept
+            || ["mark", "addrtype"]
+                .iter()
+                .all(|m| proc_table_contains_token(raw, m)))
+}
+
+// Preflight can run before the first TProxy apply, e.g. when leaving SOCKS.
+async fn load_policy_modules() {
+    for module in [
+        "xt_mark",
+        "xt_connmark",
+        "xt_conntrack",
+        "xt_mac",
+        "xt_addrtype",
+        "xt_TPROXY",
+        "ipt_REDIRECT",
+        "xt_REDIRECT",
+    ] {
+        try_modprobe_quiet(module).await;
+    }
 }
 
 pub(crate) async fn validate_policy_kernel(store: &RouterStoreData) -> Result<()> {
+    load_policy_modules().await;
     check_kernel(store, None, false).await
 }
 
@@ -280,47 +311,47 @@ async fn check_kernel(store: &RouterStoreData, stale: Option<&Scope>, verify: bo
         let (Some(bin), Some(_)) = select_iptables_pair(v6) else {
             anyhow::bail!("Missing {stem}tables tools")
         };
+        let intercept = !v6 || dual;
         let raw = std::fs::read_to_string(format!("/proc/net/{stem}_tables_matches"))?;
         ensure!(
-            matches_available(&raw),
-            "Missing {stem}tables policy matches (mark, connmark, conntrack, mac, addrtype)"
+            matches_available(&raw, intercept),
+            "Missing {stem}tables policy matches"
         );
-        let live = listing(&bin, "mangle").await?;
-        if !empty_selection(store) {
-            let (_, marks) = classifier(&live, v6)?;
-            if let Some(scope) = stale {
-                ensure!(
-                    scope.bindings.values().all(|mark| marks.contains(mark)),
-                    "Cached policy marks no longer confirmed by {stem}tables"
-                );
-            }
-        }
-        let intercept = !v6 || dual;
-        let targets = std::fs::read_to_string(format!("/proc/net/{stem}_tables_targets"))?;
         if intercept {
+            let live = listing(&bin, "mangle").await?;
+            if !empty_selection(store) {
+                let (_, marks) = classifier(&live, v6)?;
+                if let Some(scope) = stale {
+                    ensure!(
+                        scope.bindings.values().all(|mark| marks.contains(mark)),
+                        "Cached policy marks no longer confirmed by {stem}tables"
+                    );
+                }
+            }
+            if verify {
+                ensure!(ordered(&live, v6), "Keenetic TProxy hook order changed");
+                verify_dispatch(&live, store, "TACHYON_PREROUTING", "TACHYON_TPROXY", true)?;
+            }
+            let targets = std::fs::read_to_string(format!("/proc/net/{stem}_tables_targets"))?;
             ensure!(
                 proc_table_contains_token(&targets, "TPROXY"),
                 "Missing {stem}tables TPROXY target"
             );
-        }
-        if intercept && !store.settings.dont_touch_dhcp {
-            ensure!(
-                proc_table_contains_token(&targets, "REDIRECT"),
-                "Missing {stem}tables REDIRECT target"
-            );
-            let nat = listing(&bin, "nat").await?;
-            if verify {
+            if !store.settings.dont_touch_dhcp {
                 ensure!(
-                    prerouting(&nat).next() == Some(DNS),
-                    "Keenetic DNS hook order changed"
+                    proc_table_contains_token(&targets, "REDIRECT"),
+                    "Missing {stem}tables REDIRECT target"
                 );
-                verify_dispatch(&nat, store, "TACHYON_DNS_NAT", "TACHYON_POLICY_DNS", false)?;
-                verify_dns_targets(&nat, store, v6, dual)?;
+                let nat = listing(&bin, "nat").await?;
+                if verify {
+                    ensure!(
+                        prerouting(&nat).next() == Some(DNS),
+                        "Keenetic DNS hook order changed"
+                    );
+                    verify_dispatch(&nat, store, "TACHYON_DNS_NAT", "TACHYON_POLICY_DNS", false)?;
+                    verify_dns_targets(&nat, store, v6, dual)?;
+                }
             }
-        }
-        if verify && intercept {
-            ensure!(ordered(&live, v6), "Keenetic TProxy hook order changed");
-            verify_dispatch(&live, store, "TACHYON_PREROUTING", "TACHYON_TPROXY", true)?;
         }
         if verify {
             let filter = listing(&bin, "filter").await?;
@@ -381,6 +412,7 @@ pub(super) async fn apply_selected(store: &RouterStoreData) -> Result<()> {
     let (scope, stale) = keenetic_policy::runtime(&store.settings).await?;
     let mut out = Box::new(store.clone());
     out.settings.keenetic_scope = Some(scope);
+    load_policy_modules().await;
     check_kernel(
         &out,
         if stale {
@@ -469,16 +501,6 @@ async fn check_or_repair(store: &mut RouterStoreData) -> Result<()> {
     reconcile_iptables_network_stack(store).await
 }
 
-// An unresolved cold start must not open a direct route when the user's fail
-// policy is block. A known empty selection, in contrast, protects no clients.
-pub(super) async fn guard_scope(store: &RouterStoreData) -> Option<Scope> {
-    let scope = keenetic_policy::guard_scope(&store.settings).await?;
-    if !scope.bindings.is_empty() && check_kernel(store, Some(&scope), false).await.is_err() {
-        return None;
-    }
-    Some(scope)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,6 +559,26 @@ mod tests {
             let mut back = "*mangle\nCOMMIT\n".to_string();
             move_hooks(&mut back, &active, v6, false, false).unwrap();
             assert!(back.contains("-I PREROUTING 1 -j TACHYON_PREROUTING"));
+        }
+    }
+
+    #[test]
+    fn clientless_classifier_keeps_hook_and_rejects_partial_updates() {
+        for v6 in [false, true] {
+            let name = anchor(v6);
+            let empty = format!("-N {name}\n-A PREROUTING -j {name}\n");
+            let (pos, marks) = classifier(&empty, v6).unwrap();
+            assert_eq!(pos, 2);
+            assert!(marks.is_empty());
+            for rule in [
+                "-j MARK --set-mark 0x1",
+                "-j MARK --set-xmark 0x1/0xff",
+                "-j CONNMARK --save-mark",
+            ] {
+                assert!(classifier(&format!("{empty}-A {name} {rule}"), v6).is_err());
+                assert!(classifier(&format!("{}-A {name} {rule}", ndm(v6)), v6).is_err());
+            }
+            assert!(classifier(&format!("{empty}{empty}"), v6).is_err());
         }
     }
 
@@ -644,9 +686,12 @@ mod tests {
             .is_err()
         );
         assert!(matches_available(
-            "conntrack\nconnmark\nmark\nmac\naddrtype"
+            "conntrack\nconnmark\nmark\nmac\naddrtype",
+            true
         ));
-        assert!(!matches_available("conntrack\nmark\nmac\naddrtype"));
+        assert!(!matches_available("conntrack\nmark\nmac\naddrtype", true));
+        assert!(matches_available("conntrack\nconnmark\nmac", false));
+        assert!(!matches_available("conntrack\nconnmark\nmac", true));
     }
     #[test]
     fn exact_original_lan_gate_precedes_socket_fakeip_and_both_dns_redirects() {
