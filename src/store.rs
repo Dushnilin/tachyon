@@ -9283,22 +9283,32 @@ impl RouterStoreData {
                     } else {
                         443
                     };
-                    let raw_port = b.opt("listen_port").unwrap_or(default_port_str);
+                    let explicit_raw_port = b
+                        .opt("listen_port")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let raw_port = explicit_raw_port.unwrap_or(default_port_str);
                     let listen_port = raw_port
-                        .split('-')
-                        .next()
+                        .split(['-', ':', ',', ' ', '\t'])
+                        .find(|s| !s.is_empty())
                         .and_then(|s| s.parse::<u16>().ok())
                         .unwrap_or(default_port_num);
-                    let listen_port_range = b
+                    let raw_port_is_multi = explicit_raw_port.is_some_and(|rp| {
+                        rp.contains(['-', ':', ',']) || rp.chars().any(char::is_whitespace)
+                    });
+                    let mut listen_port_range = b
                         .opt("listen_port_range")
-                        .map(String::from)
-                        .unwrap_or_else(|| {
-                            if raw_port.contains('-') {
-                                raw_port.to_string()
-                            } else {
-                                String::new()
-                            }
-                        });
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
+                    if raw_port_is_multi {
+                        listen_port_range = raw_port.to_string();
+                    } else if proto.eq_ignore_ascii_case("mieru")
+                        && explicit_raw_port.is_some()
+                        && !listen_port_range.is_empty()
+                        && !port_in_range_spec(listen_port, &listen_port_range)
+                    {
+                        listen_port_range.clear();
+                    }
                     let label = b.opt("label").unwrap_or(&b.name).to_string();
                     let srv_uuid = b
                         .opt("server_uuid")
@@ -21348,5 +21358,77 @@ config urltest 'legacy_auto'
                 "11:22:33:44:55:66".to_string()
             ]
         );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_uci_import_mieru_listen_port_range_clears_stale_and_updates_multi_spec() {
+        let mut store = RouterStoreData::empty_base();
+        let sections = serde_json::json!({
+            "srv_stale": {
+                ".type": "server",
+                ".name": "srv_stale",
+                ".index": 0,
+                "protocol": "mieru",
+                "listen_port": "8443",
+                "listen_port_range": "2012-2022"
+            },
+            "srv_new_range": {
+                ".type": "server",
+                ".name": "srv_new_range",
+                ".index": 1,
+                "protocol": "mieru",
+                "listen_port": "3000-3010",
+                "listen_port_range": "2012-2022"
+            },
+            "srv_list": {
+                ".type": "server",
+                ".name": "srv_list",
+                ".index": 2,
+                "protocol": "mieru",
+                "listen_port": "4010, 4020"
+            },
+            "srv_valid_range": {
+                ".type": "server",
+                ".name": "srv_valid_range",
+                ".index": 3,
+                "protocol": "mieru",
+                "listen_port": "2012",
+                "listen_port_range": "2012-2022"
+            }
+        });
+        store.import_from_json_sections(sections.as_object().unwrap());
+
+        let stale = store
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_stale")
+            .expect("srv_stale");
+        assert_eq!(stale.listen_port, 8443);
+        assert_eq!(stale.listen_port_range, "");
+
+        let new_range = store
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_new_range")
+            .expect("srv_new_range");
+        assert_eq!(new_range.listen_port, 3000);
+        assert_eq!(new_range.listen_port_range, "3000-3010");
+
+        let list = store
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_list")
+            .expect("srv_list");
+        assert_eq!(list.listen_port, 4010);
+        assert_eq!(list.listen_port_range, "4010, 4020");
+
+        let valid = store
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_valid_range")
+            .expect("srv_valid_range");
+        assert_eq!(valid.listen_port, 2012);
+        assert_eq!(valid.listen_port_range, "2012-2022");
     }
 }

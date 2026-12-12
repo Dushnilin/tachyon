@@ -368,4 +368,215 @@ describe('issues #759 and #726 UI regression fixes', () => {
     }
     expect(wizardIds.has('awg2')).toBe(true);
   });
+
+  it('#726 / #631 unsets stale mieru listen_port_range on single port save, exposes Users action for mieru, and copies PAC data URL', async () => {
+    const uciStore: Record<string, Record<string, any>> = {
+      srv_mieru: {
+        '.name': 'srv_mieru',
+        protocol: 'mieru',
+        listen_port: '2012',
+        listen_port_range: '2012-2022',
+      },
+      srv_pac: {
+        '.name': 'srv_pac',
+        protocol: 'http',
+        security: 'tls',
+        public_host: 'proxy.example.com',
+        listen_port: '8443',
+      },
+    };
+    const copiedTexts: string[] = [];
+    let registeredController: Record<string, any> | null = null;
+    let lastModalNodes: any[] = [];
+
+    g._ = (s: string) => s;
+    g.main = {
+      TACHYON_UCI_PACKAGE: 'tachyon',
+      isLightEdition: () => false,
+      showToast: () => {},
+      qrSvgDataUri: () => 'data:image/svg+xml;base64,',
+      registerServerSectionController: (
+        _sec: any,
+        callbacks: Record<string, any>,
+      ) => {
+        registeredController = callbacks;
+      },
+    };
+    g.rpc = { declare: () => () => Promise.resolve({}) };
+    g.baseclass = { extend: (obj: any) => obj };
+    g.dom = {
+      append: (target: any, nodes: any[]) => {
+        for (const n of nodes) {
+          target.appendChild(n);
+        }
+      },
+    };
+    g.fs = { exec: () => Promise.resolve({ code: 0 }) };
+    g.ui = {
+      showModal: (_title: string, nodes: any[]) => {
+        lastModalNodes = nodes;
+      },
+      hideModal: () => {},
+      createHandlerFn: () => () => {},
+    };
+    g.location = { hostname: '192.168.1.1' };
+    g.window = { location: { hostname: '192.168.1.1' } };
+    g.document = {
+      head: createMockElement('head'),
+      body: {
+        appendChild: (el: any) => el,
+        removeChild: () => {},
+      },
+      getElementById: () => null,
+      createElement: (tag: string) => {
+        const el: any = createMockElement(tag);
+        el.select = () => {};
+        return el;
+      },
+      createElementNS: (_ns: string, tag: string) => createMockElement(tag),
+      execCommand: (cmd: string) => {
+        if (cmd === 'copy') return true;
+        return false;
+      },
+    };
+    const origCreateElement = g.document.createElement;
+    let activeTextarea: any = null;
+    g.document.createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      if (tag === 'textarea') {
+        activeTextarea = el;
+      }
+      return el;
+    };
+    g.document.execCommand = (cmd: string) => {
+      if (cmd === 'copy' && activeTextarea) {
+        copiedTexts.push(String(activeTextarea.value ?? ''));
+      }
+      return true;
+    };
+
+    g.uci = {
+      get: (_pkg: string, sid: string, opt?: string) => {
+        const obj = uciStore[sid];
+        if (!obj) return null;
+        return opt ? (obj[opt] ?? null) : obj;
+      },
+      set: (_pkg: string, sid: string, opt: string, val: any) => {
+        uciStore[sid] = uciStore[sid] || { '.name': sid };
+        uciStore[sid][opt] = val;
+      },
+      unset: (_pkg: string, sid: string, opt: string) => {
+        if (uciStore[sid]) delete uciStore[sid][opt];
+      },
+      sections: () => Object.values(uciStore),
+    };
+    g.form = {
+      Flag: 'Flag',
+      Value: 'Value',
+      ListValue: 'ListValue',
+      DynamicList: 'DynamicList',
+      TextValue: 'TextValue',
+      DummyValue: 'DummyValue',
+      GridSection: {
+        prototype: {
+          renderMoreOptionsModal: () => 'ok',
+        },
+      },
+    };
+
+    const serverMod = await import('../../views/server');
+    const serverView = serverMod.default;
+    const registeredOptions: Record<string, any> = {};
+    const sectionRef: any = {
+      uciconfig: 'tachyon',
+      sectiontype: 'server',
+      map: {
+        config: 'tachyon',
+        data: {
+          get: (_cfg: string, sid: string) => uciStore[sid] ?? null,
+        },
+      },
+      option: (_type: any, name: string) => {
+        const opt: any = {
+          option: name,
+          depends: () => {},
+          value: () => {},
+          formvalue: () => null,
+        };
+        registeredOptions[name] = opt;
+        return opt;
+      },
+    };
+
+    const origE = g.E;
+    g.E = (tag: string, attrs?: Record<string, any>, children?: any) => {
+      const el: any = origE(tag, attrs, children);
+      Object.defineProperty(el, 'lastElementChild', {
+        get() {
+          return el.children[el.children.length - 1] ?? null;
+        },
+      });
+      Object.defineProperty(el, 'innerHTML', {
+        get() {
+          return '';
+        },
+        set(val: string) {
+          if (val === '') el.children.length = 0;
+        },
+      });
+      return el;
+    };
+
+    serverView.configureServerSection(sectionRef, {});
+    serverView.createServerContent(sectionRef, {});
+
+    // 1) Mieru single-port save unsets stale listen_port_range; range save does not fail.
+    const listenPortOpt = registeredOptions.listen_port;
+    expect(typeof listenPortOpt?.write).toBe('function');
+    listenPortOpt.write('srv_mieru', '8443');
+    expect(uciStore.srv_mieru.listen_port).toBe('8443');
+    expect(uciStore.srv_mieru.listen_port_range).toBeUndefined();
+
+    uciStore.srv_mieru.listen_port_range = '3000-3010';
+    listenPortOpt.write('srv_mieru', '3000-3010');
+    expect(uciStore.srv_mieru.listen_port).toBe('3000-3010');
+    expect(uciStore.srv_mieru.listen_port_range).toBe('3000-3010');
+
+    // 2) Mieru server row exposes Users button (MULTI_USER_SERVER_PROTOCOLS parity).
+    const rowTd = sectionRef.renderRowActions('srv_mieru');
+    const findButtons = (node: any, out: any[] = []): any[] => {
+      if (!node || typeof node !== 'object') return out;
+      if (node.tagName === 'BUTTON') out.push(node);
+      for (const ch of node.children || []) findButtons(ch, out);
+      return out;
+    };
+    const rowButtons = findButtons(rowTd);
+    expect(
+      rowButtons.some((b) =>
+        String(b.attributes?.class || '').includes('fkp-server-clients-button'),
+      ),
+    ).toBe(true);
+
+    // 3) HTTPS forward proxy info modal renders Copy PAC snippet and Copy PAC URL.
+    expect(registeredController).not.toBeNull();
+    registeredController!.showServerInfoModal('srv_pac');
+    await new Promise((r) => setTimeout(r, 20));
+
+    const modalButtons = findButtons({ children: lastModalNodes });
+    const pacUrlBtn = modalButtons.find((b) =>
+      (b.children || []).includes('Copy PAC URL'),
+    );
+    const pacSnippetBtn = modalButtons.find((b) =>
+      (b.children || []).includes('Copy PAC snippet'),
+    );
+    expect(pacSnippetBtn).toBeDefined();
+    expect(pacUrlBtn).toBeDefined();
+
+    pacUrlBtn.attributes.click({ preventDefault: () => {} });
+    const expectedPac =
+      'function FindProxyForURL(url, host) {\n  return "HTTPS proxy.example.com:8443";\n}';
+    expect(copiedTexts).toContain(
+      `data:application/x-ns-proxy-autoconfig;charset=utf-8,${encodeURIComponent(expectedPac)}`,
+    );
+  });
 });
