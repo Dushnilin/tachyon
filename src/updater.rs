@@ -4626,27 +4626,20 @@ fn build_tachyon_service_restart_script() -> &'static str {
         "PID_FILE=\"$3\"; ",
         "IS_OPENWRT=\"$4\"; ",
         "trap '' HUP TERM INT; ",
+        "[ -w /sys/fs/cgroup/cgroup.procs ] && { printf '0\\n' > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; printf '%s\\n' \"$$\" > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; }; ",
         "old_alive() { [ -n \"$OLD_PID\" ] && kill -0 \"$OLD_PID\" 2>/dev/null; }; ",
         "daemon_ready() { ",
-        "  if [ -n \"$PID_FILE\" ] && [ -r \"$PID_FILE\" ]; then ",
-        "    _dp=\"$(head -n 1 \"$PID_FILE\" 2>/dev/null | tr -d ' \\t\\r\\n')\"; ",
-        "    case \"$_dp\" in ",
-        "      ''|*[!0-9]*) ;; ",
-        "      *) if [ \"$_dp\" != \"$OLD_PID\" ] && kill -0 \"$_dp\" 2>/dev/null; then return 0; fi ;; ",
-        "    esac; ",
+        "  [ -n \"$PID_FILE\" ] && [ -r \"$PID_FILE\" ] || return 1; ",
+        "  _dp=\"$(head -n 1 \"$PID_FILE\" 2>/dev/null | tr -d ' \\t\\r\\n')\"; ",
+        "  case \"$_dp\" in ",
+        "    ''|*[!0-9]*|0) return 1 ;; ",
+        "  esac; ",
+        "  [ \"$_dp\" != \"$OLD_PID\" ] || return 1; ",
+        "  kill -0 \"$_dp\" 2>/dev/null || return 1; ",
+        "  if [ -r \"/proc/$_dp/comm\" ] && [ \"$(cat \"/proc/$_dp/comm\" 2>/dev/null)\" != \"tachyon\" ]; then ",
+        "    return 1; ",
         "  fi; ",
-        "  for _p in /proc/[0-9]*; do ",
-        "    [ -r \"$_p/comm\" ] || continue; ",
-        "    [ \"$(cat \"$_p/comm\" 2>/dev/null)\" = \"tachyon\" ] || continue; ",
-        "    _pid=\"${_p##*/}\"; ",
-        "    [ \"$_pid\" = \"$OLD_PID\" ] && continue; ",
-        "    [ \"$_pid\" = \"$$\" ] && continue; ",
-        "    _cmd=\" $(head -c 512 \"$_p/cmdline\" 2>/dev/null | tr '\\0' ' ') \"; ",
-        "    case \"$_cmd\" in ",
-        "      *\" daemon \"*|*\" serve \"*|*\" --daemon \"*) return 0 ;; ",
-        "    esac; ",
-        "  done; ",
-        "  return 1; ",
+        "  return 0; ",
         "}; ",
         "sleep 3; ",
         "\"$INIT\" stop >/dev/null 2>&1 || true; ",
@@ -4662,12 +4655,16 @@ fn build_tachyon_service_restart_script() -> &'static str {
         "  old_alive && kill -KILL \"$OLD_PID\" 2>/dev/null || true; ",
         "  sleep 1; ",
         "fi; ",
+        "if [ -n \"$PID_FILE\" ] && [ -r \"$PID_FILE\" ]; then ",
+        "  _old_pf=\"$(head -n 1 \"$PID_FILE\" 2>/dev/null | tr -d ' \\t\\r\\n')\"; ",
+        "  [ \"$_old_pf\" = \"$OLD_PID\" ] && rm -f \"$PID_FILE\" 2>/dev/null || true; ",
+        "fi; ",
         "if [ \"$IS_OPENWRT\" = \"1\" ]; then sleep 1; fi; ",
         "_attempt=0; ",
         "while [ \"$_attempt\" -lt 3 ]; do ",
         "  \"$INIT\" start >/dev/null 2>&1 || true; ",
         "  _w=0; ",
-        "  while [ \"$_w\" -lt 6 ]; do ",
+        "  while [ \"$_w\" -lt 12 ]; do ",
         "    if daemon_ready; then exit 0; fi; ",
         "    sleep 1; ",
         "    _w=$((_w + 1)); ",
@@ -4698,6 +4695,8 @@ fn spawn_detached_unix_shell(script: &str, args: &[&str]) -> std::io::Result<()>
     } else {
         "sh"
     };
+    let extra_high_fds =
+        crate::platform::collect_open_high_fds(crate::platform::PRE_EXEC_LOW_FD_MAX + 1);
     let mut cmd = std::process::Command::new(sh_bin);
     cmd.arg("-c")
         .arg(&wrapped)
@@ -4706,10 +4705,14 @@ fn spawn_detached_unix_shell(script: &str, args: &[&str]) -> std::io::Result<()>
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // SAFETY: `setsid()` is async-signal-safe and detaches the helper from the dying daemon's session/process group.
+    // SAFETY: `setsid`, `close_inherited_fds_async_signal_safe`, and
+    // `move_self_to_root_cgroup_async_signal_safe` invoke only async-signal-safe POSIX syscalls
+    // without allocating or locking after `fork()`.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             let _ = setsid();
+            crate::platform::close_inherited_fds_async_signal_safe(&extra_high_fds);
+            crate::platform::move_self_to_root_cgroup_async_signal_safe();
             Ok(())
         });
     }
@@ -7753,11 +7756,20 @@ fn kill_safe_update_guard_process(data_dir: &Path) {
     let _ = data_dir;
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
+fn build_safe_update_guard_launch_script() -> &'static str {
+    concat!(
+        "trap '' HUP TERM INT; ",
+        "[ -w /sys/fs/cgroup/cgroup.procs ] && { printf '0\\n' > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; printf '%s\\n' \"$$\" > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; }; ",
+        "exec /bin/sh \"$1\" daemon"
+    )
+}
+
 fn spawn_safe_update_guard(guard_path: &Path) {
     #[cfg(unix)]
     {
         let guard_str = guard_path.display().to_string();
-        let _ = spawn_detached_unix_shell("trap '' HUP; exec /bin/sh \"$1\" daemon", &[&guard_str]);
+        let _ = spawn_detached_unix_shell(build_safe_update_guard_launch_script(), &[&guard_str]);
     }
     #[cfg(not(unix))]
     let _ = guard_path;
@@ -10508,13 +10520,142 @@ arch mipsel-3.4_kn 20
     fn test_tachyon_service_restart_script_waits_for_old_pid_and_verifies_start() {
         let script = build_tachyon_service_restart_script();
         assert!(script.contains("trap '' HUP TERM INT"));
+        assert!(script.contains("/sys/fs/cgroup/cgroup.procs"));
         assert!(script.contains("\"$INIT\" stop"));
         assert!(script.contains("old_alive"));
         assert!(script.contains("\"$INIT\" start"));
         assert!(script.contains("daemon_ready"));
+        assert!(script.contains("while [ \"$_w\" -lt 12 ]"));
         assert!(script.contains("ubus call service delete '{\"name\":\"tachyon\"}'"));
+        assert!(
+            !script.contains("/proc/[0-9]*"),
+            "daemon_ready must require PID_FILE after panel bind rather than any /proc tachyon process"
+        );
         assert!(!script.contains("exec \"$1\" restart"));
         assert!(!script.contains("sleep 0.2"));
+
+        let guard_launch = build_safe_update_guard_launch_script();
+        assert!(guard_launch.contains("trap '' HUP TERM INT"));
+        assert!(guard_launch.contains("/sys/fs/cgroup/cgroup.procs"));
+        assert!(guard_launch.contains("exec /bin/sh \"$1\" daemon"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_restart_script_daemon_ready_requires_new_live_pid_file_and_detached_shell_closes_fds() {
+        use std::os::fd::AsRawFd;
+
+        unsafe extern "C" {
+            fn dup2(oldfd: i32, newfd: i32) -> i32;
+            fn close(fd: i32) -> i32;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_restart_ready_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let pid_file = dir.join("daemon.pid");
+
+        // Extract `daemon_ready() { ... };` from the production restart script and run it via /bin/sh.
+        let full = build_tachyon_service_restart_script();
+        let start_idx = full.find("daemon_ready() {").expect("daemon_ready start");
+        let end_idx = full[start_idx..]
+            .find("sleep 3;")
+            .map(|off| start_idx + off)
+            .expect("daemon_ready end");
+        let daemon_ready_def = &full[start_idx..end_idx];
+
+        let eval_ready = |old_pid: &str, pf: &Path| -> bool {
+            std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "OLD_PID=\"$1\"; PID_FILE=\"$2\"; {daemon_ready_def} daemon_ready"
+                ))
+                .arg("_")
+                .arg(old_pid)
+                .arg(pf)
+                .status()
+                .expect("run /bin/sh daemon_ready")
+                .success()
+        };
+
+        // 1. Missing PID_FILE -> not ready.
+        assert!(!eval_ready("111", &pid_file));
+
+        // 2. PID_FILE still pointing at OLD_PID -> not ready.
+        let own_pid_str = std::process::id().to_string();
+        std::fs::write(&pid_file, format!("{own_pid_str}\n")).unwrap();
+        assert!(!eval_ready(&own_pid_str, &pid_file));
+
+        // 3. PID_FILE pointing at non-existent/dead PID -> not ready.
+        std::fs::write(&pid_file, "99999999\n").unwrap();
+        assert!(!eval_ready("111", &pid_file));
+
+        // 4. Spawn a short-lived process named `tachyon` (symlink to `/bin/sleep`) vs plain `sleep`.
+        if Path::new("/bin/sleep").exists() {
+            let mut wrong_comm = std::process::Command::new("/bin/sleep")
+                .arg("5")
+                .spawn()
+                .expect("spawn sleep");
+            std::fs::write(&pid_file, format!("{}\n", wrong_comm.id())).unwrap();
+            if Path::new(&format!("/proc/{}/comm", wrong_comm.id())).exists() {
+                assert!(
+                    !eval_ready("111", &pid_file),
+                    "PID reused by non-tachyon process must not count as daemon_ready"
+                );
+            }
+            let _ = wrong_comm.kill();
+            let _ = wrong_comm.wait();
+
+            let fake_tachyon = dir.join("tachyon");
+            std::os::unix::fs::symlink("/bin/sleep", &fake_tachyon).expect("symlink tachyon");
+            let mut right_comm = std::process::Command::new(&fake_tachyon)
+                .arg("5")
+                .spawn()
+                .expect("spawn fake tachyon");
+            std::fs::write(&pid_file, format!("{}\n", right_comm.id())).unwrap();
+            assert!(
+                eval_ready("111", &pid_file),
+                "new live tachyon PID written to PID_FILE must satisfy daemon_ready"
+            );
+            let _ = right_comm.kill();
+            let _ = right_comm.wait();
+        }
+
+        // 5. Verify `spawn_detached_unix_shell` does not inherit non-CLOEXEC `fd 1001`.
+        let leak_probe = std::fs::File::create(dir.join("leak.lock")).unwrap();
+        let leaked_fd = 1001;
+        assert_eq!(
+            unsafe { dup2(leak_probe.as_raw_fd(), leaked_fd) },
+            leaked_fd
+        );
+        drop(leak_probe);
+
+        let out_marker = dir.join("detached_fd_check");
+        let out_str = out_marker.to_string_lossy().into_owned();
+        spawn_detached_unix_shell(
+            "if [ -e /proc/self/fd/1001 ]; then printf leaked > \"$1\"; else printf clean > \"$1\"; fi",
+            &[&out_str],
+        )
+        .expect("spawn detached shell");
+        unsafe {
+            let _ = close(leaked_fd);
+        }
+
+        for _ in 0..40 {
+            if out_marker.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&out_marker).unwrap_or_default(),
+            "clean"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

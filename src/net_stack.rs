@@ -21,6 +21,13 @@ pub const TPROXY_PORT: u16 = 1602;
 /// marks (`0x0ffffa00`..`0x0fffffff`, issue #770) and disjoint from
 /// `ROUTER_TPROXY_FWMARK` (`0x10000000`) and `BYPASS_FWMARK` (`0x40000000`).
 pub const TPROXY_FWMARK: &str = "0x20000000";
+/// Conntrack mark bit (`ct mark` / `xt_connmark`) tagging connections accepted
+/// into TProxy `:1602`. Uses bit 29 (`0x20000000`) in `nf_conn->mark` so it stays
+/// outside Keenetic NDMS `0x0ffffa00`..`0x0fffffff` (`0x0fff_ffff`, where bit 27
+/// `0x08000000` is occupied), `mwan3` (`0x3f00`), Tailscale (`0x003c0000`),
+/// FPTN (`0x00ff0000`), and Broadcom MSB (`0x80000000`).
+pub const CT_TPROXY_MARK: &str = "0x20000000";
+pub const CT_TPROXY_MARK_MASKED: &str = "0x20000000/0x20000000";
 pub const LEGACY_TPROXY_FWMARK: &str = "0x04000000";
 pub const ROUTER_TPROXY_FWMARK: &str = "0x10000000";
 pub const BYPASS_FWMARK: &str = "0x40000000";
@@ -186,7 +193,6 @@ fn selective_tproxy_base_eligible(store: &RouterStoreData) -> bool {
     if !store.settings.selective_tproxy
         || !matches!(store.settings.proxy_mode.as_str(), "tproxy" | "ebpf")
         || !store.settings.fakeip_enabled
-        || store.settings.smart_detect
         || crate::config_gen::effective_routing_strategy(store).eq_ignore_ascii_case("full_tunnel")
     {
         return false;
@@ -206,10 +212,11 @@ fn selective_tproxy_base_eligible(store: &RouterStoreData) -> bool {
 }
 
 /// True when selective TProxy bypass is active: only FakeIP destinations, embedded Tailscale,
-/// explicit routed subnets, and `fully_routed_ips`/MACs enter TProxy `:1602`; direct WAN
-/// connections traverse `inet fw4 forward` and keep Hardware/Software Flow Offloading.
-/// Yields to full TProxy when `full_tunnel` or `smart_detect` is active, or when an enabled
-/// proxy/desync rule relies on IP/CIDR rulesets that cannot be materialized into nftables/ipset.
+/// explicit routed subnets, `fully_routed_ips`/MACs, and optional `smart_detect` `plus`-mode
+/// `tcp dport { 80, 443 }` enter TProxy `:1602`; direct WAN connections (including UDP and
+/// gaming TCP ports) traverse `inet fw4 forward` and keep Hardware/Software Flow Offloading.
+/// Yields to full TProxy when `full_tunnel` is active, or when an enabled proxy/desync rule
+/// relies on IP/CIDR rulesets that cannot be materialized into nftables/ipset.
 pub fn selective_tproxy_active(store: &RouterStoreData) -> bool {
     if !selective_tproxy_base_eligible(store) {
         return false;
@@ -812,18 +819,64 @@ fn load_custom_ruleset_cidrs_for_selective(
     if clean.is_empty() || crate::config_gen::is_community_list_token(clean) {
         return true;
     }
+    if clean.len() >= 7 && clean[..7].eq_ignore_ascii_case("inline:") {
+        let Some(rules) = crate::config_gen::parse_inline_ruleset_spec(clean, sink.include_v6)
+        else {
+            return !require_subnet_resolution;
+        };
+        let doc = serde_json::json!({ "rules": rules });
+        let Ok(bytes) = serde_json::to_vec(&doc) else {
+            return !require_subnet_resolution;
+        };
+        let budget = *sink.budget;
+        let Some((v4s, v6s)) =
+            extract_json_ruleset_cidrs(&bytes, sink.include_v6, budget.saturating_add(1))
+        else {
+            return !require_subnet_resolution;
+        };
+        let total = v4s.len() + v6s.len();
+        if total > budget {
+            return false;
+        }
+        for s in v4s {
+            sink.push(&s);
+        }
+        for s in v6s {
+            sink.push(&s);
+        }
+        *sink.budget = budget.saturating_sub(total);
+        return true;
+    }
     let rulesets_dir = crate::diagnostics::effective_rulesets_dir(&store.settings);
     let rulesets_dir_str = rulesets_dir.to_string_lossy();
     let fmt = crate::config_gen::infer_ruleset_format(clean);
 
     let file_path = if crate::config_gen::is_local_ruleset_path(clean) {
         let p = Path::new(clean).to_path_buf();
-        p.is_file().then_some(p)
+        if p.is_file() {
+            Some(p)
+        } else if p.is_relative() {
+            let joined = rulesets_dir.join(&p);
+            joined.is_file().then_some(joined)
+        } else {
+            None
+        }
     } else if crate::config_gen::is_remote_ruleset_url(clean) {
         if fmt == Some("plain") {
             crate::config_gen::find_remote_plain_cached_file(&rulesets_dir_str, clean)
         } else {
-            crate::config_gen::find_remote_ruleset_cached_file(&rulesets_dir_str, clean)
+            crate::config_gen::find_remote_ruleset_cached_file(&rulesets_dir_str, clean).or_else(
+                || {
+                    let tag = crate::config_gen::custom_ruleset_tag("remote", clean);
+                    crate::config_gen::find_local_initial_ruleset_path(
+                        &rulesets_dir_str,
+                        &tag,
+                        clean,
+                    )
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_file())
+                },
+            )
         }
     } else {
         return !require_subnet_resolution;
@@ -839,7 +892,7 @@ fn load_custom_ruleset_cidrs_for_selective(
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
-    if ext == "trs" {
+    if matches!(ext.as_str(), "trs" | "tsr") {
         let Ok(bytes) = std::fs::read(&path) else {
             return !require_subnet_resolution;
         };
@@ -1031,12 +1084,26 @@ pub(crate) fn collect_direct_bypass_dst_cidrs(
     (out_v4, out_v6)
 }
 
+pub(crate) const SELECTIVE_CIDR_BUDGET: usize = 65536;
+
 pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
     store: &RouterStoreData,
     include_v6: bool,
 ) -> SelectiveTproxyTargets {
-    const SELECTIVE_CIDR_BUDGET: usize = 4096;
     let mut out = SelectiveTproxyTargets::default();
+    if store.settings.smart_detect
+        && store
+            .settings
+            .smart_detect_mode
+            .trim()
+            .eq_ignore_ascii_case("plus")
+    {
+        out.scoped_rules.push(SelectiveScopedRule {
+            l4_proto: "tcp".to_string(),
+            ports: vec!["80".to_string(), "443".to_string()],
+            ..Default::default()
+        });
+    }
     let cond_map: HashMap<&str, &crate::store::TrafficCondition> = store
         .conditions
         .iter()
@@ -1385,20 +1452,20 @@ fn append_selective_scoped_nft_rules(
         if !rule.src_v4.is_empty() {
             let _ = writeln!(
                 out,
-                "        ip saddr {{ {} }} {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept",
+                "        ip saddr {{ {} }} {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept",
                 rule.src_v4.join(", ")
             );
         }
         for mac in &rule.src_macs {
             let _ = writeln!(
                 out,
-                "        meta nfproto ipv4 ether saddr {mac} {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                "        meta nfproto ipv4 ether saddr {mac} {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
             );
         }
         if !has_any_src {
             let _ = writeln!(
                 out,
-                "        {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                "        {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
             );
         }
     }
@@ -1415,20 +1482,20 @@ fn append_selective_scoped_nft_rules(
             if !rule.src_v6.is_empty() {
                 let _ = writeln!(
                     out,
-                    "        ip6 saddr {{ {} }} {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept",
+                    "        ip6 saddr {{ {} }} {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept",
                     rule.src_v6.join(", ")
                 );
             }
             for mac in &rule.src_macs {
                 let _ = writeln!(
                     out,
-                    "        meta nfproto ipv6 ether saddr {mac} {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                    "        meta nfproto ipv6 ether saddr {mac} {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
                 );
             }
             if !has_any_src {
                 let _ = writeln!(
                     out,
-                    "        {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                    "        {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
                 );
             }
         }
@@ -3755,12 +3822,12 @@ fn compile_nftables_ruleset_full_with_opts(
     if intercept_embedded_ts {
         let _ = writeln!(
             out,
-            "        ip daddr 100.64.0.0/10 meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+            "        ip daddr 100.64.0.0/10 meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
         );
         if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
             let _ = writeln!(
                 out,
-                "        ip6 daddr fd7a:115c:a1e0::/48 meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                "        ip6 daddr fd7a:115c:a1e0::/48 meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
             );
         }
     }
@@ -3778,7 +3845,7 @@ fn compile_nftables_ruleset_full_with_opts(
         if store.settings.fakeip_enabled && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
             let _ = writeln!(
                 out,
-                "        ip6 daddr {fakeip_v6} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                "        ip6 daddr {fakeip_v6} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
             );
         }
         let _ = writeln!(out, "        meta l4proto icmpv6 return");
@@ -3808,23 +3875,37 @@ fn compile_nftables_ruleset_full_with_opts(
         let _ = writeln!(out, "        meta nfproto ipv6 return");
     }
 
+    if store.settings.fakeip_enabled {
+        let _ = writeln!(
+            out,
+            "        ip daddr {fakeip_v4} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
+        );
+    }
+
+    // Never hijack already-established direct UDP/TCP flows or mid-stream non-SYN TCP
+    // packets on service start: direct flows stay on their native kernel NAT port and
+    // avoid TCP RST from the `:1602` listener, while FakeIP & embedded Tailscale above
+    // always reach TProxy even across core restarts.
+    let _ = writeln!(
+        out,
+        "        ct state established,related ct mark & {CT_TPROXY_MARK} == 0 return"
+    );
+    let _ = writeln!(
+        out,
+        "        meta l4proto tcp tcp flags & (syn | ack | fin | rst) != syn ct mark & {CT_TPROXY_MARK} == 0 return"
+    );
+
     if let Some(ref targets) = selective_targets {
-        if store.settings.fakeip_enabled {
-            let _ = writeln!(
-                out,
-                "        ip daddr {fakeip_v4} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
-            );
-        }
         if !targets.dst_v4.is_empty() {
             if targets.dst_v4.len() > INLINE_DST_LIMIT {
                 let _ = writeln!(
                     out,
-                    "        ip daddr @selective_dst_v4 meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                    "        ip daddr @selective_dst_v4 meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
                 );
             } else {
                 let _ = writeln!(
                     out,
-                    "        ip daddr {{ {} }} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept",
+                    "        ip daddr {{ {} }} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept",
                     targets.dst_v4.join(", ")
                 );
             }
@@ -3832,14 +3913,14 @@ fn compile_nftables_ruleset_full_with_opts(
         if !targets.src_v4.is_empty() {
             let _ = writeln!(
                 out,
-                "        ip saddr {{ {} }} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept",
+                "        ip saddr {{ {} }} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept",
                 targets.src_v4.join(", ")
             );
         }
         for mac in &targets.src_macs {
             let _ = writeln!(
                 out,
-                "        meta nfproto ipv4 ether saddr {mac} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                "        meta nfproto ipv4 ether saddr {mac} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
             );
         }
         if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
@@ -3847,12 +3928,12 @@ fn compile_nftables_ruleset_full_with_opts(
                 if targets.dst_v6.len() > INLINE_DST_LIMIT {
                     let _ = writeln!(
                         out,
-                        "        ip6 daddr @selective_dst_v6 meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                        "        ip6 daddr @selective_dst_v6 meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
                     );
                 } else {
                     let _ = writeln!(
                         out,
-                        "        ip6 daddr {{ {} }} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept",
+                        "        ip6 daddr {{ {} }} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept",
                         targets.dst_v6.join(", ")
                     );
                 }
@@ -3860,14 +3941,14 @@ fn compile_nftables_ruleset_full_with_opts(
             if !targets.src_v6.is_empty() {
                 let _ = writeln!(
                     out,
-                    "        ip6 saddr {{ {} }} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept",
+                    "        ip6 saddr {{ {} }} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept",
                     targets.src_v6.join(", ")
                 );
             }
             for mac in &targets.src_macs {
                 let _ = writeln!(
                     out,
-                    "        meta nfproto ipv6 ether saddr {mac} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                    "        meta nfproto ipv6 ether saddr {mac} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
                 );
             }
         }
@@ -3876,29 +3957,23 @@ fn compile_nftables_ruleset_full_with_opts(
         }
         let _ = writeln!(
             out,
-            "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-selective-router-tproxy\""
+            "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept comment \"tachyon-selective-router-tproxy\""
         );
         if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
             let _ = writeln!(
                 out,
-                "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-selective-router-tproxy-v6\""
+                "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept comment \"tachyon-selective-router-tproxy-v6\""
             );
         }
     } else {
-        if store.settings.fakeip_enabled {
-            let _ = writeln!(
-                out,
-                "        ip daddr {fakeip_v4} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
-            );
-        }
         let _ = writeln!(
             out,
-            "        meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+            "        meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
         );
         if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
             let _ = writeln!(
                 out,
-                "        meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept"
+                "        meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
             );
         }
     }
@@ -4276,6 +4351,14 @@ fn append_router_mangle_output_chain(out: &mut String, ctx: RouterMangleOutputCt
         );
     }
     if store.settings.route_router_traffic {
+        let _ = writeln!(
+            out,
+            "        ct state established,related ct mark & {CT_TPROXY_MARK} == 0 return"
+        );
+        let _ = writeln!(
+            out,
+            "        meta l4proto tcp tcp flags & (syn | ack | fin | rst) != syn ct mark & {CT_TPROXY_MARK} == 0 return"
+        );
         if let Some(targets) = ctx.selective_targets {
             if !targets.dst_v4.is_empty() {
                 if targets.dst_v4.len() > ctx.inline_dst_limit {
@@ -4705,12 +4788,12 @@ fn compile_tun_guard_ruleset_full_with_opts(
         let _ = writeln!(
             out,
             "        iifname != \"lo\" return
-        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-ebpf-router-tproxy\""
+        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept comment \"tachyon-ebpf-router-tproxy\""
         );
         if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
             let _ = writeln!(
                 out,
-                "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-ebpf-router-tproxy-v6\""
+                "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept comment \"tachyon-ebpf-router-tproxy-v6\""
             );
         }
         let _ = writeln!(out, "    }}");
@@ -6070,7 +6153,6 @@ pub fn compute_odhcpd_restore_plan(cur: &OdhcpdLanSnapshot) -> OdhcpdRestorePlan
     let del_markers = cur.marker_keys_present.clone();
     let changed =
         !set_opts.is_empty() || !del_opts.is_empty() || replace_dns || !del_markers.is_empty();
-    let check_renew_lan = cur.ra.as_deref() == Some("disabled");
 
     OdhcpdRestorePlan {
         changed,
@@ -6079,7 +6161,7 @@ pub fn compute_odhcpd_restore_plan(cur: &OdhcpdLanSnapshot) -> OdhcpdRestorePlan
         replace_dns,
         target_dns: backup.dns.clone(),
         del_markers,
-        check_renew_lan,
+        check_renew_lan: false,
     }
 }
 
@@ -6092,6 +6174,35 @@ pub fn proc_if_inet6_has_global_v6(raw_if6: &str, ifname: &str) -> bool {
         }
     }
     false
+}
+
+/// Collect only Global Unicast (`2000::/3`) IPv6 CIDR addresses assigned to `ifname`
+/// from `/proc/net/if_inet6`, preserving ULA (`fc00::/7`, `fd00::/8`) and link-local (`fe80::/10`).
+pub fn collect_proc_if_inet6_gua_addrs(raw_if6: &str, ifname: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in raw_if6.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 6 || parts[5] != ifname || parts[0].len() != 32 {
+            continue;
+        }
+        let Ok(raw_u128) = u128::from_str_radix(parts[0], 16) else {
+            continue;
+        };
+        let Ok(plen) = u8::from_str_radix(parts[2], 16) else {
+            continue;
+        };
+        if plen > 128 {
+            continue;
+        }
+        let addr = std::net::Ipv6Addr::from(raw_u128);
+        if (addr.segments()[0] & 0xe000) == 0x2000 {
+            let cidr = format!("{addr}/{plen}");
+            if !out.contains(&cidr) {
+                out.push(cidr);
+            }
+        }
+    }
+    out
 }
 
 async fn detect_iface_has_global_v6(ifname: &str) -> bool {
@@ -6188,13 +6299,25 @@ pub async fn sync_odhcpd_lan_ipv6(store: &RouterStoreData, ipv6_state: Effective
     }
 
     if plan.flush_lan_v6 {
+        let raw_if6_opt = tokio::fs::read_to_string("/proc/net/if_inet6").await.ok();
         for iface in collect_managed_lan_ifaces(store) {
-            let _ = Command::new("ip")
-                .args(["-6", "addr", "flush", "dev", &iface, "scope", "global"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await;
+            if let Some(ref raw_if6) = raw_if6_opt {
+                for gua_cidr in collect_proc_if_inet6_gua_addrs(raw_if6, &iface) {
+                    let _ = Command::new("ip")
+                        .args(["-6", "addr", "del", &gua_cidr, "dev", &iface])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .await;
+                }
+            } else {
+                let _ = Command::new("ip")
+                    .args(["-6", "addr", "flush", "dev", &iface, "to", "2000::/3"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+            }
         }
     } else if plan.check_renew_lan
         && !detect_iface_has_global_v6(&crate::platform::detect_default_lan_iface()).await
@@ -6240,16 +6363,6 @@ pub async fn restore_odhcpd_lan_ipv6() {
         }
         uci_run(&["commit", "dhcp"]).await;
         run_odhcpd_reload().await;
-    }
-    if plan.check_renew_lan
-        && !detect_iface_has_global_v6(&crate::platform::detect_default_lan_iface()).await
-    {
-        let _ = Command::new("ubus")
-            .args(["call", "network.interface.lan", "renew"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
     }
     let state_path = crate::store::runtime_state_dir().join("odhcpd-lan-state.json");
     let _ = tokio::fs::remove_file(state_path).await;
@@ -7185,7 +7298,15 @@ pub fn direct_fallback_veto(store: &RouterStoreData) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 pub fn compile_kill_switch_ruleset(interfaces: &[String]) -> String {
+    compile_kill_switch_ruleset_with_mode(interfaces, false)
+}
+
+pub fn compile_kill_switch_ruleset_with_mode(
+    interfaces: &[String],
+    allow_established_direct: bool,
+) -> String {
     let owned;
     let effective = if interfaces.is_empty() {
         owned = vec![crate::platform::detect_default_lan_iface()];
@@ -7194,6 +7315,13 @@ pub fn compile_kill_switch_ruleset(interfaces: &[String]) -> String {
         interfaces
     };
     let set = format_ifname_set_literal(effective);
+    let established_direct_accept = if allow_established_direct {
+        format!(
+            "add rule inet {KILL_SWITCH_TABLE} forward iifname {set} oifname != {set} ct state established,related ct mark & {CT_TPROXY_MARK} == 0 accept\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "table inet {KILL_SWITCH_TABLE} {{\n\
 \tset {KILL_SWITCH_GATE_SET} {{\n\
@@ -7207,6 +7335,7 @@ pub fn compile_kill_switch_ruleset(interfaces: &[String]) -> String {
 \t}}\n\
 }}\n\
 flush chain inet {KILL_SWITCH_TABLE} forward\n\
+{established_direct_accept}\
 add rule inet {KILL_SWITCH_TABLE} forward iifname {set} oifname != {set} iifname != @{KILL_SWITCH_GATE_SET} counter drop comment \"tachyon fail-closed kill-switch\"\n\
 flush chain inet {KILL_SWITCH_TABLE} input\n\
 add rule inet {KILL_SWITCH_TABLE} input iifname {set} meta l4proto {{ tcp, udp }} th dport {{ 53, 853 }} iifname != @{KILL_SWITCH_GATE_SET} counter drop comment \"tachyon fail-closed kill-switch dns\"\n"
@@ -7515,6 +7644,27 @@ async fn read_fw4_input_chain_listing() -> Option<String> {
     read_fw4_chain_listing("input").await
 }
 
+pub(crate) fn build_fw4_flow_offload_guard_sync_batch(
+    listing: &str,
+    store: &RouterStoreData,
+    ipv6_active: bool,
+) -> Option<String> {
+    if fw4_forward_guard_ordered_before_offload(listing, store, ipv6_active) {
+        return None;
+    }
+    let mut batch = String::new();
+    for h in collect_fw4_flow_offload_handles(listing) {
+        let _ = writeln!(batch, "delete rule inet fw4 forward handle {h}");
+    }
+    for rule in compile_fw4_flow_offload_guard_rules(store, ipv6_active)
+        .into_iter()
+        .rev()
+    {
+        let _ = writeln!(batch, "insert rule inet fw4 forward {rule}");
+    }
+    (!batch.is_empty()).then_some(batch)
+}
+
 pub async fn sync_fw4_flow_offload_guard(store: &RouterStoreData) {
     let wan6_cache = tokio::task::spawn_blocking(crate::store::probe_wan6_runtime_state)
         .await
@@ -7537,20 +7687,10 @@ pub async fn sync_fw4_flow_offload_guard(store: &RouterStoreData) {
             eprintln!("[tachyon] failed to persist flow offload guard include: {e:#}");
         }
     }
-    if let Some(listing) = read_fw4_forward_chain_listing().await {
-        let mut batch = String::new();
-        for h in collect_fw4_flow_offload_handles(&listing) {
-            let _ = writeln!(batch, "delete rule inet fw4 forward handle {h}");
-        }
-        for rule in compile_fw4_flow_offload_guard_rules(store, ipv6_active)
-            .into_iter()
-            .rev()
-        {
-            let _ = writeln!(batch, "insert rule inet fw4 forward {rule}");
-        }
-        if !batch.is_empty() {
-            let _ = run_nft_quiet(&["-f", "-"], Some(&batch)).await;
-        }
+    if let Some(listing) = read_fw4_forward_chain_listing().await
+        && let Some(batch) = build_fw4_flow_offload_guard_sync_batch(&listing, store, ipv6_active)
+    {
+        let _ = run_nft_quiet(&["-f", "-"], Some(&batch)).await;
     }
 }
 
@@ -7675,7 +7815,8 @@ async fn install_kill_switch_ruleset(store: &RouterStoreData) -> bool {
         return false;
     }
     let ifaces = kill_switch_source_interfaces(&store.settings);
-    let text = compile_kill_switch_ruleset(&ifaces);
+    let text =
+        compile_kill_switch_ruleset_with_mode(&ifaces, store.settings.emergency_direct_bypass);
     let ok = run_nft_quiet(&["-c", "-f", "-"], Some(&text)).await
         && run_nft_quiet(&["-f", "-"], Some(&text)).await;
     if ok {
@@ -8289,52 +8430,27 @@ async fn apply_nft_stdin_with_fib_fallback(ruleset: &str) -> anyhow::Result<()> 
     }
 }
 
-async fn apply_tproxy_policy_rules_for_family(ip6: bool) -> anyhow::Result<()> {
+pub(crate) async fn prepare_tproxy_policy_rules_for_family_with_runner<S, SFut, R, RFut>(
+    ip6: bool,
+    read_rules: S,
+    mut run_ip: R,
+) -> anyhow::Result<()>
+where
+    S: FnOnce() -> SFut,
+    SFut: std::future::Future<Output = Option<String>>,
+    R: FnMut(&[&str]) -> RFut,
+    RFut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let existing = read_rules().await.unwrap_or_default();
+    let prio_lo: u32 = TPROXY_RULE_PRIO_LO.parse().unwrap_or(97);
+    let prio_lan: u32 = TPROXY_RULE_PRIO_LAN.parse().unwrap_or(98);
+    let prio_router: u32 = TPROXY_RULE_PRIO_ROUTER.parse().unwrap_or(99);
     let local_cidr = if ip6 { "::/0" } else { "0.0.0.0/0" };
-    let mut r99 = Vec::with_capacity(10);
-    let mut r100 = Vec::with_capacity(8);
-    let mut r101 = Vec::with_capacity(8);
-    let mut rt = Vec::with_capacity(8);
+
+    let mut rt = Vec::with_capacity(9);
     if ip6 {
-        r99.push("-6");
-        r100.push("-6");
-        r101.push("-6");
         rt.push("-6");
     }
-    // Rule PRIO_LO answers reverse-path `iif lo` checks for LAN packets (`0x20000000`)
-    // from `main` when `net.ipv4.conf.all.src_valid_mark=1` (e.g. Tailscale netfilter mode).
-    r99.extend([
-        "rule",
-        "add",
-        "iif",
-        "lo",
-        "fwmark",
-        TPROXY_FWMARK_MASKED,
-        "table",
-        "main",
-        "pref",
-        TPROXY_RULE_PRIO_LO,
-    ]);
-    r100.extend([
-        "rule",
-        "add",
-        "fwmark",
-        TPROXY_FWMARK_MASKED,
-        "table",
-        TPROXY_ROUTE_TABLE,
-        "pref",
-        TPROXY_RULE_PRIO_LAN,
-    ]);
-    r101.extend([
-        "rule",
-        "add",
-        "fwmark",
-        ROUTER_TPROXY_FWMARK_MASKED,
-        "table",
-        TPROXY_ROUTE_TABLE,
-        "pref",
-        TPROXY_RULE_PRIO_ROUTER,
-    ]);
     rt.extend([
         "route",
         "replace",
@@ -8345,11 +8461,118 @@ async fn apply_tproxy_policy_rules_for_family(ip6: bool) -> anyhow::Result<()> {
         "table",
         TPROXY_ROUTE_TABLE,
     ]);
-    run_checked_ip(&r99).await?;
-    run_checked_ip(&r100).await?;
-    run_checked_ip(&r101).await?;
-    run_checked_ip(&rt).await?;
+    run_ip(&rt).await?;
+
+    // Rule PRIO_LO answers reverse-path `iif lo` checks for LAN packets (`0x20000000`)
+    // from `main` when `net.ipv4.conf.all.src_valid_mark=1` (e.g. Tailscale netfilter mode).
+    if !has_strict_tproxy_iif_lo_rule(&existing, prio_lo, TPROXY_FWMARK) {
+        let mut r97 = Vec::with_capacity(11);
+        if ip6 {
+            r97.push("-6");
+        }
+        r97.extend([
+            "rule",
+            "add",
+            "iif",
+            "lo",
+            "fwmark",
+            TPROXY_FWMARK_MASKED,
+            "table",
+            "main",
+            "pref",
+            TPROXY_RULE_PRIO_LO,
+        ]);
+        run_ip(&r97).await?;
+    }
+    if !has_strict_tproxy_rpdb_rule(&existing, prio_lan, TPROXY_FWMARK) {
+        let mut r98 = Vec::with_capacity(9);
+        if ip6 {
+            r98.push("-6");
+        }
+        r98.extend([
+            "rule",
+            "add",
+            "fwmark",
+            TPROXY_FWMARK_MASKED,
+            "table",
+            TPROXY_ROUTE_TABLE,
+            "pref",
+            TPROXY_RULE_PRIO_LAN,
+        ]);
+        run_ip(&r98).await?;
+    }
+    if !has_strict_tproxy_rpdb_rule(&existing, prio_router, ROUTER_TPROXY_FWMARK) {
+        let mut r99 = Vec::with_capacity(9);
+        if ip6 {
+            r99.push("-6");
+        }
+        r99.extend([
+            "rule",
+            "add",
+            "fwmark",
+            ROUTER_TPROXY_FWMARK_MASKED,
+            "table",
+            TPROXY_ROUTE_TABLE,
+            "pref",
+            TPROXY_RULE_PRIO_ROUTER,
+        ]);
+        run_ip(&r99).await?;
+    }
     Ok(())
+}
+
+async fn prepare_tproxy_policy_rules_for_family(ip6: bool) -> anyhow::Result<()> {
+    prepare_tproxy_policy_rules_for_family_with_runner(
+        ip6,
+        || read_ip_rules_stdout(ip6),
+        |args| {
+            let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+            async move {
+                let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+                run_checked_ip(&refs).await
+            }
+        },
+    )
+    .await
+}
+
+async fn cleanup_post_apply_obsolete_policy_rules_family(ipv6: bool) -> anyhow::Result<()> {
+    for &(spec_v6, args) in legacy_policy_cleanup_specs() {
+        if spec_v6 == ipv6 && (spec_is_legacy_tproxy_mark(args) || args.contains(&"tachyon")) {
+            del_ip_rule_all(ipv6, args).await;
+        }
+    }
+    let mut r_tachyon = Vec::with_capacity(5);
+    if ipv6 {
+        r_tachyon.push("-6");
+    }
+    r_tachyon.extend(["route", "flush", "table", "tachyon"]);
+    let _ = Command::new("ip")
+        .args(&r_tachyon)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    tun_guard_clear_family(ipv6).await;
+    verify_no_legacy_tproxy_rpdb_conflict_with(ipv6, || read_ip_rules_stdout(ipv6)).await
+}
+
+pub(crate) async fn execute_seamless_tproxy_rpdb_and_nft_sequence<P, PFut, A, AFut, C, CFut>(
+    prepare_rpdb: P,
+    apply_nft: A,
+    cleanup_legacy_rpdb: C,
+) -> anyhow::Result<()>
+where
+    P: FnOnce() -> PFut,
+    PFut: std::future::Future<Output = anyhow::Result<()>>,
+    A: FnOnce() -> AFut,
+    AFut: std::future::Future<Output = anyhow::Result<()>>,
+    C: FnOnce() -> CFut,
+    CFut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    prepare_rpdb().await?;
+    apply_nft().await?;
+    cleanup_legacy_rpdb().await
 }
 
 /// Apply the active firewall backend (`nftables` on OpenWrt, `iptables` on Entware) and policy routing.
@@ -8471,87 +8694,145 @@ async fn apply_network_stack_inner(
                 &wan6_cache.wan6_prefixes,
                 &NftCompileOpts { torrserver_cgroup },
             );
-            let new_skeleton = nft_ruleset_skeleton_without_selective_v4(&ruleset);
-            let mut applied_via_delta = false;
-            let skeleton_matches = {
-                let guard = nft_skeleton_lock().lock().await;
-                nft_set_delta_eligible(guard.as_deref(), &new_skeleton)
-            };
-            if skeleton_matches
-                && let Some(desired_v4) = extract_selective_v4_elements_from_ruleset(&ruleset)
-                && check_nft_table_active().await
-                && let Some(current_v4) =
-                    read_live_nft_set_elements("TachyonTable", "selective_dst_v4").await
-            {
-                let (to_delete, to_add) = compute_ipv4_set_delta(&current_v4, &desired_v4);
-                match compile_nft_set_delta_script(
-                    "TachyonTable",
-                    "selective_dst_v4",
-                    &to_delete,
-                    &to_add,
-                    512,
-                ) {
-                    None => {
-                        applied_via_delta = true;
-                    }
-                    Some(delta_script) => {
-                        if apply_nft_stdin(&delta_script).await.is_ok() {
-                            applied_via_delta = true;
+            let applied_ipv6 = ipv6_state.is_active();
+            let fakeip_v6_state_path = default_fakeip_v6_state_path();
+
+            execute_seamless_tproxy_rpdb_and_nft_sequence(
+                || async {
+                    prepare_tproxy_policy_rules_for_family(false).await?;
+                    if applied_ipv6 {
+                        prepare_tproxy_policy_rules_for_family(true).await?;
+                        if store.settings.fakeip_enabled {
+                            let _ =
+                                record_applied_fakeip_v6_cidr_at(&fakeip_v6_state_path, fakeip_v6);
+                            let _ =
+                                run_checked_ip(&["-6", "route", "replace", fakeip_v6, "dev", "lo"])
+                                    .await;
                         }
                     }
-                }
-            }
-            if !applied_via_delta {
-                apply_nft_stdin_with_fib_fallback(&ruleset).await?;
-                *nft_skeleton_lock().lock().await = Some(new_skeleton);
-            }
-
-            // Clean stale or duplicate policy rules (including `table tachyon`) before adding ours.
-            cleanup_policy_rules_for(Some(fakeip_v6)).await;
-
-            apply_tproxy_policy_rules_for_family(false).await?;
-            let applied_ipv6 = ipv6_state.is_active();
-            if applied_ipv6 {
-                apply_tproxy_policy_rules_for_family(true).await?;
-                if store.settings.fakeip_enabled {
-                    // Ensure kernel initial `OUTPUT` route lookup succeeds for FakeIPv6 when no WAN6 default route exists (`tunnel_over_v4` / offline WAN6) before `mangle_output` sets fwmark.
-                    let _ =
-                        run_checked_ip(&["-6", "route", "replace", fakeip_v6, "dev", "lo"]).await;
-                }
-            }
-            LAST_TPROXY_IPV6_APPLIED.store(applied_ipv6, std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                },
+                || async {
+                    let new_skeleton = nft_ruleset_skeleton_without_selective_v4(&ruleset);
+                    let mut applied_via_delta = false;
+                    let skeleton_matches = {
+                        let guard = nft_skeleton_lock().lock().await;
+                        nft_set_delta_eligible(guard.as_deref(), &new_skeleton)
+                    };
+                    if skeleton_matches
+                        && let Some(desired_v4) =
+                            extract_selective_v4_elements_from_ruleset(&ruleset)
+                        && check_nft_table_active().await
+                        && let Some(current_v4) =
+                            read_live_nft_set_elements("TachyonTable", "selective_dst_v4").await
+                    {
+                        let (to_delete, to_add) = compute_ipv4_set_delta(&current_v4, &desired_v4);
+                        match compile_nft_set_delta_script(
+                            "TachyonTable",
+                            "selective_dst_v4",
+                            &to_delete,
+                            &to_add,
+                            512,
+                        ) {
+                            None => {
+                                applied_via_delta = true;
+                            }
+                            Some(delta_script) => {
+                                if apply_nft_stdin(&delta_script).await.is_ok() {
+                                    applied_via_delta = true;
+                                }
+                            }
+                        }
+                    }
+                    if !applied_via_delta {
+                        apply_nft_stdin_with_fib_fallback(&ruleset).await?;
+                        *nft_skeleton_lock().lock().await = Some(new_skeleton);
+                    }
+                    Ok(())
+                },
+                || async {
+                    let _ = cleanup_post_apply_obsolete_policy_rules_family(false).await;
+                    if applied_ipv6 {
+                        let _ = cleanup_post_apply_obsolete_policy_rules_family(true).await;
+                        let keep = store.settings.fakeip_enabled.then_some(fakeip_v6);
+                        let _ = cleanup_stale_fakeip_v6_routes_checked_at(
+                            &fakeip_v6_state_path,
+                            Some(fakeip_v6),
+                            keep,
+                        )
+                        .await;
+                    } else {
+                        cleanup_policy_rules_v6(Some(fakeip_v6)).await;
+                    }
+                    LAST_TPROXY_IPV6_APPLIED
+                        .store(applied_ipv6, std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                },
+            )
+            .await?;
         } else if effective_mode == "ebpf" {
             if intercept_embedded_ts {
                 neutralize_standalone_tailscale_service().await;
             }
-            // eBPF TC handles packet interception & DSCP inside the kernel without
-            // nftables tproxy chains or fw4 offload conflicts; keep optional non-tproxy
-            // guards (DNS intercept, guest, parental, WebRTC) only when configured.
-            if let Some(guard_nft) = compile_tun_guard_ruleset_with_wan6(
+            let applied_ipv6 = ipv6_state.is_active();
+            let fakeip_v6_state_path = default_fakeip_v6_state_path();
+            let guard_nft_opt = compile_tun_guard_ruleset_with_wan6(
                 store,
                 wan6_cache.wan6_available,
                 &wan6_cache.wan6_prefixes,
-            ) {
-                apply_nft_stdin_with_fib_fallback(&guard_nft).await?;
-            } else {
-                let _ = Command::new("nft")
-                    .args(["delete", "table", "inet", "TachyonTable"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
-            }
-            cleanup_policy_rules_for(Some(fakeip_v6)).await;
-            apply_tproxy_policy_rules_for_family(false).await?;
-            let applied_ipv6 = ipv6_state.is_active();
-            if applied_ipv6 {
-                apply_tproxy_policy_rules_for_family(true).await?;
-                if store.settings.fakeip_enabled {
-                    let _ =
-                        run_checked_ip(&["-6", "route", "replace", fakeip_v6, "dev", "lo"]).await;
-                }
-            }
-            LAST_TPROXY_IPV6_APPLIED.store(applied_ipv6, std::sync::atomic::Ordering::Relaxed);
+            );
+
+            // eBPF TC handles packet interception & DSCP inside the kernel without
+            // nftables tproxy chains or fw4 offload conflicts; keep optional non-tproxy
+            // guards (DNS intercept, guest, parental, WebRTC) only when configured.
+            execute_seamless_tproxy_rpdb_and_nft_sequence(
+                || async {
+                    prepare_tproxy_policy_rules_for_family(false).await?;
+                    if applied_ipv6 {
+                        prepare_tproxy_policy_rules_for_family(true).await?;
+                        if store.settings.fakeip_enabled {
+                            let _ =
+                                record_applied_fakeip_v6_cidr_at(&fakeip_v6_state_path, fakeip_v6);
+                            let _ =
+                                run_checked_ip(&["-6", "route", "replace", fakeip_v6, "dev", "lo"])
+                                    .await;
+                        }
+                    }
+                    Ok(())
+                },
+                || async {
+                    if let Some(ref guard_nft) = guard_nft_opt {
+                        apply_nft_stdin_with_fib_fallback(guard_nft).await?;
+                    } else {
+                        let _ = Command::new("nft")
+                            .args(["delete", "table", "inet", "TachyonTable"])
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status()
+                            .await;
+                    }
+                    Ok(())
+                },
+                || async {
+                    let _ = cleanup_post_apply_obsolete_policy_rules_family(false).await;
+                    if applied_ipv6 {
+                        let _ = cleanup_post_apply_obsolete_policy_rules_family(true).await;
+                        let keep = store.settings.fakeip_enabled.then_some(fakeip_v6);
+                        let _ = cleanup_stale_fakeip_v6_routes_checked_at(
+                            &fakeip_v6_state_path,
+                            Some(fakeip_v6),
+                            keep,
+                        )
+                        .await;
+                    } else {
+                        cleanup_policy_rules_v6(Some(fakeip_v6)).await;
+                    }
+                    LAST_TPROXY_IPV6_APPLIED
+                        .store(applied_ipv6, std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                },
+            )
+            .await?;
         } else if effective_mode == "tun" {
             cleanup_policy_rules_for(Some(fakeip_v6)).await;
             ensure_tun_rp_filter_relaxed(store).await;
@@ -10676,6 +10957,37 @@ pub(crate) fn build_ebpf_policy_json(
     if eff_dns_intercept || store.settings.block_doh {
         ensure_direct_port(&mut dscp_rules, 853);
     }
+    if selective
+        && store.settings.smart_detect
+        && store
+            .settings
+            .smart_detect_mode
+            .trim()
+            .eq_ignore_ascii_case("plus")
+    {
+        for web_port in [80u16, 443u16] {
+            let covered = dscp_rules.iter().any(|r| {
+                r.port == Some(web_port) && {
+                    let p = r.protocol.trim().to_ascii_lowercase();
+                    p.is_empty()
+                        || p.contains("tcp")
+                        || p.contains("both")
+                        || p.contains("all")
+                        || p.contains("any")
+                }
+            });
+            if !covered {
+                dscp_rules.push(crate::store::EbpfDscpRule {
+                    protocol: "tcp".to_string(),
+                    port: Some(web_port),
+                    port_range: None,
+                    cidr: None,
+                    action: Some("proxy".to_string()),
+                    dscp: None,
+                });
+            }
+        }
+    }
 
     let default_dscp = store.settings.ebpf_default_dscp.trim();
     let mut obj = serde_json::json!({
@@ -10848,7 +11160,7 @@ mod tests {
         let nft = compile_nftables_ruleset(&store);
         assert!(nft.contains("table inet TachyonTable"));
         assert!(
-            nft.contains("tproxy ip to 127.0.0.1:1602 meta mark set 0x20000000 counter accept")
+            nft.contains("tproxy ip to 127.0.0.1:1602 meta mark set 0x20000000 ct mark set ct mark | 0x20000000 counter accept")
         );
         assert!(nft.contains("udp dport 443 reject"));
         assert!(nft.contains("th dport { 8090 } return"));
@@ -10871,7 +11183,7 @@ mod tests {
         let nft = compile_nftables_ruleset(&store);
         assert!(nft.contains("iifname \"lo\" meta mark & 0x10000000 == 0 return"));
         assert!(nft.contains("meta mark & 0x30000000 != 0 return"));
-        assert!(nft.contains("tproxy ip6 to [::1]:1602 meta mark set 0x20000000 counter accept"));
+        assert!(nft.contains("tproxy ip6 to [::1]:1602 meta mark set 0x20000000 ct mark set ct mark | 0x20000000 counter accept"));
         assert!(nft.contains(
             "ip6 daddr fc00::/18 meta l4proto { tcp, udp } meta mark set 0x10000000 counter accept"
         ));
@@ -11370,10 +11682,11 @@ dhcp.lan.tachyon_lan_dns='fd00::1,2001:4860:4860::8888'
                 .contains(&("ra", "server".to_string()))
         );
 
-        // Teardown restore restores exact original values & dns list and cleans markers
+        // Teardown restore restores exact original values & dns list, cleans markers,
+        // and never triggers `ubus call network.interface.lan renew` on stop.
         let restore = compute_odhcpd_restore_plan(&after_off);
         assert!(restore.changed);
-        assert!(restore.check_renew_lan);
+        assert!(!restore.check_renew_lan);
         assert!(restore.set_opts.contains(&("ra", "server".to_string())));
         assert!(restore.set_opts.contains(&("ra_dns", "1".to_string())));
         assert!(restore.set_opts.contains(&("ra_default", "1".to_string())));
@@ -13895,12 +14208,45 @@ table inet TachyonTable {
     }
 
     #[test]
-    fn test_selective_tproxy_default_enabled_and_yields_to_smart_detect() {
+    fn test_selective_tproxy_default_enabled_and_smart_detect_modes() {
         assert!(GlobalSettings::default().selective_tproxy);
         let mut store = RouterStoreData::default();
         assert!(selective_tproxy_active(&store));
+
+        // smart_detect in default mode keeps selective_tproxy active without intercepting direct TCP/UDP
         store.settings.smart_detect = true;
-        assert!(!selective_tproxy_active(&store));
+        store.settings.smart_detect_mode = "default".to_string();
+        assert!(selective_tproxy_active(&store));
+        let nft_default = compile_nftables_ruleset(&store);
+        assert!(!nft_default.contains("tcp dport { 80, 443 } tproxy"));
+        assert!(
+            !nft_default
+                .contains("\n        meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602")
+        );
+
+        // smart_detect in plus mode keeps selective_tproxy active and scopes direct probe interception
+        // strictly to TCP { 80, 443 }, leaving UDP and gaming TCP ports untouched
+        store.settings.smart_detect_mode = "plus".to_string();
+        assert!(selective_tproxy_active(&store));
+        let nft_plus = compile_nftables_ruleset_with_wan6(&store, true, &[]);
+        assert!(nft_plus.contains(
+            "tcp dport { 80, 443 } tproxy ip to 127.0.0.1:1602 meta mark set 0x20000000 ct mark set ct mark | 0x20000000 counter accept"
+        ));
+        assert!(
+            !nft_plus.contains("\n        meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602")
+        );
+
+        let ebpf_plus = build_ebpf_policy_json(&store, false);
+        assert_eq!(ebpf_plus["mode"], "selective");
+        let rules = ebpf_plus["dscp_rules"].as_array().expect("dscp_rules");
+        for p in [80u64, 443u64] {
+            assert!(
+                rules
+                    .iter()
+                    .any(|r| r["protocol"] == "tcp" && r["port"] == p && r["action"] == "proxy"),
+                "ebpf plus mode must proxy tcp port {p}: {rules:?}"
+            );
+        }
     }
 
     #[test]
@@ -14584,6 +14930,13 @@ fe80::/64 dev br0 proto kernel metric 256
         assert_eq!(tproxy_u32 & 0x0fff_faaa, 0);
         assert_eq!(tproxy_u32 & 0x0fff_faab, 0);
         assert_eq!(tproxy_u32 & 0x0fff_faac, 0);
+        let ct_u32 = u32::from_str_radix(CT_TPROXY_MARK.trim_start_matches("0x"), 16)
+            .expect("CT_TPROXY_MARK hex");
+        assert_eq!(
+            ct_u32 & 0x0fff_ffff,
+            0,
+            "CT_TPROXY_MARK must stay outside Keenetic NDMS 0x0ffff*** connmarks"
+        );
         assert_eq!(tproxy_u32 & router_u32, 0);
         assert_eq!(tproxy_u32 & BYPASS_FWMARK_U32, 0);
         let cleanup_specs = legacy_policy_cleanup_specs();
@@ -15189,6 +15542,278 @@ fe80::/64 dev br0 proto kernel metric 256
         assert!(
             !nft_excl.contains("aa-bb-cc-11-22-33"),
             "hyphenated MAC must never reach nftables output: {nft_excl}"
+        );
+    }
+
+    #[test]
+    fn test_ct_mark_protects_established_direct_sessions_after_fakeip_and_tailscale() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.selective_tproxy = false;
+        store.settings.fakeip_enabled = true;
+        store.settings.enable_ipv6 = true;
+        store.settings.ipv6_mode = "dual_stack".into();
+        store.settings.route_router_traffic = true;
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "ts_emb".into(),
+            enabled: true,
+            source_type: "tailscale".into(),
+            tailscale_mode: "singbox".into(),
+            ..Default::default()
+        });
+
+        let nft = compile_nftables_ruleset_with_wan6(&store, true, &[]);
+        let pre_start = nft.find("chain prerouting {").expect("prerouting");
+        let out_start = nft.find("chain mangle_output {").expect("mangle_output");
+        let pre = &nft[pre_start..out_start];
+        let mangle_out = &nft[out_start..];
+
+        let idx_ts_v4 = pre
+            .find("ip daddr 100.64.0.0/10 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602")
+            .expect("embedded tailscale v4 tproxy");
+        let idx_fake_v6 = pre
+            .find("ip6 daddr fc00::/18 meta l4proto { tcp, udp } tproxy ip6 to [::1]:1602")
+            .expect("fakeip v6 tproxy");
+        let idx_fake_v4 = pre
+            .find("ip daddr 198.18.0.0/15 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602")
+            .expect("fakeip v4 tproxy");
+        let idx_est_ret = pre
+            .find("ct state established,related ct mark & 0x20000000 == 0 return")
+            .expect("established direct ct mark return");
+        let idx_nonsyn_ret = pre
+            .find("meta l4proto tcp tcp flags & (syn | ack | fin | rst) != syn ct mark & 0x20000000 == 0 return")
+            .expect("mid-stream non-SYN TCP ct mark return");
+        let idx_catchall = pre
+            .find("\n        meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602")
+            .expect("catch-all tproxy");
+
+        assert!(idx_ts_v4 < idx_est_ret);
+        assert!(idx_fake_v6 < idx_est_ret);
+        assert!(idx_fake_v4 < idx_est_ret);
+        assert!(idx_est_ret < idx_nonsyn_ret);
+        assert!(idx_nonsyn_ret < idx_catchall);
+
+        for line in pre.lines() {
+            if line.contains("tproxy ip") {
+                assert!(
+                    line.contains("ct mark set ct mark | 0x20000000"),
+                    "every prerouting tproxy rule must tag ct mark: {line}"
+                );
+            }
+        }
+
+        // Router mangle_output must also protect established direct router sessions after FakeIP/Tailscale.
+        let out_fake_v4 = mangle_out
+            .find("ip daddr 198.18.0.0/15 meta l4proto { tcp, udp } meta mark set 0x10000000")
+            .expect("mangle_output fakeip v4");
+        let out_est_ret = mangle_out
+            .find("ct state established,related ct mark & 0x20000000 == 0 return")
+            .expect("mangle_output established direct return");
+        let out_catchall = mangle_out
+            .find("\n        meta l4proto { tcp, udp } meta mark set 0x10000000 counter accept")
+            .expect("mangle_output catchall");
+        assert!(out_fake_v4 < out_est_ret);
+        assert!(out_est_ret < out_catchall);
+    }
+
+    #[test]
+    fn test_selective_tproxy_65k_budget_and_inline_cidrs() {
+        assert_eq!(SELECTIVE_CIDR_BUDGET, 65536);
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tachyon_sel65k_{uniq}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let lst_path = dir.join("large-ru.lst");
+        let mut raw_cidrs = String::with_capacity(96 * 1024);
+        for i in 0..5000u32 {
+            let b1 = ((i >> 8) & 0xff) as u8;
+            let b2 = (i & 0xff) as u8;
+            let _ = writeln!(raw_cidrs, "10.{b1}.{b2}.0/24");
+        }
+        std::fs::write(&lst_path, &raw_cidrs).expect("write 5000 cidrs");
+
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.routing_strategy = "split".into();
+        store.settings.fakeip_enabled = true;
+        store.settings.selective_tproxy = true;
+        store.settings.rulesets_dir = dir.to_string_lossy().into_owned();
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_large".into(),
+            enabled: true,
+            action: "proxy".into(),
+            connection_type: "proxy".into(),
+            rule_set_with_subnets: vec![
+                "large-ru.lst".into(),
+                "inline:203.0.113.0/24,198.51.100.0/24".into(),
+            ],
+            ..Default::default()
+        });
+
+        assert!(
+            selective_tproxy_active(&store),
+            "5000 CIDRs + inline ruleset must stay within 65536 budget and keep selective_tproxy active"
+        );
+        let targets = collect_selective_tproxy_targets_with_ipv6(&store, false);
+        assert!(!targets.has_unresolved_ip_targets);
+        assert_eq!(targets.dst_v4.len(), 5002);
+        assert!(targets.dst_v4.contains(&"203.0.113.0/24".to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_seamless_rpdb_order_prepares_before_nft_and_never_flushes_table_100() {
+        let events = std::sync::Mutex::new(Vec::<String>::new());
+        execute_seamless_tproxy_rpdb_and_nft_sequence(
+            || {
+                events.lock().unwrap().push("1:prepare_rpdb".into());
+                async { Ok(()) }
+            },
+            || {
+                events.lock().unwrap().push("2:apply_nft".into());
+                async { Ok(()) }
+            },
+            || {
+                events.lock().unwrap().push("3:cleanup_legacy_rpdb".into());
+                async { Ok(()) }
+            },
+        )
+        .await
+        .expect("seamless sequence ok");
+        assert_eq!(
+            events.into_inner().unwrap(),
+            vec!["1:prepare_rpdb", "2:apply_nft", "3:cleanup_legacy_rpdb"]
+        );
+
+        // Fresh state: replaces local route in table 100 and adds pref 97/98/99 without flushing table 100.
+        let mut fresh_cmds: Vec<Vec<String>> = Vec::new();
+        prepare_tproxy_policy_rules_for_family_with_runner(
+            false,
+            || async { Some("0:\tfrom all lookup local\n32766:\tfrom all lookup main\n".into()) },
+            |args| {
+                fresh_cmds.push(args.iter().map(|s| (*s).to_string()).collect());
+                async { Ok(()) }
+            },
+        )
+        .await
+        .expect("fresh rpdb prepare");
+        assert_eq!(fresh_cmds.len(), 4);
+        assert_eq!(
+            fresh_cmds[0],
+            vec![
+                "route",
+                "replace",
+                "local",
+                "0.0.0.0/0",
+                "dev",
+                "lo",
+                "table",
+                "100"
+            ]
+        );
+        assert!(
+            !fresh_cmds
+                .iter()
+                .any(|c| c.iter().any(|a| a == "flush" || a == "del"))
+        );
+
+        // Already-installed RPDB state: idempotent, replaces route and adds 0 duplicate ip rules.
+        let existing_rules = "\
+0:\tfrom all lookup local
+97:\tfrom all iif lo fwmark 0x20000000/0x20000000 lookup main
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+32766:\tfrom all lookup main
+";
+        let mut idem_cmds: Vec<Vec<String>> = Vec::new();
+        prepare_tproxy_policy_rules_for_family_with_runner(
+            false,
+            || async { Some(existing_rules.into()) },
+            |args| {
+                idem_cmds.push(args.iter().map(|s| (*s).to_string()).collect());
+                async { Ok(()) }
+            },
+        )
+        .await
+        .expect("idempotent rpdb prepare");
+        assert_eq!(
+            idem_cmds,
+            vec![vec![
+                "route",
+                "replace",
+                "local",
+                "0.0.0.0/0",
+                "dev",
+                "lo",
+                "table",
+                "100"
+            ]],
+            "idempotent RPDB prepare must not duplicate existing pref 97/98/99 rules"
+        );
+    }
+
+    #[test]
+    fn test_collect_proc_if_inet6_gua_addrs_preserves_ula_and_link_local() {
+        let raw_if6 = "\
+fe80000000000000021122fffe334455 05 40 20 80   br-lan
+fd123456789a00000000000000000001 05 3c 00 80   br-lan
+fc000000000000000000000000000001 05 40 00 80   br-lan
+20010db8000100000000000000000001 05 40 00 80   br-lan
+2a0014504010c0100000000000000001 05 38 00 80   br-lan
+20010db8000200000000000000000001 02 40 00 80     eth0
+";
+        let gua = collect_proc_if_inet6_gua_addrs(raw_if6, "br-lan");
+        assert_eq!(
+            gua,
+            vec![
+                "2001:db8:1::1/64".to_string(),
+                "2a00:1450:4010:c010::1/56".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn test_build_fw4_flow_offload_guard_sync_batch_is_idempotent() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.fakeip_enabled = true;
+        let rules = compile_fw4_flow_offload_guard_rules(&store, false);
+        let mut ordered_listing = String::from("table inet fw4 {\n\tchain forward {\n");
+        for (idx, r) in rules.iter().enumerate() {
+            let _ = writeln!(ordered_listing, "\t\t{r}; # handle {}", 10 + idx);
+        }
+        ordered_listing
+            .push_str("\t\tmeta l4proto { tcp, udp } flow add @ft; # handle 99\n\t}\n}\n");
+        assert!(
+            build_fw4_flow_offload_guard_sync_batch(&ordered_listing, &store, false).is_none(),
+            "already-ordered flow offload guard must early-return None"
+        );
+
+        let missing_listing = "table inet fw4 {\n\tchain forward {\n\t\tmeta l4proto { tcp, udp } flow add @ft; # handle 99\n\t}\n}\n";
+        let batch = build_fw4_flow_offload_guard_sync_batch(missing_listing, &store, false)
+            .expect("missing guard before flow add @ft must produce batch");
+        assert!(batch.contains("insert rule inet fw4 forward"));
+    }
+
+    #[test]
+    fn test_kill_switch_allows_established_direct_only_when_emergency_direct_bypass_enabled() {
+        let ifaces = vec!["br-lan".to_string()];
+        let section_ks = compile_kill_switch_ruleset_with_mode(&ifaces, true);
+        let idx_accept = section_ks
+            .find("add rule inet TachyonKillSwitch forward iifname { \"br-lan\" } oifname != { \"br-lan\" } ct state established,related ct mark & 0x20000000 == 0 accept")
+            .expect("section fail_policy=block with emergency_direct_bypass=true must preserve active direct flows");
+        let idx_drop = section_ks
+            .find("add rule inet TachyonKillSwitch forward iifname { \"br-lan\" } oifname != { \"br-lan\" } iifname != @open counter drop")
+            .expect("forward drop rule");
+        assert!(idx_accept < idx_drop);
+
+        let strict_ks = compile_kill_switch_ruleset_with_mode(&ifaces, false);
+        assert!(
+            !strict_ks.contains("ct state established,related"),
+            "global fail-closed (emergency_direct_bypass=false) must drop all traffic strictly"
         );
     }
 }

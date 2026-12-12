@@ -332,8 +332,11 @@ mod linux_ssdp {
     use std::os::fd::FromRawFd;
 
     const AF_INET: i32 = 2;
+    #[cfg(test)]
+    const F_GETFD: i32 = 1;
     const F_SETFD: i32 = 2;
     const FD_CLOEXEC: i32 = 1;
+    const SOCK_CLOEXEC: i32 = 0o2000000;
     const IPPROTO_IP: i32 = 0;
     const IP_MULTICAST_IF: i32 = 32;
 
@@ -420,12 +423,19 @@ mod linux_ssdp {
     }
 
     pub(super) fn bind_ssdp_socket() -> std::io::Result<std::net::UdpSocket> {
-        let fd = unsafe { socket(AF_INET, SOCK_DGRAM, 0) };
+        let mut fd = unsafe { socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            fd = unsafe { socket(AF_INET, SOCK_DGRAM, 0) };
+        }
         if fd < 0 {
             return Err(std::io::Error::last_os_error());
         }
         unsafe {
-            let _ = fcntl(fd, F_SETFD, FD_CLOEXEC);
+            if fcntl(fd, F_SETFD, FD_CLOEXEC) != 0 {
+                let err = std::io::Error::last_os_error();
+                close(fd);
+                return Err(err);
+            }
             let one: i32 = 1;
             let _ = setsockopt(
                 fd,
@@ -477,6 +487,13 @@ mod linux_ssdp {
                 octets.len() as u32,
             );
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_fd_cloexec(sock: &std::net::UdpSocket) -> bool {
+        use std::os::fd::AsRawFd;
+        let flags = unsafe { fcntl(sock.as_raw_fd(), F_GETFD, 0) };
+        flags >= 0 && (flags & FD_CLOEXEC) != 0
     }
 }
 
@@ -646,5 +663,15 @@ mod tests {
         let byebye = build_ssdp_notify_packets(lan_ip, 8090, false);
         assert_eq!(byebye.len(), 4);
         assert!(byebye[0].contains("NTS: ssdp:byebye\r\n"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_bind_ssdp_socket_sets_fd_cloexec() {
+        let sock = linux_ssdp::bind_ssdp_socket().expect("bind SSDP socket with SO_REUSEPORT");
+        assert!(
+            linux_ssdp::has_fd_cloexec(&sock),
+            "SSDP UDP socket must always carry FD_CLOEXEC"
+        );
     }
 }

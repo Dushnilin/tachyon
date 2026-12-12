@@ -18,18 +18,19 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::net_stack::{
-    BYPASS_FWMARK, DIRECT_PROBE_SKGID, FAKEIP_V6_ROUTES_STATE_FILE, FPTN_TUNNEL_BYPASS_MARK,
-    LEGACY_TPROXY_FWMARK_MASKED, ROUTER_TPROXY_FWMARK, ROUTER_TPROXY_FWMARK_MASKED,
-    TAILSCALE_DAEMON_BYPASS_MARK, TPROXY_FWMARK, TPROXY_FWMARK_MASKED, TPROXY_PORT,
-    TPROXY_ROUTE_TABLE, TPROXY_RULE_PRIO_LAN, TPROXY_RULE_PRIO_LO, TPROXY_RULE_PRIO_ROUTER,
-    TPROXY6_LISTEN_ADDR, cleanup_legacy_fwmark_policy_rules_checked, cleanup_policy_rules_v4,
-    cleanup_policy_rules_v6_without_fakeip_routes, cleanup_stale_fakeip_v6_routes_best_effort_at,
-    cleanup_stale_fakeip_v6_routes_checked_at, collect_bypass_macs, collect_managed_lan_ifaces,
-    collect_parental_blocked_macs, collect_proxy_udp_ports, collect_tailscale_bypass_ifaces,
-    direct_fallback_veto, embedded_tailscale_enabled, ensure_bridge_netfilter_disabled,
-    fakeip_v6_state_file_has_entries, has_source_aware_dns, kill_switch_source_interfaces,
-    native_tailscale_enabled, record_applied_fakeip_v6_cidr_at, run_checked_ip,
-    run_status_with_timeout, sanitize_iface_name, try_modprobe_quiet,
+    BYPASS_FWMARK, CT_TPROXY_MARK_MASKED, DIRECT_PROBE_SKGID, FAKEIP_V6_ROUTES_STATE_FILE,
+    FPTN_TUNNEL_BYPASS_MARK, LEGACY_TPROXY_FWMARK_MASKED, ROUTER_TPROXY_FWMARK,
+    ROUTER_TPROXY_FWMARK_MASKED, TAILSCALE_DAEMON_BYPASS_MARK, TPROXY_FWMARK, TPROXY_FWMARK_MASKED,
+    TPROXY_PORT, TPROXY_ROUTE_TABLE, TPROXY_RULE_PRIO_LAN, TPROXY_RULE_PRIO_LO,
+    TPROXY_RULE_PRIO_ROUTER, TPROXY6_LISTEN_ADDR, cleanup_legacy_fwmark_policy_rules_checked,
+    cleanup_policy_rules_v4, cleanup_policy_rules_v6_without_fakeip_routes,
+    cleanup_stale_fakeip_v6_routes_best_effort_at, cleanup_stale_fakeip_v6_routes_checked_at,
+    collect_bypass_macs, collect_managed_lan_ifaces, collect_parental_blocked_macs,
+    collect_proxy_udp_ports, collect_tailscale_bypass_ifaces, direct_fallback_veto,
+    embedded_tailscale_enabled, ensure_bridge_netfilter_disabled, fakeip_v6_state_file_has_entries,
+    has_source_aware_dns, kill_switch_source_interfaces, native_tailscale_enabled,
+    record_applied_fakeip_v6_cidr_at, run_checked_ip, run_status_with_timeout, sanitize_iface_name,
+    try_modprobe_quiet,
 };
 #[cfg(feature = "parental")]
 use crate::net_stack::{
@@ -125,6 +126,7 @@ pub struct EntwareNetCaps {
     pub has_owner: bool,
     pub has_addrtype: bool,
     pub has_conntrack: bool,
+    pub has_connmark: bool,
     pub has_multiport: bool,
     pub has_mac: bool,
     pub has_set: bool,
@@ -152,6 +154,7 @@ impl EntwareNetCaps {
             has_owner: true,
             has_addrtype: true,
             has_conntrack: true,
+            has_connmark: true,
             has_multiport: true,
             has_mac: true,
             has_set: true,
@@ -305,6 +308,7 @@ pub fn parse_entware_net_caps_from_signals(
         has_owner: match_or("owner", false),
         has_addrtype: match_or("addrtype", false),
         has_conntrack: match_or("conntrack", false),
+        has_connmark: match_or("connmark", false) && target_or("CONNMARK", false),
         has_multiport: match_or("multiport", false),
         has_mac: match_or("mac", false),
         has_set: match_or("set", has_ipset),
@@ -412,6 +416,37 @@ pub fn probe_entware_net_caps() -> EntwareNetCaps {
                         "REDIRECT",
                         "--to-ports",
                         "1053",
+                    ],
+                );
+            }
+            if !caps.has_conntrack {
+                caps.has_conntrack = probe_xtables_feature(
+                    ipt_bin,
+                    "mangle",
+                    &[
+                        "-m",
+                        "conntrack",
+                        "--ctstate",
+                        "ESTABLISHED,RELATED",
+                        "-j",
+                        "RETURN",
+                    ],
+                );
+            }
+            if !caps.has_connmark {
+                caps.has_connmark = probe_xtables_feature(
+                    ipt_bin,
+                    "mangle",
+                    &[
+                        "-m",
+                        "connmark",
+                        "!",
+                        "--mark",
+                        CT_TPROXY_MARK_MASKED,
+                        "-j",
+                        "CONNMARK",
+                        "--set-xmark",
+                        CT_TPROXY_MARK_MASKED,
                     ],
                 );
             }
@@ -1159,6 +1194,123 @@ fn append_filter_forward_policy_rules(
     }
 }
 
+fn append_iptables_tproxy_rule(
+    out: &mut String,
+    chain: &str,
+    match_clause: &str,
+    tproxy_on_ip: &str,
+    caps: &EntwareNetCaps,
+) {
+    if caps.has_conntrack && caps.has_connmark {
+        let _ = writeln!(
+            out,
+            "-A {chain} {match_clause} -j CONNMARK --set-xmark {CT_TPROXY_MARK_MASKED}"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "-A {chain} {match_clause} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+    );
+}
+
+fn format_iptables_port_match_clauses(ports: &[String], caps: &EntwareNetCaps) -> Vec<String> {
+    if ports.is_empty() {
+        return vec![String::new()];
+    }
+    let specs: Vec<String> = ports.iter().map(|p| p.replace('-', ":")).collect();
+    if specs.len() == 1 {
+        return vec![format!(" --dport {}", specs[0])];
+    }
+    if !caps.has_multiport {
+        return specs.into_iter().map(|s| format!(" --dport {s}")).collect();
+    }
+    let mut clauses = Vec::new();
+    let mut chunk: Vec<String> = Vec::new();
+    let mut slots = 0usize;
+    for spec in specs {
+        let need = if spec.contains(':') { 2 } else { 1 };
+        if !chunk.is_empty() && slots + need > 15 {
+            if chunk.len() == 1 {
+                clauses.push(format!(" --dport {}", chunk[0]));
+            } else {
+                clauses.push(format!(" -m multiport --dports {}", chunk.join(",")));
+            }
+            chunk.clear();
+            slots = 0;
+        }
+        slots += need;
+        chunk.push(spec);
+    }
+    if !chunk.is_empty() {
+        if chunk.len() == 1 {
+            clauses.push(format!(" --dport {}", chunk[0]));
+        } else {
+            clauses.push(format!(" -m multiport --dports {}", chunk.join(",")));
+        }
+    }
+    clauses
+}
+
+fn append_selective_scoped_iptables_rules(
+    out: &mut String,
+    chain: &str,
+    rule: &crate::net_stack::SelectiveScopedRule,
+    ipv6: bool,
+    tproxy_on_ip: &str,
+    caps: &EntwareNetCaps,
+) {
+    let has_any_src =
+        !rule.src_v4.is_empty() || !rule.src_v6.is_empty() || !rule.src_macs.is_empty();
+    let has_any_dst = !rule.dst_v4.is_empty() || !rule.dst_v6.is_empty();
+
+    let raw_dsts = if ipv6 { &rule.dst_v6 } else { &rule.dst_v4 };
+    let dst_clauses: Vec<String> = if !raw_dsts.is_empty() {
+        expand_iptables_ip_spec_list(raw_dsts, ipv6)
+            .into_iter()
+            .map(|d| format!(" -d {d}"))
+            .collect()
+    } else if has_any_dst {
+        return;
+    } else {
+        vec![String::new()]
+    };
+
+    let raw_srcs = if ipv6 { &rule.src_v6 } else { &rule.src_v4 };
+    let mut src_clauses: Vec<String> = Vec::new();
+    for s in expand_iptables_ip_spec_list(raw_srcs, ipv6) {
+        src_clauses.push(format!(" -s {s}"));
+    }
+    if caps.has_mac {
+        for mac in &rule.src_macs {
+            src_clauses.push(format!(" -m mac --mac-source {mac}"));
+        }
+    }
+    if src_clauses.is_empty() {
+        if has_any_src {
+            return;
+        }
+        src_clauses.push(String::new());
+    }
+
+    let protos: &[&str] = match rule.l4_proto.as_str() {
+        "tcp" => &["tcp"],
+        "udp" => &["udp"],
+        _ => &["tcp", "udp"],
+    };
+    let port_clauses = format_iptables_port_match_clauses(&rule.ports, caps);
+
+    for src_c in &src_clauses {
+        for dst_c in &dst_clauses {
+            for proto in protos {
+                for port_c in &port_clauses {
+                    let clause = format!("{src_c}{dst_c} -p {proto}{port_c}");
+                    append_iptables_tproxy_rule(out, chain, clause.trim(), tproxy_on_ip, caps);
+                }
+            }
+        }
+    }
+}
+
 fn compile_tproxy_family_ruleset(
     store: &RouterStoreData,
     ipv6: bool,
@@ -1388,13 +1540,19 @@ fn compile_tproxy_family_ruleset(
 
     // FakeIP & embedded Tailscale CGNAT/ULA MUST enter TPROXY BEFORE tachyon_local_v4/v6 return!
     if store.settings.fakeip_enabled {
-        let _ = writeln!(
-            out,
-            "-A {target_pre_chain} -p tcp -d {fakeip_cidr} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+        append_iptables_tproxy_rule(
+            &mut out,
+            target_pre_chain,
+            &format!("-p tcp -d {fakeip_cidr}"),
+            tproxy_on_ip,
+            caps,
         );
-        let _ = writeln!(
-            out,
-            "-A {target_pre_chain} -p udp -d {fakeip_cidr} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+        append_iptables_tproxy_rule(
+            &mut out,
+            target_pre_chain,
+            &format!("-p udp -d {fakeip_cidr}"),
+            tproxy_on_ip,
+            caps,
         );
     }
     if intercept_embedded_ts {
@@ -1403,13 +1561,19 @@ fn compile_tproxy_family_ruleset(
         } else {
             "100.64.0.0/10"
         };
-        let _ = writeln!(
-            out,
-            "-A {target_pre_chain} -p tcp -d {ts_cidr} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+        append_iptables_tproxy_rule(
+            &mut out,
+            target_pre_chain,
+            &format!("-p tcp -d {ts_cidr}"),
+            tproxy_on_ip,
+            caps,
         );
-        let _ = writeln!(
-            out,
-            "-A {target_pre_chain} -p udp -d {ts_cidr} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+        append_iptables_tproxy_rule(
+            &mut out,
+            target_pre_chain,
+            &format!("-p udp -d {ts_cidr}"),
+            tproxy_on_ip,
+            caps,
         );
     }
 
@@ -1419,92 +1583,161 @@ fn compile_tproxy_family_ruleset(
     }
     append_local_dst_returns(&mut out, target_pre_chain, ipv6, caps);
 
+    // Protect already-established direct UDP/TCP flows and mid-stream non-SYN TCP packets
+    // when both `xt_conntrack` and `xt_connmark` are supported by the kernel.
+    if caps.has_conntrack && caps.has_connmark {
+        let _ = writeln!(
+            out,
+            "-A {target_pre_chain} -m conntrack --ctstate ESTABLISHED,RELATED -m connmark ! --mark {CT_TPROXY_MARK_MASKED} -j RETURN"
+        );
+        let _ = writeln!(
+            out,
+            "-A {target_pre_chain} -p tcp ! --syn -m connmark ! --mark {CT_TPROXY_MARK_MASKED} -j RETURN"
+        );
+    }
+
     // TPROXY interception: selective (FakeIP + explicit subnets/sources) or catch-all
     if !ipv6 && crate::net_stack::selective_tproxy_active(store) {
         let targets = crate::net_stack::collect_selective_tproxy_targets(store);
         for dst in expand_iptables_ip_spec_list(&targets.dst_v4, false) {
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -p tcp -d {dst} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-p tcp -d {dst}"),
+                tproxy_on_ip,
+                caps,
             );
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -p udp -d {dst} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-p udp -d {dst}"),
+                tproxy_on_ip,
+                caps,
             );
         }
         for src in expand_iptables_ip_spec_list(&targets.src_v4, false) {
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -p tcp -s {src} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-p tcp -s {src}"),
+                tproxy_on_ip,
+                caps,
             );
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -p udp -s {src} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-p udp -s {src}"),
+                tproxy_on_ip,
+                caps,
             );
         }
         if caps.has_mac {
             for mac in &targets.src_macs {
-                let _ = writeln!(
-                    out,
-                    "-A {target_pre_chain} -m mac --mac-source {mac} -p tcp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+                append_iptables_tproxy_rule(
+                    &mut out,
+                    target_pre_chain,
+                    &format!("-m mac --mac-source {mac} -p tcp"),
+                    tproxy_on_ip,
+                    caps,
                 );
-                let _ = writeln!(
-                    out,
-                    "-A {target_pre_chain} -m mac --mac-source {mac} -p udp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+                append_iptables_tproxy_rule(
+                    &mut out,
+                    target_pre_chain,
+                    &format!("-m mac --mac-source {mac} -p udp"),
+                    tproxy_on_ip,
+                    caps,
                 );
             }
         }
-        if store.settings.route_router_traffic {
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p tcp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+        for scoped in &targets.scoped_rules {
+            append_selective_scoped_iptables_rules(
+                &mut out,
+                target_pre_chain,
+                scoped,
+                false,
+                tproxy_on_ip,
+                caps,
             );
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p udp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+        }
+        if store.settings.route_router_traffic {
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p tcp"),
+                tproxy_on_ip,
+                caps,
+            );
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p udp"),
+                tproxy_on_ip,
+                caps,
             );
         }
     } else if ipv6 && crate::net_stack::selective_tproxy_active(store) {
         let targets = crate::net_stack::collect_selective_tproxy_targets(store);
         for dst in expand_iptables_ip_spec_list(&targets.dst_v6, true) {
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -p tcp -d {dst} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-p tcp -d {dst}"),
+                tproxy_on_ip,
+                caps,
             );
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -p udp -d {dst} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-p udp -d {dst}"),
+                tproxy_on_ip,
+                caps,
             );
         }
         for src in expand_iptables_ip_spec_list(&targets.src_v6, true) {
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -p tcp -s {src} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-p tcp -s {src}"),
+                tproxy_on_ip,
+                caps,
             );
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -p udp -s {src} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-p udp -s {src}"),
+                tproxy_on_ip,
+                caps,
+            );
+        }
+        for scoped in &targets.scoped_rules {
+            append_selective_scoped_iptables_rules(
+                &mut out,
+                target_pre_chain,
+                scoped,
+                true,
+                tproxy_on_ip,
+                caps,
             );
         }
         if store.settings.route_router_traffic {
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p tcp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p tcp"),
+                tproxy_on_ip,
+                caps,
             );
-            let _ = writeln!(
-                out,
-                "-A {target_pre_chain} -i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p udp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p udp"),
+                tproxy_on_ip,
+                caps,
             );
         }
     } else {
-        let _ = writeln!(
-            out,
-            "-A {target_pre_chain} -p tcp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
-        );
-        let _ = writeln!(
-            out,
-            "-A {target_pre_chain} -p udp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
-        );
+        append_iptables_tproxy_rule(&mut out, target_pre_chain, "-p tcp", tproxy_on_ip, caps);
+        append_iptables_tproxy_rule(&mut out, target_pre_chain, "-p udp", tproxy_on_ip, caps);
     }
 
     // TACHYON_OUTPUT (router-originated traffic)
@@ -1603,6 +1836,16 @@ fn compile_tproxy_family_ruleset(
     }
     append_local_dst_returns(&mut out, "TACHYON_OUTPUT", ipv6, caps);
     if store.settings.route_router_traffic {
+        if caps.has_conntrack && caps.has_connmark {
+            let _ = writeln!(
+                out,
+                "-A TACHYON_OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -m connmark ! --mark {CT_TPROXY_MARK_MASKED} -j RETURN"
+            );
+            let _ = writeln!(
+                out,
+                "-A TACHYON_OUTPUT -p tcp ! --syn -m connmark ! --mark {CT_TPROXY_MARK_MASKED} -j RETURN"
+            );
+        }
         if crate::net_stack::selective_tproxy_active(store) {
             let targets = crate::net_stack::collect_selective_tproxy_targets(store);
             let dsts = if ipv6 {
@@ -1898,7 +2141,15 @@ pub fn compile_iptables_v6_leak_guard_ruleset(
 }
 
 /// Compile fail-closed `*filter` `TACHYON_KILLSWITCH` chain for `iptables-restore --noflush`.
+#[cfg(test)]
 pub fn compile_iptables_kill_switch(interfaces: &[String]) -> String {
+    compile_iptables_kill_switch_with_mode(interfaces, false)
+}
+
+pub fn compile_iptables_kill_switch_with_mode(
+    interfaces: &[String],
+    allow_established_direct: bool,
+) -> String {
     let owned;
     let effective = if interfaces.is_empty() {
         owned = vec![crate::platform::detect_default_lan_iface()];
@@ -1916,6 +2167,12 @@ pub fn compile_iptables_kill_switch(interfaces: &[String]) -> String {
     for src in effective {
         for dst in effective {
             let _ = writeln!(out, "-A TACHYON_KILLSWITCH -i {src} -o {dst} -j RETURN");
+        }
+        if allow_established_direct {
+            let _ = writeln!(
+                out,
+                "-A TACHYON_KILLSWITCH -i {src} -m conntrack --ctstate ESTABLISHED,RELATED -m connmark ! --mark {CT_TPROXY_MARK_MASKED} -j RETURN"
+            );
         }
         let _ = writeln!(out, "-A TACHYON_KILLSWITCH -i {src} -j DROP");
         let _ = writeln!(
@@ -2930,6 +3187,7 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
         "xt_owner",
         "xt_addrtype",
         "xt_conntrack",
+        "xt_connmark",
         "xt_multiport",
         "xt_mac",
         "xt_limit",
@@ -3542,8 +3800,15 @@ pub async fn hold_iptables_kill_switch(store: &RouterStoreData) -> Option<String
         return None;
     };
     if cfg!(target_os = "linux") {
+        let caps = tokio::task::spawn_blocking(probe_entware_net_caps)
+            .await
+            .ok();
+        let allow_established_direct = store.settings.emergency_direct_bypass
+            && caps
+                .as_ref()
+                .is_some_and(|c| c.has_conntrack && c.has_connmark);
         let ifaces = kill_switch_source_interfaces(&store.settings);
-        let rules = compile_iptables_kill_switch(&ifaces);
+        let rules = compile_iptables_kill_switch_with_mode(&ifaces, allow_established_direct);
         if let (Some(ipt_bin), Some(ipt_restore)) = select_iptables_pair(false)
             && run_stdin_command(&ipt_restore, &["--noflush"], &rules)
                 .await
@@ -6354,5 +6619,81 @@ Chain TACHYON_OUTPUT (1 references)
             .find("-j TPROXY --on-port 1602")
             .expect("iptables TPROXY rule");
         assert!(idx_bypass < idx_tproxy);
+    }
+
+    #[test]
+    fn test_iptables_connmark_protects_established_direct_and_respects_legacy_keenetic_caps() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.selective_tproxy = false;
+        store.settings.fakeip_enabled = true;
+        store.settings.route_router_traffic = true;
+        store.settings.source_network_interfaces = vec!["br0".into()];
+
+        let full_caps = parse_entware_net_caps_from_signals(
+            Some("/opt/sbin/iptables".into()),
+            Some("/opt/sbin/ip6tables".into()),
+            true,
+            true,
+            "MARK\nCONNMARK\nTPROXY\nREDIRECT\nREJECT\n",
+            "comment\nsocket\nset\nmark\nconntrack\nconnmark\nmultiport\n",
+            true,
+        );
+        assert!(full_caps.has_conntrack && full_caps.has_connmark);
+
+        let (v4, _) = compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &full_caps);
+        let idx_fakeip_cm = v4
+            .find("-A TACHYON_TPROXY -p tcp -d 198.18.0.0/15 -j CONNMARK --set-xmark 0x20000000/0x20000000")
+            .expect("FakeIP CONNMARK");
+        let idx_fakeip_tp = v4
+            .find("-A TACHYON_TPROXY -p tcp -d 198.18.0.0/15 -j TPROXY --on-port 1602")
+            .expect("FakeIP TPROXY");
+        let idx_est_ret = v4
+            .find("-A TACHYON_TPROXY -m conntrack --ctstate ESTABLISHED,RELATED -m connmark ! --mark 0x20000000/0x20000000 -j RETURN")
+            .expect("established direct RETURN");
+        let idx_nonsyn_ret = v4
+            .find("-A TACHYON_TPROXY -p tcp ! --syn -m connmark ! --mark 0x20000000/0x20000000 -j RETURN")
+            .expect("mid-stream non-SYN RETURN");
+        let idx_catchall_cm = v4
+            .find("-A TACHYON_TPROXY -p tcp -j CONNMARK --set-xmark 0x20000000/0x20000000")
+            .expect("catch-all CONNMARK");
+        let idx_catchall_tp = v4
+            .find("-A TACHYON_TPROXY -p tcp -j TPROXY --on-port 1602")
+            .expect("catch-all TPROXY");
+
+        assert!(idx_fakeip_cm < idx_fakeip_tp);
+        assert!(idx_fakeip_tp < idx_est_ret);
+        assert!(idx_est_ret < idx_nonsyn_ret);
+        assert!(idx_nonsyn_ret < idx_catchall_cm);
+        assert!(idx_catchall_cm < idx_catchall_tp);
+
+        // smart_detect plus mode in iptables stays selective and intercepts only TCP 80,443
+        store.settings.selective_tproxy = true;
+        store.settings.smart_detect = true;
+        store.settings.smart_detect_mode = "plus".into();
+        let (v4_plus, _) =
+            compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &full_caps);
+        assert!(v4_plus.contains(
+            "-A TACHYON_TPROXY -p tcp -m multiport --dports 80,443 -j TPROXY --on-port 1602"
+        ));
+        assert!(!v4_plus.contains("\n-A TACHYON_TPROXY -p udp -j TPROXY"));
+
+        // Legacy Keenetic kernel with xt_conntrack but WITHOUT xt_connmark must never emit connmark/CONNMARK
+        let mut no_connmark_caps = full_caps.clone();
+        no_connmark_caps.has_connmark = false;
+        let (v4_legacy, _) =
+            compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &no_connmark_caps);
+        assert!(!v4_legacy.contains("connmark"));
+        assert!(!v4_legacy.contains("CONNMARK"));
+
+        // Kill-switch with allow_established_direct=true preserves direct flows before DROP
+        let ks_sec = compile_iptables_kill_switch_with_mode(&["br0".into()], true);
+        let idx_ks_ret = ks_sec
+            .find("-A TACHYON_KILLSWITCH -i br0 -m conntrack --ctstate ESTABLISHED,RELATED -m connmark ! --mark 0x20000000/0x20000000 -j RETURN")
+            .expect("killswitch established direct return");
+        let idx_ks_drop = ks_sec
+            .find("-A TACHYON_KILLSWITCH -i br0 -j DROP")
+            .expect("killswitch drop");
+        assert!(idx_ks_ret < idx_ks_drop);
     }
 }

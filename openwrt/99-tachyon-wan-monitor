@@ -109,7 +109,35 @@ fi
 if [ -e /var/run/tachyon/manual_stop ] || [ -e /tmp/tachyon-rs/manual_stop ]; then
     exit 0
 fi
-if ! pidof tachyon >/dev/null 2>&1; then
+
+_tachyon_daemon_alive() {
+    for _tda_pf in /var/run/tachyon/daemon.pid /tmp/tachyon-rs/daemon.pid; do
+        [ -r "$_tda_pf" ] || continue
+        _tda_dp="$(head -n 1 "$_tda_pf" 2>/dev/null | tr -d ' \t\r\n')"
+        case "$_tda_dp" in
+            ''|*[!0-9]*|0) continue ;;
+        esac
+        if kill -0 "$_tda_dp" 2>/dev/null && [ "$(cat "/proc/$_tda_dp/comm" 2>/dev/null)" = "tachyon" ]; then
+            _tda_cmd=" $(head -c 512 "/proc/$_tda_dp/cmdline" 2>/dev/null | tr '\0' ' ') "
+            case "$_tda_cmd" in
+                *" daemon "*|*" serve "*|*" --daemon "*) return 0 ;;
+            esac
+        fi
+    done
+    for _tda_p in /proc/[0-9]*; do
+        [ -r "$_tda_p/comm" ] || continue
+        [ "$(cat "$_tda_p/comm" 2>/dev/null)" = "tachyon" ] || continue
+        _tda_pid="${_tda_p##*/}"
+        [ "$_tda_pid" = "$$" ] && continue
+        _tda_cmd=" $(head -c 512 "$_tda_p/cmdline" 2>/dev/null | tr '\0' ' ') "
+        case "$_tda_cmd" in
+            *" daemon "*|*" serve "*|*" --daemon "*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+if ! _tachyon_daemon_alive; then
     # Self-heal fail-closed kill-switch left active after power loss or missed autostart.
     if command -v nft >/dev/null 2>&1 && nft list table inet TachyonKillSwitch >/dev/null 2>&1; then
         mkdir -p /var/run/tachyon 2>/dev/null || true
@@ -144,21 +172,21 @@ if ! pidof tachyon >/dev/null 2>&1; then
                 else
                     _w=0
                     while [ "$_w" -lt 5 ]; do
-                        pidof tachyon >/dev/null 2>&1 && break
+                        _tachyon_daemon_alive && break
                         sleep 3
                         _w=$((_w + 1))
                     done
-                    if ! pidof tachyon >/dev/null 2>&1 && [ ! -e /var/run/tachyon/manual_stop ] && [ ! -e /tmp/tachyon-rs/manual_stop ]; then
+                    if ! _tachyon_daemon_alive && [ ! -e /var/run/tachyon/manual_stop ] && [ ! -e /tmp/tachyon-rs/manual_stop ]; then
                         logger -t tachyon "TachyonKillSwitch active while daemon inactive; starting tachyon service" 2>/dev/null || true
                         /etc/init.d/tachyon start >/dev/null 2>&1 || true
                         _w=0
                         while [ "$_w" -lt 5 ]; do
-                            pidof tachyon >/dev/null 2>&1 && break
+                            _tachyon_daemon_alive && break
                             sleep 2
                             _w=$((_w + 1))
                         done
                     fi
-                    if ! pidof tachyon >/dev/null 2>&1 && [ ! -e /var/run/tachyon/manual_stop ] && [ ! -e /tmp/tachyon-rs/manual_stop ]; then
+                    if ! _tachyon_daemon_alive && [ ! -e /var/run/tachyon/manual_stop ] && [ ! -e /tmp/tachyon-rs/manual_stop ]; then
                         nft delete table inet TachyonKillSwitch >/dev/null 2>&1 || true
                         logger -t tachyon "cleared stale TachyonKillSwitch table after daemon failed to start" 2>/dev/null || true
                     fi
@@ -216,7 +244,7 @@ _reason="hotplug_${INTERFACE}_${ACTION}"
         if [ -n "$_cur" ] && [ "$_cur" = "$(cat "$_state" 2>/dev/null || true)" ]; then
             break
         fi
-        if [ ! -e /var/run/tachyon/manual_stop ] && [ ! -e /tmp/tachyon-rs/manual_stop ] && pidof tachyon >/dev/null 2>&1; then
+        if [ ! -e /var/run/tachyon/manual_stop ] && [ ! -e /tmp/tachyon-rs/manual_stop ] && _tachyon_daemon_alive; then
             # Only a successful reload marks this uplink as applied; otherwise the
             # next event retries instead of being skipped.
             if ! /etc/init.d/tachyon reload "$_reason" >/dev/null 2>&1; then

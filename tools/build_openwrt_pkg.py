@@ -277,7 +277,21 @@ done
 chmod 755 /usr/bin/tachyon /etc/init.d/tachyon /www/cgi-bin/tachyon-sub 2>/dev/null || true
 if [ -x /etc/init.d/tachyon ]; then
     if [ "${PKG_UPGRADE:-}" = "1" ]; then
-        /etc/init.d/tachyon enabled >/dev/null 2>&1 || exit 0
+        if ! /etc/init.d/tachyon enabled >/dev/null 2>&1; then
+            _running_now=0
+            for _p in /proc/[0-9]*; do
+                [ -r "$_p/comm" ] || continue
+                [ "$(cat "$_p/comm" 2>/dev/null)" = "tachyon" ] || continue
+                _cmd=" $(head -c 512 "$_p/cmdline" 2>/dev/null | tr '\\0' ' ') "
+                case "$_cmd" in
+                    *" daemon "*|*" serve "*|*" --daemon "*)
+                        _running_now=1
+                        break
+                        ;;
+                esac
+            done
+            [ "$_running_now" -eq 1 ] || exit 0
+        fi
     else
         /etc/init.d/tachyon enable >/dev/null 2>&1 || true
     fi
