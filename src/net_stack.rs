@@ -3777,179 +3777,26 @@ fn compile_nftables_ruleset_full_with_opts(
 
     let _ = writeln!(out, "    }}");
 
-    // Router-originated traffic (`OUTPUT` hook): prevent loops via `BYPASS_FWMARK`,
-    // always intercept router FakeIP connections so local checks/tools work, and optionally
-    // intercept all non-local router traffic when `route_router_traffic` is enabled.
-    let _ = writeln!(
-        out,
-        "    chain mangle_output {{
-        type route hook output priority mangle; policy accept;"
+    append_router_mangle_output_chain(
+        &mut out,
+        RouterMangleOutputCtx {
+            store,
+            tailscale_bypass_ifaces: &tailscale_bypass_ifaces,
+            fptn_v4: &fptn_v4,
+            fptn_v6: &fptn_v6,
+            opts,
+            eff_webrtc,
+            proxy_udp_ports_literal: &proxy_udp_ports_literal,
+            eff_dns_intercept,
+            intercept_embedded_ts,
+            fakeip_v4,
+            fakeip_v6,
+            ipv6_active,
+            forward_guard,
+            selective_targets: selective_targets.as_ref(),
+            inline_dst_limit: INLINE_DST_LIMIT,
+        },
     );
-    append_ifname_match_return(&mut out, "        ", "oifname", &tailscale_bypass_ifaces);
-    let _ = writeln!(
-        out,
-        "        meta skgid {DIRECT_PROBE_SKGID} return
-        meta mark & {BYPASS_FWMARK} == {BYPASS_FWMARK} return
-        meta mark & 0x30000000 != 0 return
-        meta mark & {TAILSCALE_TUNNEL_BYPASS_MARK_MASK} != 0 return
-        meta mark & {TAILSCALE_DAEMON_BYPASS_MARK} != 0 return
-        meta mark & 0x00ff0000 == {FPTN_TUNNEL_BYPASS_MARK} return"
-    );
-    if !fptn_v4.is_empty() {
-        let _ = writeln!(out, "        ip daddr {{ {} }} return", fptn_v4.join(", "));
-    }
-    if !fptn_v6.is_empty() && ipv6_active {
-        let _ = writeln!(out, "        ip6 daddr {{ {} }} return", fptn_v6.join(", "));
-    }
-    if store.settings.exclude_ntp {
-        let _ = writeln!(out, "        udp dport 123 return");
-    }
-    if store.settings.torrserver_direct_enabled && !store.settings.torrserver_ports.is_empty() {
-        let ports: Vec<String> = store
-            .settings
-            .torrserver_ports
-            .iter()
-            .map(u16::to_string)
-            .collect();
-        let _ = writeln!(
-            out,
-            "        meta l4proto {{ tcp, udp }} th dport {{ {} }} return",
-            ports.join(", ")
-        );
-    }
-    if store.settings.torrserver_direct_enabled
-        && let Some((level, ref cgroup_rel)) = opts.torrserver_cgroup
-    {
-        if store.settings.fakeip_enabled {
-            let _ = writeln!(
-                out,
-                "        ip daddr != {fakeip_v4} socket cgroupv2 level {level} \"{cgroup_rel}\" meta mark set {BYPASS_FWMARK} counter return comment \"tachyon-torrserver-direct\""
-            );
-            if ipv6_active {
-                let _ = writeln!(
-                    out,
-                    "        ip6 daddr != {fakeip_v6} socket cgroupv2 level {level} \"{cgroup_rel}\" meta mark set {BYPASS_FWMARK} counter return comment \"tachyon-torrserver-direct-v6\""
-                );
-            }
-        } else {
-            let _ = writeln!(
-                out,
-                "        socket cgroupv2 level {level} \"{cgroup_rel}\" meta mark set {BYPASS_FWMARK} counter return comment \"tachyon-torrserver-direct\""
-            );
-        }
-    }
-    let _ = writeln!(out, "        ct direction reply return");
-    let _ = writeln!(out, "        ct status dnat return");
-    let _ = writeln!(out, "        fib daddr type local return");
-    if eff_webrtc {
-        if !proxy_udp_ports_literal.is_empty() {
-            let _ = writeln!(
-                out,
-                "        udp dport {{ {proxy_udp_ports_literal} }} return"
-            );
-            let _ = writeln!(
-                out,
-                "        udp sport {{ {proxy_udp_ports_literal} }} return"
-            );
-        }
-        let _ = writeln!(out, "        udp dport {{ 3478, 5349, 19302 }} reject");
-    }
-    append_corporate_vpn_returns(&mut out, store, ipv6_active);
-    if effective_disable_quic_global(store) {
-        let _ = writeln!(out, "        udp dport 443 reject");
-    }
-    if eff_dns_intercept {
-        let _ = writeln!(
-            out,
-            "        meta l4proto {{ tcp, udp }} th dport 853 reject with icmpx type port-unreachable comment \"tachyon-dns-intercept\""
-        );
-    }
-    if store.settings.block_doh || eff_dns_intercept {
-        append_doh_reject_rules(&mut out, ipv6_active);
-    }
-    if intercept_embedded_ts {
-        let _ = writeln!(
-            out,
-            "        ip daddr 100.64.0.0/10 meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
-        );
-        if ipv6_active {
-            let _ = writeln!(
-                out,
-                "        ip6 daddr fd7a:115c:a1e0::/48 meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
-            );
-        }
-    }
-    if store.settings.fakeip_enabled {
-        let _ = writeln!(
-            out,
-            "        ip daddr {fakeip_v4} meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
-        );
-        if ipv6_active {
-            let _ = writeln!(
-                out,
-                "        ip6 daddr {fakeip_v6} meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
-            );
-        }
-    }
-    let _ = writeln!(out, "        oifname \"lo\" return");
-    let _ = writeln!(out, "        ip daddr @localv4 return");
-    if ipv6_active {
-        let _ = writeln!(out, "        ip6 daddr @localv6 return");
-    } else if forward_guard {
-        let _ = writeln!(
-            out,
-            "        icmpv6 type {{ destination-unreachable, packet-too-big, time-exceeded, parameter-problem }} return"
-        );
-        let _ = writeln!(out, "        ip6 daddr @localv6 return");
-        let _ = writeln!(
-            out,
-            "        meta nfproto ipv6 reject with icmpx type admin-prohibited"
-        );
-    }
-    if store.settings.route_router_traffic {
-        if let Some(ref targets) = selective_targets {
-            if !targets.dst_v4.is_empty() {
-                if targets.dst_v4.len() > INLINE_DST_LIMIT {
-                    let _ = writeln!(
-                        out,
-                        "        ip daddr @selective_dst_v4 meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
-                    );
-                } else {
-                    let _ = writeln!(
-                        out,
-                        "        ip daddr {{ {} }} meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept",
-                        targets.dst_v4.join(", ")
-                    );
-                }
-            }
-            if ipv6_active && !targets.dst_v6.is_empty() {
-                if targets.dst_v6.len() > INLINE_DST_LIMIT {
-                    let _ = writeln!(
-                        out,
-                        "        ip6 daddr @selective_dst_v6 meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
-                    );
-                } else {
-                    let _ = writeln!(
-                        out,
-                        "        ip6 daddr {{ {} }} meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept",
-                        targets.dst_v6.join(", ")
-                    );
-                }
-            }
-            if !targets.scoped_rules.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "        meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
-                );
-            }
-        } else {
-            let _ = writeln!(
-                out,
-                "        meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
-            );
-        }
-    }
-    let _ = writeln!(out, "    }}");
 
     if eff_webrtc {
         let _ = writeln!(
@@ -4111,21 +3958,241 @@ mod p5_bug011_nft_tests {
     }
 }
 
+struct RouterMangleOutputCtx<'a> {
+    store: &'a RouterStoreData,
+    tailscale_bypass_ifaces: &'a [String],
+    fptn_v4: &'a [String],
+    fptn_v6: &'a [String],
+    opts: &'a NftCompileOpts,
+    eff_webrtc: bool,
+    proxy_udp_ports_literal: &'a str,
+    eff_dns_intercept: bool,
+    intercept_embedded_ts: bool,
+    fakeip_v4: &'a str,
+    fakeip_v6: &'a str,
+    ipv6_active: bool,
+    forward_guard: bool,
+    selective_targets: Option<&'a SelectiveTproxyTargets>,
+    inline_dst_limit: usize,
+}
+
+fn append_router_mangle_output_chain(out: &mut String, ctx: RouterMangleOutputCtx<'_>) {
+    let store = ctx.store;
+    // Router-originated traffic (`OUTPUT` hook): prevent loops via `BYPASS_FWMARK`,
+    // always intercept router FakeIP connections so local checks/tools work, and optionally
+    // intercept all non-local router traffic when `route_router_traffic` is enabled.
+    let _ = writeln!(
+        out,
+        "    chain mangle_output {{
+        type route hook output priority mangle; policy accept;"
+    );
+    append_ifname_match_return(out, "        ", "oifname", ctx.tailscale_bypass_ifaces);
+    let _ = writeln!(
+        out,
+        "        meta skgid {DIRECT_PROBE_SKGID} return
+        meta mark & {BYPASS_FWMARK} == {BYPASS_FWMARK} return
+        meta mark & 0x30000000 != 0 return
+        meta mark & {TAILSCALE_TUNNEL_BYPASS_MARK_MASK} != 0 return
+        meta mark & {TAILSCALE_DAEMON_BYPASS_MARK} != 0 return
+        meta mark & 0x00ff0000 == {FPTN_TUNNEL_BYPASS_MARK} return"
+    );
+    if !ctx.fptn_v4.is_empty() {
+        let _ = writeln!(
+            out,
+            "        ip daddr {{ {} }} return",
+            ctx.fptn_v4.join(", ")
+        );
+    }
+    if !ctx.fptn_v6.is_empty() && ctx.ipv6_active {
+        let _ = writeln!(
+            out,
+            "        ip6 daddr {{ {} }} return",
+            ctx.fptn_v6.join(", ")
+        );
+    }
+    if store.settings.exclude_ntp {
+        let _ = writeln!(out, "        udp dport 123 return");
+    }
+    if store.settings.torrserver_direct_enabled && !store.settings.torrserver_ports.is_empty() {
+        let ports: Vec<String> = store
+            .settings
+            .torrserver_ports
+            .iter()
+            .map(u16::to_string)
+            .collect();
+        let _ = writeln!(
+            out,
+            "        meta l4proto {{ tcp, udp }} th dport {{ {} }} return",
+            ports.join(", ")
+        );
+    }
+    if store.settings.torrserver_direct_enabled
+        && let Some((level, ref cgroup_rel)) = ctx.opts.torrserver_cgroup
+    {
+        if store.settings.fakeip_enabled {
+            let _ = writeln!(
+                out,
+                "        ip daddr != {} socket cgroupv2 level {level} \"{cgroup_rel}\" meta mark set {BYPASS_FWMARK} counter return comment \"tachyon-torrserver-direct\"",
+                ctx.fakeip_v4
+            );
+            if ctx.ipv6_active {
+                let _ = writeln!(
+                    out,
+                    "        ip6 daddr != {} socket cgroupv2 level {level} \"{cgroup_rel}\" meta mark set {BYPASS_FWMARK} counter return comment \"tachyon-torrserver-direct-v6\"",
+                    ctx.fakeip_v6
+                );
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "        socket cgroupv2 level {level} \"{cgroup_rel}\" meta mark set {BYPASS_FWMARK} counter return comment \"tachyon-torrserver-direct\""
+            );
+        }
+    }
+    let _ = writeln!(out, "        ct direction reply return");
+    let _ = writeln!(out, "        ct status dnat return");
+    let _ = writeln!(out, "        fib daddr type local return");
+    if ctx.eff_webrtc {
+        if !ctx.proxy_udp_ports_literal.is_empty() {
+            let _ = writeln!(
+                out,
+                "        udp dport {{ {} }} return",
+                ctx.proxy_udp_ports_literal
+            );
+            let _ = writeln!(
+                out,
+                "        udp sport {{ {} }} return",
+                ctx.proxy_udp_ports_literal
+            );
+        }
+        let _ = writeln!(out, "        udp dport {{ 3478, 5349, 19302 }} reject");
+    }
+    append_corporate_vpn_returns(out, store, ctx.ipv6_active);
+    if effective_disable_quic_global(store) {
+        let _ = writeln!(out, "        udp dport 443 reject");
+    }
+    if ctx.eff_dns_intercept {
+        let _ = writeln!(
+            out,
+            "        meta l4proto {{ tcp, udp }} th dport 853 reject with icmpx type port-unreachable comment \"tachyon-dns-intercept\""
+        );
+    }
+    if store.settings.block_doh || ctx.eff_dns_intercept {
+        append_doh_reject_rules(out, ctx.ipv6_active);
+    }
+    if ctx.intercept_embedded_ts {
+        let _ = writeln!(
+            out,
+            "        ip daddr 100.64.0.0/10 meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
+        );
+        if ctx.ipv6_active {
+            let _ = writeln!(
+                out,
+                "        ip6 daddr fd7a:115c:a1e0::/48 meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
+            );
+        }
+    }
+    if store.settings.fakeip_enabled {
+        let _ = writeln!(
+            out,
+            "        ip daddr {} meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept",
+            ctx.fakeip_v4
+        );
+        if ctx.ipv6_active {
+            let _ = writeln!(
+                out,
+                "        ip6 daddr {} meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept",
+                ctx.fakeip_v6
+            );
+        }
+    }
+    let _ = writeln!(out, "        oifname \"lo\" return");
+    let _ = writeln!(out, "        ip daddr @localv4 return");
+    if ctx.ipv6_active {
+        let _ = writeln!(out, "        ip6 daddr @localv6 return");
+    } else if ctx.forward_guard {
+        let _ = writeln!(
+            out,
+            "        icmpv6 type {{ destination-unreachable, packet-too-big, time-exceeded, parameter-problem }} return"
+        );
+        let _ = writeln!(out, "        ip6 daddr @localv6 return");
+        let _ = writeln!(
+            out,
+            "        meta nfproto ipv6 reject with icmpx type admin-prohibited"
+        );
+    }
+    if store.settings.route_router_traffic {
+        if let Some(targets) = ctx.selective_targets {
+            if !targets.dst_v4.is_empty() {
+                if targets.dst_v4.len() > ctx.inline_dst_limit {
+                    let _ = writeln!(
+                        out,
+                        "        ip daddr @selective_dst_v4 meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "        ip daddr {{ {} }} meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept",
+                        targets.dst_v4.join(", ")
+                    );
+                }
+            }
+            if ctx.ipv6_active && !targets.dst_v6.is_empty() {
+                if targets.dst_v6.len() > ctx.inline_dst_limit {
+                    let _ = writeln!(
+                        out,
+                        "        ip6 daddr @selective_dst_v6 meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "        ip6 daddr {{ {} }} meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept",
+                        targets.dst_v6.join(", ")
+                    );
+                }
+            }
+            if !targets.scoped_rules.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "        meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
+                );
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "        meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
+            );
+        }
+    }
+    let _ = writeln!(out, "    }}");
+}
+
 pub fn compile_tun_guard_ruleset_with_wan6(
     store: &RouterStoreData,
     wan6_available: bool,
     extra_local_v6: &[String],
 ) -> Option<String> {
     let (dnat_redirects, lan_v4_ips) = read_runtime_dnat_context();
-    compile_tun_guard_ruleset_full(
+    let opts = NftCompileOpts {
+        torrserver_cgroup: if store.settings.proxy_mode == "ebpf"
+            && store.settings.torrserver_direct_enabled
+        {
+            discover_torrserver_cgroupv2()
+        } else {
+            None
+        },
+    };
+    compile_tun_guard_ruleset_full_with_opts(
         store,
         wan6_available,
         extra_local_v6,
         &dnat_redirects,
         &lan_v4_ips,
+        &opts,
     )
 }
 
+#[cfg(test)]
 fn compile_tun_guard_ruleset_full(
     store: &RouterStoreData,
     wan6_available: bool,
@@ -4133,6 +4200,25 @@ fn compile_tun_guard_ruleset_full(
     dnat_redirects: &[FirewallDnatRedirect],
     lan_v4_ips: &[String],
 ) -> Option<String> {
+    compile_tun_guard_ruleset_full_with_opts(
+        store,
+        wan6_available,
+        extra_local_v6,
+        dnat_redirects,
+        lan_v4_ips,
+        &NftCompileOpts::default(),
+    )
+}
+
+fn compile_tun_guard_ruleset_full_with_opts(
+    store: &RouterStoreData,
+    wan6_available: bool,
+    extra_local_v6: &[String],
+    dnat_redirects: &[FirewallDnatRedirect],
+    lan_v4_ips: &[String],
+    opts: &NftCompileOpts,
+) -> Option<String> {
+    let is_ebpf = store.settings.proxy_mode == "ebpf";
     let ipv6_state = crate::store::resolve_effective_ipv6_state(&store.settings, wan6_available);
     let ipv6_active = ipv6_state.is_active();
     let ipv6_mode_off = crate::store::normalize_ipv6_mode(&store.settings.ipv6_mode) == "off";
@@ -4147,7 +4233,8 @@ fn compile_tun_guard_ruleset_full(
     let guest_active = false;
     let blocked_macs = collect_parental_blocked_macs(store);
     let bypass_macs = collect_bypass_macs(store, &blocked_macs);
-    if !eff_webrtc
+    if !is_ebpf
+        && !eff_webrtc
         && !eff_dns_intercept
         && !has_source_dns
         && !store.settings.block_doh
@@ -4172,7 +4259,8 @@ fn compile_tun_guard_ruleset_full(
     } else {
         store.settings.fakeip_inet6_range.trim()
     };
-    let mut bypass_ifaces = collect_tailscale_bypass_ifaces(store);
+    let tailscale_bypass_ifaces = collect_tailscale_bypass_ifaces(store);
+    let mut bypass_ifaces = tailscale_bypass_ifaces.clone();
     let tun_if =
         sanitize_iface_name(&store.settings.tun_interface).unwrap_or_else(|| "tun0".to_string());
     if !bypass_ifaces.iter().any(|i| i == &tun_if) {
@@ -4192,11 +4280,11 @@ fn compile_tun_guard_ruleset_full(
     let need_localv4_for_dnat = !dnat_redirects.is_empty()
         && lan_v4_ips.is_empty()
         && dnat_redirects.iter().any(|r| r.src_dip.is_none());
-    if guest_active || need_localv4_for_dnat || fail_closed {
+    if is_ebpf || guest_active || need_localv4_for_dnat || fail_closed {
         append_localv4_set(&mut out);
     }
     let need_localv6 = ipv6_active || forward_guard;
-    if forward_guard || ((guest_active || fail_closed) && need_localv6) {
+    if forward_guard || ((is_ebpf || guest_active || fail_closed) && need_localv6) {
         let localv6_elems = format_localv6_elements(fakeip_v6, extra_local_v6);
         let _ = writeln!(
             out,
@@ -4208,6 +4296,46 @@ fn compile_tun_guard_ruleset_full(
         }}
     }}"
         );
+    }
+    const INLINE_DST_LIMIT: usize = 8;
+    let ebpf_selective_targets = if is_ebpf && selective_tproxy_base_eligible(store) {
+        let targets = collect_selective_tproxy_targets_with_ipv6(store, ipv6_active);
+        (!targets.has_unresolved_ip_targets).then_some(targets)
+    } else {
+        None
+    };
+    if is_ebpf
+        && store.settings.route_router_traffic
+        && let Some(ref targets) = ebpf_selective_targets
+    {
+        if targets.dst_v4.len() > INLINE_DST_LIMIT {
+            let elems = targets.dst_v4.join(", ");
+            let _ = writeln!(
+                out,
+                "    set selective_dst_v4 {{
+        type ipv4_addr
+        flags interval
+        auto-merge
+        elements = {{
+            {elems}
+        }}
+    }}"
+            );
+        }
+        if ipv6_active && targets.dst_v6.len() > INLINE_DST_LIMIT {
+            let elems = targets.dst_v6.join(", ");
+            let _ = writeln!(
+                out,
+                "    set selective_dst_v6 {{
+        type ipv6_addr
+        flags interval
+        auto-merge
+        elements = {{
+            {elems}
+        }}
+    }}"
+            );
+        }
     }
     #[cfg(feature = "parental")]
     if guest_active {
@@ -4395,6 +4523,60 @@ fn compile_tun_guard_ruleset_full(
             out,
             "        oifname != \"{tun_if}\" counter drop comment \"tachyon-fail-closed-forward\"
     }}"
+        );
+    }
+    if is_ebpf {
+        // Loopback-only transparent delivery for router-originated traffic (FakeIP,
+        // embedded Tailscale, and optional `route_router_traffic`). LAN ingress stays
+        // exclusively in eBPF TC (`iifname != "lo" return`) so HWNAT is untouched.
+        let _ = writeln!(
+            out,
+            "    chain ebpf_local_prerouting {{
+        type filter hook prerouting priority mangle; policy accept;
+        iifname != \"lo\" return
+        meta mark & {BYPASS_FWMARK} == {BYPASS_FWMARK} return
+        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-ebpf-router-tproxy\""
+        );
+        if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
+            let _ = writeln!(
+                out,
+                "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-ebpf-router-tproxy-v6\""
+            );
+        }
+        let _ = writeln!(out, "    }}");
+
+        let fptn_ips = crate::config_gen::extract_fptn_server_ips(store);
+        let fptn_v4: Vec<String> = fptn_ips
+            .iter()
+            .filter(|s| s.parse::<std::net::Ipv4Addr>().is_ok())
+            .cloned()
+            .collect();
+        let fptn_v6: Vec<String> = fptn_ips
+            .iter()
+            .filter(|s| s.parse::<std::net::Ipv6Addr>().is_ok())
+            .cloned()
+            .collect();
+        let intercept_embedded_ts =
+            embedded_tailscale_enabled(store) && !native_tailscale_enabled(store);
+        append_router_mangle_output_chain(
+            &mut out,
+            RouterMangleOutputCtx {
+                store,
+                tailscale_bypass_ifaces: &tailscale_bypass_ifaces,
+                fptn_v4: &fptn_v4,
+                fptn_v6: &fptn_v6,
+                opts,
+                eff_webrtc,
+                proxy_udp_ports_literal: &proxy_udp_ports_literal,
+                eff_dns_intercept,
+                intercept_embedded_ts,
+                fakeip_v4,
+                fakeip_v6,
+                ipv6_active,
+                forward_guard,
+                selective_targets: ebpf_selective_targets.as_ref(),
+                inline_dst_limit: INLINE_DST_LIMIT,
+            },
         );
     }
     #[cfg(feature = "parental")]
@@ -10204,6 +10386,18 @@ pub(crate) fn build_ebpf_policy_json(
             });
         }
     }
+    if embedded_tailscale_enabled(store) && !native_tailscale_enabled(store) {
+        let ts_v4 = "100.64.0.0/10".to_string();
+        if !proxy_cidrs.contains(&ts_v4) {
+            proxy_cidrs.push(ts_v4);
+        }
+        if ipv6_active {
+            let ts_v6 = "fd7a:115c:a1e0::/48".to_string();
+            if !proxy_cidrs.contains(&ts_v6) {
+                proxy_cidrs.push(ts_v6);
+            }
+        }
+    }
     for cidr in targets.dst_v4.into_iter().chain(targets.dst_v6) {
         if !cidr.contains('-') && !proxy_cidrs.contains(&cidr) {
             proxy_cidrs.push(cidr);
@@ -10313,10 +10507,6 @@ pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {
     }
     if cfg!(not(target_os = "linux")) {
         return true;
-    }
-    if proxy_mode.trim().eq_ignore_ascii_case("ebpf") && probe_ebpf_tc_support().supported {
-        let ipv6_active = LAST_TPROXY_IPV6_APPLIED.load(std::sync::atomic::Ordering::Relaxed);
-        return inspect_tproxy_policy_routing_active(ipv6_active).await;
     }
     let mut cmd = Command::new("nft");
     cmd.args(["list", "table", "inet", "TachyonTable"])
@@ -14572,6 +14762,18 @@ fe80::/64 dev br0 proto kernel metric 256
         assert!(
             !guard.contains("chain fail_closed_forward"),
             "ebpf mode must never emit TUN fail_closed_forward (oifname != tun0 drop):\n{guard}"
+        );
+        assert!(
+            guard.contains("chain ebpf_local_prerouting")
+                && guard.contains("iifname != \"lo\" return")
+                && guard.contains("tachyon-ebpf-router-tproxy")
+                && guard.contains("chain mangle_output")
+                && guard.contains("ip daddr 198.18.0.0/15"),
+            "ebpf mode must include loopback-only router tproxy + mangle_output for router FakeIP/OUTPUT:\n{guard}"
+        );
+        assert!(
+            !guard.contains("chain prerouting {"),
+            "ebpf mode must not emit LAN prerouting tproxy chain:\n{guard}"
         );
 
         assert!(

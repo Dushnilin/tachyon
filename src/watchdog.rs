@@ -1085,6 +1085,9 @@ fn plan_dns_escalation(
     reload_in_progress: bool,
     has_lkg: bool,
 ) -> DnsEscalationStep {
+    if dns_fail_streak == 0 {
+        return DnsEscalationStep::Wait;
+    }
     let since_flush = now.saturating_sub(last_flush);
     if since_flush > 90 {
         DnsEscalationStep::Flush
@@ -1317,7 +1320,7 @@ fn run_watchdog_prep_light_boxed<'a>(
                 wd.last_failed_lkg_rollback_key = None;
             }
             let w = wd.wan.record(wan_ok);
-            let d = wd.dns.record(core_alive && dns_probe_ok);
+            let d = wd.dns.record((core_alive && dns_probe_ok) || manual_stop);
             let c = wd.core.record(core_alive || manual_stop);
             let r10 = wd.restarts_in_window(now);
             (
@@ -2609,7 +2612,7 @@ fn eval_monitoring_full_locked(
         wd.wan.healthy
     };
     let d = if !core_alive {
-        wd.dns.record(false)
+        wd.dns.record(manual_stop)
     } else if polls.probe_plan.run_wan_dns_probes {
         wd.dns.record(polls.dns_probe_ok)
     } else {
@@ -5534,6 +5537,11 @@ default dev pppoe-wan scope link
 
     #[test]
     fn plan_dns_escalation_requires_sustained_failures_and_wait_after_flush() {
+        // Recovering DNS probe (`fail_streak == 0` while hysteresis still catches up) must never flush.
+        assert_eq!(
+            plan_dns_escalation(1000, 0, 0, false, false, true),
+            DnsEscalationStep::Wait
+        );
         // Fresh failure window > 90s since last flush -> L1 flush first.
         assert_eq!(
             plan_dns_escalation(1000, 900, 3, false, false, true),
