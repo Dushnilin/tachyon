@@ -214,6 +214,34 @@ describe('renderServiceCheckModal', () => {
     vi.useRealTimers();
   });
 
+  it('finishes empty and failed probes without reporting a site outage', async () => {
+    vi.useFakeTimers();
+    try {
+      const targets = ['a.test', 'b.test', 'c.test'].map((domain) => ({
+        section: 'Test',
+        route_type: 'direct',
+        domain,
+      }));
+      mocks.callBaseMethod
+        .mockResolvedValueOnce({ success: true, data: targets })
+        .mockResolvedValueOnce({ success: false })
+        .mockResolvedValueOnce({ success: true, data: [] })
+        .mockRejectedValueOnce(new Error('RPC offline'));
+      renderServiceCheckModal();
+      await vi.runAllTimersAsync();
+      const root = mocks.showModal.mock.calls[0][1];
+      const badges = collectNodes(root, (n) => n.tagName === 'SPAN');
+      expect(badges.filter((n) => n.textContent === 'No result')).toHaveLength(3);
+      expect(badges.some((n) => n.textContent === 'Testing...')).toBe(false);
+      const totals = collectNodes(root, (n) => n.tagName === 'B');
+      expect(totals.slice(0, 4).map((n) => n.textContent)).toEqual([
+        '3', '0', '0', '3',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('handles failed get-targets response cleanly without crashing', async () => {
     mocks.callBaseMethod.mockResolvedValue({ success: false });
 
