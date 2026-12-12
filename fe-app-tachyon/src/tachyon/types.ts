@@ -1867,6 +1867,9 @@ export namespace Tachyon {
       raw_sockets: boolean;
       fw4_raw_ok?: boolean | null;
       mem_available_mb?: number | null;
+      routing_mark?: string | null;
+      direct_mark_ok?: boolean | null;
+      egress_src_ip?: string | null;
       desync_verdict:
         | 'not_needed'
         | 'confirmed_100'
