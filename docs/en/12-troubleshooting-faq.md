@@ -81,9 +81,14 @@ router:
   With `dont_touch_dhcp: true`, DNS redirection is disabled and ordinary TProxy
   rules apply to external DNS servers. The `override` mode is incompatible with selection.
 - For new connections, Tachyon checks the connection mark assigned by Keenetic.
-  Manual IP, CIDR and MAC exclusions take precedence. Existing connections and
-  cached DNS answers are retained. Explicit proxies and router-originated
-  traffic have their own settings.
+  Manual IP, CIDR and MAC exclusions take precedence. Explicit proxies and
+  router-originated traffic have their own settings.
+- Test policy changes with new connections. Account for cached DNS answers.
+- Keenetic rewrites `connmark` before interception. Tachyon sets only the
+  `0x20000000` bit. With **Selected policies only**, the kill switch can interrupt
+  even established direct connections of selected clients. When direct fallback
+  is forbidden, policy refreshes keep the kill switch active throughout
+  `safe_minimal`.
 - Renaming a policy preserves the selection. New policies start unchecked.
   Once Tachyon observes a deletion, it disables that binding. Save without
   the missing ID before selecting it again.

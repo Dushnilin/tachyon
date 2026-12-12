@@ -879,6 +879,7 @@ fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterStoreData, usi
         proxy_mode: store.settings.proxy_mode.clone(),
         smart_queue: store.settings.smart_queue,
         smart_detect: store.settings.smart_detect,
+        smart_detect_mode: store.settings.smart_detect_mode.clone(),
         selective_tproxy: crate::net_stack::selective_tproxy_active(store),
         routing_strategy: store.settings.routing_strategy.clone(),
         bootstrap_dns_servers: if store.settings.bootstrap_dns_servers.is_empty() {
@@ -12766,6 +12767,7 @@ fn build_fakeip_probe_store_snapshot(store: &RouterStoreData) -> RouterStoreData
         enable_ipv6: store.settings.enable_ipv6,
         selective_tproxy: crate::net_stack::selective_tproxy_active(store),
         smart_detect: store.settings.smart_detect,
+        smart_detect_mode: store.settings.smart_detect_mode.clone(),
         proxy_mode: store.settings.proxy_mode.clone(),
         routing_strategy: store.settings.routing_strategy.clone(),
         ..Default::default()
@@ -13889,9 +13891,13 @@ mod tests {
 
         store.settings.smart_detect = true;
         let (sd_snapshot, _) = build_doctor_store_snapshot(&store);
-        assert!(!crate::net_stack::selective_tproxy_active(&sd_snapshot));
+        assert!(crate::net_stack::selective_tproxy_active(&sd_snapshot));
+        store.settings.smart_detect_mode = "plus".to_string();
+        let (sd_plus_snapshot, _) = build_doctor_store_snapshot(&store);
+        assert!(crate::net_stack::selective_tproxy_active(&sd_plus_snapshot));
 
         store.settings.smart_detect = false;
+        store.settings.smart_detect_mode = "default".to_string();
         store.sections[1].action = "proxy".to_string();
         store.sections[1].connection_type = "proxy".to_string();
         let (catchall_proxy_snapshot, _) = build_doctor_store_snapshot(&store);
@@ -13998,8 +14004,18 @@ mod tests {
             crate::net_stack::selective_tproxy_active(&smart_detect_snapshot),
             crate::net_stack::selective_tproxy_active(&store)
         );
-        assert!(!crate::net_stack::selective_tproxy_active(
+        assert!(crate::net_stack::selective_tproxy_active(
             &smart_detect_snapshot
+        ));
+
+        store.settings.smart_detect_mode = "plus".to_string();
+        let smart_detect_plus_snapshot = build_fakeip_probe_store_snapshot(&store);
+        assert_eq!(
+            crate::net_stack::selective_tproxy_active(&smart_detect_plus_snapshot),
+            crate::net_stack::selective_tproxy_active(&store)
+        );
+        assert!(crate::net_stack::selective_tproxy_active(
+            &smart_detect_plus_snapshot
         ));
     }
 

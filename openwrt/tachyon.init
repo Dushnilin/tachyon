@@ -30,7 +30,8 @@ start_service() {
 }
 
 stop_service() {
-    TACHYON_DATA_DIR="$DATA_DIR" "$PROG" stop-shutdown >/dev/null 2>&1 || true
+    # shellcheck disable=SC3023
+    TACHYON_DATA_DIR="$DATA_DIR" "$PROG" stop-shutdown >/dev/null 2>&1 1000>&- || true
     local _has_autostart=0
     local _rc
     for _rc in /etc/rc.d/S*tachyon; do
@@ -103,16 +104,46 @@ service_stopped() {
     fi
 }
 
+tachyon_daemon_alive() {
+    local _pf _dp _p _pid _cmd
+    for _pf in /var/run/tachyon/daemon.pid /tmp/tachyon-rs/daemon.pid; do
+        [ -r "$_pf" ] || continue
+        _dp="$(head -n 1 "$_pf" 2>/dev/null | tr -d ' \t\r\n')"
+        case "$_dp" in
+            ''|*[!0-9]*|0) continue ;;
+        esac
+        if kill -0 "$_dp" 2>/dev/null && [ "$(cat "/proc/$_dp/comm" 2>/dev/null)" = "tachyon" ]; then
+            _cmd=" $(head -c 512 "/proc/$_dp/cmdline" 2>/dev/null | tr '\0' ' ') "
+            case "$_cmd" in
+                *" daemon "*|*" serve "*|*" --daemon "*) return 0 ;;
+            esac
+        fi
+    done
+    for _p in /proc/[0-9]*; do
+        [ -r "$_p/comm" ] || continue
+        [ "$(cat "$_p/comm" 2>/dev/null)" = "tachyon" ] || continue
+        _pid="${_p##*/}"
+        [ "$_pid" = "$$" ] && continue
+        _cmd=" $(head -c 512 "$_p/cmdline" 2>/dev/null | tr '\0' ' ') "
+        case "$_cmd" in
+            *" daemon "*|*" serve "*|*" --daemon "*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 reload_service() {
     local reason="$1"
     local status
 
-    pidof tachyon >/dev/null 2>&1 || return 0
+    tachyon_daemon_alive || return 0
     trap 'exit 1' INT TERM
     if [ -n "$reason" ]; then
-        TACHYON_DATA_DIR="$DATA_DIR" TACHYON_RELOAD_REASON="$reason" "$PROG" reload
+        # shellcheck disable=SC3023
+        TACHYON_DATA_DIR="$DATA_DIR" TACHYON_RELOAD_REASON="$reason" "$PROG" reload 1000>&-
     else
-        TACHYON_DATA_DIR="$DATA_DIR" "$PROG" reload
+        # shellcheck disable=SC3023
+        TACHYON_DATA_DIR="$DATA_DIR" "$PROG" reload 1000>&-
     fi
     status="$?"
     trap - INT TERM

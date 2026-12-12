@@ -600,6 +600,17 @@ async fn sync_guard_family(v6: bool, active: bool, desired: Option<&str>) -> Res
     Ok(())
 }
 
+fn policy_guard(
+    ifaces: &[String],
+    store: &RouterStoreData,
+    v6: bool,
+    scope: Option<&Scope>,
+) -> String {
+    // NDM owns the full connmark. Its absence of a TProxy bit cannot prove
+    // that an established connection went direct before the failure.
+    compile_guard(ifaces, Some(store), v6, scope, false)
+}
+
 pub(super) async fn sync_guard(store: &RouterStoreData, hold: bool) -> Result<()> {
     let s = &store.settings;
     let plan = if hold {
@@ -620,7 +631,7 @@ pub(super) async fn sync_guard(store: &RouterStoreData, hold: bool) -> Result<()
     for v6 in [false, true] {
         let desired = plan
             .as_ref()
-            .map(|(ifaces, scope)| compile_guard(ifaces, Some(store), v6, scope.as_ref()));
+            .map(|(ifaces, scope)| policy_guard(ifaces, store, v6, scope.as_ref()));
         // A failure in one family must neither widen the scope nor skip the other.
         if let Err(err) = sync_guard_family(v6, dual, desired.as_deref()).await {
             let family = if v6 { "IPv6" } else { "IPv4" };
@@ -928,7 +939,8 @@ mod tests {
         });
         let (v4, v6) = compile_iptables_tproxy_ruleset(&d, true, 1053);
         for rules in [&v4, &v6.unwrap()] {
-            let mark = "-i br0 -m conntrack --ctdir ORIGINAL -m connmark --mark 0xffffaaa";
+            let mark =
+                "-i br0 -m conntrack --ctdir ORIGINAL -m connmark --mark 0xffffaaa/0xdfffffff";
             assert!(rules.contains(&format!(
                 "-A TACHYON_PREROUTING {mark} -m mark --mark 0xffffaaa -j TACHYON_TPROXY"
             )));
@@ -951,7 +963,15 @@ mod tests {
             assert!(rules.find(" -j TPROXY ").unwrap() > socket);
             assert!(!rules.contains("-A TACHYON_TPROXY -m mark --mark 0x00080000"));
             assert!(!rules.contains("-A TACHYON_DNS_NAT -i br0 -p"));
-            assert!(!rules.contains("CONNMARK"));
+            assert!(rules.contains(&format!(
+                "-A TACHYON_DIVERT -j CONNMARK --set-xmark {CT_TPROXY_MARK_MASKED}"
+            )));
+            assert!(
+                rules
+                    .lines()
+                    .filter(|l| l.contains("-j CONNMARK"))
+                    .all(|l| l.ends_with(&format!("--set-xmark {CT_TPROXY_MARK_MASKED}")))
+            );
             assert!(rules.contains(
                 "-A TACHYON_POLICY_DNS -i br0 -p tcp --dport 53 -j REDIRECT --to-ports 1053"
             ));
@@ -963,6 +983,32 @@ mod tests {
                 )),
                 "{v4}"
             );
+        }
+    }
+
+    #[test]
+    fn selected_to_all_preserves_intercepted_udp_in_both_families() {
+        let mut d = sample();
+        d.settings.selective_tproxy = false;
+        let (v4, v6) = compile_iptables_tproxy_ruleset(&d, true, 1053);
+        d.settings.keenetic_policy_mode = "all".into();
+        d.settings.keenetic_scope = None;
+        let (all4, all6) = compile_iptables_tproxy_ruleset(&d, true, 1053);
+        let bit = u32::from_str_radix(&crate::net_stack::CT_TPROXY_MARK[2..], 16).unwrap();
+        assert_eq!(POLICY_CONNMARK_MASK, !bit);
+        assert_eq!((0xffffaaa | bit) & POLICY_CONNMARK_MASK, 0xffffaaa);
+        for (selected, all) in [(v4, all4), (v6.unwrap(), all6.unwrap())] {
+            // After NDM rewrites the mark, selected must tag each intercepted
+            // datagram before TProxy. Global mode sees this bit before NDM.
+            let udp = "-A TACHYON_TPROXY -p udp";
+            assert!(selected.contains(&format!(
+                "{udp} -j CONNMARK --set-xmark {CT_TPROXY_MARK_MASKED}\n{udp} -j TPROXY "
+            )));
+            let skip = format!(
+                "--ctstate ESTABLISHED,RELATED -m connmark ! --mark {CT_TPROXY_MARK_MASKED} -j RETURN"
+            );
+            assert!(!selected.contains(&format!("-A TACHYON_TPROXY -m conntrack {skip}")));
+            assert!(all.find(&skip).unwrap() < all.find("-p udp -j TPROXY ").unwrap());
         }
     }
 
@@ -1087,9 +1133,9 @@ mod tests {
     #[test]
     fn guard_readback_rejects_missing_shadowed_duplicate_or_widened_rules() {
         let d = sample();
-        let guard = compile_guard(
+        let guard = policy_guard(
             &["br0".into()],
-            Some(&d),
+            &d,
             false,
             d.settings.keenetic_scope.as_ref(),
         );
@@ -1104,7 +1150,7 @@ mod tests {
             )
             .unwrap();
         }
-        let mark = "-m conntrack --ctdir ORIGINAL -m connmark --mark 0xffffaaa/0xffffffff";
+        let mark = "-m conntrack --ctdir ORIGINAL -m connmark --mark 0xffffaaa/0xdfffffff";
         writeln!(live, "-A TACHYON_KILLSWITCH -i br0 -o br0 -j RETURN").unwrap();
         writeln!(live, "-A TACHYON_KILLSWITCH -i br0 {mark} -j DROP").unwrap();
         for port in [53, 853] {
@@ -1119,6 +1165,7 @@ mod tests {
             format!("-A FORWARD -j ACCEPT\n{live}"),
             format!("{live}{input}"),
             live.replace("0xffffaaa", "0xffffaab"),
+            live.replace("0xdfffffff", "0xffffffff"),
             live.replace(&format!(" {mark}"), ""),
             live.replace("--dport 853", "--dport 854"),
             live.replace("192.0.2.0/28", "192.0.2.0/24"),
@@ -1132,18 +1179,19 @@ mod tests {
     fn fail_closed_when_unresolved_and_filter_only_known_bindings() {
         let d = sample();
         let ifaces = &d.settings.source_network_interfaces;
-        let guard = compile_guard(ifaces, Some(&d), false, d.settings.keenetic_scope.as_ref());
-        assert!(guard.contains("-m connmark --mark 0xffffaaa -j DROP"));
+        let guard = policy_guard(ifaces, &d, false, d.settings.keenetic_scope.as_ref());
+        assert!(guard.contains("-m connmark --mark 0xffffaaa/0xdfffffff -j DROP"));
+        assert!(!guard.contains("ESTABLISHED,RELATED"));
         assert!(guard.contains("-s 192.0.2.0/28 -j RETURN"));
         assert!(!guard.contains("-i br0 -j DROP"));
-        let broad = compile_guard(ifaces, Some(&d), false, None);
+        let broad = policy_guard(ifaces, &d, false, None);
         assert!(broad.contains("-i br0 -j DROP"));
         assert!(broad.contains("-i br0 -o br0 -j RETURN"));
         assert!(!broad.contains("--dport 22"));
-        let empty = compile_guard(ifaces, Some(&d), false, Some(&Scope::default()));
+        let empty = policy_guard(ifaces, &d, false, Some(&Scope::default()));
         assert!(!empty.contains(" -j DROP"));
         let leak = compile_iptables_v6_leak_guard_ruleset(&d, &EntwareNetCaps::full_for_preview());
-        assert!(leak.contains("--mark 0xffffaaa -j TACHYON_POLICY_FWD"));
+        assert!(leak.contains("--mark 0xffffaaa/0xdfffffff -j TACHYON_POLICY_FWD"));
         assert!(!leak.contains("-A TACHYON_FORWARD -j REJECT"));
     }
 
@@ -1161,7 +1209,9 @@ mod tests {
             .insert("Policy1".into(), 0xffffaab);
         let selected = compile_iptables_tproxy_ruleset(&d, false, 1053).0;
         for m in ["0xffffaaa", "0xffffaab"] {
-            assert!(selected.contains(&format!("--mark {m} -m mark --mark {m} -j TACHYON_TPROXY")));
+            assert!(selected.contains(&format!(
+                "--mark {m}/0xdfffffff -m mark --mark {m} -j TACHYON_TPROXY"
+            )));
         }
         assert!(!selected.contains("-A TACHYON_TPROXY -p tcp -j TPROXY"));
         d.settings.keenetic_scope = None;
@@ -1175,7 +1225,10 @@ mod tests {
         let all = compile_iptables_tproxy_ruleset(&d, false, 1053).0;
         d.settings.keenetic_policy_ids.clear();
         assert_eq!(all, compile_iptables_tproxy_ruleset(&d, false, 1053).0);
-        assert!(!all.contains("connmark"));
+        // Global mode still tests its own TProxy bit, never an NDM policy mark.
+        assert!(all.contains(&format!("-m connmark ! --mark {CT_TPROXY_MARK_MASKED}")));
+        assert!(!all.contains("-m connmark --mark "));
+        assert!(!all.contains("TACHYON_POLICY_"));
         assert!(all.contains("-A TACHYON_DIVERT -j MARK --set-mark 0x20000000"));
     }
 }

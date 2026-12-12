@@ -8,15 +8,6 @@ TACHYON_ROOT="${TACHYON_ROOT:-/opt}"
 TACHYON_DATA_DIR="${TACHYON_DATA_DIR:-${TACHYON_ROOT}/etc/tachyon}"
 PROG="${TACHYON_ROOT}/bin/tachyon"
 
-RUN_DIR="/tmp/tachyon-rs"
-if [ -r /proc/mounts ] && grep -q ' /var/run tmpfs ' /proc/mounts 2>/dev/null; then
-    RUN_DIR="/var/run/tachyon"
-fi
-PID_FILE="${RUN_DIR}/tachyon.pid"
-DAEMON_PID_FILE="${RUN_DIR}/daemon.pid"
-LOG_FILE="${RUN_DIR}/daemon.log"
-WAIT_NET_SECS="${TACHYON_WAIT_NET_SECS:-10}"
-
 _prepend_path() {
     case ":${PATH:-}:" in
         *":$1:"*) ;;
@@ -31,20 +22,6 @@ if [ "$TACHYON_ROOT" != "/opt" ]; then
     _prepend_path "${TACHYON_ROOT}/sbin"
 fi
 export PATH TACHYON_ROOT TACHYON_DATA_DIR
-
-_log_warn() {
-    printf '[WARN] S99tachyon: %s\n' "$1" >&2
-    if command -v logger >/dev/null 2>&1; then
-        logger -t tachyon -p user.warn "$1" 2>/dev/null || true
-    fi
-}
-
-_log_info() {
-    printf '[INFO] S99tachyon: %s\n' "$1"
-    if command -v logger >/dev/null 2>&1; then
-        logger -t tachyon -p user.info "$1" 2>/dev/null || true
-    fi
-}
 
 _mount_is_tmpfs() {
     _target="$1"
@@ -61,17 +38,40 @@ _mount_is_tmpfs() {
             }
         }
         END {
-            if (best_fs == "tmpfs" || best_fs == "ramfs") exit 0
+            if (tolower(best_fs) == "tmpfs") exit 0
             exit 1
         }
     ' /proc/mounts 2>/dev/null
 }
 
+RUN_DIR="/tmp/tachyon-rs"
+if _mount_is_tmpfs "/var/run" || _mount_is_tmpfs "/run"; then
+    RUN_DIR="/var/run/tachyon"
+fi
+PID_FILE="${RUN_DIR}/tachyon.pid"
+DAEMON_PID_FILE="${RUN_DIR}/daemon.pid"
+LOG_FILE="${RUN_DIR}/daemon.log"
+WAIT_NET_SECS="${TACHYON_WAIT_NET_SECS:-10}"
+
+_log_warn() {
+    printf '[WARN] S99tachyon: %s\n' "$1" >&2
+    if command -v logger >/dev/null 2>&1; then
+        logger -t tachyon -p user.warn "$1" 2>/dev/null || true
+    fi
+}
+
+_log_info() {
+    printf '[INFO] S99tachyon: %s\n' "$1"
+    if command -v logger >/dev/null 2>&1; then
+        logger -t tachyon -p user.info "$1" 2>/dev/null || true
+    fi
+}
+
 _check_runtime_tmpfs() {
-    if _mount_is_tmpfs "/tmp" || _mount_is_tmpfs "/var/run"; then
+    if _mount_is_tmpfs "/tmp" || _mount_is_tmpfs "/var/run" || _mount_is_tmpfs "/run"; then
         return 0
     fi
-    _log_warn "Neither /tmp nor /var/run appears to be mounted on tmpfs; runtime PID stays in ${RUN_DIR} (never on ${TACHYON_ROOT}/var)"
+    _log_warn "Neither /tmp, /var/run, nor /run appears to be mounted on tmpfs; runtime PID stays in ${RUN_DIR} (never on ${TACHYON_ROOT}/var)"
     return 0
 }
 

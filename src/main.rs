@@ -192,12 +192,116 @@ fn daemon_pid_looks_alive() -> bool {
     };
     #[cfg(target_os = "linux")]
     {
-        pid != 0 && std::path::Path::new(&format!("/proc/{pid}")).exists()
+        pid != 0
+            && std::path::Path::new(&format!("/proc/{pid}")).exists()
+            && !proc_stat_is_zombie_for_pid(pid)
     }
     #[cfg(not(target_os = "linux"))]
     {
         pid != 0
     }
+}
+
+fn cmdline_bytes_is_tachyon_daemon(cmdline: &[u8]) -> bool {
+    let mut args = cmdline.split(|b| *b == 0).filter(|part| !part.is_empty());
+    let Some(arg0) = args.next() else {
+        return false;
+    };
+    let arg0_str = String::from_utf8_lossy(arg0);
+    let exe_name = arg0_str
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(arg0_str.as_ref());
+    if exe_name != "tachyon" {
+        return false;
+    }
+    args.any(|arg| matches!(arg, b"daemon" | b"serve" | b"--daemon"))
+}
+
+fn proc_stat_str_is_zombie(stat: &str) -> bool {
+    let Some(close_paren) = stat.rfind(')') else {
+        return false;
+    };
+    stat[close_paren + 1..]
+        .split_whitespace()
+        .next()
+        .is_some_and(|state| state == "Z")
+}
+
+#[cfg(target_os = "linux")]
+fn proc_stat_is_zombie_for_pid(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .is_some_and(|s| proc_stat_str_is_zombie(&s))
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
+fn proc_stat_is_zombie_for_pid(_pid: u32) -> bool {
+    false
+}
+
+fn daemon_process_looks_alive() -> bool {
+    if daemon_pid_looks_alive() {
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(raw) = std::fs::read_to_string(runtime_daemon_pid_path())
+                && let Ok(pid) = raw.trim().parse::<u32>()
+                && let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline"))
+                && cmdline_bytes_is_tachyon_daemon(&cmdline)
+            {
+                return true;
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return true;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let self_pid = std::process::id();
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Ok(pid) = name.parse::<u32>() else {
+                continue;
+            };
+            if pid == 0 || pid == self_pid || proc_stat_is_zombie_for_pid(pid) {
+                continue;
+            };
+            let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else {
+                continue;
+            };
+            if comm.trim() != "tachyon" {
+                continue;
+            }
+            if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline"))
+                && cmdline_bytes_is_tachyon_daemon(&cmdline)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+fn has_daemon_init_script() -> bool {
+    platform::paths().init_script.exists()
+        || std::path::Path::new("/etc/init.d/tachyon").exists()
+        || std::path::Path::new("/opt/etc/init.d/S99tachyon").exists()
+}
+
+fn should_skip_standalone_reload(subcommand: &str, has_init_script: bool) -> bool {
+    subcommand == "reload" && has_init_script
 }
 
 #[derive(serde::Deserialize)]
@@ -225,6 +329,8 @@ struct IpcExecRpcEnvelope {
 }
 
 static IS_DAEMON_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DAEMON_SHUTTING_DOWN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 #[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
 pub(crate) fn is_daemon_process() -> bool {
@@ -243,17 +349,20 @@ pub(crate) fn cli_forward_read_timeout_secs(subcommand: Option<&str>) -> u64 {
 fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
     let port = resolve_cli_forward_port();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let is_reload = matches!(args.first().map(String::as_str), Some("reload"));
+    let max_attempts: u8 = if is_reload { 20 } else { 4 };
     let mut stream = None;
-    for attempt in 0..4u8 {
+    for attempt in 0..max_attempts {
         match TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
             Ok(s) => {
                 stream = Some(s);
                 break;
             }
             Err(e)
-                if attempt < 3
+                if attempt + 1 < max_attempts
                     && e.kind() == std::io::ErrorKind::ConnectionRefused
-                    && daemon_pid_looks_alive() =>
+                    && (daemon_pid_looks_alive()
+                        || (is_reload && daemon_process_looks_alive())) =>
             {
                 std::thread::sleep(Duration::from_millis(250));
             }
@@ -261,6 +370,15 @@ fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
         }
     }
     let mut stream = stream?;
+    let tok_path = runtime_ipc_token_path();
+    if !tok_path.exists() {
+        for _ in 0..5u8 {
+            std::thread::sleep(Duration::from_millis(10));
+            if tok_path.exists() {
+                break;
+            }
+        }
+    }
     let read_timeout_secs = cli_forward_read_timeout_secs(args.first().map(String::as_str));
     let _ = stream.set_read_timeout(Some(Duration::from_secs(read_timeout_secs)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
@@ -404,6 +522,22 @@ async fn run_graceful_shutdown_with_budget(
             budget.as_millis()
         );
         core_sig.force_kill_spawned_child_fast().await;
+    }
+}
+
+async fn await_panel_server_or_graceful_shutdown(
+    server_handle: tokio::task::JoinHandle<anyhow::Result<()>>,
+    shutting_down: &std::sync::atomic::AtomicBool,
+    shutdown_done_rx: tokio::sync::oneshot::Receiver<()>,
+    wait_budget: Duration,
+) -> anyhow::Result<()> {
+    match server_handle.await {
+        Ok(inner) => inner,
+        Err(e) if e.is_cancelled() && shutting_down.load(std::sync::atomic::Ordering::SeqCst) => {
+            let _ = tokio::time::timeout(wait_budget, shutdown_done_rx).await;
+            Ok(())
+        }
+        Err(e) => Err(anyhow::anyhow!("panel server task failed: {e}")),
     }
 }
 
@@ -951,6 +1085,10 @@ fn main() -> anyhow::Result<()> {
             if code != 0 {
                 std::process::exit(code);
             }
+            return Ok(());
+        }
+        if should_skip_standalone_reload(subcommand_early, has_daemon_init_script()) {
+            eprintln!("[tachyon] reload skipped: daemon is not running");
             return Ok(());
         }
     }
@@ -1625,6 +1763,10 @@ fn main() -> anyhow::Result<()> {
                 Ok(())
             }
             "reload" | "restart" => {
+                if should_skip_standalone_reload(subcommand, has_daemon_init_script()) {
+                    eprintln!("[tachyon] reload skipped: daemon is not running");
+                    return Ok(());
+                }
                 {
                     let d_snap = state.data.read().await;
                     ubus_bridge::sync_from_store_to_json_and_cache(&d_snap);
@@ -1679,9 +1821,13 @@ fn main() -> anyhow::Result<()> {
                     Arc::clone(&core),
                 ));
                 let server_abort = server_handle.abort_handle();
+                let shutting_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                DAEMON_SHUTTING_DOWN.store(false, std::sync::atomic::Ordering::SeqCst);
+                let (shutdown_done_tx, shutdown_done_rx) = tokio::sync::oneshot::channel::<()>();
 
                 let state_sig = Arc::clone(&state);
                 let core_sig = Arc::clone(&core);
+                let shutting_down_sig = Arc::clone(&shutting_down);
                 tokio::spawn(async move {
                     #[cfg(unix)]
                     {
@@ -1716,6 +1862,9 @@ fn main() -> anyhow::Result<()> {
                         let _ = tokio::signal::ctrl_c().await;
                     }
                     eprintln!("\n[tachyon] shutting down...");
+                    DAEMON_SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+                    shutting_down_sig.store(true, std::sync::atomic::Ordering::SeqCst);
+                    core_sig.mark_shutting_down();
                     server_abort.abort();
                     run_graceful_shutdown_with_budget(
                         &state_sig,
@@ -1723,6 +1872,8 @@ fn main() -> anyhow::Result<()> {
                         DAEMON_SHUTDOWN_BUDGET,
                     )
                     .await;
+                    let _ = shutdown_done_tx.send(());
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                     std::process::exit(0);
                 });
 
@@ -1760,9 +1911,9 @@ fn main() -> anyhow::Result<()> {
                         attached = true;
                     }
                 }
-                if !attached && !core.is_manually_stopped() {
+                if !attached && !core.is_shutting_down() && !core.is_manually_stopped() {
                     for attempt in 0..3u8 {
-                        if core.is_manually_stopped() {
+                        if core.is_shutting_down() || core.is_manually_stopped() {
                             break;
                         }
                         match core.start().await {
@@ -1805,9 +1956,13 @@ fn main() -> anyhow::Result<()> {
                 #[cfg(feature = "tv-skip")]
                 tv_skip::spawn_autostart_if_enabled(Arc::clone(&state));
 
-                server_handle
-                    .await
-                    .map_err(|e| anyhow::anyhow!("panel server task failed: {e}"))?
+                await_panel_server_or_graceful_shutdown(
+                    server_handle,
+                    &shutting_down,
+                    shutdown_done_rx,
+                    DAEMON_SHUTDOWN_BUDGET + Duration::from_millis(800),
+                )
+                .await
             }
             _ => {
                 {
@@ -1977,6 +2132,126 @@ mod tests {
         cleanup_daemon_runtime_markers_in_dir(&dir, 12345);
         assert!(!pid_path.exists(), "own daemon.pid must be removed");
         assert!(!tok_path.exists(), "own ipc.token must be removed");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_cmdline_bytes_is_tachyon_daemon_and_proc_stat_zombie() {
+        assert!(cmdline_bytes_is_tachyon_daemon(
+            b"/usr/bin/tachyon\0daemon\0"
+        ));
+        assert!(cmdline_bytes_is_tachyon_daemon(
+            b"/opt/bin/tachyon\0serve\0"
+        ));
+        assert!(cmdline_bytes_is_tachyon_daemon(
+            b"tachyon\0--overlay\0/etc/tachyon/ov.json\0--daemon\0"
+        ));
+        assert!(!cmdline_bytes_is_tachyon_daemon(
+            b"/usr/bin/tachyon\0reload\0"
+        ));
+        assert!(!cmdline_bytes_is_tachyon_daemon(
+            b"/usr/bin/tachyon\0stop-shutdown\0"
+        ));
+        assert!(!cmdline_bytes_is_tachyon_daemon(
+            b"/usr/bin/tachyon\0--version\0"
+        ));
+        assert!(!cmdline_bytes_is_tachyon_daemon(
+            b"/bin/sh\0-c\0/usr/bin/tachyon daemon\0"
+        ));
+        assert!(!cmdline_bytes_is_tachyon_daemon(
+            b"/usr/bin/tachyon-core\0run\0-c\0/etc/tachyon-core/config.json\0"
+        ));
+
+        assert!(proc_stat_str_is_zombie("421 (tachyon) Z 1 421 421 0 -1"));
+        assert!(proc_stat_str_is_zombie(
+            "422 (tachyon worker (1)) Z 1 422 422 0 -1"
+        ));
+        assert!(!proc_stat_str_is_zombie("423 (tachyon) S 1 423 423 0 -1"));
+        assert!(!proc_stat_str_is_zombie("malformed"));
+
+        assert!(should_skip_standalone_reload("reload", true));
+        assert!(!should_skip_standalone_reload("reload", false));
+        assert!(!should_skip_standalone_reload("restart", true));
+        assert!(!should_skip_standalone_reload("start", true));
+    }
+
+    #[tokio::test]
+    async fn test_await_panel_server_or_graceful_shutdown_waits_for_cleanup_and_returns_ok() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sigterm_cancel_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let store_path = dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.tun_mtu = 1392;
+        }
+        state
+            .dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+        let core = CoreManager::new(Arc::clone(&state));
+
+        let server_handle = tokio::spawn(async {
+            std::future::pending::<()>().await;
+            Ok::<(), anyhow::Error>(())
+        });
+        let server_abort = server_handle.abort_handle();
+        let shutting_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (shutdown_done_tx, shutdown_done_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let state_sig = Arc::clone(&state);
+        let core_sig = Arc::clone(&core);
+        let shutting_down_sig = Arc::clone(&shutting_down);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            shutting_down_sig.store(true, std::sync::atomic::Ordering::SeqCst);
+            core_sig.mark_shutting_down();
+            server_abort.abort();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            run_graceful_shutdown_with_budget(&state_sig, &core_sig, DAEMON_SHUTDOWN_BUDGET).await;
+            let _ = shutdown_done_tx.send(());
+        });
+
+        let res = await_panel_server_or_graceful_shutdown(
+            server_handle,
+            &shutting_down,
+            shutdown_done_rx,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(
+            res.is_ok(),
+            "planned SIGTERM server abort must return Ok(()): {res:?}"
+        );
+        assert!(core.is_shutting_down());
+        assert!(
+            !state.is_dirty(),
+            "main task must wait for graceful shutdown to finish saving dirty store"
+        );
+        let saved_raw = std::fs::read_to_string(&store_path).expect("saved store");
+        assert!(saved_raw.contains("1392"));
+
+        // Unexpected task cancellation without `shutting_down` must still surface an error.
+        let rogue_handle = tokio::spawn(async {
+            std::future::pending::<()>().await;
+            Ok::<(), anyhow::Error>(())
+        });
+        rogue_handle.abort();
+        let not_shutting_down = std::sync::atomic::AtomicBool::new(false);
+        let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let err = await_panel_server_or_graceful_shutdown(
+            rogue_handle,
+            &not_shutting_down,
+            rx,
+            Duration::from_millis(50),
+        )
+        .await
+        .expect_err("unplanned cancellation must return Err");
+        assert!(err.to_string().contains("panel server task failed"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

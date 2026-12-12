@@ -349,6 +349,7 @@ pub struct CoreManager {
     last_net_stack_fingerprint: Mutex<Option<String>>,
     last_synced_network_id: Mutex<Option<String>>,
     intentional_stop: AtomicBool,
+    shutting_down: AtomicBool,
     auto_rollback_in_flight: AtomicBool,
     desync_tick_in_flight: AtomicBool,
     desync_confirm_in_flight: AtomicBool,
@@ -494,6 +495,7 @@ impl CoreManager {
             last_net_stack_fingerprint: Mutex::new(None),
             last_synced_network_id: Mutex::new(None),
             intentional_stop: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
             auto_rollback_in_flight: AtomicBool::new(false),
             desync_tick_in_flight: AtomicBool::new(false),
             desync_confirm_in_flight: AtomicBool::new(false),
@@ -572,9 +574,17 @@ impl CoreManager {
         false
     }
 
+    pub fn mark_shutting_down(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
     pub async fn is_watchdog_effectively_running(&self) -> bool {
         let enabled = { self.state.data.read().await.settings.enable_watchdog };
-        enabled && !self.is_manually_stopped()
+        enabled && !self.is_shutting_down() && !self.is_manually_stopped()
     }
 
     pub(crate) fn rotate_core_log_on_start(log_dir: &Path) -> PathBuf {
@@ -2648,6 +2658,20 @@ impl CoreManager {
             #[cfg(unix)]
             cmd.process_group(0);
         }
+        #[cfg(unix)]
+        {
+            let extra_high_fds =
+                crate::platform::collect_open_high_fds(crate::platform::PRE_EXEC_LOW_FD_MAX + 1);
+            // SAFETY: `close_inherited_fds_async_signal_safe` calls only async-signal-safe
+            // `fcntl` and `close` without heap allocations or locks after `fork()`, ensuring
+            // `tachyon-core` never inherits procd locks (such as `fd 1000`) or parent sockets.
+            unsafe {
+                cmd.pre_exec(move || {
+                    crate::platform::close_inherited_fds_async_signal_safe(&extra_high_fds);
+                    Ok(())
+                });
+            }
+        }
     }
 
     async fn spawn_and_verify_core(
@@ -3611,6 +3635,7 @@ impl CoreManager {
     }
 
     pub async fn stop_for_shutdown(&self) -> anyhow::Result<()> {
+        self.mark_shutting_down();
         Box::pin(self.stop_inner(false)).await
     }
 
@@ -10677,6 +10702,9 @@ impl CoreManager {
             interval.tick().await;
             loop {
                 interval.tick().await;
+                if mgr.is_shutting_down() {
+                    break;
+                }
                 tick_count = tick_count.wrapping_add(1);
                 mgr.poll_telemetry_and_reconcile_boxed(tick_count).await;
                 if tick_count == 5 || tick_count.is_multiple_of(100) {
@@ -10965,6 +10993,9 @@ impl CoreManager {
     }
 
     async fn poll_telemetry_and_reconcile_inner(&self, tick_count: u64) {
+        if self.is_shutting_down() {
+            return;
+        }
         let now = unix_now_secs();
         let mut core_alive = false;
         let mut pid_opt = None;
@@ -11257,23 +11288,33 @@ impl CoreManager {
                     live.lan_devices = devices;
                 }
             }
+            if self.is_shutting_down() {
+                return;
+            }
             if !core_alive && prev_core_pid.is_some() && !self.is_manually_stopped() {
                 self.hold_kill_switch_boxed().await;
             }
             crate::watchdog::check_and_repair_nft_drift_boxed(
                 &self.state,
-                watchdog_on && !self.is_manually_stopped(),
+                watchdog_on && !self.is_shutting_down() && !self.is_manually_stopped(),
                 core_alive,
                 &proxy_mode,
                 nft_ok,
             )
             .await;
+            if self.is_shutting_down() {
+                return;
+            }
             crate::watchdog::run_watchdog_tick_boxed(self, core_alive, tick_count).await;
+            if self.is_shutting_down() {
+                return;
+            }
             if core_alive && uptime_secs >= 60 {
                 self.boot_recovery_attempts.store(0, Ordering::Release);
             } else if crate::ubus_bridge::is_daemon_mode()
                 && !watchdog_on
                 && !core_alive
+                && !self.is_shutting_down()
                 && !self.is_manually_stopped()
             {
                 let bin_path = self.resolve_bin_path().await;
@@ -23165,5 +23206,150 @@ mod core_mgr_tests {
         let hosts = filtered["hosts"].as_array().unwrap();
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0]["host"], "flaky.example.com");
+    }
+
+    #[tokio::test]
+    async fn test_shutting_down_blocks_watchdog_without_manual_stop_marker() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_core_shutting_down_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let store_path = dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.enable_watchdog = true;
+            d.settings.proxy_mode = "socks".to_string();
+            d.settings.core_bin_path = dir
+                .join("missing-tachyon-core")
+                .to_string_lossy()
+                .to_string();
+        }
+        let mgr = CoreManager::new(Arc::clone(&state));
+        assert!(mgr.is_watchdog_effectively_running().await);
+
+        mgr.mark_shutting_down();
+        assert!(mgr.is_shutting_down());
+        assert!(!mgr.is_manually_stopped());
+        assert!(!mgr.manual_stop_marker_path().exists());
+        assert!(!mgr.is_watchdog_effectively_running().await);
+
+        mgr.poll_telemetry_and_reconcile(5).await;
+        crate::watchdog::run_watchdog_tick(&mgr, false, 5).await;
+        {
+            let live = state.live.read().await;
+            assert!(!live.core_running);
+            assert!(
+                !live
+                    .events
+                    .iter()
+                    .any(|e| e.subsystem == "watchdog" || e.subsystem == "core_mgr"),
+                "shutting_down manager must not emit restart/recovery events"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_configure_core_spawn_command_closes_inherited_procd_lock_fd_1000() {
+        use std::os::fd::AsRawFd;
+
+        const LOCK_EX: i32 = 2;
+        const LOCK_NB: i32 = 4;
+
+        unsafe extern "C" {
+            fn dup2(oldfd: i32, newfd: i32) -> i32;
+            fn flock(fd: i32, operation: i32) -> i32;
+            fn close(fd: i32) -> i32;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_fd1000_leak_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let lock_path = dir.join("procd_tachyon.lock");
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("open lock file");
+
+        // `dup2` clears `FD_CLOEXEC` on `fd 1000` (and optional high `fd 2109`), matching
+        // OpenWrt `/lib/functions/procd.sh` (`exec 1000>"/var/lock/procd_tachyon.lock"; flock 1000`).
+        let procd_fd = 1000;
+        assert_eq!(
+            unsafe { dup2(lock_file.as_raw_fd(), procd_fd) },
+            procd_fd,
+            "dup2 to fd 1000"
+        );
+        let high_fd = 2109;
+        let has_high_fd = unsafe { dup2(lock_file.as_raw_fd(), high_fd) } == high_fd;
+        drop(lock_file);
+
+        assert_eq!(
+            unsafe { flock(procd_fd, LOCK_EX | LOCK_NB) },
+            0,
+            "acquire exclusive flock on fd 1000"
+        );
+
+        let marker_path = dir.join("child_ready");
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("if [ -e /proc/self/fd/1000 ] || [ -e /proc/self/fd/2109 ]; then exit 42; fi; printf ok > \"$1\"; sleep 5")
+            .arg("_")
+            .arg(&marker_path);
+        CoreManager::configure_core_spawn_command(&mut cmd, false, 64);
+        let mut child = cmd.spawn().expect("spawn detached child");
+
+        // Release parent copies of fd 1000 (and 2109 if RLIMIT_NOFILE allowed it) while child runs.
+        unsafe {
+            let _ = close(procd_fd);
+            if has_high_fd {
+                let _ = close(high_fd);
+            }
+        }
+
+        for _ in 0..40 {
+            if marker_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            marker_path.exists(),
+            "child must report clean /proc/self/fd without 1000 or 2109"
+        );
+
+        let probe_lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("reopen lock file");
+        let relock_rc = unsafe { flock(probe_lock.as_raw_fd(), LOCK_EX | LOCK_NB) };
+        drop(probe_lock);
+
+        let _ = child.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            relock_rc, 0,
+            "spawned child must not hold procd flock on fd 1000"
+        );
+
+        // Rust std's internal `FD_CLOEXEC` exec-error pipe must still report `ENOENT` accurately.
+        let mut missing = tokio::process::Command::new("/nonexistent/tachyon-core-missing-bin");
+        CoreManager::configure_core_spawn_command(&mut missing, true, 64);
+        assert!(
+            missing.spawn().is_err(),
+            "missing binary must return Err instead of swallowing execvp failure"
+        );
     }
 }
