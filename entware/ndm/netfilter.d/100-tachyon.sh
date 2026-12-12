@@ -296,6 +296,15 @@ _daemon_running || exit 0
 
 mkdir -p "$RUN_DIR" 2>/dev/null || exit 0
 
+# RCI is served by NDM. Never query it synchronously from its own hook.
+# The daemon coalesces events and verifies fresh marks and hook placement.
+for _runtime in "${RUN_DIR}" /var/run/tachyon; do
+    if [ -f "${_runtime}/keenetic-policy.enabled" ]; then
+        : >"${_runtime}/keenetic-policy.pending"
+        exit 0
+    fi
+done
+
 _fp="$(_rules_fingerprint)"
 if [ -n "$_fp" ] && [ "$_fp" = "$(cat "$FINGERPRINT_FILE" 2>/dev/null || true)" ] && ! _partial_flush_detected; then
     exit 0

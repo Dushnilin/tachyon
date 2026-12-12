@@ -18387,6 +18387,7 @@ fn compile_core_config_with_rt_dir(
     mut section_tags_out: Option<&mut HashMap<String, String>>,
     adguard_rt_dir_override: Option<&std::path::Path>,
 ) -> anyhow::Result<Value> {
+    crate::keenetic_policy::validate(store)?;
     let ipv6_state = crate::store::resolve_effective_ipv6_state(&store.settings, wan6_available);
     let ipv6_active = ipv6_state.is_active();
     let (source_dns_v4, source_dns_v6) = collect_source_aware_dns_cidrs(store, ipv6_active);
@@ -22151,6 +22152,7 @@ fn compile_core_config_with_rt_dir(
             "detour": http_detour
         }]);
     }
+    crate::keenetic_policy::validate_listeners(&store.settings, &root_cfg)?;
     Ok(root_cfg)
 }
 

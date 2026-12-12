@@ -8,6 +8,8 @@
 //! - Manages jump hooks idempotently (`-C ... || -I ... 1`) and cleans all chains, sets,
 //!   and policy routing rules cleanly on teardown.
 
+mod keenetic;
+pub(crate) use keenetic::{refresh_if_needed, validate_policy_kernel};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Stdio;
@@ -747,6 +749,49 @@ fn append_sport_ports_rule(
     }
 }
 
+// Jump only in the original direction. In mangle, NDM must already have
+// classified this very packet, not just an earlier packet in conntrack.
+fn append_policy_dispatch(
+    out: &mut String,
+    store: &RouterStoreData,
+    entry: &str,
+    target: &str,
+    packet_mark: bool,
+) {
+    if let Some(scope) = &store.settings.keenetic_scope {
+        for mac in &scope.denied {
+            let _ = writeln!(out, "-A {entry} -m mac --mac-source {mac} -j RETURN");
+        }
+        for mac in collect_parental_blocked_macs(store) {
+            let _ = writeln!(out, "-A {entry} -m mac --mac-source {mac} -j RETURN");
+        }
+        for iface in collect_managed_lan_ifaces(store) {
+            for mark in scope.bindings.values() {
+                let check = if packet_mark {
+                    format!(" -m mark --mark {mark:#x}")
+                } else {
+                    String::new()
+                };
+                let _ = writeln!(
+                    out,
+                    "-A {entry} -i {iface} -m conntrack --ctdir ORIGINAL -m connmark --mark {mark:#x}{check} -j {target}"
+                );
+            }
+        }
+    }
+    let _ = writeln!(out, "-A {entry} -j RETURN");
+}
+
+fn append_direct_exclusions(out: &mut String, chain: &str, store: &RouterStoreData, ipv6: bool) {
+    let (v4, v6, macs) = split_excluded_client_entries(&store.settings.excluded_ips);
+    for ip in if ipv6 { v6 } else { v4 } {
+        let _ = writeln!(out, "-A {chain} -s {ip} -j RETURN");
+    }
+    for mac in macs {
+        let _ = writeln!(out, "-A {chain} -m mac --mac-source {mac} -j RETURN");
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_dns_nat_chain(
     out: &mut String,
@@ -774,7 +819,14 @@ fn append_dns_nat_chain(
         let _ = writeln!(out, "-A TACHYON_DNS_NAT -i {pat} -j RETURN");
     }
 
-    if crate::config_gen::has_excluded_dns_bypass(store) {
+    let chain = if store.settings.selected_policies() {
+        append_policy_dispatch(out, store, "TACHYON_DNS_NAT", "TACHYON_POLICY_DNS", false);
+        "TACHYON_POLICY_DNS"
+    } else {
+        "TACHYON_DNS_NAT"
+    };
+
+    if !store.settings.selected_policies() && crate::config_gen::has_excluded_dns_bypass(store) {
         let excl_port = crate::config_gen::EXCLUDED_DNS_INBOUND_PORT;
         let (excl_v4, excl_v6, excl_mac) =
             split_excluded_client_entries(&store.settings.excluded_ips);
@@ -782,28 +834,28 @@ fn append_dns_nat_chain(
         for ip in ips {
             let _ = writeln!(
                 out,
-                "-A TACHYON_DNS_NAT -s {ip} -m addrtype --dst-type LOCAL -p udp --dport 53 -j REDIRECT --to-ports {excl_port}"
+                "-A {chain} -s {ip} -m addrtype --dst-type LOCAL -p udp --dport 53 -j REDIRECT --to-ports {excl_port}"
             );
             let _ = writeln!(
                 out,
-                "-A TACHYON_DNS_NAT -s {ip} -m addrtype --dst-type LOCAL -p tcp --dport 53 -j REDIRECT --to-ports {excl_port}"
+                "-A {chain} -s {ip} -m addrtype --dst-type LOCAL -p tcp --dport 53 -j REDIRECT --to-ports {excl_port}"
             );
         }
         if caps.has_mac {
             for mac in &excl_mac {
                 let _ = writeln!(
                     out,
-                    "-A TACHYON_DNS_NAT -m mac --mac-source {mac} -m addrtype --dst-type LOCAL -p udp --dport 53 -j REDIRECT --to-ports {excl_port}"
+                    "-A {chain} -m mac --mac-source {mac} -m addrtype --dst-type LOCAL -p udp --dport 53 -j REDIRECT --to-ports {excl_port}"
                 );
                 let _ = writeln!(
                     out,
-                    "-A TACHYON_DNS_NAT -m mac --mac-source {mac} -m addrtype --dst-type LOCAL -p tcp --dport 53 -j REDIRECT --to-ports {excl_port}"
+                    "-A {chain} -m mac --mac-source {mac} -m addrtype --dst-type LOCAL -p tcp --dport 53 -j REDIRECT --to-ports {excl_port}"
                 );
             }
         }
     }
 
-    append_excl_src_returns(out, "TACHYON_DNS_NAT", ipv6, has_excl_mac, store, caps);
+    append_excl_src_returns(out, chain, ipv6, has_excl_mac, store, caps);
 
     let (src_v4, src_v6) = crate::config_gen::collect_source_aware_dns_cidrs(store, ipv6_active);
     let src_cidrs = if ipv6 { &src_v6 } else { &src_v4 };
@@ -811,22 +863,22 @@ fn append_dns_nat_chain(
     for cidr in src_cidrs {
         let _ = writeln!(
             out,
-            "-A TACHYON_DNS_NAT -s {cidr} -p udp --dport 53 -j REDIRECT --to-ports {src_port}"
+            "-A {chain} -s {cidr} -p udp --dport 53 -j REDIRECT --to-ports {src_port}"
         );
         let _ = writeln!(
             out,
-            "-A TACHYON_DNS_NAT -s {cidr} -p tcp --dport 53 -j REDIRECT --to-ports {src_port}"
+            "-A {chain} -s {cidr} -p tcp --dport 53 -j REDIRECT --to-ports {src_port}"
         );
     }
 
     for lan in lan_ifaces {
         let _ = writeln!(
             out,
-            "-A TACHYON_DNS_NAT -i {lan} -p udp --dport 53 -j REDIRECT --to-ports {dns_port}"
+            "-A {chain} -i {lan} -p udp --dport 53 -j REDIRECT --to-ports {dns_port}"
         );
         let _ = writeln!(
             out,
-            "-A TACHYON_DNS_NAT -i {lan} -p tcp --dport 53 -j REDIRECT --to-ports {dns_port}"
+            "-A {chain} -i {lan} -p tcp --dport 53 -j REDIRECT --to-ports {dns_port}"
         );
     }
 }
@@ -1077,29 +1129,27 @@ fn append_filter_forward_policy_rules(
     #[cfg(feature = "parental")]
     append_guest_forward_rules(out, store, ipv6, ipv6_active, local_set, caps);
 
+    let chain = if store.settings.selected_policies() {
+        append_direct_exclusions(out, "TACHYON_FORWARD", store, ipv6);
+        append_policy_dispatch(out, store, "TACHYON_FORWARD", "TACHYON_POLICY_FWD", false);
+        "TACHYON_POLICY_FWD"
+    } else {
+        "TACHYON_FORWARD"
+    };
     let eff_dns_intercept = crate::store::effective_dns_intercept_all(store);
     if crate::net_stack::effective_disable_quic_global(store) {
-        let _ = writeln!(
-            out,
-            "-A TACHYON_FORWARD -p udp --dport 443 -j {reject_target}"
-        );
+        let _ = writeln!(out, "-A {chain} -p udp --dport 443 -j {reject_target}");
     }
     if eff_dns_intercept {
-        let _ = writeln!(
-            out,
-            "-A TACHYON_FORWARD -p tcp --dport 853 -j {reject_target}"
-        );
-        let _ = writeln!(
-            out,
-            "-A TACHYON_FORWARD -p udp --dport 853 -j {reject_target}"
-        );
+        let _ = writeln!(out, "-A {chain} -p tcp --dport 853 -j {reject_target}");
+        let _ = writeln!(out, "-A {chain} -p udp --dport 853 -j {reject_target}");
     }
     if store.settings.block_doh || eff_dns_intercept {
         let doh_ips = if ipv6 { DOH_IPS_V6 } else { DOH_IPS_V4 };
         for ip in doh_ips {
             append_proto_ports_rule(
                 out,
-                "TACHYON_FORWARD",
+                chain,
                 &format!("-d {ip}"),
                 "tcp",
                 &[443, 853],
@@ -1119,15 +1169,17 @@ fn append_filter_forward_policy_rules(
             out,
             "-A TACHYON_WEBRTC -m mark --mark {BYPASS_FWMARK}/{BYPASS_FWMARK} -j RETURN"
         );
-        append_tailscale_tunnel_mark_returns(out, "TACHYON_WEBRTC", "");
-        let _ = writeln!(
-            out,
-            "-A TACHYON_WEBRTC -m mark --mark {TAILSCALE_DAEMON_BYPASS_MARK}/{TAILSCALE_DAEMON_BYPASS_MARK} -j RETURN"
-        );
-        let _ = writeln!(
-            out,
-            "-A TACHYON_WEBRTC -m mark --mark {FPTN_TUNNEL_BYPASS_MARK}/0x00ff0000 -j RETURN"
-        );
+        if !store.settings.selected_policies() {
+            append_tailscale_tunnel_mark_returns(out, "TACHYON_WEBRTC", "");
+            let _ = writeln!(
+                out,
+                "-A TACHYON_WEBRTC -m mark --mark {TAILSCALE_DAEMON_BYPASS_MARK}/{TAILSCALE_DAEMON_BYPASS_MARK} -j RETURN"
+            );
+            let _ = writeln!(
+                out,
+                "-A TACHYON_WEBRTC -m mark --mark {FPTN_TUNNEL_BYPASS_MARK}/0x00ff0000 -j RETURN"
+            );
+        }
         append_proto_ports_rule(
             out,
             "TACHYON_WEBRTC",
@@ -1155,7 +1207,7 @@ fn append_filter_forward_policy_rules(
             reject_target,
             caps,
         );
-        let _ = writeln!(out, "-A TACHYON_FORWARD -j TACHYON_WEBRTC");
+        let _ = writeln!(out, "-A {chain} -j TACHYON_WEBRTC");
     }
 }
 
@@ -1230,7 +1282,9 @@ fn compile_tproxy_family_ruleset(
     let _ = writeln!(out, ":TACHYON_DIVERT - [0:0]");
     let _ = writeln!(out, ":TACHYON_PREROUTING - [0:0]");
     let _ = writeln!(out, ":TACHYON_OUTPUT - [0:0]");
-    let use_multi_src_chain = !source_ifaces.is_empty() && allowed_src_ifaces.len() > 1;
+    let selected = store.settings.selected_policies();
+    let use_multi_src_chain =
+        selected || (!source_ifaces.is_empty() && allowed_src_ifaces.len() > 1);
     if use_multi_src_chain {
         let _ = writeln!(out, ":TACHYON_TPROXY - [0:0]");
     }
@@ -1242,10 +1296,30 @@ fn compile_tproxy_family_ruleset(
     }
 
     // TACHYON_DIVERT for already-established local transparent sockets (`-m socket`)
-    let _ = writeln!(out, "-A TACHYON_DIVERT -j MARK --set-mark {TPROXY_FWMARK}");
+    if selected {
+        let _ = writeln!(
+            out,
+            "-A TACHYON_DIVERT -j MARK --set-xmark {TPROXY_FWMARK_MASKED}"
+        );
+    } else {
+        let _ = writeln!(out, "-A TACHYON_DIVERT -j MARK --set-mark {TPROXY_FWMARK}");
+    }
     let _ = writeln!(out, "-A TACHYON_DIVERT -j ACCEPT");
 
-    let target_pre_chain = if use_multi_src_chain {
+    let target_pre_chain = if selected {
+        let _ = writeln!(
+            out,
+            "-A TACHYON_PREROUTING -i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -j TACHYON_TPROXY"
+        );
+        append_policy_dispatch(
+            &mut out,
+            store,
+            "TACHYON_PREROUTING",
+            "TACHYON_TPROXY",
+            true,
+        );
+        "TACHYON_TPROXY"
+    } else if use_multi_src_chain {
         for iface in &allowed_src_ifaces {
             let _ = writeln!(out, "-A TACHYON_PREROUTING -i {iface} -j TACHYON_TPROXY");
         }
@@ -1294,22 +1368,25 @@ fn compile_tproxy_family_ruleset(
         out,
         "-A {target_pre_chain} -m mark --mark {BYPASS_FWMARK}/{BYPASS_FWMARK} -j RETURN"
     );
+    // The full NDM mark includes bits used by Tailscale and FPTN. Only
+    // loopback re-entry still uses those guards after exact LAN dispatch.
+    let tunnel_guard = if selected { "-i lo " } else { "" };
     let _ = writeln!(
         out,
-        "-A {target_pre_chain} -m mark --mark {TAILSCALE_DAEMON_BYPASS_MARK}/{TAILSCALE_DAEMON_BYPASS_MARK} -j RETURN"
+        "-A {target_pre_chain} {tunnel_guard}-m mark --mark {TAILSCALE_DAEMON_BYPASS_MARK}/{TAILSCALE_DAEMON_BYPASS_MARK} -j RETURN"
     );
     let _ = writeln!(
         out,
-        "-A {target_pre_chain} -m mark --mark {FPTN_TUNNEL_BYPASS_MARK}/0x00ff0000 -j RETURN"
+        "-A {target_pre_chain} {tunnel_guard}-m mark --mark {FPTN_TUNNEL_BYPASS_MARK}/0x00ff0000 -j RETURN"
     );
     if store.settings.fakeip_enabled {
         append_tailscale_tunnel_mark_returns(
             &mut out,
             target_pre_chain,
-            &format!("! -d {fakeip_cidr}"),
+            &format!("{tunnel_guard}! -d {fakeip_cidr}"),
         );
     } else {
-        append_tailscale_tunnel_mark_returns(&mut out, target_pre_chain, "");
+        append_tailscale_tunnel_mark_returns(&mut out, target_pre_chain, tunnel_guard.trim());
     }
 
     // Client exclusions (IP/CIDR + MAC)
@@ -1356,6 +1433,21 @@ fn compile_tproxy_family_ruleset(
             out,
             "-A {target_pre_chain} -m addrtype --dst-type LOCAL -j RETURN"
         );
+    }
+
+    if selected {
+        for proto in ["tcp", "udp"] {
+            let _ = writeln!(
+                out,
+                "-A {target_pre_chain} ! -i lo -p {proto} --dport 53 -j RETURN"
+            );
+        }
+        if caps.has_socket_match {
+            let _ = writeln!(
+                out,
+                "-A {target_pre_chain} -p tcp -m socket -j TACHYON_DIVERT"
+            );
+        }
     }
 
     // FPTN server endpoints, NTP, TorrServer ports
@@ -1646,7 +1738,13 @@ fn compile_tproxy_family_ruleset(
     // 2. *nat (DNS redirect on LAN)
     let _ = writeln!(out, "*nat");
     let _ = writeln!(out, ":TACHYON_DNS_NAT - [0:0]");
+    if selected {
+        let _ = writeln!(out, ":TACHYON_POLICY_DNS - [0:0]");
+    }
     let _ = writeln!(out, "-F TACHYON_DNS_NAT");
+    if selected {
+        let _ = writeln!(out, "-F TACHYON_POLICY_DNS");
+    }
     append_dns_nat_chain(
         &mut out,
         store,
@@ -1671,6 +1769,9 @@ fn compile_tproxy_family_ruleset(
     let _ = writeln!(out, "*filter");
     let _ = writeln!(out, ":TACHYON_INPUT - [0:0]");
     let _ = writeln!(out, ":TACHYON_FORWARD - [0:0]");
+    if selected {
+        let _ = writeln!(out, ":TACHYON_POLICY_FWD - [0:0]");
+    }
     if zero_trust_guest {
         let _ = writeln!(out, ":TACHYON_GUEST - [0:0]");
     }
@@ -1679,6 +1780,9 @@ fn compile_tproxy_family_ruleset(
     }
     let _ = writeln!(out, "-F TACHYON_INPUT");
     let _ = writeln!(out, "-F TACHYON_FORWARD");
+    if selected {
+        let _ = writeln!(out, "-F TACHYON_POLICY_FWD");
+    }
     if zero_trust_guest {
         let _ = writeln!(out, "-F TACHYON_GUEST");
     }
@@ -1882,8 +1986,14 @@ pub fn compile_iptables_v6_leak_guard_ruleset(
     let _ = writeln!(out, "*filter");
     let _ = writeln!(out, ":TACHYON_INPUT - [0:0]");
     let _ = writeln!(out, ":TACHYON_FORWARD - [0:0]");
+    if store.settings.selected_policies() {
+        let _ = writeln!(out, ":TACHYON_POLICY_FWD - [0:0]");
+    }
     let _ = writeln!(out, "-F TACHYON_INPUT");
     let _ = writeln!(out, "-F TACHYON_FORWARD");
+    if store.settings.selected_policies() {
+        let _ = writeln!(out, "-F TACHYON_POLICY_FWD");
+    }
     let _ = writeln!(out, "-A TACHYON_INPUT -i lo -j RETURN");
     for lan in &lan_ifaces {
         let _ = writeln!(out, "-A TACHYON_INPUT -i {lan} -j RETURN");
@@ -1892,13 +2002,34 @@ pub fn compile_iptables_v6_leak_guard_ruleset(
     for cidr in LOCAL_CIDRS_V6 {
         let _ = writeln!(out, "-A TACHYON_FORWARD -d {cidr} -j RETURN");
     }
-    let _ = writeln!(out, "-A TACHYON_FORWARD -j {reject_target}");
+    if store.settings.selected_policies() {
+        append_direct_exclusions(&mut out, "TACHYON_FORWARD", store, true);
+        append_policy_dispatch(
+            &mut out,
+            store,
+            "TACHYON_FORWARD",
+            "TACHYON_POLICY_FWD",
+            false,
+        );
+        let _ = writeln!(out, "-A TACHYON_POLICY_FWD -j {reject_target}");
+    } else {
+        let _ = writeln!(out, "-A TACHYON_FORWARD -j {reject_target}");
+    }
     let _ = writeln!(out, "COMMIT");
     out
 }
 
 /// Compile fail-closed `*filter` `TACHYON_KILLSWITCH` chain for `iptables-restore --noflush`.
 pub fn compile_iptables_kill_switch(interfaces: &[String]) -> String {
+    compile_guard(interfaces, None, false, None)
+}
+
+fn compile_guard(
+    interfaces: &[String],
+    store: Option<&RouterStoreData>,
+    v6: bool,
+    scope: Option<&crate::keenetic_policy::Scope>,
+) -> String {
     let owned;
     let effective = if interfaces.is_empty() {
         owned = vec![crate::platform::detect_default_lan_iface()];
@@ -1913,27 +2044,34 @@ pub fn compile_iptables_kill_switch(interfaces: &[String]) -> String {
     let _ = writeln!(out, ":TACHYON_KILLSWITCH_IN - [0:0]");
     let _ = writeln!(out, "-F TACHYON_KILLSWITCH");
     let _ = writeln!(out, "-F TACHYON_KILLSWITCH_IN");
+    if let Some(store) = store {
+        for chain in ["TACHYON_KILLSWITCH", "TACHYON_KILLSWITCH_IN"] {
+            append_direct_exclusions(&mut out, chain, store, v6);
+        }
+    }
+    let checks: Vec<String> = match scope {
+        Some(scope) => scope
+            .bindings
+            .values()
+            .map(|mark| format!(" -m conntrack --ctdir ORIGINAL -m connmark --mark {mark:#x}"))
+            .collect(),
+        None => vec![String::new()],
+    };
     for src in effective {
         for dst in effective {
             let _ = writeln!(out, "-A TACHYON_KILLSWITCH -i {src} -o {dst} -j RETURN");
         }
-        let _ = writeln!(out, "-A TACHYON_KILLSWITCH -i {src} -j DROP");
-        let _ = writeln!(
-            out,
-            "-A TACHYON_KILLSWITCH_IN -i {src} -p udp --dport 53 -j DROP"
-        );
-        let _ = writeln!(
-            out,
-            "-A TACHYON_KILLSWITCH_IN -i {src} -p tcp --dport 53 -j DROP"
-        );
-        let _ = writeln!(
-            out,
-            "-A TACHYON_KILLSWITCH_IN -i {src} -p udp --dport 853 -j DROP"
-        );
-        let _ = writeln!(
-            out,
-            "-A TACHYON_KILLSWITCH_IN -i {src} -p tcp --dport 853 -j DROP"
-        );
+        for check in &checks {
+            let _ = writeln!(out, "-A TACHYON_KILLSWITCH -i {src}{check} -j DROP");
+            for port in [53, 853] {
+                for proto in ["udp", "tcp"] {
+                    let _ = writeln!(
+                        out,
+                        "-A TACHYON_KILLSWITCH_IN -i {src}{check} -p {proto} --dport {port} -j DROP"
+                    );
+                }
+            }
+        }
     }
     let _ = writeln!(out, "COMMIT");
     out
@@ -2191,8 +2329,10 @@ const EMBEDDED_NDM_NETFILTER_HOOK: &str = include_str!("../entware/ndm/netfilter
 
 /// Exact SHA-256 digests of unmodified Keenetic NDM hooks shipped in legacy releases
 /// (`v2.0.1` / `v2.0.2`) prior to the fwmark migration (#770).
-const KNOWN_SHIPPED_NDM_NETFILTER_HOOK_SHA256S: &[&str] =
-    &["3f75451018a2fbd6612243980415aa6b812f971a3f512ca6ee8bda09eaffecb4"];
+const KNOWN_SHIPPED_NDM_NETFILTER_HOOK_SHA256S: &[&str] = &[
+    "3f75451018a2fbd6612243980415aa6b812f971a3f512ca6ee8bda09eaffecb4",
+    "32fa17e3773f6732b814a4754d763df8bd7d099c7f98bd76893539f8496ffdea",
+];
 const KNOWN_SHIPPED_NDM_IFSTATE_HOOK_SHA256S: &[&str] =
     &["92fb40f0110bf7caee99f8d84de3c8f47dab00ad2804ca3b06218feaccbf4629"];
 const KNOWN_SHIPPED_NDM_FS_HOOK_SHA256S: &[&str] =
@@ -2889,6 +3029,20 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
     }
     #[cfg(target_os = "linux")]
     let _net_stack_lock = acquire_iptables_apply_lock().await?;
+    crate::keenetic_policy::validate(store)?;
+    if store.settings.selected_policies() {
+        let result = Box::pin(keenetic::apply_selected(store)).await;
+        if result.is_err() {
+            crate::keenetic_policy::applied(&store.settings, false).await?;
+        }
+        return result;
+    }
+    let result = Box::pin(apply_resolved_iptables(store)).await;
+    keenetic::finish(store, result.is_ok()).await?;
+    result
+}
+
+async fn apply_resolved_iptables(store: &RouterStoreData) -> anyhow::Result<()> {
     let platform_paths = crate::platform::paths();
     let fakeip_v6_state_file = platform_paths
         .runtime_tmpfs_dir
@@ -3051,6 +3205,15 @@ where
         );
     }
 
+    if store.settings.selected_policies() {
+        anyhow::ensure!(
+            caps.has_mac
+                && caps.has_addrtype
+                && caps.has_conntrack
+                && (store.settings.dont_touch_dhcp || caps.has_redirect),
+            "Missing kernel match or DNS REDIRECT support for Keenetic policies"
+        );
+    }
     let ipv6_state = crate::store::resolve_effective_ipv6_state(&store.settings, wan6_available);
     let ipv6_active = ipv6_state.is_active() && caps.has_ip6tables;
     let ipv6_mode_off = crate::store::normalize_ipv6_mode(&store.settings.ipv6_mode) == "off";
@@ -3087,12 +3250,16 @@ where
 
     // 2. Compile IPv4 & IPv6 rulesets without flushing firmware rules
     let is_tun = store.settings.proxy_mode == "tun";
-    let (v4_rules, v6_rules_opt) = if is_tun {
+    let (mut v4_rules, mut v6_rules_opt) = if is_tun {
         compile_iptables_tun_ruleset_with_caps(store, ipv6_active, dns_port, caps)
     } else {
         compile_iptables_tproxy_ruleset_with_caps(store, ipv6_active, dns_port, caps)
     };
 
+    keenetic::prepare_hooks(store, ipt_bin, false, caps.has_redirect, &mut v4_rules).await?;
+    if let (Some(v6), Some(bin)) = (v6_rules_opt.as_mut(), caps.ip6tables_bin.as_deref()) {
+        keenetic::prepare_hooks(store, bin, true, caps.has_redirect, v6).await?;
+    }
     // 3. Apply IPv4 stack using table-by-table two-phase migration (IPv6 untouched until step 4):
     //    Phase 1: *filter -> *nat -> filter/nat jumps -> additive 0x20000000 RPDB & mangle/INPUT
     //    Phase 2: *mangle COMMIT (single atomic kernel flip from 0x04000000 -> 0x20000000)
@@ -3191,7 +3358,7 @@ where
             &["-j", "TACHYON_PREROUTING"],
         )
         .await?;
-        if caps.has_socket_match {
+        if caps.has_socket_match && !store.settings.selected_policies() {
             ensure_required_iptables_jump(
                 ipt_bin,
                 "mangle",
@@ -3251,6 +3418,9 @@ where
         if let Some(sec) = nat_sec
             && let Err(err) = run_stdin_command(ip6_restore_bin, &["--noflush"], &sec).await
         {
+            if store.settings.selected_policies() && !store.settings.dont_touch_dhcp {
+                return Err(err);
+            }
             ip6_nat_ok = false;
             eprintln!(
                 "[tachyon] ip6tables *nat unsupported on this kernel ({err:#}); applying IPv6 *filter/*mangle only"
@@ -3323,7 +3493,7 @@ where
                 &["-j", "TACHYON_PREROUTING"],
             )
             .await?;
-            if caps.has_socket_match {
+            if caps.has_socket_match && !store.settings.selected_policies() {
                 ensure_required_iptables_jump(
                     ip6_bin,
                     "mangle",
@@ -3421,11 +3591,12 @@ async fn teardown_family_mangle_and_nat_iptables(bin: &str) {
     remove_iptables_jump_all(bin, "nat", "POSTROUTING", &["-j", "TACHYON_POSTROUTING"]).await;
 
     for (table, chain) in [
-        ("mangle", "TACHYON_DIVERT"),
         ("mangle", "TACHYON_PREROUTING"),
         ("mangle", "TACHYON_TPROXY"),
+        ("mangle", "TACHYON_DIVERT"),
         ("mangle", "TACHYON_OUTPUT"),
         ("nat", "TACHYON_DNS_NAT"),
+        ("nat", "TACHYON_POLICY_DNS"),
         ("nat", "TACHYON_POSTROUTING"),
     ] {
         flush_and_delete_chain(bin, table, chain).await;
@@ -3440,6 +3611,7 @@ async fn teardown_family_iptables(bin: &str) {
     for (table, chain) in [
         ("filter", "TACHYON_INPUT"),
         ("filter", "TACHYON_FORWARD"),
+        ("filter", "TACHYON_POLICY_FWD"),
         ("filter", "TACHYON_GUEST"),
         ("filter", "TACHYON_WEBRTC"),
     ] {
@@ -3543,7 +3715,17 @@ pub async fn hold_iptables_kill_switch(store: &RouterStoreData) -> Option<String
     };
     if cfg!(target_os = "linux") {
         let ifaces = kill_switch_source_interfaces(&store.settings);
-        let rules = compile_iptables_kill_switch(&ifaces);
+        let selected = store.settings.selected_policies();
+        let scope = if selected {
+            keenetic::guard_scope(store).await
+        } else {
+            None
+        };
+        let rules = if selected {
+            compile_guard(&ifaces, Some(store), false, scope.as_ref())
+        } else {
+            compile_iptables_kill_switch(&ifaces)
+        };
         if let (Some(ipt_bin), Some(ipt_restore)) = select_iptables_pair(false)
             && run_stdin_command(&ipt_restore, &["--noflush"], &rules)
                 .await
@@ -3559,6 +3741,11 @@ pub async fn hold_iptables_kill_switch(store: &RouterStoreData) -> Option<String
             )
             .await;
         }
+        let rules = if selected {
+            compile_guard(&ifaces, Some(store), true, scope.as_ref())
+        } else {
+            rules
+        };
         if let (Some(ip6_bin), Some(ip6_restore)) = select_iptables_pair(true)
             && run_stdin_command(&ip6_restore, &["--noflush"], &rules)
                 .await
@@ -3752,7 +3939,20 @@ pub(crate) fn evaluate_iptables_s_family_ext(
             "TACHYON_PREROUTING",
             &mut missing,
         );
-        if require_divert {
+        if mangle_s
+            .lines()
+            .any(|l| l.starts_with("-A TACHYON_DIVERT -j MARK --set-xmark 0x20000000/0x20000000"))
+            && mangle_s
+                .lines()
+                .any(|l| l.starts_with("-A TACHYON_PREROUTING -i lo "))
+        {
+            if !keenetic::ordered(mangle_s, family == "IPv6" || family == "ipv6")
+                || (require_divert
+                    && !iptables_s_has_jump(mangle_s, "TACHYON_TPROXY", "TACHYON_DIVERT"))
+            {
+                missing.push(format!("{family} NDM classifier / scoped DIVERT order"));
+            }
+        } else if require_divert {
             check_required_jump(
                 family,
                 "mangle",

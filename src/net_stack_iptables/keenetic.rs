@@ -1,0 +1,560 @@
+//! Integrate with NDM-owned chains without changing or copying their rules.
+use super::*;
+use crate::keenetic_policy::{self, Scope};
+use anyhow::{Result, ensure};
+
+const PRE: &str = "-A PREROUTING -j TACHYON_PREROUTING";
+const DIVERT: &str = "-A PREROUTING -p tcp -m socket -j TACHYON_DIVERT";
+const DNS: &str = "-A PREROUTING -j TACHYON_DNS_NAT";
+
+fn anchor(v6: bool) -> &'static str {
+    if v6 {
+        "_NDM_HOTSPOT_PRERT"
+    } else {
+        "_NDM_HOTSPOT_PREROUTING_MANGL"
+    }
+}
+
+fn prerouting(rules: &str) -> impl Iterator<Item = &str> {
+    rules.lines().filter(|l| l.starts_with("-A PREROUTING "))
+}
+
+// Require a full-width MARK followed by CONNMARK --save-mark with the same
+// selector. An empty/stub chain during a firmware rebuild is not a classifier.
+fn classifier(mangle: &str, v6: bool) -> Result<(usize, std::collections::BTreeSet<u32>)> {
+    let name = anchor(v6);
+    let jump = format!("-A PREROUTING -j {name}");
+    let mut list = prerouting(mangle)
+        .filter(|l| *l != DIVERT && *l != PRE)
+        .enumerate()
+        .filter(|(_, l)| *l == jump);
+    let Some((index, _)) = list.next() else {
+        anyhow::bail!("Missing NDM classifier {name}");
+    };
+    ensure!(list.next().is_none(), "Ambiguous NDM classifier {name}");
+    let mut marks = std::collections::BTreeSet::new();
+    let prefix = format!("-A {name} ");
+    let mut previous = None;
+    for rule in mangle.lines().filter_map(|l| l.strip_prefix(&prefix)) {
+        if let Some((selector, mark)) = previous.take()
+            && let Some(suffix) = rule.strip_prefix(selector)
+            && matches!(
+                suffix,
+                "-j CONNMARK --save-mark"
+                    | "-j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff"
+            )
+        {
+            marks.insert(mark);
+        }
+        if let Some((selector, value)) = rule
+            .split_once("-j MARK --set-xmark ")
+            .or_else(|| rule.split_once("-j MARK --set-mark "))
+            && let Some(hex) = value
+                .strip_suffix("/0xffffffff")
+                .unwrap_or(value)
+                .strip_prefix("0x")
+            && let Ok(mark) = u32::from_str_radix(hex, 16)
+            && mark != 0
+        {
+            previous = Some((selector, mark));
+        }
+    }
+    ensure!(
+        !marks.is_empty(),
+        "NDM classifier {name} does not save full policy marks"
+    );
+    Ok((index + 2, marks))
+}
+
+pub(super) fn ordered(mangle: &str, v6: bool) -> bool {
+    let jump = format!("-A PREROUTING -j {}", anchor(v6));
+    let hooks: Vec<_> = prerouting(mangle).collect();
+    hooks.windows(2).any(|p| p == [&jump, PRE])
+        && hooks.iter().filter(|&&l| l == PRE).count() == 1
+        && !hooks.contains(&DIVERT)
+}
+
+async fn listing(bin: &str, table: &str) -> Result<String> {
+    run_iptables_output(bin, &["-t", table, "-S"])
+        .await
+        .map_err(anyhow::Error::msg)
+}
+
+// Emit exact deletions and insertion in the SAME COMMIT as the new rules.
+// Never delete by number: a racing firmware reload must not delete an NDM rule.
+fn move_hooks(section: &mut String, live: &str, v6: bool, selected: bool, nat: bool) -> Result<()> {
+    let owned = if nat { &[DNS][..] } else { &[PRE, DIVERT][..] };
+    let mut changes = String::new();
+    for line in prerouting(live).filter(|l| owned.contains(l)) {
+        let _ = writeln!(changes, "-D{}", &line[2..]);
+    }
+    let pos = if selected && !nat {
+        classifier(live, v6)?.0
+    } else {
+        1
+    };
+    let jump = if nat { DNS } else { PRE };
+    let _ = writeln!(
+        changes,
+        "-I PREROUTING {pos}{}",
+        &jump["-A PREROUTING".len()..]
+    );
+    ensure!(
+        section.contains("\nCOMMIT"),
+        "Invalid iptables restore section"
+    );
+    *section = section.replacen("\nCOMMIT", &format!("\n{changes}COMMIT"), 1);
+    Ok(())
+}
+
+pub(super) async fn prepare_hooks(
+    store: &RouterStoreData,
+    bin: &str,
+    v6: bool,
+    redirect: bool,
+    rules: &mut String,
+) -> Result<()> {
+    if !crate::platform::is_keenetic() || store.settings.proxy_mode != "tproxy" {
+        return Ok(());
+    }
+    let selected = store.settings.selected_policies();
+    let live = match listing(bin, "mangle").await {
+        Err(_) if !selected && !event_path("enabled").exists() => return Ok(()),
+        result => result?,
+    };
+    if selected
+        || live
+            .lines()
+            .any(|l| l.starts_with("-A TACHYON_PREROUTING ") && l.contains("-m connmark "))
+        || ordered(&live, v6)
+    {
+        move_hooks(rules, &live, v6, selected, false)?;
+    }
+    if selected && redirect && !store.settings.dont_touch_dhcp {
+        let nat = listing(bin, "nat").await?;
+        let start = rules
+            .find("*nat\n")
+            .ok_or_else(|| anyhow::anyhow!("Missing DNS rules"))?;
+        let mut tail = rules.split_off(start);
+        move_hooks(&mut tail, &nat, v6, true, true)?;
+        rules.push_str(&tail);
+    }
+    Ok(())
+}
+
+fn matches_available(raw: &str) -> bool {
+    ["mark", "connmark", "conntrack", "mac", "addrtype"]
+        .iter()
+        .all(|m| proc_table_contains_token(raw, m))
+}
+
+pub(crate) async fn validate_policy_kernel(store: &RouterStoreData) -> Result<()> {
+    check_kernel(store, None, false).await
+}
+
+// Compare the actual dispatch rules after a firmware reload. An intact jump
+// to an empty (or stale) Tachyon chain is not a successful installation.
+fn verify_dispatch(
+    live: &str,
+    store: &RouterStoreData,
+    chain: &str,
+    target: &str,
+    packet: bool,
+) -> Result<()> {
+    let mut desired = String::new();
+    append_policy_dispatch(&mut desired, store, chain, target, packet);
+    let prefix = format!("-A {chain} ");
+    let jump = format!(" -j {target}");
+    let bindings = |s: &str| {
+        s.lines()
+            .filter(|l| {
+                l.starts_with(&prefix)
+                    && l.ends_with(&jump)
+                    && !l.starts_with("-A TACHYON_PREROUTING -i lo ")
+            })
+            .map(|line| line.replace("/0xffffffff", ""))
+            .collect::<Vec<_>>()
+    };
+    ensure!(
+        bindings(live) == bindings(&desired),
+        "Keenetic policy dispatch changed in {chain}"
+    );
+    let normalized = live.to_ascii_lowercase();
+    for deny in desired.lines().filter(|l| l.contains("--mac-source ")) {
+        ensure!(
+            normalized.contains(&deny.to_ascii_lowercase()),
+            "Missing access restriction in {chain}"
+        );
+    }
+    Ok(())
+}
+
+async fn check_kernel(store: &RouterStoreData, stale: Option<&Scope>, verify: bool) -> Result<()> {
+    let dual = crate::store::resolve_effective_ipv6_state(
+        &store.settings,
+        crate::store::detect_wan6_runtime_available(),
+    )
+    .is_active();
+    for v6 in [false, true] {
+        let stem = if v6 { "ip6" } else { "ip" };
+        if v6 && !dual && !Path::new("/proc/net/ip6_tables_names").exists() {
+            continue;
+        }
+        let (Some(bin), Some(_)) = select_iptables_pair(v6) else {
+            anyhow::bail!("Missing {stem}tables tools")
+        };
+        let raw = std::fs::read_to_string(format!("/proc/net/{stem}_tables_matches"))?;
+        ensure!(
+            matches_available(&raw),
+            "Missing {stem}tables policy matches (mark, connmark, conntrack, mac, addrtype)"
+        );
+        let live = listing(&bin, "mangle").await?;
+        let (_, marks) = classifier(&live, v6)?;
+        if let Some(scope) = stale {
+            ensure!(
+                scope.bindings.values().all(|mark| marks.contains(mark)),
+                "Cached policy marks no longer confirmed by {stem}tables"
+            );
+        }
+        let intercept = !v6 || dual;
+        let targets = std::fs::read_to_string(format!("/proc/net/{stem}_tables_targets"))?;
+        if intercept {
+            ensure!(
+                proc_table_contains_token(&targets, "TPROXY"),
+                "Missing {stem}tables TPROXY target"
+            );
+        }
+        if intercept && !store.settings.dont_touch_dhcp {
+            ensure!(
+                proc_table_contains_token(&targets, "REDIRECT"),
+                "Missing {stem}tables REDIRECT target"
+            );
+            let nat = listing(&bin, "nat").await?;
+            if verify {
+                ensure!(
+                    prerouting(&nat).next() == Some(DNS),
+                    "Keenetic DNS hook order changed"
+                );
+                verify_dispatch(&nat, store, "TACHYON_DNS_NAT", "TACHYON_POLICY_DNS", false)?;
+            }
+        }
+        if verify && intercept {
+            ensure!(ordered(&live, v6), "Keenetic TProxy hook order changed");
+            verify_dispatch(&live, store, "TACHYON_PREROUTING", "TACHYON_TPROXY", true)?;
+        }
+        if verify {
+            let filter = listing(&bin, "filter").await?;
+            ensure!(
+                iptables_s_has_jump(&filter, "FORWARD", "TACHYON_FORWARD"),
+                "Missing Keenetic forward hook"
+            );
+            verify_dispatch(
+                &filter,
+                store,
+                "TACHYON_FORWARD",
+                "TACHYON_POLICY_FWD",
+                false,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn event_path(suffix: &str) -> std::path::PathBuf {
+    crate::platform::paths()
+        .runtime_tmpfs_dir
+        .join(format!("keenetic-policy.{suffix}"))
+}
+
+pub(super) async fn finish(store: &RouterStoreData, ok: bool) -> Result<()> {
+    if !crate::platform::is_keenetic() {
+        return Ok(());
+    }
+    let s = &store.settings;
+    if ok && s.selected_policies() {
+        check_kernel(store, None, true).await?;
+        crate::crypto_gen::write_bytes_with_mode_if_changed(event_path("enabled"), b"1\n", 0o600)?;
+    } else if ok {
+        let _ = std::fs::remove_file(event_path("enabled"));
+    }
+    keenetic_policy::applied(s, ok).await
+}
+
+async fn install(store: &RouterStoreData) -> Result<()> {
+    Box::pin(apply_resolved_iptables(store)).await?;
+    finish(store, true).await
+}
+
+// Called with the existing iptables apply lock held. Each table commit is
+// atomic, but the firmware can rebuild the other tables between commits.
+pub(super) async fn apply_selected(store: &RouterStoreData) -> Result<()> {
+    let (scope, stale) = keenetic_policy::runtime(&store.settings).await?;
+    check_kernel(store, stale.then_some(&scope), false).await?;
+    let mut out = Box::new(store.clone());
+    out.settings.keenetic_scope = Some(scope);
+    if let Err(err) = Box::pin(install(&out)).await {
+        if let Some(previous) = keenetic_policy::rollback_scope().await
+            && check_kernel(store, Some(&previous), false).await.is_ok()
+        {
+            out.settings.keenetic_scope = Some(previous);
+            if let Err(rollback) = Box::pin(install(&out)).await {
+                anyhow::bail!("{err:#}. Failed to restore previous policy bindings: {rollback:#}");
+            }
+            anyhow::bail!("{err:#}. Previous validated policy bindings restored");
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub(crate) async fn refresh_if_needed(
+    core: &crate::core_mgr::CoreManager,
+    periodic: bool,
+) -> Result<()> {
+    if !crate::platform::is_keenetic() || core.is_manually_stopped() {
+        return Ok(());
+    }
+    let event = std::fs::remove_file(event_path("pending")).is_ok();
+    if !periodic && !event {
+        return Ok(());
+    }
+    let _guard = core.reload_lock.lock().await;
+    let mut store = {
+        let d = core.state.data.read().await;
+        if !d.settings.selected_policies() {
+            return Ok(());
+        }
+        Box::new(d.clone())
+    };
+    if core.is_manually_stopped() {
+        return Ok(());
+    }
+    let result = check_or_repair(&mut store).await;
+    if result.is_err() {
+        keenetic_policy::applied(&store.settings, false).await?;
+        if direct_fallback_veto(&store).is_some() {
+            hold_iptables_kill_switch(&store).await;
+            crate::crypto_gen::write_bytes_with_mode_if_changed(
+                event_path("blocked"),
+                b"1\n",
+                0o600,
+            )?;
+        }
+    } else if event_path("blocked").exists() && !core.is_manually_stopped() {
+        release_iptables_kill_switch(&store).await;
+        let _ = std::fs::remove_file(event_path("blocked"));
+    }
+    result
+}
+
+async fn check_or_repair(store: &mut RouterStoreData) -> Result<()> {
+    let (scope, stale) = keenetic_policy::runtime(&store.settings).await?;
+    store.settings.keenetic_scope = Some(scope.clone());
+    if keenetic_policy::current().await.as_ref() == Some(&scope)
+        && check_kernel(store, stale.then_some(&scope), true)
+            .await
+            .is_ok()
+        && check_iptables_active("tproxy").await
+    {
+        return Ok(());
+    }
+    reconcile_iptables_network_stack(store).await
+}
+
+// An unresolved cold start must not open a direct route when the user's fail
+// policy is block. A known empty selection, in contrast, protects no clients.
+pub(super) async fn guard_scope(store: &RouterStoreData) -> Option<Scope> {
+    let scope = keenetic_policy::guard_scope(&store.settings).await?;
+    if check_kernel(store, Some(&scope), false).await.is_err() {
+        return None;
+    }
+    Some(scope)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> RouterStoreData {
+        let mut d = RouterStoreData::factory_defaults();
+        let s = &mut d.settings;
+        s.proxy_mode = "tproxy".into();
+        s.keenetic_policy_mode = "selected".into();
+        s.source_network_interfaces = vec!["br0".into()];
+        s.keenetic_policy_ids = vec!["Policy2".into()];
+        s.keenetic_scope = Some(Scope {
+            bindings: [("Policy2".into(), 0xffffaaa)].into(),
+            denied: ["aa:bb:cc:dd:ee:01".into()].into(),
+        });
+        s.excluded_ips = vec!["192.0.2.0/28".into(), "aa:bb:cc:dd:ee:02".into()];
+        s.fakeip_enabled = true;
+        s.dont_touch_dhcp = false;
+        s.routing_strategy = "full_tunnel".into();
+        s.disable_quic_mode = "all".into();
+        d
+    }
+
+    fn ndm(v6: bool) -> String {
+        let name = anchor(v6);
+        format!(
+            "-A PREROUTING -j FIRST\n-A PREROUTING -j {name}\n-A PREROUTING -j LAST\n-A {name} -i br0 -j MARK --set-xmark 0xffffaaa/0xffffffff\n-A {name} -i br0 -j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff\n"
+        )
+    }
+
+    #[test]
+    fn hook_migration_is_atomic_and_rejects_partial_or_wrong_family_classifiers() {
+        for v6 in [false, true] {
+            let native = ndm(v6);
+            let live = format!("{DIVERT}\n{PRE}\n{native}");
+            assert_eq!(classifier(&live, v6).unwrap().0, 3);
+            assert!(!ordered(&live, v6));
+            let mut section = "*mangle\nCOMMIT\n".to_string();
+            move_hooks(&mut section, &live, v6, true, false).unwrap();
+            assert_eq!(
+                section,
+                "*mangle\n-D PREROUTING -p tcp -m socket -j TACHYON_DIVERT\n-D PREROUTING -j TACHYON_PREROUTING\n-I PREROUTING 3 -j TACHYON_PREROUTING\nCOMMIT\n"
+            );
+            let active = native.replace(
+                "-A PREROUTING -j LAST",
+                &format!("{PRE}\n-A PREROUTING -j LAST"),
+            );
+            assert!(ordered(&active, v6));
+            assert!(!ordered(&active, !v6));
+            assert!(!ordered(&format!("{PRE}\n{active}"), v6));
+            assert!(!ordered(&format!("{DIVERT}\n{active}"), v6));
+            assert!(classifier(&active.replace("--save-mark", "--restore-mark"), v6).is_err());
+            assert!(
+                classifier(&active.replace("--ctmask 0xffffffff", "--ctmask 0xff"), v6).is_err()
+            );
+            assert!(classifier(&active, !v6).is_err());
+            let mut back = "*mangle\nCOMMIT\n".to_string();
+            move_hooks(&mut back, &active, v6, false, false).unwrap();
+            assert!(back.contains("-I PREROUTING 1 -j TACHYON_PREROUTING"));
+        }
+    }
+
+    #[test]
+    fn detect_drift_in_scoped_rules_even_if_the_jumps_survive() {
+        let d = sample();
+        let rules = compile_iptables_tproxy_ruleset(&d, false, 1053).0;
+        let verify = |s: &str| verify_dispatch(s, &d, "TACHYON_PREROUTING", "TACHYON_TPROXY", true);
+        assert!(verify(&rules).is_ok());
+        assert!(verify(&rules.replace("0xffffaaa", "0xffffaab")).is_err());
+        assert!(verify(&rules.replace("aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:03")).is_err());
+        assert!(
+            verify(&format!(
+                "{rules}\n-A TACHYON_PREROUTING -i br0 -j TACHYON_TPROXY"
+            ))
+            .is_err()
+        );
+        assert!(matches_available(
+            "conntrack\nconnmark\nmark\nmac\naddrtype"
+        ));
+        assert!(!matches_available("conntrack\nmark\nmac\naddrtype"));
+    }
+    #[test]
+    fn exact_original_lan_gate_precedes_socket_fakeip_and_both_dns_redirects() {
+        let mut d = sample();
+        d.sections.push(crate::store::RoutingSection {
+            action: "dns".into(),
+            enabled: true,
+            dns_use_wan: true,
+            source_ip_cidr: vec!["192.0.2.45/32".into()],
+            ..Default::default()
+        });
+        let (v4, v6) = compile_iptables_tproxy_ruleset(&d, true, 1053);
+        for rules in [&v4, &v6.unwrap()] {
+            let mark = "-i br0 -m conntrack --ctdir ORIGINAL -m connmark --mark 0xffffaaa";
+            assert!(rules.contains(&format!(
+                "-A TACHYON_PREROUTING {mark} -m mark --mark 0xffffaaa -j TACHYON_TPROXY"
+            )));
+            assert!(rules.contains(&format!("-A TACHYON_DNS_NAT {mark} -j TACHYON_POLICY_DNS")));
+            assert!(rules.contains(&format!("-A TACHYON_FORWARD {mark} -j TACHYON_POLICY_FWD")));
+            assert!(!rules.contains("0xffffaab"));
+            assert!(rules.contains("-A TACHYON_POLICY_FWD -p udp --dport 443 -j REJECT"));
+            assert!(!rules.contains("-A TACHYON_FORWARD -p udp --dport 443"));
+            assert!(rules.contains("-A TACHYON_DIVERT -j MARK --set-xmark 0x20000000/0x20000000"));
+            let socket = rules
+                .find("-A TACHYON_TPROXY -p tcp -m socket -j TACHYON_DIVERT")
+                .unwrap();
+            assert!(rules.find("aa:bb:cc:dd:ee:01 -j RETURN").unwrap() < socket);
+            assert!(
+                rules
+                    .find("--match-set tachyon_excl_mac src -j RETURN")
+                    .unwrap()
+                    < socket
+            );
+            assert!(rules.find(" -j TPROXY ").unwrap() > socket);
+            assert!(!rules.contains("-A TACHYON_TPROXY -m mark --mark 0x00080000"));
+            assert!(!rules.contains("-A TACHYON_DNS_NAT -i br0 -p"));
+            assert!(!rules.contains("CONNMARK"));
+            assert!(rules.contains(
+                "-A TACHYON_POLICY_DNS -i br0 -p tcp --dport 53 -j REDIRECT --to-ports 1053"
+            ));
+        }
+        for proto in ["tcp", "udp"] {
+            assert!(
+                v4.contains(&format!(
+                    "-p {proto} --dport 53 -j REDIRECT --to-ports 1603"
+                )),
+                "{v4}"
+            );
+        }
+        d.settings.dont_touch_dhcp = true;
+        assert!(
+            !compile_iptables_tproxy_ruleset(&d, false, 1053)
+                .0
+                .contains(" -j REDIRECT")
+        );
+    }
+
+    #[test]
+    fn fail_closed_when_unresolved_and_filter_only_known_bindings() {
+        let d = sample();
+        let ifaces = &d.settings.source_network_interfaces;
+        let guard = compile_guard(ifaces, Some(&d), false, d.settings.keenetic_scope.as_ref());
+        assert!(guard.contains("-m connmark --mark 0xffffaaa -j DROP"));
+        assert!(guard.contains("-s 192.0.2.0/28 -j RETURN"));
+        assert!(!guard.contains("-i br0 -j DROP"));
+        let broad = compile_guard(ifaces, Some(&d), false, None);
+        assert!(broad.contains("-i br0 -j DROP"));
+        assert!(broad.contains("-i br0 -o br0 -j RETURN"));
+        assert!(!broad.contains("--dport 22"));
+        let empty = compile_guard(ifaces, Some(&d), false, Some(&Scope::default()));
+        assert!(!empty.contains(" -j DROP"));
+        let leak = compile_iptables_v6_leak_guard_ruleset(&d, &EntwareNetCaps::full_for_preview());
+        assert!(leak.contains("--mark 0xffffaaa -j TACHYON_POLICY_FWD"));
+        assert!(!leak.contains("-A TACHYON_FORWARD -j REJECT"));
+    }
+
+    #[test]
+    fn split_multiple_marks_and_legacy_all_preserve_destination_selection() {
+        let mut d = sample();
+        d.settings.routing_strategy = "split".into();
+        d.settings.selective_tproxy = true;
+        d.sections.clear();
+        d.settings
+            .keenetic_scope
+            .as_mut()
+            .unwrap()
+            .bindings
+            .insert("Policy1".into(), 0xffffaab);
+        let selected = compile_iptables_tproxy_ruleset(&d, false, 1053).0;
+        for m in ["0xffffaaa", "0xffffaab"] {
+            assert!(selected.contains(&format!("--mark {m} -m mark --mark {m} -j TACHYON_TPROXY")));
+        }
+        assert!(!selected.contains("-A TACHYON_TPROXY -p tcp -j TPROXY"));
+        d.settings.keenetic_scope = None;
+        let unbound = compile_iptables_tproxy_ruleset(&d, false, 1053).0;
+        assert!(
+            !unbound
+                .lines()
+                .any(|l| l.starts_with("-A TACHYON_PREROUTING -i br0 "))
+        );
+        d.settings.keenetic_policy_mode = "all".into();
+        let all = compile_iptables_tproxy_ruleset(&d, false, 1053).0;
+        d.settings.keenetic_policy_ids.clear();
+        assert_eq!(all, compile_iptables_tproxy_ruleset(&d, false, 1053).0);
+        assert!(!all.contains("connmark"));
+        assert!(all.contains("-A TACHYON_DIVERT -j MARK --set-mark 0x20000000"));
+    }
+}

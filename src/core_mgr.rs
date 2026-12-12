@@ -2799,6 +2799,8 @@ impl CoreManager {
             Self::quarantine_with_checker(store_snapshot, initial_cfg, seed_errors, |_| Ok(()))
         };
 
+        crate::keenetic_policy::validate(store_snapshot)?;
+        crate::keenetic_policy::validate_listeners(&store_snapshot.settings, &prepared_cfg)?;
         Self::ensure_no_safe_minimal_downgrade(&quarantined, reject_safe_minimal)?;
         Self::write_section_errors(&quarantined);
         if !quarantined.is_empty() {
@@ -3434,6 +3436,13 @@ impl CoreManager {
     ) -> String {
         let mut hasher = Sha256::new();
         hasher.update(store.settings.proxy_mode.as_bytes());
+        if store.settings.selected_policies() {
+            hasher.update(b"keenetic-selected");
+            for id in &store.settings.keenetic_policy_ids {
+                hasher.update(id.as_bytes());
+            }
+            hasher.update(store.settings.entware_dns_port.to_le_bytes());
+        }
         hasher.update([
             u8::from(safe_minimal_active),
             u8::from(wan6_available),
@@ -11126,6 +11135,18 @@ impl CoreManager {
 
         if desync_should_run {
             self.dispatch_desync_failover_tick_3s(raw_conns_for_desync);
+        }
+
+        if core_alive
+            && proxy_mode == "tproxy"
+            && crate::platform::is_keenetic()
+            && let Err(err) = Box::pin(crate::net_stack_iptables::refresh_if_needed(
+                self,
+                tick_count.is_multiple_of(10),
+            ))
+            .await
+        {
+            eprintln!("[tachyon] Keenetic policy refresh: {err}");
         }
 
         // Every 5 ticks (15s), run Reconciler checks (`nftables` drift & adaptive LAN devices refresh via `/tachyon/devices`)

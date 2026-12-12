@@ -1687,6 +1687,13 @@ pub struct GlobalSettings {
     #[serde(default = "default_true")]
     pub selector_auto_failover: bool,
     pub source_network_interfaces: Vec<String>,
+    #[serde(default = "crate::keenetic_policy::default_mode")]
+    pub keenetic_policy_mode: String,
+    #[serde(default)]
+    pub keenetic_policy_ids: Vec<String>,
+    // Resolved only for the firewall compiler, never accepted from YAML or RPC.
+    #[serde(skip)]
+    pub(crate) keenetic_scope: Option<crate::keenetic_policy::Scope>,
     #[serde(default)]
     pub enable_output_network_interface: bool,
     #[serde(default)]
@@ -2206,6 +2213,9 @@ impl Default for GlobalSettings {
             tcp_bbr: true,
             selector_auto_failover: true,
             source_network_interfaces: vec![default_lan],
+            keenetic_policy_mode:crate::keenetic_policy::default_mode(),
+            keenetic_policy_ids: Vec::new(),
+            keenetic_scope:None,
             enable_output_network_interface: false,
             excluded_ips: Vec::new(),
             output_network_interface: String::new(),
@@ -6696,6 +6706,14 @@ impl RouterStoreData {
                         || (reset_omitted_fields && has_key("source_network_interfaces"))
                     {
                         self.settings.source_network_interfaces = src_ifaces;
+                    }
+                    if let Some(mode) = b.opt("keenetic_policy_mode") {
+                        self.settings.keenetic_policy_mode = mode.to_string();
+                    }
+                    if has_key("keenetic_policy_ids") || self.settings.keenetic_policy_mode == "all"
+                    {
+                        self.settings.keenetic_policy_ids =
+                            b.clean_tokens(&["keenetic_policy_ids"]);
                     }
                     let excluded_ips = b.clean_tokens(&["excluded_ips"]);
                     if !excluded_ips.is_empty() || (reset_omitted_fields && has_key("excluded_ips"))

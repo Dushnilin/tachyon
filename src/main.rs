@@ -23,6 +23,7 @@ mod dns_doctor;
 #[cfg(feature = "fuzzer")]
 mod fuzzer;
 mod geo;
+mod keenetic_policy;
 #[cfg(feature = "mcp")]
 mod mcp;
 mod net_stack;
@@ -1229,8 +1230,9 @@ fn main() -> anyhow::Result<()> {
                 Ok(())
             }
             "config_plan" => {
-                let d = state.data.read().await;
-                let plan = transaction::analyze_config_plan(&d);
+                let d = Box::new(state.data.read().await.clone());
+                let mut plan = transaction::analyze_config_plan(&d);
+                keenetic_policy::plan(&d, &mut plan).await;
                 println!("{}", serde_json::to_string_pretty(&plan)?);
                 Ok(())
             }
@@ -1344,7 +1346,10 @@ fn main() -> anyhow::Result<()> {
                 Ok(())
             }
             "compile_iptables" => {
-                let d = state.data.read().await;
+                let mut d = Box::new(state.data.read().await.clone());
+                if d.settings.selected_policies() {
+                    d.settings.keenetic_scope = Some(keenetic_policy::preflight(&d).await?);
+                }
                 print!("{}", net_stack_iptables::compile_iptables_preview(&d));
                 Ok(())
             }
