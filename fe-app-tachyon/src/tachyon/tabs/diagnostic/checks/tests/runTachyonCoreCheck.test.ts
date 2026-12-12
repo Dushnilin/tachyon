@@ -83,7 +83,10 @@ describe('runTachyonCoreCheck', () => {
     const result = mocks.updateCheckStore.mock.calls.slice(-1)[0]?.[0];
     expect(result.state).toBe('warning');
     expect(result.items).toContainEqual(
-      expect.objectContaining({ state: 'warning', value: expect.stringContaining('S99sing-box') }),
+      expect.objectContaining({
+        state: 'warning',
+        value: expect.stringContaining('S99sing-box'),
+      }),
     );
   });
 

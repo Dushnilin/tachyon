@@ -106,7 +106,10 @@ export async function runTachyonCoreCheck() {
       value: data.tachyon_core_autostart_disabled
         ? tr('Управляется Tachyon', 'Managed by Tachyon')
         : data.tachyon_core_init_candidates?.length
-          ? tr('Проверьте автозапуск в init.d', 'Check startup scripts in init.d') +
+          ? tr(
+              'Проверьте автозапуск в init.d',
+              'Check startup scripts in init.d',
+            ) +
             ': ' +
             data.tachyon_core_init_candidates.join(', ')
           : tr(
