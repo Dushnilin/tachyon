@@ -896,6 +896,14 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let subcommand_early = args.first().map(String::as_str).unwrap_or("");
+    #[cfg(target_os = "linux")]
+    if subcommand_early == "keenetic-token" {
+        anyhow::ensure!(
+            args.len() == 1 || (args.len() == 2 && args[1] == "--generate"),
+            "Usage: tachyon keenetic-token [--generate]"
+        );
+        return platform_keenetic::setup_token(args.len() == 2);
+    }
     if matches!(subcommand_early, "version" | "-v" | "--version") {
         if args.iter().any(|a| a == "--json") {
             println!(

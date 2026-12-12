@@ -38,6 +38,8 @@ pub struct KeeneticHostEntry {
     pub name: String,
     pub interface: String,
     pub active: bool,
+    pub policy: String,
+    pub denied: bool,
 }
 
 fn non_empty_str<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
@@ -135,6 +137,8 @@ fn parse_single_host_entry(item: &Value) -> Option<KeeneticHostEntry> {
         name,
         interface,
         active,
+        policy: non_empty_str(item, "policy").unwrap_or_default().into(),
+        denied: non_empty_str(item, "access") == Some("deny"),
     })
 }
 
@@ -270,7 +274,7 @@ fn parse_http_response(raw: &[u8], max_body_bytes: usize) -> Option<String> {
         decode_chunked_body(body_raw, max_body_bytes)?
     } else {
         if let Some(expected_len) = content_length
-            && expected_len > max_body_bytes
+            && (expected_len > max_body_bytes || expected_len > body_raw.len())
         {
             return None;
         }
@@ -340,20 +344,193 @@ async fn read_rci_token(path: &Path) -> Result<Option<String>, ()> {
     Ok(Some(token.to_owned()))
 }
 
-async fn fetch_rci_get_with_token_file(
-    addr: SocketAddr,
-    path: &str,
-    token_file: &Path,
-) -> Option<String> {
-    // A configured but unreadable/invalid token must never downgrade to anonymous access.
-    let token = read_rci_token(token_file).await.ok()?;
-    fetch_rci_get_from(addr, path, token.as_deref()).await
+const PRIVATE_DIR: &str = "/opt/etc/tachyon-rci";
+const POLICY_PATH: &str = "/rci/show/ip/policy";
+const HOTSPOT_PATH: &str = "/rci/show/ip/hotspot";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RciError {
+    TokenRequired,
+    AccessDenied,
+    InvalidTokenFile,
+    Unavailable,
+    InvalidResponse,
 }
 
-async fn fetch_rci_get_from(addr: SocketAddr, path: &str, token: Option<&str>) -> Option<String> {
+impl std::fmt::Display for RciError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Keenetic RCI: {self:?}")
+    }
+}
+impl std::error::Error for RciError {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Policy {
+    pub id: String,
+    pub description: String,
+    pub mark: u32,
+}
+
+pub fn valid_policy_id(id: &str) -> bool {
+    id.strip_prefix("Policy")
+        .is_some_and(|s| !s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn parse_policies(raw: &str) -> Result<Vec<Policy>, RciError> {
+    use RciError::InvalidResponse;
+    // Do not collapse duplicate keys into the last occurrence.
+    struct Catalog;
+    impl<'de> serde::de::Visitor<'de> for Catalog {
+        type Value = Vec<Policy>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("RCI policy map")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            use serde::de::Error;
+            #[derive(Deserialize)]
+            struct Entry {
+                #[serde(default)]
+                description: String,
+                mark: String,
+            }
+            let mut list: Vec<Policy> = Vec::new();
+            while let Some((id, entry)) = map.next_entry::<String, Entry>()? {
+                let hex = entry.mark.strip_prefix("0x").unwrap_or(&entry.mark);
+                let mark = u32::from_str_radix(hex, 16).map_err(Error::custom)?;
+                if !valid_policy_id(&id)
+                    || list.len() >= 256
+                    || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    || entry.description.len() > 512
+                    || mark == 0
+                    || mark & 0xf0000000 != 0
+                    || list.iter().any(|p| p.mark == mark || p.id == id)
+                {
+                    return Err(Error::custom("invalid or ambiguous NDM policy"));
+                }
+                list.push(Policy {
+                    id,
+                    description: entry.description,
+                    mark,
+                });
+            }
+            list.sort_by(|a, b| a.id.cmp(&b.id));
+            Ok(list)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(raw);
+    let list =
+        serde::Deserializer::deserialize_map(&mut de, Catalog).map_err(|_| InvalidResponse)?;
+    de.end().map_err(|_| InvalidResponse)?;
+    Ok(list)
+}
+
+fn token_path() -> std::path::PathBuf {
+    let path = Path::new(PRIVATE_DIR).join("token");
+    if matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+    {
+        Path::new(RCI_TOKEN_FILE).to_owned()
+    } else {
+        path
+    }
+}
+
+// One denial pauses all background consumers of this credential in the daemon.
+// Keep only a fingerprint. A manual refresh or credential rotation unlocks it.
+#[derive(Default)]
+struct Access {
+    denied: tokio::sync::Mutex<Option<([u8; 32], RciError)>>,
+}
+static ACCESS: std::sync::LazyLock<Access> = std::sync::LazyLock::new(Access::default);
+
+impl Access {
+    async fn get(
+        &self,
+        addr: SocketAddr,
+        path: &str,
+        file: &Path,
+        manual: bool,
+    ) -> Result<String, RciError> {
+        use sha2::{Digest, Sha256};
+        let mut denied = self.denied.lock().await;
+        let token = read_rci_token(file)
+            .await
+            .map_err(|_| RciError::InvalidTokenFile)?;
+        let key: [u8; 32] = Sha256::digest(token.as_deref().unwrap_or_default()).into();
+        if !manual
+            && let Some((prev, err)) = *denied
+            && prev == key
+        {
+            return Err(err);
+        }
+        let result = fetch_rci_get_from(addr, path, token.as_deref()).await;
+        *denied = match &result {
+            Err(e @ (RciError::AccessDenied | RciError::TokenRequired)) => Some((key, *e)),
+            _ => None,
+        };
+        result
+    }
+}
+
+async fn get(path: &str, manual: bool) -> Result<String, RciError> {
+    ACCESS
+        .get(rci_default_addr(), path, &token_path(), manual)
+        .await
+}
+
+pub async fn policies(manual: bool) -> Result<Vec<Policy>, RciError> {
+    parse_policies(&get(POLICY_PATH, manual).await?)
+}
+
+// Unlike UI device discovery, policy enforcement must not interpret a failed
+// or truncated read as an empty list of clients denied by the firmware.
+pub async fn policy_hosts() -> Result<Vec<KeeneticHostEntry>, RciError> {
+    let raw = get(HOTSPOT_PATH, false).await?;
+    parse_policy_hosts(&raw)
+}
+
+fn parse_policy_hosts(raw: &str) -> Result<Vec<KeeneticHostEntry>, RciError> {
+    use RciError::InvalidResponse;
+    let v: Value = serde_json::from_str(raw).map_err(|_| InvalidResponse)?;
+    let hosts = v
+        .as_array()
+        .or_else(|| v.get("host")?.as_array())
+        .ok_or(InvalidResponse)?;
+    if v.get("status").is_some() || hosts.len() > RCI_MAX_HOTSPOT_ENTRIES {
+        return Err(InvalidResponse);
+    }
+    hosts
+        .iter()
+        .map(|h| {
+            let entry = parse_single_host_entry(h).ok_or(InvalidResponse)?;
+            if entry.denied && !crate::store::is_mac_address(&entry.mac) {
+                return Err(InvalidResponse);
+            }
+            Ok(entry)
+        })
+        .collect()
+}
+
+async fn fetch_rci_get_from(
+    addr: SocketAddr,
+    path: &str,
+    token: Option<&str>,
+) -> Result<String, RciError> {
+    use RciError::{InvalidResponse, Unavailable};
+    if !addr.ip().is_loopback()
+        || !matches!(
+            path,
+            "/rci/show/version" | "/rci/show/interface" | POLICY_PATH | HOTSPOT_PATH
+        )
+    {
+        return Err(InvalidResponse);
+    }
     let max_wire_bytes = RCI_MAX_HEADER_BYTES + RCI_MAX_BODY_BYTES + 4;
     let fut = async move {
-        let mut stream = TcpStream::connect(addr).await.ok()?;
+        let mut stream = TcpStream::connect(addr).await.map_err(|_| Unavailable)?;
         let auth = token
             .map(|token| format!("X-NDMA-TKN: {token}\r\n"))
             .unwrap_or_default();
@@ -361,30 +538,43 @@ async fn fetch_rci_get_from(addr: SocketAddr, path: &str, token: Option<&str>) -
             "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n{auth}Connection: close\r\n\r\n",
             addr
         );
-        stream.write_all(req.as_bytes()).await.ok()?;
-        stream.flush().await.ok()?;
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .map_err(|_| Unavailable)?;
+        stream.flush().await.map_err(|_| Unavailable)?;
 
         let mut buf = Vec::with_capacity(4096);
         let mut chunk = [0u8; 4096];
         let mut headers_parsed = false;
         let mut expected_total: Option<usize> = None;
         loop {
-            let n = stream.read(&mut chunk).await.ok()?;
+            let n = stream.read(&mut chunk).await.map_err(|_| Unavailable)?;
             if n == 0 {
                 break;
             }
-            if buf.len().checked_add(n)? > max_wire_bytes {
-                return None;
+            if buf.len().checked_add(n).ok_or(InvalidResponse)? > max_wire_bytes {
+                return Err(InvalidResponse);
             }
             buf.extend_from_slice(&chunk[..n]);
             if !headers_parsed {
+                if let Some(end) = buf.windows(2).position(|w| w == b"\r\n")
+                    && let Ok(line) = std::str::from_utf8(&buf[..end])
+                    && matches!(line.split_ascii_whitespace().nth(1), Some("401" | "403"))
+                {
+                    return Err(if token.is_some() {
+                        RciError::AccessDenied
+                    } else {
+                        RciError::TokenRequired
+                    });
+                }
                 match inspect_expected_total_len(&buf) {
                     Some(Ok(total)) => {
                         headers_parsed = true;
                         expected_total = total;
                     }
-                    Some(Err(())) => return None,
-                    None if buf.len() > RCI_MAX_HEADER_BYTES + 4 => return None,
+                    Some(Err(())) => return Err(InvalidResponse),
+                    None if buf.len() > RCI_MAX_HEADER_BYTES + 4 => return Err(InvalidResponse),
                     None => {}
                 }
             }
@@ -394,10 +584,12 @@ async fn fetch_rci_get_from(addr: SocketAddr, path: &str, token: Option<&str>) -
                 break;
             }
         }
-        parse_http_response(&buf, RCI_MAX_BODY_BYTES)
+        parse_http_response(&buf, RCI_MAX_BODY_BYTES).ok_or(InvalidResponse)
     };
 
-    tokio::time::timeout(RCI_TIMEOUT, fut).await.ok().flatten()
+    tokio::time::timeout(RCI_TIMEOUT, fut)
+        .await
+        .map_err(|_| Unavailable)?
 }
 
 fn rci_default_addr() -> SocketAddr {
@@ -406,41 +598,117 @@ fn rci_default_addr() -> SocketAddr {
 
 /// Query Keenetic local RCI `/rci/show/version`.
 pub async fn fetch_rci_version() -> Option<KeeneticVersionInfo> {
-    let raw = fetch_rci_get_with_token_file(
-        rci_default_addr(),
-        "/rci/show/version",
-        Path::new(RCI_TOKEN_FILE),
-    )
-    .await?;
+    let raw = get("/rci/show/version", false).await.ok()?;
     parse_rci_version_json(&raw)
 }
 
-/// Query Keenetic local RCI `/rci/show/ip/hotspot`.
 pub async fn fetch_rci_hotspot_devices() -> Vec<KeeneticHostEntry> {
-    match fetch_rci_get_with_token_file(
-        rci_default_addr(),
-        "/rci/show/ip/hotspot",
-        Path::new(RCI_TOKEN_FILE),
-    )
-    .await
-    {
-        Some(raw) => parse_rci_hotspot_json(&raw),
-        None => Vec::new(),
+    get(HOTSPOT_PATH, false)
+        .await
+        .map(|s| parse_rci_hotspot_json(&s))
+        .unwrap_or_default()
+}
+
+pub async fn fetch_rci_interfaces() -> Vec<String> {
+    get("/rci/show/interface", false)
+        .await
+        .map(|s| parse_rci_interfaces_json(&s))
+        .unwrap_or_default()
+}
+
+fn generated_token(stdout: &str) -> Option<&str> {
+    let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
+    let value = lines.find_map(|l| l.strip_prefix("value:"))?.trim();
+    if value.is_empty() {
+        lines.next()
+    } else {
+        Some(value)
     }
 }
 
-/// Query Keenetic local RCI `/rci/show/interface`.
-pub async fn fetch_rci_interfaces() -> Vec<String> {
-    match fetch_rci_get_with_token_file(
-        rci_default_addr(),
-        "/rci/show/interface",
-        Path::new(RCI_TOKEN_FILE),
-    )
-    .await
+#[cfg(unix)]
+fn save_token(dir: &Path, token: &str) -> anyhow::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(dir)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
     {
-        Some(raw) => parse_rci_interfaces_json(&raw),
-        None => Vec::new(),
+        return Err(e.into());
     }
+    let meta = std::fs::symlink_metadata(dir)?;
+    anyhow::ensure!(
+        meta.is_dir()
+            && meta.uid() == std::fs::metadata("/proc/self")?.uid()
+            && meta.permissions().mode() & 0o077 == 0,
+        "RCI private directory must be owned by this user with mode 0700"
+    );
+    let path = dir.join("token");
+    crate::crypto_gen::write_bytes_with_mode_if_changed(&path, token.as_bytes(), 0o600)?;
+    anyhow::ensure!(
+        std::fs::metadata(path)?.permissions().mode() & 0o777 == 0o600,
+        "Invalid RCI token permissions"
+    );
+    Ok(())
+}
+
+// Local entry point only, before CLI forwarding and RPC dispatch.
+#[cfg(target_os = "linux")]
+pub fn setup_token(generate: bool) -> anyhow::Result<()> {
+    use std::io::{BufRead, IsTerminal, Read};
+    use std::process::Command;
+    anyhow::ensure!(crate::platform::is_keenetic(), "Keenetic only");
+    let input = std::io::stdin();
+    anyhow::ensure!(input.is_terminal(), "Use the router's interactive terminal");
+    let token = if generate {
+        eprintln!("Issue a new access token named Tachyon in Keenetic? Type YES to confirm.");
+        let mut answer = String::new();
+        input.read_line(&mut answer)?;
+        anyhow::ensure!(answer.trim() == "YES", "Cancelled");
+        let output = Command::new("/bin/ndmc")
+            .args(["-c", "authentication token generate Tachyon"])
+            .output()?;
+        anyhow::ensure!(output.status.success(), "NDMC token generation failed");
+        generated_token(std::str::from_utf8(&output.stdout).unwrap_or_default())
+            .ok_or_else(|| {
+                anyhow::anyhow!("No token returned by NDMC. Check Keenetic access tokens.")
+            })?
+            .to_owned()
+    } else {
+        eprintln!("Enter the Keenetic access token (input hidden):");
+        let echo = |flag: &str| {
+            Command::new("stty")
+                .arg(flag)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        anyhow::ensure!(echo("-echo"), "Cannot disable terminal echo");
+        let mut line = String::new();
+        let read = input
+            .lock()
+            .take((RCI_MAX_TOKEN_BYTES + 2) as u64)
+            .read_line(&mut line);
+        anyhow::ensure!(echo("echo"), "Cannot restore terminal echo");
+        eprintln!();
+        read?;
+        line.trim().to_owned()
+    };
+    anyhow::ensure!(
+        !token.is_empty()
+            && token.len() <= RCI_MAX_TOKEN_BYTES
+            && token.bytes().all(|c| c.is_ascii_graphic()),
+        "Invalid token format"
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let raw = rt.block_on(fetch_rci_get_from(
+        rci_default_addr(),
+        POLICY_PATH,
+        Some(&token),
+    ))?;
+    parse_policies(&raw)?;
+    save_token(Path::new(PRIVATE_DIR), &token)?;
+    println!("Keenetic RCI access verified. Token saved locally.");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -456,6 +724,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_rci_token_file_validation_fails_closed() {
+        let access = Access::default();
         let dir = token_test_dir("validation");
         let path = dir.join("token");
         assert_eq!(read_rci_token(&path).await, Ok(None));
@@ -472,16 +741,18 @@ mod tests {
             tokio::fs::write(&path, value).await.unwrap();
             assert!(read_rci_token(&path).await.is_err());
             assert!(
-                fetch_rci_get_with_token_file(addr, "/rci/show/version", &path)
+                access
+                    .get(addr, "/rci/show/version", &path, false)
                     .await
-                    .is_none()
+                    .is_err()
             );
         }
         // A directory cannot be read as a token, even when tests run as root.
         assert!(
-            fetch_rci_get_with_token_file(addr, "/rci/show/version", &dir)
+            access
+                .get(addr, "/rci/show/version", &dir, false)
                 .await
-                .is_none()
+                .is_err()
         );
         assert!(
             tokio::time::timeout(Duration::from_millis(50), listener.accept())
@@ -493,6 +764,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_rci_token_file_on_wire_rotation_legacy_and_denial() {
+        let access = Access::default();
         let dir = token_test_dir("wire");
         let path = dir.join("token");
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -537,29 +809,34 @@ mod tests {
             );
         });
         assert_eq!(
-            fetch_rci_get_with_token_file(addr, "/rci/show/version", &path)
+            access
+                .get(addr, "/rci/show/version", &path, false)
                 .await
+                .ok()
                 .as_deref(),
             Some("{}")
         );
         tokio::fs::write(&path, "fake-token-one\r\n").await.unwrap();
         assert_eq!(
-            fetch_rci_get_with_token_file(addr, "/rci/show/version", &path)
+            access
+                .get(addr, "/rci/show/version", &path, false)
                 .await
+                .ok()
                 .as_deref(),
             Some("{}")
         );
         tokio::fs::write(&path, "fake-token-two\n").await.unwrap();
         assert_eq!(
-            fetch_rci_get_with_token_file(addr, "/rci/show/ip/hotspot", &path)
+            access
+                .get(addr, "/rci/show/ip/hotspot", &path, false)
                 .await
+                .ok()
                 .as_deref(),
             Some("{}")
         );
         assert!(
-            fetch_rci_get_with_token_file(addr, "/rci/show/interface", &path)
-                .await
-                .is_none()
+            access.get(addr, "/rci/show/interface", &path, false).await
+                == Err(RciError::AccessDenied)
         );
         server.await.unwrap();
         tokio::fs::remove_dir_all(dir).await.unwrap();
@@ -724,9 +1001,124 @@ mod tests {
             .expect("chunked response");
         assert_eq!(parse_rci_interfaces_json(&raw2), vec!["Bridge0"]);
 
-        let raw3 = fetch_rci_get_from(addr, "/rci/show/huge", None).await;
-        assert!(raw3.is_none());
+        let raw3 = fetch_rci_get_from(addr, POLICY_PATH, None).await;
+        assert!(raw3.is_err());
 
         server.await.unwrap();
+    }
+    #[test]
+    fn catalog_is_strict_and_does_not_confuse_empty_with_unavailable() {
+        let p=parse_policies(r#"{"Policy2":{"mark":"ffffaaa","description":"Office"},"Policy0":{"mark":"0xffffaab","description":"Office"}}"#).unwrap();
+        assert_eq!((p[0].id.as_str(), p[1].mark), ("Policy0", 0x0ffffaaa));
+        assert!(parse_policies("{}").unwrap().is_empty());
+        for raw in [
+            r#"{"Policy1":{"mark":"0"}}"#,
+            r#"{"Policy1":{"mark":"20000000"}}"#,
+            r#"{"Policy":{"mark":"1"}}"#,
+            r#"{"Policy1":{"mark":"1"},"Policy1":{"mark":"2"}}"#,
+            r#"{"Policy1":{"mark":"1"},"Policy2":{"mark":"00001"}}"#,
+            r#"{"Policy1":{"mark":"zz"}}"#,
+            "[]",
+            "null",
+            "{",
+            r#"{"status":"error"}"#,
+        ] {
+            assert_eq!(parse_policies(raw), Err(RciError::InvalidResponse));
+        }
+        let h = parse_policy_hosts(
+            r#"{"host":[{"access":"deny","policy":"Policy2","mac":"AA:BB:CC:DD:EE:FF"}]}"#,
+        )
+        .unwrap();
+        assert!(h[0].denied);
+        assert_eq!(h[0].policy, "Policy2");
+        assert!(parse_policy_hosts(r#"{"host":[{"access":"deny","mac":"invalid"}]}"#).is_err());
+        assert!(parse_policy_hosts("{}").is_err());
+        assert!(
+            parse_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n{}", 1024).is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn policy_auth_stays_paused_until_manual_check_or_rotation() {
+        let access = Access::default();
+        let dir = token_test_dir("pause");
+        let file = dir.join("token");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for code in [401, 403, 200, 302] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 512];
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(buf[..n].starts_with(b"GET /rci/show/ip/policy "));
+                socket
+                    .write_all(
+                        format!("HTTP/1.1 {code} Test\r\nContent-Length: 2\r\n\r\n{{}}").as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            let _silent = listener.accept().await.unwrap();
+            tokio::time::sleep(RCI_TIMEOUT + Duration::from_millis(100)).await;
+        });
+        assert_eq!(
+            access.get(addr, POLICY_PATH, &file, false).await,
+            Err(RciError::TokenRequired)
+        );
+        assert_eq!(
+            access.get(addr, HOTSPOT_PATH, &file, false).await,
+            Err(RciError::TokenRequired)
+        );
+        std::fs::write(&file, "fixture").unwrap();
+        assert_eq!(
+            access.get(addr, POLICY_PATH, &file, false).await,
+            Err(RciError::AccessDenied)
+        );
+        assert_eq!(
+            access.get(addr, HOTSPOT_PATH, &file, false).await,
+            Err(RciError::AccessDenied)
+        );
+        assert_eq!(
+            access.get(addr, POLICY_PATH, &file, true).await.unwrap(),
+            "{}"
+        );
+        assert_eq!(
+            access
+                .get(addr, "/rci/show/version\r\n", &file, false)
+                .await,
+            Err(RciError::InvalidResponse)
+        );
+        assert_eq!(
+            access.get(addr, POLICY_PATH, &file, false).await,
+            Err(RciError::InvalidResponse)
+        );
+        assert_eq!(
+            access.get(addr, POLICY_PATH, &file, false).await,
+            Err(RciError::Unavailable)
+        );
+        server.await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn token_setup_uses_private_atomic_files() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(generated_token(" value: \n sample\n"), Some("sample"));
+        assert_eq!(generated_token("value: sample\n"), Some("sample"));
+        assert!(generated_token("error").is_none());
+        let root = token_test_dir("save");
+        let dir = root.join("private");
+        save_token(&dir, "first").unwrap();
+        save_token(&dir, "second").unwrap();
+        let file = dir.join("token");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "second");
+        for (path, mode) in [(&dir, 0o700), (&file, 0o600)] {
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
