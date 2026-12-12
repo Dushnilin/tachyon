@@ -458,8 +458,7 @@ fn split_excluded_client_entries(items: &[String]) -> (Vec<String>, Vec<String>,
         if tok.is_empty() {
             continue;
         }
-        if crate::store::is_mac_address(tok) {
-            let mac = tok.to_ascii_lowercase();
+        if let Some(mac) = crate::store::normalize_mac_address(tok) {
             if !macs.contains(&mac) {
                 macs.push(mac);
             }

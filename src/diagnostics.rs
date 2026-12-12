@@ -7405,6 +7405,7 @@ fn explain_route_with_mac_table(
             geoip_mode: sec.geoip_mode.clone(),
             geosite_codes: sec.geosite_codes.clone(),
             client_ips: sec.source_ip_cidr.clone(),
+            source_macs: sec.source_macs.clone(),
             ports: sec.ports.clone(),
             source_ports: sec.source_ports.clone(),
             dscp: sec.dscp.clone(),
@@ -10831,6 +10832,7 @@ pub fn trace_rules_two_mode(store: &RouterStoreData, payload: &Value) -> Value {
             geoip_codes: sec.geoip_codes.clone(),
             geosite_codes: sec.geosite_codes.clone(),
             client_ips: sec.source_ip_cidr.clone(),
+            source_macs: sec.source_macs.clone(),
             ports: sec.ports.clone(),
             ..Default::default()
         };

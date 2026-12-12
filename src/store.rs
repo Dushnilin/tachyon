@@ -7840,23 +7840,11 @@ impl RouterStoreData {
                         expression: b.opt("expression").unwrap_or("").to_string(),
                         invert: b.opt("invert").is_some_and(parse_bool),
                         fully_routed_ips: b.clean_tokens(&["fully_routed_ips"]),
-                        source_macs: {
-                            let mut macs: Vec<String> = b
-                                .clean_tokens(&["source_macs"])
-                                .into_iter()
-                                .filter(|t| is_mac_address(t))
-                                .map(|t| t.to_ascii_lowercase())
-                                .collect();
-                            for t in &client_ip_tokens {
-                                if is_mac_address(t) {
-                                    let m = t.to_ascii_lowercase();
-                                    if !macs.contains(&m) {
-                                        macs.push(m);
-                                    }
-                                }
-                            }
-                            macs
-                        },
+                        source_macs: collect_normalized_macs(
+                            b.clean_tokens(&["source_macs"])
+                                .iter()
+                                .chain(client_ip_tokens.iter()),
+                        ),
                         source_hostnames: b.clean_tokens(&["source_hostnames", "source_hostname"]),
                         source_inbounds: b.csv_list("source_inbounds"),
                         override_address: b
@@ -8766,6 +8754,8 @@ impl RouterStoreData {
                         })
                         .unwrap_or_default();
 
+                    let source_ip_tokens = b.clean_tokens(&["source_ip_cidr"]);
+
                     self.sections.push(RoutingSection {
                         id: b.name.clone(),
                         enabled: b.opt("enabled").is_none_or(parse_bool),
@@ -8929,10 +8919,10 @@ impl RouterStoreData {
                             }
                         },
                         global_rules: b.list("global_rules"),
-                        source_ip_cidr: b
-                            .clean_tokens(&["source_ip_cidr"])
-                            .into_iter()
+                        source_ip_cidr: source_ip_tokens
+                            .iter()
                             .filter(|t| !is_mac_address(t))
+                            .cloned()
                             .collect(),
                         fully_routed_ips: {
                             let l = b.clean_tokens(&["fully_routed_ips"]);
@@ -9237,12 +9227,11 @@ impl RouterStoreData {
                             .unwrap_or("")
                             .to_string(),
                         ipv6_support: b.opt("ipv6_support").unwrap_or("").trim().to_string(),
-                        source_macs: b
-                            .clean_tokens(&["source_macs", "source_mac_address"])
-                            .into_iter()
-                            .filter(|t| is_mac_address(t))
-                            .map(|t| t.to_ascii_lowercase())
-                            .collect(),
+                        source_macs: collect_normalized_macs(
+                            b.clean_tokens(&["source_macs", "source_mac_address"])
+                                .iter()
+                                .chain(source_ip_tokens.iter()),
+                        ),
                         source_hostnames: b.clean_tokens(&["source_hostnames", "source_hostname"]),
                         override_address: b
                             .opt("override_address")
@@ -11914,16 +11903,52 @@ where
     out
 }
 
-pub fn is_mac_address(s: &str) -> bool {
-    let t = s.trim();
+fn valid_mac_separator(t: &str) -> Option<char> {
+    if t.len() != 17 {
+        return None;
+    }
+    let sep = match t.as_bytes()[2] {
+        b':' => ':',
+        b'-' => '-',
+        _ => return None,
+    };
     let mut count = 0usize;
-    for part in t.split(':') {
+    for part in t.split(sep) {
         if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return false;
+            return None;
         }
         count += 1;
     }
-    count == 6
+    (count == 6).then_some(sep)
+}
+
+pub fn normalize_mac_address(s: &str) -> Option<String> {
+    let t = s.trim();
+    let sep = valid_mac_separator(t)?;
+    let mut lower = t.to_ascii_lowercase();
+    if sep == '-' {
+        lower = lower.replace('-', ":");
+    }
+    Some(lower)
+}
+
+pub(crate) fn collect_normalized_macs<'a, I>(tokens: I) -> Vec<String>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let mut macs = Vec::new();
+    for t in tokens {
+        if let Some(m) = normalize_mac_address(t)
+            && !macs.contains(&m)
+        {
+            macs.push(m);
+        }
+    }
+    macs
+}
+
+pub fn is_mac_address(s: &str) -> bool {
+    valid_mac_separator(s.trim()).is_some()
 }
 
 fn strip_uci_inline_comment(line: &str) -> &str {
@@ -21266,5 +21291,62 @@ config urltest 'legacy_auto'
         assert!(final_export["cond_ips"].get("user_subnets").is_none());
         assert!(final_export["sec_vpn"].get("ip_cidr").is_none());
         assert!(final_export["sec_vpn"].get("user_subnets").is_none());
+    }
+
+    #[test]
+    fn test_routing_section_mac_in_source_ip_cidr_survives_uci_and_json_roundtrip() {
+        let mut store = RouterStoreData::default();
+        let initial = serde_json::json!({
+            "sec_tv": {
+                ".type": "section",
+                ".name": "sec_tv",
+                ".index": 0,
+                "label": "TV",
+                "enabled": "1",
+                "action": "connection",
+                "source_ip_cidr": ["192.168.1.50", "aa:bb:cc:dd:ee:ff", "11-22-33-44-55-66"]
+            }
+        });
+        store.import_from_json_sections(initial.as_object().unwrap());
+
+        let sec = store
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_tv")
+            .expect("sec_tv");
+        assert_eq!(sec.source_ip_cidr, vec!["192.168.1.50".to_string()]);
+        assert_eq!(
+            sec.source_macs,
+            vec![
+                "aa:bb:cc:dd:ee:ff".to_string(),
+                "11:22:33:44:55:66".to_string()
+            ]
+        );
+
+        let exported = sync_store_to_json_sections(&store, Some(&initial));
+        assert_eq!(
+            exported["sec_tv"]["source_ip_cidr"],
+            serde_json::json!(["192.168.1.50"])
+        );
+        assert_eq!(
+            exported["sec_tv"]["source_macs"],
+            serde_json::json!(["aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"])
+        );
+
+        let mut store_reimported = RouterStoreData::default();
+        store_reimported.import_from_json_sections(exported.as_object().unwrap());
+        let sec2 = store_reimported
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_tv")
+            .expect("sec_tv after roundtrip");
+        assert_eq!(sec2.source_ip_cidr, vec!["192.168.1.50".to_string()]);
+        assert_eq!(
+            sec2.source_macs,
+            vec![
+                "aa:bb:cc:dd:ee:ff".to_string(),
+                "11:22:33:44:55:66".to_string()
+            ]
+        );
     }
 }

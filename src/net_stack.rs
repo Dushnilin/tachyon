@@ -532,12 +532,11 @@ fn push_selective_ip_unique(
     if t.is_empty() {
         return;
     }
-    if crate::store::is_mac_address(t) {
-        if let Some(ref mut m) = macs {
-            let low = t.to_ascii_lowercase();
-            if seen_macs.insert(low.clone()) {
-                m.push(low);
-            }
+    if let Some(low) = crate::store::normalize_mac_address(t) {
+        if let Some(ref mut m) = macs
+            && seen_macs.insert(low.clone())
+        {
+            m.push(low);
         }
         return;
     }
@@ -978,7 +977,9 @@ pub(crate) fn collect_direct_bypass_dst_cidrs(
         let act = sec.action.trim().to_ascii_lowercase();
         let ctype = sec.connection_type.trim().to_ascii_lowercase();
         let is_direct = matches!(act.as_str(), "direct" | "bypass") || ctype == "direct";
-        let is_global_scope = sec.fully_routed_ips.is_empty() && sec.source_ip_cidr.is_empty();
+        let is_global_scope = sec.fully_routed_ips.is_empty()
+            && sec.source_ip_cidr.is_empty()
+            && sec.source_macs.is_empty();
 
         if !is_direct {
             if matches!(act.as_str(), "hosts" | "dns") || matches!(ctype.as_str(), "hosts" | "dns")
@@ -1121,18 +1122,12 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
                 }
             }
         }
-        for tok in &sec.fully_routed_ips {
-            push_selective_ip_unique(
-                &mut out.src_v4,
-                &mut out.src_v6,
-                Some(&mut out.src_macs),
-                &mut seen_src_v4,
-                &mut seen_src_v6,
-                &mut seen_src_macs,
-                tok,
-            );
-        }
-        for tok in &sec.source_ip_cidr {
+        for tok in sec
+            .fully_routed_ips
+            .iter()
+            .chain(sec.source_ip_cidr.iter())
+            .chain(sec.source_macs.iter())
+        {
             push_selective_ip_unique(
                 &mut out.src_v4,
                 &mut out.src_v6,
@@ -1550,12 +1545,8 @@ fn append_client_exclusion_returns(out: &mut String, excluded_ips: &[String]) {
             let _ = writeln!(out, "        ip saddr {tok} return");
         } else if tok.parse::<std::net::Ipv6Addr>().is_ok() {
             let _ = writeln!(out, "        ip6 saddr {tok} return");
-        } else if crate::store::is_mac_address(tok) {
-            let _ = writeln!(
-                out,
-                "        ether saddr {} return",
-                tok.to_ascii_lowercase()
-            );
+        } else if let Some(mac) = crate::store::normalize_mac_address(tok) {
+            let _ = writeln!(out, "        ether saddr {mac} return");
         }
     }
 }
@@ -1593,11 +1584,10 @@ fn append_ebpf_frag_client_exclusion_returns(out: &mut String, excluded_ips: &[S
                 out,
                 "        ip6 saddr {tok} meta mark set meta mark & 0x5fffffff return"
             );
-        } else if crate::store::is_mac_address(tok) {
+        } else if let Some(mac) = crate::store::normalize_mac_address(tok) {
             let _ = writeln!(
                 out,
-                "        ether saddr {} meta mark set meta mark & 0x5fffffff return",
-                tok.to_ascii_lowercase()
+                "        ether saddr {mac} meta mark set meta mark & 0x5fffffff return",
             );
         }
     }
@@ -1659,8 +1649,7 @@ fn append_excluded_dns_redirects(
                 out,
                 "        ip6 saddr {tok} fib daddr type local udp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
             );
-        } else if crate::store::is_mac_address(tok) {
-            let mac = tok.to_ascii_lowercase();
+        } else if let Some(mac) = crate::store::normalize_mac_address(tok) {
             let _ = writeln!(
                 out,
                 "        ether saddr {mac} fib daddr type local tcp dport 53 redirect to :{excl_port} comment \"tachyon-excluded-dns-bypass\""
@@ -1731,8 +1720,7 @@ fn append_game_console_udp_returns(
                     "        ip6 saddr {tok} meta l4proto udp return comment \"tachyon-game-console-udp\""
                 );
             }
-        } else if crate::store::is_mac_address(tok) {
-            let mac = tok.to_ascii_lowercase();
+        } else if let Some(mac) = crate::store::normalize_mac_address(tok) {
             if store.settings.fakeip_enabled {
                 let _ = writeln!(
                     out,
@@ -2812,8 +2800,7 @@ pub(crate) fn parse_guest_device_buckets(
         if g.is_empty() {
             continue;
         }
-        if crate::store::is_mac_address(g) {
-            let mac = g.to_ascii_lowercase();
+        if let Some(mac) = crate::store::normalize_mac_address(g) {
             if !macs.contains(&mac) {
                 macs.push(mac);
             }
@@ -3197,11 +3184,10 @@ pub(crate) fn collect_parental_blocked_macs(store: &RouterStoreData) -> Vec<Stri
             prof.daily_quota_minutes > 0 && prof.used_minutes_today >= prof.daily_quota_minutes;
         if paused || quota_exhausted {
             for dev in &prof.device_ips {
-                if crate::store::is_mac_address(dev) {
-                    let mac = dev.trim().to_ascii_lowercase();
-                    if !blocked_macs.contains(&mac) {
-                        blocked_macs.push(mac);
-                    }
+                if let Some(mac) = crate::store::normalize_mac_address(dev)
+                    && !blocked_macs.contains(&mac)
+                {
+                    blocked_macs.push(mac);
                 }
             }
         }
@@ -3221,11 +3207,11 @@ pub(crate) fn collect_bypass_macs(store: &RouterStoreData, blocked_macs: &[Strin
             && (matches!(s.action.as_str(), "direct" | "bypass") || s.connection_type == "direct")
     }) {
         for dev in &sec.fully_routed_ips {
-            if crate::store::is_mac_address(dev) {
-                let mac = dev.trim().to_ascii_lowercase();
-                if !blocked_macs.contains(&mac) && !bypass_macs.contains(&mac) {
-                    bypass_macs.push(mac);
-                }
+            if let Some(mac) = crate::store::normalize_mac_address(dev)
+                && !blocked_macs.contains(&mac)
+                && !bypass_macs.contains(&mac)
+            {
+                bypass_macs.push(mac);
             }
         }
     }
@@ -10609,12 +10595,23 @@ pub(crate) fn build_ebpf_policy_json(
             }));
         }
     }
-    for ip in targets.src_v4.into_iter().chain(targets.src_v6) {
-        if !ip.contains('-') {
+    let mut seen_proxy_clients = std::collections::HashSet::new();
+    for ip in targets.src_v4.iter().chain(targets.src_v6.iter()) {
+        if !ip.contains('-') && seen_proxy_clients.insert(ip.clone()) {
             clients.push(serde_json::json!({
                 "cidr": ip,
                 "action": "proxy"
             }));
+        }
+    }
+    if !targets.src_macs.is_empty() {
+        for ip in crate::config_gen::resolve_device_targets_to_cidrs(&targets.src_macs) {
+            if (ipv6_active || !ip.contains(':')) && seen_proxy_clients.insert(ip.clone()) {
+                clients.push(serde_json::json!({
+                    "cidr": ip,
+                    "action": "proxy"
+                }));
+            }
         }
     }
 
@@ -15141,5 +15138,54 @@ fe80::/64 dev br0 proto kernel metric 256
         let tun_guard = compile_tun_guard_ruleset_with_wan6(&store, true, &[])
             .expect("tun guard must be emitted when excluded_ips + fakeip are active");
         assert!(tun_guard.contains("redirect to :1604 comment \"tachyon-excluded-dns-bypass\""));
+    }
+
+    #[test]
+    fn test_selective_tproxy_and_direct_scope_honor_section_source_macs() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.routing_strategy = "split".into();
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+        store.sections.clear();
+        store.sections.push(crate::store::RoutingSection {
+            id: "DirectMac".into(),
+            enabled: true,
+            action: "direct".into(),
+            connection_type: "direct".into(),
+            user_subnets: vec!["203.0.113.44/32".into()],
+            source_macs: vec!["11:22:33:44:55:66".into()],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "ProxyMac".into(),
+            enabled: true,
+            action: "proxy".into(),
+            connection_type: "proxy".into(),
+            user_domains: vec!["scoped.example".into()],
+            source_macs: vec!["AA-BB-CC-DD-EE-FF".into()],
+            ..Default::default()
+        });
+
+        let nft = compile_nftables_ruleset(&store);
+        assert!(
+            nft.contains("ether saddr aa:bb:cc:dd:ee:ff"),
+            "selective TProxy must match normalized section source_macs: {nft}"
+        );
+        assert!(
+            !nft.contains("203.0.113.44"),
+            "MAC-scoped direct section must not promote dst CIDRs to global bypass: {nft}"
+        );
+
+        store.settings.excluded_ips = vec!["AA-BB-CC-11-22-33".into()];
+        let nft_excl = compile_nftables_ruleset(&store);
+        assert!(
+            nft_excl.contains("ether saddr aa:bb:cc:11:22:33 return"),
+            "hyphenated MAC in excluded_ips must normalize to colons for nftables: {nft_excl}"
+        );
+        assert!(
+            !nft_excl.contains("aa-bb-cc-11-22-33"),
+            "hyphenated MAC must never reach nftables output: {nft_excl}"
+        );
     }
 }

@@ -8246,6 +8246,18 @@ function unsetIfPresent(section_id, key) {
   }
 }
 
+function normalizeLocalMacToken(raw) {
+  const trimmed = `${raw || ''}`.trim();
+  if (/^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(trimmed)) {
+    return trimmed.toLowerCase().replace(/-/g, ':');
+  }
+  return null;
+}
+
+function normalizeDeviceMatchToken(raw) {
+  return normalizeLocalMacToken(raw) || `${raw || ''}`.trim();
+}
+
 function makeDeviceOptionsExclusive(firstOption, secondOption) {
   let changing = false;
   const firstWidgets = {};
@@ -8256,7 +8268,9 @@ function makeDeviceOptionsExclusive(firstOption, secondOption) {
       return;
     }
 
-    const selected = new Set(normalizeOptionValues(value));
+    const selected = new Set(
+      normalizeOptionValues(value).map(normalizeDeviceMatchToken),
+    );
     if (!selected.size) {
       return;
     }
@@ -8267,7 +8281,9 @@ function makeDeviceOptionsExclusive(firstOption, secondOption) {
     }
 
     const current = normalizeOptionValues(widget.getValue());
-    const filtered = current.filter((item) => !selected.has(item));
+    const filtered = current.filter(
+      (item) => !selected.has(normalizeDeviceMatchToken(item)),
+    );
     if (stringArraysEqual(current, filtered)) {
       return;
     }
@@ -9885,6 +9901,8 @@ function addDynamicConditionField(section, config) {
 }
 
 function addLocalDeviceSubnetDynamicField(section, config) {
+  const macKey =
+    config.macKey || (config.key === 'source_ip_cidr' ? 'source_macs' : null);
   const o = section.taboption(
     'conditions',
     form.DynamicList,
@@ -9903,23 +9921,82 @@ function addLocalDeviceSubnetDynamicField(section, config) {
     const validation = main.validateSubnet(value);
     return validation.valid ? true : validation.message;
   };
-  o.load = function (section_id) {
-    const values = getConfigListValues(section_id, config.key);
+  const readKeyOrLegacy = (section_id, key) => {
+    const values = getConfigListValues(section_id, key);
     if (values.length) {
       return values;
     }
 
     const legacyText = getSectionOrLinkedConditionOption(
       section_id,
-      `${config.key}_text`,
+      `${key}_text`,
     );
     return legacyText ? main.parseValueList(legacyText) : [];
+  };
+  o.load = function (section_id) {
+    const primaryValues = readKeyOrLegacy(section_id, config.key);
+    if (!macKey) {
+      return primaryValues;
+    }
+
+    const macValues = readKeyOrLegacy(section_id, macKey);
+    const merged = [];
+    const seen = new Set();
+    const pushToken = (raw) => {
+      const mac = normalizeLocalMacToken(raw);
+      const token = mac || `${raw || ''}`.trim();
+      if (token && !seen.has(token)) {
+        seen.add(token);
+        merged.push(token);
+      }
+    };
+    primaryValues.forEach(pushToken);
+    macValues.forEach(pushToken);
+    return merged;
   };
   o.cfgvalue = function (section_id) {
     return this.load(section_id);
   };
   o.write = function (section_id, value) {
-    writeListOption(section_id, config.key, value);
+    const rawValues = normalizeOptionValues(value);
+    if (macKey) {
+      const nonMacValues = [];
+      const macValues = [];
+      const seenIps = new Set();
+      const seenMacs = new Set();
+      rawValues.forEach((raw) => {
+        const mac = normalizeLocalMacToken(raw);
+        if (mac) {
+          if (!seenMacs.has(mac)) {
+            seenMacs.add(mac);
+            macValues.push(mac);
+          }
+        } else {
+          const clean = `${raw || ''}`.trim();
+          if (clean && !seenIps.has(clean)) {
+            seenIps.add(clean);
+            nonMacValues.push(clean);
+          }
+        }
+      });
+      writeListOption(section_id, config.key, nonMacValues);
+      writeListOption(section_id, macKey, macValues);
+      unsetIfPresent(section_id, `${macKey}_text`);
+      unsetIfPresent(section_id, `${macKey}_text_mode`);
+      syncLinkedConditionOption(section_id, `${macKey}_text`, null);
+      syncLinkedConditionOption(section_id, `${macKey}_text_mode`, null);
+    } else {
+      const normalizedValues = [];
+      const seenValues = new Set();
+      rawValues.forEach((raw) => {
+        const token = normalizeDeviceMatchToken(raw);
+        if (token && !seenValues.has(token)) {
+          seenValues.add(token);
+          normalizedValues.push(token);
+        }
+      });
+      writeListOption(section_id, config.key, normalizedValues);
+    }
     unsetIfPresent(section_id, `${config.key}_text`);
     unsetIfPresent(section_id, `${config.key}_text_mode`);
     syncLinkedConditionOption(section_id, `${config.key}_text`, null);
@@ -9932,6 +10009,14 @@ function addLocalDeviceSubnetDynamicField(section, config) {
     syncLinkedConditionOption(section_id, config.key, null);
     syncLinkedConditionOption(section_id, `${config.key}_text`, null);
     syncLinkedConditionOption(section_id, `${config.key}_text_mode`, null);
+    if (macKey) {
+      unsetIfPresent(section_id, macKey);
+      unsetIfPresent(section_id, `${macKey}_text`);
+      unsetIfPresent(section_id, `${macKey}_text_mode`);
+      syncLinkedConditionOption(section_id, macKey, null);
+      syncLinkedConditionOption(section_id, `${macKey}_text`, null);
+      syncLinkedConditionOption(section_id, `${macKey}_text_mode`, null);
+    }
   };
   o.renderWidget = function (section_id, _option_index, cfgvalue) {
     return localDevices.createLocalDeviceDynamicListWidget(
