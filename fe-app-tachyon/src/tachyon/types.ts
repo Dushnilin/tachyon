@@ -970,12 +970,16 @@ export namespace Tachyon {
     public_host_resolved: -1 | 0 | 1;
     public_host_public: -1 | 0 | 1;
     public_host_matches_wan: -1 | 0 | 1;
+    public_host_local?: 0 | 1;
   }
 
   export interface InboundsCheckResult {
     enabled_count: number;
     config_path: string;
     wan_ip: string;
+    lan_ip?: string;
+    external_ip?: string;
+    ddns_domain?: string;
     wan_ipv6?: string;
     wan_public: 0 | 1;
     wan_ipv6_public?: 0 | 1;

@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 14:09+0300\n"
-"PO-Revision-Date: 2026-12-12 14:09+0300\n"
+"POT-Creation-Date: 2026-12-12 15:57+0300\n"
+"PO-Revision-Date: 2026-12-12 15:57+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -13907,6 +13907,9 @@ msgstr "атомарная группа (?>...)"
 msgid "back-reference"
 msgstr "обратная ссылка"
 
+msgid "behind ISP NAT"
+msgstr "за NAT провайдера"
+
 msgid "chars"
 msgstr "симв."
 
@@ -14161,6 +14164,9 @@ msgstr "лимит"
 
 msgid "local"
 msgstr "локально"
+
+msgid "local / behind NAT"
+msgstr "локальный / за NAT"
 
 msgid "lookahead (?=...)"
 msgstr "опережающая проверка (?=...)"
