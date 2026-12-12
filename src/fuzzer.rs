@@ -5925,6 +5925,8 @@ pub fn build_inspect_audit_cli_args(
                 &[
                     "discord.com",
                     "discord.gg",
+                    "gateway.discord.gg",
+                    "cdn.discordapp.com",
                     "discord.media",
                     "discordapp.com",
                 ],

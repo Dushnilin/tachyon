@@ -680,6 +680,9 @@ describe('renderStrategyFuzzerModal', () => {
           summary: {
             os: 'linux-aarch64',
             raw_sockets: true,
+            routing_mark: '0x40000000',
+            direct_mark_ok: true,
+            egress_src_ip: '10.121.160.41',
             desync_verdict: 'confirmed_100',
             verdict_summary: 'confirmed 2/2',
             total_targets: 2,
@@ -763,6 +766,13 @@ describe('renderStrategyFuzzerModal', () => {
     expect(htmlDump).toContain('multidisorder7:badseq-badack-badsum');
     expect(htmlDump).toContain('youtubei.googleapis.com');
     expect(htmlDump).toContain('VLESS + REALITY + Vision');
+    expect(htmlDump).toContain('Direct WAN path');
+    expect(htmlDump).toContain('10.121.160.41');
+    expect(htmlDump).toContain('SO_MARK 0x40000000');
+    expect(htmlDump).toContain('tachyon-inspector-table-wrap');
+    expect(htmlDump).toContain('table-layout: fixed');
+    expect(htmlDump).toContain('Solved (desync)');
+    expect(htmlDump).toContain('SNI silent drop / timeout');
 
     const applyBtn = modalEl
       .querySelectorAll('button')
