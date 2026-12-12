@@ -47,7 +47,9 @@ fn classifier(mangle: &str, v6: bool) -> Result<(usize, std::collections::BTreeS
                 ),
                 "NDM classifier {name} does not save full policy marks"
             );
-            marks.insert(mark);
+            if mark != 0 {
+                marks.insert(mark);
+            }
             continue;
         }
         if let Some((selector, value)) = rule
@@ -58,7 +60,6 @@ fn classifier(mangle: &str, v6: bool) -> Result<(usize, std::collections::BTreeS
                 .unwrap_or(value)
                 .strip_prefix("0x")
             && let Ok(mark) = u32::from_str_radix(hex, 16)
-            && mark != 0
         {
             previous = Some((selector, mark));
         } else {
@@ -329,7 +330,7 @@ async fn check_kernel(store: &RouterStoreData, stale: Option<&Scope>, verify: bo
             let live = listing(&bin, "mangle").await?;
             if !empty_selection(store) {
                 let (_, marks) = classifier(&live, v6).map_err(|e| {
-                    if s.lang.trim().eq_ignore_ascii_case("ru") {
+                    if s.keenetic_ru() {
                         e.context(format!("Проверьте цепочку {} в {stem}tables. Keenetic не присваивает метки политик или не сохраняет их в conntrack.", anchor(v6)))
                     } else { e }
                 })?;
@@ -454,10 +455,13 @@ pub(super) async fn apply_selected(store: &RouterStoreData) -> Result<()> {
     )
     .await?;
     if let Err(err) = Box::pin(install(&out)).await {
-        if let Some(previous) = keenetic_policy::rollback_scope().await
-            && check_kernel(store, Some(&previous), false).await.is_ok()
-        {
+        if let Some(previous) = keenetic_policy::rollback_scope().await {
+            // rollback_scope already validated the marks against a fresh
+            // catalog. A clientless policy has no corresponding MARK rule.
             out.settings.keenetic_scope = Some(previous);
+            if check_kernel(&out, None, false).await.is_err() {
+                return Err(err);
+            }
             if let Err(rollback) = Box::pin(install(&out)).await {
                 anyhow::bail!("{err:#}. Failed to restore previous policy bindings: {rollback:#}");
             }
@@ -600,6 +604,8 @@ mod tests {
             let (pos, marks) = classifier(&empty, v6).unwrap();
             assert_eq!(pos, 2);
             assert!(marks.is_empty());
+            let reset = format!("-N {name}\n{}", ndm(v6).replace("0xffffaaa", "0x0"));
+            assert!(classifier(&reset, v6).unwrap().1.is_empty());
             for rule in [
                 "-j MARK --set-mark 0x1",
                 "-j MARK --set-xmark 0x1/0xff",

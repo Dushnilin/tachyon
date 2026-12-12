@@ -20,16 +20,20 @@ pub struct Scope {
 }
 
 impl GlobalSettings {
+    pub(crate) fn keenetic_ru(&self) -> bool {
+        self.lang
+            .trim()
+            .split(['-', '_'])
+            .next()
+            .is_some_and(|lang| lang.eq_ignore_ascii_case("ru"))
+    }
+
     pub(crate) fn policy_text(&self, ru: &'static str, en: &'static str) -> &'static str {
-        if self.lang.trim().eq_ignore_ascii_case("ru") {
-            ru
-        } else {
-            en
-        }
+        if self.keenetic_ru() { ru } else { en }
     }
 
     fn rci_error(&self, err: RciError) -> anyhow::Error {
-        anyhow::anyhow!(err.message(self.lang.trim().eq_ignore_ascii_case("ru")))
+        anyhow::anyhow!(err.message(self.keenetic_ru()))
     }
 
     pub fn selected_policies(&self) -> bool {
@@ -352,20 +356,20 @@ fn known_guard_scope(
     d: &Discovery,
     disabled: &BTreeSet<String>,
 ) -> Option<Scope> {
-    if d.ready && d.error.is_none() {
+    // A previous diagnostic read may predate a new selection. Missing IDs
+    // only count as known after a successful refresh recorded their removal.
+    let catalog_covers_selection = d.ready
+        && s.keenetic_policy_ids
+            .iter()
+            .all(|id| disabled.contains(id) || d.catalog.iter().any(|p| &p.id == id));
+    if catalog_covers_selection && d.error.is_none() {
         return Some(resolve(s, &d.catalog, disabled, &d.denied));
     }
     s.keenetic_scope
         .as_ref()
         .or(d.applied.as_ref())
         .and_then(|scope| cached_scope(s, scope, disabled))
-        .or_else(|| {
-            if !d.ready {
-                return None;
-            }
-            let known = resolve(s, &d.catalog, disabled, &d.denied);
-            cached_scope(s, &known, disabled)
-        })
+        .or_else(|| catalog_covers_selection.then(|| resolve(s, &d.catalog, disabled, &d.denied)))
 }
 
 pub async fn guard_scope(s: &GlobalSettings) -> Option<Scope> {
@@ -567,6 +571,10 @@ mod tests {
         let disabled = BTreeSet::new();
         assert_eq!(known_guard_scope(&s, &d, &disabled), None);
         d.ready = true;
+        d.catalog = rci::parse_policies(r#"{"Policy1":{"mark":"ffffaab"}}"#).unwrap();
+        assert_eq!(known_guard_scope(&s, &d, &disabled), None);
+        d.catalog = rci::parse_policies(r#"{"Policy2":{"mark":""}}"#).unwrap();
+        assert_eq!(known_guard_scope(&s, &d, &disabled), Some(Scope::default()));
         d.catalog = rci::parse_policies(r#"{"Policy2":{"mark":"ffffaaa"}}"#).unwrap();
         let known = known_guard_scope(&s, &d, &disabled).unwrap();
         assert_eq!(known.bindings["Policy2"], 0xffffaaa);
@@ -580,6 +588,7 @@ mod tests {
             0xffffaab
         );
         d.catalog.clear();
+        let disabled = ["Policy2".to_owned()].into();
         assert!(
             known_guard_scope(&s, &d, &disabled)
                 .unwrap()
@@ -620,7 +629,7 @@ mod tests {
                 .unwrap_err()
                 .to_string()
         };
-        d.settings.lang = "ru".into();
+        d.settings.lang = "ru-RU".into();
         assert!(error(&d).contains("Выберите"));
         assert!(
             d.settings

@@ -198,6 +198,8 @@ describe('Keenetic policy editor', () => {
     await change(boxes()[1], false);
     await option.parse();
     expect(values.keenetic_policy_ids).toEqual(['VPN']);
+    await change(boxes()[0], false);
+    await expect(option.parse()).rejects.toThrow(/at least one/);
   });
 
   it('saves checkbox-only changes and preserves unsaved selections through rename and refresh', async () => {

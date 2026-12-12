@@ -4376,7 +4376,8 @@ function createKeeneticPoliciesOption(section, capabilities) {
         const selected = mode.value === 'selected';
         if (selected) {
           if (!ready) throw new TypeError(status.textContent || unavailable);
-          if (!chosen.size || [...chosen].some((key) => blocked.has(key)))
+          if (!chosen.size) throw new TypeError(selectOne);
+          if ([...chosen].some((key) => blocked.has(key)))
             throw new TypeError(status.textContent || selectOne);
         }
         const stored = storedIds();

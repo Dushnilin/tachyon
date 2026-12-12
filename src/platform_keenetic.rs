@@ -384,9 +384,7 @@ impl RciError {
             (Self::InvalidTokenFile, true) => {
                 "Не удалось прочитать токен RCI. Проверьте файл и его права."
             }
-            (Self::Unavailable, true) => {
-                "Служба RCI Keenetic недоступна. Повторите попытку через 30 секунд."
-            }
+            (Self::Unavailable, true) => "Служба RCI Keenetic недоступна. Повторите попытку позже.",
             (Self::InvalidResponse, true) => "Keenetic вернул некорректный ответ RCI.",
             (Self::TokenRequired, false) => {
                 "Keenetic RCI requires a token. Run tachyon keenetic-token on the router."
@@ -397,7 +395,7 @@ impl RciError {
             (Self::InvalidTokenFile, false) => {
                 "Cannot read the Keenetic RCI token. Check its file and permissions."
             }
-            (Self::Unavailable, false) => "Keenetic RCI is unavailable. Try again in 30 seconds.",
+            (Self::Unavailable, false) => "Keenetic RCI is unavailable. Try again later.",
             (Self::InvalidResponse, false) => "Invalid response from Keenetic RCI.",
         }
     }
@@ -452,6 +450,7 @@ pub fn parse_policies(raw: &str) -> Result<Vec<Policy>, RciError> {
                 let mark = match entry.mark {
                     None => 0,
                     Some(Mark::Number(n)) => n,
+                    Some(Mark::Hex(raw)) if raw.trim().is_empty() => 0,
                     Some(Mark::Hex(raw)) => {
                         let hex = raw
                             .strip_prefix("0x")
@@ -480,9 +479,14 @@ pub fn parse_policies(raw: &str) -> Result<Vec<Policy>, RciError> {
                     mark,
                 });
             }
-            list.sort_by_key(|p| {
-                p.id.strip_prefix("Policy")
-                    .and_then(|v| v.parse::<u32>().ok())
+            list.sort_by(|a, b| {
+                let number = |id: &str| {
+                    id.strip_prefix("Policy")
+                        .and_then(|v| v.parse::<u32>().ok())
+                };
+                number(&a.id)
+                    .cmp(&number(&b.id))
+                    .then_with(|| a.id.cmp(&b.id))
             });
             Ok(list)
         }
@@ -600,16 +604,20 @@ fn parse_policy_hosts(raw: &str) -> Result<Vec<KeeneticHostEntry>, RciError> {
     if v.get("status").is_some() || hosts.len() > RCI_MAX_HOTSPOT_ENTRIES {
         return Err(InvalidResponse);
     }
-    hosts
-        .iter()
-        .filter_map(parse_single_host_entry)
-        .map(|mut entry| {
-            if entry.denied {
-                entry.mac = crate::store::normalize_lladdr(&entry.mac).ok_or(InvalidResponse)?;
+    let mut entries = Vec::new();
+    for host in hosts {
+        let Some(mut entry) = parse_single_host_entry(host) else {
+            if non_empty_str(host, "access") == Some("deny") {
+                return Err(InvalidResponse);
             }
-            Ok(entry)
-        })
-        .collect()
+            continue;
+        };
+        if entry.denied {
+            entry.mac = crate::store::normalize_lladdr(&entry.mac).ok_or(InvalidResponse)?;
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 
 async fn fetch_rci_get_from(
@@ -820,11 +828,16 @@ pub fn setup_token(generate: bool) -> anyhow::Result<()> {
         let mut answer = String::new();
         input.read_line(&mut answer)?;
         anyhow::ensure!(answer.trim() == "YES", "Cancelled");
+        use std::os::unix::fs::MetadataExt;
         let path = std::env::var_os("PATH").unwrap_or_default();
         let ndmc = std::env::split_paths(&path)
+            .chain(["/bin", "/sbin", "/usr/bin", "/usr/sbin"].map(std::path::PathBuf::from))
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join("ndmc"))
-            .find(|bin| bin.is_file())
+            .find(|bin| {
+                bin.metadata()
+                    .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+            })
             .ok_or_else(|| anyhow::anyhow!("Cannot find ndmc in PATH"))?;
         let output = Command::new(ndmc)
             .args(["-c", "authentication token generate Tachyon"])
@@ -1196,6 +1209,7 @@ mod tests {
         assert!(h[0].denied);
         assert_eq!(h[0].policy, "Policy2");
         assert!(parse_policy_hosts(r#"{"host":[{"access":"deny","mac":"invalid"}]}"#).is_err());
+        assert!(parse_policy_hosts(r#"{"host":[{"access":"deny","mac":null}]}"#).is_err());
         assert!(parse_policy_hosts("{}").unwrap().is_empty());
         assert!(parse_policy_hosts(r#"{"status":"error","host":[]}"#).is_err());
         assert!(parse_policy_hosts(r#"{"host":{}}"#).is_err());
