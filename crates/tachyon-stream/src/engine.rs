@@ -20,7 +20,8 @@ use crate::metainfo::{
 use crate::net_mark::connect_tcp_host_marked;
 use crate::peer::{PeerCallbacks, run_peer_session};
 use crate::storage::{
-    CachePieceState, PieceStorage, ReaderLease, is_safe_disk_cache_path_with_mounts,
+    CachePieceState, GlobalCacheRegistry, PieceStorage, ReaderLease,
+    is_safe_disk_cache_path_with_mounts,
 };
 use crate::tracker::announce_tracker;
 
@@ -201,6 +202,8 @@ pub struct TorrentRuntime {
     meta_notify: Arc<Notify>,
     known_peers: StdMutex<HashSet<SocketAddr>>,
     connecting_peers: StdMutex<HashSet<SocketAddr>>,
+    peer_backoff_until: StdMutex<HashMap<SocketAddr, Instant>>,
+    peer_cursor: AtomicUsize,
     active_peers: Arc<AtomicUsize>,
     swarm_active: AtomicBool,
     last_activity_unix: AtomicUsize,
@@ -307,6 +310,7 @@ pub struct StreamEngine {
     data_dir: Option<PathBuf>,
     read_only: bool,
     settings: RwLock<StreamSettings>,
+    cache_registry: Arc<GlobalCacheRegistry>,
     global_peer_sem: StdMutex<Arc<Semaphore>>,
     torrents: RwLock<HashMap<String, Arc<TorrentRuntime>>>,
     viewed: RwLock<Vec<ViewedEntry>>,
@@ -366,6 +370,8 @@ impl StreamEngine {
                             meta_notify: Arc::new(Notify::new()),
                             known_peers: StdMutex::new(HashSet::new()),
                             connecting_peers: StdMutex::new(HashSet::new()),
+                            peer_backoff_until: StdMutex::new(HashMap::new()),
+                            peer_cursor: AtomicUsize::new(0),
                             active_peers: Arc::new(AtomicUsize::new(0)),
                             swarm_active: AtomicBool::new(false),
                             last_activity_unix: AtomicUsize::new(unix_secs_now()),
@@ -379,6 +385,7 @@ impl StreamEngine {
         }
 
         let sem = Arc::new(Semaphore::new(loaded_settings.max_total_peers));
+        let cache_registry = GlobalCacheRegistry::new(loaded_settings.cache_size_mb * 1024 * 1024);
         let (shutdown, _) = watch::channel(false);
 
         let engine = Arc::new(Self {
@@ -387,6 +394,7 @@ impl StreamEngine {
             data_dir,
             read_only,
             settings: RwLock::new(loaded_settings),
+            cache_registry,
             global_peer_sem: StdMutex::new(sem),
             torrents: RwLock::new(initial_torrents),
             viewed: RwLock::new(initial_viewed),
@@ -408,22 +416,40 @@ impl StreamEngine {
             loop {
                 tokio::select! {
                     _ = rx.changed() => break,
-                    _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => {}
                 }
                 let Some(eng) = weak.upgrade() else { break };
                 let timeout = eng.settings.read().await.disconnect_timeout_secs;
+                let mem_tight = eng
+                    .cache_registry
+                    .mem_available_bytes()
+                    .is_some_and(|avail| avail < 48 * 1024 * 1024);
                 let now = unix_secs_now();
                 let runtimes: Vec<Arc<TorrentRuntime>> =
                     eng.torrents.read().await.values().cloned().collect();
                 for rt in runtimes {
-                    if !rt.swarm_active.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    let last = rt.last_activity_unix.load(Ordering::Relaxed);
-                    if now.saturating_sub(last) >= timeout {
-                        eng.stop_swarm(&rt).await;
+                    let st_opt = rt.storage.read().await.clone();
+                    let active_readers = st_opt
+                        .as_ref()
+                        .map(|st| st.active_reader_count())
+                        .unwrap_or(0);
+                    if rt.swarm_active.load(Ordering::Relaxed) {
+                        if active_readers > 0 {
+                            continue;
+                        }
+                        let last = rt.last_activity_unix.load(Ordering::Relaxed);
+                        let idle_secs = now.saturating_sub(last);
+                        if idle_secs >= timeout || (mem_tight && idle_secs >= 10) {
+                            eng.stop_swarm(&rt).await;
+                        }
+                    } else if active_readers == 0
+                        && let Some(st) = st_opt
+                        && st.ram_usage_bytes() > 0
+                    {
+                        let _ = st.clear_ram_cache();
                     }
                 }
+                let _ = eng.cache_registry.ensure_headroom(0, 0);
             }
         });
     }
@@ -518,6 +544,7 @@ impl StreamEngine {
             .unwrap_or_else(|e| e.into_inner()) = Arc::new(Semaphore::new(clean.max_total_peers));
 
         let cache_bytes = clean.cache_size_mb * 1024 * 1024;
+        self.cache_registry.set_configured_budget(cache_bytes);
         let runtimes: Vec<Arc<TorrentRuntime>> =
             self.torrents.read().await.values().cloned().collect();
         for rt in runtimes {
@@ -525,6 +552,7 @@ impl StreamEngine {
                 st.set_limits(cache_bytes, clean.readahead_pieces);
             }
         }
+        let _ = self.cache_registry.ensure_headroom(0, 0);
 
         self.persist_settings(&clean).await;
         Ok(clean)
@@ -547,11 +575,12 @@ impl StreamEngine {
     async fn ensure_storage_for_meta(&self, rt: &Arc<TorrentRuntime>, meta: TorrentMeta) {
         let s = self.get_settings().await;
         let disk_dir = self.resolve_disk_dir_for_torrent(&s, &rt.hash);
-        let storage = PieceStorage::new(
+        let storage = PieceStorage::new_with_registry(
             Arc::new(meta.clone()),
             s.cache_size_mb * 1024 * 1024,
             s.readahead_pieces,
             disk_dir,
+            Arc::clone(&self.cache_registry),
         );
         {
             let mut m_lock = rt.meta.write().await;
@@ -674,6 +703,8 @@ impl StreamEngine {
                 meta_notify: Arc::new(Notify::new()),
                 known_peers: StdMutex::new(HashSet::new()),
                 connecting_peers: StdMutex::new(HashSet::new()),
+                peer_backoff_until: StdMutex::new(HashMap::new()),
+                peer_cursor: AtomicUsize::new(0),
                 active_peers: Arc::new(AtomicUsize::new(0)),
                 swarm_active: AtomicBool::new(false),
                 last_activity_unix: AtomicUsize::new(unix_secs_now()),
@@ -783,6 +814,22 @@ impl StreamEngine {
         true
     }
 
+    pub async fn drop_all_caches(&self) {
+        let runtimes: Vec<Arc<TorrentRuntime>> =
+            self.torrents.read().await.values().cloned().collect();
+        for rt in runtimes {
+            self.stop_swarm(&rt).await;
+        }
+    }
+
+    pub fn effective_global_cache_budget_bytes(&self) -> usize {
+        self.cache_registry.effective_budget_bytes()
+    }
+
+    pub fn total_ram_usage_bytes(&self) -> usize {
+        self.cache_registry.total_ram_usage_bytes()
+    }
+
     pub async fn wipe_all(&self) {
         let runtimes: Vec<Arc<TorrentRuntime>> = {
             let mut map = self.torrents.write().await;
@@ -837,11 +884,12 @@ impl StreamEngine {
             let disk_dir = self.resolve_disk_dir_for_torrent(&s, &rt.hash);
             let mut storage = rt.storage.write().await;
             if storage.as_ref().is_some_and(|st| st.is_closed()) {
-                *storage = Some(PieceStorage::new(
+                *storage = Some(PieceStorage::new_with_registry(
                     meta,
                     s.cache_size_mb * 1024 * 1024,
                     s.readahead_pieces,
                     disk_dir,
+                    Arc::clone(&self.cache_registry),
                 ));
             }
         }
@@ -992,19 +1040,49 @@ impl StreamEngine {
                 }
             }
 
-            // Connect to idle known peers within global and per-torrent caps
+            // Connect to idle known peers (skipping cooled-down failed peers and rotating
+            // across the peer pool so healthy seeders are discovered quickly).
             let candidates: Vec<SocketAddr> = {
-                let known = rt.known_peers.lock().unwrap_or_else(|e| e.into_inner());
+                let now = Instant::now();
+                let known: Vec<SocketAddr> = rt
+                    .known_peers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .copied()
+                    .collect();
                 let active = rt
                     .connecting_peers
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                known
-                    .iter()
-                    .filter(|addr| !active.contains(*addr))
-                    .copied()
-                    .take(16)
-                    .collect()
+                let mut backoff = rt
+                    .peer_backoff_until
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if backoff.len() > 256 {
+                    backoff.retain(|_, until| *until > now);
+                }
+                let n = known.len();
+                let start = if n > 0 {
+                    rt.peer_cursor.fetch_add(16, Ordering::Relaxed) % n
+                } else {
+                    0
+                };
+                let mut picked = Vec::with_capacity(16);
+                for offset in 0..n {
+                    if picked.len() >= 16 {
+                        break;
+                    }
+                    let addr = known[(start + offset) % n];
+                    if active.contains(&addr) {
+                        continue;
+                    }
+                    if backoff.get(&addr).is_some_and(|until| *until > now) {
+                        continue;
+                    }
+                    picked.push(addr);
+                }
+                picked
             };
 
             let global_sem = self
@@ -1031,10 +1109,20 @@ impl StreamEngine {
                 }
                 let cb_c = Arc::clone(&callbacks);
                 let peer_stop = stop_rx.clone();
+                let peer_rt = Arc::clone(&rt);
                 let peer_guard = ActivePeerGuard::new(Arc::clone(&rt), addr);
                 tokio::spawn(async move {
                     let _peer_guard = peer_guard;
-                    let _ = run_peer_session(addr, cb_c, g_permit, t_permit, peer_stop).await;
+                    if run_peer_session(addr, cb_c, g_permit, t_permit, peer_stop)
+                        .await
+                        .is_err()
+                    {
+                        peer_rt
+                            .peer_backoff_until
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(addr, Instant::now() + Duration::from_secs(20));
+                    }
                 });
             }
 
@@ -1277,6 +1365,84 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(&addr)
         );
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn stop_swarm_and_drop_all_free_ram_and_enforce_global_budget_across_torrents() {
+        use crate::bencode::{self, BValue};
+        use crate::sha1::Sha1;
+        use std::collections::BTreeMap;
+
+        fn build_torrent(tag: u8, num_pieces: usize, piece_len: usize) -> (Vec<u8>, Vec<Vec<u8>>) {
+            let mut pieces_bytes = Vec::new();
+            let mut raw_pieces = Vec::new();
+            for i in 0..num_pieces {
+                let chunk = vec![tag.wrapping_add(i as u8); piece_len];
+                pieces_bytes.extend_from_slice(&Sha1::digest(&chunk));
+                raw_pieces.push(chunk);
+            }
+            let total_size = (num_pieces * piece_len) as i64;
+            let mut info = BTreeMap::new();
+            info.insert(b"length".to_vec(), BValue::Int(total_size));
+            info.insert(
+                b"name".to_vec(),
+                BValue::Bytes(format!("vid_{tag}.mkv").into_bytes()),
+            );
+            info.insert(b"piece length".to_vec(), BValue::Int(piece_len as i64));
+            info.insert(b"pieces".to_vec(), BValue::Bytes(pieces_bytes));
+            let mut root = BTreeMap::new();
+            root.insert(b"info".to_vec(), BValue::Dict(info));
+            (bencode::encode(&BValue::Dict(root)), raw_pieces)
+        }
+
+        // 4 MiB global budget across TWO torrents with 1 MiB pieces (4 pieces total max).
+        let settings = StreamSettings {
+            cache_size_mb: 4,
+            readahead_pieces: 4,
+            enable_dht: false,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(0, None, false, settings);
+        let (t1_raw, t1_pieces) = build_torrent(1, 5, 1024 * 1024);
+        let (t2_raw, t2_pieces) = build_torrent(2, 5, 1024 * 1024);
+
+        let s1 = engine
+            .add_torrent("", TorrentExtra::default(), Some(&t1_raw), false)
+            .await
+            .unwrap();
+        let s2 = engine
+            .add_torrent("", TorrentExtra::default(), Some(&t2_raw), false)
+            .await
+            .unwrap();
+
+        let rt1 = engine.torrents.read().await.get(&s1.hash).unwrap().clone();
+        let rt2 = engine.torrents.read().await.get(&s2.hash).unwrap().clone();
+        let st1 = rt1.storage.read().await.clone().unwrap();
+        let st2 = rt2.storage.read().await.clone().unwrap();
+
+        for p in t1_pieces.iter().take(4).enumerate() {
+            st1.store_verified_piece(p.0, p.1.clone()).unwrap();
+        }
+        assert_eq!(st1.cached_bytes(), 4 * 1024 * 1024);
+
+        // Second torrent starts streaming -> inactive first torrent must yield RAM immediately.
+        let _lease2 = st2.register_reader(0);
+        for p in t2_pieces.iter().take(3).enumerate() {
+            st2.store_verified_piece(p.0, p.1.clone()).unwrap();
+        }
+        assert!(
+            engine.total_ram_usage_bytes() <= 4 * 1024 * 1024,
+            "total RAM {} exceeded 4 MiB global budget",
+            engine.total_ram_usage_bytes()
+        );
+        assert_eq!(st1.cached_bytes(), 0);
+
+        // Dropping cache frees RAM immediately while preserving the torrent entries.
+        drop(_lease2);
+        engine.drop_all_caches().await;
+        assert_eq!(engine.total_ram_usage_bytes(), 0);
+        assert_eq!(engine.list_torrents().await.len(), 2);
         engine.shutdown();
     }
 }
