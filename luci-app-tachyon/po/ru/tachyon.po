@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 20:17+0300\n"
-"PO-Revision-Date: 2026-12-12 20:17+0300\n"
+"POT-Creation-Date: 2026-12-12 22:34+0300\n"
+"PO-Revision-Date: 2026-12-12 22:34+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -93,7 +93,7 @@ msgid "-- Select or type port/range --"
 msgstr "-- Выберите или введите порт/диапазон --"
 
 msgid "-- Select rule section for manual apply --"
-msgstr ""
+msgstr "-- Выберите секцию правил для ручного применения --"
 
 msgid "-- Select server of this section --"
 msgstr "-- Выберите сервер этой секции --"
@@ -147,13 +147,16 @@ msgid "12-color palette editor with live preview"
 msgstr "Палитра 12 токенов с предпросмотром в реальном времени"
 
 msgid "128 KiB (Balanced)"
-msgstr ""
+msgstr "128 КиБ (сбалансированно)"
 
 msgid "15 min — Quick"
 msgstr "15 мин — быстрый"
 
+msgid "16 KiB flow limit"
+msgstr "Ограничение потока 16 КиБ"
+
 msgid "192 KiB (Deep streaming check)"
-msgstr ""
+msgstr "192 КиБ (глубокая проверка потока)"
 
 msgid "1h"
 msgstr "1 час"
@@ -213,7 +216,7 @@ msgid "60 min — Exhaustive"
 msgstr "60 мин — исчерпывающий"
 
 msgid "64 KiB (Fast, detects 16 KiB cap)"
-msgstr ""
+msgstr "64 КиБ (быстро, ловит порог 16 КиБ)"
 
 msgid "7d"
 msgstr "7 дней"
@@ -264,7 +267,7 @@ msgid "AI Provider"
 msgstr "Провайдер ИИ"
 
 msgid "AI Services"
-msgstr ""
+msgstr "ИИ-сервисы"
 
 msgid "AI Strategy Synthesizer"
 msgstr "ИИ-синтезатор стратегий"
@@ -413,6 +416,9 @@ msgstr "Активные соединения"
 msgid "Active Hours Mode"
 msgstr "Режим часов активности"
 
+msgid "Active L7 protocol filtering detected; unmasked WireGuard handshake is often dropped"
+msgstr "Обнаружена активная L7-фильтрация протоколов; немаскированный хендшейк WireGuard часто отбрасывается"
+
 msgid "Active Main DNS"
 msgstr "Активный основной DNS"
 
@@ -496,6 +502,9 @@ msgstr "Ограничение при повторных запросах"
 
 msgid "Adaptive Smart Fuzzing (Genetic / Prior Seeds)"
 msgstr "Адаптивный умный перебор (Genetic / Prior Seeds)"
+
+msgid "Adaptive TLS padding mitigates length-based traffic fingerprints on TCP/443"
+msgstr "Адаптивный TLS-паддинг скрывает характерные размеры пакетов на TCP/443"
 
 msgid "Add"
 msgstr "Добавить"
@@ -815,6 +824,9 @@ msgstr "Все подсистемы работают исправно"
 msgid "All system invariants satisfied. No flaps, memory leaks, or crashes detected."
 msgstr "Все инварианты системы соблюдены. Обрывов, утечек памяти и сбоев не обнаружено."
 
+msgid "All targets work cleanly over plain TCP without packet segmentation."
+msgstr "Все цели стабильно работают по обычному TCP без сегментации пакетов."
+
 msgid "All traffic from these IP addresses will be routed through the section unconditionally, ignoring all other conditions."
 msgstr "Весь трафик от этих IP-адресов будет маршрутизирован через секцию безусловно, игнорируя все остальные условия."
 
@@ -899,6 +911,9 @@ msgstr "Также переключить tachyon-core"
 msgid "Alter ID"
 msgstr "Alter ID"
 
+msgid "Alternative TCP port timed out; restrict Mieru to working transport only"
+msgstr "Альтернативный TCP-порт не ответил; ограничьте Mieru рабочим транспортом"
+
 msgid "Always Active (24/7)"
 msgstr "Всегда активно (24/7)"
 
@@ -951,7 +966,7 @@ msgid "AmneziaWG 3.0 / 3.1 header protection key"
 msgstr "Ключ защиты заголовков AmneziaWG 3.0 / 3.1"
 
 msgid "AmneziaWG 3.0/3.1 uses HeaderProtectionKey and requires an AmneziaWG 3.1+ mobile/desktop client. Legacy AmneziaWG 2.0 apps will fail to connect unless you switch the server version to 2.0."
-msgstr ""
+msgstr "AmneziaWG 3.0/3.1 использует HeaderProtectionKey и требует клиент AmneziaWG 3.1+. Старые клиенты AmneziaWG 2.0 не смогут подключиться, пока сервер не переключён на версию 2.0."
 
 msgid "AmneziaWG 3.1 content padding range, e.g. 38-104"
 msgstr "Диапазон длины паддинга AmneziaWG 3.1, например 38-104"
@@ -1059,7 +1074,7 @@ msgid "Apply Configuration"
 msgstr "Применить конфигурацию"
 
 msgid "Apply Fallback Strategy"
-msgstr ""
+msgstr "Применить резервную стратегию"
 
 msgid "Apply JSON"
 msgstr "Применить JSON"
@@ -1068,7 +1083,7 @@ msgid "Apply Preset & Launch in 1 Click"
 msgstr "Применить пресет и запустить в 1 клик"
 
 msgid "Apply Primary Strategy"
-msgstr ""
+msgstr "Применить основную стратегию"
 
 msgid "Apply Recommended"
 msgstr "Применить рекомендованную"
@@ -1338,7 +1353,7 @@ msgid "Automatic WAN Failover"
 msgstr "Автопереключение на резервный WAN (Failover)"
 
 msgid "Automatic client URI and QR export are not supported for custom JSON Inbound"
-msgstr ""
+msgstr "Автоматический экспорт клиентского URI и QR-кода не поддерживается для пользовательского JSON Inbound"
 
 msgid "Automatic component update checks"
 msgstr "Автоматическая проверка обновлений компонентов"
@@ -1523,6 +1538,9 @@ msgstr "Настройки балансировщиков"
 msgid "Balancers (URLTest / Priority)"
 msgstr "Балансировщики (URLTest / Priority)"
 
+msgid "Bandwidth throttling"
+msgstr "Ограничение полосы (шейпер)"
+
 msgid "Base preset"
 msgstr "Взять за основу"
 
@@ -1631,6 +1649,9 @@ msgstr "Блокировать трафик BitTorrent"
 msgid "Block DoH"
 msgstr "Блокировать DoH"
 
+msgid "Block QUIC UDP/443 (enforce TCP fallback)"
+msgstr "Заблокировать QUIC UDP/443 (принудительный переход на TCP)"
+
 msgid "Block Router Administration"
 msgstr "Блокировать доступ к управлению роутером"
 
@@ -1706,6 +1727,12 @@ msgstr "Язык бота"
 msgid "Bot Status"
 msgstr "Статус бота"
 
+msgid "Both QUIC/443 and general UDP pass cleanly with full obfuscation support"
+msgstr "И QUIC/443, и обычный UDP проходят свободно с полной поддержкой обфускации"
+
+msgid "Both UDP/443 and non-443 UDP (STUN/DNS) timed out; network likely drops UDP"
+msgstr "UDP/443 и сторонний UDP (STUN/DNS) не ответили; вероятно, сеть отбрасывает UDP"
+
 msgid "Browser"
 msgstr "Как в браузере"
 
@@ -1722,7 +1749,7 @@ msgid "Browsing"
 msgstr "Веб-серфинг (Browsing)"
 
 msgid "Brute mode (test all 22 strategies)"
-msgstr ""
+msgstr "Полный перебор (проверить все 22 стратегии)"
 
 msgid "Bug report downloaded"
 msgstr "Отчёт об ошибке загружен"
@@ -1923,7 +1950,7 @@ msgid "Changes made to the balancer apply automatically"
 msgstr "Изменения в балансировщике применяются автоматически"
 
 msgid "Changes will apply seamlessly without disconnect"
-msgstr ""
+msgstr "Изменения применятся бесшовно без разрыва соединений"
 
 msgid "Channel"
 msgstr "Канал"
@@ -2124,7 +2151,7 @@ msgid "Clash Mode"
 msgstr "Режим ядра"
 
 msgid "Clash Modes (clash_mode)"
-msgstr ""
+msgstr "Режимы Clash (clash_mode)"
 
 msgid "Class L0-: Direct Split (No Fake)"
 msgstr "Класс L0-: прямое разделение (без фейков)"
@@ -2178,7 +2205,7 @@ msgid "Click Configure to add services or domains"
 msgstr "Нажмите Изменить для выбора сервисов или доменов"
 
 msgid "Click Save to apply these settings immediately in tachyon.yaml."
-msgstr ""
+msgstr "Нажмите «Сохранить», чтобы сразу применить настройки в tachyon.yaml."
 
 msgid "Click a ready-made badge theme or use the color pickers to set background and text colors"
 msgstr "Нажмите на готовый пресет бейджа или укажите собственные цвета фона и текста"
@@ -2388,13 +2415,13 @@ msgid "Closed"
 msgstr "Закрытые"
 
 msgid "CloudFront CDN"
-msgstr ""
+msgstr "CloudFront CDN"
 
 msgid "Cloudflare API access token"
 msgstr "Токен доступа Cloudflare API"
 
 msgid "Cloudflare CDN"
-msgstr ""
+msgstr "Cloudflare CDN"
 
 msgid "Cloudflare Peer Public Key"
 msgstr "Публичный ключ пира Cloudflare (Peer Public Key)"
@@ -2469,7 +2496,7 @@ msgid "Compiled Condition Logic"
 msgstr "Скомпилированная логика условия"
 
 msgid "Compiles small custom domain/IP lists from this condition as an inline rule_set inside the generated configuration."
-msgstr ""
+msgstr "Компилирует небольшие пользовательские списки доменов/IP из этого условия как встроенный rule_set внутри сгенерированной конфигурации."
 
 msgid "Completed"
 msgstr "Завершено"
@@ -2604,7 +2631,7 @@ msgid "Configure subscription URL & QR code for inbound servers"
 msgstr "Сгенерировать единую ссылку подписки (URL / QR) из входящих серверов"
 
 msgid "Configure your client app manually using the parameters from Inbound JSON, or create a standard HTTP+TLS / VLESS server to generate URI, QR code, and PAC."
-msgstr ""
+msgstr "Настройте клиент вручную по параметрам из Inbound JSON или создайте стандартный сервер HTTP+TLS / VLESS для генерации URI, QR-кода и PAC."
 
 msgid "Configured"
 msgstr "Настроено"
@@ -2637,7 +2664,7 @@ msgid "Confirmation window"
 msgstr "Окно подтверждения"
 
 msgid "Confirmed 100% (2/2 consecutive runs)"
-msgstr ""
+msgstr "Подтверждено 100% (2/2 подряд)"
 
 msgid "Conflict"
 msgstr "Конфликт"
@@ -2847,7 +2874,7 @@ msgid "Core decision time"
 msgstr "Время решения ядра"
 
 msgid "Core restart required for applied changes"
-msgstr ""
+msgstr "Для применения изменений потребуется перезапуск ядра"
 
 msgid "Core startup management"
 msgstr "Управление запуском ядра"
@@ -3056,6 +3083,9 @@ msgstr "Пользовательский заголовок для ответа 
 msgid "Custom interface theme"
 msgstr "Пользовательская тема"
 
+msgid "Custom magic headers, junk packets and S1..S4 sizes hide protocol signature over UDP"
+msgstr "Пользовательские заголовки, мусорные пакеты и размеры S1..S4 скрывают сигнатуру протокола в UDP"
+
 msgid "Custom outbound configurations in JSON format"
 msgstr "Пользовательские конфигурации outbound в формате JSON"
 
@@ -3188,6 +3218,9 @@ msgstr "Таймаут недоступности DNS"
 msgid "DNS Upstream Resolver Analysis"
 msgstr "Анализ вышестоящих DNS-резолверов"
 
+msgid "DNS answer mismatch (use DoH/DoT or clean resolver)"
+msgstr "Расхождение DNS-ответов (используйте DoH/DoT или чистый резолвер)"
+
 msgid "DNS error"
 msgstr "Ошибка DNS"
 
@@ -3227,6 +3260,9 @@ msgstr "DNS-запросы через секцию"
 msgid "DNS resolution"
 msgstr "Разрешение DNS"
 
+msgid "DNS resolution failed"
+msgstr "Ошибка разрешения DNS"
+
 msgid "DNS resolution failed or returned an invalid address on the upstream path."
 msgstr "Сбой разрешения DNS или некорректный адрес на вышестоящем резолвере."
 
@@ -3256,6 +3292,9 @@ msgstr "DNS-сервер для получения IP-адресов для вы
 
 msgid "DNS servers used by this section. Multiple servers enable automatic failover. Protocol prefix is supported: udp://, tcp://, tls://, https://, quic://, h3://, tdns:// (including IPv6 addresses like udp://[308:84:68:55::]:53)."
 msgstr "DNS-серверы для доменов этой секции. Несколько серверов дают автоматическое переключение при сбоях. Поддерживаются префиксы протоколов: udp://, tcp://, tls://, https://, quic://, h3://, tdns:// (включая IPv6-адреса вида udp://[308:84:68:55::]:53)."
+
+msgid "DNS skip"
+msgstr "Пропуск DNS"
 
 msgid "DNS speed test"
 msgstr "Проверка скорости DNS"
@@ -3488,6 +3527,9 @@ msgstr "Порт назначения (dest_port)"
 msgid "Destination Ports"
 msgstr "Порты назначения"
 
+msgid "Desync"
+msgstr "Десинк"
+
 msgid "Desync (Built-in TCP/UDP Fragmentation)"
 msgstr "Десинхронизация (встроенная фрагментация TCP/UDP)"
 
@@ -3513,7 +3555,7 @@ msgid "Desync Strategy String (Fuzzer / CLI)"
 msgstr "Строка стратегии десинхронизации (Fuzzer / CLI)"
 
 msgid "Desync ineffective: tunnel recommended"
-msgstr ""
+msgstr "Десинк неэффективен: нужен туннель"
 
 msgid "Desync stream degradation (throttling/timeout)"
 msgstr "Деградация потока Desync (дросселирование/таймаут)"
@@ -3641,6 +3683,9 @@ msgstr "Прямое соединение (Direct / Резерв)"
 msgid "Direct Connectivity Verified"
 msgstr "Прямая связность подтверждена"
 
+msgid "Direct DNS failed"
+msgstr "Сбой прямого DNS"
+
 msgid "Direct IP"
 msgstr "Прямой IP"
 
@@ -3668,6 +3713,9 @@ msgstr "Прямой WAN (без прокси)"
 msgid "Direct WAN bypass"
 msgstr "Прямой выход мимо прокси (WAN)"
 
+msgid "Direct WAN path"
+msgstr "Прямой маршрут WAN"
+
 msgid "Direct bypass"
 msgstr "Напрямую (мимо прокси)"
 
@@ -3682,6 +3730,9 @@ msgstr "Прямое подключение через провайдера"
 
 msgid "Direct probe"
 msgstr "Прямая проверка"
+
+msgid "Direct route warning: failed to apply routing mark"
+msgstr "Предупреждение: не удалось применить метку прямого маршрута"
 
 msgid "Direct routing bypassing proxy (WAN)"
 msgstr "Прямой выход мимо прокси (WAN)"
@@ -3747,7 +3798,7 @@ msgid "Discord (Gateway + Voice + CDN)"
 msgstr "Discord (Шлюз + Голос + CDN)"
 
 msgid "Discord (community-discord.trs)"
-msgstr ""
+msgstr "Discord (community-discord.trs)"
 
 msgid "Dismiss notice"
 msgstr "Скрыть уведомление"
@@ -4001,6 +4052,9 @@ msgstr "ИСКЛЮЧЁН"
 msgid "Each entry must be \"proto\", \"proto:port\" or \"proto:port-port\" (tcp/udp), e.g. tcp:6881,udp:6881-6889"
 msgstr "Каждая запись должна быть \"proto\", \"proto:port\" или \"proto:port-port\" (tcp/udp), например: tcp:6881,udp:6881-6889"
 
+msgid "Early connection close"
+msgstr "Преждевременное закрытие соединения"
+
 msgid "Early stream abort"
 msgstr "Ранний обрыв потока"
 
@@ -4212,7 +4266,7 @@ msgid "End time in H or HH:MM format, e.g. 7 or 07:00 (default: 07:00)."
 msgstr "Время окончания в формате Ч или ЧЧ:ММ, например 7 или 07:00 (по умолчанию: 07:00)."
 
 msgid "Endpoint"
-msgstr ""
+msgstr "Конечная точка"
 
 msgid "Endpoint UDP Port"
 msgstr "Порт эндпоинта (UDP)"
@@ -4752,7 +4806,7 @@ msgid "Failed to export transfer ticket"
 msgstr "Не удалось экспортировать пакет переноса"
 
 msgid "Failed to fetch Prometheus metrics"
-msgstr ""
+msgstr "Не удалось получить метрики Prometheus"
 
 msgid "Failed to fetch releases"
 msgstr "Не удалось получить список релизов"
@@ -4791,7 +4845,7 @@ msgid "Failed to get fuzzer strategies"
 msgstr "Не удалось получить стратегии фаззера"
 
 msgid "Failed to get path inspector status"
-msgstr ""
+msgstr "Не удалось получить статус инспектора маршрута"
 
 msgid "Failed to import snapshot profile"
 msgstr "Не удалось импортировать профиль снапшота"
@@ -4947,7 +5001,7 @@ msgid "Failed to start fuzzer"
 msgstr "Не удалось запустить фаззер"
 
 msgid "Failed to start path inspector"
-msgstr ""
+msgstr "Не удалось запустить инспектор маршрута"
 
 msgid "Failed to start service check."
 msgstr "Не удалось запустить проверку сервисов."
@@ -4965,7 +5019,7 @@ msgid "Failed to stop fuzzer"
 msgstr "Не удалось остановить фаззер"
 
 msgid "Failed to stop path inspector"
-msgstr ""
+msgstr "Не удалось остановить инспектор маршрута"
 
 msgid "Failed to stop watchdog"
 msgstr "Не удалось остановить watchdog"
@@ -5456,6 +5510,9 @@ msgstr "Добавлено правило Direct для игровых анти�
 msgid "General & Logic"
 msgstr "Основное и логика"
 
+msgid "General UDP (STUN/DNS) failed; UDP-only WireGuard extensions cannot pass"
+msgstr "Обычный UDP (STUN/DNS) не прошёл; UDP-протоколы на базе WireGuard не пройдут"
+
 msgid "Generate HWID"
 msgstr "Сгенерировать HWID"
 
@@ -5817,7 +5874,7 @@ msgid "Home Router / Office / Dacha"
 msgstr "Домашний роутер / Офис / Дача"
 
 msgid "Hop"
-msgstr ""
+msgstr "Хоп"
 
 msgid "Host"
 msgstr "Хост"
@@ -5935,6 +5992,15 @@ msgstr "Потеря пакетов на уровне IP"
 
 msgid "IP-level filtering detected! The resource is unreachable at the network layer (no TCP SYN response). Packet desynchronization (Native Desync) cannot traverse an IP-level limit — configure proxy/VPN routing for this domain."
 msgstr "Обнаружена фильтрация на уровне IP! Ресурс недоступен на сетевом уровне (нет ответа на TCP SYN). Десинхронизация пакетов (Native Desync) не преодолевает IP-ограничения — настройте маршрутизацию через прокси/VPN для этого домена."
+
+msgid "IP/path TCP RST / close"
+msgstr "TCP RST / разрыв по IP или маршруту"
+
+msgid "IP/path TLS alert"
+msgstr "TLS Alert по IP или маршруту"
+
+msgid "IP/path silent drop / timeout"
+msgstr "Потеря пакетов / таймаут по IP или маршруту"
 
 msgid "IPs"
 msgstr "IP"
@@ -6315,7 +6381,7 @@ msgid "Initializing router-level IP & DNS leak test..."
 msgstr "Инициализация проверки утечек IP и DNS с роутера..."
 
 msgid "Inline Rule-Set (type: inline)"
-msgstr ""
+msgstr "Встроенный Rule-Set (type: inline)"
 
 msgid "Inline tls-crypt key (mutually exclusive with tls-auth)"
 msgstr "Встроенный ключ tls-crypt (взаимоисключающий с tls-auth)"
@@ -6884,6 +6950,9 @@ msgstr "Оставить (по умолчанию)"
 msgid "Keep Provider Default"
 msgstr "По умолчанию из подписки"
 
+msgid "Keep QUIC enabled"
+msgstr "Оставить QUIC включённым"
+
 msgid "Keep UDP Socket"
 msgstr "Удерживать UDP-сокет"
 
@@ -6948,7 +7017,7 @@ msgid "LAN client MAC addresses (e.g. AA:BB:CC:DD:EE:FF). Resolved automatically
 msgstr "MAC-адреса устройств в локальной сети (например, AA:BB:CC:DD:EE:FF). Автоматически сопоставляются с IP через DHCP и ARP."
 
 msgid "LAN client hostnames matched directly in core routing rules (source_hostname)."
-msgstr ""
+msgstr "Имена хостов LAN-клиентов, сопоставляемые напрямую в правилах маршрутизации ядра (source_hostname)."
 
 msgid "LAN devices receive no IPv6 addresses (RA/DHCPv6/ULA disabled) and operate strictly over IPv4."
 msgstr "Устройства в LAN не получают IPv6-адреса (RA/DHCPv6/ULA отключены) и работают строго по IPv4."
@@ -7422,7 +7491,7 @@ msgid "Manual URL Reachability Tester"
 msgstr "Ручная проверка доступности URL через серверы"
 
 msgid "Manual apply only: nothing is modified until you click Apply. Target rule section is selected above."
-msgstr ""
+msgstr "Только ручное применение: конфиг не изменяется, пока вы не нажмёте «Применить». Целевая секция правил выбирается выше."
 
 msgid "Manual list update"
 msgstr "Ручное обновление списков"
@@ -7488,7 +7557,7 @@ msgid "Matched servers"
 msgstr "Подходящие серверы"
 
 msgid "Matches only when one of the listed core Clash modes is active (rule, global, direct, or a custom slug)."
-msgstr ""
+msgstr "Срабатывает только при активном режиме Clash из списка (rule, global, direct или произвольный идентификатор)."
 
 msgid "Matching servers in pool"
 msgstr "Подходящие серверы в пуле"
@@ -7563,7 +7632,7 @@ msgid "Messengers"
 msgstr "Мессенджеры"
 
 msgid "Meta / Instagram"
-msgstr ""
+msgstr "Meta / Instagram"
 
 msgid "Method"
 msgstr "Метод"
@@ -7611,7 +7680,7 @@ msgid "Minimum latency difference in milliseconds that triggers switching to a f
 msgstr "Минимальная разница задержки в миллисекундах, при которой происходит переключение на более быстрый сервер."
 
 msgid "Minimum latency difference in ms required to switch servers. In strict Priority mode without switching to a faster node in the same tier, latency tolerance is not applied."
-msgstr ""
+msgstr "Минимальная разница задержки в мс для переключения сервера. В строгом режиме приоритета без переключения на более быстрый узел в том же уровне допуск задержки не применяется."
 
 msgid "Minimum size of junk packets"
 msgstr "Минимальный размер мусорных пакетов"
@@ -7823,6 +7892,9 @@ msgstr "Нативная десинхронизация пакетов в ядр
 msgid "Need expert knobs? Advanced Mode →"
 msgstr "Нужны тонкие параметры? Расширенный режим →"
 
+msgid "Needs tunnel"
+msgstr "Нужен туннель"
+
 msgid "Negate the result of this condition."
 msgstr "Инвертировать результат проверки этого условия."
 
@@ -7895,6 +7967,9 @@ msgstr "Начало ночной темы"
 msgid "No"
 msgstr "Нет"
 
+msgid "No A/AAAA DNS records for apex"
+msgstr "Нет записей A/AAAA у корневого домена"
+
 msgid "No Custom Rules Matched"
 msgstr "Нет совпадений с пользовательскими правилами"
 
@@ -7924,6 +7999,9 @@ msgstr "Активные устройства в локальной сети н�
 
 msgid "No active L3 domain/address observations yet."
 msgstr "Пока нет активных наблюдений L3 по доменам и адресам."
+
+msgid "No active L7 UDP filtering observed in neutral probe"
+msgstr "Активная L7-фильтрация UDP в нейтральной пробе не обнаружена"
 
 msgid "No active LAN devices reported yet"
 msgstr "Активные LAN-устройства пока не обнаружены"
@@ -7983,7 +8061,7 @@ msgid "No cached servers found yet — enter server names above or update subscr
 msgstr "Серверы в кэше пока не найдены — введите имена серверов выше или обновите подписки."
 
 msgid "No changes require core restart (will apply seamlessly without disconnect)"
-msgstr ""
+msgstr "Перезапуск ядра не требуется (изменения применятся бесшовно без разрыва)"
 
 msgid "No check targets found in the configuration."
 msgstr "Цели для проверки не найдены в конфигурации."
@@ -8081,14 +8159,20 @@ msgstr "Пиры ещё не настроены."
 msgid "No public firewall port required"
 msgstr "Публичный порт в firewall не требуется"
 
+msgid "No reachable IP"
+msgstr "Нет доступных IP"
+
 msgid "No release description available."
 msgstr "Описание релиза отсутствует."
 
 msgid "No response from rule tracer."
 msgstr "Нет ответа от трассировщика правил."
 
+msgid "No restrictions"
+msgstr "Ограничений нет"
+
 msgid "No restrictions detected on plain TCP"
-msgstr ""
+msgstr "На обычном TCP ограничений не обнаружено"
 
 msgid "No routes"
 msgstr "Нет маршрутов"
@@ -8170,6 +8254,9 @@ msgstr "Настройки узлов и подписок"
 
 msgid "Nodes OK"
 msgstr "Узлы в норме"
+
+msgid "Non-443 TCP port reachable; encrypted multi-port multiplexing works cleanly"
+msgstr "Сторонний TCP-порт доступен; шифрованное многопортовое мультиплексирование работает стабильно"
 
 msgid "Non-empty include categories (Prefix, Country Flag, Servers, Regex, Protocol) are combined via logical AND (intersection)."
 msgstr "Непустые включающие категории (Префикс, Флаг страны, Серверы, Regex, Протокол) объединяются через логическое И (пересечение)."
@@ -8299,6 +8386,9 @@ msgstr "Число (0–63), hex-значение (0x2e) или имя клас�
 
 msgid "OK"
 msgstr "ОК"
+
+msgid "OK (direct)"
+msgstr "ОК (напрямую)"
 
 msgid "OR (any selected condition matches)"
 msgstr "ИЛИ (достаточно совпадения любого выбранного условия)"
@@ -8538,10 +8628,10 @@ msgid "Optional context (e.g. \"Rostelecom, YouTube 4K buffering is slow\")..."
 msgstr "Дополнительный контекст (напр. \"Ростелеком, долго грузится YouTube 4K\")..."
 
 msgid "Optional destination IP or hostname override applied to connections matching this rule."
-msgstr ""
+msgstr "Необязательное переопределение целевого IP или домена для соединений, попавших под это правило."
 
 msgid "Optional destination port override (1–65535) applied to connections matching this rule."
-msgstr ""
+msgstr "Необязательное переопределение целевого порта (1-65535) для соединений, попавших под это правило."
 
 msgid "Optional expression using condition IDs and AND / OR / NOT / parentheses, e.g. (baned_domains AND my_devices) AND NOT whitelist."
 msgstr "Необязательное булево выражение с ID условий, операторами AND / OR / NOT и скобками, например: (baned_domains AND my_devices) AND NOT whitelist."
@@ -8556,7 +8646,7 @@ msgid "Optional name displayed at the top of all Telegram bot messages to identi
 msgstr "Необязательное имя, отображаемое в верхней части всех сообщений Telegram-бота для идентификации этого роутера, когда один токен бота используется на нескольких роутерах."
 
 msgid "Optional per-rule UDP association inactivity timeout (e.g. 30s, 5m)."
-msgstr ""
+msgstr "Необязательный таймаут неактивности UDP-сессии для правила (например 30s, 5m)."
 
 msgid "Optional reusable or ephemeral pre-authentication key to join your Tailnet (e.g. tskey-auth-...). If omitted, an interactive login URL is printed in the service logs."
 msgstr "Необязательный многоразовый или эфемерный ключ предварительной авторизации для подключения к сети Tailnet (например, tskey-auth-...). Если не указан, ссылка для интерактивного входа будет выведена в журнале сервиса."
@@ -8664,10 +8754,10 @@ msgid "Output Network Interface"
 msgstr "Выходной сетевой интерфейс"
 
 msgid "Override Destination Address"
-msgstr ""
+msgstr "Переопределить целевой адрес"
 
 msgid "Override Destination Port"
-msgstr ""
+msgstr "Переопределить целевой порт"
 
 msgid "Override Tiers for This Section"
 msgstr "Переопределить уровни для этой секции"
@@ -8735,6 +8825,15 @@ msgstr "Модификация пакетов и десинхронизация"
 msgid "Packet fragmentation and fake ClientHello for YouTube, Discord & Telegram"
 msgstr "Фрагментация пакетов и подмена ClientHello для YouTube, Discord и Telegram"
 
+msgid "Packet segmentation confirmed across consecutive verification runs for all affected targets."
+msgstr "Сегментация пакетов подтверждена в повторных проверках для всех затронутых целей."
+
+msgid "Packet segmentation could not restore traffic even with RAW sockets; use a recommended tunnel protocol."
+msgstr "Сегментация пакетов не восстановила трафик даже через RAW-сокеты; используйте рекомендуемый туннельный протокол."
+
+msgid "Packet segmentation resolves part of the targets; remaining targets require a tunnel protocol."
+msgstr "Сегментация пакетов решает часть целей; для остальных нужен туннельный протокол."
+
 msgid "Packets are matched from top (#1) to bottom. Drag cards or use priority arrows to reorder."
 msgstr "Пакеты проверяются сверху вниз (#1 → #N). Перетаскивайте карточки или используйте стрелки приоритета."
 
@@ -8775,7 +8874,7 @@ msgid "Parsed records:"
 msgstr "Обработанные записи:"
 
 msgid "Partial (some targets require tunnel)"
-msgstr ""
+msgstr "Частично (часть целей требует туннель)"
 
 msgid "Partial presence match — other AND conditions not supplied"
 msgstr "Частичное вхождение — остальные операнды И (AND) не указаны"
@@ -8850,16 +8949,16 @@ msgid "Path"
 msgstr "Маршрут"
 
 msgid "Path Inspector"
-msgstr ""
+msgstr "Инспектор маршрута"
 
 msgid "Path Inspector error"
-msgstr ""
+msgstr "Ошибка инспектора маршрута"
 
 msgid "Path Inspector run was stopped."
-msgstr ""
+msgstr "Проверка инспектора маршрута остановлена."
 
 msgid "Path Inspector running"
-msgstr ""
+msgstr "Инспектор маршрута выполняется"
 
 msgid "Path cannot be empty"
 msgstr "Путь не может быть пустым"
@@ -8925,7 +9024,7 @@ msgid "Pending..."
 msgstr "Ожидание..."
 
 msgid "Per-Rule UDP Timeout"
-msgstr ""
+msgstr "UDP-таймаут для правила"
 
 msgid "Per-Server Outbound Interface Overrides"
 msgstr "Переопределение исходящего интерфейса по серверам"
@@ -9039,7 +9138,7 @@ msgid "Please wait..."
 msgstr "Пожалуйста, подождите..."
 
 msgid "Plugin options"
-msgstr ""
+msgstr "Параметры плагина"
 
 msgid "Plus"
 msgstr "Plus"
@@ -9354,7 +9453,7 @@ msgid "Proactive Handover Rotation (sec)"
 msgstr "Проактивная ротация сессии по времени (сек)"
 
 msgid "Probability"
-msgstr ""
+msgstr "Вероятность"
 
 msgid "Probe"
 msgstr "Проверить"
@@ -9414,7 +9513,7 @@ msgid "Prometheus Metrics (/metrics)"
 msgstr "Метрики Prometheus (/metrics)"
 
 msgid "Prometheus metrics unavailable"
-msgstr ""
+msgstr "Метрики Prometheus недоступны"
 
 msgid "Protected"
 msgstr "Под контролем"
@@ -9572,6 +9671,9 @@ msgstr "Алгоритм управления перегрузкой QUIC"
 msgid "QUIC Congestion Control & Concurrency"
 msgstr "Алгоритм QUIC Congestion Control & Потоки"
 
+msgid "QUIC/443 and general UDP both open with zero-RTT BBR support"
+msgstr "QUIC/443 и обычный UDP открыты с поддержкой 0-RTT и BBR"
+
 msgid "QUOTA • TRAFFIC CAP"
 msgstr "QUOTA • ПО КВОТЕ ТРАФИКА"
 
@@ -9662,6 +9764,12 @@ msgstr "Использование ОЗУ:"
 msgid "RANDOM • POOL"
 msgstr "RANDOM • СЛУЧАЙНЫЙ ПУЛ"
 
+msgid "RAW sockets: available"
+msgstr "RAW-сокеты: доступны"
+
+msgid "RAW sockets: unavailable"
+msgstr "RAW-сокеты: недоступны"
+
 msgid "RDP"
 msgstr "RDP"
 
@@ -9702,7 +9810,7 @@ msgid "Rank"
 msgstr "Место"
 
 msgid "Rank tunnel protocols"
-msgstr ""
+msgstr "Оценить туннельные протоколы"
 
 msgid "Rating"
 msgstr "Оценка"
@@ -9795,7 +9903,7 @@ msgid "Recent events"
 msgstr "Недавние события"
 
 msgid "Recommendation"
-msgstr ""
+msgstr "Рекомендация"
 
 msgid "Recommended DNS Configuration"
 msgstr "Рекомендованная конфигурация DNS"
@@ -9810,10 +9918,10 @@ msgid "Recommended Strategy"
 msgstr "Рекомендуемая стратегия"
 
 msgid "Recommended Tunnel Protocols (if Desync is not enough)"
-msgstr ""
+msgstr "Рекомендуемые туннельные протоколы (если десинка недостаточно)"
 
 msgid "Recommended strategy"
-msgstr ""
+msgstr "Рекомендуемая стратегия"
 
 msgid "Reconcile firewall rules"
 msgstr "Синхронизировать правила фаервола"
@@ -10224,7 +10332,7 @@ msgid "Roaming / Handover"
 msgstr "Роуминг / бесшовное переключение"
 
 msgid "Roblox"
-msgstr ""
+msgstr "Roblox"
 
 msgid "Rollback"
 msgstr "Откатить"
@@ -10536,10 +10644,10 @@ msgid "Run Diagnostic"
 msgstr "Запустить диагностику"
 
 msgid "Run Path Inspector"
-msgstr ""
+msgstr "Запустить инспектор"
 
 msgid "Run Path Inspector to diagnose exact stage/hop restrictions, verify working packet segmentation (2/2 consecutive runs), and rank tunnel protocols. Strategies are never applied automatically. Review the report and click Apply only if you want to save them."
-msgstr ""
+msgstr "Запустите инспектор маршрута, чтобы определить этап и хоп ограничений, подтвердить рабочую сегментацию пакетов (2/2 прогона подряд) и оценить туннельные протоколы. Стратегии никогда не применяются автоматически: изучите отчёт и нажмите «Применить» вручную при необходимости."
 
 msgid "Run doctor repair"
 msgstr "Запустить восстановление"
@@ -10605,7 +10713,7 @@ msgid "SERVER FILTERING • LAYER 2"
 msgstr "ФИЛЬТРАЦИЯ СЕРВЕРОВ • УРОВЕНЬ 2"
 
 msgid "SIP003 Plugin"
-msgstr ""
+msgstr "Плагин SIP003"
 
 msgid "SLOW"
 msgstr "МЕДЛЕННО"
@@ -10615,6 +10723,15 @@ msgstr "SNI"
 
 msgid "SNI / Host"
 msgstr "SNI / Хост"
+
+msgid "SNI TCP RST / close"
+msgstr "TCP RST / разрыв по SNI"
+
+msgid "SNI TLS alert"
+msgstr "TLS Alert по SNI"
+
+msgid "SNI silent drop / timeout"
+msgstr "Потеря пакетов / таймаут по SNI"
 
 msgid "SOCKS mode does not intercept LAN traffic at all."
 msgstr "Режим SOCKS вообще не перехватывает трафик локальной сети (LAN)."
@@ -10692,7 +10809,7 @@ msgid "Save login settings"
 msgstr "Сохранить настройки входа"
 
 msgid "Save to activate the new subscription URL."
-msgstr ""
+msgstr "Сохраните настройки, чтобы активировать новый URL подписки."
 
 msgid "Saved revisions (RAM)"
 msgstr "Сохранённые изменения (RAM)"
@@ -10861,6 +10978,9 @@ msgstr "Безопасность"
 
 msgid "Segment length or range in bytes for TCP fragmentation (e.g. 20-60)."
 msgstr "Длина сегмента или диапазон в байтах для фрагментации TCP (например, 20-60)."
+
+msgid "Segmentation unstable (failed confirmation)"
+msgstr "Сегментация нестабильна (повтор не прошёл)"
 
 msgid "Select"
 msgstr "Выбрать"
@@ -11369,6 +11489,9 @@ msgstr "Автоматический перевод новых соединен�
 msgid "Shopping"
 msgstr "Магазины"
 
+msgid "Short HTTP request/response bursts via CDN/XHTTP resist 16 KiB per-flow limits"
+msgstr "Короткие HTTP-запросы через CDN/XHTTP устойчивы к лимиту 16 КиБ на поток"
+
 msgid "Show"
 msgstr "Показать"
 
@@ -11452,6 +11575,9 @@ msgstr "Боковое"
 
 msgid "Sign out"
 msgstr "Выйти из панели"
+
+msgid "Silent drop / timeout"
+msgstr "Потеря пакетов / таймаут"
 
 msgid "Simple"
 msgstr "Обычный"
@@ -11555,6 +11681,9 @@ msgstr "Социальные сети"
 msgid "Soft traffic cap per node in MiB before shifting new streams to remaining under-quota nodes."
 msgstr "Мягкий порог трафика на узел в МиБ, после которого новые потоки переключаются на узлы с неизрасходованной квотой."
 
+msgid "Solved (desync)"
+msgstr "Решено (десинк)"
+
 msgid "Some checks failed — review the items above"
 msgstr "Некоторые проверки не пройдены — проверьте пункты выше"
 
@@ -11571,7 +11700,7 @@ msgid "Source"
 msgstr "Источник"
 
 msgid "Source Device Hostnames"
-msgstr ""
+msgstr "Имена устройств-источников"
 
 msgid "Source Device IPs / Subnets"
 msgstr "IP-адреса и подсети устройств-источников"
@@ -11676,13 +11805,67 @@ msgid "Stage"
 msgstr "Этап"
 
 msgid "Stage / Cause"
-msgstr ""
+msgstr "Этап / причина"
+
+msgid "Stage 0: DNS"
+msgstr "Этап 0: DNS"
 
 msgid "Stage 1: Exploration Scan"
 msgstr "Этап 1: Разведочное сканирование"
 
+msgid "Stage 1: TCP connect"
+msgstr "Этап 1: TCP-соединение"
+
+msgid "Stage 2: ClientHello"
+msgstr "Этап 2: ClientHello"
+
 msgid "Stage 2: Stability Verification"
 msgstr "Этап 2: Проверка стабильности"
+
+msgid "Stage 2: TLS ServerHello"
+msgstr "Этап 2: TLS ServerHello"
+
+msgid "Stage 3: TLS Finished"
+msgstr "Этап 3: TLS Finished"
+
+msgid "Stage 3: TLS handshake"
+msgstr "Этап 3: TLS-рукопожатие"
+
+msgid "Stage 4: 16 KiB limit"
+msgstr "Этап 4: порог 16 КиБ"
+
+msgid "Stage 4: Early close"
+msgstr "Этап 4: ранний разрыв"
+
+msgid "Stage 4: HTTP request"
+msgstr "Этап 4: HTTP-запрос"
+
+msgid "Stage 4: HTTP response"
+msgstr "Этап 4: HTTP-ответ"
+
+msgid "Stage 4: Mid-stream stall"
+msgstr "Этап 4: остановка потока"
+
+msgid "Stage 4: Short HTTP response"
+msgstr "Этап 4: короткий HTTP-ответ"
+
+msgid "Stage 4: Short HTTP response (closed by server)"
+msgstr "Этап 4: короткий HTTP-ответ (закрыт сервером)"
+
+msgid "Stage 4: Short HTTP stream OK"
+msgstr "Этап 4: короткие HTTP-ответы ОК"
+
+msgid "Stage 4: TLS close_notify"
+msgstr "Этап 4: TLS close_notify"
+
+msgid "Stage 5: Bandwidth throttling"
+msgstr "Этап 5: ограничение скорости"
+
+msgid "Stage 5: Payload verified"
+msgstr "Этап 5: поток проверен"
+
+msgid "Stage 5: Stream timeout"
+msgstr "Этап 5: таймаут потока"
 
 msgid "Standalone servers"
 msgstr "Отдельные серверы"
@@ -11698,6 +11881,9 @@ msgstr "Стандартный (рукопожатие + HTTP HEAD)"
 
 msgid "Standard Item"
 msgstr "Стандартная запись"
+
+msgid "Standard QUIC Initial on UDP/443 timed out; unobfuscated QUIC faces high drop risk"
+msgstr "Стандартный QUIC Initial на UDP/443 не ответил; открытый QUIC подвержен сбросам"
 
 msgid "Standard SOCKS5 server with TCP/UDP relay and optional auth"
 msgstr "Стандартный SOCKS5-сервер для приложений, браузеров и устройств в сети"
@@ -11754,7 +11940,7 @@ msgid "Starting lists update..."
 msgstr "Запуск обновления списков..."
 
 msgid "Starting probe..."
-msgstr ""
+msgstr "Запуск проверки..."
 
 msgid "Starting speedtest..."
 msgstr "Запуск замера..."
@@ -11937,7 +12123,7 @@ msgid "Subscription or Links (optional for DPI Desync mode)"
 msgstr "Подписка или ключи (необязательно для режима DPI Desync)"
 
 msgid "Subscription settings saved and applied."
-msgstr ""
+msgstr "Настройки подписки сохранены и применены."
 
 msgid "Subscription update failed"
 msgstr "Обновление подписки завершилось ошибкой"
@@ -12092,6 +12278,9 @@ msgstr "Система и сервисы"
 msgid "System & Subsystem Diagnostics"
 msgstr "Диагностика состояния и подсистем"
 
+msgid "System DNS failed"
+msgstr "Сбой системного DNS"
+
 msgid "System FDs allocated:"
 msgstr "Выделено системных FD:"
 
@@ -12158,6 +12347,9 @@ msgstr "Подпись TCP MD5 (Option 19 через TCP_REPAIR)"
 msgid "TCP Out-of-Band (URG byte at SNI)"
 msgstr "TCP Out-of-Band (URG-байт посреди SNI)"
 
+msgid "TCP RST / close"
+msgstr "TCP RST / разрыв"
+
 msgid "TCP Reset on Transit Node"
 msgstr "Сброс TCP-сессии (RST) на транзитном узле"
 
@@ -12184,6 +12376,33 @@ msgstr "Ограничение окна TCP, байт (wsize)"
 
 msgid "TCP connect timed out before TLS handshake — endpoint is unreachable at the IP layer. Packet desync does not apply; route this domain via a proxy/tunnel outbound."
 msgstr "Таймаут TCP-соединения до рукопожатия TLS — узел недоступен на сетевом уровне IP. Десинхронизация пакетов здесь не применима; направьте этот домен через прокси или туннель."
+
+msgid "TCP/443 TLS 1.3 passes without truncation on independent hosts"
+msgstr "TCP/443 TLS 1.3 проходит без обрывов на независимых узлах"
+
+msgid "TCP/443 blocked in active probe"
+msgstr "TCP/443 недоступен в активной пробе"
+
+msgid "TCP/443 clean on neutral hosts; keep Vision + clean ASN/SNI mask"
+msgstr "TCP/443 чист на нейтральных узлах; используйте Vision и корректную SNI-маску"
+
+msgid "TCP/443 handshake did not complete cleanly"
+msgstr "Рукопожатие на TCP/443 не завершилось корректно"
+
+msgid "TCP/443 open; XHTTP works cleanly both direct and behind CDN/XMUX"
+msgstr "TCP/443 открыт; XHTTP стабильно работает и напрямую, и за CDN/XMUX"
+
+msgid "TCP/443 passes TLS 1.3 handshake, but global 16 KiB flow limit reduces long-stream stability"
+msgstr "TLS 1.3 на TCP/443 проходит, но общий лимит 16 КиБ снижает стабильность длинных потоков"
+
+msgid "TCP/443 path failed in neutral probe"
+msgstr "Маршрут TCP/443 не прошёл нейтральную пробу"
+
+msgid "TCP/443 unreachable in direct probe; requires alternative entry or CDN"
+msgstr "TCP/443 недоступен напрямую; нужен альтернативный порт входа или CDN"
+
+msgid "TCP/443 with custom TLS certificate and idle session pooling"
+msgstr "TCP/443 с собственным TLS-сертификатом и пулом сессий"
 
 msgid "THROUGHPUT • PEAK BANDWIDTH"
 msgstr "THROUGHPUT • ПО СКОРОСТИ"
@@ -12226,6 +12445,9 @@ msgstr "Сервер не поддерживает TLS 1.3"
 
 msgid "TLS 1.3 handshake camouflage server paired with inner stream cipher"
 msgstr "Обёртка TLS 1.3 handshake под внешний SNI для туннелирования трафика"
+
+msgid "TLS 1.3 unsupported"
+msgstr "TLS 1.3 не поддерживается"
 
 msgid "TLS ALPN"
 msgstr "TLS ALPN"
@@ -12277,6 +12499,12 @@ msgstr "TLS SNI (имя сервера)"
 
 msgid "TLS SNI Domain"
 msgstr "Домен TLS SNI"
+
+msgid "TLS alert"
+msgstr "TLS Alert"
+
+msgid "TLS certificate / SNI mismatch"
+msgstr "Подмена или несовпадение TLS-сертификата / SNI"
 
 msgid "TLS certificate error"
 msgstr "Ошибка сертификата TLS"
@@ -12498,13 +12726,13 @@ msgid "Target Routing Section for All Inbound Traffic"
 msgstr "Целевая секция маршрутизации для всего трафика Inbound"
 
 msgid "Target Ruleset / Service"
-msgstr ""
+msgstr "Целевой набор правил / сервис"
 
 msgid "Target Scope"
 msgstr "Область действия"
 
 msgid "Target Section (for manual Apply button)"
-msgstr ""
+msgstr "Целевая секция (для ручного применения)"
 
 msgid "Target Services / Suites (select one or multiple for unified strategy)"
 msgstr "Целевые сервисы и наборы (выберите один или несколько для единой стратегии)"
@@ -12711,7 +12939,7 @@ msgid "This UDP section is placed below a VPN/proxy section — move it higher i
 msgstr "UDP-секция расположена ниже VPN/прокси-секции — поднимите её выше в конвейере, чтобы игровой трафик не уходил в туннель."
 
 msgid "This WAN address belongs to a private/CGNAT range and is unreachable from mobile networks. Switch to Local (LAN) for Wi-Fi testing at home, or use a public WAN IP / DDNS / Tailscale for external access."
-msgstr ""
+msgstr "Этот WAN-адрес относится к приватному/CGNAT диапазону и недоступен из мобильных сетей. Переключитесь на Локальный (LAN) для проверки по Wi-Fi дома либо используйте публичный WAN IP, DDNS или Tailscale."
 
 msgid "This action will stop Tachyon, restore standard dnsmasq/DNS, remove all proxy and packet-routing firewall rules and restore direct Internet connection through your ISP."
 msgstr "Это действие остановит Tachyon, восстановит стандартный dnsmasq/DNS, удалит все правила файрвола прокси и маршрутизации пакетов и вернёт прямое подключение к интернету через провайдера."
@@ -12853,6 +13081,9 @@ msgstr "Порт Tor SOCKS5"
 
 msgid "Tor SOCKS5 Server Host (empty = 127.0.0.1)"
 msgstr "Адрес SOCKS5-сервера Tor (пусто — 127.0.0.1)"
+
+msgid "Total"
+msgstr "Всего"
 
 msgid "Total Received"
 msgstr "Принято всего"
@@ -13043,6 +13274,9 @@ msgstr "Вт"
 msgid "Tuesday"
 msgstr "Вторник"
 
+msgid "Tunnel"
+msgstr "Туннель"
+
 msgid "Tunnel MTU"
 msgstr "MTU туннеля"
 
@@ -13050,7 +13284,7 @@ msgid "Tunnel Network (CIDR)"
 msgstr "Сеть туннеля (CIDR)"
 
 msgid "Tunnel Protocol"
-msgstr ""
+msgstr "Туннельный протокол"
 
 msgid "Tunnel subnet"
 msgstr "Подсеть туннеля"
@@ -13062,7 +13296,7 @@ msgid "Turkey (tr)"
 msgstr "Турция (tr)"
 
 msgid "Twitch"
-msgstr ""
+msgstr "Twitch"
 
 msgid "Twitch (Live Stream + HLS CDN)"
 msgstr "Twitch (Трансляции + HLS CDN)"
@@ -13111,6 +13345,15 @@ msgstr "UDP over TCP (инкапсуляция UDP)"
 
 msgid "UDP over TCP (UoT)"
 msgstr "UDP поверх TCP (UoT)"
+
+msgid "UDP traffic blocked in active probe"
+msgstr "UDP-трафик не прошёл активную пробу"
+
+msgid "UDP transport blocked on this network"
+msgstr "UDP-транспорт ограничен в этой сети"
+
+msgid "UDP/443 QUIC is filtered, but general UDP passes; Salamander + hopping avoids port 443"
+msgstr "UDP/443 QUIC фильтруется, но обычный UDP проходит; Salamander и смена портов уводят трафик с 443"
 
 msgid "UDP/DTLS tunnel with audio, rtp, dtls, and raw framing profiles"
 msgstr "UDP/DTLS-туннель с профилями фрейминга audio, rtp, dtls и raw"
@@ -13212,7 +13455,7 @@ msgid "Unclassified Transit Filtering"
 msgstr "Неклассифицированная фильтрация на маршруте"
 
 msgid "Unconfirmed (RAW sockets unavailable)"
-msgstr ""
+msgstr "Не подтверждено (RAW-сокеты недоступны)"
 
 msgid "Underload Packet Magic Header (H1)"
 msgstr "Magic-заголовок пакета недогрузки (H1)"
@@ -13601,6 +13844,12 @@ msgstr "Имя пользователя для авторизации auth-user-
 msgid "Users"
 msgstr "Пользователи"
 
+msgid "Userspace packet segmentation failed and RAW sockets are unavailable; run with root privileges or use a tunnel protocol."
+msgstr "Сегментация в userspace не помогла, а RAW-сокеты недоступны; запустите с правами root или используйте туннельный протокол."
+
+msgid "Uses genuine TLS 1.3 handshake to an unblocked domain before switching to tunnel"
+msgstr "Выполняет подлинное TLS 1.3 рукопожатие с доступным доменом перед переходом в туннель"
+
 msgid "Uses router system credentials (verified via OpenWrt ubus session). Changing the router password in System -> Administration applies here automatically."
 msgstr "Используются системные логин и пароль роутера (проверяются через OpenWrt ubus session). Смена пароля роутера в «Система → Администрирование» автоматически действует и здесь."
 
@@ -13671,7 +13920,7 @@ msgid "Verdict"
 msgstr "Статус"
 
 msgid "Verification Payload"
-msgstr ""
+msgstr "Объём проверки потока"
 
 msgid "Verify Direct Reachability Before Fail-Open"
 msgstr "Проверять прямую доступность перед переходом в Fail-Open"
@@ -13731,7 +13980,7 @@ msgid "WAN"
 msgstr "WAN"
 
 msgid "WAN (CGNAT / private)"
-msgstr ""
+msgstr "WAN (CGNAT / приватный)"
 
 msgid "WAN DNS"
 msgstr "DNS из настроек WAN"
@@ -13983,7 +14232,7 @@ msgid "Worst-case (Max latency across URLs — penalizes slow routes)"
 msgstr "Худший результат (максимальный пинг среди URL — штрафует медленные маршруты)"
 
 msgid "X / Twitter"
-msgstr ""
+msgstr "X / Twitter"
 
 msgid "X / Twitter (API + Media CDN)"
 msgstr "X / Twitter (API + Медиа CDN)"
@@ -14010,7 +14259,7 @@ msgid "YouTube (Web + 4K Stream + CDN)"
 msgstr "YouTube (Веб + 4K видеопоток + CDN)"
 
 msgid "YouTube (community-youtube.trs)"
-msgstr ""
+msgstr "YouTube (community-youtube.trs)"
 
 msgid "YouTube + Discord + CS2"
 msgstr "YouTube + Discord + CS2"
@@ -14038,6 +14287,12 @@ msgstr "обратная ссылка"
 
 msgid "behind ISP NAT"
 msgstr "за NAT провайдера"
+
+msgid "built-in"
+msgstr "встроенный"
+
+msgid "bypassing proxy and FakeIP"
+msgstr "в обход прокси и FakeIP"
 
 msgid "chars"
 msgstr "симв."
@@ -14207,6 +14462,9 @@ msgstr "длительность"
 msgid "en"
 msgstr "ru"
 
+msgid "enable obfuscation: salamander and port hopping (e.g. 20000-50000), avoid bare 443"
+msgstr "включите обфускацию salamander и смену портов (например 20000-50000), избегайте чистого 443"
+
 msgid "endhost-1 (1 byte before end of hostname)"
 msgstr "endhost-1 (за 1 байт до конца имени хоста)"
 
@@ -14282,6 +14540,9 @@ msgstr "прослушивается"
 msgid "is unavailable"
 msgstr "недоступно"
 
+msgid "kbps"
+msgstr "Кбит/с"
+
 msgid "latency tolerance"
 msgstr "допуск задержки"
 
@@ -14307,13 +14568,13 @@ msgid "m"
 msgstr "м"
 
 msgid "mKCP congestion control (BBR)"
-msgstr ""
+msgstr "Управление перегрузкой mKCP (BBR)"
 
 msgid "mKCP header type"
-msgstr ""
+msgstr "Тип заголовка mKCP"
 
 msgid "mKCP seed"
-msgstr ""
+msgstr "Сид mKCP"
 
 msgid "masked Alt+P"
 msgstr "скрыт Alt+P"
@@ -14339,8 +14600,14 @@ msgstr "мин/день"
 msgid "mode"
 msgstr "режим"
 
+msgid "mode packet-up or stream-one behind CDN if 16 KiB flow cap occurs"
+msgstr "режим packet-up или stream-one за CDN при лимите 16 КиБ на поток"
+
 msgid "more"
 msgstr "ещё"
+
+msgid "move away from UDP/443 onto high UDP port if QUIC/443 is throttled"
+msgstr "перенесите сервер с UDP/443 на высокий UDP-порт при ограничении QUIC/443"
 
 msgid "ms"
 msgstr "мс"
@@ -14402,14 +14669,23 @@ msgstr "padencap (max.ru + TLS-выравнивание точной длины 
 msgid "padencap (max.ru + exact-length TLS Padding)"
 msgstr "padencap (max.ru + TLS Padding 1:1 по длине)"
 
+msgid "pair with a clean TLS 1.3 handshake server and strict v3"
+msgstr "используйте с чистым TLS 1.3 сервером рукопожатия и строгим v3"
+
 msgid "permanent"
 msgstr "постоянно"
 
 msgid "pkts"
 msgstr "пакетов"
 
+msgid "port 443 + flow xtls-rprx-vision + uTLS chrome + nearby SNI mask"
+msgstr "порт 443 + flow xtls-rprx-vision + uTLS chrome + близкая SNI-маска"
+
 msgid "pre-release"
 msgstr "пре-релиз"
+
+msgid "prefer AmneziaWG 2.0 or wrap WireGuard inside TCP/443 tunnel on filtered ISPs"
+msgstr "выберите AmneziaWG 2.0 или оберните WireGuard в TCP/443 туннель при фильтрации UDP"
 
 msgid "probe-tls failed."
 msgstr "Ошибка выполнения probe-tls."
@@ -14492,6 +14768,9 @@ msgstr "оценка стабильности"
 msgid "stability limit"
 msgstr "порог стабильности"
 
+msgid "standalone"
+msgstr "автономный"
+
 msgid "stopped"
 msgstr "остановлен"
 
@@ -14533,6 +14812,12 @@ msgstr "уникальный идентификатор UCI"
 
 msgid "unknown"
 msgstr "неизвестно"
+
+msgid "use TCP multi-port mode if UDP is unstable or blocked"
+msgstr "используйте многопортовый TCP-режим при нестабильном или ограниченном UDP"
+
+msgid "use random non-51820 port with nonzero Jc/Jmin/Jmax and S1-S4/H1-H4"
+msgstr "используйте случайный порт вместо 51820 и ненулевые Jc/Jmin/Jmax, S1-S4/H1-H4"
 
 msgid "via Proxy (HTTP probe)"
 msgstr "HTTP-проба через прокси"
@@ -14640,7 +14925,7 @@ msgid "Нажмите на готовый стиль бейджа или выб�
 msgstr "Click a ready-made badge theme or use the color pickers to set background and text colors"
 
 msgid "Нет результата"
-msgstr ""
+msgstr "Нет результата"
 
 msgid "Оранж"
 msgstr "Orange"
@@ -14823,31 +15108,31 @@ msgid "Watchdog: off"
 msgstr "Watchdog: выкл"
 
 msgid "Allow passive connection failure tracking to demote unhealthy servers between active health checks."
-msgstr ""
+msgstr "Разрешить пассивный учёт сбоев соединений для понижения приоритета нестабильных серверов между активными проверками."
 
 msgid "Automatically switches away from the active node after consecutive early connection failures. Auto follows Passive Failure Detection."
-msgstr ""
+msgstr "Автоматически переключает с активного узла после серии ранних сбоев соединения. Режим Auto следует за пассивным отслеживанием сбоев."
 
 msgid "Consecutive failures before early abort switches the active node (leave empty for engine default)."
-msgstr ""
+msgstr "Число подряд идущих сбоев до досрочного переключения активного узла (оставьте пустым для значения по умолчанию)."
 
 msgid "Cooldown before retrying an early-aborted node (duration like 30s or 1m30s; leave empty for default)."
-msgstr ""
+msgstr "Пауза перед повторной проверкой досрочно отключённого узла (например 30s или 1m30s; пусто для значения по умолчанию)."
 
 msgid "Custom router name displayed in the browser tab title and next to Tachyon in the navigation header."
-msgstr ""
+msgstr "Пользовательское имя роутера, отображаемое во вкладке браузера и рядом с Tachyon в шапке навигации."
 
 msgid "Early Abort Failure Threshold"
-msgstr ""
+msgstr "Порог сбоев для раннего переключения"
 
 msgid "Early Abort Quarantine Duration"
-msgstr ""
+msgstr "Длительность карантина узла"
 
 msgid "Early Abort on Consecutive Failures"
-msgstr ""
+msgstr "Раннее переключение при серии сбоев"
 
 msgid "Passive Failure Detection"
-msgstr ""
+msgstr "Пассивное обнаружение сбоев"
 
 msgid "Minimum latency difference in ms required to switch servers."
 msgstr "Минимальная разница пинга в мс для переключения на другой сервер."

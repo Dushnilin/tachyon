@@ -1806,9 +1806,39 @@ input.cbi-button-action:hover:not(:disabled),
 .tachyon-leak-check-modal .cbi-section-table th,
 .tachyon-leak-check-modal .cbi-section-table .th,
 .tachyon-route-explain-modal .cbi-section-table th,
-.tachyon-route-explain-modal .cbi-section-table .th {
+.tachyon-route-explain-modal .cbi-section-table .th,
+.tachyon-inspector-table-wrap .cbi-section-table th,
+.tachyon-inspector-table-wrap .cbi-section-table .th {
     white-space: normal !important;
     line-height: 1.25;
+}
+
+.tachyon-inspector-table-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    box-sizing: border-box;
+}
+
+.tachyon-inspector-table-wrap .cbi-section-table {
+    width: 100% !important;
+    max-width: 100% !important;
+    table-layout: fixed !important;
+    margin: 0 !important;
+}
+
+.tachyon-inspector-table-wrap .cbi-section-table td,
+.tachyon-inspector-table-wrap .cbi-section-table .td {
+    min-width: 0 !important;
+    box-sizing: border-box;
+}
+
+.tachyon-inspector-table-wrap .cbi-button {
+    padding: 4px 8px;
+    font-size: 11px;
+    white-space: nowrap;
+    max-width: 100%;
+    box-sizing: border-box;
 }
 
 /* Tablet / mobile: let the overlay use nearly the whole viewport */

@@ -271,7 +271,8 @@ export function renderStrategyFuzzerModal(
     style: 'display: flex; flex-direction: column; gap: 14px;',
   });
   const tabContentInspector = E('div', {
-    style: 'display: none; flex-direction: column; gap: 14px;',
+    style:
+      'display: none; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%; box-sizing: border-box;',
   });
   const tabContentPatterns = E('div', {
     style: 'display: none; flex-direction: column; gap: 14px;',
@@ -2115,8 +2116,237 @@ export function renderStrategyFuzzerModal(
 
   const inspectResultBox = E('div', {
     class: 'tachyon-inspector-results',
-    style: 'display: flex; flex-direction: column; gap: 12px;',
+    style:
+      'display: flex; flex-direction: column; gap: 12px; min-width: 0; max-width: 100%; box-sizing: border-box;',
   });
+
+  const localizeInspectBackend = (backend: string | undefined): string => {
+    if (backend === 'standalone') return _('standalone');
+    return _('built-in');
+  };
+
+  const localizeInspectVerdictSummary = (
+    verdict: string,
+    rawSummary: string | undefined,
+  ): string => {
+    const map: Record<string, string> = {
+      not_needed: _(
+        'All targets work cleanly over plain TCP without packet segmentation.',
+      ),
+      confirmed_100: _(
+        'Packet segmentation confirmed across consecutive verification runs for all affected targets.',
+      ),
+      partial: _(
+        'Packet segmentation resolves part of the targets; remaining targets require a tunnel protocol.',
+      ),
+      impossible_use_tunnel: _(
+        'Packet segmentation could not restore traffic even with RAW sockets; use a recommended tunnel protocol.',
+      ),
+      unconfirmed_need_root: _(
+        'Userspace packet segmentation failed and RAW sockets are unavailable; run with root privileges or use a tunnel protocol.',
+      ),
+    };
+    return map[verdict] || rawSummary || '';
+  };
+
+  const localizeInspectQuicAction = (rawAction: string | undefined): string => {
+    if (!rawAction) return '-';
+    if (rawAction.startsWith('block_quic_udp_443')) {
+      return _('Block QUIC UDP/443 (enforce TCP fallback)');
+    }
+    if (rawAction === 'keep_default') {
+      return _('Keep QUIC enabled');
+    }
+    return rawAction;
+  };
+
+  const localizeInspectStatus = (status: string): string => {
+    const map: Record<string, string> = {
+      ok_plain: _('OK (direct)'),
+      solved_by_desync: _('Solved (desync)'),
+      needs_tunnel: _('Needs tunnel'),
+      skipped_dns: _('DNS skip'),
+    };
+    return map[status] || status;
+  };
+
+  const localizeInspectCause = (cause: string | undefined): string => {
+    if (!cause) return '-';
+    if (cause.startsWith('dns_answer_mismatch')) {
+      return _('DNS answer mismatch (use DoH/DoT or clean resolver)');
+    }
+    const map: Record<string, string> = {
+      none: _('No restrictions'),
+      silent_drop_or_timeout_sni_specific: _('SNI silent drop / timeout'),
+      silent_drop_or_timeout_ip_or_path: _('IP/path silent drop / timeout'),
+      silent_drop_or_timeout: _('Silent drop / timeout'),
+      tcp_rst_or_eof_sni_specific: _('SNI TCP RST / close'),
+      tcp_rst_or_eof_ip_or_path: _('IP/path TCP RST / close'),
+      tcp_rst_or_eof: _('TCP RST / close'),
+      tls_alert_sni_specific: _('SNI TLS alert'),
+      tls_alert_ip_or_path: _('IP/path TLS alert'),
+      tls_alert: _('TLS alert'),
+      '16kb_window_limit': _('16 KiB flow limit'),
+      bandwidth_shaper: _('Bandwidth throttling'),
+      early_close: _('Early connection close'),
+      tls_cert_or_sni_mismatch: _('TLS certificate / SNI mismatch'),
+      tls_1_2_only_or_unsupported: _('TLS 1.3 unsupported'),
+      desync_unstable: _('Segmentation unstable (failed confirmation)'),
+      dns_no_records_apex: _('No A/AAAA DNS records for apex'),
+      dns_unresolved: _('DNS resolution failed'),
+      system_dns_failed: _('System DNS failed'),
+      control_dns_failed: _('Direct DNS failed'),
+      no_reachable_ip: _('No reachable IP'),
+    };
+    return map[cause] || cause;
+  };
+
+  const localizeInspectStage = (stage: string | undefined): string => {
+    if (!stage) return '';
+    const map: Record<string, string> = {
+      stage0_dns: _('Stage 0: DNS'),
+      stage1_tcp_syn: _('Stage 1: TCP connect'),
+      stage2_client_hello: _('Stage 2: ClientHello'),
+      stage2_server_hello: _('Stage 2: TLS ServerHello'),
+      stage3_cert_hs: _('Stage 3: TLS handshake'),
+      stage3_finished: _('Stage 3: TLS Finished'),
+      stage4_app_req: _('Stage 4: HTTP request'),
+      stage4_app_wait: _('Stage 4: HTTP response'),
+      stage4_app_closed: _('Stage 4: Early close'),
+      stage4_mid_stall: _('Stage 4: Mid-stream stall'),
+      stage4_cap_16k: _('Stage 4: 16 KiB limit'),
+      stage4_http_closed_ok: _(
+        'Stage 4: Short HTTP response (closed by server)',
+      ),
+      stage4_http_idle_ok: _('Stage 4: Short HTTP response'),
+      stage4_http_tiny_ok: _('Stage 4: Short HTTP stream OK'),
+      stage4_close_notify: _('Stage 4: TLS close_notify'),
+      stage5_shaper: _('Stage 5: Bandwidth throttling'),
+      stage5_deadline: _('Stage 5: Stream timeout'),
+      stage5_verified: _('Stage 5: Payload verified'),
+    };
+    return map[stage] || stage;
+  };
+
+  const localizeInspectProtoText = (raw: string | undefined): string => {
+    if (!raw) return '';
+    const map: Record<string, string> = {
+      'TCP/443 unreachable in direct probe; requires alternative entry or CDN':
+        _(
+          'TCP/443 unreachable in direct probe; requires alternative entry or CDN',
+        ),
+      'TCP/443 passes TLS 1.3 handshake, but global 16 KiB flow limit reduces long-stream stability':
+        _(
+          'TCP/443 passes TLS 1.3 handshake, but global 16 KiB flow limit reduces long-stream stability',
+        ),
+      'TCP/443 clean on neutral hosts; keep Vision + clean ASN/SNI mask': _(
+        'TCP/443 clean on neutral hosts; keep Vision + clean ASN/SNI mask',
+      ),
+      'TCP/443 TLS 1.3 passes without truncation on independent hosts': _(
+        'TCP/443 TLS 1.3 passes without truncation on independent hosts',
+      ),
+      'TCP/443 blocked in active probe': _('TCP/443 blocked in active probe'),
+      'Short HTTP request/response bursts via CDN/XHTTP resist 16 KiB per-flow limits':
+        _(
+          'Short HTTP request/response bursts via CDN/XHTTP resist 16 KiB per-flow limits',
+        ),
+      'TCP/443 open; XHTTP works cleanly both direct and behind CDN/XMUX': _(
+        'TCP/443 open; XHTTP works cleanly both direct and behind CDN/XMUX',
+      ),
+      'Adaptive TLS padding mitigates length-based traffic fingerprints on TCP/443':
+        _(
+          'Adaptive TLS padding mitigates length-based traffic fingerprints on TCP/443',
+        ),
+      'TCP/443 path failed in neutral probe': _(
+        'TCP/443 path failed in neutral probe',
+      ),
+      'Uses genuine TLS 1.3 handshake to an unblocked domain before switching to tunnel':
+        _(
+          'Uses genuine TLS 1.3 handshake to an unblocked domain before switching to tunnel',
+        ),
+      'TCP/443 handshake did not complete cleanly': _(
+        'TCP/443 handshake did not complete cleanly',
+      ),
+      'Both UDP/443 and non-443 UDP (STUN/DNS) timed out; network likely drops UDP':
+        _(
+          'Both UDP/443 and non-443 UDP (STUN/DNS) timed out; network likely drops UDP',
+        ),
+      'UDP/443 QUIC is filtered, but general UDP passes; Salamander + hopping avoids port 443':
+        _(
+          'UDP/443 QUIC is filtered, but general UDP passes; Salamander + hopping avoids port 443',
+        ),
+      'Both QUIC/443 and general UDP pass cleanly with full obfuscation support':
+        _(
+          'Both QUIC/443 and general UDP pass cleanly with full obfuscation support',
+        ),
+      'General UDP (STUN/DNS) failed; UDP-only WireGuard extensions cannot pass':
+        _(
+          'General UDP (STUN/DNS) failed; UDP-only WireGuard extensions cannot pass',
+        ),
+      'Custom magic headers, junk packets and S1..S4 sizes hide protocol signature over UDP':
+        _(
+          'Custom magic headers, junk packets and S1..S4 sizes hide protocol signature over UDP',
+        ),
+      'UDP traffic blocked in active probe': _(
+        'UDP traffic blocked in active probe',
+      ),
+      'Standard QUIC Initial on UDP/443 timed out; unobfuscated QUIC faces high drop risk':
+        _(
+          'Standard QUIC Initial on UDP/443 timed out; unobfuscated QUIC faces high drop risk',
+        ),
+      'QUIC/443 and general UDP both open with zero-RTT BBR support': _(
+        'QUIC/443 and general UDP both open with zero-RTT BBR support',
+      ),
+      'Non-443 TCP port reachable; encrypted multi-port multiplexing works cleanly':
+        _(
+          'Non-443 TCP port reachable; encrypted multi-port multiplexing works cleanly',
+        ),
+      'Alternative TCP port timed out; restrict Mieru to working transport only':
+        _(
+          'Alternative TCP port timed out; restrict Mieru to working transport only',
+        ),
+      'UDP transport blocked on this network': _(
+        'UDP transport blocked on this network',
+      ),
+      'Active L7 protocol filtering detected; unmasked WireGuard handshake is often dropped':
+        _(
+          'Active L7 protocol filtering detected; unmasked WireGuard handshake is often dropped',
+        ),
+      'No active L7 UDP filtering observed in neutral probe': _(
+        'No active L7 UDP filtering observed in neutral probe',
+      ),
+      'port 443 + flow xtls-rprx-vision + uTLS chrome + nearby SNI mask': _(
+        'port 443 + flow xtls-rprx-vision + uTLS chrome + nearby SNI mask',
+      ),
+      'mode packet-up or stream-one behind CDN if 16 KiB flow cap occurs': _(
+        'mode packet-up or stream-one behind CDN if 16 KiB flow cap occurs',
+      ),
+      'TCP/443 with custom TLS certificate and idle session pooling': _(
+        'TCP/443 with custom TLS certificate and idle session pooling',
+      ),
+      'pair with a clean TLS 1.3 handshake server and strict v3': _(
+        'pair with a clean TLS 1.3 handshake server and strict v3',
+      ),
+      'enable obfuscation: salamander and port hopping (e.g. 20000-50000), avoid bare 443':
+        _(
+          'enable obfuscation: salamander and port hopping (e.g. 20000-50000), avoid bare 443',
+        ),
+      'use random non-51820 port with nonzero Jc/Jmin/Jmax and S1-S4/H1-H4': _(
+        'use random non-51820 port with nonzero Jc/Jmin/Jmax and S1-S4/H1-H4',
+      ),
+      'move away from UDP/443 onto high UDP port if QUIC/443 is throttled': _(
+        'move away from UDP/443 onto high UDP port if QUIC/443 is throttled',
+      ),
+      'use TCP multi-port mode if UDP is unstable or blocked': _(
+        'use TCP multi-port mode if UDP is unstable or blocked',
+      ),
+      'prefer AmneziaWG 2.0 or wrap WireGuard inside TCP/443 tunnel on filtered ISPs':
+        _(
+          'prefer AmneziaWG 2.0 or wrap WireGuard inside TCP/443 tunnel on filtered ISPs',
+        ),
+    };
+    return map[raw] || raw;
+  };
 
   const formatInspectDesyncSummary = (
     p: Tachyon.FuzzerInspectDesyncProfile | null | undefined,
@@ -2180,7 +2410,7 @@ export function renderStrategyFuzzerModal(
                 E(
                   'span',
                   {},
-                  `${_('Path Inspector running')} (${st.backend || 'embedded'})...`,
+                  `${_('Path Inspector running')} (${localizeInspectBackend(st.backend)})...`,
                 ),
                 E(
                   'span',
@@ -2286,11 +2516,31 @@ export function renderStrategyFuzzerModal(
     };
 
     // Verdict Summary Card
+    const routeLineEl = sum.routing_mark
+      ? sum.direct_mark_ok === false
+        ? E(
+            'div',
+            {
+              style:
+                'font-size: 11px; color: var(--tachyon-danger, #dc2626); font-weight: 500;',
+            },
+            `${_('Direct route warning: failed to apply routing mark')} (${sum.routing_mark})`,
+          )
+        : E(
+            'div',
+            {
+              style:
+                'font-size: 11px; color: var(--tachyon-text-muted, #888); overflow-wrap: anywhere;',
+            },
+            `${_('Direct WAN path')}: ${sum.egress_src_ip ? `${sum.egress_src_ip} · ` : ''}SO_MARK ${sum.routing_mark} (${_('bypassing proxy and FakeIP')})`,
+          )
+      : null;
+
     inspectResultBox.append(
       E(
         'div',
         {
-          style: `padding: 12px 14px; border-radius: 8px; border: 1px solid ${vm.color}55; background: ${vm.color}12; display: flex; flex-direction: column; gap: 6px;`,
+          style: `padding: 12px 14px; border-radius: 8px; border: 1px solid ${vm.color}55; background: ${vm.color}12; display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; box-sizing: border-box;`,
         },
         [
           E(
@@ -2311,18 +2561,27 @@ export function renderStrategyFuzzerModal(
                   style:
                     'font-size: 11px; color: var(--tachyon-text-muted, #888); font-variant-numeric: tabular-nums;',
                 },
-                `Total: ${sum.total_targets} · OK: ${sum.ok_plain} · Desync: ${sum.solved_by_desync} · Tunnel: ${sum.needs_tunnel} · DNS skip: ${sum.skipped_dns}`,
+                `${_('Total')}: ${sum.total_targets} · ${_('OK')}: ${sum.ok_plain} · ${_('Desync')}: ${sum.solved_by_desync} · ${_('Tunnel')}: ${sum.needs_tunnel} · ${_('DNS skip')}: ${sum.skipped_dns}`,
               ),
             ],
           ),
-          E('div', { style: 'font-size: 12px;' }, sum.verdict_summary || ''),
+          E(
+            'div',
+            { style: 'font-size: 12px; overflow-wrap: break-word;' },
+            localizeInspectVerdictSummary(
+              sum.desync_verdict,
+              sum.verdict_summary,
+            ),
+          ),
           E(
             'div',
             {
-              style: 'font-size: 11px; color: var(--tachyon-text-muted, #888);',
+              style:
+                'font-size: 11px; color: var(--tachyon-text-muted, #888); overflow-wrap: break-word;',
             },
-            `QUIC: ${rec.quic_action || '-'} · RAW: ${sum.raw_sockets ? 'OK' : 'NO'}${sum.mem_available_mb ? ` · Free RAM: ${sum.mem_available_mb} MiB` : ''}`,
+            `QUIC: ${localizeInspectQuicAction(rec.quic_action)} · ${sum.raw_sockets ? _('RAW sockets: available') : _('RAW sockets: unavailable')}${sum.mem_available_mb ? ` · ${_('Free RAM')}: ${sum.mem_available_mb} ${_('MiB')}` : ''}`,
           ),
+          ...(routeLineEl ? [routeLineEl] : []),
         ],
       ),
     );
@@ -2384,30 +2643,36 @@ export function renderStrategyFuzzerModal(
           'div',
           {
             style:
-              'padding: 12px 14px; border-radius: 8px; border: 1px solid var(--tachyon-border-subtle, rgba(128,128,128,0.28)); display: flex; flex-direction: column; gap: 8px;',
+              'padding: 12px 14px; border-radius: 8px; border: 1px solid var(--tachyon-border-subtle, rgba(128,128,128,0.28)); display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; box-sizing: border-box;',
           },
           [
             E(
               'div',
               {
                 style:
-                  'display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;',
+                  'display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0;',
               },
               [
                 E(
                   'div',
-                  { style: 'display: flex; flex-direction: column; gap: 3px;' },
+                  {
+                    style:
+                      'display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 260px;',
+                  },
                   [
                     E(
                       'div',
-                      { style: 'font-size: 12px; font-weight: 600;' },
+                      {
+                        style:
+                          'font-size: 12px; font-weight: 600; overflow-wrap: anywhere;',
+                      },
                       `${_('Recommended strategy')}: ${rec.primary_strategy}`,
                     ),
                     E(
                       'div',
                       {
                         style:
-                          'font-family: monospace; font-size: 11px; color: var(--tachyon-text-muted, #888); word-break: break-all;',
+                          'font-family: monospace; font-size: 11px; color: var(--tachyon-text-muted, #888); overflow-wrap: anywhere; word-break: break-word;',
                       },
                       formatInspectDesyncSummary(rec.tachyon_desync) ||
                         rec.primary_apply_args,
@@ -2416,7 +2681,10 @@ export function renderStrategyFuzzerModal(
                 ),
                 E(
                   'div',
-                  { style: 'display: flex; gap: 8px; flex-wrap: wrap;' },
+                  {
+                    style:
+                      'display: flex; gap: 8px; flex-wrap: wrap; flex-shrink: 0;',
+                  },
                   actionButtons,
                 ),
               ],
@@ -2439,172 +2707,335 @@ export function renderStrategyFuzzerModal(
     // Per-Target Results Table
     const rows = rep.failures || [];
     if (rows.length > 0) {
+      const compactThStyle =
+        'padding: 8px 6px; font-size: 11px; white-space: normal; line-height: 1.25; box-sizing: border-box;';
+      const compactTdStyle =
+        'padding: 7px 6px; vertical-align: middle; box-sizing: border-box;';
       const targetTable = E(
         'table',
-        { class: 'table', style: 'font-size: 12px;' },
+        {
+          class: 'table cbi-section-table',
+          style:
+            'width: 100%; table-layout: fixed; word-break: break-word; border-collapse: collapse; font-size: 12px; text-align: left; margin: 0;',
+        },
         [
-          E('tr', { class: 'tr table-titles' }, [
-            E('th', { class: 'th' }, _('Target')),
-            E('th', { class: 'th' }, _('Status')),
-            E('th', { class: 'th' }, _('Stage / Cause')),
-            E('th', { class: 'th' }, _('Hop')),
-            E('th', { class: 'th' }, _('Speed')),
-            E('th', { class: 'th' }, _('Strategy')),
-            E('th', { class: 'th' }, _('Action')),
+          E('colgroup', {}, [
+            E('col', { style: 'width: 20%;' }),
+            E('col', { style: 'width: 14%;' }),
+            E('col', { style: 'width: 20%;' }),
+            E('col', { style: 'width: 6%;' }),
+            E('col', { style: 'width: 10%;' }),
+            E('col', { style: 'width: 17%;' }),
+            E('col', { style: 'width: 13%;' }),
           ]),
-          ...rows.map((item) => {
-            const kbps =
-              item.solved_kbps > 0 ? item.solved_kbps : item.baseline_kbps;
-            const statusColor =
-              item.status === 'ok_plain' || item.status === 'solved_by_desync'
-                ? '#16a34a'
-                : item.status === 'needs_tunnel'
-                  ? '#dc2626'
-                  : 'var(--tachyon-text-muted, #888)';
-            const rowAction =
-              item.solved_by && item.apply_args
-                ? renderButton({
-                    classNames: ['cbi-button', 'cbi-button-action'],
-                    text: _('Apply'),
-                    onClick: () => {
-                      const syntheticItem: Tachyon.FuzzerStrategyResult = {
-                        id: `inspect:${item.host}:${item.solved_by}`,
-                        name: `Inspector (${item.host}): ${item.solved_by}`,
-                        engine: 'desync',
-                        args: item.apply_args || '',
-                        description: formatInspectDesyncSummary(
-                          item.tachyon_desync,
-                        ),
-                        success: true,
-                        handshake_ms: 0,
-                        ttfb_ms: 0,
-                        speed_kbps: kbps,
-                        http_code: 200,
-                        score: 100,
-                      };
-                      void handleApplySingle(syntheticItem);
-                    },
-                  })
-                : E(
-                    'span',
-                    { style: 'color: var(--tachyon-text-muted, #888);' },
-                    '-',
-                  );
-
-            return E('tr', { class: 'tr' }, [
-              E('td', { class: 'td', style: 'font-family: monospace;' }, [
-                E('div', {}, item.host),
-                ...(item.ip
-                  ? [
-                      E(
-                        'div',
-                        {
-                          style:
-                            'font-size: 10px; color: var(--tachyon-text-muted, #888);',
-                        },
-                        item.ip,
-                      ),
-                    ]
-                  : []),
-              ]),
-              E(
-                'td',
-                {
-                  class: 'td',
-                  style: `font-weight: 600; color: ${statusColor};`,
-                },
-                item.status,
-              ),
-              E('td', { class: 'td', style: 'font-size: 11px;' }, [
-                E('div', {}, item.cause || '-'),
+          E(
+            'thead',
+            {
+              class: 'cbi-section-table-titles',
+              style:
+                'background: var(--surface, #16161a); color: var(--text2, #a1a1aa); border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.18));',
+            },
+            [
+              E('tr', { class: 'tr table-titles' }, [
                 E(
-                  'div',
+                  'th',
+                  { class: 'th', style: `${compactThStyle} width: 20%;` },
+                  _('Target'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${compactThStyle} width: 14%;` },
+                  _('Status'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${compactThStyle} width: 20%;` },
+                  _('Stage / Cause'),
+                ),
+                E(
+                  'th',
                   {
-                    style:
-                      'font-size: 10px; color: var(--tachyon-text-muted, #888);',
+                    class: 'th',
+                    style: `${compactThStyle} width: 6%; text-align: center;`,
                   },
-                  item.stage || '',
+                  _('Hop'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${compactThStyle} width: 10%;` },
+                  _('Speed'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${compactThStyle} width: 17%;` },
+                  _('Strategy'),
+                ),
+                E(
+                  'th',
+                  {
+                    class: 'th',
+                    style: `${compactThStyle} width: 13%; text-align: right;`,
+                  },
+                  _('Action'),
                 ),
               ]),
-              E(
-                'td',
-                { class: 'td', style: 'font-variant-numeric: tabular-nums;' },
-                item.filter_hop ? String(item.filter_hop) : '-',
-              ),
-              E(
-                'td',
-                { class: 'td', style: 'font-variant-numeric: tabular-nums;' },
-                kbps > 0 ? `${kbps} kbps` : '-',
-              ),
-              E(
-                'td',
-                {
-                  class: 'td',
-                  style: 'font-family: monospace; font-size: 11px;',
-                },
-                item.solved_by || '-',
-              ),
-              E('td', { class: 'td' }, [rowAction]),
-            ]);
-          }),
+            ],
+          ),
+          E(
+            'tbody',
+            {},
+            rows.map((item) => {
+              const kbps =
+                item.solved_kbps > 0 ? item.solved_kbps : item.baseline_kbps;
+              const statusColor =
+                item.status === 'ok_plain' || item.status === 'solved_by_desync'
+                  ? '#16a34a'
+                  : item.status === 'needs_tunnel'
+                    ? '#dc2626'
+                    : 'var(--tachyon-text-muted, #888)';
+              const rowAction =
+                item.solved_by && item.apply_args
+                  ? renderButton({
+                      classNames: ['cbi-button', 'cbi-button-action'],
+                      text: _('Apply'),
+                      onClick: () => {
+                        const syntheticItem: Tachyon.FuzzerStrategyResult = {
+                          id: `inspect:${item.host}:${item.solved_by}`,
+                          name: `Inspector (${item.host}): ${item.solved_by}`,
+                          engine: 'desync',
+                          args: item.apply_args || '',
+                          description: formatInspectDesyncSummary(
+                            item.tachyon_desync,
+                          ),
+                          success: true,
+                          handshake_ms: 0,
+                          ttfb_ms: 0,
+                          speed_kbps: kbps,
+                          http_code: 200,
+                          score: 100,
+                        };
+                        void handleApplySingle(syntheticItem);
+                      },
+                    })
+                  : E(
+                      'span',
+                      { style: 'color: var(--tachyon-text-muted, #888);' },
+                      '-',
+                    );
+
+              return E('tr', { class: 'tr' }, [
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${compactTdStyle} font-family: monospace; font-size: 11px; overflow-wrap: anywhere; word-break: break-word;`,
+                  },
+                  [
+                    E('div', {}, item.host),
+                    ...(item.ip
+                      ? [
+                          E(
+                            'div',
+                            {
+                              style:
+                                'font-size: 10px; color: var(--tachyon-text-muted, #888);',
+                            },
+                            item.ip,
+                          ),
+                        ]
+                      : []),
+                  ],
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    title: item.status,
+                    style: `${compactTdStyle} font-weight: 600; font-size: 11px; color: ${statusColor}; overflow-wrap: break-word;`,
+                  },
+                  localizeInspectStatus(item.status),
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    title: [item.cause, item.stage].filter(Boolean).join(' / '),
+                    style: `${compactTdStyle} font-size: 11px; overflow-wrap: anywhere; word-break: break-word;`,
+                  },
+                  [
+                    E('div', {}, localizeInspectCause(item.cause)),
+                    E(
+                      'div',
+                      {
+                        style:
+                          'font-size: 10px; color: var(--tachyon-text-muted, #888);',
+                      },
+                      localizeInspectStage(item.stage),
+                    ),
+                  ],
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${compactTdStyle} font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap;`,
+                  },
+                  item.filter_hop ? String(item.filter_hop) : '-',
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${compactTdStyle} font-variant-numeric: tabular-nums; font-size: 11px; overflow-wrap: break-word;`,
+                  },
+                  kbps > 0 ? `${kbps} ${_('kbps')}` : '-',
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    title: item.solved_by || '',
+                    style: `${compactTdStyle} font-family: monospace; font-size: 11px; overflow-wrap: anywhere; word-break: break-word;`,
+                  },
+                  item.solved_by || '-',
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${compactTdStyle} text-align: right;`,
+                  },
+                  [rowAction],
+                ),
+              ]);
+            }),
+          ),
         ],
       );
-      inspectResultBox.append(targetTable);
+      inspectResultBox.append(
+        E(
+          'div',
+          {
+            class: 'tachyon-inspector-table-wrap',
+            style:
+              'width: 100%; max-width: 100%; overflow-x: auto; box-sizing: border-box; border: 1px solid var(--border, rgba(128, 128, 128, 0.18)); border-radius: 6px;',
+          },
+          [targetTable],
+        ),
+      );
     }
 
     // Tunnel Protocol Ranking
     const protos = rep.protocol_top || [];
     if (protos.length > 0) {
+      const protoThStyle =
+        'padding: 8px 6px; font-size: 11px; white-space: normal; line-height: 1.25; box-sizing: border-box;';
+      const protoTdStyle =
+        'padding: 7px 6px; vertical-align: middle; box-sizing: border-box;';
       const protoTable = E(
         'table',
-        { class: 'table', style: 'font-size: 12px;' },
+        {
+          class: 'table cbi-section-table',
+          style:
+            'width: 100%; table-layout: fixed; word-break: break-word; border-collapse: collapse; font-size: 12px; text-align: left; margin: 0;',
+        },
         [
-          E('tr', { class: 'tr table-titles' }, [
-            E('th', { class: 'th' }, _('Tunnel Protocol')),
-            E('th', { class: 'th' }, _('Probability')),
-            E('th', { class: 'th' }, _('Transport')),
-            E('th', { class: 'th' }, _('Recommendation')),
+          E('colgroup', {}, [
+            E('col', { style: 'width: 24%;' }),
+            E('col', { style: 'width: 11%;' }),
+            E('col', { style: 'width: 17%;' }),
+            E('col', { style: 'width: 48%;' }),
           ]),
-          ...protos.map((pr) => {
-            const tierColor =
-              pr.tier === 'top'
-                ? '#16a34a'
-                : pr.tier === 'good'
-                  ? '#2563eb'
-                  : pr.tier === 'fallback'
-                    ? '#d97706'
-                    : '#dc2626';
-            return E('tr', { class: 'tr' }, [
-              E('td', { class: 'td', style: 'font-weight: 600;' }, pr.name),
-              E(
-                'td',
-                {
-                  class: 'td',
-                  style: `font-weight: 600; font-variant-numeric: tabular-nums; color: ${tierColor};`,
-                },
-                `${pr.probability_pct}%`,
-              ),
-              E(
-                'td',
-                {
-                  class: 'td',
-                  style: 'font-family: monospace; font-size: 11px;',
-                },
-                pr.transport,
-              ),
-              E('td', { class: 'td', style: 'font-size: 11px;' }, [
-                E('div', {}, pr.reason),
+          E(
+            'thead',
+            {
+              class: 'cbi-section-table-titles',
+              style:
+                'background: var(--surface, #16161a); color: var(--text2, #a1a1aa); border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.18));',
+            },
+            [
+              E('tr', { class: 'tr table-titles' }, [
                 E(
-                  'div',
-                  {
-                    style:
-                      'font-size: 10px; color: var(--tachyon-text-muted, #888);',
-                  },
-                  pr.hint,
+                  'th',
+                  { class: 'th', style: `${protoThStyle} width: 24%;` },
+                  _('Tunnel Protocol'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${protoThStyle} width: 11%;` },
+                  _('Probability'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${protoThStyle} width: 17%;` },
+                  _('Transport'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${protoThStyle} width: 48%;` },
+                  _('Recommendation'),
                 ),
               ]),
-            ]);
-          }),
+            ],
+          ),
+          E(
+            'tbody',
+            {},
+            protos.map((pr) => {
+              const tierColor =
+                pr.tier === 'top'
+                  ? '#16a34a'
+                  : pr.tier === 'good'
+                    ? '#2563eb'
+                    : pr.tier === 'fallback'
+                      ? '#d97706'
+                      : '#dc2626';
+              return E('tr', { class: 'tr' }, [
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${protoTdStyle} font-weight: 600; overflow-wrap: break-word;`,
+                  },
+                  pr.name,
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${protoTdStyle} font-weight: 600; font-variant-numeric: tabular-nums; color: ${tierColor}; white-space: nowrap;`,
+                  },
+                  `${pr.probability_pct}%`,
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${protoTdStyle} font-family: monospace; font-size: 11px; overflow-wrap: anywhere;`,
+                  },
+                  pr.transport,
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${protoTdStyle} font-size: 11px; overflow-wrap: break-word;`,
+                  },
+                  [
+                    E('div', {}, localizeInspectProtoText(pr.reason)),
+                    E(
+                      'div',
+                      {
+                        style:
+                          'font-size: 10px; color: var(--tachyon-text-muted, #888);',
+                      },
+                      localizeInspectProtoText(pr.hint),
+                    ),
+                  ],
+                ),
+              ]);
+            }),
+          ),
         ],
       );
       inspectResultBox.append(
@@ -2613,7 +3044,15 @@ export function renderStrategyFuzzerModal(
           { style: 'font-size: 12px; font-weight: 600; margin-top: 4px;' },
           _('Recommended Tunnel Protocols (if Desync is not enough)'),
         ),
-        protoTable,
+        E(
+          'div',
+          {
+            class: 'tachyon-inspector-table-wrap',
+            style:
+              'width: 100%; max-width: 100%; overflow-x: auto; box-sizing: border-box; border: 1px solid var(--border, rgba(128, 128, 128, 0.18)); border-radius: 6px;',
+          },
+          [protoTable],
+        ),
       );
     }
   };
@@ -2810,7 +3249,7 @@ export function renderStrategyFuzzerModal(
       'div',
       {
         style:
-          'display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; align-items: end;',
+          'display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; align-items: end; min-width: 0;',
       },
       [
         E('div', { style: groupStyle }, [
