@@ -415,6 +415,14 @@ pub(crate) fn clash_request_read_timeout(method: &str, path: &str, body: Option<
         } else {
             Duration::from_millis(query_ms.saturating_add(6000).clamp(5000, 35_000))
         }
+    } else if method == "POST" && path == "/tachyon/route-check" {
+        // The engine may use the full probe budget before returning its route.
+        let probe_ms = body
+            .and_then(|b| serde_json::from_str::<Value>(b).ok())
+            .filter(|v| v.get("probe").and_then(Value::as_bool) == Some(true))
+            .and_then(|v| v.get("timeout").and_then(Value::as_u64))
+            .unwrap_or(0);
+        Duration::from_millis(probe_ms.saturating_add(2000).min(30_000))
     } else if path.starts_with("/tachyon/address-check") {
         let timeout_ms = body
             .and_then(|b| serde_json::from_str::<Value>(b).ok())
@@ -19437,6 +19445,23 @@ mod core_mgr_tests {
     fn test_bug006_should_sigkill_verified_pid_checks_identity() {
         assert!(!CoreManager::should_sigkill_verified_pid(4242, |_| false));
         assert!(CoreManager::should_sigkill_verified_pid(4242, |p| p == 4242));
+    }
+
+    #[test]
+    fn route_check_read_timeout_accounts_for_active_probe() {
+        let path = "/tachyon/route-check";
+        let timeout = |body| clash_request_read_timeout("POST", path, Some(body));
+        assert_eq!(
+            timeout(r#"{"probe":true,"timeout":3500}"#),
+            Duration::from_millis(5500)
+        );
+        assert_eq!(
+            timeout(r#"{"probe":true,"timeout":18446744073709551615}"#),
+            Duration::from_secs(30)
+        );
+        for body in [r#"{"probe":false,"timeout":3500}"#, "{}", "invalid"] {
+            assert_eq!(timeout(body), Duration::from_secs(2));
+        }
     }
 
     #[test]
