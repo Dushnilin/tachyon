@@ -194,7 +194,9 @@ fn resolve(
 ) -> Scope {
     let bindings = catalog
         .iter()
-        .filter(|p| s.keenetic_policy_ids.contains(&p.id) && !removed.contains(&p.id))
+        .filter(|p| {
+            p.mark != 0 && s.keenetic_policy_ids.contains(&p.id) && !removed.contains(&p.id)
+        })
         .map(|p| (p.id.clone(), p.mark))
         .collect();
     Scope {
@@ -204,9 +206,11 @@ fn resolve(
 }
 
 fn is_excluded(s: &GlobalSettings, h: &KeeneticHostEntry) -> bool {
-    s.excluded_ips
-        .iter()
-        .any(|e| e.eq_ignore_ascii_case(&h.mac) || e == &h.ip || crate::store::ip_in_cidr(&h.ip, e))
+    let mac = crate::store::normalize_lladdr(&h.mac);
+    s.excluded_ips.iter().any(|e| {
+        (!h.ip.is_empty() && (e == &h.ip || crate::store::ip_in_cidr(&h.ip, e)))
+            || (mac.is_some() && crate::store::normalize_lladdr(e) == mac)
+    })
 }
 
 impl Discovery {
@@ -566,6 +570,36 @@ mod tests {
                 .is_empty()
         );
     }
+    #[test]
+    fn custom_ids_and_inactive_policies_never_bind_mark_zero() {
+        let mut s = candidate().settings;
+        s.keenetic_policy_ids = ["VPN", "Policy2", "empty", "no-mark", "office.lan", "off"]
+            .map(String::from)
+            .to_vec();
+        let catalog = rci::parse_policies(r#"{"VPN":{"mark":"0X10"},"Policy2":{"mark":"0"},"empty":{"mark":null},"no-mark":{},"office.lan":{"mark":"20"},"off":{"mark":0}}"#).unwrap();
+        assert_eq!(catalog.len(), 6);
+        let scope = resolve(&s, &catalog, &BTreeSet::new(), &BTreeSet::new());
+        assert_eq!(
+            scope.bindings,
+            [("VPN".into(), 16), ("office.lan".into(), 32)].into()
+        );
+    }
+
+    #[test]
+    fn exclusion_diagnostics_normalize_macs_on_both_sides() {
+        let mut s = candidate().settings;
+        s.excluded_ips = vec!["AA-BB-CC-DD-EE-FF".into(), "192.0.2.0/24".into()];
+        let mut h = KeeneticHostEntry {
+            mac: "aa:bb:cc:dd:ee:ff".into(),
+            ..Default::default()
+        };
+        assert!(is_excluded(&s, &h));
+        h.mac.clear();
+        assert!(!is_excluded(&s, &h));
+        h.ip = "192.0.2.3".into();
+        assert!(is_excluded(&s, &h));
+    }
+
     #[test]
     fn rename_follows_id_and_reused_id_requires_explicit_reselection() {
         let mut s = candidate().settings;
