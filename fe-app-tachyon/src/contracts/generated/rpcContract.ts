@@ -122,6 +122,7 @@ export const TACHYON_RPC_METHODS = [
   'generate_wg_keypair',
   'get_byedpi_status',
   'get_engine_status',
+  'get_keenetic_policies',
   'get_lite_mode',
   'get_olcrtc_status',
   'get_outbound_metadata',
@@ -1002,6 +1003,14 @@ export type GetbyedpistatusResult = Record<string, unknown>;
 export type GetenginestatusParams = Record<string, never>;
 
 export type GetenginestatusResult = Record<string, unknown>;
+
+/** Discover Keenetic connection policies and check RCI access */
+export interface GetkeeneticpoliciesParams {
+  /** refresh to manually retry a previously rejected RCI credential */
+  arg1?: string;
+}
+
+export type GetkeeneticpoliciesResult = Record<string, unknown>;
 
 /** get-lite-mode (service/ui.uc) */
 export type GetlitemodeParams = Record<string, never>;
@@ -2399,6 +2408,10 @@ export interface TachyonRpcRegistry {
   get_engine_status: {
     params: GetenginestatusParams;
     result: GetenginestatusResult;
+  };
+  get_keenetic_policies: {
+    params: GetkeeneticpoliciesParams;
+    result: GetkeeneticpoliciesResult;
   };
   get_lite_mode: {
     params: GetlitemodeParams;
@@ -4497,6 +4510,24 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
       async: false,
       timeout_ms: 5000,
       params: [],
+    },
+    get_keenetic_policies: {
+      name: 'get_keenetic_policies',
+      cli_command: 'get_keenetic_policies',
+      category: 'diagnostics',
+      acl: 'read',
+      description: 'Discover Keenetic connection policies and check RCI access',
+      async: false,
+      timeout_ms: 10000,
+      params: [
+        {
+          name: 'arg1',
+          type: 'string',
+          required: false,
+          description:
+            'refresh to manually retry a previously rejected RCI credential',
+        },
+      ],
     },
     get_lite_mode: {
       name: 'get_lite_mode',

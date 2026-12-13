@@ -1687,6 +1687,13 @@ pub struct GlobalSettings {
     #[serde(default = "default_true")]
     pub selector_auto_failover: bool,
     pub source_network_interfaces: Vec<String>,
+    #[serde(default = "crate::keenetic_policy::default_mode")]
+    pub keenetic_policy_mode: String,
+    #[serde(default)]
+    pub keenetic_policy_ids: Vec<String>,
+    // Resolved only for the firewall compiler, never accepted from YAML or RPC.
+    #[serde(skip)]
+    pub(crate) keenetic_scope: Option<crate::keenetic_policy::Scope>,
     #[serde(default)]
     pub enable_output_network_interface: bool,
     #[serde(default)]
@@ -2206,6 +2213,9 @@ impl Default for GlobalSettings {
             tcp_bbr: true,
             selector_auto_failover: true,
             source_network_interfaces: vec![default_lan],
+            keenetic_policy_mode:crate::keenetic_policy::default_mode(),
+            keenetic_policy_ids: Vec::new(),
+            keenetic_scope:None,
             enable_output_network_interface: false,
             excluded_ips: Vec::new(),
             output_network_interface: String::new(),
@@ -7068,6 +7078,14 @@ impl RouterStoreData {
                         || (reset_omitted_fields && has_key("source_network_interfaces"))
                     {
                         self.settings.source_network_interfaces = src_ifaces;
+                    }
+                    if let Some(mode) = b.opt("keenetic_policy_mode") {
+                        self.settings.keenetic_policy_mode = mode.to_string();
+                    }
+                    if has_key("keenetic_policy_ids") || self.settings.keenetic_policy_mode == "all"
+                    {
+                        self.settings.keenetic_policy_ids =
+                            b.clean_tokens(&["keenetic_policy_ids"]);
                     }
                     let excluded_ips = b.clean_tokens(&["excluded_ips"]);
                     if !excluded_ips.is_empty() || (reset_omitted_fields && has_key("excluded_ips"))
@@ -14349,6 +14367,32 @@ pub fn unix_now_u64() -> u64 {
         .as_secs()
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiskFingerprint {
+    pub mtime_ns: u64,
+    pub len: u64,
+    pub ino: u64,
+}
+
+pub fn file_disk_fingerprint(path: &Path) -> Option<DiskFingerprint> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    let len = meta.len();
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0u64;
+    Some(DiskFingerprint { mtime_ns, len, ino })
+}
+
 pub fn file_mtime_ns(path: &Path) -> u64 {
     std::fs::metadata(path)
         .ok()
@@ -14879,6 +14923,7 @@ pub struct AppState {
     pub dirty: AtomicBool,
     pub last_telemetry_access_ts: PortableAtomicU64,
     pub last_disk_mtime_ns: PortableAtomicU64,
+    pub last_disk_fingerprint: std::sync::RwLock<Option<DiskFingerprint>>,
     pub last_disk_sha256: std::sync::RwLock<String>,
     pub store_generation: PortableAtomicU64,
 }
@@ -14920,13 +14965,28 @@ impl AppState {
     }
 
     pub fn refresh_disk_fingerprint(&self) {
+        let fp = file_disk_fingerprint(&self.path);
         self.last_disk_mtime_ns
-            .store(file_mtime_ns(&self.path), Ordering::Release);
+            .store(fp.map_or(0, |f| f.mtime_ns), Ordering::Release);
+        if let Ok(mut guard) = self.last_disk_fingerprint.write() {
+            *guard = fp;
+        }
         if let Some(sha) = file_sha256_hex(&self.path)
             && let Ok(mut guard) = self.last_disk_sha256.write()
         {
             *guard = sha;
         }
+    }
+
+    pub fn is_disk_fingerprint_unchanged(&self) -> bool {
+        let Some(cur_fp) = file_disk_fingerprint(&self.path) else {
+            return false;
+        };
+        self.last_disk_fingerprint
+            .read()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|prev_fp| prev_fp == cur_fp)
     }
 
     pub fn is_disk_modified_externally(&self) -> bool {
@@ -15322,7 +15382,8 @@ impl AppState {
         data: Box<RouterStoreData>,
         recovery_warning: Option<String>,
     ) -> Arc<Self> {
-        let disk_mtime = file_mtime_ns(&path);
+        let disk_fp = file_disk_fingerprint(&path);
+        let disk_mtime = disk_fp.map_or(0, |f| f.mtime_ns);
         let disk_sha = file_sha256_hex(&path).unwrap_or_default();
 
         let runtime_ver_path = runtime_state_dir().join("tachyon-core-version");
@@ -15365,6 +15426,7 @@ impl AppState {
             dirty: AtomicBool::new(false),
             last_telemetry_access_ts: PortableAtomicU64::new(0),
             last_disk_mtime_ns: PortableAtomicU64::new(disk_mtime),
+            last_disk_fingerprint: std::sync::RwLock::new(disk_fp),
             last_disk_sha256: std::sync::RwLock::new(disk_sha),
             store_generation: PortableAtomicU64::new(1),
         })
@@ -15426,8 +15488,14 @@ impl AppState {
     /// Re-read and validate store JSON from disk (e.g. after an external edit via SSH/script).
     /// Preserves rejected file on error without silently rolling back to `known_good`.
     pub async fn reload_from_disk(&self) -> anyhow::Result<bool> {
+        if self.is_disk_fingerprint_unchanged() {
+            return Ok(false);
+        }
         // Read and publish under the same lock used by in-process store writers.
         let mut current = self.data.write().await;
+        if self.is_disk_fingerprint_unchanged() {
+            return Ok(false);
+        }
         let raw = std::fs::read_to_string(&self.path)?;
         let (mut parsed, normalized) = match parse_store_from_str_tolerant(&raw) {
             Ok(res) => res,
@@ -18656,6 +18724,48 @@ config outbound_source 'awg31_src'
         assert_eq!(state.data.read().await.settings.log_level, "warn");
         assert!(!state.is_disk_modified_externally());
         std::fs::remove_dir_all(tmp_dir).expect("clean test files");
+    }
+
+    #[tokio::test]
+    async fn test_reload_from_disk_skips_unchanged_file_without_write_lock_or_gen_bump() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tachyon-reload-noop-{}-{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        let store_path = tmp_dir.join("tachyon.yaml");
+        let state = AppState::load_or_create(&store_path).expect("init yaml store");
+        let gen0 = state.store_generation();
+
+        // Hold a shared read lock: if reload_from_disk tries to take data.write(), it will deadlock/timeout.
+        let read_guard = state.data.read().await;
+        let reloaded = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            state.reload_from_disk(),
+        )
+        .await
+        .expect("unchanged reload_from_disk must return before taking write lock")
+        .expect("reload_from_disk succeeds");
+        assert!(!reloaded, "unchanged file must return Ok(false)");
+        assert_eq!(
+            state.store_generation(),
+            gen0,
+            "unchanged reload_from_disk must not bump store_generation"
+        );
+        drop(read_guard);
+
+        // External edit must still be detected and reloaded.
+        let raw = std::fs::read_to_string(&store_path).expect("read yaml");
+        let updated = format!("# external edit marker\n{raw}");
+        std::fs::write(&store_path, updated).expect("write external edit");
+        let reloaded_after_edit = state
+            .reload_from_disk()
+            .await
+            .expect("reload after external edit");
+        assert!(reloaded_after_edit);
+        assert_eq!(state.store_generation(), gen0 + 1);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
