@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 08:06+0300\n"
-"PO-Revision-Date: 2026-12-13 08:06+0300\n"
+"POT-Creation-Date: 2026-12-13 08:41+0300\n"
+"PO-Revision-Date: 2026-12-13 08:41+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -6686,7 +6686,7 @@ msgid "Expected an IPv4 CIDR (e.g. 198.18.0.0/15)"
 msgstr ""
 
 #: src/validators/validateSubnet.ts:138
-msgid "Expected an IPv6 CIDR (e.g. fc00::/18)"
+msgid "Expected an IPv6 CIDR (e.g. 2001:2::/48)"
 msgstr ""
 
 #: src/views/tachyon.ts:219
@@ -9657,7 +9657,7 @@ msgid "Invalid IPv4 CIDR format (expected prefix, e.g. 198.18.0.0/15)"
 msgstr ""
 
 #: src/validators/validateSubnet.ts:125
-msgid "Invalid IPv6 CIDR format (expected prefix, e.g. fc00::/18)"
+msgid "Invalid IPv6 CIDR format (expected prefix, e.g. 2001:2::/48)"
 msgstr ""
 
 #: src/validators/validateOutboundJson.ts:79

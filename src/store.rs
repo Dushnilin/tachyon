@@ -720,8 +720,11 @@ fn default_fakeip_exclude() -> Vec<String> {
         .collect()
 }
 
+pub const DEFAULT_FAKEIP_V6: &str = "2001:2::/48";
+pub const LEGACY_FAKEIP_V6: &str = "fc00::/18";
+
 fn default_fakeip_v6() -> String {
-    "fc00::/18".to_string()
+    DEFAULT_FAKEIP_V6.to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1137,7 +1140,7 @@ pub fn effective_tun_inet6(
         return None;
     }
     let fakeip_v6 = if settings.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18"
+        DEFAULT_FAKEIP_V6
     } else {
         settings.fakeip_inet6_range.trim()
     };
@@ -2278,7 +2281,7 @@ impl Default for GlobalSettings {
             dns_desync_doh_dot: false,
             fakeip_enabled: true,
             fakeip_inet4_range: "198.18.0.0/15".to_string(),
-            fakeip_inet6_range: "fc00::/18".to_string(),
+            fakeip_inet6_range: DEFAULT_FAKEIP_V6.to_string(),
             fakeip_exclude: default_fakeip_exclude(),
             hosts_enabled: false,
             hosts_list_urls: Vec::new(),
@@ -16122,6 +16125,27 @@ config schedule 'Nahui'
         assert!(cidrs_overlap("fc00::/18", "fc00:100::1/126"));
         assert!(!cidrs_overlap("fc00::/18", "fdfe:dcba:9876::1/126"));
         assert!(!cidrs_overlap("198.18.0.0/15", "fc00::/18"));
+        assert!(cidrs_overlap("2001:2::/48", "2001:2:0:1::1/126"));
+        assert!(!cidrs_overlap("2001:2::/48", "fdfe:dcba:9876::1/126"));
+        assert!(!cidrs_overlap("2001:2::/48", "fc00::/7"));
+        assert!(!cidrs_overlap("2001:2::/48", "2001:db8::/32"));
+
+        assert_eq!(
+            GlobalSettings::default().fakeip_inet6_range,
+            DEFAULT_FAKEIP_V6
+        );
+        let mut legacy_val = serde_json::to_value(GlobalSettings::default()).unwrap();
+        legacy_val["fakeip_inet6_range"] = serde_json::json!(LEGACY_FAKEIP_V6);
+        let legacy: GlobalSettings = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy.fakeip_inet6_range, LEGACY_FAKEIP_V6);
+
+        let mut omitted_val = serde_json::to_value(GlobalSettings::default()).unwrap();
+        omitted_val
+            .as_object_mut()
+            .unwrap()
+            .remove("fakeip_inet6_range");
+        let omitted: GlobalSettings = serde_json::from_value(omitted_val).unwrap();
+        assert_eq!(omitted.fakeip_inet6_range, DEFAULT_FAKEIP_V6);
 
         assert_eq!(
             mask_cidr("192.168.1.99/24").as_deref(),

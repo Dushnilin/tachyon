@@ -4880,7 +4880,7 @@ impl CoreManager {
                 d.settings.fakeip_inet4_range.trim().to_string()
             };
             let v6 = if d.settings.fakeip_inet6_range.trim().is_empty() {
-                "fc00::/18".to_string()
+                crate::store::DEFAULT_FAKEIP_V6.to_string()
             } else {
                 d.settings.fakeip_inet6_range.trim().to_string()
             };

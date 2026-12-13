@@ -1968,15 +1968,19 @@ fn is_usable_wan_ip(ip: IpAddr) -> bool {
                 || is_fakeipv4)
         }
         IpAddr::V6(v6) => {
-            let seg0 = v6.segments()[0];
+            let seg = v6.segments();
+            let seg0 = seg[0];
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            // ULA fc00::/7 includes FakeIPv6 fc00::/18
+            // ULA fc00::/7 includes legacy FakeIPv6 fc00::/18
             let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            // RFC 5180 benchmarking 2001:2::/48 (default FakeIPv6)
+            let is_fakeipv6 = seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0x0000;
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || is_link_local
-                || is_ula)
+                || is_ula
+                || is_fakeipv6)
         }
     }
 }

@@ -50,7 +50,7 @@ describe('getIPv6RuntimeSnapshot', () => {
 
     expect(snap.effectiveState).toBe('leak_guard');
     expect(snap.leakGuardActive).toBe(true);
-    expect(snap.fakeIp6Range).toBe('fc00::/18');
+    expect(snap.fakeIp6Range).toBe('2001:2::/48');
     expect(snap.hasWan6).toBe(false);
     expect(snap.isWarning).toBe(false);
   });
@@ -172,6 +172,7 @@ describe('getIPv6RuntimeSnapshot', () => {
     expect(snap.fakeIpEnabled).toBe(true);
     expect(snap.ipv6Mode).toBe('auto');
     expect(snap.effectiveState).toBe('leak_guard');
+    expect(snap.fakeIp6Range).toBe('fc00::/18');
   });
 
   it('ignores formvalue=0 from unmounted LuCI Flag option and falls back to UCI=1 (#683)', () => {

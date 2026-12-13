@@ -1009,7 +1009,7 @@ pub(crate) fn collect_direct_bypass_dst_cidrs(
         store.settings.fakeip_inet4_range.trim()
     };
     let fakeip_v6 = if store.settings.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         store.settings.fakeip_inet6_range.trim()
     };
@@ -3467,7 +3467,7 @@ fn compile_nftables_ruleset_full_with_opts(
         store.settings.fakeip_inet4_range.trim()
     };
     let fakeip_v6 = if store.settings.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         store.settings.fakeip_inet6_range.trim()
     };
@@ -4494,7 +4494,7 @@ fn compile_tun_guard_ruleset_full_with_opts(
         store.settings.fakeip_inet4_range.trim()
     };
     let fakeip_v6 = if store.settings.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         store.settings.fakeip_inet6_range.trim()
     };
@@ -6783,7 +6783,8 @@ pub(crate) fn collect_stale_fakeip_v6_cidrs(
             cidrs.push(canon);
         }
     };
-    push_unique("fc00::/18");
+    push_unique(crate::store::DEFAULT_FAKEIP_V6);
+    push_unique(crate::store::LEGACY_FAKEIP_V6);
     if let Some(cur) = current_cidr_opt {
         push_unique(cur);
     }
@@ -7408,7 +7409,7 @@ fn compile_fw4_flow_offload_guard_rules(store: &RouterStoreData, ipv6_active: bo
         ));
         if ipv6_active {
             let fakeip6 = if store.settings.fakeip_inet6_range.trim().is_empty() {
-                "fc00::/18"
+                crate::store::DEFAULT_FAKEIP_V6
             } else {
                 store.settings.fakeip_inet6_range.trim()
             };
@@ -8675,7 +8676,7 @@ async fn apply_network_stack_inner(
             embedded_tailscale_enabled(store) && !native_tailscale_enabled(store);
 
         let fakeip_v6 = if store.settings.fakeip_inet6_range.trim().is_empty() {
-            "fc00::/18"
+            crate::store::DEFAULT_FAKEIP_V6
         } else {
             store.settings.fakeip_inet6_range.trim()
         };
@@ -10980,7 +10981,7 @@ pub(crate) fn build_ebpf_policy_json_with_tables(
             if ipv6_active {
                 let f6 = store.settings.fakeip_inet6_range.trim();
                 let f6_cidr = if f6.is_empty() {
-                    "fc00::/18".to_string()
+                    crate::store::DEFAULT_FAKEIP_V6.to_string()
                 } else {
                     f6.to_string()
                 };
@@ -11343,7 +11344,7 @@ mod tests {
         assert!(nft.contains("meta mark & 0x30000000 != 0 return"));
         assert!(nft.contains("tproxy ip6 to [::1]:1602 meta mark set 0x20000000 ct mark set ct mark | 0x20000000 counter accept"));
         assert!(nft.contains(
-            "ip6 daddr fc00::/18 meta l4proto { tcp, udp } meta mark set 0x10000000 counter accept"
+            "ip6 daddr 2001:2::/48 meta l4proto { tcp, udp } meta mark set 0x10000000 counter accept"
         ));
         assert!(nft.contains(
             "\n        meta l4proto { tcp, udp } meta mark set 0x10000000 counter accept\n"
@@ -12185,7 +12186,7 @@ fd001122334455660000000000000001 05 40 00 80   br-lan
             .expect("pre block mac");
         let pre_doh = pre.find("ip daddr { 1.1.1.1").expect("pre doh");
         let pre_ts = pre.find("ip daddr 100.64.0.0/10").expect("pre ts");
-        let pre_fake6 = pre.find("ip6 daddr fc00::/18").expect("pre fake6");
+        let pre_fake6 = pre.find("ip6 daddr 2001:2::/48").expect("pre fake6");
         #[cfg(feature = "parental")]
         assert!(pre_block_mac < pre_ts);
         assert!(pre_doh < pre_ts);
@@ -12194,7 +12195,7 @@ fd001122334455660000000000000001 05 40 00 80   br-lan
         let out_ntp = out.find("udp dport 123 return").expect("out ntp");
         let out_doh = out.find("ip daddr { 1.1.1.1").expect("out doh");
         let out_ts = out.find("ip daddr 100.64.0.0/10").expect("out ts");
-        let out_fake6 = out.find("ip6 daddr fc00::/18").expect("out fake6");
+        let out_fake6 = out.find("ip6 daddr 2001:2::/48").expect("out fake6");
         assert!(out_ntp < out_ts);
         assert!(out_doh < out_ts);
         assert!(out_doh < out_fake6);
@@ -12731,14 +12732,16 @@ config interface 'wan'
             )
         );
         assert!(
-            pre.contains("iifname \"tailscale0\" meta nfproto ipv6 ip6 daddr != fc00::/18 return")
+            pre.contains(
+                "iifname \"tailscale0\" meta nfproto ipv6 ip6 daddr != 2001:2::/48 return"
+            )
         );
         assert!(pre.contains("\"tailscale0\", \"lo\""));
         assert!(pre.contains(
             "meta nfproto ipv4 ip daddr != 198.18.0.0/15 meta mark & 0x00340000 != 0 return"
         ));
         assert!(pre.contains(
-            "meta nfproto ipv6 ip6 daddr != fc00::/18 meta mark & 0x00340000 != 0 return"
+            "meta nfproto ipv6 ip6 daddr != 2001:2::/48 meta mark & 0x00340000 != 0 return"
         ));
         assert!(pre.contains("meta mark & 0x00080000 != 0 return"));
         assert!(mangle_out.contains("meta mark & 0x00340000 != 0 return"));
@@ -13023,7 +13026,7 @@ config redirect 'restricted_src_ip'
         let out_v6_start = nft_v6.find("chain mangle_output {").expect("mangle_output");
         let out_v6 = &nft_v6[out_v6_start..];
         let v6_fakeip = out_v6
-            .find("ip6 daddr fc00::/18 meta l4proto { tcp, udp } meta mark set 0x10000000")
+            .find("ip6 daddr 2001:2::/48 meta l4proto { tcp, udp } meta mark set 0x10000000")
             .expect("mangle_output fakeip6 mark");
         let v6_lo = out_v6
             .find("oifname \"lo\" return")
@@ -13776,7 +13779,7 @@ dhcp.cfg01411c.tachyon_prev_server='1.1.1.1 8.8.8.8'
             "ip daddr != 198.18.0.0/15 socket cgroupv2 level 2 \"services/torrserver\" meta mark set 0x40000000 counter return comment \"tachyon-torrserver-direct\""
         ));
         assert!(nft.contains(
-            "ip6 daddr != fc00::/18 socket cgroupv2 level 2 \"services/torrserver\" meta mark set 0x40000000 counter return comment \"tachyon-torrserver-direct-v6\""
+            "ip6 daddr != 2001:2::/48 socket cgroupv2 level 2 \"services/torrserver\" meta mark set 0x40000000 counter return comment \"tachyon-torrserver-direct-v6\""
         ));
 
         let stripped = strip_nft_lines_containing(&nft, "socket cgroupv2");
@@ -15607,7 +15610,7 @@ fe80::/64 dev br0 proto kernel metric 256
             .find("ip daddr != 198.18.0.0/15 ip daddr { 203.0.113.10/32 } return comment \"tachyon-direct-dst-bypass\"")
             .expect("direct v4 bypass in mangle_output");
         let pos_direct_v6 = out_body
-            .find("ip6 daddr != fc00::/18 ip6 daddr { 2001:db8:100::10/128 } return comment \"tachyon-direct-dst-bypass-v6\"")
+            .find("ip6 daddr != 2001:2::/48 ip6 daddr { 2001:db8:100::10/128 } return comment \"tachyon-direct-dst-bypass-v6\"")
             .expect("direct v6 bypass in mangle_output");
         let pos_router_mark = out_body
             .rfind("\n        meta l4proto { tcp, udp } meta mark set 0x10000000 counter accept")
@@ -15730,7 +15733,7 @@ fe80::/64 dev br0 proto kernel metric 256
             .find("ip daddr 100.64.0.0/10 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602")
             .expect("embedded tailscale v4 tproxy");
         let idx_fake_v6 = pre
-            .find("ip6 daddr fc00::/18 meta l4proto { tcp, udp } tproxy ip6 to [::1]:1602")
+            .find("ip6 daddr 2001:2::/48 meta l4proto { tcp, udp } tproxy ip6 to [::1]:1602")
             .expect("fakeip v6 tproxy");
         let idx_fake_v4 = pre
             .find("ip daddr 198.18.0.0/15 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602")
@@ -15973,6 +15976,76 @@ fc000000000000000000000000000001 05 40 00 80   br-lan
             !strict_ks.contains("ct state established,related"),
             "global fail-closed (emergency_direct_bypass=false) must drop all traffic strictly"
         );
+    }
+
+    #[test]
+    fn test_fakeip_v6_default_2001_2_and_legacy_fc00_nftables_ebpf_and_cleanup() {
+        // 1. New default config uses 2001:2::/48 in nftables and eBPF policy
+        let mut store = RouterStoreData::default();
+        store.settings.ipv6_mode = "full".to_string();
+        store.settings.fakeip_enabled = true;
+        store.settings.selective_tproxy = true;
+        assert_eq!(
+            store.settings.fakeip_inet6_range,
+            crate::store::DEFAULT_FAKEIP_V6
+        );
+
+        let nft_default = compile_nftables_ruleset_with_wan6(&store, true, &[]);
+        let pre_start = nft_default.find("chain prerouting {").expect("prerouting");
+        let pre = &nft_default[pre_start..];
+        let pos_fake6 = pre
+            .find("ip6 daddr 2001:2::/48 meta l4proto { tcp, udp } tproxy ip6 to [::1]:1602")
+            .expect("default 2001:2::/48 tproxy rule");
+        let pos_localv6 = pre
+            .find("ip6 daddr @localv6 ip6 daddr != 2001:2::/48 return")
+            .expect("localv6 return with 2001:2::/48 exemption");
+        assert!(pos_fake6 < pos_localv6);
+        assert!(
+            nft_default.contains("ip6 daddr 2001:2::/48 meta l4proto { tcp, udp } meta mark set")
+        );
+
+        let ebpf_default = build_ebpf_policy_json(&store, true);
+        let cidrs_default: Vec<&str> = ebpf_default["proxy_cidrs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(cidrs_default.contains(&"2001:2::/48"));
+        assert!(!cidrs_default.contains(&"fc00::/18"));
+
+        // 2. Existing config with explicit legacy fc00::/18 preserves fc00::/18
+        let mut legacy = store.clone();
+        legacy.settings.fakeip_inet6_range = crate::store::LEGACY_FAKEIP_V6.to_string();
+        let nft_legacy = compile_nftables_ruleset_with_wan6(&legacy, true, &[]);
+        assert!(
+            nft_legacy
+                .contains("ip6 daddr fc00::/18 meta l4proto { tcp, udp } tproxy ip6 to [::1]:1602")
+        );
+        assert!(nft_legacy.contains("ip6 daddr @localv6 ip6 daddr != fc00::/18 return"));
+
+        let ebpf_legacy = build_ebpf_policy_json(&legacy, true);
+        let cidrs_legacy: Vec<&str> = ebpf_legacy["proxy_cidrs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(cidrs_legacy.contains(&"fc00::/18"));
+        assert!(!cidrs_legacy.contains(&"2001:2::/48"));
+
+        // 3. Stale route cleanup covers BOTH 2001:2::/48 and legacy fc00::/18
+        let all_stale = collect_stale_fakeip_v6_cidrs(None, &[], None);
+        assert!(all_stale.contains(&"2001:2::/48".to_string()));
+        assert!(all_stale.contains(&"fc00::/18".to_string()));
+
+        let keep_new = collect_stale_fakeip_v6_cidrs(Some("2001:2::/48"), &[], Some("2001:2::/48"));
+        assert!(!keep_new.contains(&"2001:2::/48".to_string()));
+        assert!(keep_new.contains(&"fc00::/18".to_string()));
+
+        let keep_legacy = collect_stale_fakeip_v6_cidrs(Some("fc00::/18"), &[], Some("fc00::/18"));
+        assert!(keep_legacy.contains(&"2001:2::/48".to_string()));
+        assert!(!keep_legacy.contains(&"fc00::/18".to_string()));
     }
 
     #[test]

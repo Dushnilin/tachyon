@@ -5990,7 +5990,7 @@ export function openConnectionWizardModal(
           const fakeip6Range = String(
             uciObj.get(TACHYON_UCI_PACKAGE, 'settings', 'fakeip_inet6_range') ||
               sysInfo?.fakeip_inet6_range ||
-              'fc00::/18',
+              '2001:2::/48',
           );
           const normalizedWizardIpv6Mode = normalizeIpv6Mode(wizardIpv6Mode);
 
