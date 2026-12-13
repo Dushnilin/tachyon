@@ -14894,7 +14894,7 @@ pub(crate) fn parse_valid_cidr_token(raw: &str) -> Option<String> {
     None
 }
 
-fn resolve_device_targets_with_tables(
+pub(crate) fn resolve_device_targets_with_tables(
     items: &[String],
     arp_content: &str,
     leases_content: &str,
@@ -49288,7 +49288,7 @@ proxies:
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|c| c["cidr"] == "192.168.1.50" && c["action"] == "direct")
+                .any(|c| c["cidr"] == "192.168.1.50/32" && c["action"] == "direct")
         );
         assert_eq!(cfg["route"]["default_mark"], 1073741824);
     }

@@ -103,12 +103,171 @@ struct ListenPortSettingsProbe {
     listen_port: Option<u64>,
 }
 
+enum YamlListenPortScan {
+    Found(u16),
+    Invalid,
+    NotFound,
+    NeedFallback,
+}
+
+fn strip_yaml_inline_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double && b == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if !in_double && b == b'\'' {
+            in_single = !in_single;
+            continue;
+        }
+        if !in_single && b == b'"' {
+            in_double = !in_double;
+            continue;
+        }
+        if !in_single && !in_double && b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return &s[..i];
+        }
+    }
+    s
+}
+
+fn split_yaml_mapping_line(rest: &str) -> Option<(&str, &str)> {
+    let bytes = rest.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if !in_double && b == b'\'' {
+            in_single = !in_single;
+            continue;
+        }
+        if !in_single && b == b'"' {
+            in_double = !in_double;
+            continue;
+        }
+        if !in_single
+            && !in_double
+            && b == b':'
+            && (i + 1 == bytes.len() || bytes[i + 1].is_ascii_whitespace())
+        {
+            return Some((&rest[..i], &rest[i + 1..]));
+        }
+    }
+    None
+}
+
+fn scan_yaml_listen_port(raw: &str) -> YamlListenPortScan {
+    let mut stack: Vec<(usize, &str)> = Vec::new();
+    let mut block_scalar_indent: Option<usize> = None;
+    let mut fallback_port: Option<YamlListenPortScan> = None;
+
+    for raw_line in raw.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim_start_matches(' ');
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        if trimmed.starts_with('\t') {
+            return YamlListenPortScan::NeedFallback;
+        }
+        if let Some(bs_indent) = block_scalar_indent {
+            if indent > bs_indent {
+                continue;
+            }
+            block_scalar_indent = None;
+        }
+        if indent == 0 && (trimmed == "---" || trimmed == "...") {
+            stack.clear();
+            continue;
+        }
+
+        while stack.last().is_some_and(|&(i, _)| i >= indent) {
+            stack.pop();
+        }
+
+        if trimmed.starts_with('-')
+            && (trimmed.len() == 1 || trimmed.as_bytes()[1].is_ascii_whitespace())
+        {
+            stack.push((indent, "-"));
+            continue;
+        }
+
+        let Some((key_raw, after_colon)) = split_yaml_mapping_line(trimmed) else {
+            continue;
+        };
+        let key = key_raw.trim().trim_matches(|c| c == '"' || c == '\'');
+        let val_part = strip_yaml_inline_comment(after_colon).trim();
+
+        let in_router_settings =
+            stack.len() == 2 && stack[0].1 == "router" && stack[1].1 == "settings";
+        let in_top_settings = stack.len() == 1 && stack[0].1 == "settings";
+
+        if val_part.starts_with('|') || val_part.starts_with('>') {
+            block_scalar_indent = Some(indent);
+            stack.push((indent, key));
+            continue;
+        }
+
+        if val_part.is_empty() {
+            stack.push((indent, key));
+            continue;
+        }
+
+        if (key == "router" && stack.is_empty()
+            || key == "settings"
+                && (stack.is_empty() || (stack.len() == 1 && stack[0].1 == "router")))
+            && (val_part.starts_with('{') || val_part.starts_with('&') || val_part.starts_with('*'))
+        {
+            return YamlListenPortScan::NeedFallback;
+        }
+
+        if (in_router_settings || in_top_settings) && (key == "<<" || val_part.starts_with('*')) {
+            return YamlListenPortScan::NeedFallback;
+        }
+
+        if key == "listen_port" && (in_router_settings || in_top_settings) {
+            let parsed = if !val_part.is_empty() && val_part.bytes().all(|b| b.is_ascii_digit()) {
+                match val_part.parse::<u64>() {
+                    Ok(port) if (1..=65535).contains(&port) => {
+                        YamlListenPortScan::Found(port as u16)
+                    }
+                    _ => YamlListenPortScan::Invalid,
+                }
+            } else {
+                YamlListenPortScan::Invalid
+            };
+            if in_router_settings {
+                return parsed;
+            }
+            if fallback_port.is_none() {
+                fallback_port = Some(parsed);
+            }
+        }
+    }
+
+    fallback_port.unwrap_or(YamlListenPortScan::NotFound)
+}
+
 fn listen_port_from_store(raw: &str) -> Option<u16> {
     let trimmed = raw.trim_start_matches('\u{FEFF}').trim_start();
     if trimmed.starts_with('{') {
         let probe: ListenPortProbe = serde_json::from_str(trimmed).ok()?;
         let port = probe.settings?.listen_port?;
         return (1..=65535).contains(&port).then_some(port as u16);
+    }
+    match scan_yaml_listen_port(trimmed) {
+        YamlListenPortScan::Found(port) => return Some(port),
+        YamlListenPortScan::Invalid => return None,
+        YamlListenPortScan::NotFound if trimmed.len() > 64 * 1024 => return None,
+        YamlListenPortScan::NotFound | YamlListenPortScan::NeedFallback => {}
     }
     let val = yaml_codec::parse_yaml(raw).ok()?;
     let port = val
@@ -2108,6 +2267,42 @@ mod tests {
                 "schema: tachyon/v1\nlisteners:\n  - id: web\n    port: 8443\nrouter:\n  settings:\n    listen_port: 1689\n"
             ),
             Some(1689)
+        );
+    }
+
+    #[test]
+    fn test_listen_port_from_store_fast_scan_handles_large_yaml_and_fallback() {
+        let mut large_yaml = String::with_capacity(1_500_000);
+        large_yaml.push_str("schema: tachyon/v1\nlisteners:\n  - id: ebpf-in\n    listen_port: 1602\n    proxy_cidrs:\n");
+        for i in 0..40_000u32 {
+            let _ = std::fmt::Write::write_fmt(
+                &mut large_yaml,
+                format_args!("      - 198.51.{}.{}/32\n", (i >> 8) & 0xff, i & 0xff),
+            );
+        }
+        large_yaml.push_str("router:\n  settings:\n    listen_port: 1699 # custom panel port\n");
+
+        let started = std::time::Instant::now();
+        assert_eq!(listen_port_from_store(&large_yaml), Some(1699));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "fast YAML listen_port scan took {:?}",
+            started.elapsed()
+        );
+
+        // Flow mapping triggers full YAML fallback safely.
+        assert_eq!(
+            listen_port_from_store("router:\n  settings: {listen_port: 1691}\n"),
+            Some(1691)
+        );
+        // Invalid values under router.settings.listen_port must return None.
+        assert_eq!(
+            listen_port_from_store("router:\n  settings:\n    listen_port: \"1692\"\n"),
+            None
+        );
+        assert_eq!(
+            listen_port_from_store("router:\n  settings:\n    listen_port: 70000\n"),
+            None
         );
     }
 

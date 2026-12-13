@@ -5808,6 +5808,15 @@ impl CoreManager {
         }
     }
 
+    pub(crate) async fn push_ebpf_policy_body(&self, body: &str) -> anyhow::Result<Value> {
+        let res = self
+            .clash_request("PUT", "/tachyon/ebpf/policy", Some(body))
+            .await?;
+        let hash = crate::crypto_gen::sha256_bytes_hex(body.as_bytes());
+        self.watchdog.lock().await.last_ebpf_mac_policy_hash = hash;
+        Ok(res)
+    }
+
     /// Push the current store's compiled eBPF TC policy straight into `tachyon-core`
     /// BPF maps in RAM via `PUT /tachyon/ebpf/policy` without regenerating nftables.
     pub async fn sync_ebpf_policy_live(
@@ -5819,8 +5828,7 @@ impl CoreManager {
             crate::store::resolve_effective_ipv6_state(&store.settings, wan6_available).is_active();
         let policy = net_stack::build_ebpf_policy_json(store, ipv6_active);
         let body = serde_json::to_string(&policy)?;
-        self.clash_request("PUT", "/tachyon/ebpf/policy", Some(&body))
-            .await
+        self.push_ebpf_policy_body(&body).await
     }
 
     /// Check live `/tachyon/ebpf/status` after core start/reload and restore classic
@@ -6137,9 +6145,35 @@ impl CoreManager {
             })
             .to_string()
         };
-        let core_running = { self.state.live.read().await.core_running };
+        let (mut core_running, mut current_digest) = {
+            let live = self.state.live.read().await;
+            (live.core_running, live.applied_config_digest.clone())
+        };
         let static_plan = crate::transaction::analyze_config_plan(store);
-        if core_running && let Ok(mut plan) = boxed_fut(|| self.plan_core_reload(&body)).await {
+        let mut probed_config_state = false;
+        if !core_running {
+            probed_config_state = true;
+            if let Ok(cs) = boxed_fut(|| self.get_core_config_state()).await {
+                let ready = cs
+                    .get("ready")
+                    .or_else(|| cs.pointer("/config_state/ready"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let live_digest = cs
+                    .get("digest")
+                    .or_else(|| cs.pointer("/config_state/digest"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if ready || !live_digest.is_empty() {
+                    core_running = true;
+                }
+                if current_digest.is_empty() && !live_digest.is_empty() {
+                    current_digest = live_digest.to_string();
+                }
+            }
+        }
+        if let Ok(mut plan) = boxed_fut(|| self.plan_core_reload(&body)).await {
             let mode = plan
                 .get("mode")
                 .and_then(Value::as_str)
@@ -6156,12 +6190,34 @@ impl CoreManager {
                     "zero_downtime".into(),
                     json!(in_place || mode == "noop" || mode == "in_place"),
                 );
+                if !current_digest.is_empty()
+                    && obj
+                        .get("current_digest")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s.trim().is_empty())
+                {
+                    obj.insert("current_digest".into(), json!(current_digest));
+                }
                 obj.insert("static_plan".into(), json!(static_plan));
             }
             return plan;
         }
+        if core_running
+            && current_digest.is_empty()
+            && !probed_config_state
+            && let Ok(cs) = boxed_fut(|| self.get_core_config_state()).await
+        {
+            let live_digest = cs
+                .get("digest")
+                .or_else(|| cs.pointer("/config_state/digest"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !live_digest.is_empty() {
+                current_digest = live_digest.to_string();
+            }
+        }
         let candidate_digest = crate::watchdog::compute_config_digest(&cfg_val);
-        let current_digest = { self.state.live.read().await.applied_config_digest.clone() };
         let changed = current_digest.is_empty() || current_digest != candidate_digest;
         json!({
             "ok": true,
@@ -22796,6 +22852,127 @@ mod core_mgr_tests {
             assert_eq!(ping["latency"], json!(12.4));
             assert_eq!(ping["direct"], json!(true));
             assert_eq!(ping["path"], json!("direct"));
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        }));
+    }
+
+    #[test]
+    fn test_preview_reload_plan_probes_live_core_when_cached_core_running_false() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build tokio rt");
+        rt.block_on(boxed_fut(|| async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::net::TcpListener;
+
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_reload_plan_probe_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let cfg_file = dir.join("config.json");
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let port = listener.local_addr().unwrap().port();
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{port}"),
+                            "secret": ""
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("write cfg");
+
+            let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+                d.settings.clash_api_secret.clear();
+            }
+            {
+                let mut live = state.live.write().await;
+                live.core_running = false;
+                live.applied_config_digest.clear();
+            }
+            let mgr = CoreManager::new(Arc::clone(&state));
+            CoreManager::invalidate_clash_cred_cache();
+
+            let allow_reload_plan = Arc::new(AtomicBool::new(true));
+            let allow_srv = Arc::clone(&allow_reload_plan);
+            let srv = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let allow_srv = Arc::clone(&allow_srv);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 32768];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let line0 = req.lines().next().unwrap_or("");
+                        let mut parts = line0.split_whitespace();
+                        let method = parts.next().unwrap_or("");
+                        let path = parts.next().unwrap_or("");
+                        let resp = match (method, path) {
+                            ("GET", "/tachyon/config-state") => {
+                                let json_body = json!({
+                                    "ready": true,
+                                    "digest": "live-digest-012345"
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            ("POST", "/tachyon/reload-plan") if allow_srv.load(Ordering::Acquire) => {
+                                let json_body = json!({
+                                    "mode": "in_place",
+                                    "in_place": true,
+                                    "changed": true,
+                                    "reasons": [],
+                                    "changed_sections": ["route"]
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                        };
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+
+            let snap = Box::new(state.data.read().await.clone());
+            let plan = boxed_fut(|| mgr.preview_reload_plan_for_store(&snap)).await;
+            assert_eq!(plan["core_running"], json!(true));
+            assert_eq!(plan["mode"], json!("in_place"));
+            assert_eq!(plan["zero_downtime"], json!(true));
+            assert_eq!(plan["current_digest"], json!("live-digest-012345"));
+
+            // Even when /tachyon/reload-plan is unavailable, config-state ready=true must keep
+            // core_running=true and populate current_digest instead of returning mode="stopped".
+            allow_reload_plan.store(false, Ordering::Release);
+            let fallback_plan = boxed_fut(|| mgr.preview_reload_plan_for_store(&snap)).await;
+            assert_eq!(fallback_plan["core_running"], json!(true));
+            assert_eq!(fallback_plan["mode"], json!("in_place"));
+            assert_eq!(fallback_plan["current_digest"], json!("live-digest-012345"));
 
             srv.abort();
             let _ = std::fs::remove_dir_all(&dir);
