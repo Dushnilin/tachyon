@@ -3309,10 +3309,11 @@ fn test_update_available_notice_persists_dedup_across_outbox_drain_and_notifies_
     d.telegram.bot_token = "123456:ABC-DEF".to_string();
     d.telegram.admin_ids = vec![1001];
 
-    // During quiet hours notice is skipped and NOT persisted
+    // Keep now well inside quiet hours, even at 23:59 (the end is exclusive).
+    let hour = local_secs_for_quiet_check().div_euclid(3600);
     d.telegram.quiet_hours_enabled = true;
-    d.telegram.quiet_hours_start = "00:00".to_string();
-    d.telegram.quiet_hours_end = "23:59".to_string();
+    d.telegram.quiet_hours_start = format!("{:02}:00", (hour - 6).rem_euclid(24));
+    d.telegram.quiet_hours_end = format!("{:02}:00", (hour + 6).rem_euclid(24));
     assert!(!submit_update_available_notice_in(
         &outbox,
         &state_path,
