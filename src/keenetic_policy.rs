@@ -16,7 +16,19 @@ pub fn default_mode() -> String {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
     pub bindings: BTreeMap<String, u32>,
+    // Keep an applied, temporarily unmarked ID distinct from a new selection.
+    // It must never produce a rule matching mark zero.
+    pub inactive: BTreeSet<String>,
     pub denied: BTreeSet<String>,
+}
+
+impl Scope {
+    // A diagnostic refresh may have observed a change since the last apply.
+    fn matches_catalog(&self, catalog: &[Policy]) -> bool {
+        let known = |id: &String, mark| catalog.iter().any(|p| p.id == *id && p.mark == mark);
+        self.bindings.iter().all(|(id, mark)| known(id, *mark))
+            && self.inactive.iter().all(|id| known(id, 0))
+    }
 }
 
 impl GlobalSettings {
@@ -55,7 +67,21 @@ pub fn validate(store: &RouterStoreData) -> Result<()> {
 // Check the effective listeners, including both legacy and v1 overlays.
 // Redirecting only selected DNS clients requires the firmware to keep :53.
 pub fn validate_listeners(s: &GlobalSettings, config: &Value, ipv6_active: bool) -> Result<()> {
-    if !s.selected_policies() {
+    if !s.selected_policies() && !platform::is_keenetic() {
+        return Ok(());
+    }
+    validate_keenetic_listeners(s, config, ipv6_active)
+}
+
+fn validate_keenetic_listeners(
+    s: &GlobalSettings,
+    config: &Value,
+    ipv6_active: bool,
+) -> Result<()> {
+    let selected = s.selected_policies();
+    if !selected
+        && (s.proxy_mode != "tproxy" || s.entware_dns_mode.trim().eq_ignore_ascii_case("override"))
+    {
         return Ok(());
     }
     let overlay;
@@ -76,26 +102,24 @@ pub fn validate_listeners(s: &GlobalSettings, config: &Value, ipv6_active: bool)
     };
     let (addr, expected) =
         crate::config_gen::resolve_dns_inbound_bind(PlatformKind::KeeneticEntware, s, ipv6_active);
-    let endpoint = if ipv6_active {
+    let endpoint = if addr == "::" {
         format!("[::]:{expected}")
     } else {
         format!("{addr}:{expected}")
     };
-    let mut found = false;
-    for inbound in effective
+    let listeners = effective
         .get("listeners")
         .or_else(|| effective.get("inbounds"))
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+        .map_or(&[][..], Vec::as_slice);
+    fn listen(v: &Value) -> &str {
+        v.get("listen").and_then(Value::as_str).unwrap_or_default()
+    }
+    let mut dns = None;
+    for inbound in listeners {
         let port = crate::yaml_codec::extract_inbound_port(inbound);
-        let listen = inbound
-            .get("listen")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
         ensure!(
-            port != Some(53) && !listen.ends_with(":53"),
+            !selected || (port != Some(53) && !listen(inbound).ends_with(":53")),
             s.policy_text(
                 "Оставьте порт 53 свободным для DNS Keenetic.",
                 "Keenetic policies require port 53 to remain available for the firmware"
@@ -103,20 +127,70 @@ pub fn validate_listeners(s: &GlobalSettings, config: &Value, ipv6_active: bool)
         );
         if crate::yaml_codec::extract_inbound_tag(inbound) == "dns-in" {
             ensure!(
-                !found && port == Some(expected) && (listen == addr || listen == endpoint),
+                dns.is_none() && (!selected || (port == Some(expected)
+                    && (listen(inbound) == addr || listen(inbound) == endpoint))),
                 s.policy_text("Адрес или порт DNS в конфигурации ядра не соответствует перенаправлению на Keenetic.", "Keenetic DNS listener does not match the configured redirect")
             );
-            found = true;
+            dns = Some(inbound);
         }
     }
+    let Some(dns) = dns else {
+        ensure!(
+            !selected || s.dont_touch_dhcp,
+            s.policy_text(
+                "В конфигурации ядра отсутствует входящее подключение dns-in для перенаправления DNS.",
+                "Missing Keenetic DNS redirect listener"
+            )
+        );
+        return Ok(());
+    };
+    let Some(port) = crate::yaml_codec::extract_inbound_port(dns) else {
+        return Ok(());
+    };
+    let overlaps = |other: &str| bind_addresses_overlap(listen(dns), other);
+    // The panel tries [::] first for 0.0.0.0 on dual-stack hosts. Reserve
+    // that bind even if a particular start could fall back to IPv4.
+    let panel = s.listen_port == port
+        && (overlaps(&s.listen_addr) || crate::api::panel_prefers_dual_stack(&s.listen_addr));
+    let api = crate::yaml_codec::extract_clash_api(effective).is_some_and(|(api, _)| {
+        api.rsplit_once(':')
+            .is_some_and(|(_, p)| p.parse() == Ok(port))
+            && overlaps(api)
+    });
+    let other = listeners.iter().any(|inbound| {
+        crate::yaml_codec::extract_inbound_tag(inbound) != "dns-in"
+            && crate::yaml_codec::extract_inbound_port(inbound) == Some(port)
+            && overlaps(listen(inbound))
+    });
     ensure!(
-        found || s.dont_touch_dhcp,
+        !(panel || api || other),
+        "{} {port}.",
         s.policy_text(
-            "В конфигурации ядра отсутствует входящее подключение dns-in для перенаправления DNS.",
-            "Missing Keenetic DNS redirect listener"
+            "Выберите другой порт DNS. Панель или другое входящее подключение уже использует порт",
+            "Choose a different DNS port. The panel or another listener already uses port"
         )
     );
     Ok(())
+}
+
+// The core's unspecified IPv6 socket accepts both families. A concrete
+// IPv6 address can coexist with an IPv4-only redirect on the same port.
+fn bind_addresses_overlap(a: &str, b: &str) -> bool {
+    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+    fn host(s: &str) -> Option<IpAddr> {
+        s.parse::<SocketAddr>()
+            .map(|v| v.ip())
+            .or_else(|_| s.trim_matches(['[', ']']).parse::<IpAddr>())
+            .ok()
+            .map(|ip| ip.to_canonical())
+    }
+    let (Some(a), Some(b)) = (host(a), host(b)) else {
+        return true;
+    };
+    a == b
+        || a == Ipv6Addr::UNSPECIFIED
+        || b == Ipv6Addr::UNSPECIFIED
+        || (a.is_ipv4() && b.is_ipv4() && (a.is_unspecified() || b.is_unspecified()))
 }
 
 fn validate_for(store: &RouterStoreData, platform: PlatformKind, fw: FirewallKind) -> Result<()> {
@@ -171,6 +245,12 @@ fn validate_for(store: &RouterStoreData, platform: PlatformKind, fw: FirewallKin
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VerifiedRules {
+    pub fingerprint: [u8; 32],
+    pub ipv6_active: bool,
+}
+
 #[derive(Default)]
 struct Discovery {
     catalog: Vec<Policy>,
@@ -179,7 +259,7 @@ struct Discovery {
     error: Option<RciError>,
     ready: bool,
     applied: Option<Scope>,
-    applied_ipv6: Option<bool>,
+    applied_rules: Option<VerifiedRules>,
     last_failure: bool,
 }
 static DISCOVERY: LazyLock<Mutex<Discovery>> = LazyLock::new(|| Mutex::new(Discovery::default()));
@@ -231,17 +311,21 @@ fn resolve(
     removed: &BTreeSet<String>,
     denied: &BTreeSet<String>,
 ) -> Scope {
-    let bindings = catalog
-        .iter()
-        .filter(|p| {
-            p.mark != 0 && s.keenetic_policy_ids.contains(&p.id) && !removed.contains(&p.id)
-        })
-        .map(|p| (p.id.clone(), p.mark))
-        .collect();
-    Scope {
-        bindings,
+    let mut scope = Scope {
         denied: denied.clone(),
+        ..Default::default()
+    };
+    for p in catalog {
+        if !s.keenetic_policy_ids.contains(&p.id) || removed.contains(&p.id) {
+            continue;
+        }
+        if p.mark == 0 {
+            scope.inactive.insert(p.id.clone());
+        } else {
+            scope.bindings.insert(p.id.clone(), p.mark);
+        }
     }
+    scope
 }
 
 fn is_excluded(s: &GlobalSettings, h: &KeeneticHostEntry) -> bool {
@@ -340,12 +424,14 @@ pub async fn plan(
 // A new selection cannot be inferred from a partial, previously applied one.
 fn cached_scope(s: &GlobalSettings, scope: &Scope, disabled: &BTreeSet<String>) -> Option<Scope> {
     let mut scope = scope.clone();
-    scope
-        .bindings
-        .retain(|id, _| s.keenetic_policy_ids.contains(id) && !disabled.contains(id));
+    let keep = |id: &String| s.keenetic_policy_ids.contains(id) && !disabled.contains(id);
+    scope.bindings.retain(|id, _| keep(id));
+    scope.inactive.retain(keep);
     s.keenetic_policy_ids
         .iter()
-        .all(|id| disabled.contains(id) || scope.bindings.contains_key(id))
+        .all(|id| {
+            disabled.contains(id) || scope.bindings.contains_key(id) || scope.inactive.contains(id)
+        })
         .then_some(scope)
 }
 
@@ -369,6 +455,7 @@ fn known_guard_scope(
         .as_ref()
         .or(d.applied.as_ref())
         .and_then(|scope| cached_scope(s, scope, disabled))
+        .filter(|scope| !d.ready || scope.matches_catalog(&d.catalog))
         .or_else(|| catalog_covers_selection.then(|| resolve(s, &d.catalog, disabled, &d.denied)))
 }
 
@@ -384,15 +471,18 @@ pub async fn rollback_scope() -> Option<Scope> {
     let prev = d.applied.as_ref()?;
     let disabled = removed().ok()?;
     if d.error.is_some()
-        || !prev.bindings.iter().all(|(id, mark)| {
-            !disabled.contains(id) && d.catalog.iter().any(|p| p.id == *id && p.mark == *mark)
-        })
+        || !prev.matches_catalog(&d.catalog)
+        || prev
+            .bindings
+            .keys()
+            .chain(&prev.inactive)
+            .any(|id| disabled.contains(id))
     {
         return None;
     }
     Some(Scope {
-        bindings: prev.bindings.clone(),
         denied: d.denied.clone(),
+        ..prev.clone()
     })
 }
 
@@ -402,52 +492,55 @@ pub async fn runtime(s: &GlobalSettings) -> Result<(Scope, bool)> {
     let mut d = DISCOVERY.lock().await;
     d.error = d.refresh(s, false).await.err();
     if let Some(err) = d.error {
-        let scope = cached_scope(
+        let mut scope = cached_scope(
             s,
             d.applied.as_ref().ok_or_else(|| s.rci_error(err))?,
             &removed()?,
         )
+        .filter(|scope| scope.matches_catalog(&d.catalog))
         .ok_or_else(|| s.rci_error(err))?;
+        scope.denied.clone_from(&d.denied);
         return Ok((scope, true));
     }
     let disabled = remember_removed(s, &d.catalog, false)?;
     Ok((resolve(s, &d.catalog, &disabled, &d.denied), false))
 }
 
-pub async fn applied(s: &GlobalSettings, ok: bool) -> Result<()> {
+pub async fn applied(s: &GlobalSettings, rules: Option<VerifiedRules>) -> Result<()> {
     let mut d = DISCOVERY.lock().await;
-    d.last_failure = !ok;
-    if ok {
-        if s.selected_policies() {
-            remember_removed(s, &[], true)?;
-            d.applied = s.keenetic_scope.clone();
-            d.applied_ipv6 = Some(
-                crate::store::resolve_effective_ipv6_state(
-                    s,
-                    crate::store::detect_wan6_runtime_available(),
-                )
-                .is_active(),
-            );
-        } else {
-            d.applied = None;
-            d.applied_ipv6 = None;
-            // A damaged deletion record must not prevent recovery via "all".
-            if let Err(e) = std::fs::remove_file(disabled_path())
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("[tachyon] Cannot clear removed Keenetic policies: {e}");
-            }
+    if s.selected_policies() {
+        remember_removed(s, &[], true)?;
+        d.applied = s.keenetic_scope.clone();
+    } else {
+        d.applied = None;
+        // A damaged deletion record must not prevent recovery via "all".
+        if let Err(e) = std::fs::remove_file(disabled_path())
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("[tachyon] Cannot clear removed Keenetic policies: {e}");
         }
     }
+    d.applied_rules = rules;
+    d.last_failure = false;
     Ok(())
 }
 
 pub async fn applied_ipv6() -> Option<bool> {
-    DISCOVERY.lock().await.applied_ipv6
+    DISCOVERY.lock().await.applied_rules.map(|r| r.ipv6_active)
 }
 
-pub async fn verified() {
-    DISCOVERY.lock().await.last_failure = false;
+pub async fn apply_failed() {
+    // Keep the last verified IPv6 mode for diagnostics, but force a fresh apply.
+    DISCOVERY.lock().await.last_failure = true;
+}
+
+pub async fn applied_rules(scope: &Scope) -> Option<VerifiedRules> {
+    let d = DISCOVERY.lock().await;
+    if !d.last_failure && d.applied.as_ref() == Some(scope) {
+        d.applied_rules
+    } else {
+        None
+    }
 }
 
 pub async fn current() -> Option<Scope> {
@@ -533,6 +626,68 @@ mod tests {
         assert!(validate(&d).is_ok());
     }
     #[test]
+    fn dns_redirect_port_must_be_free_only_when_bound() {
+        let mut s = candidate().settings;
+        s.listen_port = 1680;
+        for port in [1602, 1603, 1604, 1680, 9090, 1153] {
+            s.entware_dns_port = port;
+            let dns = json!({"tag":"dns-in","listen":"0.0.0.0","listen_port":port});
+            let cfg = json!({
+                "inbounds":[
+                    {"tag":"tproxy-in","listen":"::","listen_port":1602},
+                    dns,
+                    {"tag":"source-dns-in","listen":"0.0.0.0","listen_port":1603},
+                    {"tag":"excluded-dns-in","listen":"0.0.0.0","listen_port":1604}
+                ],
+                "experimental":{"clash_api":{"external_controller":"127.0.0.1:9090"}}
+            });
+            assert_eq!(validate_listeners(&s, &cfg, false).is_ok(), port == 1153);
+            let single = json!({"inbounds":[dns]});
+            assert_eq!(validate_listeners(&s, &single, false).is_ok(), port != 1680);
+        }
+        s.dont_touch_dhcp = true;
+        s.entware_dns_port = 1680;
+        assert!(validate_listeners(&s, &json!({"listeners":[]}), false).is_ok());
+        let dual = json!({"listeners":[{"id":"dns-in","listen":"[::]:1680"}]});
+        assert!(validate_listeners(&s, &dual, true).is_err());
+        let v4 = json!({"listeners":[{"id":"dns-in","listen":"0.0.0.0:1680"}]});
+        s.listen_addr = "[::1]".into();
+        assert!(validate_listeners(&s, &v4, false).is_ok());
+        assert!(validate_listeners(&s, &dual, true).is_err());
+        let clash = json!({"listeners":v4["listeners"],"api":{"listen":"127.0.0.1:1680"}});
+        assert!(validate_listeners(&s, &clash, false).is_err());
+    }
+
+    #[test]
+    fn global_redirect_checks_actual_overlay_endpoints_and_dns_duplicates() {
+        let mut s = candidate().settings;
+        s.keenetic_policy_mode = "all".into();
+        s.listen_port = 1680;
+        let a = json!({"id":"dns-in","listen":"127.0.0.1:1602"});
+        let app = json!({"id":"tproxy-in","listen":"0.0.0.0:1602"});
+        for mode in ["", "redirect", " Redirect "] {
+            s.entware_dns_mode = mode.into();
+            let valid = |listeners| {
+                validate_keenetic_listeners(&s, &json!({"listeners":listeners}), false).is_ok()
+            };
+            assert!(!valid(json!([a, app])));
+            assert!(!valid(json!([a, a])));
+            assert!(!valid(json!([{"id":"dns-in","listen":"[::]:1680"}])));
+            assert!(valid(json!([a, {"id":"extra","listen":"127.0.0.2:1602"}])));
+            assert!(valid(json!([{"id":"dns-in","listen":"0.0.0.0:1153"}, app])));
+        }
+        s.entware_dns_mode = "override".into();
+        assert!(
+            validate_keenetic_listeners(
+                &s,
+                &json!({"listeners":[{"id":"dns-in","listen":"0.0.0.0:53"}]}),
+                false
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn effective_dns_listeners_include_overlay_changes() {
         let mut s = candidate().settings;
         s.entware_dns_port = 1053;
@@ -554,6 +709,7 @@ mod tests {
             json!({"inbounds":[{"tag":"dns-in","listen_port":53}]}),
             json!({"listeners":[{"id":"dns-in","listen":"127.0.0.1:1053"}]}),
             json!({"listeners":[{"id":"extra","listen":"[::]:53"}]}),
+            json!({"listeners":[{"id":"extra","listen":"127.0.0.1:1053"}]}),
         ] {
             std::fs::write(&path, overlay.to_string()).unwrap();
             assert!(validate_listeners(&s, &cfg, false).is_err());
@@ -562,6 +718,21 @@ mod tests {
         std::fs::write(&path, "{}").unwrap();
         assert!(validate_listeners(&s, &cfg, false).is_ok());
         assert!(validate_listeners(&s, &dual, true).is_ok());
+
+        s.keenetic_policy_mode = "all".into();
+        s.listen_addr = "0.0.0.0".into();
+        s.listen_port = 1680;
+        std::fs::write(
+            &path,
+            r#"{"listeners":[{"id":"dns-in","listen":"[::1]:1680"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            validate_keenetic_listeners(&s, &cfg, false).is_err(),
+            crate::api::panel_prefers_dual_stack(&s.listen_addr)
+        );
+        s.listen_addr = "127.0.0.1".into();
+        assert!(validate_keenetic_listeners(&s, &cfg, false).is_ok());
         std::fs::remove_file(path).unwrap();
     }
     #[test]
@@ -574,7 +745,9 @@ mod tests {
         d.catalog = rci::parse_policies(r#"{"Policy1":{"mark":"ffffaab"}}"#).unwrap();
         assert_eq!(known_guard_scope(&s, &d, &disabled), None);
         d.catalog = rci::parse_policies(r#"{"Policy2":{"mark":""}}"#).unwrap();
-        assert_eq!(known_guard_scope(&s, &d, &disabled), Some(Scope::default()));
+        let inactive = known_guard_scope(&s, &d, &disabled).unwrap();
+        assert!(inactive.bindings.is_empty());
+        assert_eq!(inactive.inactive, ["Policy2".to_owned()].into());
         d.catalog = rci::parse_policies(r#"{"Policy2":{"mark":"ffffaaa"}}"#).unwrap();
         let known = known_guard_scope(&s, &d, &disabled).unwrap();
         assert_eq!(known.bindings["Policy2"], 0xffffaaa);
@@ -595,6 +768,31 @@ mod tests {
                 .bindings
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn cached_selection_keeps_only_previously_applied_inactive_ids() {
+        let mut s = candidate().settings;
+        let catalog =
+            rci::parse_policies(r#"{"Policy1":{"mark":"0"},"Policy2":{"mark":"ffffaaa"}}"#)
+                .unwrap();
+        let empty = BTreeSet::new();
+        let one = resolve(&s, &catalog, &empty, &empty);
+        s.keenetic_policy_ids.push("Policy1".into());
+        let both = resolve(&s, &catalog, &empty, &empty);
+        assert_eq!(cached_scope(&s, &one, &empty), None);
+        let cached = cached_scope(&s, &both, &empty).expect("known inactive policy");
+        assert_eq!(cached.bindings, one.bindings);
+        assert!(cached.matches_catalog(&catalog));
+        let mut changed = catalog.clone();
+        changed[0].mark = 0xffffaab;
+        assert!(!cached.matches_catalog(&changed));
+        assert!(!cached.matches_catalog(&catalog[1..]));
+        s.keenetic_policy_ids.remove(0);
+        let inactive = cached_scope(&s, &both, &empty).unwrap();
+        assert!(inactive.bindings.is_empty());
+        s.keenetic_policy_ids.push("Policy3".into());
+        assert_eq!(cached_scope(&s, &both, &empty), None);
     }
 
     #[test]

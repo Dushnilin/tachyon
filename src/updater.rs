@@ -10644,16 +10644,17 @@ arch mipsel-3.4_kn 20
             let _ = close(leaked_fd);
         }
 
+        // The shell creates the file before printf writes the verdict. Wait for
+        // either complete result so a leaked descriptor fails immediately.
+        let mut verdict = std::fs::read_to_string(&out_marker);
         for _ in 0..40 {
-            if out_marker.exists() {
+            if matches!(verdict.as_deref(), Ok("clean" | "leaked")) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(25));
+            verdict = std::fs::read_to_string(&out_marker);
         }
-        assert_eq!(
-            std::fs::read_to_string(&out_marker).unwrap_or_default(),
-            "clean"
-        );
+        assert_eq!(verdict.expect("read detached shell verdict"), "clean");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

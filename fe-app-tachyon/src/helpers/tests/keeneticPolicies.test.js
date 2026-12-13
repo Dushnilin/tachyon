@@ -38,6 +38,10 @@ const policies = [
 ];
 
 async function render({
+  proxyMode = 'tproxy',
+  dnsMode = 'redirect',
+  ebpf,
+  late = false,
   selected,
   enabled = true,
   payload = { status: 'ok', policies },
@@ -50,6 +54,7 @@ async function render({
     taboption: (_tab, _type, _id, title) => Object.assign(option, { title }),
   };
   const capabilities = {
+    keeneticEbpfSupported: ebpf,
     async loadPlatform() {
       await Promise.resolve();
       this.keeneticPolicies = enabled;
@@ -68,11 +73,35 @@ async function render({
     code: 0,
     stdout: JSON.stringify(payload),
   }));
+  function field(option, value, choices) {
+    const select = {
+      value,
+      options: choices.map((v) => ({ value: v, disabled: false })),
+    };
+    return {
+      option,
+      select,
+      disabled: () =>
+        select.options.filter((v) => v.disabled).map((v) => v.value),
+      renderWidget() {
+        return { ...element('div'), querySelector: () => select };
+      },
+    };
+  }
+  const proxy = field('proxy_mode', proxyMode, [
+    'tproxy',
+    'tun',
+    'socks',
+    'ebpf',
+  ]);
+  const dns = field('entware_dns_mode', dnsMode, ['redirect', 'override']);
   runInNewContext(
-    code + '\ncreateKeeneticPoliciesOption(section, capabilities);',
+    code + '\ncreateKeeneticPoliciesOption(section, capabilities, proxy, dns);',
     {
       section,
       capabilities,
+      proxy,
+      dns,
       form: {},
       fs: { exec },
       uci,
@@ -84,7 +113,10 @@ async function render({
   );
   expect(option.checkDepends()).toBe(false);
   await option.load('settings');
+  if (!late) proxy.renderWidget('settings');
   const root = option.renderWidget('settings');
+  if (late) proxy.renderWidget('settings');
+  dns.renderWidget('settings');
   const [mode, panel] = root.children;
   const [refresh, status, choices] = panel?.children ?? [];
   if (refresh?.disabled)
@@ -103,6 +135,8 @@ async function render({
   };
   return {
     option,
+    proxy,
+    dns,
     mode,
     panel,
     exec,
@@ -117,6 +151,58 @@ async function render({
 }
 
 describe('Keenetic policy editor', () => {
+  it.each([true, false])(
+    'keeps unsaved restrictions across rendering order (late=%s)',
+    async (late) => {
+      const { mode, proxy, dns, change } = await render({
+        selected: ['Policy2'],
+        late,
+        ebpf: true,
+      });
+      expect(proxy.disabled()).toEqual(['tun', 'socks', 'ebpf']);
+      expect(dns.disabled()).toEqual(['override']);
+      await change(mode, 'all');
+      proxy.renderWidget('settings');
+      expect(proxy.disabled()).toEqual([]);
+      expect(dns.disabled()).toEqual([]);
+      await change(mode, 'selected');
+      expect(proxy.disabled()).toEqual(['tun', 'socks', 'ebpf']);
+    },
+  );
+
+  it('only disables eBPF globally on explicit negative kernel support', async () => {
+    const { option, proxy, mode, change } = await render({
+      ebpf: false,
+      proxyMode: 'ebpf',
+    });
+    expect(proxy.disabled()).toEqual(['ebpf']);
+    expect(proxy.select.value).toBe('ebpf');
+    await expect(option.parse()).rejects.toThrow(/kernel/);
+    await change(mode, 'selected');
+    await change(mode, 'all');
+    expect(proxy.disabled()).toEqual(['ebpf']);
+    expect((await render()).proxy.disabled()).toEqual([]);
+    expect(
+      (await render({ enabled: false, ebpf: false })).proxy.disabled(),
+    ).toEqual([]);
+  });
+
+  it('preserves incompatible form values and validates them before writing policy IDs', async () => {
+    const { proxy, dns, option, mode, change, boxes, uci } = await render({
+      proxyMode: 'tun',
+      dnsMode: 'override',
+    });
+    await change(mode, 'selected');
+    await change(boxes()[0], true);
+    expect(proxy.select.value).toBe('tun');
+    await expect(option.parse()).rejects.toThrow(/TProxy/);
+    proxy.select.value = 'tproxy';
+    await expect(option.parse()).rejects.toThrow(/redirect/);
+    expect(uci.set).not.toHaveBeenCalled();
+    dns.select.value = 'redirect';
+    await option.parse();
+    expect(uci.set).toHaveBeenCalledTimes(2);
+  });
   it('hides the editor on other platforms and does not change hidden settings', async () => {
     const { mode, option, exec, uci } = await render({
       enabled: false,
