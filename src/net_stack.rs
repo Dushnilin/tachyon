@@ -8608,6 +8608,7 @@ async fn apply_network_stack_inner(
     store: &RouterStoreData,
     keep_kill_switch_held: bool,
 ) -> anyhow::Result<()> {
+    crate::keenetic_policy::validate(store)?;
     if cfg!(not(target_os = "linux")) {
         return Ok(());
     }
@@ -10827,73 +10828,229 @@ pub(crate) fn effective_ebpf_interfaces(store: &RouterStoreData) -> Vec<String> 
     candidates
 }
 
+fn collect_ebpf_src_targets(store: &RouterStoreData) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let cond_map: HashMap<&str, &crate::store::TrafficCondition> = store
+        .conditions
+        .iter()
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+    let mut src_v4 = Vec::new();
+    let mut src_v6 = Vec::new();
+    let mut src_macs = Vec::new();
+    let mut seen_src_v4 = std::collections::HashSet::new();
+    let mut seen_src_v6 = std::collections::HashSet::new();
+    let mut seen_src_macs = std::collections::HashSet::new();
+    let mut stack_conds: Vec<&str> = Vec::new();
+    let mut seen_conds: std::collections::HashSet<&str> = std::collections::HashSet::new();
+
+    for sec in store.sections.iter().filter(|s| s.enabled) {
+        let act = sec.action.trim().to_ascii_lowercase();
+        let ctype = sec.connection_type.trim().to_ascii_lowercase();
+        if matches!(
+            act.as_str(),
+            "direct" | "bypass" | "hosts" | "block" | "reject" | "dns"
+        ) || matches!(
+            ctype.as_str(),
+            "direct" | "bypass" | "hosts" | "block" | "reject" | "dns"
+        ) {
+            continue;
+        }
+        for tok in sec
+            .fully_routed_ips
+            .iter()
+            .chain(sec.source_ip_cidr.iter())
+            .chain(sec.source_macs.iter())
+        {
+            push_selective_ip_unique(
+                &mut src_v4,
+                &mut src_v6,
+                Some(&mut src_macs),
+                &mut seen_src_v4,
+                &mut seen_src_v6,
+                &mut seen_src_macs,
+                tok,
+            );
+        }
+        for cref in &sec.condition_refs {
+            stack_conds.push(cref.as_str());
+        }
+    }
+
+    while let Some(cid) = stack_conds.pop() {
+        if !seen_conds.insert(cid) {
+            continue;
+        }
+        let Some(cond) = cond_map.get(cid) else {
+            continue;
+        };
+        if !cond.enabled {
+            continue;
+        }
+        let cond_ports = normalize_nft_port_tokens(&cond.ports);
+        let cond_l4 = match cond.l4_proto.trim().to_ascii_lowercase().as_str() {
+            "tcp" => "tcp",
+            "udp" => "udp",
+            _ => "",
+        };
+        if cond_ports.is_empty() && cond_l4.is_empty() {
+            for tok in cond
+                .client_ips
+                .iter()
+                .chain(cond.fully_routed_ips.iter())
+                .chain(cond.source_macs.iter())
+            {
+                push_selective_ip_unique(
+                    &mut src_v4,
+                    &mut src_v6,
+                    Some(&mut src_macs),
+                    &mut seen_src_v4,
+                    &mut seen_src_v6,
+                    &mut seen_src_macs,
+                    tok,
+                );
+            }
+        }
+        for child in &cond.children {
+            stack_conds.push(child.as_str());
+        }
+    }
+
+    (src_v4, src_v6, src_macs)
+}
+
+/// True if the store has any MAC address targets that affect eBPF policy clients
+/// (`excluded_ips`, `fully_routed_ips`, `source_ip_cidr`, `source_macs`, or linked conditions).
+pub(crate) fn store_has_ebpf_mac_targets(store: &RouterStoreData) -> bool {
+    if store
+        .settings
+        .excluded_ips
+        .iter()
+        .any(|s| crate::store::is_mac_address(s))
+    {
+        return true;
+    }
+    let (_, _, src_macs) = collect_ebpf_src_targets(store);
+    !src_macs.is_empty()
+}
+
 /// Build the live `EbpfPolicy` JSON payload synced into `tachyon-core` config and `/tachyon/ebpf/policy`.
 pub(crate) fn build_ebpf_policy_json(
     store: &RouterStoreData,
     ipv6_active: bool,
 ) -> serde_json::Value {
-    let selective = selective_tproxy_active(store);
-    let targets = collect_selective_tproxy_targets_with_ipv6(store, ipv6_active);
+    build_ebpf_policy_json_with_tables(store, ipv6_active, None)
+}
 
-    let mut proxy_cidrs = Vec::new();
-    if store.settings.fakeip_enabled {
-        let f4 = store.settings.fakeip_inet4_range.trim();
-        proxy_cidrs.push(if f4.is_empty() {
-            "198.18.0.0/15".to_string()
+pub(crate) fn build_ebpf_policy_json_with_tables(
+    store: &RouterStoreData,
+    ipv6_active: bool,
+    tables: Option<(&str, &str)>,
+) -> serde_json::Value {
+    let (selective, dst_v4, dst_v6, src_v4, src_v6, src_macs) =
+        if selective_tproxy_base_eligible(store) {
+            let targets = collect_selective_tproxy_targets_with_ipv6(store, ipv6_active);
+            let selective = !targets.has_unresolved_ip_targets;
+            (
+                selective,
+                targets.dst_v4,
+                targets.dst_v6,
+                targets.src_v4,
+                targets.src_v6,
+                targets.src_macs,
+            )
         } else {
-            f4.to_string()
-        });
-        if ipv6_active {
-            let f6 = store.settings.fakeip_inet6_range.trim();
-            proxy_cidrs.push(if f6.is_empty() {
-                crate::store::DEFAULT_FAKEIP_V6.to_string()
+            let (src_v4, src_v6, src_macs) = collect_ebpf_src_targets(store);
+            (false, Vec::new(), Vec::new(), src_v4, src_v6, src_macs)
+        };
+
+    // In `full` mode all external traffic is proxied except `direct_cidrs` and `direct` clients,
+    // so `proxy_cidrs` stays empty instead of serializing 60k+ selective destination CIDRs.
+    let mut proxy_cidrs = Vec::new();
+    if selective {
+        let mut seen_proxy_cidrs = std::collections::HashSet::new();
+        if store.settings.fakeip_enabled {
+            let f4 = store.settings.fakeip_inet4_range.trim();
+            let f4_cidr = if f4.is_empty() {
+                "198.18.0.0/15".to_string()
             } else {
-                f6.to_string()
-            });
+                f4.to_string()
+            };
+            if seen_proxy_cidrs.insert(f4_cidr.clone()) {
+                proxy_cidrs.push(f4_cidr);
+            }
+            if ipv6_active {
+                let f6 = store.settings.fakeip_inet6_range.trim();
+                let f6_cidr = if f6.is_empty() {
+                    crate::store::DEFAULT_FAKEIP_V6.to_string()
+                } else {
+                    f6.to_string()
+                };
+                if seen_proxy_cidrs.insert(f6_cidr.clone()) {
+                    proxy_cidrs.push(f6_cidr);
+                }
+            }
         }
-    }
-    if embedded_tailscale_enabled(store) && !native_tailscale_enabled(store) {
-        let ts_v4 = "100.64.0.0/10".to_string();
-        if !proxy_cidrs.contains(&ts_v4) {
-            proxy_cidrs.push(ts_v4);
+        if embedded_tailscale_enabled(store) && !native_tailscale_enabled(store) {
+            let ts_v4 = "100.64.0.0/10".to_string();
+            if seen_proxy_cidrs.insert(ts_v4.clone()) {
+                proxy_cidrs.push(ts_v4);
+            }
+            if ipv6_active {
+                let ts_v6 = "fd7a:115c:a1e0::/48".to_string();
+                if seen_proxy_cidrs.insert(ts_v6.clone()) {
+                    proxy_cidrs.push(ts_v6);
+                }
+            }
         }
-        if ipv6_active {
-            let ts_v6 = "fd7a:115c:a1e0::/48".to_string();
-            if !proxy_cidrs.contains(&ts_v6) {
-                proxy_cidrs.push(ts_v6);
+        for cidr in dst_v4.into_iter().chain(dst_v6) {
+            if !cidr.contains('-') && seen_proxy_cidrs.insert(cidr.clone()) {
+                proxy_cidrs.push(cidr);
             }
         }
     }
-    for cidr in targets.dst_v4.into_iter().chain(targets.dst_v6) {
-        if !cidr.contains('-') && !proxy_cidrs.contains(&cidr) {
-            proxy_cidrs.push(cidr);
+
+    let resolve_targets = |items: &[String]| -> Vec<String> {
+        match tables {
+            Some((arp, leases)) => {
+                crate::config_gen::resolve_device_targets_with_tables(items, arp, leases)
+            }
+            None => crate::config_gen::resolve_device_targets_to_cidrs(items),
         }
-    }
+    };
 
     let mut clients = Vec::new();
-    for ip in &store.settings.excluded_ips {
-        let t = ip.trim();
-        if !t.is_empty() && (ipv6_active || !t.contains(':')) {
+    let mut seen_clients = std::collections::HashSet::new();
+    for cidr in resolve_targets(&store.settings.excluded_ips) {
+        if let Some(norm) = crate::config_gen::parse_valid_cidr_token(&cidr)
+            && (ipv6_active || !norm.contains(':'))
+            && seen_clients.insert(norm.clone())
+        {
             clients.push(serde_json::json!({
-                "cidr": t,
+                "cidr": norm,
                 "action": "direct"
             }));
         }
     }
-    let mut seen_proxy_clients = std::collections::HashSet::new();
-    for ip in targets.src_v4.iter().chain(targets.src_v6.iter()) {
-        if !ip.contains('-') && seen_proxy_clients.insert(ip.clone()) {
+    for ip in src_v4.iter().chain(src_v6.iter()) {
+        if !ip.contains('-')
+            && let Some(norm) = crate::config_gen::parse_valid_cidr_token(ip)
+            && (ipv6_active || !norm.contains(':'))
+            && seen_clients.insert(norm.clone())
+        {
             clients.push(serde_json::json!({
-                "cidr": ip,
+                "cidr": norm,
                 "action": "proxy"
             }));
         }
     }
-    if !targets.src_macs.is_empty() {
-        for ip in crate::config_gen::resolve_device_targets_to_cidrs(&targets.src_macs) {
-            if (ipv6_active || !ip.contains(':')) && seen_proxy_clients.insert(ip.clone()) {
+    if !src_macs.is_empty() {
+        for cidr in resolve_targets(&src_macs) {
+            if let Some(norm) = crate::config_gen::parse_valid_cidr_token(&cidr)
+                && (ipv6_active || !norm.contains(':'))
+                && seen_clients.insert(norm.clone())
+            {
                 clients.push(serde_json::json!({
-                    "cidr": ip,
+                    "cidr": norm,
                     "action": "proxy"
                 }));
             }
@@ -10902,8 +11059,9 @@ pub(crate) fn build_ebpf_policy_json(
 
     let (direct_dst_v4, direct_dst_v6) = collect_direct_bypass_dst_cidrs(store, ipv6_active);
     let mut direct_cidrs = Vec::new();
+    let mut seen_direct_cidrs = std::collections::HashSet::new();
     for cidr in direct_dst_v4.into_iter().chain(direct_dst_v6) {
-        if !cidr.contains('-') && !direct_cidrs.contains(&cidr) {
+        if !cidr.contains('-') && seen_direct_cidrs.insert(cidr.clone()) {
             direct_cidrs.push(cidr);
         }
     }
@@ -15826,6 +15984,7 @@ fc000000000000000000000000000001 05 40 00 80   br-lan
         let mut store = RouterStoreData::default();
         store.settings.ipv6_mode = "full".to_string();
         store.settings.fakeip_enabled = true;
+        store.settings.selective_tproxy = true;
         assert_eq!(
             store.settings.fakeip_inet6_range,
             crate::store::DEFAULT_FAKEIP_V6
@@ -15887,5 +16046,164 @@ fc000000000000000000000000000001 05 40 00 80   br-lan
         let keep_legacy = collect_stale_fakeip_v6_cidrs(Some("fc00::/18"), &[], Some("fc00::/18"));
         assert!(keep_legacy.contains(&"2001:2::/48".to_string()));
         assert!(!keep_legacy.contains(&"fc00::/18".to_string()));
+    }
+
+    #[test]
+    fn test_ebpf_policy_full_mode_omits_proxy_cidrs_and_keeps_direct_and_clients() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "ebpf".into();
+        store.settings.selective_tproxy = false;
+        store.settings.fakeip_enabled = true;
+        store.settings.excluded_ips = vec!["10.200.1.50".into()];
+
+        let big_subnets: Vec<String> = (0..2000u32)
+            .map(|i| format!("198.51.{}.{}/32", (i >> 8) & 0xff, i & 0xff))
+            .collect();
+        store.sections.push(crate::store::RoutingSection {
+            id: "big_proxy".into(),
+            label: "Big Proxy".into(),
+            enabled: true,
+            action: "proxy".into(),
+            user_subnets: big_subnets,
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "corp_direct".into(),
+            label: "Corp Direct".into(),
+            enabled: true,
+            action: "direct".into(),
+            user_subnets: vec!["192.168.50.0/24".into()],
+            ..Default::default()
+        });
+
+        let pol = build_ebpf_policy_json(&store, true);
+        assert_eq!(pol["mode"], "full");
+        assert_eq!(
+            pol["proxy_cidrs"]
+                .as_array()
+                .expect("proxy_cidrs array")
+                .len(),
+            0,
+            "full mode must not populate proxy_cidrs with large destination CIDR lists"
+        );
+        let direct_cidrs = pol["direct_cidrs"].as_array().expect("direct_cidrs array");
+        assert!(
+            direct_cidrs.iter().any(|v| v == "192.168.50.0/24"),
+            "direct_cidrs must remain intact in full mode: {pol}"
+        );
+        let clients = pol["clients"].as_array().expect("clients array");
+        assert!(
+            clients
+                .iter()
+                .any(|c| c["cidr"] == "10.200.1.50/32" && c["action"] == "direct"),
+            "excluded_ips must remain in clients as direct in full mode: {pol}"
+        );
+    }
+
+    #[test]
+    fn test_ebpf_policy_excluded_ips_mac_resolution_and_ipv6_issue_813() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "ebpf".into();
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+        store.settings.routing_strategy = "split".into();
+        store.settings.excluded_ips = vec![
+            "10.200.1.50".into(),
+            "02:aa:bb:cc:dd:ee".into(),
+            "02:ff:ff:ff:ff:ff".into(),
+            "2001:db8::10".into(),
+            "not-an-ip".into(),
+        ];
+        store.sections.push(crate::store::RoutingSection {
+            id: "main".into(),
+            label: "Main".into(),
+            enabled: true,
+            action: "proxy".into(),
+            user_subnets: vec!["203.0.113.0/24".into()],
+            ..Default::default()
+        });
+
+        let arp = "IP address       HW type     Flags       HW address            Mask     Device\n\
+                   10.200.1.77      0x1         0x2         02:aa:bb:cc:dd:ee     *        br-lan\n";
+        let leases = "";
+
+        for ipv6_active in [true, false] {
+            let pol = build_ebpf_policy_json_with_tables(&store, ipv6_active, Some((arp, leases)));
+            assert_eq!(pol["mode"], "selective");
+            let clients = pol["clients"].as_array().expect("clients array");
+            assert!(
+                clients
+                    .iter()
+                    .all(|c| !crate::store::is_mac_address(c["cidr"].as_str().unwrap_or(""))),
+                "raw MAC must never appear in eBPF clients (ipv6_active={ipv6_active}): {clients:?}"
+            );
+            assert!(
+                clients
+                    .iter()
+                    .any(|c| c["cidr"] == "10.200.1.50/32" && c["action"] == "direct"),
+                "direct IPv4 exclusion missing (ipv6_active={ipv6_active}): {clients:?}"
+            );
+            assert!(
+                clients
+                    .iter()
+                    .any(|c| c["cidr"] == "10.200.1.77/32" && c["action"] == "direct"),
+                "resolved MAC IPv4 must be emitted as direct (ipv6_active={ipv6_active}): {clients:?}"
+            );
+            let has_v6 = clients
+                .iter()
+                .any(|c| c["cidr"] == "2001:db8::10/128" && c["action"] == "direct");
+            assert_eq!(
+                has_v6, ipv6_active,
+                "IPv6 excluded client must respect ipv6_active={ipv6_active}: {clients:?}"
+            );
+            let proxy_cidrs = pol["proxy_cidrs"].as_array().expect("proxy_cidrs array");
+            assert!(
+                proxy_cidrs.iter().any(|v| v == "198.18.0.0/15")
+                    && proxy_cidrs.iter().any(|v| v == "203.0.113.0/24"),
+                "proxy_cidrs must be preserved (ipv6_active={ipv6_active}): {proxy_cidrs:?}"
+            );
+        }
+        assert!(store_has_ebpf_mac_targets(&store));
+    }
+
+    #[test]
+    fn test_ebpf_policy_clients_dedup_direct_overrides_proxy() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "ebpf".into();
+        store.settings.selective_tproxy = false;
+        store.settings.excluded_ips = vec![
+            "10.200.1.50".into(),
+            "10.200.1.50/32".into(),
+            "02:aa:bb:cc:dd:ee".into(),
+        ];
+        store.sections.push(crate::store::RoutingSection {
+            id: "lan_proxy".into(),
+            label: "LAN Proxy".into(),
+            enabled: true,
+            action: "proxy".into(),
+            fully_routed_ips: vec!["10.200.1.50/32".into(), "10.200.1.88".into()],
+            source_macs: vec!["02:aa:bb:cc:dd:ee".into(), "02:11:22:33:44:55".into()],
+            ..Default::default()
+        });
+
+        let leases = "1700000000 02:aa:bb:cc:dd:ee 10.200.1.77 phone *\n\
+                      1700000000 02:11:22:33:44:55 10.200.1.99 laptop *\n";
+        let pol = build_ebpf_policy_json_with_tables(&store, false, Some(("", leases)));
+        let clients = pol["clients"].as_array().expect("clients array");
+
+        let count_for = |cidr: &str| {
+            clients
+                .iter()
+                .filter(|c| c["cidr"] == cidr)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(count_for("10.200.1.50/32").len(), 1);
+        assert_eq!(count_for("10.200.1.50/32")[0]["action"], "direct");
+        assert_eq!(count_for("10.200.1.77/32").len(), 1);
+        assert_eq!(count_for("10.200.1.77/32")[0]["action"], "direct");
+        assert_eq!(count_for("10.200.1.88/32").len(), 1);
+        assert_eq!(count_for("10.200.1.88/32")[0]["action"], "proxy");
+        assert_eq!(count_for("10.200.1.99/32").len(), 1);
+        assert_eq!(count_for("10.200.1.99/32")[0]["action"], "proxy");
     }
 }

@@ -88,6 +88,7 @@ pub struct WatchdogState {
     pub cached_store_generation: u64,
     pub cached_wan6_available: bool,
     pub cached_desired_digest: String,
+    pub last_ebpf_mac_policy_hash: String,
     pub section_fail_policies: HashMap<String, SectionFailPolicyState>,
     #[cfg(feature = "monitoring-full")]
     pub monitoring: Box<WatchdogMonitoringState>,
@@ -156,6 +157,7 @@ impl Default for WatchdogState {
             cached_store_generation: u64::MAX,
             cached_wan6_available: false,
             cached_desired_digest: String::new(),
+            last_ebpf_mac_policy_hash: String::new(),
             section_fail_policies: HashMap::new(),
             #[cfg(feature = "monitoring-full")]
             monitoring: Box::default(),
@@ -307,6 +309,60 @@ pub fn resolve_wan_probe_targets(
         ];
     }
     targets
+}
+
+pub(crate) async fn sync_ebpf_mac_policy_if_changed(
+    core: &CoreManager,
+    core_alive: bool,
+    now: i64,
+    wan6_available: bool,
+) -> bool {
+    sync_ebpf_mac_policy_if_changed_with_tables(core, core_alive, now, wan6_available, None).await
+}
+
+async fn sync_ebpf_mac_policy_if_changed_with_tables(
+    core: &CoreManager,
+    core_alive: bool,
+    now: i64,
+    wan6_available: bool,
+    tables: Option<(&str, &str)>,
+) -> bool {
+    if !core_alive || core.is_shutting_down() {
+        return false;
+    }
+    {
+        let store = core.state.data.read().await;
+        if store.settings.proxy_mode != "ebpf" || !net_stack::store_has_ebpf_mac_targets(&store) {
+            return false;
+        }
+    }
+    {
+        let mut wd = core.watchdog.lock().await;
+        if !wd.cooldown_ready("ebpf_mac_policy_sync", now, 60) {
+            return false;
+        }
+    }
+    let body = {
+        let store = core.state.data.read().await;
+        if store.settings.proxy_mode != "ebpf" || !net_stack::store_has_ebpf_mac_targets(&store) {
+            return false;
+        }
+        let ipv6_active =
+            crate::store::resolve_effective_ipv6_state(&store.settings, wan6_available).is_active();
+        let policy = net_stack::build_ebpf_policy_json_with_tables(&store, ipv6_active, tables);
+        match serde_json::to_string(&policy) {
+            Ok(s) => s,
+            Err(_) => return false,
+        }
+    };
+    let hash = crate::crypto_gen::sha256_bytes_hex(body.as_bytes());
+    {
+        let wd = core.watchdog.lock().await;
+        if wd.last_ebpf_mac_policy_hash == hash {
+            return false;
+        }
+    }
+    core.push_ebpf_policy_body(&body).await.is_ok()
 }
 
 /// Non-blocking concurrent TCP connect check against WAN targets without shell subprocesses.
@@ -1057,6 +1113,16 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
     #[cfg(feature = "monitoring-full")]
     let mut pre =
         run_watchdog_prep_full_boxed(core, core_alive, now, store_gen, wan6_available).await;
+
+    if core_alive && !core.is_shutting_down() && !pre.manual_stop {
+        let _ = Box::pin(sync_ebpf_mac_policy_if_changed(
+            core,
+            core_alive,
+            now,
+            wan6_available,
+        ))
+        .await;
+    }
 
     if core.is_shutting_down() || !pre.enable_watchdog || pre.manual_stop {
         return;
@@ -5762,5 +5828,167 @@ default dev pppoe-wan scope link
         assert!(!CoreManager::is_delay_probe_response_ok(
             &json!({ "message": "Service Unavailable" })
         ));
+    }
+
+    #[test]
+    fn test_watchdog_ebpf_mac_policy_sync_only_pushes_on_change_and_respects_cooldown() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build tokio rt");
+        rt.block_on(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            use std::sync::Mutex;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::net::TcpListener;
+
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_wd_ebpf_mac_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let cfg_file = dir.join("config.json");
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let port = listener.local_addr().unwrap().port();
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{port}"),
+                            "secret": ""
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("write cfg");
+
+            let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.proxy_mode = "ebpf".into();
+                d.settings.selective_tproxy = false;
+                d.settings.excluded_ips = vec!["02:aa:bb:cc:dd:ee".into()];
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+                d.settings.clash_api_secret.clear();
+            }
+            let mgr = CoreManager::new(Arc::clone(&state));
+            CoreManager::invalidate_clash_cred_cache();
+
+            let put_count = Arc::new(AtomicUsize::new(0));
+            let last_body = Arc::new(Mutex::new(String::new()));
+            let put_srv = Arc::clone(&put_count);
+            let body_srv = Arc::clone(&last_body);
+            let srv = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let put_srv = Arc::clone(&put_srv);
+                    let body_srv = Arc::clone(&body_srv);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 32768];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let line0 = req.lines().next().unwrap_or("");
+                        let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                        let resp = if line0.starts_with("PUT /tachyon/ebpf/policy ") {
+                            put_srv.fetch_add(1, Ordering::AcqRel);
+                            *body_srv.lock().unwrap() = body.to_string();
+                            let ok_body = r#"{"ok":true}"#;
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                ok_body.len(),
+                                ok_body
+                            )
+                        } else {
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_string()
+                        };
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+
+            let arp_v1 = "IP address HW type Flags HW address Mask Device\n\
+                          10.200.1.77 0x1 0x2 02:aa:bb:cc:dd:ee * br-lan\n";
+            let arp_v2 = "IP address HW type Flags HW address Mask Device\n\
+                          10.200.1.88 0x1 0x2 02:aa:bb:cc:dd:ee * br-lan\n";
+
+            // First tick pushes initial resolved MAC policy.
+            assert!(
+                sync_ebpf_mac_policy_if_changed_with_tables(
+                    &mgr,
+                    true,
+                    1000,
+                    false,
+                    Some((arp_v1, ""))
+                )
+                .await
+            );
+            assert_eq!(put_count.load(Ordering::Acquire), 1);
+            let parsed_v1: Value = serde_json::from_str(&last_body.lock().unwrap()).unwrap();
+            assert!(
+                parsed_v1["clients"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["cidr"] == "10.200.1.77/32" && c["action"] == "direct")
+            );
+
+            // Within 60s cooldown, even a changed IP is skipped.
+            assert!(
+                !sync_ebpf_mac_policy_if_changed_with_tables(
+                    &mgr,
+                    true,
+                    1030,
+                    false,
+                    Some((arp_v2, ""))
+                )
+                .await
+            );
+            assert_eq!(put_count.load(Ordering::Acquire), 1);
+
+            // After 60s cooldown with unchanged ARP, no PUT is sent.
+            assert!(
+                !sync_ebpf_mac_policy_if_changed_with_tables(
+                    &mgr,
+                    true,
+                    1061,
+                    false,
+                    Some((arp_v1, ""))
+                )
+                .await
+            );
+            assert_eq!(put_count.load(Ordering::Acquire), 1);
+
+            // After another 60s cooldown with changed ARP IP, updated policy is pushed.
+            assert!(
+                sync_ebpf_mac_policy_if_changed_with_tables(
+                    &mgr,
+                    true,
+                    1122,
+                    false,
+                    Some((arp_v2, ""))
+                )
+                .await
+            );
+            assert_eq!(put_count.load(Ordering::Acquire), 2);
+            let parsed_v2: Value = serde_json::from_str(&last_body.lock().unwrap()).unwrap();
+            assert!(
+                parsed_v2["clients"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["cidr"] == "10.200.1.88/32" && c["action"] == "direct")
+            );
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 }

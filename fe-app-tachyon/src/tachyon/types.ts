@@ -867,6 +867,8 @@ export namespace Tachyon {
     tun_inet6?: string;
     tun_kill_switch?: '0' | '1';
     webrtc_leak_protect?: '0' | '1' | 'auto';
+    keenetic_policy_mode?: 'all' | 'selected';
+    keenetic_policy_ids?: string[];
     entware_dns_mode?: 'redirect' | 'override';
     entware_dns_port?: string;
     stream_enabled?: '0' | '1';
@@ -932,6 +934,7 @@ export namespace Tachyon {
     tachyon_core_version_ok: 0 | 1;
     tachyon_core_service_exist: 0 | 1;
     tachyon_core_autostart_disabled: 0 | 1;
+    tachyon_core_init_candidates?: string[];
     tachyon_core_process_running: 0 | 1;
     tachyon_core_ports_listening: 0 | 1;
     tachyon_core_cert_pin?: 0 | 1;
@@ -1367,6 +1370,7 @@ export namespace Tachyon {
   }
 
   export interface GetUiCapabilities {
+    keenetic_policies?: boolean;
     tachyon_core_fptn?: 0 | 1;
     tachyon_core_tailscale: 0 | 1;
     tachyon_core_cert_pin?: 0 | 1;

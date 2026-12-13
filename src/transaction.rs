@@ -1435,7 +1435,7 @@ pub fn load_known_good(lkg_path: &Path) -> anyhow::Result<RouterStoreData> {
 async fn prepare_transaction_candidate(
     candidate: Box<RouterStoreData>,
 ) -> anyhow::Result<(Box<RouterStoreData>, ConfigPlanReport, Value)> {
-    tokio::task::spawn_blocking(move || {
+    let (candidate, mut plan, core_cfg) = tokio::task::spawn_blocking(move || {
         let mut candidate = candidate;
         candidate.deduplicate_cloned_conditions();
         enforce_section_server_cascade(&mut candidate);
@@ -1451,7 +1451,12 @@ async fn prepare_transaction_candidate(
         Ok::<_, anyhow::Error>((candidate, plan, core_cfg))
     })
     .await
-    .map_err(|e| anyhow::anyhow!("Transaction compile task failed: {e}"))?
+    .map_err(|e| anyhow::anyhow!("Transaction compile task failed: {e}"))??;
+    if candidate.settings.selected_policies() {
+        let scope = crate::keenetic_policy::preflight(&candidate).await?;
+        plan.summary["keenetic_policy_marks"] = json!(scope.bindings);
+    }
+    Ok((candidate, plan, core_cfg))
 }
 
 fn write_fallback_core_cfg(

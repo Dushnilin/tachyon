@@ -1736,6 +1736,7 @@ cpu1 50 0 50 400 0 0 0 0 0 0
                 name: "Workstation".to_string(),
                 interface: "Home".to_string(),
                 active: true,
+                ..Default::default()
             },
             KeeneticHostEntry {
                 ip: "192.168.1.99".to_string(),
@@ -1743,6 +1744,7 @@ cpu1 50 0 50 400 0 0 0 0 0 0
                 name: "Keenetic Mesh".to_string(),
                 interface: "Home".to_string(),
                 active: true,
+                ..Default::default()
             },
         ];
         let merged = merge_keenetic_hotspot_devices(base, &rci);

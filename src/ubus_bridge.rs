@@ -2899,6 +2899,8 @@ pub fn cli_help_text() -> &'static str {
         "  config_import [path]         Import & validate YAML/JSON store and apply\n",
         "  config_validate              Validate store plan and compiled core config\n",
         "  config_plan                  Print dry-run execution plan\n",
+        "  get_keenetic_policies [refresh]  Inspect local policies and access status\n",
+        "  keenetic-token [--generate]     Configure RCI in the local terminal\n",
         "  core_reload_plan             Query core zero-downtime reload-plan dry-run\n",
         "  compile_config               Print compiled tachyon-core JSON config\n",
         "  compile_nft                  Print compiled nftables ruleset\n",
@@ -4126,6 +4128,15 @@ async fn try_fast_ui_and_settings(
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
+        "get_keenetic_policies" => {
+            let settings = state.data.read().await.settings.clone();
+            let result = crate::keenetic_policy::diagnostics(
+                &settings,
+                rest.first().is_some_and(|s| s == "refresh"),
+            )
+            .await;
+            Some((0, format!("{result}\n"), String::new()))
+        }
         "get_system_info" => {
             state.touch_telemetry_access();
             if state.live.read().await.core_edition.is_empty() {
@@ -5195,8 +5206,9 @@ async fn try_fast_diag_and_ruleset(
             Some((0, format!("{s}\n"), String::new()))
         }
         "config_plan" => {
-            let d = state.data.read().await;
-            let plan = transaction::analyze_config_plan(&d);
+            let d = Box::new(state.data.read().await.clone());
+            let mut plan = transaction::analyze_config_plan(&d);
+            crate::keenetic_policy::plan(&d, &mut plan).await;
             let s = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
@@ -5337,6 +5349,7 @@ fn build_capabilities_json_from_parts(
     let ext_tailscaled_running =
         embedded_tailscale && sys_info::find_running_process_by_name("tailscaled").is_some();
     json!({
+        "keenetic_policies": crate::platform::is_keenetic() && crate::platform::firewall_kind()==crate::platform::FirewallKind::Iptables,
         "tachyon_core_installed": installed,
         "tachyon_core_fptn": 0,
         "tachyon_core_tailscale": 1,
@@ -5377,17 +5390,19 @@ fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -
     )
 }
 
-fn entware_has_conflicting_core_init(init_dir: &Path) -> bool {
+fn entware_core_init_candidates(init_dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(init_dir) else {
-        return false;
+        return Vec::new();
     };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with('S') || name == "S99tachyon" {
-            return false;
-        }
-        name.contains("tachyon-core") || name.contains("sing-box")
-    })
+    let mut scripts: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.starts_with('S') && (name.contains("tachyon-core") || name.contains("sing-box"))
+        })
+        .collect();
+    scripts.sort_unstable();
+    scripts
 }
 
 fn build_core_health_check_payload(
@@ -5511,11 +5526,14 @@ fn build_core_health_check_payload(
     if !missing_ports.is_empty() {
         listen_ports_str.push_str(&format!(" (missing: {})", missing_ports.join(", ")));
     }
+    let mut init_candidates = Vec::new();
     let autostart_disabled = if crate::platform::is_entware() {
-        !plat
+        init_candidates = plat
             .init_script
             .parent()
-            .is_some_and(entware_has_conflicting_core_init)
+            .map(entware_core_init_candidates)
+            .unwrap_or_default();
+        init_candidates.is_empty()
     } else {
         !std::fs::read_dir("/etc/rc.d")
             .ok()
@@ -5530,6 +5548,7 @@ fn build_core_health_check_payload(
         "tachyon_core_version_ok": i32::from(version_ok),
         "tachyon_core_service_exist": i32::from(service_exist),
         "tachyon_core_autostart_disabled": i32::from(autostart_disabled),
+        "tachyon_core_init_candidates": init_candidates,
         "tachyon_core_process_running": i32::from(live.core_running),
         "tachyon_core_ports_listening": i32::from(ports_listening),
         "tachyon_core_tailscale": 1,
@@ -13257,6 +13276,10 @@ async fn execute_cli_part_early(
                     rules_mangle_output_exist || (!output_has_marking && rules_mangle_exist);
                 let rules_proxy_exist = table_active && ipt.has_proxy && ipt.proxy_rules_count > 0;
                 let rules_proxy_counters = rules_proxy_exist;
+                let mut preview = Box::new((*d).clone());
+                if preview.settings.selected_policies() {
+                    preview.settings.keenetic_scope = crate::keenetic_policy::current().await;
+                }
                 json!({
                     "installed": table_active || ipt.has_mangle,
                     "table_present": table_active,
@@ -13275,7 +13298,7 @@ async fn execute_cli_part_early(
                     "proxy_rules_count": ipt.proxy_rules_count,
                     "proxy_packets": ipt.proxy_packets,
                     "rules_other_mark_exist": 0,
-                    "rules": crate::net_stack_iptables::compile_iptables_preview(d),
+                    "rules": crate::net_stack_iptables::compile_iptables_preview(&preview),
                 })
             } else {
                 let mut summary = NftTableSummary::default();
@@ -14087,6 +14110,11 @@ fn count_generated_balancer_outbounds(cfg: &Value) -> usize {
 
 async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let d = Box::new(state.data.read().await.clone());
+    let policy_error = if d.settings.selected_policies() {
+        crate::keenetic_policy::preflight(&d).await.err()
+    } else {
+        None
+    };
     let (sections_len, outbounds_len, conditions_len) = (
         d.sections.len(),
         d.outbound_sources.len(),
@@ -14102,6 +14130,12 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
             compiled: None,
         });
     let mut errors = validation.errors;
+    if let Some(err) = policy_error {
+        let message = err.to_string();
+        if !errors.contains(&message) {
+            errors.push(message);
+        }
+    }
     let mut warnings = validation.warnings;
     #[cfg(feature = "monitoring-full")]
     let route_warnings = validation.route_warnings;
@@ -22658,10 +22692,15 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create dir");
         std::fs::write(dir.join("S99tachyon"), "#!/bin/sh\n").unwrap();
         std::fs::write(dir.join("S50nginx"), "#!/bin/sh\n").unwrap();
-        assert!(!entware_has_conflicting_core_init(&dir));
+        assert!(entware_core_init_candidates(&dir).is_empty());
 
         std::fs::write(dir.join("S98tachyon-core"), "#!/bin/sh\n").unwrap();
-        assert!(entware_has_conflicting_core_init(&dir));
+        std::fs::write(dir.join("S99sing-box"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("K99sing-box"), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            entware_core_init_candidates(&dir),
+            ["S98tachyon-core", "S99sing-box"]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -25833,6 +25872,7 @@ tls=TLSv1.3
             dirty: std::sync::atomic::AtomicBool::new(false),
             last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
             last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
         });
@@ -25884,6 +25924,7 @@ tls=TLSv1.3
             dirty: std::sync::atomic::AtomicBool::new(false),
             last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
             last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
         });
@@ -25921,6 +25962,7 @@ tls=TLSv1.3
             dirty: std::sync::atomic::AtomicBool::new(false),
             last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
             last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
         });

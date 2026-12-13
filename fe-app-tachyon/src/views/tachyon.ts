@@ -1486,6 +1486,7 @@ const EntryPoint = {
 
     const updateUiCapabilities = function (data) {
       uiCapabilities.loaded = true;
+      uiCapabilities.keeneticPolicies = data?.keenetic_policies === true;
       uiCapabilities.tachyonCoreTailscale =
         typeof data?.tachyon_core_tailscale === 'undefined'
           ? true
@@ -3581,6 +3582,7 @@ const EntryPoint = {
         s.cfgsections = function () {
           return ['settings'];
         };
+        uiCapabilities.loadPlatform = loadUiCapabilities;
         settings.createSettingsContent(s, uiCapabilities);
         return s;
       },

@@ -105,10 +105,17 @@ export async function runTachyonCoreCheck() {
       key: tr('Управление запуском ядра', 'Core startup management'),
       value: data.tachyon_core_autostart_disabled
         ? tr('Управляется Tachyon', 'Managed by Tachyon')
-        : tr(
-            'Проверьте отдельный автозапуск tachyon-core или sing-box в init.d',
-            'Check init.d for a separate tachyon-core or sing-box startup script',
-          ),
+        : data.tachyon_core_init_candidates?.length
+          ? tr(
+              'Проверьте автозапуск в init.d',
+              'Check startup scripts in init.d',
+            ) +
+            ': ' +
+            data.tachyon_core_init_candidates.join(', ')
+          : tr(
+              'Проверьте отдельный автозапуск tachyon-core или sing-box в init.d',
+              'Check init.d for a separate tachyon-core or sing-box startup script',
+            ),
     },
     {
       state: data.tachyon_core_process_running ? 'success' : 'error',
