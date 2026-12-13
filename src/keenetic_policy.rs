@@ -16,7 +16,19 @@ pub fn default_mode() -> String {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
     pub bindings: BTreeMap<String, u32>,
+    // Keep an applied, temporarily unmarked ID distinct from a new selection.
+    // It must never produce a rule matching mark zero.
+    pub inactive: BTreeSet<String>,
     pub denied: BTreeSet<String>,
+}
+
+impl Scope {
+    // A diagnostic refresh may have observed a change since the last apply.
+    fn matches_catalog(&self, catalog: &[Policy]) -> bool {
+        let known = |id: &String, mark| catalog.iter().any(|p| p.id == *id && p.mark == mark);
+        self.bindings.iter().all(|(id, mark)| known(id, *mark))
+            && self.inactive.iter().all(|id| known(id, 0))
+    }
 }
 
 impl GlobalSettings {
@@ -293,17 +305,21 @@ fn resolve(
     removed: &BTreeSet<String>,
     denied: &BTreeSet<String>,
 ) -> Scope {
-    let bindings = catalog
-        .iter()
-        .filter(|p| {
-            p.mark != 0 && s.keenetic_policy_ids.contains(&p.id) && !removed.contains(&p.id)
-        })
-        .map(|p| (p.id.clone(), p.mark))
-        .collect();
-    Scope {
-        bindings,
+    let mut scope = Scope {
         denied: denied.clone(),
+        ..Default::default()
+    };
+    for p in catalog {
+        if !s.keenetic_policy_ids.contains(&p.id) || removed.contains(&p.id) {
+            continue;
+        }
+        if p.mark == 0 {
+            scope.inactive.insert(p.id.clone());
+        } else {
+            scope.bindings.insert(p.id.clone(), p.mark);
+        }
     }
+    scope
 }
 
 fn is_excluded(s: &GlobalSettings, h: &KeeneticHostEntry) -> bool {
@@ -402,12 +418,14 @@ pub async fn plan(
 // A new selection cannot be inferred from a partial, previously applied one.
 fn cached_scope(s: &GlobalSettings, scope: &Scope, disabled: &BTreeSet<String>) -> Option<Scope> {
     let mut scope = scope.clone();
-    scope
-        .bindings
-        .retain(|id, _| s.keenetic_policy_ids.contains(id) && !disabled.contains(id));
+    let keep = |id: &String| s.keenetic_policy_ids.contains(id) && !disabled.contains(id);
+    scope.bindings.retain(|id, _| keep(id));
+    scope.inactive.retain(keep);
     s.keenetic_policy_ids
         .iter()
-        .all(|id| disabled.contains(id) || scope.bindings.contains_key(id))
+        .all(|id| {
+            disabled.contains(id) || scope.bindings.contains_key(id) || scope.inactive.contains(id)
+        })
         .then_some(scope)
 }
 
@@ -431,6 +449,7 @@ fn known_guard_scope(
         .as_ref()
         .or(d.applied.as_ref())
         .and_then(|scope| cached_scope(s, scope, disabled))
+        .filter(|scope| !d.ready || scope.matches_catalog(&d.catalog))
         .or_else(|| catalog_covers_selection.then(|| resolve(s, &d.catalog, disabled, &d.denied)))
 }
 
@@ -446,15 +465,18 @@ pub async fn rollback_scope() -> Option<Scope> {
     let prev = d.applied.as_ref()?;
     let disabled = removed().ok()?;
     if d.error.is_some()
-        || !prev.bindings.iter().all(|(id, mark)| {
-            !disabled.contains(id) && d.catalog.iter().any(|p| p.id == *id && p.mark == *mark)
-        })
+        || !prev.matches_catalog(&d.catalog)
+        || prev
+            .bindings
+            .keys()
+            .chain(&prev.inactive)
+            .any(|id| disabled.contains(id))
     {
         return None;
     }
     Some(Scope {
-        bindings: prev.bindings.clone(),
         denied: d.denied.clone(),
+        ..prev.clone()
     })
 }
 
@@ -464,12 +486,14 @@ pub async fn runtime(s: &GlobalSettings) -> Result<(Scope, bool)> {
     let mut d = DISCOVERY.lock().await;
     d.error = d.refresh(s, false).await.err();
     if let Some(err) = d.error {
-        let scope = cached_scope(
+        let mut scope = cached_scope(
             s,
             d.applied.as_ref().ok_or_else(|| s.rci_error(err))?,
             &removed()?,
         )
+        .filter(|scope| scope.matches_catalog(&d.catalog))
         .ok_or_else(|| s.rci_error(err))?;
+        scope.denied.clone_from(&d.denied);
         return Ok((scope, true));
     }
     let disabled = remember_removed(s, &d.catalog, false)?;
@@ -714,7 +738,9 @@ mod tests {
         d.catalog = rci::parse_policies(r#"{"Policy1":{"mark":"ffffaab"}}"#).unwrap();
         assert_eq!(known_guard_scope(&s, &d, &disabled), None);
         d.catalog = rci::parse_policies(r#"{"Policy2":{"mark":""}}"#).unwrap();
-        assert_eq!(known_guard_scope(&s, &d, &disabled), Some(Scope::default()));
+        let inactive = known_guard_scope(&s, &d, &disabled).unwrap();
+        assert!(inactive.bindings.is_empty());
+        assert_eq!(inactive.inactive, ["Policy2".to_owned()].into());
         d.catalog = rci::parse_policies(r#"{"Policy2":{"mark":"ffffaaa"}}"#).unwrap();
         let known = known_guard_scope(&s, &d, &disabled).unwrap();
         assert_eq!(known.bindings["Policy2"], 0xffffaaa);
@@ -735,6 +761,31 @@ mod tests {
                 .bindings
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn cached_selection_keeps_only_previously_applied_inactive_ids() {
+        let mut s = candidate().settings;
+        let catalog =
+            rci::parse_policies(r#"{"Policy1":{"mark":"0"},"Policy2":{"mark":"ffffaaa"}}"#)
+                .unwrap();
+        let empty = BTreeSet::new();
+        let one = resolve(&s, &catalog, &empty, &empty);
+        s.keenetic_policy_ids.push("Policy1".into());
+        let both = resolve(&s, &catalog, &empty, &empty);
+        assert_eq!(cached_scope(&s, &one, &empty), None);
+        let cached = cached_scope(&s, &both, &empty).expect("known inactive policy");
+        assert_eq!(cached.bindings, one.bindings);
+        assert!(cached.matches_catalog(&catalog));
+        let mut changed = catalog.clone();
+        changed[0].mark = 0xffffaab;
+        assert!(!cached.matches_catalog(&changed));
+        assert!(!cached.matches_catalog(&catalog[1..]));
+        s.keenetic_policy_ids.remove(0);
+        let inactive = cached_scope(&s, &both, &empty).unwrap();
+        assert!(inactive.bindings.is_empty());
+        s.keenetic_policy_ids.push("Policy3".into());
+        assert_eq!(cached_scope(&s, &both, &empty), None);
     }
 
     #[test]

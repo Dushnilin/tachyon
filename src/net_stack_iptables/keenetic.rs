@@ -460,21 +460,42 @@ pub(super) async fn apply_selected(store: &RouterStoreData) -> Result<()> {
         false,
     )
     .await?;
-    if let Err(err) = Box::pin(install(&out)).await {
-        if let Some(previous) = keenetic_policy::rollback_scope().await {
-            // rollback_scope already validated the marks against a fresh
-            // catalog. A clientless policy has no corresponding MARK rule.
-            out.settings.keenetic_scope = Some(previous);
-            if check_kernel(&out, None, false).await.is_err() {
-                return Err(err);
-            }
-            if let Err(rollback) = Box::pin(install(&out)).await {
-                anyhow::bail!("{err:#}. Failed to restore previous policy bindings: {rollback:#}");
-            }
-            anyhow::bail!("{err:#}. Previous validated policy bindings restored");
-        }
+    let Err(err) = Box::pin(install(&out)).await else {
+        return Ok(());
+    };
+    let Some(previous) = keenetic_policy::rollback_scope().await else {
+        return Err(err);
+    };
+    let desired = out.settings.keenetic_scope.replace(previous);
+    // rollback_scope already validated the marks against a fresh catalog.
+    // A clientless policy has no corresponding MARK rule.
+    if check_kernel(&out, None, false).await.is_err() {
         return Err(err);
     }
+    let retry = Box::pin(install(&out)).await;
+    retry_result(
+        err,
+        retry,
+        desired.as_ref(),
+        out.settings.keenetic_scope.as_ref(),
+    )
+}
+
+// After an NDM reset the previous bindings can be exactly the requested
+// ones. A verified retry must not trigger the failure kill switch.
+fn retry_result(
+    original: anyhow::Error,
+    retry: Result<()>,
+    desired: Option<&Scope>,
+    restored: Option<&Scope>,
+) -> Result<()> {
+    if let Err(err) = retry {
+        anyhow::bail!("{original:#}. Failed to restore previous policy bindings: {err:#}");
+    }
+    ensure!(
+        desired.is_some() && desired == restored,
+        "{original:#}. Previous validated policy bindings restored"
+    );
     Ok(())
 }
 
@@ -746,6 +767,7 @@ mod tests {
         s.keenetic_scope = Some(Scope {
             bindings: [("Policy2".into(), 0xffffaaa)].into(),
             denied: ["aa:bb:cc:dd:ee:01".into()].into(),
+            ..Default::default()
         });
         s.excluded_ips = vec!["192.0.2.0/28".into(), "aa:bb:cc:dd:ee:02".into()];
         s.fakeip_enabled = true;
@@ -814,6 +836,28 @@ mod tests {
             }
             assert!(classifier(&format!("{empty}{empty}"), v6).is_err());
         }
+    }
+
+    #[test]
+    fn a_verified_retry_is_success_only_for_the_requested_scope() {
+        let scope = sample().settings.keenetic_scope.unwrap();
+        let retry = |result, previous: &Scope| {
+            retry_result(
+                anyhow::anyhow!("NDM reset"),
+                result,
+                Some(&scope),
+                Some(previous),
+            )
+        };
+        retry(Ok(()), &scope).unwrap();
+        let failure = retry(Err(anyhow::anyhow!("restore failed")), &scope).unwrap_err();
+        assert!(failure.to_string().contains("restore failed"));
+        let mut other = scope.clone();
+        other.bindings.insert("Policy1".into(), 0xffffaab);
+        assert!(retry(Ok(()), &other).is_err());
+        let mut other = scope.clone();
+        other.denied.clear();
+        assert!(retry(Ok(()), &other).is_err());
     }
 
     #[test]
