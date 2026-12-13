@@ -1237,7 +1237,7 @@ pub(crate) fn analyze_config_plan_with_compiled(
         fakeip4
     };
     let eff_fakeip6 = if fakeip6.is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         fakeip6
     };
@@ -2096,17 +2096,17 @@ mod tests {
                 .any(|e| e.contains("overlaps FakeIPv6 range"))
         );
 
-        // Default FakeIPv6 fallback (empty fakeip_inet6_range -> fc00::/18) still detects overlap
+        // Default FakeIPv6 fallback (empty fakeip_inet6_range -> 2001:2::/48) still detects overlap
         let mut overlap6_default = data.clone();
         overlap6_default.settings.fakeip_inet6_range.clear();
-        overlap6_default.settings.tun_inet6 = "fc00:200::1/126".to_string();
+        overlap6_default.settings.tun_inet6 = "2001:2:0:1::1/126".to_string();
         let report = analyze_config_plan(&overlap6_default);
         assert!(!report.valid);
         assert!(
             report
                 .errors
                 .iter()
-                .any(|e| e.contains("overlaps FakeIPv6 range 'fc00::/18'"))
+                .any(|e| e.contains("overlaps FakeIPv6 range '2001:2::/48'"))
         );
     }
 

@@ -1408,7 +1408,7 @@ fn compile_tproxy_family_ruleset(
 
     let fakeip_cidr = if ipv6 {
         if store.settings.fakeip_inet6_range.trim().is_empty() {
-            "fc00::/18"
+            crate::store::DEFAULT_FAKEIP_V6
         } else {
             store.settings.fakeip_inet6_range.trim()
         }
@@ -2993,7 +2993,7 @@ fn extract_restore_table_section(script: &str, table_header: &str) -> Option<Str
 fn effective_fakeip_v6_cidr(store: &RouterStoreData) -> &str {
     let trimmed = store.settings.fakeip_inet6_range.trim();
     if trimmed.is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         trimmed
     }

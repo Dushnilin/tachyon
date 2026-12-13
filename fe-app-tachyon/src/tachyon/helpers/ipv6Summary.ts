@@ -258,7 +258,7 @@ export function getIPv6RuntimeSnapshot(
   const fakeIp6Range =
     readUciSetting('fakeip_inet6_range') ||
     sysInfo?.fakeip_inet6_range ||
-    'fc00::/18';
+    '2001:2::/48';
   const dnsStrategy =
     readUciSetting('dns_strategy') || sysInfo?.dns_strategy || 'prefer_ipv4';
   const runtimeDnsStrategy = sysInfo?.runtime_dns_strategy || dnsStrategy;

@@ -21423,7 +21423,7 @@ fn compile_core_config_with_rt_dir(
             store.settings.fakeip_inet4_range.trim()
         };
         let fakeip_v6 = if store.settings.fakeip_inet6_range.trim().is_empty() {
-            "fc00::/18"
+            crate::store::DEFAULT_FAKEIP_V6
         } else {
             store.settings.fakeip_inet6_range.trim()
         };
@@ -49730,6 +49730,41 @@ proxies:
         assert!(
             has_expr_or,
             "boolean OR expression must compile as logical OR, not logical AND"
+        );
+    }
+
+    #[test]
+    fn test_fakeip_v6_config_gen_default_and_legacy_preservation() {
+        let mut store = RouterStoreData::default();
+        store.settings.ipv6_mode = "full".to_string();
+        store.settings.fakeip_enabled = true;
+
+        let cfg_default =
+            compile_core_config_with_wan6(&store, true).expect("compile default fakeip v6");
+        let fakeip_default = cfg_default["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "dns-fakeip")
+            .expect("dns-fakeip server");
+        assert_eq!(
+            fakeip_default["inet6_range"].as_str(),
+            Some(crate::store::DEFAULT_FAKEIP_V6)
+        );
+
+        let mut legacy = store.clone();
+        legacy.settings.fakeip_inet6_range = crate::store::LEGACY_FAKEIP_V6.to_string();
+        let cfg_legacy =
+            compile_core_config_with_wan6(&legacy, true).expect("compile legacy fakeip v6");
+        let fakeip_legacy = cfg_legacy["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "dns-fakeip")
+            .expect("dns-fakeip server");
+        assert_eq!(
+            fakeip_legacy["inet6_range"].as_str(),
+            Some(crate::store::LEGACY_FAKEIP_V6)
         );
     }
 }
