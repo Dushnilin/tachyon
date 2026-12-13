@@ -25829,6 +25829,7 @@ tls=TLSv1.3
             dirty: std::sync::atomic::AtomicBool::new(false),
             last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
             last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
         });
@@ -25880,6 +25881,7 @@ tls=TLSv1.3
             dirty: std::sync::atomic::AtomicBool::new(false),
             last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
             last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
         });
@@ -25917,6 +25919,7 @@ tls=TLSv1.3
             dirty: std::sync::atomic::AtomicBool::new(false),
             last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
             last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
         });
