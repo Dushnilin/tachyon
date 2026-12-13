@@ -1,7 +1,7 @@
 //! Service-Aware Endpoint Discovery, 4-tier TRS Catalog Integration,
 //! Persistent Compatibility Matrix Cache, and Safe Deploy/Export for WARP Auto.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,10 @@ use crate::transaction;
 #[cfg(test)]
 use super::policy::materialize_cached_nodes;
 use super::policy::{materialize_cached_nodes_for_source, normalize_code_list};
-use super::probe::{curl_via_proxy_capped, is_low_ram_host, is_valid_googlevideo_report_mapping};
+use super::probe::{
+    curl_via_proxy_capped, is_low_ram_host, is_valid_googlevideo_report_mapping,
+    wait_cancelled_or_deadline,
+};
 use super::types::*;
 
 mod cache;
@@ -126,9 +129,16 @@ impl ResourceTier {
 
     pub fn max_bytes_per_candidate(&self) -> usize {
         match self {
-            Self::Low => 98_304,
-            Self::Standard => 262_144,
+            Self::Low => 196_608,
+            Self::Standard => 393_216,
             Self::High => 1_048_576,
+        }
+    }
+
+    pub fn target_concurrency(&self) -> usize {
+        match self {
+            Self::Low => 2,
+            Self::Standard | Self::High => 3,
         }
     }
 
@@ -146,8 +156,8 @@ impl ResourceTier {
 
     pub fn scan_budget_limits(&self) -> (usize, usize) {
         match self {
-            Self::Low => (48, 512 * 1024),
-            Self::Standard => (120, 2 * 1024 * 1024),
+            Self::Low => (96, 1536 * 1024),
+            Self::Standard => (240, 4 * 1024 * 1024),
             Self::High => (240, 8 * 1024 * 1024),
         }
     }
@@ -1112,6 +1122,183 @@ async fn execute_single_target_probe(
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct ServiceTargetsRunOutcome {
+    pub(crate) checks: Vec<ServiceCheckRecord>,
+    pub(crate) probes_sent: usize,
+    pub(crate) bytes_downloaded: usize,
+    pub(crate) budget_exhausted: bool,
+    pub(crate) aborted: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_service_targets_concurrent<F, Fut>(
+    service_id: &str,
+    mode: &str,
+    ordered: &[ServiceProbeTarget],
+    max_concurrency: usize,
+    max_bytes: usize,
+    total_bytes: &mut usize,
+    dedup: &mut HashMap<String, ServiceCheckRecord>,
+    scan_budget: &ScanBudgetTracker,
+    ctrl: Option<&Arc<ScanControl>>,
+    deadline: Instant,
+    mut run_probe: F,
+) -> ServiceTargetsRunOutcome
+where
+    F: FnMut(ServiceProbeTarget, usize) -> Fut,
+    Fut: std::future::Future<Output = ServiceCheckRecord> + Send + 'static,
+{
+    let concurrency = max_concurrency.max(1);
+    let mut pending: VecDeque<(usize, ServiceProbeTarget)> =
+        ordered.iter().cloned().enumerate().collect();
+    let mut deferred_by_dk: HashMap<String, Vec<ServiceProbeTarget>> = HashMap::new();
+    let mut in_flight_dks: HashSet<String> = HashSet::new();
+    let mut reservations: HashMap<usize, BudgetReservation<'_>> = HashMap::new();
+    let mut join_set: tokio::task::JoinSet<(usize, String, ServiceCheckRecord)> =
+        tokio::task::JoinSet::new();
+    let mut outcome = ServiceTargetsRunOutcome::default();
+    let mut stop_profile = false;
+
+    let should_stop_and = |checks: &[ServiceCheckRecord], last_required: bool, last_ok: bool| {
+        if mode != "and" {
+            return false;
+        }
+        if service_id == "telegram" {
+            telegram_cannot_reach_verified(checks)
+        } else {
+            last_required && !last_ok
+        }
+    };
+
+    loop {
+        if stop_profile {
+            break;
+        }
+
+        while !stop_profile && join_set.len() < concurrency {
+            if ctrl.is_some_and(|c| c.is_cancelled()) || Instant::now() >= deadline {
+                outcome.aborted = true;
+                stop_profile = true;
+                break;
+            }
+            let Some((idx, tgt)) = pending.pop_front() else {
+                break;
+            };
+            let dk = probe_dedup_key(&tgt);
+            if let Some(prev) = dedup.get(&dk) {
+                let mut cloned = prev.clone();
+                cloned.check_id = tgt.check_id.clone();
+                cloned.required = tgt.required;
+                let passed = cloned.ok;
+                let req = cloned.required;
+                outcome.checks.push(cloned);
+                if should_stop_and(&outcome.checks, req, passed) {
+                    stop_profile = true;
+                    break;
+                }
+                continue;
+            }
+            if in_flight_dks.contains(&dk) {
+                deferred_by_dk.entry(dk).or_default().push(tgt);
+                continue;
+            }
+            let in_flight_reserved: usize = reservations
+                .values()
+                .map(BudgetReservation::granted_bytes)
+                .sum();
+            let cand_rem = max_bytes.saturating_sub(total_bytes.saturating_add(in_flight_reserved));
+            let min_need = match tgt.kind {
+                ProbeKind::MtprotoReqPq | ProbeKind::TcpConnect => {
+                    tgt.estimated_bytes.clamp(64, 128)
+                }
+                _ => tgt.min_bytes.max(tgt.estimated_bytes.min(1024)),
+            };
+            if cand_rem < min_need {
+                if !join_set.is_empty() {
+                    pending.push_front((idx, tgt));
+                    break;
+                }
+                outcome.budget_exhausted = true;
+                stop_profile = true;
+                break;
+            }
+            let want_bytes = cand_rem.min(tgt.estimated_bytes.max(min_need));
+            let Some(res) = scan_budget.try_reserve(1, want_bytes, min_need) else {
+                if !join_set.is_empty() {
+                    pending.push_front((idx, tgt));
+                    break;
+                }
+                outcome.budget_exhausted = true;
+                stop_profile = true;
+                break;
+            };
+            let granted = res.granted_bytes();
+            reservations.insert(idx, res);
+            in_flight_dks.insert(dk.clone());
+            outcome.probes_sent += 1;
+            let fut = run_probe(tgt, granted);
+            join_set.spawn(async move {
+                let rec = fut.await;
+                (idx, dk, rec)
+            });
+        }
+
+        if stop_profile || join_set.is_empty() {
+            break;
+        }
+
+        let next_item = tokio::select! {
+            joined = join_set.join_next() => joined,
+            _ = wait_cancelled_or_deadline(ctrl, deadline) => {
+                outcome.aborted = true;
+                break;
+            }
+        };
+        let Some(joined) = next_item else {
+            break;
+        };
+        let Ok((idx, dk, rec)) = joined else {
+            continue;
+        };
+        if let Some(res) = reservations.remove(&idx) {
+            res.commit(rec.bytes_transferred);
+        }
+        in_flight_dks.remove(&dk);
+        *total_bytes = total_bytes.saturating_add(rec.bytes_transferred);
+        outcome.bytes_downloaded = outcome
+            .bytes_downloaded
+            .saturating_add(rec.bytes_transferred);
+        dedup.insert(dk.clone(), rec.clone());
+        let passed = rec.ok;
+        let req = rec.required;
+        outcome.checks.push(rec);
+        if should_stop_and(&outcome.checks, req, passed) {
+            break;
+        }
+        if let Some(deferred) = deferred_by_dk.remove(&dk)
+            && let Some(prev) = dedup.get(&dk)
+        {
+            for dt in deferred {
+                let mut cloned = prev.clone();
+                cloned.check_id = dt.check_id;
+                cloned.required = dt.required;
+                let d_ok = cloned.ok;
+                let d_req = cloned.required;
+                outcome.checks.push(cloned);
+                if should_stop_and(&outcome.checks, d_req, d_ok) {
+                    stop_profile = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    join_set.abort_all();
+    drop(reservations);
+    outcome
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn evaluate_candidate_services_native(
     proxy_port: u16,
@@ -1195,6 +1382,9 @@ pub(super) async fn evaluate_candidate_services_native(
     let mut early_reason = String::new();
 
     for prof in &profiles {
+        if ctrl.is_some_and(|c| c.is_cancelled()) || Instant::now() >= deadline {
+            break;
+        }
         let lookup = MatrixLookup {
             transport: &cand.protocol,
             endpoint: &cand.endpoint,
@@ -1274,65 +1464,49 @@ pub(super) async fn evaluate_candidate_services_native(
             }
         }
 
-        let mut ordered: Vec<&ServiceProbeTarget> =
-            prof.targets.iter().filter(|t| t.required).collect();
+        let mut ordered: Vec<ServiceProbeTarget> = prof
+            .targets
+            .iter()
+            .filter(|t| t.required)
+            .cloned()
+            .collect();
         if tier.run_deep_optional() || prof.service_id == "telegram" {
-            ordered.extend(prof.targets.iter().filter(|t| !t.required));
+            ordered.extend(prof.targets.iter().filter(|t| !t.required).cloned());
         }
-        let mut checks: Vec<ServiceCheckRecord> = Vec::new();
-        let mut budget_exhausted = false;
 
-        for tgt in ordered {
-            let dk = probe_dedup_key(tgt);
-            let rec = if let Some(prev) = dedup.get(&dk) {
-                let mut cloned = prev.clone();
-                cloned.check_id = tgt.check_id.clone();
-                cloned.required = tgt.required;
-                cloned
-            } else {
-                let cand_rem = max_bytes.saturating_sub(total_bytes);
-                let min_need = match tgt.kind {
-                    ProbeKind::MtprotoReqPq | ProbeKind::TcpConnect => {
-                        tgt.estimated_bytes.clamp(64, 128)
-                    }
-                    _ => tgt.min_bytes.max(tgt.estimated_bytes.min(1024)),
-                };
-                if cand_rem < min_need {
-                    budget_exhausted = true;
-                    break;
+        let target_run = run_service_targets_concurrent(
+            &prof.service_id,
+            &mode,
+            &ordered,
+            tier.target_concurrency(),
+            max_bytes,
+            &mut total_bytes,
+            &mut dedup,
+            scan_budget,
+            ctrl,
+            deadline,
+            |tgt, granted| {
+                let ctrl_c = ctrl.cloned();
+                async move {
+                    execute_single_target_probe(
+                        proxy_port,
+                        &tgt,
+                        granted,
+                        timeout_secs,
+                        ctrl_c.as_ref(),
+                        deadline,
+                    )
+                    .await
                 }
-                let want_bytes = cand_rem.min(tgt.estimated_bytes.max(min_need));
-                let Some(res) = scan_budget.try_reserve(1, want_bytes, min_need) else {
-                    budget_exhausted = true;
-                    break;
-                };
-                probes_sent += 1;
-                let r = execute_single_target_probe(
-                    proxy_port,
-                    tgt,
-                    res.granted_bytes(),
-                    timeout_secs,
-                    ctrl,
-                    deadline,
-                )
-                .await;
-                res.commit(r.bytes_transferred);
-                total_bytes += r.bytes_transferred;
-                extra_bytes += r.bytes_transferred;
-                dedup.insert(dk, r.clone());
-                r
-            };
-            let passed = rec.ok;
-            checks.push(rec);
-            if mode == "and" {
-                if prof.service_id == "telegram" {
-                    if telegram_cannot_reach_verified(&checks) {
-                        break;
-                    }
-                } else if tgt.required && !passed {
-                    break;
-                }
-            }
+            },
+        )
+        .await;
+        let mut checks = target_run.checks;
+        probes_sent += target_run.probes_sent;
+        extra_bytes += target_run.bytes_downloaded;
+        let budget_exhausted = target_run.budget_exhausted;
+        if target_run.aborted {
+            break;
         }
 
         // High-tier optional advisory YouTube IOS media playback probe (never rejects valid infra).

@@ -65,6 +65,78 @@ fn extend_unique_geo_samples(dst: &mut Vec<String>, src: Vec<String>) {
     }
 }
 
+fn merge_app_reject_reasons(dst: &mut HashMap<String, usize>, src: HashMap<String, usize>) {
+    for (reason, count) in src {
+        *dst.entry(reason).or_insert(0) += count;
+    }
+}
+
+pub(super) fn format_top_app_reject_summary(counts: &HashMap<String, usize>) -> String {
+    let mut pairs: Vec<(&str, usize)> = counts
+        .iter()
+        .filter(|(k, v)| !k.trim().is_empty() && **v > 0)
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
+    pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    pairs.truncate(3);
+    pairs
+        .into_iter()
+        .map(|(reason, count)| {
+            if count > 1 {
+                format!("{reason} x{count}")
+            } else {
+                reason.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ScanAbortDecision {
+    Continue { non_fatal_note: Option<String> },
+    Abort { error_message: String },
+}
+
+pub(super) fn resolve_scan_abort_decision(
+    aborted_reason: Option<&str>,
+    verified_count: usize,
+    target_count: usize,
+    filtered_apps: usize,
+    app_reject_reasons: &HashMap<String, usize>,
+    deadline_secs: u64,
+) -> ScanAbortDecision {
+    let Some(reason) = aborted_reason else {
+        return ScanAbortDecision::Continue {
+            non_fatal_note: None,
+        };
+    };
+    if reason == "cancelled_by_user" {
+        return ScanAbortDecision::Abort {
+            error_message: "Сканирование WARP Auto отменено пользователем".to_string(),
+        };
+    }
+    if reason == "scan_timeout" && verified_count > 0 {
+        return ScanAbortDecision::Continue {
+            non_fatal_note: Some(format!(
+                "Достигнут лимит времени сканирования ({deadline_secs}s): применены найденные рабочие слоты ({verified_count}/{target_count})"
+            )),
+        };
+    }
+    let base = format!("Сканирование WARP Auto прервано по таймауту ({deadline_secs}s)");
+    let error_message = if filtered_apps > 0 {
+        let top = format_top_app_reject_summary(app_reject_reasons);
+        if top.is_empty() {
+            format!("{base}: отсеяно по сервисам {filtered_apps}")
+        } else {
+            format!("{base}: отсеяно по сервисам {filtered_apps} ({top})")
+        }
+    } else {
+        base
+    };
+    ScanAbortDecision::Abort { error_message }
+}
+
 /// Formats actionable `no_qualifying_candidates` status reason with filter counts, geo samples, or QUIC hint.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_no_qualifying_candidates_error(
@@ -656,7 +728,7 @@ async fn scan_and_reconcile_source_with_reg(
     let _guard = scan_lock().lock().await;
     cleanup_stale_warp_probe_artifacts();
     let started = Instant::now();
-    // Leave 5s headroom before the HTTP panel's 120s request timeout so timeout state persists cleanly.
+    // Leave 5s headroom before the 180s scan deadline so timeout state persists cleanly.
     let deadline = started + Duration::from_secs(DEFAULT_SCAN_DEADLINE_SECS.saturating_sub(5));
 
     let data_dir = data_dir_for_state(&core.state);
@@ -968,6 +1040,7 @@ async fn scan_and_reconcile_source_with_reg(
     let mut filtered_data = 0usize;
     let mut filtered_apps = 0usize;
     let mut observed_geo_samples: Vec<String> = Vec::new();
+    let mut app_reject_reasons: HashMap<String, usize> = HashMap::new();
     let mut probes_sent = 0usize;
     let mut bytes_downloaded = 0usize;
     let mut probed_total = 0usize;
@@ -976,7 +1049,7 @@ async fn scan_and_reconcile_source_with_reg(
     let route_settings = ProbeCoreRouteSettings::from_settings(&settings_snapshot);
     let tier =
         service_discovery::ResourceTier::parse_or_auto(&src_snapshot.warp_auto_resource_tier);
-    let scan_budget = service_discovery::ScanBudgetTracker::for_tier(tier);
+    let scan_budget = Arc::new(service_discovery::ScanBudgetTracker::for_tier(tier));
     let shared_matrix = Arc::new(StdMutex::new(
         service_discovery::load_runtime_compatibility_matrix(),
     ));
@@ -1039,6 +1112,7 @@ async fn scan_and_reconcile_source_with_reg(
         filtered_data += res.filtered_data;
         filtered_apps += res.filtered_apps;
         extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
+        merge_app_reject_reasons(&mut app_reject_reasons, res.app_reject_reasons);
         probes_sent += res.probes_sent;
         bytes_downloaded += res.bytes_downloaded;
         probed_total += res.probed_count;
@@ -1104,6 +1178,7 @@ async fn scan_and_reconcile_source_with_reg(
             filtered_data += res.filtered_data;
             filtered_apps += res.filtered_apps;
             extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
+            merge_app_reject_reasons(&mut app_reject_reasons, res.app_reject_reasons);
             probes_sent += res.probes_sent;
             bytes_downloaded += res.bytes_downloaded;
             probed_total += res.probed_count;
@@ -1197,6 +1272,7 @@ async fn scan_and_reconcile_source_with_reg(
                 filtered_data += res.filtered_data;
                 filtered_apps += res.filtered_apps;
                 extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
+                merge_app_reject_reasons(&mut app_reject_reasons, res.app_reject_reasons);
                 probes_sent += res.probes_sent;
                 bytes_downloaded += res.bytes_downloaded;
                 probed_total += res.probed_count;
@@ -1257,6 +1333,7 @@ async fn scan_and_reconcile_source_with_reg(
         filtered_data += res.filtered_data;
         filtered_apps += res.filtered_apps;
         extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
+        merge_app_reject_reasons(&mut app_reject_reasons, res.app_reject_reasons);
         probes_sent += res.probes_sent;
         bytes_downloaded += res.bytes_downloaded;
         probed_total += res.probed_count;
@@ -1322,6 +1399,7 @@ async fn scan_and_reconcile_source_with_reg(
         filtered_data += res.filtered_data;
         filtered_apps += res.filtered_apps;
         extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
+        merge_app_reject_reasons(&mut app_reject_reasons, res.app_reject_reasons);
         probes_sent += res.probes_sent;
         bytes_downloaded += res.bytes_downloaded;
         probed_total += res.probed_count;
@@ -1396,6 +1474,7 @@ async fn scan_and_reconcile_source_with_reg(
         filtered_data += res.filtered_data;
         filtered_apps += res.filtered_apps;
         extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
+        merge_app_reject_reasons(&mut app_reject_reasons, res.app_reject_reasons);
         probes_sent += res.probes_sent;
         bytes_downloaded += res.bytes_downloaded;
         probed_total += res.probed_count;
@@ -1411,25 +1490,39 @@ async fn scan_and_reconcile_source_with_reg(
 
     service_discovery::flush_runtime_compatibility_matrix(&shared_matrix, unix_now_secs());
 
-    if let Some(reason) = aborted_msg {
-        let msg = if reason == "cancelled_by_user" {
-            "Сканирование WARP Auto отменено пользователем".to_string()
-        } else {
-            format!("Сканирование WARP Auto прервано по таймауту ({DEFAULT_SCAN_DEADLINE_SECS}s)")
-        };
-        st.last_scan_unix = unix_now_secs();
-        st.last_error = msg.clone();
-        st.scanner_used = scanner_used;
-        st.last_candidates_count =
-            all_verified.len() + filtered_geo + filtered_data + filtered_apps;
-        st.filtered_out_geo = filtered_geo;
-        st.filtered_out_data = filtered_data;
-        st.filtered_out_apps = filtered_apps;
-        st.last_duration_ms = started.elapsed().as_millis() as u64;
-        st.last_probes_sent = probes_sent;
-        st.last_bytes_downloaded = bytes_downloaded;
-        let _ = save_state_file(&st_path, &st);
-        anyhow::bail!("{msg}");
+    match resolve_scan_abort_decision(
+        aborted_msg.as_deref(),
+        all_verified.len(),
+        usize::from(effective_pool_count(&src_snapshot)),
+        filtered_apps,
+        &app_reject_reasons,
+        DEFAULT_SCAN_DEADLINE_SECS,
+    ) {
+        ScanAbortDecision::Continue { non_fatal_note } => {
+            if let Some(note) = non_fatal_note {
+                if non_fatal_scanner_note.is_empty() {
+                    non_fatal_scanner_note = note;
+                } else {
+                    non_fatal_scanner_note.push_str("; ");
+                    non_fatal_scanner_note.push_str(&note);
+                }
+            }
+        }
+        ScanAbortDecision::Abort { error_message } => {
+            st.last_scan_unix = unix_now_secs();
+            st.last_error = error_message.clone();
+            st.scanner_used = scanner_used;
+            st.last_candidates_count =
+                all_verified.len() + filtered_geo + filtered_data + filtered_apps;
+            st.filtered_out_geo = filtered_geo;
+            st.filtered_out_data = filtered_data;
+            st.filtered_out_apps = filtered_apps;
+            st.last_duration_ms = started.elapsed().as_millis() as u64;
+            st.last_probes_sent = probes_sent;
+            st.last_bytes_downloaded = bytes_downloaded;
+            let _ = save_state_file(&st_path, &st);
+            anyhow::bail!("{error_message}");
+        }
     }
 
     ctrl.set_phase("reconciling");

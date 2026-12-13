@@ -727,8 +727,8 @@ fn test_telegram_5dc_prefix_rule_and_youtube_scopes() {
     assert_eq!(ev_yt_media.verification_scope, "media_transfer_verified");
 
     let budget = ScanBudgetTracker::for_tier(ResourceTier::Low);
-    assert_eq!(budget.remaining(), (48, 512 * 1024));
-    budget.record_app(48, 1024);
+    assert_eq!(budget.remaining(), (96, 1536 * 1024));
+    budget.record_app(96, 1024);
     assert!(budget.exceeded());
 }
 
@@ -1090,7 +1090,7 @@ fn test_security_parsers_and_custom_profile_sanitization() {
 #[test]
 fn test_low_ram_per_target_budget_cap_prevents_starvation() {
     let tier = ResourceTier::Low;
-    let max_bytes = tier.max_bytes_per_candidate(); // 96 KiB (98_304)
+    let max_bytes = tier.max_bytes_per_candidate(); // 192 KiB (196_608)
     let mut total_bytes = 67 * 1024; // Typical Stage 1-3 usage (~67 KiB)
     let tracker = ScanBudgetTracker::for_tier(tier);
 
@@ -1305,4 +1305,251 @@ fn test_telegram_cannot_reach_verified_early_exit() {
         mk("tg_dc4_mtproto", true),
         mk("tg_api_bot", false),
     ]));
+}
+
+#[test]
+fn test_low_tier_budget_survives_stage3_64k_across_five_candidates() {
+    let tier = ResourceTier::Low;
+    assert_eq!(tier.max_bytes_per_candidate(), 196_608);
+    assert_eq!(tier.scan_budget_limits(), (96, 1536 * 1024));
+    assert_eq!(ResourceTier::Standard.max_bytes_per_candidate(), 393_216);
+    assert_eq!(
+        ResourceTier::Standard.scan_budget_limits(),
+        (240, 4 * 1024 * 1024)
+    );
+
+    let tracker = ScanBudgetTracker::for_tier(tier);
+    let max_bytes = tier.max_bytes_per_candidate();
+    let services = ["youtube", "discord", "telegram"];
+
+    // 5 candidates each spending ~68 KiB in Stage 1-3 must not starve service probes.
+    for cand_idx in 0..5 {
+        let mut total_bytes = 68 * 1024;
+        tracker.record_app(0, total_bytes);
+        for sid in services {
+            let prof = curated_service_profile(sid).unwrap();
+            let mut ordered: Vec<&ServiceProbeTarget> =
+                prof.targets.iter().filter(|t| t.required).collect();
+            if sid == "telegram" {
+                ordered.extend(prof.targets.iter().filter(|t| !t.required));
+            }
+            for tgt in ordered {
+                let cand_rem = max_bytes.saturating_sub(total_bytes);
+                let min_need = match tgt.kind {
+                    ProbeKind::MtprotoReqPq | ProbeKind::TcpConnect => {
+                        tgt.estimated_bytes.clamp(64, 128)
+                    }
+                    _ => tgt.min_bytes.max(tgt.estimated_bytes.min(1024)),
+                };
+                assert!(
+                    cand_rem >= min_need,
+                    "candidate #{cand_idx} starved on {sid}/{} (rem={cand_rem}, min_need={min_need})",
+                    tgt.check_id
+                );
+                let want = cand_rem.min(tgt.estimated_bytes.max(min_need));
+                let res = tracker.try_reserve(1, want, min_need).unwrap_or_else(|| {
+                    panic!(
+                        "scan budget starved on candidate #{cand_idx} {sid}/{} (remaining={:?})",
+                        tgt.check_id,
+                        tracker.remaining()
+                    )
+                });
+                let used = (res.granted_bytes() / 2).max(min_need);
+                res.commit(used);
+                total_bytes += used;
+            }
+        }
+        assert!(total_bytes <= max_bytes);
+    }
+}
+
+#[tokio::test]
+async fn test_run_service_targets_concurrent_respects_budget_dedup_and_early_stop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let targets = vec![
+        https_target(
+            "t1",
+            "https://example.com/a",
+            vec![200],
+            "",
+            10,
+            true,
+            false,
+            2048,
+        ),
+        https_target(
+            "t2",
+            "https://example.com/b",
+            vec![200],
+            "",
+            10,
+            true,
+            false,
+            2048,
+        ),
+        // Duplicate of t1 (same normalized URL and rules): must reuse dedup without running a second probe.
+        https_target(
+            "t1_dup",
+            "https://EXAMPLE.COM:443/a",
+            vec![200],
+            "",
+            10,
+            false,
+            false,
+            2048,
+        ),
+        https_target(
+            "t3",
+            "https://example.com/c",
+            vec![200],
+            "",
+            10,
+            false,
+            false,
+            2048,
+        ),
+    ];
+
+    let tracker = ScanBudgetTracker::new(10, 64 * 1024);
+    let mut dedup = HashMap::new();
+    let mut total_bytes = 0usize;
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let in_flight_c = Arc::clone(&in_flight);
+    let peak_c = Arc::clone(&peak);
+    let calls_c = Arc::clone(&calls);
+
+    let res = run_service_targets_concurrent(
+        "youtube",
+        "and",
+        &targets,
+        2,
+        64 * 1024,
+        &mut total_bytes,
+        &mut dedup,
+        &tracker,
+        None,
+        Instant::now() + Duration::from_secs(5),
+        move |tgt, _granted| {
+            let in_flight_t = Arc::clone(&in_flight_c);
+            let peak_t = Arc::clone(&peak_c);
+            let calls_t = Arc::clone(&calls_c);
+            async move {
+                calls_t.fetch_add(1, Ordering::SeqCst);
+                let cur = in_flight_t.fetch_add(1, Ordering::SeqCst) + 1;
+                peak_t.fetch_max(cur, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(35)).await;
+                in_flight_t.fetch_sub(1, Ordering::SeqCst);
+                ServiceCheckRecord {
+                    check_id: tgt.check_id,
+                    ok: true,
+                    required: tgt.required,
+                    status_code: 200,
+                    elapsed_ms: 35,
+                    bytes_transferred: 512,
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .await;
+
+    assert!(!res.aborted);
+    assert!(!res.budget_exhausted);
+    assert_eq!(res.checks.len(), 4);
+    assert_eq!(res.probes_sent, 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(peak.load(Ordering::SeqCst), 2);
+    assert_eq!(total_bytes, 3 * 512);
+    assert_eq!(tracker.remaining(), (7, 64 * 1024 - 3 * 512));
+
+    // Verify AND-mode early stop aborts remaining probes and releases uncommitted reservations.
+    let early_targets = vec![
+        https_target(
+            "req_fail",
+            "https://example.com/fail",
+            vec![200],
+            "",
+            10,
+            true,
+            false,
+            2048,
+        ),
+        https_target(
+            "slow_other",
+            "https://example.com/slow",
+            vec![200],
+            "",
+            10,
+            true,
+            false,
+            2048,
+        ),
+        https_target(
+            "never_launched",
+            "https://example.com/never",
+            vec![200],
+            "",
+            10,
+            false,
+            false,
+            2048,
+        ),
+    ];
+    let tracker2 = ScanBudgetTracker::new(10, 16 * 1024);
+    let mut dedup2 = HashMap::new();
+    let mut total2 = 0usize;
+    let launched2 = Arc::new(AtomicUsize::new(0));
+    let launched2_c = Arc::clone(&launched2);
+    let res2 = run_service_targets_concurrent(
+        "youtube",
+        "and",
+        &early_targets,
+        2,
+        16 * 1024,
+        &mut total2,
+        &mut dedup2,
+        &tracker2,
+        None,
+        Instant::now() + Duration::from_secs(5),
+        move |tgt, _granted| {
+            let l = Arc::clone(&launched2_c);
+            async move {
+                l.fetch_add(1, Ordering::SeqCst);
+                if tgt.check_id == "req_fail" {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    ServiceCheckRecord {
+                        check_id: tgt.check_id,
+                        ok: false,
+                        required: true,
+                        bytes_transferred: 256,
+                        error: "HTTP 403".to_string(),
+                        ..Default::default()
+                    }
+                } else {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    ServiceCheckRecord {
+                        check_id: tgt.check_id,
+                        ok: true,
+                        required: tgt.required,
+                        bytes_transferred: 256,
+                        ..Default::default()
+                    }
+                }
+            }
+        },
+    )
+    .await;
+
+    assert!(!res2.aborted);
+    assert_eq!(res2.probes_sent, 2);
+    assert_eq!(launched2.load(Ordering::SeqCst), 2);
+    assert_eq!(res2.checks.len(), 1);
+    assert!(!res2.checks[0].ok);
+    // Uncommitted reservation from aborted `slow_other` must be fully returned to ScanBudgetTracker.
+    assert_eq!(tracker2.remaining(), (8, 16 * 1024 - 256));
 }

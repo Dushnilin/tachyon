@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 11:41+0300\n"
-"PO-Revision-Date: 2026-12-13 11:41+0300\n"
+"POT-Creation-Date: 2026-12-13 12:06+0300\n"
+"PO-Revision-Date: 2026-12-13 12:06+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -6338,7 +6338,7 @@ msgstr "Несовместима"
 msgid "Independent DoH/TLS probe"
 msgstr "Независимая проверка DoH/TLS"
 
-msgid "Independent MASQUE nodes imported from multiple usque / WarpScout JSON files. When present, these nodes override the single-node fields below."
+msgid "Independent MASQUE nodes imported from multiple Cloudflare WARP / usque JSON files. When present, these nodes override the single-node fields below."
 msgstr "Независимые узлы MASQUE, импортированные из нескольких JSON-файлов. При наличии они переопределяют одиночные поля узла ниже."
 
 msgid "Indigo"
@@ -7277,7 +7277,7 @@ msgstr "Загрузите файл .conf AmneziaWG или WireGuard для ав
 msgid "Load from File (.json)"
 msgstr "Загрузить из файла (.json)"
 
-msgid "Load one or multiple Cloudflare WARP / usque / WarpScout JSON files. A single file auto-fills the form; multiple files create independent MASQUE nodes in this source."
+msgid "Load one or multiple Cloudflare WARP / usque JSON files. A single file auto-fills the form; multiple files create independent MASQUE nodes in this source."
 msgstr "Загрузите один или несколько JSON-файлов Cloudflare WARP / usque. Один файл автоматически заполнит форму; несколько создадут отдельные узлы MASQUE в этом источнике."
 
 msgid "Load several configs"

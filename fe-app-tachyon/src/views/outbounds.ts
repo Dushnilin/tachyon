@@ -7082,15 +7082,15 @@ function createOutboundsContent(section) {
     o.value(
       'low',
       _tr(
-        'Экономный (128 MiB · ориентир ~96 KiB)',
-        'Light (128 MiB · ~96 KiB guide)',
+        'Экономный (128 MiB · ориентир ~192 KiB)',
+        'Light (128 MiB · ~192 KiB guide)',
       ),
     );
     o.value(
       'standard',
       _tr(
-        'Сбалансированный (256 MiB · ориентир ~256 KiB)',
-        'Balanced (256 MiB · ~256 KiB guide)',
+        'Сбалансированный (256 MiB · ориентир ~384 KiB)',
+        'Balanced (256 MiB · ~384 KiB guide)',
       ),
     );
     o.value(
@@ -7159,9 +7159,7 @@ function createOutboundsContent(section) {
         const nativeVer = String(
           (effectivePayload && effectivePayload.native_scanner_version) || '',
         );
-        const engineLabel =
-          _tr('Встроенный WARP Scout', 'Built-in WARP Scout') +
-          (nativeVer ? ` v${nativeVer}` : '');
+        const engineLabel = 'WARP Auto' + (nativeVer ? ` v${nativeVer}` : '');
 
         const healthyCount = src ? Number(src.healthy_slots || 0) : 0;
         const targetCount = src ? Number(src.target_count || 0) : 0;
@@ -8880,7 +8878,7 @@ function createOutboundsContent(section) {
     '_import_usque_json',
     _('Import usque JSON'),
     _(
-      'Load one or multiple Cloudflare WARP / usque / WarpScout JSON files. A single file auto-fills the form; multiple files create independent MASQUE nodes in this source.',
+      'Load one or multiple Cloudflare WARP / usque JSON files. A single file auto-fills the form; multiple files create independent MASQUE nodes in this source.',
     ),
   );
   o.modalonly = true;
@@ -9097,7 +9095,7 @@ function createOutboundsContent(section) {
     'masque_configs',
     _('MASQUE Nodes'),
     _(
-      'Independent MASQUE nodes imported from multiple usque / WarpScout JSON files. When present, these nodes override the single-node fields below.',
+      'Independent MASQUE nodes imported from multiple Cloudflare WARP / usque JSON files. When present, these nodes override the single-node fields below.',
     ),
   );
   o.modalonly = true;
@@ -11314,19 +11312,16 @@ function createOutboundsContent(section) {
       'warp_auto_scanner',
       _tr('Движок сканирования WARP Auto', 'WARP Auto Scanner Engine'),
       _tr(
-        'Используется встроенный нативный WARP Scout (реальные Noise/QUIC/TLS пробы) с проверкой соединений через ядро.',
-        'Uses the built-in native WARP Scout (real Noise/QUIC/TLS probes) with core connection verification.',
+        'Используется сканер WARP Auto (реальные Noise/QUIC/TLS пробы) с проверкой соединений через ядро.',
+        'Uses the WARP Auto scanner (real Noise/QUIC/TLS probes) with core connection verification.',
       ),
     );
     o.modalonly = true;
     o.default = 'auto';
-    o.value(
-      'auto',
-      _tr('Авто — встроенный WARP Scout', 'Auto — Built-in WARP Scout'),
-    );
+    o.value('auto', _tr('Авто (WARP Auto)', 'Auto (WARP Auto)'));
     o.value(
       'built_in',
-      _tr('Встроенный WARP Scout + Ядро', 'Built-in WARP Scout + Core'),
+      _tr('Сканер WARP Auto + Ядро', 'WARP Auto Scanner + Core'),
     );
     o.depends('source_type', 'warp_auto');
     _enhanceWarpAutoSelect(o);

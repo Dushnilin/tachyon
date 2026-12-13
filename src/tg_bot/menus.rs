@@ -4277,7 +4277,7 @@ async fn render_source_view(
     }
     if src.source_type == "warp_auto" {
         action_row.push(cb_btn(
-            tr(ru, "WARP Scout", "WARP Scout"),
+            tr(ru, "WARP Auto", "WARP Auto"),
             &format!("src_wa_scan {}", src.id),
         ));
     }
@@ -4483,8 +4483,8 @@ async fn handle_src_wa_scan(
                 "[OK] {}",
                 tr(
                     ru,
-                    "Сканирование WARP Scout запущено.",
-                    "WARP Scout scan started."
+                    "Сканирование WARP Auto запущено.",
+                    "WARP Auto scan started."
                 )
             )
         } else {
@@ -4501,8 +4501,8 @@ async fn handle_src_wa_scan(
         let _ = core;
         tr(
             ru,
-            "[!] Модуль WARP Scout отключён в этой сборке.",
-            "[!] WARP Scout module is disabled in this build.",
+            "[!] Модуль WARP Auto отключён в этой сборке.",
+            "[!] WARP Auto module is disabled in this build.",
         )
         .to_string()
     };
