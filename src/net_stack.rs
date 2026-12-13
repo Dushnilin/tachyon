@@ -4456,6 +4456,7 @@ fn compile_tun_guard_ruleset_full_with_opts(
     opts: &NftCompileOpts,
 ) -> Option<String> {
     let is_ebpf = store.settings.proxy_mode == "ebpf";
+    let is_tun = store.settings.proxy_mode == "tun";
     let ipv6_state = crate::store::resolve_effective_ipv6_state(&store.settings, wan6_available);
     let ipv6_active = ipv6_state.is_active();
     let ipv6_mode_off = crate::store::normalize_ipv6_mode(&store.settings.ipv6_mode) == "off";
@@ -4464,7 +4465,7 @@ fn compile_tun_guard_ruleset_full_with_opts(
     let eff_dns_intercept = crate::store::effective_dns_intercept_all(store);
     let has_source_dns = has_source_aware_dns(store, ipv6_active);
     let has_excluded_dns = crate::config_gen::has_excluded_dns_bypass(store);
-    let fail_closed = store.settings.proxy_mode == "tun" && direct_fallback_veto(store).is_some();
+    let fail_closed = is_tun && direct_fallback_veto(store).is_some();
     #[cfg(feature = "parental")]
     let guest_active = guest_mode_has_active_rules(&store.guest_mode);
     #[cfg(not(feature = "parental"))]
@@ -4472,6 +4473,7 @@ fn compile_tun_guard_ruleset_full_with_opts(
     let blocked_macs = collect_parental_blocked_macs(store);
     let bypass_macs = collect_bypass_macs(store, &blocked_macs);
     if !is_ebpf
+        && !is_tun
         && !eff_webrtc
         && !eff_dns_intercept
         && !has_source_dns
@@ -4713,14 +4715,20 @@ fn compile_tun_guard_ruleset_full_with_opts(
         }
         let _ = writeln!(out, "    }}");
     }
-    if fail_closed {
+    if is_tun {
         let _ = writeln!(
             out,
             "    chain tun_mangle {{
         type filter hook prerouting priority mangle; policy accept;
         iifname {lan_ifaces_literal} ct direction reply meta mark set 0x00002022 counter return comment \"tachyon-inbound-reply\"
-    }}
-    chain fail_closed_forward {{
+        iifname {lan_ifaces_literal} ct status dnat meta mark set 0x00002022 counter return comment \"tachyon-dnat-reply\"
+    }}"
+        );
+    }
+    if fail_closed {
+        let _ = writeln!(
+            out,
+            "    chain fail_closed_forward {{
         type filter hook forward priority -200; policy accept;
         iifname != {lan_ifaces_literal} return"
         );
@@ -13199,14 +13207,29 @@ config redirect 'restricted_src_ip'
         assert!(idx_dnat < idx_local);
         assert!(idx_local < idx_tproxy);
 
-        // 2. TUN fail-closed mode scopes mark 0x2022 exclusively to `ct direction reply` on LAN ifaces,
-        //    so client-originated TLS handshake packets continue through the tunnel.
+        // 2. TUN mode (both fail-closed and regular) scopes mark 0x2022 to `ct direction reply`
+        //    and `ct status dnat` on LAN ifaces so WAN->LAN port forwarding returns via WAN while
+        //    client-originated outbound packets continue through the tunnel.
         store.settings.proxy_mode = "tun".to_string();
+        store.settings.emergency_direct_bypass = true;
+        let tun_normal_nft = compile_tun_guard_ruleset_full(&store, true, &[], &[], &[])
+            .expect("normal tun guard ruleset must emit tun_mangle for DNAT/inbound replies");
+        assert!(tun_normal_nft.contains(
+            "iifname { \"br-lan\" } ct direction reply meta mark set 0x00002022 counter return comment \"tachyon-inbound-reply\""
+        ));
+        assert!(tun_normal_nft.contains(
+            "iifname { \"br-lan\" } ct status dnat meta mark set 0x00002022 counter return comment \"tachyon-dnat-reply\""
+        ));
+        assert!(!tun_normal_nft.contains("chain fail_closed_forward"));
+
         store.settings.emergency_direct_bypass = false;
         let tun_nft = compile_tun_guard_ruleset_full(&store, false, &[], &[], &[])
             .expect("tun guard ruleset");
         assert!(tun_nft.contains(
             "iifname { \"br-lan\" } ct direction reply meta mark set 0x00002022 counter return comment \"tachyon-inbound-reply\""
+        ));
+        assert!(tun_nft.contains(
+            "iifname { \"br-lan\" } ct status dnat meta mark set 0x00002022 counter return comment \"tachyon-dnat-reply\""
         ));
     }
 
