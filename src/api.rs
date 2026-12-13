@@ -150,16 +150,19 @@ fn parse_exit_country_query(query: &str) -> (bool, Option<String>) {
     (refresh, node)
 }
 
-async fn bind_panel_listener(
-    listen_addr: &str,
-    port: u16,
-) -> anyhow::Result<(TcpListener, String)> {
+pub(crate) fn panel_prefers_dual_stack(listen_addr: &str) -> bool {
     #[cfg(target_os = "linux")]
     let bindv6only = std::fs::read_to_string("/proc/sys/net/ipv6/bindv6only").ok();
     #[cfg(not(target_os = "linux"))]
     let bindv6only: Option<String> = None;
+    should_use_dual_stack_v6_bind(listen_addr, bindv6only.as_deref())
+}
 
-    if should_use_dual_stack_v6_bind(listen_addr, bindv6only.as_deref()) {
+async fn bind_panel_listener(
+    listen_addr: &str,
+    port: u16,
+) -> anyhow::Result<(TcpListener, String)> {
+    if panel_prefers_dual_stack(listen_addr) {
         let v6_addr = format!("[::]:{port}");
         if let Ok(listener) = TcpListener::bind(&v6_addr).await {
             return Ok((listener, v6_addr));
