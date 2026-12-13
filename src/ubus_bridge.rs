@@ -2899,6 +2899,8 @@ pub fn cli_help_text() -> &'static str {
         "  config_import [path]         Import & validate YAML/JSON store and apply\n",
         "  config_validate              Validate store plan and compiled core config\n",
         "  config_plan                  Print dry-run execution plan\n",
+        "  get_keenetic_policies [refresh]  Inspect local policies and access status\n",
+        "  keenetic-token [--generate]     Configure RCI in the local terminal\n",
         "  core_reload_plan             Query core zero-downtime reload-plan dry-run\n",
         "  compile_config               Print compiled tachyon-core JSON config\n",
         "  compile_nft                  Print compiled nftables ruleset\n",
@@ -4126,6 +4128,15 @@ async fn try_fast_ui_and_settings(
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
+        "get_keenetic_policies" => {
+            let settings = state.data.read().await.settings.clone();
+            let result = crate::keenetic_policy::diagnostics(
+                &settings,
+                rest.first().is_some_and(|s| s == "refresh"),
+            )
+            .await;
+            Some((0, format!("{result}\n"), String::new()))
+        }
         "get_system_info" => {
             state.touch_telemetry_access();
             if state.live.read().await.core_edition.is_empty() {
@@ -5195,8 +5206,9 @@ async fn try_fast_diag_and_ruleset(
             Some((0, format!("{s}\n"), String::new()))
         }
         "config_plan" => {
-            let d = state.data.read().await;
-            let plan = transaction::analyze_config_plan(&d);
+            let d = Box::new(state.data.read().await.clone());
+            let mut plan = transaction::analyze_config_plan(&d);
+            crate::keenetic_policy::plan(&d, &mut plan).await;
             let s = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
@@ -5337,6 +5349,7 @@ fn build_capabilities_json_from_parts(
     let ext_tailscaled_running =
         embedded_tailscale && sys_info::find_running_process_by_name("tailscaled").is_some();
     json!({
+        "keenetic_policies": crate::platform::is_keenetic() && crate::platform::firewall_kind()==crate::platform::FirewallKind::Iptables,
         "tachyon_core_installed": installed,
         "tachyon_core_fptn": 0,
         "tachyon_core_tailscale": 1,
@@ -13262,6 +13275,10 @@ async fn execute_cli_part_early(
                     rules_mangle_output_exist || (!output_has_marking && rules_mangle_exist);
                 let rules_proxy_exist = table_active && ipt.has_proxy && ipt.proxy_rules_count > 0;
                 let rules_proxy_counters = rules_proxy_exist;
+                let mut preview = Box::new((*d).clone());
+                if preview.settings.selected_policies() {
+                    preview.settings.keenetic_scope = crate::keenetic_policy::current().await;
+                }
                 json!({
                     "installed": table_active || ipt.has_mangle,
                     "table_present": table_active,
@@ -13280,7 +13297,7 @@ async fn execute_cli_part_early(
                     "proxy_rules_count": ipt.proxy_rules_count,
                     "proxy_packets": ipt.proxy_packets,
                     "rules_other_mark_exist": 0,
-                    "rules": crate::net_stack_iptables::compile_iptables_preview(d),
+                    "rules": crate::net_stack_iptables::compile_iptables_preview(&preview),
                 })
             } else {
                 let mut summary = NftTableSummary::default();
@@ -14092,6 +14109,11 @@ fn count_generated_balancer_outbounds(cfg: &Value) -> usize {
 
 async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let d = Box::new(state.data.read().await.clone());
+    let policy_error = if d.settings.selected_policies() {
+        crate::keenetic_policy::preflight(&d).await.err()
+    } else {
+        None
+    };
     let (sections_len, outbounds_len, conditions_len) = (
         d.sections.len(),
         d.outbound_sources.len(),
@@ -14107,6 +14129,12 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
             compiled: None,
         });
     let mut errors = validation.errors;
+    if let Some(err) = policy_error {
+        let message = err.to_string();
+        if !errors.contains(&message) {
+            errors.push(message);
+        }
+    }
     let mut warnings = validation.warnings;
     #[cfg(feature = "monitoring-full")]
     let route_warnings = validation.route_warnings;

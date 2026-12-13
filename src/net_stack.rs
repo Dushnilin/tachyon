@@ -8607,6 +8607,7 @@ async fn apply_network_stack_inner(
     store: &RouterStoreData,
     keep_kill_switch_held: bool,
 ) -> anyhow::Result<()> {
+    crate::keenetic_policy::validate(store)?;
     if cfg!(not(target_os = "linux")) {
         return Ok(());
     }

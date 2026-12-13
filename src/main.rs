@@ -23,6 +23,7 @@ mod dns_doctor;
 #[cfg(feature = "fuzzer")]
 mod fuzzer;
 mod geo;
+mod keenetic_policy;
 #[cfg(feature = "mcp")]
 mod mcp;
 mod net_stack;
@@ -1030,6 +1031,14 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let subcommand_early = args.first().map(String::as_str).unwrap_or("");
+    #[cfg(target_os = "linux")]
+    if subcommand_early == "keenetic-token" {
+        anyhow::ensure!(
+            args.len() == 1 || (args.len() == 2 && args[1] == "--generate"),
+            "Usage: tachyon keenetic-token [--generate]"
+        );
+        return platform_keenetic::setup_token(args.len() == 2);
+    }
     if matches!(subcommand_early, "version" | "-v" | "--version") {
         if args.iter().any(|a| a == "--json") {
             println!(
@@ -1359,8 +1368,9 @@ fn main() -> anyhow::Result<()> {
                 Ok(())
             }
             "config_plan" => {
-                let d = state.data.read().await;
-                let plan = transaction::analyze_config_plan(&d);
+                let d = Box::new(state.data.read().await.clone());
+                let mut plan = transaction::analyze_config_plan(&d);
+                keenetic_policy::plan(&d, &mut plan).await;
                 println!("{}", serde_json::to_string_pretty(&plan)?);
                 Ok(())
             }
@@ -1474,12 +1484,23 @@ fn main() -> anyhow::Result<()> {
                 Ok(())
             }
             "compile_iptables" => {
-                let d = state.data.read().await;
+                let mut d = Box::new(state.data.read().await.clone());
+                if d.settings.selected_policies() {
+                    d.settings.keenetic_scope = Some(keenetic_policy::preflight(&d).await?);
+                }
                 print!("{}", net_stack_iptables::compile_iptables_preview(&d));
                 Ok(())
             }
             "reconcile-net" | "reconcile_net" => {
                 let d = state.data.read().await.clone();
+                // NDM can call the hook before the daemon has created its
+                // selected-mode marker. Its own RCI server must stay free.
+                if d.settings.selected_policies()
+                    && platform::is_keenetic()
+                    && std::env::var("TACHYON_NDM_HOOK").as_deref() == Ok("1")
+                {
+                    return net_stack_iptables::queue_policy_refresh();
+                }
                 if d.settings.proxy_mode == "ebpf"
                     && d.settings.ebpf_auto_fallback_tproxy
                     && let Ok(status) = core

@@ -2740,6 +2740,7 @@ impl CoreManager {
     async fn prepare_and_write_validated_core_config(
         &self,
         store_snapshot: &crate::store::RouterStoreData,
+        wan6_available: bool,
         initial_cfg: Value,
         seed_errors: BTreeMap<String, String>,
         reject_safe_minimal: bool,
@@ -2823,6 +2824,15 @@ impl CoreManager {
             Self::quarantine_with_checker(store_snapshot, initial_cfg, seed_errors, |_| Ok(()))
         };
 
+        crate::keenetic_policy::validate(store_snapshot)?;
+        let ipv6_active =
+            crate::store::resolve_effective_ipv6_state(&store_snapshot.settings, wan6_available)
+                .is_active();
+        crate::keenetic_policy::validate_listeners(
+            &store_snapshot.settings,
+            &prepared_cfg,
+            ipv6_active,
+        )?;
         Self::ensure_no_safe_minimal_downgrade(&quarantined, reject_safe_minimal)?;
         Self::write_section_errors(&quarantined);
         if !quarantined.is_empty() {
@@ -3068,6 +3078,7 @@ impl CoreManager {
         let (cfg_path, mut prepared_cfg, mut quarantined) = match boxed_fut(|| {
             self.prepare_and_write_validated_core_config(
                 &store_snapshot,
+                startup_wan6.wan6_available,
                 cfg_val,
                 seed_errors,
                 false,
@@ -3396,6 +3407,7 @@ impl CoreManager {
             if let Ok((re_cfg_path, re_prepared_cfg, re_quarantined)) = boxed_fut(|| {
                 self.prepare_and_write_validated_core_config(
                     &store_snapshot,
+                    post_net_wan6.wan6_available,
                     re_cfg_val,
                     re_seed_errors,
                     false,
@@ -3458,6 +3470,13 @@ impl CoreManager {
     ) -> String {
         let mut hasher = Sha256::new();
         hasher.update(store.settings.proxy_mode.as_bytes());
+        if store.settings.selected_policies() {
+            hasher.update(b"keenetic-selected");
+            for id in &store.settings.keenetic_policy_ids {
+                hasher.update(id.as_bytes());
+            }
+            hasher.update(store.settings.entware_dns_port.to_le_bytes());
+        }
         hasher.update([
             u8::from(safe_minimal_active),
             u8::from(wan6_available),
@@ -3937,6 +3956,7 @@ impl CoreManager {
         let (cfg_path_buf, prepared_cfg, quarantined) = boxed_fut(|| {
             self.prepare_and_write_validated_core_config(
                 &store_snapshot,
+                reload_wan6.wan6_available,
                 cfg_val,
                 seed_errors,
                 reject_safe_minimal,
@@ -11157,6 +11177,18 @@ impl CoreManager {
 
         if desync_should_run {
             self.dispatch_desync_failover_tick_3s(raw_conns_for_desync);
+        }
+
+        if core_alive
+            && proxy_mode == "tproxy"
+            && crate::platform::is_keenetic()
+            && let Err(err) = Box::pin(crate::net_stack_iptables::refresh_if_needed(
+                self,
+                tick_count.is_multiple_of(10),
+            ))
+            .await
+        {
+            eprintln!("[tachyon] Keenetic policy refresh: {err}");
         }
 
         // Every 5 ticks (15s), run Reconciler checks (`nftables` drift & adaptive LAN devices refresh via `/tachyon/devices`)

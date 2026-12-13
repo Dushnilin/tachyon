@@ -977,24 +977,36 @@ async fn handle_config_plan(
     };
     #[cfg(not(feature = "monitoring-full"))]
     let _ = (method, body);
-    let (plan, compiled_core, nft_txt) = {
+    let (mut plan, compiled_core, mut snapshot) = {
         let d = state.data.read().await;
-        #[cfg(feature = "monitoring-full")]
-        if let Some(cand) = candidate_opt.as_ref() {
-            let (p, c) = transaction::analyze_config_plan_with_diff(&d, cand);
-            let nft = net_stack::compile_nftables_ruleset(cand);
-            (p, c, nft)
-        } else {
+        let current = || {
             let (p, c) = transaction::analyze_config_plan_with_compiled(&d);
-            let nft = net_stack::compile_nftables_ruleset(&d);
-            (p, c, nft)
+            (p, c, Box::new(d.clone()))
+        };
+        #[cfg(feature = "monitoring-full")]
+        if let Some(cand) = candidate_opt {
+            let (p, c) = transaction::analyze_config_plan_with_diff(&d, &cand);
+            (p, c, Box::new(cand))
+        } else {
+            current()
         }
         #[cfg(not(feature = "monitoring-full"))]
         {
-            let (p, c) = transaction::analyze_config_plan_with_compiled(&d);
-            let nft = net_stack::compile_nftables_ruleset(&d);
-            (p, c, nft)
+            current()
         }
+    };
+    let nft_txt = if snapshot.settings.selected_policies() {
+        String::new()
+    } else {
+        net_stack::compile_nftables_ruleset(&snapshot)
+    };
+    let iptables = if let Some(scope) = crate::keenetic_policy::plan(&snapshot, &mut plan).await {
+        snapshot.settings.keenetic_scope = Some(scope);
+        Some(crate::net_stack_iptables::compile_iptables_preview(
+            &snapshot,
+        ))
+    } else {
+        None
     };
     let core_cfg = compiled_core.unwrap_or_else(|| json!({}));
     send_json(
@@ -1004,6 +1016,7 @@ async fn handle_config_plan(
             "plan": plan,
             "compiled_core_config": crypto_gen::redact_json_value(&core_cfg),
             "compiled_nftables": nft_txt,
+            "compiled_iptables": iptables,
         }),
     )
     .await
