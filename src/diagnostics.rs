@@ -6856,12 +6856,14 @@ fn is_private_or_local_target_ip(target: &str, settings: &crate::store::GlobalSe
         settings.fakeip_inet4_range.trim()
     };
     let fakeip_v6 = if settings.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         settings.fakeip_inet6_range.trim()
     };
     if crate::store::ip_in_cidr(&ip.to_string(), fakeip_v4)
         || crate::store::ip_in_cidr(&ip.to_string(), fakeip_v6)
+        || crate::store::ip_in_cidr(&ip.to_string(), crate::store::DEFAULT_FAKEIP_V6)
+        || crate::store::ip_in_cidr(&ip.to_string(), crate::store::LEGACY_FAKEIP_V6)
         || crate::store::ip_in_cidr(&ip.to_string(), "100.64.0.0/10")
         || crate::store::ip_in_cidr(&ip.to_string(), "fd7a:115c:a1e0::/48")
     {
@@ -11499,7 +11501,7 @@ pub async fn run_leak_check(state: &Arc<AppState>, core: Option<&Arc<CoreManager
         d.settings.fakeip_inet4_range.trim().to_string()
     };
     let fakeip_v6 = if d.settings.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18".to_string()
+        crate::store::DEFAULT_FAKEIP_V6.to_string()
     } else {
         d.settings.fakeip_inet6_range.trim().to_string()
     };
@@ -12459,7 +12461,8 @@ pub(crate) fn parse_dns_fakeip_response(
 
 #[cfg(test)]
 pub(crate) fn parse_dns_a_response(buf: &[u8]) -> (bool, String) {
-    let (ok, ip, _) = parse_dns_fakeip_response(buf, "198.18.0.0/15", "fc00::/18");
+    let (ok, ip, _) =
+        parse_dns_fakeip_response(buf, "198.18.0.0/15", crate::store::DEFAULT_FAKEIP_V6);
     (ok, ip)
 }
 
@@ -12546,7 +12549,7 @@ pub async fn probe_local_fakeip_dns_at(
         expected_v4_cidr.trim()
     };
     let v6_cidr = if expected_v6_cidr.trim().is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         expected_v6_cidr.trim()
     };
@@ -13086,7 +13089,7 @@ pub(crate) fn format_fakeip_probe_payload(input: FakeIpProbePayloadInput<'_>) ->
         d.settings.fakeip_inet4_range.trim()
     };
     let fakeip6 = if d.settings.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         d.settings.fakeip_inet6_range.trim()
     };
@@ -18337,5 +18340,24 @@ IP address       HW type     Flags       HW address            Mask     Device
             explain_route(&store, "192.168.1.99", "gamma.example", 443, "tcp").matched_section_id,
             "sec_test"
         );
+    }
+
+    #[test]
+    fn test_is_private_or_local_target_ip_recognizes_default_legacy_and_custom_fakeip_v6() {
+        let mut settings = crate::store::GlobalSettings::default();
+        assert!(!is_private_or_local_target_ip("2001:2::1", &settings));
+        assert!(!is_private_or_local_target_ip("fc00::1", &settings));
+        assert!(is_private_or_local_target_ip(
+            "fd12:3456:789a::1",
+            &settings
+        ));
+
+        settings.fakeip_inet6_range = "fd12:3456:789a::/48".to_string();
+        assert!(!is_private_or_local_target_ip(
+            "fd12:3456:789a::1",
+            &settings
+        ));
+        assert!(!is_private_or_local_target_ip("2001:2::1", &settings));
+        assert!(!is_private_or_local_target_ip("fc00::1", &settings));
     }
 }

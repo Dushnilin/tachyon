@@ -195,7 +195,7 @@ function renderIpv6SummaryBannerContent(box, section, section_id) {
     section,
     section_id,
     'fakeip_inet6_range',
-    'fc00::/18',
+    '2001:2::/48',
   );
   const dnsStrategy = readSectionSetting(
     section,
@@ -4992,13 +4992,13 @@ function createSettingsContent(section, capabilities) {
     'fakeip_inet6_range',
     _tr('Диапазон FakeIP IPv6 (CIDR)', 'FakeIP IPv6 Range (CIDR)'),
     _tr(
-      'Подсеть IPv6 для виртуальных FakeIP-ответов (по умолчанию: fc00::/18). Не должна пересекаться с подсетью TUN IPv6.',
-      'IPv6 CIDR range reserved for FakeIP responses (default: fc00::/18). Must not overlap with the TUN IPv6 subnet.',
+      'Подсеть IPv6 для виртуальных FakeIP-ответов (по умолчанию: 2001:2::/48). Не должна пересекаться с подсетью TUN IPv6.',
+      'IPv6 CIDR range reserved for FakeIP responses (default: 2001:2::/48). Must not overlap with the TUN IPv6 subnet.',
     ),
   );
   o.depends('fakeip_enabled', '1');
-  o.default = 'fc00::/18';
-  o.placeholder = 'fc00::/18';
+  o.default = '2001:2::/48';
+  o.placeholder = '2001:2::/48';
   o.rmempty = false;
   o.onchange = function (_ev, section_id) {
     refreshIpv6SummaryBanner(this.section, section_id);

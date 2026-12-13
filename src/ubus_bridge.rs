@@ -5942,7 +5942,7 @@ fn populate_system_info_network_fields(
         d.settings.fakeip_inet4_range.trim()
     };
     let fakeip6 = if d.settings.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         d.settings.fakeip_inet6_range.trim()
     };
@@ -10968,7 +10968,8 @@ fn is_fakeip_addr(ip_str: &str, fakeip4_cidr: &str, fakeip6_cidr: &str) -> bool 
     if !f6.is_empty() && crate::store::ip_in_cidr(ip, f6) {
         return true;
     }
-    crate::store::ip_in_cidr(ip, "fc00::/18")
+    crate::store::ip_in_cidr(ip, crate::store::DEFAULT_FAKEIP_V6)
+        || crate::store::ip_in_cidr(ip, crate::store::LEGACY_FAKEIP_V6)
 }
 
 #[cfg(feature = "server-inbounds")]
@@ -23138,7 +23139,10 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
     fn test_is_fakeip_addr_default_and_custom_ranges() {
         assert!(is_fakeip_addr("198.18.0.238", "", ""));
         assert!(is_fakeip_addr("198.19.255.1", "", ""));
+        assert!(is_fakeip_addr("2001:2::1234", "", ""));
         assert!(is_fakeip_addr("fc00::1234", "", ""));
+        assert!(is_fakeip_addr("2001:2::5678", "", "fc00::/18"));
+        assert!(is_fakeip_addr("fc00::5678", "", "2001:2::/48"));
         assert!(is_fakeip_addr(
             "198.18.12.34",
             "198.18.0.0/16",

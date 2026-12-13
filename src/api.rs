@@ -7198,7 +7198,7 @@ fn apply_settings_save_payload(
         updated.fakeip_inet4_range.trim().to_string()
     };
     updated.fakeip_inet6_range = if updated.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18".to_string()
+        crate::store::DEFAULT_FAKEIP_V6.to_string()
     } else {
         updated.fakeip_inet6_range.trim().to_string()
     };

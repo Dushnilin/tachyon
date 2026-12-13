@@ -1010,7 +1010,7 @@ async fn run_leak_reply(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotRe
     let fakeip_v6_range = res
         .get("fakeip_inet6_range")
         .and_then(Value::as_str)
-        .unwrap_or("fc00::/18");
+        .unwrap_or(crate::store::DEFAULT_FAKEIP_V6);
     let ipv6_state_str = res
         .get("ipv6_effective_state")
         .and_then(Value::as_str)
