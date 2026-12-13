@@ -539,7 +539,23 @@ fn append_atomic_ipset(out: &mut String, name: &str, set_type_spec: &str, entrie
 
 /// Compile a streaming `ipset restore -!` script with atomic `<set>_tmp` swap/destroy.
 pub fn compile_ipset_restore_script(store: &RouterStoreData, ipv6_active: bool) -> String {
-    let (excl_v4, excl_v6, excl_mac) = split_excluded_client_entries(&store.settings.excluded_ips);
+    let (mut excl_v4, mut excl_v6, excl_mac) =
+        split_excluded_client_entries(&store.settings.excluded_ips);
+    // hash:net rejects /0. Two /1 entries cover the same address family,
+    // including all of its narrower exclusions. Keep iptables rules unchanged.
+    if excl_v4
+        .iter()
+        .any(|ip| matches!(crate::store::parse_ipv4_cidr(ip), Some((_, 0))))
+    {
+        excl_v4 = vec!["0.0.0.0/1".into(), "128.0.0.0/1".into()];
+    }
+    if ipv6_active
+        && excl_v6
+            .iter()
+            .any(|ip| matches!(crate::store::parse_ipv6_cidr(ip), Some((_, 0))))
+    {
+        excl_v6 = vec!["::/1".into(), "8000::/1".into()];
+    }
     let mut out = String::with_capacity(1024);
 
     let local_v4: Vec<String> = [
@@ -4754,6 +4770,23 @@ mod tests {
         assert!(!no_tproxy.has_tproxy);
         assert!(!no_tproxy.has_socket_match);
         assert!(no_tproxy.has_tun);
+    }
+
+    #[test]
+    fn ipset_catch_all_exclusions_do_not_emit_unsupported_zero_prefixes() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.excluded_ips = vec!["192.0.2.1/0".into(), "fd00::10/128".into()];
+        let v4 = compile_ipset_restore_script(&store, true);
+        assert!(v4.contains("add tachyon_excl_src_v4_tmp 0.0.0.0/1 -exist"));
+        assert!(v4.contains("add tachyon_excl_src_v4_tmp 128.0.0.0/1 -exist"));
+        assert!(v4.contains("add tachyon_excl_src_v6_tmp fd00::10/128 -exist"));
+        assert!(!v4.contains("/0 "));
+        store.settings.excluded_ips.push("::/0".into());
+        let dual = compile_ipset_restore_script(&store, true);
+        assert!(dual.contains("add tachyon_excl_src_v6_tmp ::/1 -exist"));
+        assert!(dual.contains("add tachyon_excl_src_v6_tmp 8000::/1 -exist"));
+        assert!(!dual.contains("/0 "));
+        assert!(!compile_ipset_restore_script(&store, false).contains("family inet6"));
     }
 
     #[test]

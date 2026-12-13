@@ -1079,6 +1079,22 @@ mod tests {
     }
 
     #[test]
+    fn forward_gate_accepts_host_masks_printed_by_iptables() {
+        let mut d = sample();
+        d.settings.excluded_ips = vec!["192.0.2.10".into(), "2001:db8::1".into()];
+        let (v4, v6) = compile_iptables_tproxy_ruleset(&d, true, 1053);
+        for (v6, rules, ip, mask) in [
+            (false, v4, "192.0.2.10", 32),
+            (true, v6.unwrap(), "2001:db8::1", 128),
+        ] {
+            let rule = format!("-A TACHYON_FORWARD -s {ip} ");
+            assert!(rules.contains(&rule));
+            let live = rules.replace(&rule, &format!("-A TACHYON_FORWARD -s {ip}/{mask} "));
+            verify_dispatch(&live, &d, "TACHYON_FORWARD", "TACHYON_POLICY_FWD", v6).unwrap();
+        }
+    }
+
+    #[test]
     fn forward_gate_accounts_for_an_explicit_catch_all_exclusion() {
         let mut d = sample();
         d.settings.excluded_ips = vec!["0.0.0.0/0".into(), "::/0".into()];
