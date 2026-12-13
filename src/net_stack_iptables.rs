@@ -3347,11 +3347,15 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
         return result;
     }
     let result = Box::pin(apply_resolved_iptables(store)).await;
-    keenetic::finish(store, result.is_ok()).await?;
-    result
+    keenetic::finish_all(store, result.is_ok()).await?;
+    result.map(drop)
 }
 
-async fn apply_resolved_iptables(store: &RouterStoreData) -> anyhow::Result<()> {
+// Return the actual restore scripts so the selected-policy verifier can
+// compare the kernel against the same rules without probing or compiling twice.
+type RestoreScripts = (String, Option<String>);
+
+async fn apply_resolved_iptables(store: &RouterStoreData) -> anyhow::Result<RestoreScripts> {
     let platform_paths = crate::platform::paths();
     let fakeip_v6_state_file = platform_paths
         .runtime_tmpfs_dir
@@ -3379,7 +3383,8 @@ async fn apply_resolved_iptables(store: &RouterStoreData) -> anyhow::Result<()> 
                 Ok(())
             },
         )
-        .await;
+        .await
+        .map(|()| RestoreScripts::default());
     }
 
     for module in [
@@ -3476,7 +3481,7 @@ async fn apply_iptables_network_stack_core<
     prepare_v6_tproxy_rpdb: FV6Prep,
     cleanup_v6_legacy_rpdb: FV6Leg,
     cleanup_v6_rpdb: FV6Clean,
-) -> anyhow::Result<()>
+) -> anyhow::Result<RestoreScripts>
 where
     FIpset: FnOnce() -> Option<String>,
     FSysctl: FnOnce() -> FutSysctl,
@@ -3561,7 +3566,7 @@ where
     // 2. Compile IPv4 & IPv6 rulesets without flushing firmware rules
     let is_tun = store.settings.proxy_mode == "tun";
     // In selected mode the hooks are part of the corresponding restore
-    // transaction and verified by finish(). A failed -C must not insert a
+    // transaction and verified by install(). A failed -C must not insert a
     // second hook ahead of the firmware classifier or the kill switch.
     let policy_hooks = store.settings.selected_policies();
     let (mut v4_rules, mut v6_rules_opt) = if is_tun {
@@ -3710,17 +3715,17 @@ where
                 state_path.display()
             );
         }
-        return Ok(());
+        return Ok((v4_rules, None));
     };
-    if let Some(v6_rules) = v6_rules_opt {
+    if let Some(v6_rules) = &v6_rules_opt {
         let Some(ip6_restore_bin) = caps.ip6tables_restore_bin.as_deref() else {
             anyhow::bail!(
                 "ip6tables-restore binary is unavailable while IPv6 interception is active; refusing to mutate IPv6 chains or RPDB"
             );
         };
-        let filter_sec = extract_restore_table_section(&v6_rules, "*filter");
-        let nat_sec = extract_restore_table_section(&v6_rules, "*nat");
-        let mangle_sec = extract_restore_table_section(&v6_rules, "*mangle");
+        let filter_sec = extract_restore_table_section(v6_rules, "*filter");
+        let nat_sec = extract_restore_table_section(v6_rules, "*nat");
+        let mangle_sec = extract_restore_table_section(v6_rules, "*mangle");
         if filter_sec.is_none() && nat_sec.is_none() && mangle_sec.is_none() {
             anyhow::bail!("compiled IPv6 iptables ruleset has no *filter/*nat/*mangle sections");
         }
@@ -3853,6 +3858,7 @@ where
         run_stdin_command(ip6_restore_bin, &["--noflush"], &guard_rules)
             .await
             .map_err(|err| anyhow::anyhow!("ip6tables-restore leak guard failed: {err:#}"))?;
+        v6_rules_opt = Some(guard_rules);
         if !policy_hooks {
             if !ensure_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await
             {
@@ -3873,7 +3879,7 @@ where
         cleanup_v6_rpdb(is_tun, verify_v6_routes).await?;
     }
 
-    Ok(())
+    Ok((v4_rules, v6_rules_opt))
 }
 
 fn validate_ipv6_iptables_prereqs(

@@ -253,7 +253,9 @@ async fn load_policy_modules() {
 
 pub(crate) async fn validate_policy_kernel(store: &RouterStoreData) -> Result<()> {
     load_policy_modules().await;
-    check_kernel(store, None, false).await.map(|_| ())
+    check_kernel(store, None, Check::Preflight)
+        .await
+        .map(|_| ())
 }
 
 // Compare the actual dispatch rules after a firmware reload. An intact jump
@@ -348,16 +350,88 @@ fn verify_leak_guard(filter: &str) -> Result<()> {
     Ok(())
 }
 
-// Compare the kernel's own -S representation across refreshes. Do not hash
-// NDM assignments, packet counters or the independently managed kill switch.
-fn record_rules(hash: &mut Sha256, v6: bool, table: &str, live: &str) {
-    hash.update([u8::from(v6)]);
-    hash.update(table);
-    for line in live.lines() {
-        if line.starts_with("-A TACHYON_") && !line.starts_with("-A TACHYON_KILLSWITCH") {
-            hash.update(line);
-            hash.update(b"\n");
+// NDM can flush another table between commits. Before learning the first
+// fingerprint, match the ordered protocols and targets of every chain we
+// rebuilt. -S adds implicit match modules, masks and REJECT options, so its
+// raw text cannot be compared to the restore script.
+fn verify_install(script: &str, table: &str, live: &str) -> Result<()> {
+    type Chains<'a> = std::collections::BTreeMap<&'a str, Vec<(&'a str, &'a str)>>;
+    fn chains<'a>(lines: impl Iterator<Item = &'a str>) -> Chains<'a> {
+        let mut chains = Chains::new();
+        for line in lines {
+            let Some((op, rest)) = line.split_once(' ') else {
+                continue;
+            };
+            let (name, args) = rest.split_once(' ').unwrap_or((rest, ""));
+            if !name.starts_with("TACHYON_") {
+                continue;
+            }
+            match op {
+                "-N" | "-F" => {
+                    chains.entry(name).or_default();
+                }
+                "-A" => {
+                    let value = |key: &str| {
+                        args.split_ascii_whitespace()
+                            .skip_while(|&a| a != key)
+                            .nth(1)
+                            .unwrap_or("")
+                    };
+                    let proto = match value("-p") {
+                        "icmpv6" => "ipv6-icmp",
+                        p => p,
+                    };
+                    chains.entry(name).or_default().push((proto, value("-j")));
+                }
+                _ => {}
+            }
         }
+        chains
+    }
+    let mut lines = script.lines();
+    ensure!(
+        lines.any(|l| l.strip_prefix('*') == Some(table)),
+        "Missing {table} restore plan"
+    );
+    let actual = chains(live.lines());
+    for (name, rules) in chains(lines.take_while(|l| *l != "COMMIT")) {
+        ensure!(
+            actual.get(name) == Some(&rules),
+            "Incomplete Keenetic {table} chain {name}"
+        );
+    }
+    Ok(())
+}
+
+enum Check<'a> {
+    Preflight,
+    Installed(&'a RestoreScripts),
+    Refresh,
+}
+
+impl Check<'_> {
+    fn record(&self, hash: &mut Sha256, v6: bool, table: &str, live: &str) -> Result<()> {
+        if let Self::Installed((v4_rules, v6_rules)) = self {
+            let script = if v6 {
+                v6_rules
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Missing IPv6 restore plan"))?
+            } else {
+                v4_rules
+            };
+            verify_install(script, table, live)?;
+        }
+        // Compare the kernel's own -S representation across refreshes. Do not
+        // hash NDM assignments, counters or the independently managed guard.
+        hash.update([u8::from(v6)]);
+        hash.update(table);
+        for line in live.lines() {
+            if line.starts_with("-A TACHYON_") && !line.starts_with("-A TACHYON_KILLSWITCH") {
+                hash.update(line);
+                hash.update(b"\n");
+            }
+        }
+        Ok(())
     }
 }
 
@@ -380,8 +454,9 @@ fn verify_filter_hooks(filter: &str) -> Result<()> {
 async fn check_kernel(
     store: &RouterStoreData,
     stale: Option<&Scope>,
-    verify: bool,
+    check: Check<'_>,
 ) -> Result<[u8; 32]> {
+    let verify = !matches!(check, Check::Preflight);
     let mut hash = Sha256::new();
     let s = &store.settings;
     let state = crate::store::resolve_effective_ipv6_state(
@@ -440,7 +515,7 @@ async fn check_kernel(
                     )
                 );
                 verify_dispatch(&live, store, "TACHYON_PREROUTING", "TACHYON_TPROXY", v6)?;
-                record_rules(&mut hash, v6, "mangle", &live);
+                check.record(&mut hash, v6, "mangle", &live)?;
             }
             let targets = std::fs::read_to_string(format!("/proc/net/{stem}_tables_targets"))?;
             ensure!(
@@ -465,7 +540,7 @@ async fn check_kernel(
                     );
                     verify_dispatch(&nat, store, "TACHYON_DNS_NAT", "TACHYON_POLICY_DNS", v6)?;
                     verify_dns_targets(&nat, store, v6, dual)?;
-                    record_rules(&mut hash, v6, "nat", &nat);
+                    check.record(&mut hash, v6, "nat", &nat)?;
                 }
             }
         }
@@ -476,7 +551,7 @@ async fn check_kernel(
             }
             verify_filter_hooks(&filter)?;
             verify_dispatch(&filter, store, "TACHYON_FORWARD", "TACHYON_POLICY_FWD", v6)?;
-            record_rules(&mut hash, v6, "filter", &filter);
+            check.record(&mut hash, v6, "filter", &filter)?;
         }
     }
     Ok(hash.finalize().into())
@@ -493,7 +568,7 @@ pub(crate) fn queue_policy_refresh() -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn finish(store: &RouterStoreData, ok: bool) -> Result<()> {
+pub(super) async fn finish_all(store: &RouterStoreData, ok: bool) -> Result<()> {
     if !crate::platform::is_keenetic() {
         return Ok(());
     }
@@ -502,22 +577,18 @@ pub(super) async fn finish(store: &RouterStoreData, ok: bool) -> Result<()> {
         keenetic_policy::apply_failed().await;
         return Ok(());
     }
-    let rules = if s.selected_policies() {
-        Some(check_kernel(store, None, true).await?)
-    } else {
-        let _ = std::fs::remove_file(event_path("enabled"));
-        for v6 in [false, true] {
-            let _ = std::fs::remove_file(guard_cleanup_path(v6));
-        }
-        let _ = std::fs::remove_file(event_path("pending"));
-        None
-    };
-    keenetic_policy::applied(s, rules).await
+    let _ = std::fs::remove_file(event_path("enabled"));
+    for v6 in [false, true] {
+        let _ = std::fs::remove_file(guard_cleanup_path(v6));
+    }
+    let _ = std::fs::remove_file(event_path("pending"));
+    keenetic_policy::applied(s, None).await
 }
 
 async fn install(store: &RouterStoreData) -> Result<()> {
-    Box::pin(apply_resolved_iptables(store)).await?;
-    finish(store, true).await
+    let plan = Box::pin(apply_resolved_iptables(store)).await?;
+    let hash = check_kernel(store, None, Check::Installed(&plan)).await?;
+    keenetic_policy::applied(&store.settings, Some(hash)).await
 }
 
 // Called with the existing iptables apply lock held. Each table commit is
@@ -535,7 +606,7 @@ pub(super) async fn apply_selected(store: &RouterStoreData) -> Result<()> {
         } else {
             None
         },
-        false,
+        Check::Preflight,
     )
     .await?;
     let Err(err) = Box::pin(install(&out)).await else {
@@ -547,7 +618,7 @@ pub(super) async fn apply_selected(store: &RouterStoreData) -> Result<()> {
     let desired = out.settings.keenetic_scope.replace(previous);
     // rollback_scope already validated the marks against a fresh catalog.
     // A clientless policy has no corresponding MARK rule.
-    if check_kernel(&out, None, false).await.is_err() {
+    if check_kernel(&out, None, Check::Preflight).await.is_err() {
         return Err(err);
     }
     let retry = Box::pin(install(&out)).await;
@@ -813,7 +884,7 @@ async fn check_or_repair(store: &mut RouterStoreData) -> Result<()> {
     let (scope, stale) = keenetic_policy::runtime(&store.settings).await?;
     store.settings.keenetic_scope = Some(scope.clone());
     if let Some(expected) = keenetic_policy::applied_rules(&scope).await
-        && let Ok(actual) = check_kernel(store, stale.then_some(&scope), true).await
+        && let Ok(actual) = check_kernel(store, stale.then_some(&scope), Check::Refresh).await
         && actual == expected
         && check_iptables_active("tproxy").await
     {
@@ -1050,10 +1121,32 @@ mod tests {
     }
 
     #[test]
+    fn never_learn_a_partial_install_as_the_reference_after_an_ndm_reset() {
+        let plan = "*mangle\n-F TACHYON_TPROXY\n\
+                    -A TACHYON_TPROXY -p tcp -j TPROXY --on-port 1602\n\
+                    -A TACHYON_TPROXY -p udp -j TPROXY --on-port 1602\nCOMMIT\n\
+                    *filter\n-F TACHYON_POLICY_FWD\n\
+                    -A TACHYON_POLICY_FWD -p udp --dport 853 -j REJECT\nCOMMIT\n";
+        let scripts = (plan.to_owned(), Some(plan.to_owned()));
+        let check = Check::Installed(&scripts);
+        let tcp = "-A TACHYON_TPROXY -p tcp -j TPROXY --on-port 1602";
+        let udp = "-A TACHYON_TPROXY -p udp -j TPROXY --on-port 1602";
+        let mangle = |live: &str| check.record(&mut Sha256::new(), false, "mangle", live);
+        mangle(&format!("{tcp}\n{udp}")).unwrap();
+        assert!(mangle(tcp).is_err());
+        assert!(mangle(&format!("{udp}\n{tcp}")).is_err());
+        let filter = |live: &str| check.record(&mut Sha256::new(), true, "filter", live);
+        let actual = "-A TACHYON_POLICY_FWD -p udp -m udp --dport 853 -j REJECT --reject-with icmp6-port-unreachable";
+        filter(actual).unwrap();
+        assert!(filter("-N TACHYON_POLICY_FWD").is_err());
+        assert!(filter(&actual.replace("-j REJECT", "-j RETURN")).is_err());
+    }
+
+    #[test]
     fn rule_fingerprint_tracks_payload_order_family_and_table_but_not_ndm_or_guards() {
         let fingerprint = |v6, table: &str, rules: &str| {
             let mut hash = Sha256::new();
-            record_rules(&mut hash, v6, table, rules);
+            Check::Refresh.record(&mut hash, v6, table, rules).unwrap();
             hash.finalize()
         };
         let udp = "-A TACHYON_TPROXY -p udp -j TPROXY --on-port 1602";
