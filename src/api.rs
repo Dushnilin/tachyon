@@ -259,11 +259,21 @@ pub async fn run_server_on_listener(
     }
     eprintln!("[tachyon] Router Panel listening on http://{bound_addr}{base_path}");
     let conn_sem = Arc::new(tokio::sync::Semaphore::new(256));
+    let mut last_accept_err_log: Option<std::time::Instant> = None;
 
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(err) => {
+                let should_log =
+                    last_accept_err_log.is_none_or(|ts| ts.elapsed() >= Duration::from_secs(10));
+                if should_log {
+                    eprintln!("[tachyon] panel accept error: {err}");
+                    last_accept_err_log = Some(std::time::Instant::now());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
         };
         let Ok(permit) = Arc::clone(&conn_sem).acquire_owned().await else {
             continue;

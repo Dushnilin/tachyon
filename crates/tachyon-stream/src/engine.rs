@@ -437,9 +437,17 @@ impl StreamEngine {
                         if active_readers > 0 {
                             continue;
                         }
+                        let resolving_meta = rt.meta.read().await.is_none();
                         let last = rt.last_activity_unix.load(Ordering::Relaxed);
                         let idle_secs = now.saturating_sub(last);
-                        if idle_secs >= timeout || (mem_tight && idle_secs >= 10) {
+                        let effective_timeout = if resolving_meta {
+                            timeout.max(60)
+                        } else {
+                            timeout
+                        };
+                        if idle_secs >= effective_timeout
+                            || (!resolving_meta && mem_tight && idle_secs >= 10)
+                        {
                             eng.stop_swarm(&rt).await;
                         }
                     } else if active_readers == 0
@@ -630,7 +638,7 @@ impl StreamEngine {
             trackers = mag.trackers;
             derived_name = mag.name;
             (mag.hash_hex, mag.info_hash)
-        } else if trimmed_link.starts_with("http://") {
+        } else if trimmed_link.starts_with("http://") || trimmed_link.starts_with("https://") {
             let direct_bypass = self.settings.read().await.direct_bypass;
             let bytes = fetch_http_bytes(trimmed_link, direct_bypass).await?;
             let meta = parse_torrent_bytes(&bytes)?;
@@ -979,8 +987,12 @@ impl StreamEngine {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
-                if trackers.is_empty() && s.enable_dht {
-                    trackers.extend(DEFAULT_PUBLIC_UDP_TRACKERS.iter().map(|&t| t.to_string()));
+                if s.enable_dht {
+                    for &pub_tr in DEFAULT_PUBLIC_UDP_TRACKERS {
+                        if !trackers.iter().any(|t| t == pub_tr) {
+                            trackers.push(pub_tr.to_string());
+                        }
+                    }
                 }
                 let downloaded = rt
                     .storage
@@ -1008,11 +1020,18 @@ impl StreamEngine {
                         if let Ok(found) =
                             announce_tracker(&tr, &ih, &pid, port, downloaded, left, bypass).await
                         {
-                            let mut g = rt_tr.known_peers.lock().unwrap_or_else(|e| e.into_inner());
-                            for p in found {
-                                if g.len() < 512 {
-                                    g.insert(p);
+                            let mut added = false;
+                            {
+                                let mut g =
+                                    rt_tr.known_peers.lock().unwrap_or_else(|e| e.into_inner());
+                                for p in found {
+                                    if g.len() < 512 && g.insert(p) {
+                                        added = true;
+                                    }
                                 }
+                            }
+                            if added {
+                                rt_tr.touch();
                             }
                         }
                     });
@@ -1259,34 +1278,66 @@ impl StreamEngine {
 }
 
 async fn fetch_http_bytes(url: &str, direct_bypass: bool) -> Result<Vec<u8>> {
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or_else(|| anyhow::anyhow!("unsupported http url"))?;
-    let (host_port, path) = match rest.split_once('/') {
-        Some((hp, p)) => (hp, format!("/{p}")),
-        None => (rest, "/".to_string()),
-    };
-    let target = if host_port.contains(':') {
-        host_port.to_string()
-    } else {
-        format!("{host_port}:80")
-    };
-    let mut stream =
-        connect_tcp_host_marked(&target, direct_bypass, Duration::from_secs(5)).await?;
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: tachyon-stream/0.1\r\nConnection: close\r\n\r\n"
-    );
-    tokio::time::timeout(Duration::from_secs(4), stream.write_all(req.as_bytes())).await??;
-    let mut raw = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(8), stream.read_to_end(&mut raw)).await?;
-    let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        bail!("invalid http response for .torrent fetch");
-    };
-    let head = String::from_utf8_lossy(&raw[..pos]);
-    if !head.lines().next().unwrap_or("").contains("200") {
-        bail!("http fetch failed: {}", head.lines().next().unwrap_or(""));
+    let mut current_url = url.to_string();
+    for _redirect in 0..4u8 {
+        if current_url.starts_with("https://") {
+            return crate::tracker::fetch_url_via_curl(&current_url, 10).await;
+        }
+        let rest = current_url
+            .strip_prefix("http://")
+            .ok_or_else(|| anyhow::anyhow!("unsupported http url"))?;
+        let (host_port, path) = match rest.split_once('/') {
+            Some((hp, p)) => (hp, format!("/{p}")),
+            None => (rest, "/".to_string()),
+        };
+        let target = if host_port.contains(':') {
+            host_port.to_string()
+        } else {
+            format!("{host_port}:80")
+        };
+        let mut stream =
+            connect_tcp_host_marked(&target, direct_bypass, Duration::from_secs(5)).await?;
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: tachyon-stream/0.1\r\nConnection: close\r\n\r\n"
+        );
+        tokio::time::timeout(Duration::from_secs(4), stream.write_all(req.as_bytes())).await??;
+        let mut raw = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(8), stream.read_to_end(&mut raw)).await?;
+        let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+            bail!("invalid http response for .torrent fetch");
+        };
+        let head = String::from_utf8_lossy(&raw[..pos]);
+        let status_code = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(0);
+        if matches!(status_code, 301 | 302 | 303 | 307 | 308)
+            && let Some(loc) = crate::tracker::extract_http_header_value(&head, "location")
+        {
+            if loc.starts_with("http://") || loc.starts_with("https://") {
+                current_url = loc.to_string();
+            } else if loc.starts_with('/') {
+                current_url = format!("http://{host_port}{loc}");
+            } else {
+                bail!("unsupported relative redirect for .torrent fetch: {loc}");
+            }
+            continue;
+        }
+        if status_code != 200 {
+            bail!("http fetch failed: {}", head.lines().next().unwrap_or(""));
+        }
+        let raw_body = &raw[pos + 4..];
+        let is_chunked = crate::tracker::extract_http_header_value(&head, "transfer-encoding")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+        if is_chunked {
+            return crate::tracker::decode_http_chunked(raw_body)
+                .ok_or_else(|| anyhow::anyhow!("invalid chunked .torrent response"));
+        }
+        return Ok(raw_body.to_vec());
     }
-    Ok(raw[pos + 4..].to_vec())
+    bail!("too many redirects for .torrent fetch")
 }
 
 #[cfg(test)]

@@ -2193,6 +2193,8 @@ export function renderStrategyFuzzerModal(
       tls_1_2_only_or_unsupported: _('TLS 1.3 unsupported'),
       desync_unstable: _('Segmentation unstable (failed confirmation)'),
       dns_no_records_apex: _('No A/AAAA DNS records for apex'),
+      dns_parked_loopback: _('Parked domain (loopback DNS)'),
+      dns_synthetic_or_hijacked: _('DNS returned FakeIP or local address'),
       dns_unresolved: _('DNS resolution failed'),
       system_dns_failed: _('System DNS failed'),
       control_dns_failed: _('Direct DNS failed'),

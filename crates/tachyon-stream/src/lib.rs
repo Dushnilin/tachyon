@@ -16,17 +16,30 @@ pub mod tracker;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use engine::{StreamEngine, StreamSettings};
+pub use net_mark::{BYPASS_FWMARK_U32, TUN_BYPASS_FWMARK_U32, bypass_fwmark, set_bypass_fwmark};
 pub use storage::is_safe_disk_cache_path_with_mounts;
 
 pub(crate) mod net_mark {
     use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
     use anyhow::Result;
     use tokio::net::{TcpSocket, TcpStream, UdpSocket, lookup_host};
 
-    #[cfg(target_os = "linux")]
     pub const BYPASS_FWMARK_U32: u32 = 0x4000_0000;
+    pub const TUN_BYPASS_FWMARK_U32: u32 = 0x2022;
+
+    static ACTIVE_BYPASS_FWMARK: AtomicU32 = AtomicU32::new(BYPASS_FWMARK_U32);
+
+    pub fn set_bypass_fwmark(mark: u32) {
+        let effective = if mark == 0 { BYPASS_FWMARK_U32 } else { mark };
+        ACTIVE_BYPASS_FWMARK.store(effective, Ordering::Relaxed);
+    }
+
+    pub fn bypass_fwmark() -> u32 {
+        ACTIVE_BYPASS_FWMARK.load(Ordering::Relaxed)
+    }
 
     #[cfg(target_os = "linux")]
     pub fn apply_bypass_fwmark<F: std::os::fd::AsRawFd>(fd: &F) -> std::io::Result<()> {
@@ -56,7 +69,7 @@ pub(crate) mod net_mark {
             ) -> i32;
         }
 
-        let mark: u32 = BYPASS_FWMARK_U32;
+        let mark: u32 = bypass_fwmark();
         let rc = unsafe {
             setsockopt(
                 fd.as_raw_fd(),

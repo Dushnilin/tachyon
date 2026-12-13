@@ -8685,17 +8685,23 @@ async fn apply_network_stack_inner(
             if intercept_embedded_ts {
                 neutralize_standalone_tailscale_service().await;
             }
-            let torrserver_cgroup = if store.settings.torrserver_direct_enabled {
-                discover_torrserver_cgroupv2()
-            } else {
-                None
-            };
-            let ruleset = compile_nftables_ruleset_with_wan6_and_opts(
-                store,
-                wan6_cache.wan6_available,
-                &wan6_cache.wan6_prefixes,
-                &NftCompileOpts { torrserver_cgroup },
-            );
+            let store_for_compile = store.clone();
+            let wan6_available_for_compile = wan6_cache.wan6_available;
+            let wan6_prefixes_for_compile = wan6_cache.wan6_prefixes.clone();
+            let ruleset = tokio::task::spawn_blocking(move || {
+                let torrserver_cgroup = if store_for_compile.settings.torrserver_direct_enabled {
+                    discover_torrserver_cgroupv2()
+                } else {
+                    None
+                };
+                compile_nftables_ruleset_with_wan6_and_opts(
+                    &store_for_compile,
+                    wan6_available_for_compile,
+                    &wan6_prefixes_for_compile,
+                    &NftCompileOpts { torrserver_cgroup },
+                )
+            })
+            .await?;
             let applied_ipv6 = ipv6_state.is_active();
             let fakeip_v6_state_path = default_fakeip_v6_state_path();
 
@@ -8964,7 +8970,12 @@ fn parse_uci_firewall_show(raw: &str) -> FirewallSectionMap {
         let Some((lhs, rhs)) = rest.split_once('=') else {
             continue;
         };
-        let clean_rhs = rhs.trim().trim_matches('\'').trim_matches('"').to_string();
+        let tokens = parse_uci_quoted_tokens(rhs);
+        let clean_rhs = if tokens.is_empty() {
+            rhs.trim().trim_matches('\'').trim_matches('"').to_string()
+        } else {
+            tokens.join(" ")
+        };
         if let Some((sec, opt)) = lhs.split_once('.') {
             let entry = out
                 .entry(sec.to_string())
@@ -8978,6 +8989,17 @@ fn parse_uci_firewall_show(raw: &str) -> FirewallSectionMap {
         }
     }
     out
+}
+
+fn uci_space_tokens_match(actual: Option<&str>, expected: &str) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    let mut a: Vec<&str> = actual.split_whitespace().collect();
+    let mut b: Vec<&str> = expected.split_whitespace().collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
 }
 
 #[cfg(feature = "server-inbounds")]
@@ -9071,8 +9093,8 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
         let matches = existing.get(&sec_name).is_some_and(|(sec_type, opts)| {
             sec_type == "rule"
                 && opts.get("target").map(String::as_str) == Some("ACCEPT")
-                && opts.get("dest_port").map(String::as_str) == Some(port_spec.as_str())
-                && opts.get("proto").map(String::as_str) == Some(proto.as_str())
+                && uci_space_tokens_match(opts.get("dest_port").map(String::as_str), port_spec)
+                && uci_space_tokens_match(opts.get("proto").map(String::as_str), proto)
                 && opts.get("src").map(String::as_str) == Some("wan")
                 && opts.get("enabled").map(String::as_str) == Some("1")
         });
@@ -9262,7 +9284,34 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
     cmds
 }
 
+const FW4_REPEAT_SYNC_COOLDOWN_SECS: u64 = 60;
+
+fn should_skip_repeated_fw4_sync(
+    prev: &mut Option<(String, u64)>,
+    cmds_key: &str,
+    now_secs: u64,
+) -> bool {
+    if let Some((last_key, last_ts)) = prev.as_ref()
+        && last_key == cmds_key
+        && now_secs.saturating_sub(*last_ts) < FW4_REPEAT_SYNC_COOLDOWN_SECS
+    {
+        return true;
+    }
+    *prev = Some((cmds_key.to_string(), now_secs));
+    false
+}
+
+fn fw4_sync_cmds_fingerprint(cmds: &[Vec<String>]) -> String {
+    cmds.iter()
+        .map(|args| args.join("\x1f"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(crate) async fn sync_openwrt_firewall_rules(store: &RouterStoreData) {
+    use std::sync::{Mutex, OnceLock};
+    static LAST_FW4_SYNC: OnceLock<Mutex<Option<(String, u64)>>> = OnceLock::new();
+
     if cfg!(not(target_os = "linux")) || !Path::new("/etc/config/firewall").is_file() {
         return;
     }
@@ -9275,11 +9324,35 @@ pub(crate) async fn sync_openwrt_firewall_rules(store: &RouterStoreData) {
     .await
     {
         Ok(Ok(out)) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
-        _ => String::new(),
+        Ok(Ok(out)) => {
+            eprintln!(
+                "[tachyon] skip firewall sync: uci show firewall exited with {:?}",
+                out.status.code()
+            );
+            return;
+        }
+        Ok(Err(err)) => {
+            eprintln!("[tachyon] skip firewall sync: uci show firewall failed: {err}");
+            return;
+        }
+        Err(_) => {
+            eprintln!("[tachyon] skip firewall sync: uci show firewall timed out");
+            return;
+        }
     };
     let cmds = build_firewall_sync_commands(store, &uci_show);
     if cmds.is_empty() {
         return;
+    }
+    let cmds_key = fw4_sync_cmds_fingerprint(&cmds);
+    let now_secs = crate::store::unix_now_u64();
+    {
+        let lock = LAST_FW4_SYNC.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = lock.lock()
+            && should_skip_repeated_fw4_sync(&mut guard, &cmds_key, now_secs)
+        {
+            return;
+        }
     }
     for args in &cmds {
         let mut cmd = Command::new("uci");
@@ -9289,12 +9362,15 @@ pub(crate) async fn sync_openwrt_firewall_rules(store: &RouterStoreData) {
         }
         let _ = tokio::time::timeout(Duration::from_secs(3), cmd.status()).await;
     }
-    let _ = tokio::time::timeout(
-        Duration::from_secs(4),
-        Command::new("uci").args(["commit", "firewall"]).status(),
-    )
-    .await;
-    if Path::new("/etc/init.d/firewall").exists() {
+    let committed = matches!(
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            Command::new("uci").args(["commit", "firewall"]).status(),
+        )
+        .await,
+        Ok(Ok(st)) if st.success()
+    );
+    if committed && Path::new("/etc/init.d/firewall").exists() {
         let _ = tokio::time::timeout(
             Duration::from_secs(8),
             Command::new("/etc/init.d/firewall").arg("reload").status(),
@@ -14771,6 +14847,61 @@ firewall.tachyon_lan_tun.dest='tachyon'
                 .any(|c| c.iter().any(|arg| arg.contains("tachyon_tun"))),
             "clean tun zone must be idempotent: {cmds_clean:?}"
         );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_build_firewall_sync_commands_uci_list_quotes_idempotent() {
+        let mut store = RouterStoreData::default();
+        store.servers.push(crate::store::InboundServer {
+            id: "wdtt-main".to_string(),
+            enabled: true,
+            protocol: "wdtt".to_string(),
+            listen_port: 443,
+            wdtt_raw_port: 51820,
+            open_firewall_port: true,
+            ..Default::default()
+        });
+        store.servers.push(crate::store::InboundServer {
+            id: "ss-main".to_string(),
+            enabled: true,
+            protocol: "shadowsocks".to_string(),
+            listen_port: 8388,
+            open_firewall_port: true,
+            ..Default::default()
+        });
+
+        let uci_list_style = "\
+firewall.tachyon_srv_wdtt_main=rule
+firewall.tachyon_srv_wdtt_main.name='Tachyon server wdtt-main'
+firewall.tachyon_srv_wdtt_main.src='wan'
+firewall.tachyon_srv_wdtt_main.dest_port='443' '51820'
+firewall.tachyon_srv_wdtt_main.proto='udp'
+firewall.tachyon_srv_wdtt_main.target='ACCEPT'
+firewall.tachyon_srv_wdtt_main.enabled='1'
+firewall.tachyon_srv_ss_main=rule
+firewall.tachyon_srv_ss_main.name='Tachyon server ss-main'
+firewall.tachyon_srv_ss_main.src='wan'
+firewall.tachyon_srv_ss_main.dest_port='8388'
+firewall.tachyon_srv_ss_main.proto='udp' 'tcp'
+firewall.tachyon_srv_ss_main.target='ACCEPT'
+firewall.tachyon_srv_ss_main.enabled='1'
+";
+        let cmds = build_firewall_sync_commands(&store, uci_list_style);
+        assert!(
+            cmds.is_empty(),
+            "quoted UCI lists must match existing firewall rules without triggering reload: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn test_should_skip_repeated_fw4_sync_cooldown() {
+        let mut prev = None;
+        assert!(!should_skip_repeated_fw4_sync(&mut prev, "fp1", 1000));
+        assert!(should_skip_repeated_fw4_sync(&mut prev, "fp1", 1010));
+        assert!(!should_skip_repeated_fw4_sync(&mut prev, "fp2", 1012));
+        assert!(should_skip_repeated_fw4_sync(&mut prev, "fp2", 1071));
+        assert!(!should_skip_repeated_fw4_sync(&mut prev, "fp2", 1072));
     }
 
     #[test]

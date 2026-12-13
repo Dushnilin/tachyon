@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 12:06+0300\n"
-"PO-Revision-Date: 2026-12-13 12:06+0300\n"
+"POT-Creation-Date: 2026-12-13 14:25+0300\n"
+"PO-Revision-Date: 2026-12-13 14:25+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -3286,6 +3286,9 @@ msgstr "Сбой разрешения DNS или некорректный адр
 
 msgid "DNS resolvers through proxy are not captured (proxy is offline or test domain is not intercepted)."
 msgstr "DNS-резолверы через прокси не перехвачены (прокси недоступен или тестовый домен не перехватывается)."
+
+msgid "DNS returned FakeIP or local address"
+msgstr "DNS вернул FakeIP или локальный адрес"
 
 msgid "DNS routing rule"
 msgstr "Маршрутизация DNS-запросов"
@@ -8899,6 +8902,9 @@ msgstr "Родительский контроль"
 
 msgid "Parental Control Settings"
 msgstr "Настройки родительского контроля"
+
+msgid "Parked domain (loopback DNS)"
+msgstr "Припаркованный домен (loopback DNS)"
 
 msgid "Parsed records:"
 msgstr "Обработанные записи:"
