@@ -905,6 +905,8 @@ async fn send_lounge_command(
     session.command_offset = session.command_offset.saturating_add(1);
     let aid_str = session.last_event_id.to_string();
     let rid_str = rid.to_string();
+    // The bind request used RID 1; the first queued command has offset 1.
+    let offset = rid - 1;
 
     let url = format!(
         "{YT_LOUNGE_BASE}/bc/bind?device=REMOTE_CONTROL&id={}&name={}&app=youtube-desktop&mdx-version=3&loungeIdToken={}&VER=8&v=2&SID={}&AID={}&gsessionid={}&CVER=1&RID={}&auth_failure_option=send_error",
@@ -919,7 +921,7 @@ async fn send_lounge_command(
 
     let mut form: Vec<(String, String)> = vec![
         ("count".to_string(), "1".to_string()),
-        ("ofs".to_string(), "0".to_string()),
+        ("ofs".to_string(), offset.to_string()),
         ("req0__sc".to_string(), sc.to_string()),
     ];
     for (k, v) in extra {
@@ -987,6 +989,15 @@ async fn fetch_segments_cached(
     Ok(segments)
 }
 
+#[derive(Debug)]
+struct PendingSeek {
+    target: f64,
+    from: f64,
+    uuid: String,
+    started: Instant,
+    requested_position: bool,
+}
+
 #[derive(Debug, Default)]
 struct PlaybackTracker {
     video_id: String,
@@ -1001,6 +1012,8 @@ struct PlaybackTracker {
     mute_segment_end: Option<f64>,
     segments: Vec<SkipSegment>,
     skipped_uuids: HashSet<String>,
+    pending_seek: Option<PendingSeek>,
+    seek_attempts: HashMap<u64, u8>,
     last_skip_ad_at: Option<Instant>,
     ad_skip_attempts: u8,
     pending_segment_fetch: bool,
@@ -1018,6 +1031,27 @@ fn lounge_state_is_playing(st_code: &str, video_id: &str, prev_playing: bool) ->
 }
 
 impl PlaybackTracker {
+    fn confirm_seek(&mut self, position: f64) -> bool {
+        let Some(seek) = &self.pending_seek else {
+            return false;
+        };
+        let elapsed = seek.started.elapsed().as_secs_f64();
+        // A position the player could have reached without seeking is not an acknowledgement.
+        if self.ad_playing
+            || !position.is_finite()
+            || position < seek.target - 0.75
+            || position > seek.target + elapsed + 2.0
+            || position <= seek.from + elapsed + 0.5
+        {
+            return false;
+        }
+        if !seek.uuid.is_empty() {
+            self.skipped_uuids.insert(seek.uuid.clone());
+        }
+        self.pending_seek = None;
+        true
+    }
+
     fn current_pos(&self) -> f64 {
         if self.is_playing
             && let Some(sync) = self.last_sync
@@ -1318,7 +1352,7 @@ async fn handle_lounge_event(
                     v.as_f64()
                         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
                 })
-                .unwrap_or(0.0);
+                .filter(|t| t.is_finite());
             let st_code = obj
                 .get("state")
                 .and_then(|v| {
@@ -1339,18 +1373,25 @@ async fn handle_lounge_event(
                 tracker.video_id = vid.clone();
                 tracker.channel_name = channel.clone();
                 tracker.skipped_uuids.clear();
+                tracker.pending_seek = None;
+                tracker.seek_attempts.clear();
                 tracker.segments.clear();
                 tracker.mute_segment_end = None;
                 tracker.segment_fetch_retry_at = None;
                 tracker.pending_segment_fetch = !vid.is_empty();
+                tracker.base_time = 0.0;
+                tracker.last_sync = Some(Instant::now());
             } else if !channel.is_empty() {
                 tracker.channel_name = channel;
             }
-            tracker.base_time = cur_time;
-            tracker.last_sync = Some(Instant::now());
+            if let Some(t) = cur_time {
+                tracker.base_time = t;
+                tracker.last_sync = Some(Instant::now());
+            }
             tracker.is_playing = lounge_state_is_playing(&st_code, &vid, tracker.is_playing);
             tracker.ad_playing = false;
             tracker.ad_skippable = false;
+            let seek_confirmed = cur_time.is_some_and(|t| tracker.confirm_seek(t));
 
             let mut st = service_state().write().await;
             if let Some(rt) = st.runtimes.get_mut(dev_id) {
@@ -1360,6 +1401,10 @@ async fn handle_lounge_event(
                 rt.ad_playing = false;
                 if tracker.pending_segment_fetch || tracker.video_id.is_empty() {
                     rt.loaded_segments = 0;
+                }
+                if seek_confirmed {
+                    rt.skipped_segments = rt.skipped_segments.saturating_add(1);
+                    rt.last_error.clear();
                 }
                 rt.playback_state = match st_code.as_str() {
                     "1" => "playing".to_string(),
@@ -1383,16 +1428,21 @@ async fn handle_lounge_event(
                         .or_else(|| v.as_i64().map(|n| n.to_string()))
                 })
                 .unwrap_or_default();
-            if let Some(t) = cur_time {
-                tracker.base_time = t;
-            }
+            tracker.base_time = cur_time
+                .filter(|t| t.is_finite())
+                .unwrap_or_else(|| tracker.current_pos());
             tracker.last_sync = Some(Instant::now());
             tracker.is_playing =
                 lounge_state_is_playing(&st_code, &tracker.video_id, tracker.is_playing);
+            let seek_confirmed = cur_time.is_some_and(|t| tracker.confirm_seek(t));
 
             let mut st = service_state().write().await;
             if let Some(rt) = st.runtimes.get_mut(dev_id) {
                 rt.current_time_secs = tracker.base_time;
+                if seek_confirmed {
+                    rt.skipped_segments = rt.skipped_segments.saturating_add(1);
+                    rt.last_error.clear();
+                }
                 if !tracker.ad_playing {
                     rt.playback_state = match st_code.as_str() {
                         "1" => "playing".to_string(),
@@ -1517,6 +1567,21 @@ async fn process_playback_tick(
         }
     }
 
+    if let Some(seek) = &mut tracker.pending_seek {
+        if seek.started.elapsed() >= Duration::from_secs(8) {
+            tracker.pending_seek = None;
+            if let Some(rt) = service_state().write().await.runtimes.get_mut(dev_id) {
+                rt.last_error = "YouTube did not confirm the requested seek".to_string();
+            }
+        } else {
+            if !seek.requested_position && seek.started.elapsed() >= Duration::from_secs(2) {
+                seek.requested_position = true;
+                let _ = send_lounge_command(session, "getNowPlaying", &[]).await;
+            }
+            return;
+        }
+    }
+
     if !tracker.is_playing || tracker.video_id.is_empty() || tracker.segments.is_empty() {
         return;
     }
@@ -1531,20 +1596,27 @@ async fn process_playback_tick(
     ) {
         SegmentDecision::None => {}
         SegmentDecision::SeekTo(end_secs, uuid) => {
+            let attempts = tracker.seek_attempts.entry(end_secs.to_bits()).or_default();
+            if *attempts >= 2 {
+                return;
+            }
+            *attempts += 1;
             let new_time = format!("{end_secs:.2}");
-            if send_lounge_command(session, "seekTo", &[("newTime", &new_time)])
-                .await
-                .is_ok()
-            {
-                if !uuid.is_empty() {
-                    tracker.skipped_uuids.insert(uuid);
+            let started = Instant::now();
+            match send_lounge_command(session, "seekTo", &[("newTime", &new_time)]).await {
+                Ok(()) => {
+                    tracker.pending_seek = Some(PendingSeek {
+                        target: end_secs,
+                        from: pos,
+                        uuid,
+                        started,
+                        requested_position: false,
+                    });
                 }
-                tracker.base_time = end_secs;
-                tracker.last_sync = Some(Instant::now());
-                let mut st = service_state().write().await;
-                if let Some(rt) = st.runtimes.get_mut(dev_id) {
-                    rt.current_time_secs = end_secs;
-                    rt.skipped_segments = rt.skipped_segments.saturating_add(1);
+                Err(err) => {
+                    if let Some(rt) = service_state().write().await.runtimes.get_mut(dev_id) {
+                        rt.last_error = err;
+                    }
                 }
             }
         }
@@ -2750,6 +2822,26 @@ pub async fn delete_device(state: &AppState, id: &str) -> Result<Value, String> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn seek_requires_position_from_player() {
+        let mut tracker = PlaybackTracker {
+            pending_seek: Some(PendingSeek {
+                target: 133.58,
+                from: 79.1,
+                uuid: "seg-1".into(),
+                started: Instant::now(),
+                requested_position: false,
+            }),
+            ..Default::default()
+        };
+
+        assert!(!tracker.confirm_seek(80.0));
+        assert!(!tracker.confirm_seek(210.0));
+        assert!(tracker.skipped_uuids.is_empty());
+        assert!(tracker.confirm_seek(133.58));
+        assert!(tracker.skipped_uuids.contains("seg-1"));
+        assert!(!tracker.confirm_seek(133.58));
+    }
     use super::*;
 
     #[test]
