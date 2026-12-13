@@ -2733,7 +2733,7 @@ fn append_dnat_output_chains(
     let _ = writeln!(
         out,
         "    chain dnat_output {{
-        type nat hook output priority dstnat; policy accept;
+        type nat hook output priority -100; policy accept;
         ip daddr 127.0.0.0/8 return"
     );
     if let Some(fip) = fakeip_v4 {
@@ -2789,7 +2789,7 @@ fn append_dnat_output_chains(
     let _ = writeln!(
         out,
         "    chain postrouting_dnat_output {{
-        type nat hook postrouting priority srcnat; policy accept;
+        type nat hook postrouting priority 100; policy accept;
         meta nfproto ipv4 fib saddr type local oifname {lan_ifaces_literal} ip daddr {{ {dest_ips_literal} }} ct status dnat masquerade comment \"tachyon-dnat-output-snat\"
     }}"
     );
@@ -12754,9 +12754,12 @@ config interface 'wan'
         assert!(out.contains("fib daddr type local return"));
         assert!(out.contains("ct status dnat return"));
 
-        // 3. Router OUTPUT DNAT reflection avoids hitting LuCI uhttpd for FakeIP -> WAN IP:80/443
+        // 3. Router OUTPUT DNAT reflection uses numeric priority -100 (and postrouting 100) so
+        //    nftables <= 1.0.8 (OpenWrt 23.05) never rejects symbolic `dstnat` on `hook output`.
         assert!(nft.contains("chain dnat_output {"));
-        assert!(nft.contains("type nat hook output priority dstnat; policy accept;"));
+        assert!(nft.contains("type nat hook output priority -100; policy accept;"));
+        assert!(!nft.contains("priority dstnat"));
+        assert!(nft.contains("type nat hook postrouting priority 100; policy accept;"));
         assert!(nft.contains("ip daddr 127.0.0.0/8 return"));
         assert!(nft.contains("ip daddr { 192.168.1.1 } return"));
         assert!(nft.contains(
@@ -12776,6 +12779,8 @@ config interface 'wan'
         let tun_nft = compile_tun_guard_ruleset_full(&store, true, &[], &redirects, &lan_ips)
             .expect("tun guard must emit when dnat redirects exist");
         assert!(tun_nft.contains("chain dnat_output {"));
+        assert!(tun_nft.contains("type nat hook output priority -100; policy accept;"));
+        assert!(!tun_nft.contains("priority dstnat"));
         assert!(tun_nft.contains("chain postrouting_dnat_output {"));
     }
 
