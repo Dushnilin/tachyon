@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+use crate::config_gen::{DOH_IPS_V4, DOH_IPS_V6};
 use crate::net_stack::{
     BYPASS_FWMARK, CT_TPROXY_MARK_MASKED, DIRECT_PROBE_SKGID, FAKEIP_V6_ROUTES_STATE_FILE,
     FPTN_TUNNEL_BYPASS_MARK, LEGACY_TPROXY_FWMARK_MASKED, ROUTER_TPROXY_FWMARK,
@@ -101,16 +102,6 @@ const LOCAL_CIDRS_V6: &[&str] = &[
     "fc00::/7",
     "fe80::/10",
     "ff00::/8",
-];
-
-const DOH_IPS_V4: &[&str] = &["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9"];
-const DOH_IPS_V6: &[&str] = &[
-    "2606:4700:4700::1111",
-    "2606:4700:4700::1001",
-    "2001:4860:4860::8888",
-    "2001:4860:4860::8844",
-    "2620:fe::fe",
-    "2620:fe::9",
 ];
 
 const CMD_TIMEOUT: Duration = Duration::from_secs(8);
@@ -941,6 +932,44 @@ fn append_dns_redirects(
     }
 }
 
+// TProxy delivers intercepted packets via INPUT, so FORWARD cannot enforce
+// the port filters on them. Match only LAN packets already taken by TProxy,
+// before the usual LAN return. Leave router services and loopback alone.
+fn append_tproxy_input_filters(
+    out: &mut String,
+    store: &RouterStoreData,
+    lan_ifaces: &[String],
+    caps: &EntwareNetCaps,
+    webrtc: bool,
+) {
+    let dns = crate::store::effective_dns_intercept_all(store);
+    if !dns && !webrtc {
+        return;
+    }
+    let reject = if caps.has_reject { "REJECT" } else { "DROP" };
+    for lan in lan_ifaces {
+        let mut append = |policy: &str| {
+            let prefix =
+                format!("-A TACHYON_INPUT -i {lan} -m mark --mark {TPROXY_FWMARK_MASKED}{policy}");
+            if dns {
+                for proto in ["tcp", "udp"] {
+                    let _ = writeln!(out, "{prefix} -p {proto} --dport 853 -j {reject}");
+                }
+            }
+            if webrtc {
+                let _ = writeln!(out, "{prefix} -p udp -j TACHYON_WEBRTC");
+            }
+        };
+        if !store.settings.selected_policies() {
+            append("");
+        } else if let Some(scope) = &store.settings.keenetic_scope {
+            for mark in scope.bindings.values() {
+                append(&format!(" {}", policy_connection_match(*mark)));
+            }
+        }
+    }
+}
+
 fn append_filter_input_chain(
     out: &mut String,
     store: &RouterStoreData,
@@ -1159,6 +1188,31 @@ fn append_guest_forward_rules(
     }
 }
 
+fn append_webrtc_tunnel_returns(out: &mut String, keenetic: bool) {
+    if keenetic {
+        // NDM policy marks also set Tailscale's individual bits. Only
+        // standalone tunnel marks may skip the STUN port filter here.
+        for mark in [
+            "0x00200000",
+            "0x00040000",
+            TAILSCALE_DAEMON_BYPASS_MARK,
+            FPTN_TUNNEL_BYPASS_MARK,
+        ] {
+            let _ = writeln!(out, "-A TACHYON_WEBRTC -m mark --mark {mark} -j RETURN");
+        }
+    } else {
+        append_tailscale_tunnel_mark_returns(out, "TACHYON_WEBRTC", "");
+        let _ = writeln!(
+            out,
+            "-A TACHYON_WEBRTC -m mark --mark {TAILSCALE_DAEMON_BYPASS_MARK}/{TAILSCALE_DAEMON_BYPASS_MARK} -j RETURN"
+        );
+        let _ = writeln!(
+            out,
+            "-A TACHYON_WEBRTC -m mark --mark {FPTN_TUNNEL_BYPASS_MARK}/0x00ff0000 -j RETURN"
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(feature = "parental"), allow(unused_variables))]
 fn append_filter_forward_policy_rules(
@@ -1228,15 +1282,7 @@ fn append_filter_forward_policy_rules(
             "-A TACHYON_WEBRTC -m mark --mark {BYPASS_FWMARK}/{BYPASS_FWMARK} -j RETURN"
         );
         if !store.settings.selected_policies() {
-            append_tailscale_tunnel_mark_returns(out, "TACHYON_WEBRTC", "");
-            let _ = writeln!(
-                out,
-                "-A TACHYON_WEBRTC -m mark --mark {TAILSCALE_DAEMON_BYPASS_MARK}/{TAILSCALE_DAEMON_BYPASS_MARK} -j RETURN"
-            );
-            let _ = writeln!(
-                out,
-                "-A TACHYON_WEBRTC -m mark --mark {FPTN_TUNNEL_BYPASS_MARK}/0x00ff0000 -j RETURN"
-            );
+            append_webrtc_tunnel_returns(out, crate::platform::is_keenetic());
         }
         append_proto_ports_rule(
             out,
@@ -1863,6 +1909,17 @@ fn compile_tproxy_family_ruleset(
     }
 
     // TACHYON_OUTPUT (router-originated traffic)
+    let keenetic = selected || crate::platform::is_keenetic();
+    if keenetic && store.settings.route_router_traffic && caps.has_conntrack {
+        // Transparent replies to a client outside the built-in private
+        // ranges must not be routed into TProxy a second time.
+        for lan in &lan_ifaces {
+            let _ = writeln!(
+                out,
+                "-A TACHYON_OUTPUT -o {lan} -m conntrack --ctdir REPLY -j RETURN"
+            );
+        }
+    }
     for bif in &tailscale_bypass_ifaces {
         let pat = to_iptables_iface_pattern(bif);
         let _ = writeln!(out, "-A TACHYON_OUTPUT -o {pat} -j RETURN");
@@ -2061,6 +2118,9 @@ fn compile_tproxy_family_ruleset(
     }
     if webrtc_enabled {
         let _ = writeln!(out, "-F TACHYON_WEBRTC");
+    }
+    if keenetic {
+        append_tproxy_input_filters(&mut out, store, &lan_ifaces, caps, webrtc_enabled);
     }
     append_filter_input_chain(&mut out, store, &lan_ifaces, ipv6_active, dns_port);
     append_filter_forward_policy_rules(

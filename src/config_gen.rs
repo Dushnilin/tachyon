@@ -25,6 +25,30 @@ const DIRECT_DOWNLOAD_HTTP_CLIENT_TAG: &str = "tachyon-download-direct";
 pub(crate) const SOURCE_DNS_INBOUND_PORT: u16 = 1603;
 pub(crate) const EXCLUDED_DNS_INBOUND_PORT: u16 = 1604;
 
+// Keep the core and Entware's direct (FORWARD) path on the same resolver list.
+pub(crate) const DOH_IPS_V4: &[&str] = &[
+    "1.1.1.1",
+    "1.0.0.1",
+    "8.8.8.8",
+    "8.8.4.4",
+    "9.9.9.9",
+    "149.112.112.112",
+    "77.88.8.8",
+    "77.88.8.1",
+    "94.140.14.14",
+    "94.140.15.15",
+];
+pub(crate) const DOH_IPS_V6: &[&str] = &[
+    "2606:4700:4700::1111",
+    "2606:4700:4700::1001",
+    "2001:4860:4860::8888",
+    "2001:4860:4860::8844",
+    "2620:fe::fe",
+    "2620:fe::9",
+    "2a02:6b8::feed:0ff",
+    "2a02:6b8:0:1::feed:0ff",
+];
+
 pub(crate) fn has_excluded_dns_bypass(store: &RouterStoreData) -> bool {
     store.settings.fakeip_enabled
         && store
@@ -18692,29 +18716,9 @@ fn compile_core_config_with_rt_dir(
         "action": "hijack-dns"
     }));
     if store.settings.block_doh || crate::store::effective_dns_intercept_all(store) {
-        let mut doh_cidrs = vec![
-            "1.1.1.1/32",
-            "1.0.0.1/32",
-            "8.8.8.8/32",
-            "8.8.4.4/32",
-            "9.9.9.9/32",
-            "149.112.112.112/32",
-            "77.88.8.8/32",
-            "77.88.8.1/32",
-            "94.140.14.14/32",
-            "94.140.15.15/32",
-        ];
+        let mut doh_cidrs: Vec<_> = DOH_IPS_V4.iter().map(|ip| format!("{ip}/32")).collect();
         if ipv6_active {
-            doh_cidrs.extend([
-                "2606:4700:4700::1111/128",
-                "2606:4700:4700::1001/128",
-                "2001:4860:4860::8888/128",
-                "2001:4860:4860::8844/128",
-                "2620:fe::fe/128",
-                "2620:fe::9/128",
-                "2a02:6b8::feed:0ff/128",
-                "2a02:6b8:0:1::feed:0ff/128",
-            ]);
+            doh_cidrs.extend(DOH_IPS_V6.iter().map(|ip| format!("{ip}/128")));
         }
         rules.push(json!({
             "inbound": &client_intercept_inbounds,

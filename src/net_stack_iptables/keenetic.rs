@@ -928,6 +928,79 @@ mod tests {
         assert!(!matches_available("conntrack\nconnmark\nmac", true));
     }
     #[test]
+    fn all_policies_filter_tproxy_without_testing_tunnel_bits_in_ndm_marks() {
+        let mut d = sample();
+        d.settings.keenetic_policy_mode = "all".into();
+        d.settings.dns_intercept_all_mode = "on".into();
+        let mut rules = String::new();
+        append_tproxy_input_filters(
+            &mut rules,
+            &d,
+            &["br0".into()],
+            &EntwareNetCaps::full_for_preview(),
+            true,
+        );
+        assert_eq!(rules.lines().count(), 3);
+        assert!(rules.lines().all(|l| {
+            l.starts_with("-A TACHYON_INPUT -i br0 -m mark --mark 0x20000000/0x20000000 -p ")
+        }));
+        assert!(!rules.contains("connmark"));
+        rules.clear();
+        append_webrtc_tunnel_returns(&mut rules, true);
+        assert!(rules.contains("--mark 0x00200000 -j RETURN"));
+        assert!(rules.contains("--mark 0x00300000 -j RETURN"));
+        assert!(!rules.contains('/'));
+        rules.clear();
+        append_webrtc_tunnel_returns(&mut rules, false);
+        assert!(rules.contains("--mark 0x00200000/0x00200000 -j RETURN"));
+        assert!(rules.contains("--mark 0x00300000/0x00ff0000 -j RETURN"));
+    }
+
+    #[test]
+    fn tproxy_input_filters_follow_the_policy_and_leave_local_services_alone() {
+        let mut d = sample();
+        d.settings.webrtc_leak_protect_mode = "on".into();
+        d.settings.dns_intercept_all_mode = "on".into();
+        d.settings.route_router_traffic = true;
+        let (v4, v6) = compile_iptables_tproxy_ruleset(&d, true, 1053);
+        for (rules, ips) in [(v4, DOH_IPS_V4), (v6.unwrap(), DOH_IPS_V6)] {
+            let gate = "-A TACHYON_INPUT -i br0 -m mark --mark 0x20000000/0x20000000 -m conntrack --ctdir ORIGINAL -m connmark --mark 0xffffaaa/0xdfffffff";
+            let end = rules.find("-A TACHYON_INPUT -i br0 -j RETURN").unwrap();
+            for action in [
+                "-p tcp --dport 853 -j REJECT",
+                "-p udp --dport 853 -j REJECT",
+                "-p udp -j TACHYON_WEBRTC",
+            ] {
+                assert!(rules[..end].contains(&format!("{gate} {action}")));
+            }
+            assert!(!rules.contains("-A TACHYON_INPUT -p udp --dport 853"));
+            assert!(!rules.contains("0xffffaab"));
+            for ip in ips {
+                assert!(rules.contains(&format!(
+                    "-A TACHYON_POLICY_FWD -d {ip} -p tcp -m multiport --dports 443,853 -j REJECT"
+                )));
+            }
+            let reply = rules
+                .find("-A TACHYON_OUTPUT -o br0 -m conntrack --ctdir REPLY -j RETURN")
+                .unwrap();
+            assert!(reply < rules.find("-A TACHYON_OUTPUT -p tcp -j MARK").unwrap());
+        }
+        let mut caps = EntwareNetCaps::full_for_preview();
+        caps.has_reject = false;
+        caps.has_multiport = false;
+        let rules = compile_iptables_tproxy_ruleset_with_caps(&d, false, 1053, &caps).0;
+        assert!(rules.contains("0xffffaaa/0xdfffffff -p udp --dport 853 -j DROP"));
+        assert!(rules.contains("-A TACHYON_WEBRTC -p udp --dport 3478 -j DROP"));
+        d.settings.dns_intercept_all_mode = "off".into();
+        d.settings.webrtc_leak_protect_mode = "off".into();
+        d.settings.route_router_traffic = false;
+        let rules = compile_iptables_tproxy_ruleset(&d, false, 1053).0;
+        assert!(!rules.contains("-A TACHYON_INPUT -i br0 -m mark"));
+        assert!(!rules.contains("TACHYON_WEBRTC"));
+        assert!(!rules.contains("-A TACHYON_OUTPUT -o br0 -m conntrack --ctdir REPLY"));
+    }
+
+    #[test]
     fn exact_original_lan_gate_precedes_socket_fakeip_and_both_dns_redirects() {
         let mut d = sample();
         d.sections.push(crate::store::RoutingSection {
