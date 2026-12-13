@@ -245,6 +245,12 @@ fn validate_for(store: &RouterStoreData, platform: PlatformKind, fw: FirewallKin
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VerifiedRules {
+    pub fingerprint: [u8; 32],
+    pub ipv6_active: bool,
+}
+
 #[derive(Default)]
 struct Discovery {
     catalog: Vec<Policy>,
@@ -253,8 +259,7 @@ struct Discovery {
     error: Option<RciError>,
     ready: bool,
     applied: Option<Scope>,
-    applied_rules: Option<[u8; 32]>,
-    applied_ipv6: Option<bool>,
+    applied_rules: Option<VerifiedRules>,
     last_failure: bool,
 }
 static DISCOVERY: LazyLock<Mutex<Discovery>> = LazyLock::new(|| Mutex::new(Discovery::default()));
@@ -501,21 +506,13 @@ pub async fn runtime(s: &GlobalSettings) -> Result<(Scope, bool)> {
     Ok((resolve(s, &d.catalog, &disabled, &d.denied), false))
 }
 
-pub async fn applied(s: &GlobalSettings, rules: Option<[u8; 32]>) -> Result<()> {
+pub async fn applied(s: &GlobalSettings, rules: Option<VerifiedRules>) -> Result<()> {
     let mut d = DISCOVERY.lock().await;
     if s.selected_policies() {
         remember_removed(s, &[], true)?;
         d.applied = s.keenetic_scope.clone();
-        d.applied_ipv6 = Some(
-            crate::store::resolve_effective_ipv6_state(
-                s,
-                crate::store::detect_wan6_runtime_available(),
-            )
-            .is_active(),
-        );
     } else {
         d.applied = None;
-        d.applied_ipv6 = None;
         // A damaged deletion record must not prevent recovery via "all".
         if let Err(e) = std::fs::remove_file(disabled_path())
             && e.kind() != std::io::ErrorKind::NotFound
@@ -529,19 +526,17 @@ pub async fn applied(s: &GlobalSettings, rules: Option<[u8; 32]>) -> Result<()> 
 }
 
 pub async fn applied_ipv6() -> Option<bool> {
-    DISCOVERY.lock().await.applied_ipv6
+    DISCOVERY.lock().await.applied_rules.map(|r| r.ipv6_active)
 }
 
 pub async fn apply_failed() {
-    let mut d = DISCOVERY.lock().await;
-    d.last_failure = true;
-    // Keep the last known bindings for recovery, but force a fresh apply.
-    d.applied_rules = None;
+    // Keep the last verified IPv6 mode for diagnostics, but force a fresh apply.
+    DISCOVERY.lock().await.last_failure = true;
 }
 
-pub async fn applied_rules(scope: &Scope) -> Option<[u8; 32]> {
+pub async fn applied_rules(scope: &Scope) -> Option<VerifiedRules> {
     let d = DISCOVERY.lock().await;
-    if d.applied.as_ref() == Some(scope) {
+    if !d.last_failure && d.applied.as_ref() == Some(scope) {
         d.applied_rules
     } else {
         None

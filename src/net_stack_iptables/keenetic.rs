@@ -1,6 +1,6 @@
 //! Integrate with NDM-owned chains without changing or copying their rules.
 use super::*;
-use crate::keenetic_policy::{self, Scope};
+use crate::keenetic_policy::{self, Scope, VerifiedRules};
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 
@@ -410,6 +410,21 @@ enum Check<'a> {
 }
 
 impl Check<'_> {
+    // Auto mode can change while the individual tables are being committed.
+    // An IPv6 filter-only plan is distinct from both dual-stack and no IPv6.
+    fn verify_ipv6(&self, inspect: bool, dual: bool) -> Result<()> {
+        if let Self::Installed((_, v6)) = self {
+            let planned = v6
+                .as_ref()
+                .map(|rules| rules.lines().any(|l| l == "*mangle"));
+            ensure!(
+                planned == inspect.then_some(dual),
+                "Keenetic IPv6 mode changed during policy installation"
+            );
+        }
+        Ok(())
+    }
+
     fn record(&self, hash: &mut Sha256, v6: bool, table: &str, live: &str) -> Result<()> {
         if let Self::Installed((v4_rules, v6_rules)) = self {
             let script = if v6 {
@@ -455,7 +470,7 @@ async fn check_kernel(
     store: &RouterStoreData,
     stale: Option<&Scope>,
     check: Check<'_>,
-) -> Result<[u8; 32]> {
+) -> Result<VerifiedRules> {
     let verify = !matches!(check, Check::Preflight);
     let mut hash = Sha256::new();
     let s = &store.settings;
@@ -466,9 +481,11 @@ async fn check_kernel(
     let dual = state.is_active();
     let guard = state.is_leak_guard()
         || crate::store::normalize_ipv6_mode(&store.settings.ipv6_mode) == "off";
+    let inspect_ipv6 = dual || (guard && Path::new("/proc/net/ip6_tables_names").exists());
+    check.verify_ipv6(inspect_ipv6, dual)?;
     for v6 in [false, true] {
         let stem = if v6 { "ip6" } else { "ip" };
-        if v6 && !dual && (!guard || !Path::new("/proc/net/ip6_tables_names").exists()) {
+        if v6 && !inspect_ipv6 {
             continue;
         }
         let (Some(bin), Some(_)) = select_iptables_pair(v6) else {
@@ -554,7 +571,10 @@ async fn check_kernel(
             check.record(&mut hash, v6, "filter", &filter)?;
         }
     }
-    Ok(hash.finalize().into())
+    Ok(VerifiedRules {
+        fingerprint: hash.finalize().into(),
+        ipv6_active: dual,
+    })
 }
 
 fn event_path(suffix: &str) -> std::path::PathBuf {
@@ -587,8 +607,8 @@ pub(super) async fn finish_all(store: &RouterStoreData, ok: bool) -> Result<()> 
 
 async fn install(store: &RouterStoreData) -> Result<()> {
     let plan = Box::pin(apply_resolved_iptables(store)).await?;
-    let hash = check_kernel(store, None, Check::Installed(&plan)).await?;
-    keenetic_policy::applied(&store.settings, Some(hash)).await
+    let verified = check_kernel(store, None, Check::Installed(&plan)).await?;
+    keenetic_policy::applied(&store.settings, Some(verified)).await
 }
 
 // Called with the existing iptables apply lock held. Each table commit is
@@ -1118,6 +1138,24 @@ mod tests {
         assert!(ordered_dns(&format!("{DNS}\n-A PREROUTING -j NDM")));
         assert!(!ordered_dns(&format!("{DNS}\n-A PREROUTING -j NDM\n{DNS}")));
         assert!(!ordered_dns(&format!("-A PREROUTING -j NDM\n{DNS}")));
+    }
+
+    #[test]
+    fn changing_wan6_cannot_silently_skip_a_committed_family() {
+        let d = sample();
+        let (v4, v6) = compile_iptables_tproxy_ruleset(&d, true, 1053);
+        let guard = compile_iptables_v6_leak_guard_ruleset(&d, &EntwareNetCaps::full_for_preview());
+        for (plan, expected) in [(None, None), (Some(guard), Some(false)), (v6, Some(true))] {
+            let scripts = (v4.clone(), plan);
+            for (inspect, dual) in [(false, false), (true, false), (true, true)] {
+                assert_eq!(
+                    Check::Installed(&scripts)
+                        .verify_ipv6(inspect, dual)
+                        .is_ok(),
+                    expected == inspect.then_some(dual)
+                );
+            }
+        }
     }
 
     #[test]
