@@ -8929,9 +8929,31 @@ function showSubscriptionModal(section) {
       qr,
       notice,
       (() => {
-        const wanEnabled = E('input', { type: 'checkbox' });
-        wanEnabled.checked =
-          uci.get(UCI_PACKAGE, 'settings', 'server_sub_wan_enabled') === '1';
+        const callSubWanApi = async (url, method = 'GET', payload = null) => {
+          if (typeof fetch !== 'function') return null;
+          const res = await fetch(url, {
+            method,
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: payload
+              ? { 'Content-Type': 'application/json' }
+              : undefined,
+            body: payload ? JSON.stringify(payload) : undefined,
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || data.ok === false) {
+            throw new Error((data && data.error) || `HTTP ${res.status}`);
+          }
+          return data;
+        };
+        const wanEnabled = E('select', { class: 'cbi-input-select' }, [
+          E('option', { value: '0' }, _('Disabled')),
+          E('option', { value: '1' }, _('Enabled')),
+        ]);
+        wanEnabled.value =
+          uci.get(UCI_PACKAGE, 'settings', 'server_sub_wan_enabled') === '1'
+            ? '1'
+            : '0';
         const wanDomain = E('input', {
           class: 'cbi-input-text',
           type: 'text',
@@ -8974,11 +8996,12 @@ function showSubscriptionModal(section) {
             click: async () => {
               wanApplyBtn.disabled = true;
               try {
-                const res = await callJsonApi(
+                const isEnabled = wanEnabled.value === '1';
+                const res = await callSubWanApi(
                   '/api/servers/sub-wan/apply',
                   'POST',
                   {
-                    enabled: wanEnabled.checked,
+                    enabled: isEnabled,
                     domain: wanDomain.value.trim(),
                     port: Number(wanPort.value) || 8449,
                     cert_path: wanCert.value.trim(),
@@ -8986,7 +9009,7 @@ function showSubscriptionModal(section) {
                   },
                 );
                 if (res && res.ok) {
-                  wanStatus.textContent = wanEnabled.checked
+                  wanStatus.textContent = isEnabled
                     ? `${_('Isolated WAN HTTPS subscription listener applied')}: ${res.sub_wan?.wan_url || ''}`
                     : _('WAN HTTPS subscription listener disabled.');
                 } else {
@@ -9002,24 +9025,31 @@ function showSubscriptionModal(section) {
           },
           _('Apply WAN HTTPS listener'),
         );
-        void callJsonApi('/api/servers/sub-wan/status', 'GET')
-          .then((res) => {
-            if (!res || !res.sub_wan) return;
-            const sw = res.sub_wan;
-            wanEnabled.checked = Boolean(sw.enabled);
-            if (sw.domain) wanDomain.value = sw.domain;
-            if (sw.port) wanPort.value = String(sw.port);
-            if (sw.cert_path) wanCert.value = sw.cert_path;
-            if (sw.key_path) wanKey.value = sw.key_path;
-            if (Array.isArray(sw.issues) && sw.issues.length) {
-              wanStatus.textContent = `${_('Preflight')}: ${sw.issues.join('; ')}`;
-            } else if (sw.enabled) {
-              wanStatus.textContent = `${_('Active')}: ${sw.wan_url || ''}`;
-            } else {
-              wanStatus.textContent = _('Preflight OK (currently disabled)');
-            }
-          })
-          .catch(() => {});
+        if (
+          typeof window !== 'undefined' &&
+          window.location &&
+          window.location.origin &&
+          typeof fetch === 'function'
+        ) {
+          void callSubWanApi('/api/servers/sub-wan/status', 'GET')
+            .then((res) => {
+              if (!res || !res.sub_wan) return;
+              const sw = res.sub_wan;
+              wanEnabled.value = sw.enabled ? '1' : '0';
+              if (sw.domain) wanDomain.value = sw.domain;
+              if (sw.port) wanPort.value = String(sw.port);
+              if (sw.cert_path) wanCert.value = sw.cert_path;
+              if (sw.key_path) wanKey.value = sw.key_path;
+              if (Array.isArray(sw.issues) && sw.issues.length) {
+                wanStatus.textContent = `${_('Preflight')}: ${sw.issues.join('; ')}`;
+              } else if (sw.enabled) {
+                wanStatus.textContent = `${_('Active')}: ${sw.wan_url || ''}`;
+              } else {
+                wanStatus.textContent = _('Preflight OK (currently disabled)');
+              }
+            })
+            .catch(() => {});
+        }
         return E(
           'details',
           {

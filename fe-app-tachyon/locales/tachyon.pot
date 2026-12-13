@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 14:10+0300\n"
-"PO-Revision-Date: 2026-12-13 14:10+0300\n"
+"POT-Creation-Date: 2026-12-13 14:31+0300\n"
+"PO-Revision-Date: 2026-12-13 14:31+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -548,7 +548,7 @@ msgstr ""
 #: src/views/parental.ts:520
 #: src/views/parental.ts:526
 #: src/views/server.ts:3969
-#: src/views/server.ts:9013
+#: src/views/server.ts:9046
 msgid "Active"
 msgstr ""
 
@@ -594,8 +594,8 @@ msgstr ""
 msgid "Active Check"
 msgstr ""
 
-#: src/views/balancers.ts:1186
-#: src/views/balancers.ts:1237
+#: src/views/balancers.ts:1188
+#: src/views/balancers.ts:1239
 msgid "Active Check Interval"
 msgstr ""
 
@@ -1588,7 +1588,7 @@ msgstr ""
 msgid "Apply TUN MTU"
 msgstr ""
 
-#: src/views/server.ts:8999
+#: src/views/server.ts:9026
 msgid "Apply WAN HTTPS listener"
 msgstr ""
 
@@ -2716,7 +2716,7 @@ msgstr ""
 #: src/views/dns_speed_test.ts:355
 #: src/views/outbounds.ts:2303
 #: src/views/section.ts:12655
-#: src/views/server.ts:9065
+#: src/views/server.ts:9099
 #: src/views/settings.ts:1279
 #: src/views/settings.ts:1752
 #: src/views/settings.ts:1803
@@ -2878,11 +2878,11 @@ msgstr ""
 msgid "Check IPv6/DNS"
 msgstr ""
 
-#: src/views/balancers.ts:1158
+#: src/views/balancers.ts:1160
 msgid "Check Interval"
 msgstr ""
 
-#: src/views/balancers.ts:1169
+#: src/views/balancers.ts:1171
 msgid "Check Interval Randomization (Jitter)"
 msgstr ""
 
@@ -2890,7 +2890,7 @@ msgstr ""
 msgid "Check Services"
 msgstr ""
 
-#: src/views/balancers.ts:1244
+#: src/views/balancers.ts:1246
 msgid "Check Timeout"
 msgstr ""
 
@@ -3533,7 +3533,7 @@ msgstr ""
 msgid "Close active TCP/UDP sessions routed through the previous node when priority failover switches to another server so traffic immediately moves to the active route instead of staying on a stalled connection."
 msgstr ""
 
-#: src/views/balancers.ts:1363
+#: src/views/balancers.ts:1365
 #: src/views/section.ts:5471
 msgid "Close active TCP/UDP sessions routed through the previous node when the balancer switches to a new server so traffic immediately moves to the new route instead of staying on the old or stalled connection."
 msgstr ""
@@ -3880,7 +3880,7 @@ msgstr ""
 #: src/tachyon/studioDeck.ts:3930
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1709
 #: src/views/server.ts:8898
-#: src/views/server.ts:9090
+#: src/views/server.ts:9124
 msgid "Configure subscription"
 msgstr ""
 
@@ -5575,12 +5575,13 @@ msgstr ""
 #: src/views/section.ts:14888
 #: src/views/server.ts:3974
 #: src/views/server.ts:8730
+#: src/views/server.ts:8950
 #: src/views/settings.ts:10064
 msgid "Disabled"
 msgstr ""
 
-#: src/views/balancers.ts:1176
-#: src/views/balancers.ts:1177
+#: src/views/balancers.ts:1178
+#: src/views/balancers.ts:1179
 #: src/views/outbounds.ts:4763
 #: src/views/outbounds.ts:4764
 msgid "Disabled (Exact interval)"
@@ -5594,7 +5595,7 @@ msgstr ""
 msgid "Disabled (click to enable)"
 msgstr ""
 
-#: src/views/balancers.ts:1192
+#: src/views/balancers.ts:1194
 msgid "Disabled (e.g. 10s)"
 msgstr ""
 
@@ -5972,7 +5973,7 @@ msgstr ""
 msgid "Duplicates"
 msgstr ""
 
-#: src/views/balancers.ts:1159
+#: src/views/balancers.ts:1161
 msgid "Duration format like 1m, 3m, 30s."
 msgstr ""
 
@@ -6209,7 +6210,7 @@ msgstr ""
 msgid "Enable built-in DNS resolver for domains handled by this section"
 msgstr ""
 
-#: src/views/server.ts:9038
+#: src/views/server.ts:9072
 msgid "Enable isolated WAN HTTPS publication"
 msgstr ""
 
@@ -6238,6 +6239,7 @@ msgstr ""
 #: src/views/section.ts:14887
 #: src/views/section.ts:2449
 #: src/views/section.ts:4845
+#: src/views/server.ts:8951
 msgid "Enabled"
 msgstr ""
 
@@ -6808,7 +6810,7 @@ msgstr ""
 msgid "External (WAN)"
 msgstr ""
 
-#: src/views/server.ts:9040
+#: src/views/server.ts:9074
 msgid "External domain"
 msgstr ""
 
@@ -7731,7 +7733,7 @@ msgid "Faster node in the same tier"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:4491
-#: src/views/balancers.ts:1289
+#: src/views/balancers.ts:1291
 #: src/views/section.ts:5994
 msgid "Faster server search interval"
 msgstr ""
@@ -8381,7 +8383,7 @@ msgstr ""
 msgid "HTTP response"
 msgstr ""
 
-#: src/views/balancers.ts:1149
+#: src/views/balancers.ts:1151
 msgid "HTTP status codes must be integers between 100 and 599"
 msgstr ""
 
@@ -8401,7 +8403,7 @@ msgstr ""
 msgid "HTTPS Forward Proxy (PAC)"
 msgstr ""
 
-#: src/views/server.ts:9041
+#: src/views/server.ts:9075
 msgid "HTTPS port"
 msgstr ""
 
@@ -8995,7 +8997,7 @@ msgstr ""
 msgid "Idle Session Timeout"
 msgstr ""
 
-#: src/views/balancers.ts:1228
+#: src/views/balancers.ts:1230
 msgid "Idle Timeout"
 msgstr ""
 
@@ -9502,7 +9504,7 @@ msgstr ""
 msgid "Interface language"
 msgstr ""
 
-#: src/views/balancers.ts:1362
+#: src/views/balancers.ts:1364
 msgid "Interrupt Existing Connections on Switch"
 msgstr ""
 
@@ -10074,7 +10076,7 @@ msgstr ""
 msgid "Isolate Local LAN"
 msgstr ""
 
-#: src/views/server.ts:8986
+#: src/views/server.ts:9013
 msgid "Isolated WAN HTTPS subscription listener applied"
 msgstr ""
 
@@ -10375,7 +10377,7 @@ msgstr ""
 msgid "Latency Measurement Mode"
 msgstr ""
 
-#: src/views/balancers.ts:1214
+#: src/views/balancers.ts:1216
 msgid "Latency Tolerance (ms)"
 msgstr ""
 
@@ -11262,7 +11264,7 @@ msgstr ""
 msgid "Minimum latency difference in milliseconds that triggers switching to a faster server."
 msgstr ""
 
-#: src/views/balancers.ts:1215
+#: src/views/balancers.ts:1217
 msgid "Minimum latency difference in ms required to switch servers. In strict Priority mode without switching to a faster node in the same tier, latency tolerance is not applied."
 msgstr ""
 
@@ -12579,7 +12581,7 @@ msgstr ""
 msgid "OpenVPN configuration loaded successfully!"
 msgstr ""
 
-#: src/views/server.ts:9029
+#: src/views/server.ts:9063
 msgid "OpenWrt WAN HTTPS Publication (isolated uHTTPd + fw4)"
 msgstr ""
 
@@ -12674,7 +12676,7 @@ msgstr ""
 msgid "Optional expression using condition IDs and AND / OR / NOT / parentheses, e.g. (baned_domains AND my_devices) AND NOT whitelist."
 msgstr ""
 
-#: src/views/balancers.ts:1187
+#: src/views/balancers.ts:1189
 msgid "Optional fast background health check interval for the currently active server ONLY (e.g. 10s or 15s). Triggers an immediate failover check if the active server stops responding, without pinging the entire pool every few seconds."
 msgstr ""
 
@@ -13259,7 +13261,7 @@ msgstr ""
 msgid "Periodic probe"
 msgstr ""
 
-#: src/views/balancers.ts:1277
+#: src/views/balancers.ts:1279
 #: src/views/section.ts:5984
 msgid "Periodically check the current level and switch to a faster server even when the current one works."
 msgstr ""
@@ -13293,11 +13295,11 @@ msgstr ""
 msgid "Phone"
 msgstr ""
 
-#: src/views/balancers.ts:1276
+#: src/views/balancers.ts:1278
 msgid "Pick Fastest Server Within Active Tier"
 msgstr ""
 
-#: src/views/balancers.ts:1264
+#: src/views/balancers.ts:1266
 msgid "Pick the fastest server of the tier instead of the first working one. On by default - the first node in the filter order is not necessarily the quickest."
 msgstr ""
 
@@ -13643,11 +13645,11 @@ msgstr ""
 msgid "Prefix text"
 msgstr ""
 
-#: src/views/server.ts:9011
+#: src/views/server.ts:9044
 msgid "Preflight"
 msgstr ""
 
-#: src/views/server.ts:9015
+#: src/views/server.ts:9048
 msgid "Preflight OK (currently disabled)"
 msgstr ""
 
@@ -13655,7 +13657,7 @@ msgstr ""
 msgid "Preflight route conflicts"
 msgstr ""
 
-#: src/views/server.ts:8990
+#: src/views/server.ts:9017
 msgid "Preflight validation failed"
 msgstr ""
 
@@ -14147,7 +14149,7 @@ msgstr ""
 msgid "Public host"
 msgstr ""
 
-#: src/views/server.ts:9034
+#: src/views/server.ts:9068
 msgid "Publishes ONLY /sub/<token> over HTTPS on a separate isolated uHTTPd listener and targeted fw4 port rule. Panel, API, and ubus remain blocked from WAN."
 msgstr ""
 
@@ -14381,7 +14383,7 @@ msgstr ""
 msgid "RandomTrailers (AWG 3.1)"
 msgstr ""
 
-#: src/views/balancers.ts:1170
+#: src/views/balancers.ts:1172
 msgid "Randomize the URLTest interval across groups and reboots (e.g. 15%, 25%, or 30s) to avoid synchronized periodic probe bursts."
 msgstr ""
 
@@ -14578,7 +14580,7 @@ msgstr ""
 msgid "Recovery"
 msgstr ""
 
-#: src/views/balancers.ts:1253
+#: src/views/balancers.ts:1255
 msgid "Recovery Check Interval"
 msgstr ""
 
@@ -16287,7 +16289,7 @@ msgid "Select the WAN interfaces to be monitored"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:4481
-#: src/views/balancers.ts:1263
+#: src/views/balancers.ts:1265
 #: src/views/section.ts:5972
 msgid "Select the fastest node"
 msgstr ""
@@ -17273,7 +17275,7 @@ msgstr ""
 msgid "Specify a website domain (e.g. youtube.com, discord.com, chatgpt.com) to automatically load its favicon.ico on the Dashboard, or leave empty for automatic detection."
 msgstr ""
 
-#: src/views/balancers.ts:1144
+#: src/views/balancers.ts:1146
 msgid "Specify at least one HTTP status code (100-599)"
 msgstr ""
 
@@ -18414,7 +18416,7 @@ msgstr ""
 msgid "TLS certificate error"
 msgstr ""
 
-#: src/views/server.ts:9043
+#: src/views/server.ts:9077
 msgid "TLS certificate path (PEM)"
 msgstr ""
 
@@ -18422,7 +18424,7 @@ msgstr ""
 msgid "TLS error"
 msgstr ""
 
-#: src/views/server.ts:9044
+#: src/views/server.ts:9078
 msgid "TLS private key path (PEM)"
 msgstr ""
 
@@ -19687,7 +19689,7 @@ msgstr ""
 msgid "URL must not contain spaces or control characters"
 msgstr ""
 
-#: src/views/balancers.ts:1137
+#: src/views/balancers.ts:1139
 msgid "URL must start with http:// or https://"
 msgstr ""
 
@@ -20295,7 +20297,7 @@ msgstr ""
 msgid "Use duration format like 10s, 1m or 2m30s"
 msgstr ""
 
-#: src/views/balancers.ts:1290
+#: src/views/balancers.ts:1292
 #: src/views/outbounds.ts:4742
 #: src/views/section.ts:4877
 #: src/views/section.ts:5418
@@ -20684,7 +20686,7 @@ msgstr ""
 msgid "WAN Failover Probe Hosts"
 msgstr ""
 
-#: src/views/server.ts:8987
+#: src/views/server.ts:9014
 msgid "WAN HTTPS subscription listener disabled."
 msgstr ""
 
@@ -21960,16 +21962,16 @@ msgstr ""
 msgid "±15% (Recommended — spreads auto-update load)"
 msgstr ""
 
-#: src/views/balancers.ts:1178
+#: src/views/balancers.ts:1180
 msgid "±15% (Recommended — spreads probe intervals)"
 msgstr ""
 
-#: src/views/balancers.ts:1179
+#: src/views/balancers.ts:1181
 #: src/views/outbounds.ts:4766
 msgid "±25% (Medium randomization)"
 msgstr ""
 
-#: src/views/balancers.ts:1180
+#: src/views/balancers.ts:1182
 #: src/views/outbounds.ts:4767
 msgid "±40% (High randomization)"
 msgstr ""
