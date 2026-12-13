@@ -5348,8 +5348,11 @@ fn build_capabilities_json_from_parts(
     let installed = i32::from(tachyon_core_binary_installed());
     let ext_tailscaled_running =
         embedded_tailscale && sys_info::find_running_process_by_name("tailscaled").is_some();
+    let keenetic_policies = crate::platform::is_keenetic()
+        && crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
     json!({
-        "keenetic_policies": crate::platform::is_keenetic() && crate::platform::firewall_kind()==crate::platform::FirewallKind::Iptables,
+        "keenetic_policies": keenetic_policies,
+        "keenetic_ebpf_supported": keenetic_policies.then(|| crate::net_stack::probe_ebpf_tc_support().supported),
         "tachyon_core_installed": installed,
         "tachyon_core_fptn": 0,
         "tachyon_core_tailscale": 1,

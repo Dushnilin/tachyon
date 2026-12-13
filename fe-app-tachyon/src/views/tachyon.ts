@@ -1487,6 +1487,7 @@ const EntryPoint = {
     const updateUiCapabilities = function (data) {
       uiCapabilities.loaded = true;
       uiCapabilities.keeneticPolicies = data?.keenetic_policies === true;
+      uiCapabilities.keeneticEbpfSupported = data?.keenetic_ebpf_supported;
       uiCapabilities.tachyonCoreTailscale =
         typeof data?.tachyon_core_tailscale === 'undefined'
           ? true
@@ -1587,6 +1588,9 @@ const EntryPoint = {
             : null;
 
         return updateUiCapabilities({
+          keenetic_policies: serverCapabilities?.data?.keenetic_policies,
+          keenetic_ebpf_supported:
+            serverCapabilities?.data?.keenetic_ebpf_supported,
           tachyon_core_tailscale:
             !serverCapabilities?.success ||
             typeof serverCapabilities.data?.tachyon_core_tailscale ===

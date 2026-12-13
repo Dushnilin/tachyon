@@ -1365,12 +1365,15 @@ export namespace Tachyon {
   }
 
   export interface GetServerCapabilities {
+    keenetic_policies?: boolean;
+    keenetic_ebpf_supported?: boolean | null;
     tachyon_core_tailscale: 0 | 1;
     tachyon_core_cert_pin?: 0 | 1;
   }
 
   export interface GetUiCapabilities {
     keenetic_policies?: boolean;
+    keenetic_ebpf_supported?: boolean | null;
     tachyon_core_fptn?: 0 | 1;
     tachyon_core_tailscale: 0 | 1;
     tachyon_core_cert_pin?: 0 | 1;

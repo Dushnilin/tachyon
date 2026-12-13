@@ -4149,7 +4149,7 @@ function preserveHiddenTabOptions(section) {
   }
 }
 
-function createKeeneticPoliciesOption(section, capabilities) {
+function createKeeneticPoliciesOption(section, capabilities, proxy, dns) {
   const option = section.taboption(
     'network',
     form.Value,
@@ -4171,6 +4171,67 @@ function createKeeneticPoliciesOption(section, capabilities) {
   };
   option.checkDepends = () => Boolean(capabilities?.keeneticPolicies);
   let editor;
+  const controls = {};
+  const policyHint = _tr(
+    'Для выбранных политик укажите TProxy и режим DNS redirect.',
+    'Selected policies require TProxy and DNS redirect.',
+  );
+  const kernelHint = _tr(
+    'Ядро роутера не поддерживает eBPF TC.',
+    'The router kernel does not support eBPF TC.',
+  );
+  function restriction(key, value, selected) {
+    if (
+      key === 'proxy_mode' &&
+      value === 'ebpf' &&
+      capabilities.keeneticEbpfSupported === false
+    )
+      return kernelHint;
+    if (selected && value !== (key === 'proxy_mode' ? 'tproxy' : 'redirect'))
+      return policyHint;
+    return '';
+  }
+  // LuCI may render the three widgets in any order, before mounting the map.
+  // Keep the user's current values visible and never change them implicitly.
+  function updateModes(selected) {
+    for (const [key, control] of Object.entries(controls)) {
+      for (const choice of control.options) {
+        const reason = restriction(key, choice.value, selected);
+        choice.disabled = Boolean(reason);
+        choice.title = reason;
+      }
+    }
+  }
+  for (const field of [proxy, dns]) {
+    if (!field) continue;
+    const render = field.renderWidget;
+    field.renderWidget = function (id, ...args) {
+      const node = render.call(this, id, ...args);
+      if (!option.checkDepends()) return node;
+      const select = node.querySelector('select');
+      if (!select) return node;
+      controls[field.option] = select;
+      if (field === proxy) {
+        this.description = _tr(
+          'На Keenetic режим TProxy использует iptables. Для выбора отдельных политик нужен TProxy.',
+          'Keenetic uses iptables for TProxy. Selecting individual policies requires TProxy.',
+        );
+        const tproxy = [...select.options].find(
+          (item) => item.value === 'tproxy',
+        );
+        if (tproxy) tproxy.textContent = 'TProxy + iptables';
+        if (capabilities.keeneticEbpfSupported === false)
+          node.appendChild(
+            E('div', { class: 'cbi-value-description' }, kernelHint),
+          );
+      }
+      updateModes(
+        (editor?.mode.value ??
+          uci.get(UCI_PACKAGE, id, 'keenetic_policy_mode')) === 'selected',
+      );
+      return node;
+    };
+  }
   option.renderWidget = function (id) {
     if (!option.checkDepends()) return E('span');
     const storedIds = () => {
@@ -4366,14 +4427,21 @@ function createKeeneticPoliciesOption(section, capabilities) {
     }
     const change = () => {
       panel.hidden = mode.value === 'all';
+      updateModes(!panel.hidden);
       if (!panel.hidden) void read(false);
     };
     refresh.addEventListener('click', () => read(true));
     mode.addEventListener('change', change);
     change();
     editor = {
+      mode,
       save() {
         const selected = mode.value === 'selected';
+        for (const key of ['proxy_mode', 'entware_dns_mode']) {
+          const value = controls[key]?.value || uci.get(UCI_PACKAGE, id, key);
+          const reason = value && restriction(key, value, selected);
+          if (reason) throw new TypeError(reason);
+        }
         if (selected) {
           if (!ready) throw new TypeError(status.textContent || unavailable);
           if (!chosen.size) throw new TypeError(selectOne);
@@ -4394,6 +4462,7 @@ function createKeeneticPoliciesOption(section, capabilities) {
         }
       },
     };
+    panel.appendChild(E('div', { class: 'cbi-value-description' }, policyHint));
     return E('div', {}, [mode, panel]);
   };
   option.parse = async function () {
@@ -5059,6 +5128,7 @@ function createSettingsContent(section, capabilities) {
     ),
   );
   o.default = 'redirect';
+  const entwareDnsMode = o;
   o.rmempty = false;
   o.retain = true;
   o.checkDepends = function () {
@@ -5717,6 +5787,7 @@ function createSettingsContent(section, capabilities) {
     ),
   );
   o.default = 'tproxy';
+  const proxyMode = o;
   o.rmempty = false;
   guardFailClosedChange(
     o,
@@ -6203,7 +6274,12 @@ function createSettingsContent(section, capabilities) {
     return true;
   };
 
-  createKeeneticPoliciesOption(section, capabilities);
+  createKeeneticPoliciesOption(
+    section,
+    capabilities,
+    proxyMode,
+    entwareDnsMode,
+  );
 
   const excludedIpsOpt = section.taboption(
     'network',
