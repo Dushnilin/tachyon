@@ -135,14 +135,16 @@ function loadView(fileName, overrides = {}, extraExports = []) {
   const formMock = overrides.form || createFormMock();
   const sandbox = {
     _: (s) => s,
-    E: () => ({
-      style: {},
-      classList: { add() {}, remove() {} },
-      querySelector: () => null,
-      querySelectorAll: () => [],
-      appendChild: () => {},
-      addEventListener: () => {},
-    }),
+    E:
+      overrides.E ||
+      (() => ({
+        style: {},
+        classList: { add() {}, remove() {} },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        appendChild: () => {},
+        addEventListener: () => {},
+      })),
     L: {
       toArray: (v) =>
         Array.isArray(v)
@@ -190,6 +192,7 @@ function loadView(fileName, overrides = {}, extraExports = []) {
     },
     document: {
       createElement: () => ({ style: {}, classList: { add() {} } }),
+      getElementById: () => null,
       querySelector: () => null,
       querySelectorAll: () => [],
     },
@@ -402,6 +405,144 @@ describe('UI bugfix regressions (#643, #651, #652, #653)', () => {
     extra.captureInitialConditionRefs('sec1');
     extra.syncLinkedConditionOption('sec1', 'community_lists', null);
     expect(uci.get('tachyon', 'cond1', 'community_lists')).toBeNull();
+  });
+
+  it('#804: renders live _condition_logic_preview for >=1 condition with synchronously updated contents on condition_refs.onchange and protects 1->other pool switch', () => {
+    const makeDomEl = (tag, attrs = {}, children = []) => {
+      const node = {
+        tag,
+        attrs,
+        style: {},
+        children: [],
+        textContent: '',
+        set innerHTML(val) {
+          if (val === '') {
+            this.children = [];
+            this.textContent = '';
+          }
+        },
+        appendChild(ch) {
+          this.children.push(ch);
+          return ch;
+        },
+        closest: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+      };
+      const items = Array.isArray(children) ? children : [children];
+      items.forEach((item) => {
+        if (item == null) return;
+        if (typeof item === 'string') node.children.push(item);
+        else node.children.push(item);
+      });
+      return node;
+    };
+    const flattenText = (node) => {
+      if (node == null) return '';
+      if (typeof node === 'string') return node;
+      return (
+        (node.textContent || '') +
+        (node.children || []).map(flattenText).join(' ')
+      );
+    };
+
+    const uci = createMockUci({
+      sec1: {
+        '.type': 'section',
+        action: 'proxy',
+        condition_refs: ['cond_ai'],
+        community_lists: ['openai', 'anthropic', 'google_ai'],
+      },
+      cond_ai: {
+        '.type': 'condition',
+        name: 'AI & Cloud Services',
+        condition_type: 'atomic',
+        community_lists: ['openai', 'anthropic', 'google_ai'],
+      },
+      cond_custom: {
+        '.type': 'condition',
+        name: 'Custom Domains',
+        condition_type: 'atomic',
+        user_domains: ['custom.example'],
+      },
+    });
+
+    const { extra: secExtra, formMock: secForm } = loadView(
+      'section.ts',
+      {
+        uci,
+        E: makeDomEl,
+        main: {
+          DOMAIN_LIST_OPTIONS: {
+            openai: 'OpenAI',
+            anthropic: 'Anthropic',
+            google_ai: 'Google AI',
+          },
+        },
+      },
+      ['createSectionContent', 'captureInitialConditionRefs'],
+    );
+    const modalSec = {
+      map: { data: {} },
+      children: secForm.createdOptions,
+      tab: () => {},
+      option: secForm.GridSection.prototype.option,
+      taboption: function (_tab, Cls, name, title, desc) {
+        const opt = this.option(Cls, name, title, desc);
+        opt.section = modalSec;
+        return opt;
+      },
+    };
+    secExtra.createSectionContent(modalSec);
+
+    const condRefsOpt = secForm.createdOptions.find(
+      (o) => o.option === 'condition_refs',
+    );
+    const condOpOpt = secForm.createdOptions.find(
+      (o) => o.option === 'condition_operator',
+    );
+    const previewOpt = secForm.createdOptions.find(
+      (o) => o.option === '_condition_logic_preview',
+    );
+    const commOpt = secForm.createdOptions.find(
+      (o) => o.option === 'community_lists',
+    );
+
+    expect(condOpOpt.default).toBe('or');
+    expect(condOpOpt.rmempty).toBe(false);
+
+    let liveRefs = ['cond_ai'];
+    condRefsOpt.formvalue = () => liveRefs;
+    condOpOpt.formvalue = () => 'or';
+
+    secExtra.captureInitialConditionRefs('sec1');
+    const previewRoot = previewOpt.renderWidget('sec1');
+    expect(previewRoot.style.display).toBe('');
+    expect(flattenText(previewRoot)).toContain('AI & Cloud Services');
+    expect(flattenText(previewRoot)).toContain('openai, anthropic, google_ai');
+
+    // Synchronously update preview when user adds second condition via onchange
+    liveRefs = ['cond_ai', 'cond_custom'];
+    condRefsOpt.onchange({}, 'sec1', liveRefs);
+    const twoText = flattenText(previewRoot);
+    expect(twoText).toContain('[OR]');
+    expect(twoText).toContain('AI & Cloud Services OR Custom Domains');
+    expect(twoText).toContain('custom.example');
+
+    // Switching 1 -> other (['cond_ai'] -> ['cond_custom']) must not overwrite cond_custom or leave stale mirror on sec1
+    condRefsOpt.write('sec1', ['cond_custom']);
+    commOpt.write('sec1', ['openai', 'anthropic', 'google_ai']);
+    expect(uci.get('tachyon', 'sec1', 'condition_refs')).toEqual([
+      'cond_custom',
+    ]);
+    expect(uci.get('tachyon', 'sec1', 'community_lists')).toBeNull();
+    expect(uci.get('tachyon', 'cond_custom', 'community_lists')).toBeNull();
+    expect(uci.get('tachyon', 'cond_ai', 'community_lists')).toEqual([
+      'openai',
+      'anthropic',
+      'google_ai',
+    ]);
   });
 
   it('#643: preserves disabled balancer_refs on section, prunes balancer_settings on unlink, and rolls back draft on parent modal cancel', () => {

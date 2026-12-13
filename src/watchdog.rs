@@ -1044,6 +1044,9 @@ pub(crate) fn watchdog_dns_probe_target_for(
 /// Evaluate live probes + `/tachyon/health` + `/tachyon/anomalies` + Flight Recorder failures
 /// and execute deterministic L0-L5 self-healing actions under hysteresis & circuit-breaker protection.
 pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count: u64) {
+    if core.is_shutting_down() {
+        return;
+    }
     let now = unix_now_secs();
     let store_gen = core.state.store_generation();
     let wan6_available = crate::store::detect_wan6_runtime_available();
@@ -1055,7 +1058,7 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
     let mut pre =
         run_watchdog_prep_full_boxed(core, core_alive, now, store_gen, wan6_available).await;
 
-    if !pre.enable_watchdog || pre.manual_stop {
+    if core.is_shutting_down() || !pre.enable_watchdog || pre.manual_stop {
         return;
     }
 
@@ -4229,7 +4232,7 @@ pub async fn wan_failover_status(state: &Arc<AppState>) -> Value {
 
 pub async fn wan_failover_check_now(core: &Arc<CoreManager>) -> Value {
     let now = unix_now_secs();
-    let can_reload = !core.is_manually_stopped();
+    let can_reload = !core.is_shutting_down() && !core.is_manually_stopped();
     let (wf, sw) = Box::pin(run_wan_failover_check_inner(core, can_reload, now)).await;
     let settings = core.state.data.read().await.settings.clone();
     json!({

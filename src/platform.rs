@@ -764,6 +764,107 @@ pub(crate) fn sync_parent_dir(path: &Path) {
     }
 }
 
+/// Upper bound of the fixed low file descriptor sweep in `pre_exec`.
+pub(crate) const PRE_EXEC_LOW_FD_MAX: i32 = 2048;
+
+pub(crate) fn parse_open_high_fds_from_names<I, S>(names: I, min_fd: i32) -> Vec<i32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let floor = min_fd.max(3);
+    let mut fds = Vec::new();
+    for raw in names {
+        if let Ok(fd) = raw.as_ref().trim().parse::<i32>()
+            && fd >= floor
+        {
+            fds.push(fd);
+        }
+    }
+    fds.sort_unstable();
+    fds.dedup();
+    fds
+}
+
+/// Read `/proc/self/fd` before `spawn()` and collect open file descriptors `>= min_fd`
+/// (typically `PRE_EXEC_LOW_FD_MAX + 1`) so `pre_exec` can close high descriptors without
+/// allocating or calling `opendir`/`readdir` after `fork()`.
+pub(crate) fn collect_open_high_fds(min_fd: i32) -> Vec<i32> {
+    #[cfg(unix)]
+    {
+        let Ok(entries) = std::fs::read_dir("/proc/self/fd") else {
+            return Vec::new();
+        };
+        let names = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok());
+        parse_open_high_fds_from_names(names, min_fd)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = min_fd;
+        Vec::new()
+    }
+}
+
+/// Async-signal-safe `pre_exec` helper closing all inherited file descriptors `>= 3`
+/// that do not carry `FD_CLOEXEC` (`3..=2048` plus `extra_high_fds`).
+///
+/// Preserving descriptors that already carry `FD_CLOEXEC` keeps Rust `std::process::Command`'s
+/// internal `execvp` failure-reporting pipe intact until the kernel closes all `FD_CLOEXEC`
+/// descriptors atomically on `execve()`.
+#[cfg(unix)]
+pub(crate) unsafe fn close_inherited_fds_async_signal_safe(extra_high_fds: &[i32]) {
+    const F_GETFD: i32 = 1;
+    const FD_CLOEXEC: i32 = 1;
+
+    unsafe extern "C" {
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        fn close(fd: i32) -> i32;
+    }
+
+    for fd in 3..=PRE_EXEC_LOW_FD_MAX {
+        let flags = unsafe { fcntl(fd, F_GETFD, 0) };
+        if flags >= 0 && (flags & FD_CLOEXEC) == 0 {
+            let _ = unsafe { close(fd) };
+        }
+    }
+    for &fd in extra_high_fds {
+        if fd >= 3 {
+            let flags = unsafe { fcntl(fd, F_GETFD, 0) };
+            if flags >= 0 && (flags & FD_CLOEXEC) == 0 {
+                let _ = unsafe { close(fd) };
+            }
+        }
+    }
+}
+
+/// Async-signal-safe `pre_exec` helper moving the newly forked helper out of `procd`'s service
+/// cgroup into the root cgroup v2 (`/sys/fs/cgroup/cgroup.procs`) so `procd`'s `cgroup.kill`
+/// on service stop cannot `SIGKILL` a detached self-restart or safe-update guard script.
+#[cfg(unix)]
+pub(crate) unsafe fn move_self_to_root_cgroup_async_signal_safe() {
+    const O_WRONLY: i32 = 1;
+    const ROOT_CGROUP_PROCS: &[u8] = b"/sys/fs/cgroup/cgroup.procs\0";
+
+    unsafe extern "C" {
+        fn open(path: *const core::ffi::c_char, oflag: i32, ...) -> i32;
+        fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
+        fn close(fd: i32) -> i32;
+    }
+
+    let fd = unsafe {
+        open(
+            ROOT_CGROUP_PROCS.as_ptr().cast::<core::ffi::c_char>(),
+            O_WRONLY,
+        )
+    };
+    if fd >= 0 {
+        let _ = unsafe { write(fd, b"0\n".as_ptr().cast::<core::ffi::c_void>(), 2) };
+        let _ = unsafe { close(fd) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,6 +1089,17 @@ tmpfs /var/run tmpfs rw,nosuid 0 0
             PathBuf::from("/var/run/tachyon")
         );
 
+        let mounts_run_only = "\
+rootfs / rootfs rw 0 0
+/dev/root / squashfs ro 0 0
+tmpfs /run tmpfs rw,nosuid 0 0
+/dev/sda1 /opt ext4 rw,noatime 0 0
+";
+        assert_eq!(
+            resolve_ram_tmpfs_dir_from_mounts(mounts_run_only),
+            PathBuf::from("/var/run/tachyon")
+        );
+
         let mounts_tmp_only = "\
 /dev/root / squashfs ro 0 0
 tmpfs /tmp tmpfs rw 0 0
@@ -1101,5 +1213,51 @@ tmpfs /tmp tmpfs rw 0 0
         assert!(changed);
         assert_eq!(std::fs::read(&target).unwrap(), b"{\"ok\":true}\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_open_high_fds_from_names_filters_sorts_and_dedups() {
+        let parsed = parse_open_high_fds_from_names(
+            [
+                "0", "1", "2", "3", "1000", "2048", "2049", "65534", "2049", "not_fd", "-5",
+            ],
+            PRE_EXEC_LOW_FD_MAX + 1,
+        );
+        assert_eq!(parsed, vec![2049, 65534]);
+
+        let parsed_low = parse_open_high_fds_from_names(["0", "1", "2", "3", "1000"], 0);
+        assert_eq!(parsed_low, vec![3, 1000]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_collect_open_high_fds_detects_dup2_descriptor() {
+        use std::os::fd::AsRawFd;
+
+        unsafe extern "C" {
+            fn dup2(oldfd: i32, newfd: i32) -> i32;
+            fn close(fd: i32) -> i32;
+        }
+
+        let tmp_path = std::env::temp_dir().join(format!(
+            "tachyon_high_fd_probe_{}_{}",
+            std::process::id(),
+            PRE_EXEC_LOW_FD_MAX
+        ));
+        let f = File::create(&tmp_path).expect("create probe file");
+        let target_fd = 997;
+        let rc = unsafe { dup2(f.as_raw_fd(), target_fd) };
+        assert_eq!(rc, target_fd, "dup2 to fd 997 must succeed");
+        let collected = collect_open_high_fds(target_fd);
+        unsafe {
+            let _ = close(target_fd);
+        }
+        let _ = std::fs::remove_file(&tmp_path);
+        if Path::new("/proc/self/fd").is_dir() {
+            assert!(
+                collected.contains(&target_fd),
+                "expected fd {target_fd} in {collected:?}"
+            );
+        }
     }
 }

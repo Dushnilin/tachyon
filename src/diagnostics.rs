@@ -879,6 +879,7 @@ fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterStoreData, usi
         proxy_mode: store.settings.proxy_mode.clone(),
         smart_queue: store.settings.smart_queue,
         smart_detect: store.settings.smart_detect,
+        smart_detect_mode: store.settings.smart_detect_mode.clone(),
         selective_tproxy: crate::net_stack::selective_tproxy_active(store),
         routing_strategy: store.settings.routing_strategy.clone(),
         bootstrap_dns_servers: if store.settings.bootstrap_dns_servers.is_empty() {
@@ -7272,27 +7273,211 @@ fn explain_route_with_mac_table(
             };
         }
 
-        // Check referenced conditions
-        for cref in &sec.condition_refs {
-            let Some(cond) = store.conditions.iter().find(|c| &c.id == cref && c.enabled) else {
-                continue;
-            };
-            match match_condition_against_target_with_table(cond, &store.conditions, &match_ctx) {
-                Some(ConditionMatch::Undetermined(reason)) => {
-                    if undetermined_reason.is_none() {
-                        undetermined_reason = Some(reason);
+        // Check referenced conditions (aligned with sec.condition_expression and sec.condition_operator)
+        let sec_expr_trimmed = sec.condition_expression.trim();
+        let sec_op_lower = sec.condition_operator.trim().to_ascii_lowercase();
+        let active_ref_conds: Vec<&crate::store::TrafficCondition> = sec
+            .condition_refs
+            .iter()
+            .filter_map(|cref| store.conditions.iter().find(|c| &c.id == cref && c.enabled))
+            .collect();
+
+        if !sec_expr_trimmed.is_empty() {
+            if let Some(parsed_expr) = crate::store::parse_condition_bool_expr(sec_expr_trimmed) {
+                match eval_section_condition_bool_expr(
+                    &parsed_expr,
+                    &store.conditions,
+                    &match_ctx,
+                    sec_expr_trimmed,
+                ) {
+                    Some(ConditionMatch::Undetermined(reason)) => {
+                        undetermined_reason.get_or_insert(reason);
+                    }
+                    Some(ConditionMatch::Matched(reason)) => {
+                        steps.push(if en {
+                            format!(
+                                "3. Matched condition expression \"{sec_expr_trimmed}\" ({reason}) in section \"{}\"",
+                                sec.label
+                            )
+                        } else {
+                            format!(
+                                "3. Совпадение с булевым выражением «{sec_expr_trimmed}» ({reason}) в секции «{}»",
+                                sec.label
+                            )
+                        });
+                        steps.push(if en {
+                            format!(
+                                "4. Outbound handler: {resolved_out} ({})",
+                                sec.connection_type
+                            )
+                        } else {
+                            format!(
+                                "4. Выходной обработчик: {resolved_out} ({})",
+                                sec.connection_type
+                            )
+                        });
+                        return RouteExplainResult {
+                            client_ip: client_ip.to_string(),
+                            target: effective_target,
+                            port: eff_port,
+                            protocol: proto_lower,
+                            matched_section_id: sec.id.clone(),
+                            matched_section_label: sec.label.clone(),
+                            matched_section: sec.label.clone(),
+                            matched_condition_id: "condition_expression".to_string(),
+                            matched_reason: reason,
+                            resolved_outbound: resolved_out.clone(),
+                            selected_outbound: resolved_out,
+                            dns_strategy,
+                            connection_type: sec.connection_type.clone(),
+                            trace_steps: steps.clone(),
+                            steps,
+                        };
+                    }
+                    None => {}
+                }
+            }
+        } else if sec_op_lower == "not" {
+            if !active_ref_conds.is_empty() {
+                let mut any_matched = false;
+                let mut any_undetermined: Option<String> = None;
+                for cond in &active_ref_conds {
+                    match match_condition_against_target_with_table(
+                        cond,
+                        &store.conditions,
+                        &match_ctx,
+                    ) {
+                        Some(ConditionMatch::Matched(_)) => {
+                            any_matched = true;
+                            break;
+                        }
+                        Some(ConditionMatch::Undetermined(reason)) => {
+                            any_undetermined.get_or_insert(reason);
+                        }
+                        None => {}
                     }
                 }
-                Some(ConditionMatch::Matched(reason)) => {
+                if !any_matched {
+                    if let Some(reason) = any_undetermined {
+                        undetermined_reason.get_or_insert(reason);
+                    } else {
+                        let cond_labels = active_ref_conds
+                            .iter()
+                            .map(|c| {
+                                if c.name.trim().is_empty() {
+                                    c.id.as_str()
+                                } else {
+                                    c.name.as_str()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let matched_cond_id = if active_ref_conds.len() == 1 {
+                            active_ref_conds[0].id.clone()
+                        } else {
+                            format!(
+                                "not({})",
+                                active_ref_conds
+                                    .iter()
+                                    .map(|c| c.id.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            )
+                        };
+                        let reason = if en {
+                            format!("NOT ({cond_labels})")
+                        } else {
+                            format!("НЕ ({cond_labels})")
+                        };
+                        steps.push(if en {
+                            format!(
+                                "3. Matched inverted condition ({reason}) in section \"{}\"",
+                                sec.label
+                            )
+                        } else {
+                            format!(
+                                "3. Совпадение с инвертированным условием ({reason}) в секции «{}»",
+                                sec.label
+                            )
+                        });
+                        steps.push(if en {
+                            format!(
+                                "4. Outbound handler: {resolved_out} ({})",
+                                sec.connection_type
+                            )
+                        } else {
+                            format!(
+                                "4. Выходной обработчик: {resolved_out} ({})",
+                                sec.connection_type
+                            )
+                        });
+                        return RouteExplainResult {
+                            client_ip: client_ip.to_string(),
+                            target: effective_target,
+                            port: eff_port,
+                            protocol: proto_lower,
+                            matched_section_id: sec.id.clone(),
+                            matched_section_label: sec.label.clone(),
+                            matched_section: sec.label.clone(),
+                            matched_condition_id: matched_cond_id,
+                            matched_reason: reason,
+                            resolved_outbound: resolved_out.clone(),
+                            selected_outbound: resolved_out,
+                            dns_strategy,
+                            connection_type: sec.connection_type.clone(),
+                            trace_steps: steps.clone(),
+                            steps,
+                        };
+                    }
+                }
+            }
+        } else if sec_op_lower == "and" && active_ref_conds.len() >= 2 {
+            let mut all_reasons = Vec::with_capacity(active_ref_conds.len());
+            let mut any_failed = false;
+            let mut first_undetermined: Option<String> = None;
+            for cond in &active_ref_conds {
+                match match_condition_against_target_with_table(cond, &store.conditions, &match_ctx)
+                {
+                    Some(ConditionMatch::Matched(reason)) => all_reasons.push(reason),
+                    Some(ConditionMatch::Undetermined(reason)) => {
+                        first_undetermined.get_or_insert(reason);
+                    }
+                    None => {
+                        any_failed = true;
+                        break;
+                    }
+                }
+            }
+            if !any_failed {
+                if let Some(reason) = first_undetermined {
+                    undetermined_reason.get_or_insert(reason);
+                } else {
+                    let cond_labels = active_ref_conds
+                        .iter()
+                        .map(|c| {
+                            if c.name.trim().is_empty() {
+                                c.id.as_str()
+                            } else {
+                                c.name.as_str()
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" AND ");
+                    let matched_cond_id = active_ref_conds
+                        .iter()
+                        .map(|c| c.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join("+");
+                    let reason = all_reasons.join(" AND ");
                     steps.push(if en {
                         format!(
-                            "3. Matched condition \"{}\" ({reason}) in section \"{}\"",
-                            cond.name, sec.label
+                            "3. Matched combined AND conditions \"{cond_labels}\" ({reason}) in section \"{}\"",
+                            sec.label
                         )
                     } else {
                         format!(
-                            "3. Совпадение с условием «{}» ({reason}) в секции «{}»",
-                            cond.name, sec.label
+                            "3. Совпадение всех условий AND «{cond_labels}» ({reason}) в секции «{}»",
+                            sec.label
                         )
                     });
                     steps.push(if en {
@@ -7314,7 +7499,7 @@ fn explain_route_with_mac_table(
                         matched_section_id: sec.id.clone(),
                         matched_section_label: sec.label.clone(),
                         matched_section: sec.label.clone(),
-                        matched_condition_id: cond.id.clone(),
+                        matched_condition_id: matched_cond_id,
                         matched_reason: reason,
                         resolved_outbound: resolved_out.clone(),
                         selected_outbound: resolved_out,
@@ -7324,7 +7509,57 @@ fn explain_route_with_mac_table(
                         steps,
                     };
                 }
-                None => {}
+            }
+        } else {
+            for cond in &active_ref_conds {
+                match match_condition_against_target_with_table(cond, &store.conditions, &match_ctx)
+                {
+                    Some(ConditionMatch::Undetermined(reason)) => {
+                        undetermined_reason.get_or_insert(reason);
+                    }
+                    Some(ConditionMatch::Matched(reason)) => {
+                        steps.push(if en {
+                            format!(
+                                "3. Matched condition \"{}\" ({reason}) in section \"{}\"",
+                                cond.name, sec.label
+                            )
+                        } else {
+                            format!(
+                                "3. Совпадение с условием «{}» ({reason}) в секции «{}»",
+                                cond.name, sec.label
+                            )
+                        });
+                        steps.push(if en {
+                            format!(
+                                "4. Outbound handler: {resolved_out} ({})",
+                                sec.connection_type
+                            )
+                        } else {
+                            format!(
+                                "4. Выходной обработчик: {resolved_out} ({})",
+                                sec.connection_type
+                            )
+                        });
+                        return RouteExplainResult {
+                            client_ip: client_ip.to_string(),
+                            target: effective_target,
+                            port: eff_port,
+                            protocol: proto_lower,
+                            matched_section_id: sec.id.clone(),
+                            matched_section_label: sec.label.clone(),
+                            matched_section: sec.label.clone(),
+                            matched_condition_id: cond.id.clone(),
+                            matched_reason: reason,
+                            resolved_outbound: resolved_out.clone(),
+                            selected_outbound: resolved_out,
+                            dns_strategy,
+                            connection_type: sec.connection_type.clone(),
+                            trace_steps: steps.clone(),
+                            steps,
+                        };
+                    }
+                    None => {}
+                }
             }
         }
 
@@ -7378,90 +7613,104 @@ fn explain_route_with_mac_table(
         }
 
         // Also check inline section domains/lists/geosite/ports/protocol
-        let inline_l4_proto = if sec.protocol.len() == 1
-            && (sec.protocol[0].eq_ignore_ascii_case("tcp")
-                || sec.protocol[0].eq_ignore_ascii_case("udp"))
-        {
-            sec.protocol[0].clone()
-        } else {
-            String::new()
-        };
-        let inline_cond = crate::store::TrafficCondition {
-            id: sec.id.clone(),
-            enabled: true,
-            name: sec.label.clone(),
-            condition_type: "atomic".to_string(),
-            community_lists: sec.community_lists.clone(),
-            community_subnets: sec.community_subnets,
-            rule_set: sec.rule_set_urls.clone(),
-            rule_set_with_subnets: sec.rule_set_with_subnets.clone(),
-            domain_ip_lists: sec.domain_ip_lists.clone(),
-            domains: sec.domains.clone(),
-            user_domains: sec.user_domains.clone(),
-            exclude_domains: sec.exclude_domains.clone(),
-            user_subnets: sec.user_subnets.clone(),
-            exclude_subnets: sec.exclude_subnets.clone(),
-            geoip_codes: sec.geoip_codes.clone(),
-            geoip_mode: sec.geoip_mode.clone(),
-            geosite_codes: sec.geosite_codes.clone(),
-            client_ips: sec.source_ip_cidr.clone(),
-            source_macs: sec.source_macs.clone(),
-            ports: sec.ports.clone(),
-            source_ports: sec.source_ports.clone(),
-            dscp: sec.dscp.clone(),
-            l4_proto: inline_l4_proto,
-            ..Default::default()
-        };
-        match match_condition_against_target_with_table(&inline_cond, &store.conditions, &match_ctx)
-        {
-            Some(ConditionMatch::Undetermined(reason)) => {
-                if undetermined_reason.is_none() {
-                    undetermined_reason = Some(reason);
+        let has_inline_targets = !sec.community_lists.is_empty()
+            || !sec.rule_set_urls.is_empty()
+            || !sec.rule_set_with_subnets.is_empty()
+            || !sec.domain_ip_lists.is_empty()
+            || !sec.domains.is_empty()
+            || !sec.user_domains.is_empty()
+            || !sec.user_subnets.is_empty()
+            || !sec.geoip_codes.is_empty()
+            || !sec.geosite_codes.is_empty();
+        let has_active_cond_ref = !active_ref_conds.is_empty() || !sec_expr_trimmed.is_empty();
+        if has_inline_targets || !has_active_cond_ref {
+            let inline_l4_proto = if sec.protocol.len() == 1
+                && (sec.protocol[0].eq_ignore_ascii_case("tcp")
+                    || sec.protocol[0].eq_ignore_ascii_case("udp"))
+            {
+                sec.protocol[0].clone()
+            } else {
+                String::new()
+            };
+            let inline_cond = crate::store::TrafficCondition {
+                id: sec.id.clone(),
+                enabled: true,
+                name: sec.label.clone(),
+                condition_type: "atomic".to_string(),
+                community_lists: sec.community_lists.clone(),
+                community_subnets: sec.community_subnets,
+                rule_set: sec.rule_set_urls.clone(),
+                rule_set_with_subnets: sec.rule_set_with_subnets.clone(),
+                domain_ip_lists: sec.domain_ip_lists.clone(),
+                domains: sec.domains.clone(),
+                user_domains: sec.user_domains.clone(),
+                exclude_domains: sec.exclude_domains.clone(),
+                user_subnets: sec.user_subnets.clone(),
+                exclude_subnets: sec.exclude_subnets.clone(),
+                geoip_codes: sec.geoip_codes.clone(),
+                geoip_mode: sec.geoip_mode.clone(),
+                geosite_codes: sec.geosite_codes.clone(),
+                client_ips: sec.source_ip_cidr.clone(),
+                source_macs: sec.source_macs.clone(),
+                ports: sec.ports.clone(),
+                source_ports: sec.source_ports.clone(),
+                dscp: sec.dscp.clone(),
+                l4_proto: inline_l4_proto,
+                ..Default::default()
+            };
+            match match_condition_against_target_with_table(
+                &inline_cond,
+                &store.conditions,
+                &match_ctx,
+            ) {
+                Some(ConditionMatch::Undetermined(reason)) => {
+                    undetermined_reason.get_or_insert(reason);
                 }
+                Some(ConditionMatch::Matched(reason)) => {
+                    steps.push(if en {
+                        format!("3. Matched section \"{}\" rules ({reason})", sec.label)
+                    } else {
+                        format!(
+                            "3. Совпадение с правилами секции «{}» ({reason})",
+                            sec.label
+                        )
+                    });
+                    steps.push(if en {
+                        format!(
+                            "4. Outbound handler: {resolved_out} ({})",
+                            sec.connection_type
+                        )
+                    } else {
+                        format!(
+                            "4. Выходной обработчик: {resolved_out} ({})",
+                            sec.connection_type
+                        )
+                    });
+                    return RouteExplainResult {
+                        client_ip: client_ip.to_string(),
+                        target: effective_target,
+                        port: eff_port,
+                        protocol: proto_lower,
+                        matched_section_id: sec.id.clone(),
+                        matched_section_label: sec.label.clone(),
+                        matched_section: sec.label.clone(),
+                        matched_condition_id: sec.id.clone(),
+                        matched_reason: reason,
+                        resolved_outbound: resolved_out.clone(),
+                        selected_outbound: resolved_out,
+                        dns_strategy,
+                        connection_type: sec.connection_type.clone(),
+                        trace_steps: steps.clone(),
+                        steps,
+                    };
+                }
+                None => {}
             }
-            Some(ConditionMatch::Matched(reason)) => {
-                steps.push(if en {
-                    format!("3. Matched section \"{}\" rules ({reason})", sec.label)
-                } else {
-                    format!(
-                        "3. Совпадение с правилами секции «{}» ({reason})",
-                        sec.label
-                    )
-                });
-                steps.push(if en {
-                    format!(
-                        "4. Outbound handler: {resolved_out} ({})",
-                        sec.connection_type
-                    )
-                } else {
-                    format!(
-                        "4. Выходной обработчик: {resolved_out} ({})",
-                        sec.connection_type
-                    )
-                });
-                return RouteExplainResult {
-                    client_ip: client_ip.to_string(),
-                    target: effective_target,
-                    port: eff_port,
-                    protocol: proto_lower,
-                    matched_section_id: sec.id.clone(),
-                    matched_section_label: sec.label.clone(),
-                    matched_section: sec.label.clone(),
-                    matched_condition_id: sec.id.clone(),
-                    matched_reason: reason,
-                    resolved_outbound: resolved_out.clone(),
-                    selected_outbound: resolved_out,
-                    dns_strategy,
-                    connection_type: sec.connection_type.clone(),
-                    trace_steps: steps.clone(),
-                    steps,
-                };
-            }
-            None => {}
         }
 
-        let is_empty_catch_all =
-            sec.condition_refs.is_empty() && !section_has_inline_route_matchers(sec);
+        let is_empty_catch_all = sec.condition_refs.is_empty()
+            && sec_expr_trimmed.is_empty()
+            && !section_has_inline_route_matchers(sec);
         if sec.match_all || is_empty_catch_all {
             if is_local_ip {
                 return build_local_lan_route_result(
@@ -8164,6 +8413,90 @@ struct RouteMatchTarget<'a> {
     port: u16,
     proto_lower: &'a str,
     en: bool,
+}
+
+fn condition_bool_expr_has_active_leaf(
+    expr: &crate::store::ConditionBoolExpr,
+    all_conditions: &[crate::store::TrafficCondition],
+) -> bool {
+    match expr {
+        crate::store::ConditionBoolExpr::Cond(cid) => {
+            all_conditions.iter().any(|c| c.id == *cid && c.enabled)
+        }
+        crate::store::ConditionBoolExpr::Not(inner) => {
+            condition_bool_expr_has_active_leaf(inner, all_conditions)
+        }
+        crate::store::ConditionBoolExpr::And(items) => items
+            .iter()
+            .all(|it| condition_bool_expr_has_active_leaf(it, all_conditions)),
+        crate::store::ConditionBoolExpr::Or(items) => items
+            .iter()
+            .any(|it| condition_bool_expr_has_active_leaf(it, all_conditions)),
+    }
+}
+
+fn eval_section_condition_bool_expr(
+    expr: &crate::store::ConditionBoolExpr,
+    all_conditions: &[crate::store::TrafficCondition],
+    ctx: &RouteMatchTarget<'_>,
+    raw_expr: &str,
+) -> Option<ConditionMatch> {
+    match expr {
+        crate::store::ConditionBoolExpr::Cond(cid) => {
+            let cond = all_conditions.iter().find(|c| c.id == *cid && c.enabled)?;
+            match_condition_against_target_with_table(cond, all_conditions, ctx)
+        }
+        crate::store::ConditionBoolExpr::Not(inner) => {
+            if !condition_bool_expr_has_active_leaf(inner, all_conditions) {
+                return None;
+            }
+            match eval_section_condition_bool_expr(inner, all_conditions, ctx, raw_expr) {
+                Some(ConditionMatch::Matched(_)) => None,
+                Some(ConditionMatch::Undetermined(reason)) => {
+                    Some(ConditionMatch::Undetermined(reason))
+                }
+                None => Some(ConditionMatch::Matched(if ctx.en {
+                    format!("NOT ({raw_expr})")
+                } else {
+                    format!("НЕ ({raw_expr})")
+                })),
+            }
+        }
+        crate::store::ConditionBoolExpr::And(items) => {
+            let mut reasons = Vec::with_capacity(items.len());
+            let mut undetermined: Option<String> = None;
+            for item in items {
+                if !condition_bool_expr_has_active_leaf(item, all_conditions) {
+                    return None;
+                }
+                match eval_section_condition_bool_expr(item, all_conditions, ctx, raw_expr) {
+                    Some(ConditionMatch::Matched(r)) => reasons.push(r),
+                    Some(ConditionMatch::Undetermined(r)) => {
+                        undetermined.get_or_insert(r);
+                    }
+                    None => return None,
+                }
+            }
+            if let Some(reason) = undetermined {
+                Some(ConditionMatch::Undetermined(reason))
+            } else {
+                Some(ConditionMatch::Matched(reasons.join(" AND ")))
+            }
+        }
+        crate::store::ConditionBoolExpr::Or(items) => {
+            let mut undetermined: Option<String> = None;
+            for item in items {
+                match eval_section_condition_bool_expr(item, all_conditions, ctx, raw_expr) {
+                    Some(ConditionMatch::Matched(r)) => return Some(ConditionMatch::Matched(r)),
+                    Some(ConditionMatch::Undetermined(r)) => {
+                        undetermined.get_or_insert(r);
+                    }
+                    None => {}
+                }
+            }
+            undetermined.map(ConditionMatch::Undetermined)
+        }
+    }
 }
 
 fn match_condition_against_target_with_table(
@@ -10802,16 +11135,72 @@ pub fn trace_rules_two_mode(store: &RouterStoreData, payload: &Value) -> Value {
             sec_hits.push("fully_routed_ips".to_string());
         }
 
-        for cref in &sec.condition_refs {
-            if let Some(ev) = cond_evals.get(cref.as_str()) {
-                if ev.exact {
-                    sec_exact = true;
-                }
-                if ev.presence {
-                    sec_presence = true;
-                    sec_hits.extend(ev.hits.clone());
+        let sec_expr_trimmed = sec.condition_expression.trim();
+        let sec_op_lower = sec.condition_operator.trim().to_ascii_lowercase();
+        let active_evals: Vec<(&str, &TraceRulesEvalResult)> = sec
+            .condition_refs
+            .iter()
+            .filter_map(|cref| cond_evals.get(cref.as_str()).map(|ev| (cref.as_str(), ev)))
+            .collect();
+        for &(_, ev) in &active_evals {
+            if ev.presence {
+                sec_presence = true;
+                sec_hits.extend(ev.hits.clone());
+            }
+        }
+        if !sec_expr_trimmed.is_empty() {
+            fn eval_trace_bool_expr(
+                expr: &crate::store::ConditionBoolExpr,
+                evals: &std::collections::HashMap<String, TraceRulesEvalResult>,
+            ) -> Option<bool> {
+                match expr {
+                    crate::store::ConditionBoolExpr::Cond(cid) => {
+                        evals.get(cid.trim()).map(|ev| ev.exact)
+                    }
+                    crate::store::ConditionBoolExpr::Not(inner) => {
+                        eval_trace_bool_expr(inner, evals).map(|v| !v)
+                    }
+                    crate::store::ConditionBoolExpr::And(items) => {
+                        let mut all = true;
+                        for it in items {
+                            if !eval_trace_bool_expr(it, evals)? {
+                                all = false;
+                            }
+                        }
+                        Some(all)
+                    }
+                    crate::store::ConditionBoolExpr::Or(items) => {
+                        let mut any_valid = false;
+                        let mut any_true = false;
+                        for it in items {
+                            if let Some(v) = eval_trace_bool_expr(it, evals) {
+                                any_valid = true;
+                                if v {
+                                    any_true = true;
+                                }
+                            }
+                        }
+                        any_valid.then_some(any_true)
+                    }
                 }
             }
+            if let Some(parsed_expr) = crate::store::parse_condition_bool_expr(sec_expr_trimmed)
+                && eval_trace_bool_expr(&parsed_expr, &cond_evals) == Some(true)
+            {
+                sec_exact = true;
+                sec_presence = true;
+            }
+        } else if sec_op_lower == "not" {
+            if !active_evals.is_empty() && active_evals.iter().all(|(_, ev)| !ev.exact) {
+                sec_exact = true;
+                sec_presence = true;
+            }
+        } else if sec_op_lower == "and" && active_evals.len() >= 2 {
+            if active_evals.iter().all(|(_, ev)| ev.exact) {
+                sec_exact = true;
+            }
+        } else if active_evals.iter().any(|(_, ev)| ev.exact) {
+            sec_exact = true;
         }
 
         let inline_cond = crate::store::TrafficCondition {
@@ -12766,6 +13155,7 @@ fn build_fakeip_probe_store_snapshot(store: &RouterStoreData) -> RouterStoreData
         enable_ipv6: store.settings.enable_ipv6,
         selective_tproxy: crate::net_stack::selective_tproxy_active(store),
         smart_detect: store.settings.smart_detect,
+        smart_detect_mode: store.settings.smart_detect_mode.clone(),
         proxy_mode: store.settings.proxy_mode.clone(),
         routing_strategy: store.settings.routing_strategy.clone(),
         ..Default::default()
@@ -13889,9 +14279,13 @@ mod tests {
 
         store.settings.smart_detect = true;
         let (sd_snapshot, _) = build_doctor_store_snapshot(&store);
-        assert!(!crate::net_stack::selective_tproxy_active(&sd_snapshot));
+        assert!(crate::net_stack::selective_tproxy_active(&sd_snapshot));
+        store.settings.smart_detect_mode = "plus".to_string();
+        let (sd_plus_snapshot, _) = build_doctor_store_snapshot(&store);
+        assert!(crate::net_stack::selective_tproxy_active(&sd_plus_snapshot));
 
         store.settings.smart_detect = false;
+        store.settings.smart_detect_mode = "default".to_string();
         store.sections[1].action = "proxy".to_string();
         store.sections[1].connection_type = "proxy".to_string();
         let (catchall_proxy_snapshot, _) = build_doctor_store_snapshot(&store);
@@ -13998,8 +14392,18 @@ mod tests {
             crate::net_stack::selective_tproxy_active(&smart_detect_snapshot),
             crate::net_stack::selective_tproxy_active(&store)
         );
-        assert!(!crate::net_stack::selective_tproxy_active(
+        assert!(crate::net_stack::selective_tproxy_active(
             &smart_detect_snapshot
+        ));
+
+        store.settings.smart_detect_mode = "plus".to_string();
+        let smart_detect_plus_snapshot = build_fakeip_probe_store_snapshot(&store);
+        assert_eq!(
+            crate::net_stack::selective_tproxy_active(&smart_detect_plus_snapshot),
+            crate::net_stack::selective_tproxy_active(&store)
+        );
+        assert!(crate::net_stack::selective_tproxy_active(
+            &smart_detect_plus_snapshot
         ));
     }
 
@@ -17832,6 +18236,106 @@ IP address       HW type     Flags       HW address            Mask     Device
             read_fakeip_probe_proxy_port_from_str(&v1_doc.to_string()),
             17899,
             "v1 listener:tg-bot-in -> sel-MAIN must select tg-bot-in proxy port"
+        );
+    }
+
+    #[test]
+    fn test_issue_804_explain_route_condition_operator_and_expression_parity() {
+        let mut store = RouterStoreData::empty_base();
+        store.outbound_sources = vec![crate::store::OutboundSource {
+            id: "src_vpn".to_string(),
+            enabled: true,
+            name: "VPN".to_string(),
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+        store.conditions = vec![
+            crate::store::TrafficCondition {
+                id: "cond_alpha".to_string(),
+                enabled: true,
+                name: "Alpha".to_string(),
+                condition_type: "atomic".to_string(),
+                user_domains: vec!["alpha.example".to_string()],
+                ..Default::default()
+            },
+            crate::store::TrafficCondition {
+                id: "cond_beta".to_string(),
+                enabled: true,
+                name: "Beta".to_string(),
+                condition_type: "atomic".to_string(),
+                user_domains: vec!["beta.example".to_string()],
+                ..Default::default()
+            },
+            crate::store::TrafficCondition {
+                id: "cond_dev".to_string(),
+                enabled: true,
+                name: "Dev".to_string(),
+                condition_type: "atomic".to_string(),
+                client_ips: vec!["192.168.1.50/32".to_string()],
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![crate::store::RoutingSection {
+            id: "sec_test".to_string(),
+            enabled: true,
+            label: "Test Section".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_vpn".to_string()],
+            condition_refs: vec!["cond_alpha".to_string(), "cond_beta".to_string()],
+            condition_operator: "or".to_string(),
+            ..Default::default()
+        }];
+
+        // 1. OR matches either condition independently
+        let r_alpha = explain_route(&store, "192.168.1.99", "alpha.example", 443, "tcp");
+        assert_eq!(r_alpha.matched_section_id, "sec_test");
+        let r_beta = explain_route(&store, "192.168.1.99", "beta.example", 443, "tcp");
+        assert_eq!(r_beta.matched_section_id, "sec_test");
+        let r_other = explain_route(&store, "192.168.1.99", "other.example", 443, "tcp");
+        assert_ne!(r_other.matched_section_id, "sec_test");
+
+        // 2. AND requires ALL active conditions to match simultaneously
+        store.sections[0].condition_refs = vec!["cond_dev".to_string(), "cond_alpha".to_string()];
+        store.sections[0].condition_operator = "and".to_string();
+        let r_and_ok = explain_route(&store, "192.168.1.50", "alpha.example", 443, "tcp");
+        assert_eq!(r_and_ok.matched_section_id, "sec_test");
+        let r_and_wrong_client = explain_route(&store, "192.168.1.99", "alpha.example", 443, "tcp");
+        assert_ne!(r_and_wrong_client.matched_section_id, "sec_test");
+        let r_and_wrong_dest = explain_route(&store, "192.168.1.50", "beta.example", 443, "tcp");
+        assert_ne!(r_and_wrong_dest.matched_section_id, "sec_test");
+
+        // 3. NOT matches when NONE of the active referenced conditions match
+        store.sections[0].condition_refs = vec!["cond_alpha".to_string(), "cond_beta".to_string()];
+        store.sections[0].condition_operator = "not".to_string();
+        let r_not_excluded = explain_route(&store, "192.168.1.50", "alpha.example", 443, "tcp");
+        assert_ne!(r_not_excluded.matched_section_id, "sec_test");
+        let r_not_matched = explain_route(&store, "192.168.1.50", "gamma.example", 443, "tcp");
+        assert_eq!(r_not_matched.matched_section_id, "sec_test");
+
+        // 4. Boolean condition_expression evaluates precedence accurately
+        store.sections[0].condition_operator = "and".to_string();
+        store.sections[0].condition_expression =
+            "cond_alpha OR (cond_dev AND NOT cond_beta)".to_string();
+        assert_eq!(
+            explain_route(&store, "192.168.1.99", "alpha.example", 443, "tcp").matched_section_id,
+            "sec_test"
+        );
+        assert_eq!(
+            explain_route(&store, "192.168.1.50", "gamma.example", 443, "tcp").matched_section_id,
+            "sec_test"
+        );
+        assert_ne!(
+            explain_route(&store, "192.168.1.50", "beta.example", 443, "tcp").matched_section_id,
+            "sec_test"
+        );
+        assert_ne!(
+            explain_route(&store, "192.168.1.99", "gamma.example", 443, "tcp").matched_section_id,
+            "sec_test"
         );
     }
 }

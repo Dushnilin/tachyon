@@ -93,7 +93,7 @@ export function buildConditionLogicPreview(
     .map((id) => String(id || '').trim())
     .filter(Boolean);
   const expr = String(input.conditionExpression || '').trim();
-  const rawOp = String(input.conditionOperator || 'and')
+  const rawOp = String(input.conditionOperator || 'or')
     .trim()
     .toLowerCase();
 
@@ -132,19 +132,27 @@ export function buildConditionLogicPreview(
     if (expr) {
       mode = 'expr';
       compiledPreview = expr;
-    } else if (rawOp === 'or') {
-      mode = 'or';
-      compiledPreview = conditionLabels.join(' OR ');
+    } else if (rawOp === 'and') {
+      mode = 'and';
+      compiledPreview = conditionLabels.join(' AND ');
     } else if (rawOp === 'not') {
       mode = 'not';
       compiledPreview = `NOT (${conditionLabels.join(' OR ')})`;
     } else {
-      mode = 'and';
-      compiledPreview = conditionLabels.join(' AND ');
+      mode = 'or';
+      compiledPreview = conditionLabels.join(' OR ');
     }
   } else if (activeConditions.length === 1) {
-    mode = 'single';
-    compiledPreview = conditionLabels[0] || '';
+    if (expr) {
+      mode = 'expr';
+      compiledPreview = expr;
+    } else if (rawOp === 'not') {
+      mode = 'not';
+      compiledPreview = `NOT (${conditionLabels[0] || ''})`;
+    } else {
+      mode = 'single';
+      compiledPreview = conditionLabels[0] || '';
+    }
   } else if (hasDirectSource && hasDirectDest) {
     mode = 'and';
     compiledPreview = 'source_ip AND destination';
@@ -156,10 +164,7 @@ export function buildConditionLogicPreview(
     (mode === 'and' || (mode === 'expr' && /\bAND\b/i.test(expr)));
 
   return {
-    visible:
-      activeConditions.length >= 2 ||
-      showAndSourceDestWarning ||
-      (activeConditions.length === 1 && hasDirectSource && hasDirectDest),
+    visible: activeConditions.length >= 1 || showAndSourceDestWarning,
     mode,
     conditionLabels,
     compiledPreview,
