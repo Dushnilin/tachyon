@@ -75,11 +75,23 @@ router:
 
 - Selection requires Keenetic Entware with iptables, TProxy, explicit LAN
   interfaces and either `split` or `full_tunnel` routing.
+- **Selected policies only** disables TUN, SOCKS, eBPF and DNS `override` in
+  the panel. Switch to **All policies** to change the interception mode.
+  If the router kernel lacks eBPF TC support, eBPF remains unavailable.
+  Support in `tachyon-core` depends on the installed build.
 - Keep port 53 available for Keenetic. Use `entware_dns_mode: redirect`
   with port 1053 or another available port. With **Selected policies only**
   and active IPv6, the default DNS listener binds to `[::]:1053`.
   With `dont_touch_dhcp: true`, DNS redirection is disabled and ordinary TProxy
   rules apply to external DNS servers. The `override` mode is incompatible with selection.
+- TProxy validation checks the DNS port against the panel, Clash API and
+  inbound listeners after applying overlays. TProxy uses port 1602. Ports
+  1603 and 1604 are reserved only when their DNS listeners are present.
+  Check other processes for port conflicts separately.
+- Intercepting all DNS traffic blocks TCP and UDP port 853. WebRTC protection
+  filters UDP ports 3478, 5349 and 19302. Both filters cover intercepted and
+  forwarded connections within the selected policies. DoH filtering uses a
+  list of known IP addresses.
 - For new connections, Tachyon checks the connection mark assigned by Keenetic.
   Manual IP, CIDR and MAC exclusions take precedence. Explicit proxies and
   router-originated traffic have their own settings.
