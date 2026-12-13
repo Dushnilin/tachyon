@@ -3145,17 +3145,43 @@ pub async fn check_and_repair_nft_drift(
     let fw_kind = crate::platform::firewall_kind();
     if should_reconcile_firewall_chains(fw_kind, proxy_mode, nft_ok) {
         let store_snapshot = Box::new(state.data.read().await.clone());
-        let _ = Box::pin(net_stack::reconcile_network_stack(&store_snapshot)).await;
+        let reconcile_res = Box::pin(net_stack::reconcile_network_stack(&store_snapshot)).await;
         let restored = net_stack::check_nft_table_active_for_mode(proxy_mode).await;
         let mut live = state.live.write().await;
         live.nft_table_active = restored;
-        let msg = match fw_kind {
-            crate::platform::FirewallKind::Iptables => {
-                "Repaired iptables firewall chains after external reset"
+        match (reconcile_res, restored) {
+            (Ok(()), true) => {
+                let msg = match fw_kind {
+                    crate::platform::FirewallKind::Iptables => {
+                        "Repaired iptables firewall chains after external reset"
+                    }
+                    crate::platform::FirewallKind::Nftables => "Repaired inet TachyonTable drift",
+                };
+                live.push_event("warn", "reconciler", msg);
             }
-            crate::platform::FirewallKind::Nftables => "Repaired inet TachyonTable drift",
-        };
-        live.push_event("warn", "reconciler", msg);
+            (Err(err), _) => {
+                let msg = match fw_kind {
+                    crate::platform::FirewallKind::Iptables => {
+                        format!("Failed to repair iptables firewall chains: {err:#}")
+                    }
+                    crate::platform::FirewallKind::Nftables => {
+                        format!("Failed to repair inet TachyonTable drift: {err:#}")
+                    }
+                };
+                live.push_event("error", "reconciler", &msg);
+            }
+            (Ok(()), false) => {
+                let msg = match fw_kind {
+                    crate::platform::FirewallKind::Iptables => {
+                        "iptables firewall chains still inactive after reconcile"
+                    }
+                    crate::platform::FirewallKind::Nftables => {
+                        "inet TachyonTable still inactive after reconcile"
+                    }
+                };
+                live.push_event("error", "reconciler", msg);
+            }
+        }
     }
 }
 

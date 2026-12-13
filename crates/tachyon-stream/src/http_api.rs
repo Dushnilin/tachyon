@@ -611,7 +611,7 @@ async fn handle_stream_request(
     }
 
     let (rt, st) = match engine
-        .wait_for_storage(&hash, Duration::from_secs(20))
+        .wait_for_storage(&hash, Duration::from_secs(30))
         .await
     {
         Ok(pair) => pair,
@@ -863,7 +863,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                 "get" => {
                     let hash = body_json.get("hash").and_then(Value::as_str).unwrap_or("");
                     if let Some(st) = engine
-                        .get_torrent_for_api(hash, Duration::from_secs(15))
+                        .get_torrent_for_api(hash, Duration::from_secs(25))
                         .await
                     {
                         write_json_response(
@@ -1263,7 +1263,13 @@ pub async fn serve_http(
         tokio::select! {
             _ = shutdown_rx.changed() => break,
             accepted = listener.accept() => {
-                let (stream, _peer): (TcpStream, SocketAddr) = accepted?;
+                let (stream, _peer): (TcpStream, SocketAddr) = match accepted {
+                    Ok(pair) => pair,
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                };
                 let eng = Arc::clone(&engine);
                 tokio::spawn(async move {
                     let _ = handle_connection(stream, eng).await;

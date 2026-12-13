@@ -1904,16 +1904,20 @@ fn main() -> anyhow::Result<()> {
                 diagnostics::refresh_live_telemetry(&state, &core).await;
                 if do_fix {
                     let initial = diagnostics::run_local_doctor_with_core(&state, &core).await;
-                    let safe_fixes: Vec<String> = initial
+                    let mut seen_fixes = std::collections::HashSet::new();
+                    let fixes: Vec<String> = initial
                         .findings
                         .iter()
                         .filter(|f| {
-                            !f.quick_fix_id.is_empty()
-                                && diagnostics::quick_fix_risk_tier(&f.quick_fix_id) == "safe"
+                            f.suppressed_by.is_none()
+                                && !f.quick_fix_id.is_empty()
+                                && diagnostics::quick_fix_risk_tier(&f.quick_fix_id)
+                                    != "config_change"
+                                && seen_fixes.insert(f.quick_fix_id.clone())
                         })
                         .map(|f| f.quick_fix_id.clone())
                         .collect();
-                    for fid in safe_fixes {
+                    for fid in fixes {
                         let _ = diagnostics::apply_quick_fix(&state, &core, &fid).await;
                     }
                 }
@@ -1972,6 +1976,7 @@ fn main() -> anyhow::Result<()> {
                 let (listener, bound_addr) =
                     api::bind_panel_listener_with_retry(&listen_addr, port).await?;
                 write_daemon_runtime_markers(&state.local_ipc_token);
+                IS_DAEMON_PROCESS.store(true, std::sync::atomic::Ordering::Relaxed);
                 let server_handle = tokio::spawn(api::run_server_on_listener(
                     listener,
                     bound_addr,
@@ -2036,84 +2041,108 @@ fn main() -> anyhow::Result<()> {
                     std::process::exit(0);
                 });
 
-                let mut attached = false;
-                if let Some((ext_pid, _)) = sys_info::find_running_process_by_name("tachyon-core") {
-                    let expected_bin = core.resolve_bin_path().await;
-                    let running_exe = std::fs::read_link(format!("/proc/{ext_pid}/exe"))
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    let stale_exe = running_exe.ends_with(" (deleted)")
-                        || (!running_exe.is_empty()
-                            && !expected_bin.is_empty()
-                            && running_exe != expected_bin);
-                    if stale_exe {
-                        eprintln!(
-                            "[tachyon] restarting stale tachyon-core (PID {ext_pid}, exe={running_exe}, expected={expected_bin})"
-                        );
-                        match core.start().await {
-                            Ok(()) => attached = true,
-                            Err(e) => eprintln!("[tachyon] core restart failed: {e:#}"),
+                let boot_state = Arc::clone(&state);
+                let boot_core = Arc::clone(&core);
+                let boot_shutting_down = Arc::clone(&shutting_down);
+                tokio::spawn(async move {
+                    let mut attached = false;
+                    if let Some((ext_pid, _)) =
+                        sys_info::find_running_process_by_name("tachyon-core")
+                    {
+                        let expected_bin = boot_core.resolve_bin_path().await;
+                        let running_exe = std::fs::read_link(format!("/proc/{ext_pid}/exe"))
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        let stale_exe = running_exe.ends_with(" (deleted)")
+                            || (!running_exe.is_empty()
+                                && !expected_bin.is_empty()
+                                && running_exe != expected_bin);
+                        if stale_exe {
+                            eprintln!(
+                                "[tachyon] restarting stale tachyon-core (PID {ext_pid}, exe={running_exe}, expected={expected_bin})"
+                            );
+                            match boot_core.start().await {
+                                Ok(()) => attached = true,
+                                Err(e) => eprintln!("[tachyon] core restart failed: {e:#}"),
+                            }
+                        } else {
+                            eprintln!("[tachyon] attached to running tachyon-core (PID {ext_pid})");
+                            let identity = sys_info::capture_process_identity(ext_pid);
+                            let store_snapshot = { boot_state.data.read().await.clone() };
+                            if let Err(e) = net_stack::apply_network_stack(&store_snapshot).await {
+                                eprintln!("[tachyon] net_stack apply on attach failed: {e:#}");
+                            }
+                            let nft_ok = net_stack::check_nft_table_active().await;
+                            let mut live = boot_state.live.write().await;
+                            live.core_running = true;
+                            live.core_pid = Some(ext_pid);
+                            live.core_identity = identity;
+                            live.nft_table_active = nft_ok;
+                            attached = true;
                         }
-                    } else {
-                        eprintln!("[tachyon] attached to running tachyon-core (PID {ext_pid})");
-                        let identity = sys_info::capture_process_identity(ext_pid);
-                        let store_snapshot = { state.data.read().await.clone() };
-                        if let Err(e) = net_stack::apply_network_stack(&store_snapshot).await {
-                            eprintln!("[tachyon] net_stack apply on attach failed: {e:#}");
-                        }
-                        let nft_ok = net_stack::check_nft_table_active().await;
-                        let mut live = state.live.write().await;
-                        live.core_running = true;
-                        live.core_pid = Some(ext_pid);
-                        live.core_identity = identity;
-                        live.nft_table_active = nft_ok;
-                        attached = true;
                     }
-                }
-                if !attached && !core.is_shutting_down() && !core.is_manually_stopped() {
-                    for attempt in 0..3u8 {
-                        if core.is_shutting_down() || core.is_manually_stopped() {
-                            break;
-                        }
-                        match core.start().await {
-                            Ok(()) => break,
-                            Err(e) => {
-                                eprintln!(
-                                    "[tachyon] initial core start attempt {}/3 failed: {e:#}",
-                                    attempt + 1
-                                );
-                                if attempt < 2 {
-                                    tokio::time::sleep(Duration::from_secs(if attempt == 0 {
-                                        2
-                                    } else {
-                                        5
-                                    }))
-                                    .await;
+                    if !attached
+                        && !boot_core.is_shutting_down()
+                        && !boot_core.is_manually_stopped()
+                    {
+                        for attempt in 0..3u8 {
+                            if boot_core.is_shutting_down()
+                                || boot_core.is_manually_stopped()
+                                || boot_shutting_down.load(std::sync::atomic::Ordering::SeqCst)
+                            {
+                                break;
+                            }
+                            match boot_core.start().await {
+                                Ok(()) => break,
+                                Err(e) => {
+                                    eprintln!(
+                                        "[tachyon] initial core start attempt {}/3 failed: {e:#}",
+                                        attempt + 1
+                                    );
+                                    if attempt < 2 {
+                                        tokio::time::sleep(Duration::from_secs(if attempt == 0 {
+                                            2
+                                        } else {
+                                            5
+                                        }))
+                                        .await;
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                core.refresh_core_version().await;
-                core.poll_telemetry_and_reconcile(0).await;
-                {
-                    let d_snap = state.data.read().await;
-                    ubus_bridge::sync_from_store_to_json_and_cache(&d_snap);
-                }
-                core.spawn_background_loop();
-                #[cfg(feature = "warp-auto")]
-                warp_auto::cleanup_stale_warp_probe_artifacts();
-                #[cfg(feature = "adguard-hosts")]
-                adguard_hosts::spawn_adguard_hosts_loop(Arc::clone(&state), Arc::clone(&core));
-                #[cfg(feature = "smart-detect")]
-                smart_detect::spawn_smart_detect_loop(Arc::clone(&state), Arc::clone(&core));
-                IS_DAEMON_PROCESS.store(true, std::sync::atomic::Ordering::Relaxed);
-                #[cfg(feature = "tg-bot")]
-                tg_bot::spawn_tg_bot_loop(Arc::clone(&state), Arc::clone(&core));
-                #[cfg(feature = "stream")]
-                stream_mgr::spawn_autostart_if_enabled(Arc::clone(&state));
-                #[cfg(feature = "tv-skip")]
-                tv_skip::spawn_autostart_if_enabled(Arc::clone(&state));
+                    if boot_core.is_shutting_down()
+                        || boot_shutting_down.load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        return;
+                    }
+                    boot_core.refresh_core_version().await;
+                    boot_core.poll_telemetry_and_reconcile(0).await;
+                    if boot_core.is_shutting_down()
+                        || boot_shutting_down.load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        return;
+                    }
+                    boot_core.spawn_background_loop();
+                    #[cfg(feature = "warp-auto")]
+                    warp_auto::cleanup_stale_warp_probe_artifacts();
+                    #[cfg(feature = "adguard-hosts")]
+                    adguard_hosts::spawn_adguard_hosts_loop(
+                        Arc::clone(&boot_state),
+                        Arc::clone(&boot_core),
+                    );
+                    #[cfg(feature = "smart-detect")]
+                    smart_detect::spawn_smart_detect_loop(
+                        Arc::clone(&boot_state),
+                        Arc::clone(&boot_core),
+                    );
+                    #[cfg(feature = "tg-bot")]
+                    tg_bot::spawn_tg_bot_loop(Arc::clone(&boot_state), Arc::clone(&boot_core));
+                    #[cfg(feature = "stream")]
+                    stream_mgr::spawn_autostart_if_enabled(Arc::clone(&boot_state));
+                    #[cfg(feature = "tv-skip")]
+                    tv_skip::spawn_autostart_if_enabled(Arc::clone(&boot_state));
+                });
 
                 await_panel_server_or_graceful_shutdown(
                     server_handle,

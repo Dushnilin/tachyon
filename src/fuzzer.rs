@@ -22,7 +22,16 @@ use tokio::process::Command;
 use crate::crypto_gen;
 use crate::store::{PortableAtomicU64, unix_now_secs};
 
-const SANDBOX_ROUTING_MARK: u32 = crate::net_stack::BYPASS_FWMARK_U32; // 1_073_741_824 — matches net_stack::BYPASS_FWMARK
+const SANDBOX_ROUTING_MARK: u32 = crate::net_stack::BYPASS_FWMARK_U32; // 1_073_741_824 (matches net_stack::BYPASS_FWMARK)
+pub const TUN_BYPASS_ROUTING_MARK: u32 = 8226; // 0x2022 (matches TUN default_mark)
+
+pub fn inspect_routing_mark_for_proxy_mode(proxy_mode: &str) -> u32 {
+    if proxy_mode.trim().eq_ignore_ascii_case("tun") {
+        TUN_BYPASS_ROUTING_MARK
+    } else {
+        SANDBOX_ROUTING_MARK
+    }
+}
 fn state_file() -> std::path::PathBuf {
     crate::store::runtime_state_dir().join("fuzzer-state.json")
 }
@@ -5815,6 +5824,7 @@ fn resolve_community_ruleset_path(rulesets_dir: &Path, name: &str) -> Option<Str
     None
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn build_inspect_audit_cli_args(
     target: &str,
     custom_targets: &str,
@@ -5823,10 +5833,30 @@ pub fn build_inspect_audit_cli_args(
     probe_protocols: bool,
     rulesets_dir: &Path,
 ) -> Result<Vec<String>, String> {
+    build_inspect_audit_cli_args_with_mark(
+        target,
+        custom_targets,
+        brute,
+        verify_kb,
+        probe_protocols,
+        rulesets_dir,
+        SANDBOX_ROUTING_MARK,
+    )
+}
+
+pub fn build_inspect_audit_cli_args_with_mark(
+    target: &str,
+    custom_targets: &str,
+    brute: bool,
+    verify_kb: u32,
+    probe_protocols: bool,
+    rulesets_dir: &Path,
+    routing_mark: u32,
+) -> Result<Vec<String>, String> {
     let mut args: Vec<String> = vec![
         "audit".to_string(),
         "--routing-mark".to_string(),
-        format!("0x{SANDBOX_ROUTING_MARK:x}"),
+        format!("0x{routing_mark:x}"),
         "--format".to_string(),
         "json".to_string(),
         "--show-ok".to_string(),
@@ -6089,6 +6119,7 @@ pub async fn start_inspect_audit(
     brute: bool,
     verify_kb: u32,
     probe_protocols: bool,
+    proxy_mode: &str,
 ) -> Value {
     let _gate = inspect_start_gate().lock().await;
 
@@ -6104,13 +6135,15 @@ pub async fn start_inspect_audit(
     };
 
     let rulesets_dir = Path::new("/etc/tachyon/rulesets");
-    let audit_args = match build_inspect_audit_cli_args(
+    let routing_mark = inspect_routing_mark_for_proxy_mode(proxy_mode);
+    let audit_args = match build_inspect_audit_cli_args_with_mark(
         target,
         custom_targets,
         brute,
         verify_kb,
         probe_protocols,
         rulesets_dir,
+        routing_mark,
     ) {
         Ok(v) => v,
         Err(err) => {
@@ -8068,5 +8101,62 @@ nameserver 213.180.193.3
             Some((3, 10))
         );
         assert_eq!(parse_inspect_progress_line("sampled 10 targets"), None);
+    }
+
+    #[test]
+    fn inspect_cli_args_select_tun_mark_for_tun_mode_and_bypass_mark_otherwise() {
+        assert_eq!(
+            inspect_routing_mark_for_proxy_mode("tun"),
+            TUN_BYPASS_ROUTING_MARK
+        );
+        assert_eq!(
+            inspect_routing_mark_for_proxy_mode("TUN"),
+            TUN_BYPASS_ROUTING_MARK
+        );
+        assert_eq!(
+            inspect_routing_mark_for_proxy_mode("tproxy"),
+            SANDBOX_ROUTING_MARK
+        );
+        assert_eq!(
+            inspect_routing_mark_for_proxy_mode("ebpf"),
+            SANDBOX_ROUTING_MARK
+        );
+        assert_eq!(
+            inspect_routing_mark_for_proxy_mode("socks"),
+            SANDBOX_ROUTING_MARK
+        );
+
+        let dir = std::env::temp_dir();
+        let tun_args = build_inspect_audit_cli_args_with_mark(
+            "custom",
+            "discord.com",
+            false,
+            64,
+            true,
+            &dir,
+            inspect_routing_mark_for_proxy_mode("tun"),
+        )
+        .expect("tun inspect args");
+        let mark_pos = tun_args
+            .iter()
+            .position(|a| a == "--routing-mark")
+            .expect("--routing-mark flag");
+        assert_eq!(tun_args[mark_pos + 1], "0x2022");
+
+        let tproxy_args = build_inspect_audit_cli_args_with_mark(
+            "custom",
+            "discord.com",
+            false,
+            64,
+            true,
+            &dir,
+            inspect_routing_mark_for_proxy_mode("tproxy"),
+        )
+        .expect("tproxy inspect args");
+        let tproxy_mark_pos = tproxy_args
+            .iter()
+            .position(|a| a == "--routing-mark")
+            .expect("--routing-mark flag");
+        assert_eq!(tproxy_args[tproxy_mark_pos + 1], "0x40000000");
     }
 }

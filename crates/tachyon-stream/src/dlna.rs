@@ -578,7 +578,10 @@ async fn run_ssdp_responder(http_port: u16, mut shutdown_rx: tokio::sync::watch:
                 }
             }
             res = sock.recv_from(&mut buf) => {
-                let Ok((n, from)) = res else { continue; };
+                let Ok((n, from)) = res else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
                 let msg = String::from_utf8_lossy(&buf[..n]);
                 let Some(st) = extract_msearch_st(&msg) else {
                     continue;

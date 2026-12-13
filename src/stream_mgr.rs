@@ -222,10 +222,19 @@ async fn start_stream_at(state: &AppState, bind_port: u16, dir: PathBuf) -> Resu
         return Ok(());
     }
 
-    let direct_fallback = {
+    let (direct_fallback, proxy_mode) = {
         let d = state.data.read().await;
-        d.settings.torrserver_direct_enabled
+        (
+            d.settings.torrserver_direct_enabled,
+            d.settings.proxy_mode.clone(),
+        )
     };
+    let bypass_mark = if proxy_mode.trim().eq_ignore_ascii_case("tun") {
+        tachyon_stream::TUN_BYPASS_FWMARK_U32
+    } else {
+        tachyon_stream::BYPASS_FWMARK_U32
+    };
+    tachyon_stream::set_bypass_fwmark(bypass_mark);
     let initial = load_persisted_settings(&dir, direct_fallback);
 
     std::fs::create_dir_all(&dir)

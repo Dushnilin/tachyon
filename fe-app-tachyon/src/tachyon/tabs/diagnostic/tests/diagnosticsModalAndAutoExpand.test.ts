@@ -329,6 +329,11 @@ describe('diagnostics auto-expand and modal view', () => {
       modalRoot.querySelector('.tachyon_diagnostic_alert--expanded'),
     ).not.toBeNull();
 
+    const repairBtn = modalRoot.querySelector('.cbi-button-action');
+    expect(repairBtn).not.toBeNull();
+    repairBtn.click();
+    expect(onRunDoctor).toHaveBeenCalledWith(true);
+
     // Transition to success state and ensure summary SVG icon has explicit dimensions
     store.set({
       diagnosticsRunAction: { loading: false },

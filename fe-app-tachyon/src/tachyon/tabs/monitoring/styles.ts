@@ -1193,6 +1193,19 @@ export const styles = `
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         width: 100%;
+        height: auto;
+        min-height: var(--tachyon-monitoring-control-height);
+    }
+
+    .tachyon_monitoring-page__dns-controls {
+        width: 100%;
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .tachyon_monitoring-page__dns-search {
+        min-width: 0;
+        width: 100%;
     }
 
     .tachyon_monitoring-page__table td {
@@ -1382,5 +1395,9 @@ export const styles = `
     padding: 4px 10px;
     font-size: 12px;
     border-radius: 6px;
+}
+
+.tachyon_monitoring-page__dns-chip-btn[hidden] {
+    display: none !important;
 }
 `;

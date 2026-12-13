@@ -5260,22 +5260,53 @@ async fn handle_fast_diag_doctor(
     let do_fix = rest.iter().any(|a| a == "--fix" || a == "fix");
     let mut doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
     let mut fixed_count = 0usize;
+    let mut fix_results: Vec<Value> = Vec::new();
+    let mut fix_report_lines: Vec<String> = Vec::new();
     if do_fix && !doc.findings.is_empty() {
+        let mut seen_fixes = std::collections::HashSet::new();
         for f in &doc.findings {
-            if f.suppressed_by.is_none()
-                && !f.quick_fix_id.is_empty()
-                && diagnostics::quick_fix_risk_tier(&f.quick_fix_id) != "config_change"
-                && let Ok(res) = Box::pin(diagnostics::apply_quick_fix_verified(
-                    state,
-                    core,
-                    &f.quick_fix_id,
-                    false,
-                    false,
-                ))
-                .await
-                && res.ok
+            if f.suppressed_by.is_some()
+                || f.quick_fix_id.is_empty()
+                || diagnostics::quick_fix_risk_tier(&f.quick_fix_id) == "config_change"
+                || !seen_fixes.insert(f.quick_fix_id.clone())
             {
-                fixed_count += 1;
+                continue;
+            }
+            match Box::pin(diagnostics::apply_quick_fix_verified(
+                state,
+                core,
+                &f.quick_fix_id,
+                false,
+                true,
+            ))
+            .await
+            {
+                Ok(res) => {
+                    if res.ok {
+                        fixed_count += 1;
+                        fix_report_lines.push(format!("- [OK] {}: {}", res.fix_id, res.message));
+                    } else {
+                        fix_report_lines.push(format!("- [FAIL] {}: {}", res.fix_id, res.message));
+                    }
+                    fix_results.push(json!({
+                        "fix_id": res.fix_id,
+                        "ok": res.ok,
+                        "message": res.message,
+                        "cooldown_blocked": res.cooldown_blocked,
+                        "rolled_back": res.rolled_back,
+                    }));
+                }
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    fix_report_lines.push(format!("- [FAIL] {}: {msg}", f.quick_fix_id));
+                    fix_results.push(json!({
+                        "fix_id": f.quick_fix_id,
+                        "ok": false,
+                        "message": msg,
+                        "cooldown_blocked": false,
+                        "rolled_back": false,
+                    }));
+                }
             }
         }
         doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
@@ -5286,7 +5317,7 @@ async fn handle_fast_diag_doctor(
         let status = sub.get("status").and_then(Value::as_str).unwrap_or("ok");
         let detail = sub.get("detail").and_then(Value::as_str).unwrap_or("");
         let tag = if status == "ok" { "[OK]" } else { "[WARN]" };
-        report_lines.push(format!("{tag} {name} — {detail}"));
+        report_lines.push(format!("{tag} {name}: {detail}"));
     }
     #[cfg(feature = "monitoring-full")]
     if let Some(ref dp) = doc.dns_path {
@@ -5299,6 +5330,10 @@ async fn handle_fast_diag_doctor(
             "[DNS] {} (verdict={}, probe={})",
             dp.verdict_summary_ru, dp.verdict, local_cls
         ));
+    }
+    if !fix_report_lines.is_empty() {
+        report_lines.push("\nРезультаты восстановления:".to_string());
+        report_lines.extend(fix_report_lines);
     }
     if !doc.findings.is_empty() {
         report_lines.push("\nОбнаруженные замечания:".to_string());
@@ -5318,6 +5353,7 @@ async fn handle_fast_diag_doctor(
         obj.insert("report".to_string(), json!(report_text));
         obj.insert("issues".to_string(), json!(doc.findings.len()));
         obj.insert("fixed".to_string(), json!(fixed_count));
+        obj.insert("fix_results".to_string(), json!(fix_results));
     }
     let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
     (0, format!("{s}\n"), String::new())
@@ -16348,6 +16384,7 @@ async fn execute_cli_part_dns_fuzzer(
                     .map(|s| !(s == "0" || s.eq_ignore_ascii_case("false")))
                     .unwrap_or(true);
                 let bin_path = core.resolve_bin_path().await;
+                let proxy_mode = { state.data.read().await.settings.proxy_mode.clone() };
                 Box::pin(crate::fuzzer::start_inspect_audit(
                     bin_path,
                     target,
@@ -16355,6 +16392,7 @@ async fn execute_cli_part_dns_fuzzer(
                     brute,
                     verify_kb,
                     probe_protocols,
+                    &proxy_mode,
                 ))
                 .await
             }

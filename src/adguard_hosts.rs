@@ -304,6 +304,41 @@ pub struct DnsBlockEvent {
     pub list_source: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct DnsBlockDomainRollup {
+    count: u64,
+    #[serde(default)]
+    matched_rule: String,
+    #[serde(default)]
+    list_source: String,
+    #[serde(default)]
+    last_seen: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct DnsBlockClientRollup {
+    #[serde(default)]
+    client_name: String,
+    blocked_count: u64,
+    #[serde(default)]
+    last_seen: i64,
+    #[serde(default)]
+    domains: HashMap<String, DnsBlockDomainRollup>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct DnsBlockRollupBucket {
+    total_blocked: u64,
+    #[serde(default)]
+    domains: HashMap<String, DnsBlockDomainRollup>,
+    #[serde(default)]
+    clients: HashMap<String, DnsBlockClientRollup>,
+    #[serde(default)]
+    rules: HashMap<String, u64>,
+    #[serde(default)]
+    lists: HashMap<String, u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DnsBlockStatsStore {
     version: u32,
@@ -311,15 +346,27 @@ struct DnsBlockStatsStore {
     #[serde(default)]
     cleared_after_unix: i64,
     #[serde(default)]
+    rollup_initialized: bool,
+    #[serde(default)]
+    all_time: DnsBlockRollupBucket,
+    #[serde(default)]
+    hourly_buckets: BTreeMap<i64, DnsBlockRollupBucket>,
+    #[serde(default)]
+    five_min_buckets: BTreeMap<i64, DnsBlockRollupBucket>,
+    #[serde(default)]
     events: Vec<DnsBlockEvent>,
 }
 
 impl Default for DnsBlockStatsStore {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             max_events: MAX_STATS_EVENTS,
             cleared_after_unix: 0,
+            rollup_initialized: true,
+            all_time: DnsBlockRollupBucket::default(),
+            hourly_buckets: BTreeMap::new(),
+            five_min_buckets: BTreeMap::new(),
             events: Vec::new(),
         }
     }
@@ -1839,12 +1886,269 @@ fn resolve_block_attribution_with_inline(
     (fallback_rule, fallback_src)
 }
 
+#[derive(Clone, Copy)]
+struct RollupCaps {
+    max_domains: usize,
+    max_clients: usize,
+    max_client_domains: usize,
+    max_rules: usize,
+    max_lists: usize,
+}
+
+const ALL_TIME_ROLLUP_CAPS: RollupCaps = RollupCaps {
+    max_domains: 256,
+    max_clients: 128,
+    max_client_domains: 24,
+    max_rules: 64,
+    max_lists: 32,
+};
+
+const WINDOW_ROLLUP_CAPS: RollupCaps = RollupCaps {
+    max_domains: 64,
+    max_clients: 32,
+    max_client_domains: 16,
+    max_rules: 32,
+    max_lists: 16,
+};
+
+const HOURLY_BUCKET_WIDTH_SECS: i64 = 3_600;
+const HOURLY_BUCKET_RETENTION: usize = 168;
+const FIVE_MIN_BUCKET_WIDTH_SECS: i64 = 300;
+const FIVE_MIN_BUCKET_RETENTION: usize = 24;
+const RULE_KEY_SEP: char = '\x1f';
+
+fn bucket_floor(ts: i64, width: i64) -> i64 {
+    ts - ts.rem_euclid(width)
+}
+
+fn encode_rule_key(matched_rule: &str, list_source: &str) -> String {
+    let mut key = String::with_capacity(matched_rule.len() + 1 + list_source.len());
+    key.push_str(matched_rule);
+    key.push(RULE_KEY_SEP);
+    key.push_str(list_source);
+    key
+}
+
+fn decode_rule_key(key: &str) -> (&str, &str) {
+    key.split_once(RULE_KEY_SEP).unwrap_or((key, TAG_BLOCK))
+}
+
+fn trim_domain_rollup_map(map: &mut HashMap<String, DnsBlockDomainRollup>, cap: usize) {
+    while map.len() > cap {
+        let Some(victim) = map
+            .iter()
+            .min_by(|a, b| {
+                a.1.count
+                    .cmp(&b.1.count)
+                    .then(a.1.last_seen.cmp(&b.1.last_seen))
+                    .then(a.0.cmp(b.0))
+            })
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&victim);
+    }
+}
+
+fn trim_u64_rollup_map(map: &mut HashMap<String, u64>, cap: usize) {
+    while map.len() > cap {
+        let Some(victim) = map
+            .iter()
+            .min_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(b.0)))
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&victim);
+    }
+}
+
+fn trim_client_rollup_map(map: &mut HashMap<String, DnsBlockClientRollup>, cap: usize) {
+    while map.len() > cap {
+        let Some(victim) = map
+            .iter()
+            .min_by(|a, b| {
+                a.1.blocked_count
+                    .cmp(&b.1.blocked_count)
+                    .then(a.1.last_seen.cmp(&b.1.last_seen))
+                    .then(a.0.cmp(b.0))
+            })
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&victim);
+    }
+}
+
+fn upsert_domain_rollup(
+    map: &mut HashMap<String, DnsBlockDomainRollup>,
+    domain: &str,
+    matched_rule: &str,
+    list_source: &str,
+    ts: i64,
+    delta: u64,
+    cap: usize,
+) {
+    if let Some(entry) = map.get_mut(domain) {
+        entry.count = entry.count.saturating_add(delta);
+        if ts >= entry.last_seen {
+            entry.matched_rule = matched_rule.to_string();
+            entry.list_source = list_source.to_string();
+            entry.last_seen = ts;
+        }
+        return;
+    }
+    if map.len() >= cap {
+        trim_domain_rollup_map(map, cap.saturating_sub(1));
+    }
+    if cap > 0 {
+        map.insert(
+            domain.to_string(),
+            DnsBlockDomainRollup {
+                count: delta,
+                matched_rule: matched_rule.to_string(),
+                list_source: list_source.to_string(),
+                last_seen: ts,
+            },
+        );
+    }
+}
+
+fn upsert_u64_rollup(map: &mut HashMap<String, u64>, key: String, delta: u64, cap: usize) {
+    if let Some(v) = map.get_mut(&key) {
+        *v = v.saturating_add(delta);
+        return;
+    }
+    if map.len() >= cap {
+        trim_u64_rollup_map(map, cap.saturating_sub(1));
+    }
+    if cap > 0 {
+        map.insert(key, delta);
+    }
+}
+
+fn record_event_into_bucket(
+    bucket: &mut DnsBlockRollupBucket,
+    ev: &DnsBlockEvent,
+    caps: RollupCaps,
+) {
+    bucket.total_blocked = bucket.total_blocked.saturating_add(1);
+    upsert_domain_rollup(
+        &mut bucket.domains,
+        &ev.domain,
+        &ev.matched_rule,
+        &ev.list_source,
+        ev.timestamp_unix,
+        1,
+        caps.max_domains,
+    );
+    upsert_u64_rollup(
+        &mut bucket.rules,
+        encode_rule_key(&ev.matched_rule, &ev.list_source),
+        1,
+        caps.max_rules,
+    );
+    upsert_u64_rollup(&mut bucket.lists, ev.list_source.clone(), 1, caps.max_lists);
+
+    if !bucket.clients.contains_key(&ev.client_ip) && bucket.clients.len() >= caps.max_clients {
+        trim_client_rollup_map(&mut bucket.clients, caps.max_clients.saturating_sub(1));
+    }
+    if caps.max_clients > 0 {
+        let cl = bucket
+            .clients
+            .entry(ev.client_ip.clone())
+            .or_insert_with(|| DnsBlockClientRollup {
+                client_name: ev.client_name.clone(),
+                blocked_count: 0,
+                last_seen: ev.timestamp_unix,
+                domains: HashMap::new(),
+            });
+        if cl.client_name.is_empty() && !ev.client_name.is_empty() {
+            cl.client_name = ev.client_name.clone();
+        }
+        cl.blocked_count = cl.blocked_count.saturating_add(1);
+        if ev.timestamp_unix > cl.last_seen {
+            cl.last_seen = ev.timestamp_unix;
+        }
+        upsert_domain_rollup(
+            &mut cl.domains,
+            &ev.domain,
+            &ev.matched_rule,
+            &ev.list_source,
+            ev.timestamp_unix,
+            1,
+            caps.max_client_domains,
+        );
+    }
+}
+
+fn prune_rollup_buckets(
+    buckets: &mut BTreeMap<i64, DnsBlockRollupBucket>,
+    width_secs: i64,
+    max_buckets: usize,
+) {
+    if let Some(&latest) = buckets.keys().next_back() {
+        let min_keep = latest.saturating_sub(width_secs.saturating_mul(max_buckets as i64));
+        buckets.retain(|&k, _| k >= min_keep);
+    }
+    while buckets.len() > max_buckets {
+        if let Some(&oldest) = buckets.keys().next() {
+            buckets.remove(&oldest);
+        } else {
+            break;
+        }
+    }
+}
+
+fn record_event_into_rollups(store: &mut DnsBlockStatsStore, ev: &DnsBlockEvent) {
+    store.rollup_initialized = true;
+    store.version = 2;
+    record_event_into_bucket(&mut store.all_time, ev, ALL_TIME_ROLLUP_CAPS);
+
+    let hour_key = bucket_floor(ev.timestamp_unix, HOURLY_BUCKET_WIDTH_SECS);
+    record_event_into_bucket(
+        store.hourly_buckets.entry(hour_key).or_default(),
+        ev,
+        WINDOW_ROLLUP_CAPS,
+    );
+    prune_rollup_buckets(
+        &mut store.hourly_buckets,
+        HOURLY_BUCKET_WIDTH_SECS,
+        HOURLY_BUCKET_RETENTION,
+    );
+
+    let five_min_key = bucket_floor(ev.timestamp_unix, FIVE_MIN_BUCKET_WIDTH_SECS);
+    record_event_into_bucket(
+        store.five_min_buckets.entry(five_min_key).or_default(),
+        ev,
+        WINDOW_ROLLUP_CAPS,
+    );
+    prune_rollup_buckets(
+        &mut store.five_min_buckets,
+        FIVE_MIN_BUCKET_WIDTH_SECS,
+        FIVE_MIN_BUCKET_RETENTION,
+    );
+}
+
 fn load_stats_store_locked(rt_dir: &Path) -> DnsBlockStatsStore {
     let path = rt_dir.join(DNS_BLOCK_STATS_FILE);
     let Ok(raw) = std::fs::read_to_string(path) else {
         return DnsBlockStatsStore::default();
     };
-    serde_json::from_str::<DnsBlockStatsStore>(&raw).unwrap_or_default()
+    let mut store = serde_json::from_str::<DnsBlockStatsStore>(&raw).unwrap_or_default();
+    if !store.rollup_initialized {
+        if !store.events.is_empty() {
+            let existing = store.events.clone();
+            for ev in &existing {
+                record_event_into_rollups(&mut store, ev);
+            }
+        }
+        store.rollup_initialized = true;
+        store.version = 2;
+    }
+    store
 }
 
 fn save_stats_store_locked(rt_dir: &Path, store: &DnsBlockStatsStore) -> anyhow::Result<bool> {
@@ -1897,6 +2201,8 @@ fn push_event_into_store(store: &mut DnsBlockStatsStore, mut event: DnsBlockEven
     if event.timestamp_unix <= 0 {
         event.timestamp_unix = unix_now_secs();
     }
+
+    record_event_into_rollups(store, &event);
 
     let cap = store.max_events.clamp(16, MAX_STATS_EVENTS);
     store.max_events = cap;
@@ -1958,6 +2264,11 @@ pub fn clear_dns_block_stats_at_in(rt_dir: &Path, clear_unix: i64) -> anyhow::Re
         .map_err(|_| anyhow::anyhow!("stats lock poisoned"))?;
     let mut store = load_stats_store_locked(rt_dir);
     store.events.clear();
+    store.all_time = DnsBlockRollupBucket::default();
+    store.hourly_buckets.clear();
+    store.five_min_buckets.clear();
+    store.rollup_initialized = true;
+    store.version = 2;
     store.cleared_after_unix = clear_unix;
     let _ = save_stats_store_locked(rt_dir, &store)?;
     Ok(())
@@ -2019,6 +2330,149 @@ fn build_client_name_map(
     map
 }
 
+fn merge_rollup_bucket_into(dst: &mut DnsBlockRollupBucket, src: &DnsBlockRollupBucket) {
+    dst.total_blocked = dst.total_blocked.saturating_add(src.total_blocked);
+    for (domain, d) in &src.domains {
+        let entry = dst.domains.entry(domain.clone()).or_default();
+        entry.count = entry.count.saturating_add(d.count);
+        if d.last_seen >= entry.last_seen {
+            entry.matched_rule = d.matched_rule.clone();
+            entry.list_source = d.list_source.clone();
+            entry.last_seen = d.last_seen;
+        }
+    }
+    for (rule_key, count) in &src.rules {
+        *dst.rules.entry(rule_key.clone()).or_insert(0) += *count;
+    }
+    for (list_src, count) in &src.lists {
+        *dst.lists.entry(list_src.clone()).or_insert(0) += *count;
+    }
+    for (client_ip, cl) in &src.clients {
+        let entry = dst
+            .clients
+            .entry(client_ip.clone())
+            .or_insert_with(|| DnsBlockClientRollup {
+                client_name: cl.client_name.clone(),
+                blocked_count: 0,
+                last_seen: cl.last_seen,
+                domains: HashMap::new(),
+            });
+        if entry.client_name.is_empty() && !cl.client_name.is_empty() {
+            entry.client_name = cl.client_name.clone();
+        }
+        entry.blocked_count = entry.blocked_count.saturating_add(cl.blocked_count);
+        if cl.last_seen > entry.last_seen {
+            entry.last_seen = cl.last_seen;
+        }
+        for (domain, d) in &cl.domains {
+            let de = entry.domains.entry(domain.clone()).or_default();
+            de.count = de.count.saturating_add(d.count);
+            if d.last_seen >= de.last_seen {
+                de.matched_rule = d.matched_rule.clone();
+                de.list_source = d.list_source.clone();
+                de.last_seen = d.last_seen;
+            }
+        }
+    }
+}
+
+fn build_response_from_rollup(
+    norm_period: &str,
+    now_unix: i64,
+    rollup: DnsBlockRollupBucket,
+    client_names: &HashMap<String, String>,
+    recent_events: Vec<DnsBlockEvent>,
+) -> DnsBlockStatsResponse {
+    fn collect_sorted_domains(
+        map: HashMap<String, DnsBlockDomainRollup>,
+        limit: usize,
+    ) -> Vec<DomainBlockStats> {
+        let mut list: Vec<(String, DnsBlockDomainRollup)> = map.into_iter().collect();
+        list.sort_by(|a, b| b.1.count.cmp(&a.1.count).then(a.0.cmp(&b.0)));
+        list.truncate(limit);
+        list.into_iter()
+            .map(|(domain, d)| DomainBlockStats {
+                domain,
+                count: d.count,
+                matched_rule: d.matched_rule,
+                list_source: d.list_source,
+                last_seen: d.last_seen,
+            })
+            .collect()
+    }
+
+    let unique_clients = rollup.clients.len();
+    let unique_domains = rollup.domains.len();
+
+    let mut clients: Vec<ClientBlockStats> = rollup
+        .clients
+        .into_iter()
+        .map(|(client_ip, agg)| {
+            let client_name = if agg.client_name.is_empty() {
+                client_names.get(&client_ip).cloned().unwrap_or_default()
+            } else {
+                agg.client_name
+            };
+            let dom_len = agg.domains.len();
+            let top_domains = collect_sorted_domains(agg.domains, 20);
+            ClientBlockStats {
+                client_ip,
+                client_name,
+                blocked_count: agg.blocked_count,
+                unique_domains: dom_len,
+                last_seen: agg.last_seen,
+                top_domains,
+            }
+        })
+        .collect();
+    clients.sort_by(|a, b| {
+        b.blocked_count
+            .cmp(&a.blocked_count)
+            .then(a.client_ip.cmp(&b.client_ip))
+    });
+
+    let top_domains = collect_sorted_domains(rollup.domains, 50);
+
+    let mut rule_entries: Vec<(String, u64)> = rollup.rules.into_iter().collect();
+    rule_entries.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then(decode_rule_key(&a.0).0.cmp(decode_rule_key(&b.0).0))
+    });
+    rule_entries.truncate(50);
+    let top_rules: Vec<RuleBlockStats> = rule_entries
+        .into_iter()
+        .map(|(key, count)| {
+            let (matched_rule, list_source) = decode_rule_key(&key);
+            RuleBlockStats {
+                matched_rule: matched_rule.to_string(),
+                list_source: list_source.to_string(),
+                count,
+            }
+        })
+        .collect();
+
+    let mut list_entries: Vec<(String, u64)> = rollup.lists.into_iter().collect();
+    list_entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let top_lists: Vec<ListBlockStats> = list_entries
+        .into_iter()
+        .map(|(list_source, count)| ListBlockStats { list_source, count })
+        .collect();
+
+    DnsBlockStatsResponse {
+        ok: true,
+        period: norm_period.to_string(),
+        generated_at: now_unix,
+        total_blocked: rollup.total_blocked,
+        unique_clients,
+        unique_domains,
+        clients,
+        top_domains,
+        top_rules,
+        top_lists,
+        recent_events,
+    }
+}
+
 /// Query aggregated per-client and per-domain DNS block statistics for `period` (`1h`, `24h`, `7d`, `all`).
 pub fn query_dns_block_stats_in(
     rt_dir: &Path,
@@ -2027,16 +2481,18 @@ pub fn query_dns_block_stats_in(
     client_names: &HashMap<String, String>,
 ) -> anyhow::Result<DnsBlockStatsResponse> {
     let (norm_period, cutoff) = period_cutoff(period, now_unix)?;
-    let events = {
+    let store = {
         let _guard = stats_lock()
             .lock()
             .map_err(|_| anyhow::anyhow!("stats lock poisoned"))?;
-        load_stats_store_locked(rt_dir).events
+        load_stats_store_locked(rt_dir)
     };
 
-    let mut filtered: Vec<DnsBlockEvent> = events
-        .into_iter()
+    let mut filtered: Vec<DnsBlockEvent> = store
+        .events
+        .iter()
         .filter(|e| e.timestamp_unix >= cutoff)
+        .cloned()
         .collect();
 
     for ev in &mut filtered {
@@ -2045,6 +2501,50 @@ pub fn query_dns_block_stats_in(
         {
             ev.client_name = name.clone();
         }
+    }
+
+    // Use rollup buckets whenever the raw ring buffer has evicted older events for this period,
+    // so total counters never freeze at MAX_STATS_EVENTS (4096) and each period reflects its own window.
+    let evicted = (store.all_time.total_blocked as usize) > store.events.len();
+    let oldest_in_ring = store.events.iter().map(|e| e.timestamp_unix).min();
+    let ring_covers_window =
+        !evicted || (norm_period == "1h" && oldest_in_ring.is_some_and(|min_ts| min_ts <= cutoff));
+
+    if !ring_covers_window {
+        let mut recent_events = filtered;
+        recent_events.sort_by_key(|a| std::cmp::Reverse(a.timestamp_unix));
+        recent_events.truncate(MAX_RECENT_EVENTS_RETURNED);
+
+        let rollup = match norm_period {
+            "all" => store.all_time,
+            "1h" => {
+                let mut merged = DnsBlockRollupBucket::default();
+                let min_bucket = bucket_floor(cutoff, FIVE_MIN_BUCKET_WIDTH_SECS);
+                for (&ts, bucket) in &store.five_min_buckets {
+                    if ts >= min_bucket && ts <= now_unix {
+                        merge_rollup_bucket_into(&mut merged, bucket);
+                    }
+                }
+                merged
+            }
+            _ => {
+                let mut merged = DnsBlockRollupBucket::default();
+                let min_bucket = bucket_floor(cutoff, HOURLY_BUCKET_WIDTH_SECS);
+                for (&ts, bucket) in &store.hourly_buckets {
+                    if ts >= min_bucket && ts <= now_unix {
+                        merge_rollup_bucket_into(&mut merged, bucket);
+                    }
+                }
+                merged
+            }
+        };
+        return Ok(build_response_from_rollup(
+            norm_period,
+            now_unix,
+            rollup,
+            client_names,
+            recent_events,
+        ));
     }
 
     struct DomainHitAgg<'a> {
@@ -3336,20 +3836,46 @@ example.com#%#//scriptlet('noop')
         assert_eq!(r_all.total_blocked, 4);
         assert!(query_dns_block_stats_in(&rt_dir, "99d", now, &names).is_err());
 
-        // Test bounded retention eviction via a batch larger than MAX_STATS_EVENTS.
-        let extra: Vec<DnsBlockEvent> = (0..MAX_STATS_EVENTS)
+        // Test bounded ring buffer eviction while keeping unbounded rollup totals past MAX_STATS_EVENTS.
+        let extra: Vec<DnsBlockEvent> = (0..(MAX_STATS_EVENTS + 100))
             .map(|i| DnsBlockEvent {
                 timestamp_unix: now + i as i64,
                 client_ip: "192.168.1.99".into(),
                 client_name: String::new(),
-                domain: format!("flood-{i}.example.org"),
+                domain: format!("flood-{}.example.org", i % 20),
                 matched_rule: "||example.org^".into(),
                 list_source: "inline:test".into(),
             })
             .collect();
         ingest_dns_block_events_in(&rt_dir, extra).unwrap();
-        let r_capped = query_dns_block_stats_in(&rt_dir, "all", now + 10_000, &names).unwrap();
-        assert_eq!(r_capped.total_blocked as usize, MAX_STATS_EVENTS);
+        let query_now = now + (MAX_STATS_EVENTS as i64) + 100;
+        let r_all_past_cap = query_dns_block_stats_in(&rt_dir, "all", query_now, &names).unwrap();
+        assert_eq!(
+            r_all_past_cap.total_blocked,
+            (MAX_STATS_EVENTS + 100 + 4) as u64
+        );
+        assert!(r_all_past_cap.recent_events.len() <= MAX_RECENT_EVENTS_RETURNED);
+
+        let r_1h_past_cap = query_dns_block_stats_in(&rt_dir, "1h", query_now, &names).unwrap();
+        let r_24h_past_cap = query_dns_block_stats_in(&rt_dir, "24h", query_now, &names).unwrap();
+        assert!(
+            r_1h_past_cap.total_blocked < r_24h_past_cap.total_blocked,
+            "1h window ({}) must differ from 24h window ({}) after exceeding 4096 events",
+            r_1h_past_cap.total_blocked,
+            r_24h_past_cap.total_blocked
+        );
+        assert!(
+            r_24h_past_cap.total_blocked < r_all_past_cap.total_blocked,
+            "24h window ({}) must exclude older events counted in all-time ({})",
+            r_24h_past_cap.total_blocked,
+            r_all_past_cap.total_blocked
+        );
+
+        clear_dns_block_stats_at_in(&rt_dir, query_now + 10).unwrap();
+        let r_cleared = query_dns_block_stats_in(&rt_dir, "all", query_now + 20, &names).unwrap();
+        assert_eq!(r_cleared.total_blocked, 0);
+        assert!(r_cleared.clients.is_empty());
+        assert!(r_cleared.top_domains.is_empty());
 
         let _ = std::fs::remove_dir_all(&rt_dir);
     }
