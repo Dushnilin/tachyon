@@ -1060,6 +1060,41 @@ mod tests {
     }
 
     #[test]
+    fn selective_mac_targets_follow_the_same_policy_in_both_families() {
+        let mut d = sample();
+        d.settings.routing_strategy = "split".into();
+        d.settings.selective_tproxy = true;
+        d.sections = vec![crate::store::RoutingSection {
+            enabled: true,
+            action: "connection".into(),
+            connection_type: "proxy".into(),
+            source_macs: vec!["02:00:00:00:00:01".into()],
+            user_subnets: vec!["192.0.2.128/25".into(), "2001:db8:23::/64".into()],
+            ..Default::default()
+        }];
+        assert!(crate::net_stack::selective_tproxy_active(&d));
+        for selected in [true, false] {
+            if !selected {
+                d.settings.keenetic_policy_mode = "all".into();
+                d.settings.keenetic_scope = None;
+            }
+            let (v4, v6) = compile_iptables_tproxy_ruleset(&d, true, 1053);
+            for (rules, dst, other) in [
+                (v4, "192.0.2.128/25", "2001:db8:23::/64"),
+                (v6.unwrap(), "2001:db8:23::/64", "192.0.2.128/25"),
+            ] {
+                assert_eq!(rules.contains("--mark 0xffffaaa/0xdfffffff"), selected);
+                assert!(!rules.contains(other));
+                for proto in ["tcp", "udp"] {
+                    let mac = format!("-m mac --mac-source 02:00:00:00:00:01 -p {proto} -j TPROXY");
+                    assert_eq!(rules.matches(&mac).count(), 1, "{dst}: {mac}");
+                    assert!(rules.contains(&format!("-p {proto} -d {dst} -j TPROXY")));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn selected_to_all_preserves_intercepted_udp_in_both_families() {
         let mut d = sample();
         d.settings.selective_tproxy = false;

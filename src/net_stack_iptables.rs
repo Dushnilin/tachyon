@@ -1765,9 +1765,14 @@ fn compile_tproxy_family_ruleset(
     }
 
     // TPROXY interception: selective (FakeIP + explicit subnets/sources) or catch-all
-    if !ipv6 && crate::net_stack::selective_tproxy_active(store) {
+    if crate::net_stack::selective_tproxy_active(store) {
         let targets = crate::net_stack::collect_selective_tproxy_targets(store);
-        for dst in expand_iptables_ip_spec_list(&targets.dst_v4, false) {
+        let (dst, src) = if ipv6 {
+            (&targets.dst_v6, &targets.src_v6)
+        } else {
+            (&targets.dst_v4, &targets.src_v4)
+        };
+        for dst in expand_iptables_ip_spec_list(dst, ipv6) {
             append_iptables_tproxy_rule(
                 &mut out,
                 target_pre_chain,
@@ -1783,7 +1788,7 @@ fn compile_tproxy_family_ruleset(
                 caps,
             );
         }
-        for src in expand_iptables_ip_spec_list(&targets.src_v4, false) {
+        for src in expand_iptables_ip_spec_list(src, ipv6) {
             append_iptables_tproxy_rule(
                 &mut out,
                 target_pre_chain,
@@ -1822,67 +1827,7 @@ fn compile_tproxy_family_ruleset(
                 &mut out,
                 target_pre_chain,
                 scoped,
-                false,
-                tproxy_on_ip,
-                caps,
-            );
-        }
-        if store.settings.route_router_traffic {
-            append_iptables_tproxy_rule(
-                &mut out,
-                target_pre_chain,
-                &format!("-i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p tcp"),
-                tproxy_on_ip,
-                caps,
-            );
-            append_iptables_tproxy_rule(
-                &mut out,
-                target_pre_chain,
-                &format!("-i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p udp"),
-                tproxy_on_ip,
-                caps,
-            );
-        }
-    } else if ipv6 && crate::net_stack::selective_tproxy_active(store) {
-        let targets = crate::net_stack::collect_selective_tproxy_targets(store);
-        for dst in expand_iptables_ip_spec_list(&targets.dst_v6, true) {
-            append_iptables_tproxy_rule(
-                &mut out,
-                target_pre_chain,
-                &format!("-p tcp -d {dst}"),
-                tproxy_on_ip,
-                caps,
-            );
-            append_iptables_tproxy_rule(
-                &mut out,
-                target_pre_chain,
-                &format!("-p udp -d {dst}"),
-                tproxy_on_ip,
-                caps,
-            );
-        }
-        for src in expand_iptables_ip_spec_list(&targets.src_v6, true) {
-            append_iptables_tproxy_rule(
-                &mut out,
-                target_pre_chain,
-                &format!("-p tcp -s {src}"),
-                tproxy_on_ip,
-                caps,
-            );
-            append_iptables_tproxy_rule(
-                &mut out,
-                target_pre_chain,
-                &format!("-p udp -s {src}"),
-                tproxy_on_ip,
-                caps,
-            );
-        }
-        for scoped in &targets.scoped_rules {
-            append_selective_scoped_iptables_rules(
-                &mut out,
-                target_pre_chain,
-                scoped,
-                true,
+                ipv6,
                 tproxy_on_ip,
                 caps,
             );
