@@ -98,8 +98,10 @@ pub async fn discover_dht_peers(
     direct_bypass: bool,
 ) -> Vec<SocketAddr> {
     const ALPHA: usize = 6;
-    const OVERALL_BUDGET: Duration = Duration::from_secs(8);
-    const ROUND_WINDOW: Duration = Duration::from_millis(350);
+    const OVERALL_BUDGET: Duration = Duration::from_secs(12);
+    const INITIAL_ROUND_WINDOW: Duration = Duration::from_millis(1200);
+    const FOLLOWUP_ROUND_WINDOW: Duration = Duration::from_millis(750);
+    const POST_REPLY_IDLE: Duration = Duration::from_millis(300);
 
     let mut node_id = [0u8; 20];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut node_id);
@@ -109,6 +111,7 @@ pub async fn discover_dht_peers(
     };
 
     let mut frontier: Vec<([u8; 20], SocketAddr)> = Vec::new();
+    let mut initial_seeds: Vec<SocketAddr> = Vec::new();
     let mut visited = HashSet::new();
     let seeds: Vec<&str> = if extra_bootstrap.is_empty() {
         DEFAULT_DHT_BOOTSTRAP.to_vec()
@@ -123,6 +126,7 @@ pub async fn discover_dht_peers(
             for addr in iter.filter(|a| a.is_ipv4()).take(2) {
                 if visited.insert(addr) {
                     frontier.push(([0xff; 20], addr));
+                    initial_seeds.push(addr);
                 }
             }
         }
@@ -131,6 +135,8 @@ pub async fn discover_dht_peers(
     let mut peers = HashSet::new();
     let cap = max_nodes.clamp(16, 128);
     let mut queried = 0usize;
+    let mut bootstrap_retried = false;
+    let mut round_idx = 0usize;
     let started = tokio::time::Instant::now();
     let mut buf = vec![0u8; 2048];
 
@@ -139,6 +145,7 @@ pub async fn discover_dht_peers(
         && peers.len() < 48
         && started.elapsed() < OVERALL_BUDGET
     {
+        round_idx += 1;
         // Sort descending so `pop()` yields nodes closest to `info_hash` by XOR distance.
         frontier.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut batch = Vec::with_capacity(ALPHA);
@@ -159,15 +166,27 @@ pub async fn discover_dht_peers(
             let _ = sock.send_to(&query, target).await;
         }
 
-        let deadline = tokio::time::Instant::now() + ROUND_WINDOW;
+        let round_window = if round_idx == 1 {
+            INITIAL_ROUND_WINDOW
+        } else {
+            FOLLOWUP_ROUND_WINDOW
+        };
+        let deadline = tokio::time::Instant::now() + round_window;
+        let mut got_reply_in_round = false;
         loop {
             let now = tokio::time::Instant::now();
             if now >= deadline || peers.len() >= 48 {
                 break;
             }
-            let wait = (deadline - now).min(Duration::from_millis(120));
+            let remaining = deadline - now;
+            let wait = if got_reply_in_round {
+                remaining.min(POST_REPLY_IDLE)
+            } else {
+                remaining
+            };
             match tokio::time::timeout(wait, sock.recv_from(&mut buf)).await {
                 Ok(Ok((n, _from))) => {
+                    got_reply_in_round = true;
                     let (found_peers, found_nodes) =
                         parse_krpc_get_peers_response_with_ids(&buf[..n]);
                     for p in found_peers {
@@ -179,7 +198,19 @@ pub async fn discover_dht_peers(
                         }
                     }
                 }
-                _ => break,
+                Ok(Err(_)) | Err(_) => break,
+            }
+        }
+
+        if frontier.is_empty()
+            && peers.is_empty()
+            && !bootstrap_retried
+            && !initial_seeds.is_empty()
+            && started.elapsed() + INITIAL_ROUND_WINDOW < OVERALL_BUDGET
+        {
+            bootstrap_retried = true;
+            for &addr in &initial_seeds {
+                frontier.push(([0xff; 20], addr));
             }
         }
     }
@@ -275,5 +306,37 @@ mod tests {
 
         let peers = discover_dht_peers(&info_hash, &[boot_addr.to_string()], 16, false).await;
         assert_eq!(peers, vec!["127.0.0.1:6889".parse().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn dht_waits_for_slow_wan_bootstrap_reply_over_120ms() {
+        let info_hash = [0x99; 20];
+        let slow_boot = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let boot_addr = slow_boot.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 1024];
+            if let Ok((n, from)) = slow_boot.recv_from(&mut buf).await {
+                tokio::time::sleep(Duration::from_millis(220)).await;
+                let req = bencode::decode(&buf[..n]).unwrap();
+                let tx = req.get("t").unwrap().as_bytes().unwrap().to_vec();
+                let mut r_dict = BTreeMap::new();
+                r_dict.insert(b"id".to_vec(), BValue::Bytes(vec![0x77; 20]));
+                r_dict.insert(
+                    b"values".to_vec(),
+                    BValue::List(vec![BValue::Bytes(vec![127, 0, 0, 1, 0x1A, 0xEA])]),
+                );
+                let mut resp = BTreeMap::new();
+                resp.insert(b"t".to_vec(), BValue::Bytes(tx));
+                resp.insert(b"y".to_vec(), BValue::Bytes(b"r".to_vec()));
+                resp.insert(b"r".to_vec(), BValue::Dict(r_dict));
+                let _ = slow_boot
+                    .send_to(&bencode::encode(&BValue::Dict(resp)), from)
+                    .await;
+            }
+        });
+
+        let peers = discover_dht_peers(&info_hash, &[boot_addr.to_string()], 16, false).await;
+        assert_eq!(peers, vec!["127.0.0.1:6890".parse().unwrap()]);
     }
 }

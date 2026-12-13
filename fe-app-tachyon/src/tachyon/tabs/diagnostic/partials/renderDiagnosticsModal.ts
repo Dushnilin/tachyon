@@ -186,7 +186,7 @@ function renderModalBodyContent(
         text: tr('Запустить восстановление', 'Run doctor repair'),
         onClick: () => {
           getUi()?.hideModal?.();
-          options.onRunDoctor?.(false);
+          options.onRunDoctor?.(true);
         },
       }),
     );

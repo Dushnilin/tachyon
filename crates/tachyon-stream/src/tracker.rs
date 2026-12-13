@@ -77,6 +77,81 @@ pub fn parse_tracker_bencode_peers(body: &[u8]) -> Result<Vec<SocketAddr>> {
     Ok(peers)
 }
 
+pub(crate) fn decode_http_chunked(mut body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let crlf = body.windows(2).position(|w| w == b"\r\n")?;
+        let size_line = std::str::from_utf8(&body[..crlf]).ok()?.trim();
+        let size_hex = size_line.split(';').next()?.trim();
+        let size = usize::from_str_radix(size_hex, 16).ok()?;
+        body = &body[crlf + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        if body.len() < size + 2 || &body[size..size + 2] != b"\r\n" {
+            return None;
+        }
+        out.extend_from_slice(&body[..size]);
+        body = &body[size + 2..];
+    }
+}
+
+pub(crate) fn extract_http_header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case(name) {
+            Some(v.trim())
+        } else {
+            None
+        }
+    })
+}
+
+pub(crate) async fn fetch_url_via_curl(url: &str, timeout_secs: u64) -> Result<Vec<u8>> {
+    let url_owned = url.to_string();
+    let max_time = timeout_secs.clamp(3, 20).to_string();
+    tokio::task::spawn_blocking(move || {
+        let out = std::process::Command::new("curl")
+            .args([
+                "-fsSL",
+                "--max-redirs",
+                "5",
+                "--max-time",
+                &max_time,
+                "--max-filesize",
+                "4194304",
+                "-A",
+                "tachyon-stream/0.1",
+                &url_owned,
+            ])
+            .output()
+            .map_err(|e| anyhow::anyhow!("curl execution failed: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            bail!("curl fetch failed ({}): {}", out.status, stderr.trim());
+        }
+        Ok(out.stdout)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("curl task join failed: {e}"))?
+}
+
+fn build_http_tracker_query_url(
+    base_url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    listen_port: u16,
+    downloaded: usize,
+    left: u64,
+) -> String {
+    let sep = if base_url.contains('?') { '&' } else { '?' };
+    format!(
+        "{base_url}{sep}info_hash={}&peer_id={}&port={listen_port}&uploaded=0&downloaded={downloaded}&left={left}&compact=1&numwant=50",
+        url_encode_bytes(info_hash),
+        url_encode_bytes(peer_id),
+    )
+}
+
 async fn announce_http(
     url: &str,
     info_hash: &[u8; 20],
@@ -86,44 +161,91 @@ async fn announce_http(
     left: u64,
     direct_bypass: bool,
 ) -> Result<Vec<SocketAddr>> {
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or_else(|| anyhow::anyhow!("unsupported http scheme"))?;
-    let (host_port, base_path) = match rest.split_once('/') {
-        Some((hp, p)) => (hp, format!("/{p}")),
-        None => (rest, "/announce".to_string()),
-    };
-    let connect_target = if host_port.contains(':') {
-        host_port.to_string()
-    } else {
-        format!("{host_port}:80")
-    };
+    let mut current_url =
+        build_http_tracker_query_url(url, info_hash, peer_id, listen_port, downloaded, left);
 
-    let sep = if base_path.contains('?') { '&' } else { '?' };
-    let query = format!(
-        "{base_path}{sep}info_hash={}&peer_id={}&port={listen_port}&uploaded=0&downloaded={downloaded}&left={left}&compact=1&numwant=50",
-        url_encode_bytes(info_hash),
-        url_encode_bytes(peer_id),
-    );
-    let req = format!(
-        "GET {query} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: tachyon-stream/0.1\r\nConnection: close\r\n\r\n"
-    );
+    for _redirect in 0..4u8 {
+        if current_url.starts_with("https://") {
+            let body = fetch_url_via_curl(&current_url, 8).await?;
+            return parse_tracker_bencode_peers(&body);
+        }
+        let rest = current_url
+            .strip_prefix("http://")
+            .ok_or_else(|| anyhow::anyhow!("unsupported http scheme"))?;
+        let (host_port, req_path) = match rest.split_once('/') {
+            Some((hp, p)) => (hp, format!("/{p}")),
+            None => (rest, "/announce".to_string()),
+        };
+        let connect_target = if host_port.contains(':') {
+            host_port.to_string()
+        } else {
+            format!("{host_port}:80")
+        };
 
-    let mut stream =
-        connect_tcp_host_marked(&connect_target, direct_bypass, Duration::from_secs(4)).await?;
-    tokio::time::timeout(Duration::from_secs(3), stream.write_all(req.as_bytes())).await??;
+        let req = format!(
+            "GET {req_path} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: tachyon-stream/0.1\r\nConnection: close\r\n\r\n"
+        );
 
-    let mut raw = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(4), stream.read_to_end(&mut raw)).await?;
-    let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        bail!("malformed HTTP tracker response");
-    };
-    let head = String::from_utf8_lossy(&raw[..pos]);
-    let status_ok = head.lines().next().unwrap_or("").contains("200");
-    if !status_ok {
-        bail!("HTTP tracker returned non-200 status");
+        let mut stream =
+            connect_tcp_host_marked(&connect_target, direct_bypass, Duration::from_secs(4)).await?;
+        tokio::time::timeout(Duration::from_secs(3), stream.write_all(req.as_bytes())).await??;
+
+        let mut raw = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut raw)).await?;
+        let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+            bail!("malformed HTTP tracker response");
+        };
+        let head = String::from_utf8_lossy(&raw[..pos]);
+        let status_code = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(0);
+        if matches!(status_code, 301 | 302 | 303 | 307 | 308)
+            && let Some(loc) = extract_http_header_value(&head, "location")
+        {
+            if loc.starts_with("http://") || loc.starts_with("https://") {
+                current_url = loc.to_string();
+            } else if loc.starts_with('/') {
+                current_url = format!("http://{host_port}{loc}");
+            } else {
+                bail!("unsupported relative redirect location: {loc}");
+            }
+            continue;
+        }
+        if status_code != 200 {
+            bail!("HTTP tracker returned non-200 status ({status_code})");
+        }
+        let raw_body = &raw[pos + 4..];
+        let is_chunked = extract_http_header_value(&head, "transfer-encoding")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+        let decoded;
+        let body = if is_chunked {
+            decoded = decode_http_chunked(raw_body)
+                .ok_or_else(|| anyhow::anyhow!("invalid chunked HTTP tracker body"))?;
+            decoded.as_slice()
+        } else {
+            raw_body
+        };
+        return parse_tracker_bencode_peers(body);
     }
-    parse_tracker_bencode_peers(&raw[pos + 4..])
+
+    bail!("too many HTTP tracker redirects")
+}
+
+async fn announce_https(
+    url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    listen_port: u16,
+    downloaded: usize,
+    left: u64,
+) -> Result<Vec<SocketAddr>> {
+    let query_url =
+        build_http_tracker_query_url(url, info_hash, peer_id, listen_port, downloaded, left);
+    let body = fetch_url_via_curl(&query_url, 8).await?;
+    parse_tracker_bencode_peers(&body)
 }
 
 async fn announce_udp_addr(
@@ -268,6 +390,8 @@ pub async fn announce_tracker(
             direct_bypass,
         )
         .await
+    } else if trimmed.starts_with("https://") {
+        announce_https(trimmed, info_hash, peer_id, listen_port, downloaded, left).await
     } else {
         bail!("unsupported tracker scheme: {trimmed}")
     }
@@ -357,5 +481,64 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(peers_udp, vec!["10.0.0.5:8080".parse().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn http_tracker_follows_redirect_and_decodes_chunked_body() {
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = target_listener.accept().await {
+                let mut req = vec![0u8; 1024];
+                let _ = s.read(&mut req).await;
+                let mut dict = BTreeMap::new();
+                dict.insert(b"interval".to_vec(), BValue::Int(60));
+                dict.insert(
+                    b"peers".to_vec(),
+                    BValue::Bytes(vec![10, 0, 0, 9, 0x1A, 0xE5]), // 10.0.0.9:6885
+                );
+                let body = bencode::encode(&BValue::Dict(dict));
+                let mid = body.len() / 2;
+                let mut chunked = Vec::new();
+                chunked.extend_from_slice(format!("{:x}\r\n", mid).as_bytes());
+                chunked.extend_from_slice(&body[..mid]);
+                chunked.extend_from_slice(b"\r\n");
+                chunked.extend_from_slice(format!("{:x}\r\n", body.len() - mid).as_bytes());
+                chunked.extend_from_slice(&body[mid..]);
+                chunked.extend_from_slice(b"\r\n0\r\n\r\n");
+                let head =
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(&chunked).await;
+            }
+        });
+
+        let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = redir_listener.accept().await {
+                let mut req = vec![0u8; 1024];
+                let _ = s.read(&mut req).await;
+                let head = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/announce\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+            }
+        });
+
+        let hash = [0xCC; 20];
+        let pid = [0xDD; 20];
+        let peers = announce_tracker(
+            &format!("http://{redir_addr}/announce"),
+            &hash,
+            &pid,
+            6881,
+            0,
+            1000,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(peers, vec!["10.0.0.9:6885".parse().unwrap()]);
     }
 }

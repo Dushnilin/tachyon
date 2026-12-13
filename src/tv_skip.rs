@@ -171,6 +171,7 @@ pub struct TvDeviceRuntime {
     pub skipped_segments: u64,
     pub skipped_ads: u64,
     pub muted_ads: u64,
+    pub loaded_segments: usize,
     pub last_error: String,
 }
 
@@ -207,6 +208,8 @@ struct TvSkipServiceState {
     runtimes: HashMap<String, TvDeviceRuntime>,
     segment_cache: HashMap<String, CachedSegments>,
     device_id_seed: String,
+    fallback_proxy_url: Option<String>,
+    prefer_proxy: bool,
 }
 
 struct RunningSupervisor {
@@ -461,9 +464,10 @@ impl BrowserChannelParser {
             return batches;
         }
 
-        if self.buffer.chars().count() + 1 >= expected
-            && let Ok(parsed) = serde_json::from_str::<Vec<Value>>(self.buffer.trim())
-        {
+        let trimmed_buf = self.buffer.trim();
+        let ready_to_try =
+            self.buffer.chars().count() + 1 >= expected || trimmed_buf.ends_with(']');
+        if ready_to_try && let Ok(parsed) = serde_json::from_str::<Vec<Value>>(trimmed_buf) {
             batches.push(parsed);
             self.expected_chars = None;
             self.buffer.clear();
@@ -540,6 +544,62 @@ pub fn evaluate_segment_action(
     SegmentDecision::None
 }
 
+async fn refresh_fallback_proxy_url(state: &AppState) {
+    let proxy = {
+        let d = state.data.read().await;
+        crate::core_mgr::CoreManager::resolve_fallback_local_proxy_url(state, &d)
+    };
+    let mut st = service_state().write().await;
+    st.fallback_proxy_url = proxy;
+}
+
+async fn current_curl_proxy_routes() -> (Option<String>, bool) {
+    let st = service_state().read().await;
+    (st.fallback_proxy_url.clone(), st.prefer_proxy)
+}
+
+async fn run_curl_post_form_once(
+    url: &str,
+    encoded: &str,
+    timeout_secs: u64,
+    proxy: Option<&str>,
+) -> Result<(u16, String), String> {
+    let mut cmd = Command::new("curl");
+    cmd.arg("-sS")
+        .arg("--max-time")
+        .arg(timeout_secs.to_string());
+    if let Some(p) = proxy {
+        cmd.arg("--proxy").arg(p);
+    }
+    cmd.arg("-X")
+        .arg("POST")
+        .arg("-H")
+        .arg("Content-Type: application/x-www-form-urlencoded")
+        .arg("-w")
+        .arg("\n__HTTP_CODE:%{http_code}")
+        .arg("--data")
+        .arg(encoded)
+        .arg(url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Failed to execute curl: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, code) = split_curl_http_code(&stdout);
+    if !out.status.success() && code == 0 {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("curl exited with status {}", out.status)
+        } else {
+            err
+        });
+    }
+    Ok((code, body))
+}
+
 async fn run_curl_post_form(
     url: &str,
     form_pairs: &[(&str, &str)],
@@ -555,18 +615,52 @@ async fn run_curl_post_form(
         encoded.push_str(&url_encode_component(v));
     }
 
+    let (proxy_opt, prefer_proxy) = current_curl_proxy_routes().await;
+    let Some(proxy_url) = proxy_opt else {
+        return run_curl_post_form_once(url, &encoded, timeout_secs, None).await;
+    };
+
+    let first_proxy = if prefer_proxy {
+        Some(proxy_url.as_str())
+    } else {
+        None
+    };
+    let second_proxy = if prefer_proxy {
+        None
+    } else {
+        Some(proxy_url.as_str())
+    };
+    let first = run_curl_post_form_once(url, &encoded, timeout_secs, first_proxy).await;
+    if matches!(first, Ok((code, _)) if code > 0 && code < 500) {
+        return first;
+    }
+    let second = run_curl_post_form_once(url, &encoded, timeout_secs, second_proxy).await;
+    if matches!(second, Ok((code, _)) if code > 0 && code < 500) {
+        let mut st = service_state().write().await;
+        st.prefer_proxy = second_proxy.is_some();
+        return second;
+    }
+    first.or(second)
+}
+
+async fn run_curl_get_once(
+    url: &str,
+    include_headers: bool,
+    timeout_secs: u64,
+    proxy: Option<&str>,
+) -> Result<(u16, String), String> {
     let mut cmd = Command::new("curl");
     cmd.arg("-sS")
         .arg("--max-time")
-        .arg(timeout_secs.to_string())
-        .arg("-X")
-        .arg("POST")
-        .arg("-H")
-        .arg("Content-Type: application/x-www-form-urlencoded")
-        .arg("-w")
+        .arg(timeout_secs.to_string());
+    if let Some(p) = proxy {
+        cmd.arg("--proxy").arg(p);
+    }
+    if include_headers {
+        cmd.arg("-i");
+    }
+    cmd.arg("-w")
         .arg("\n__HTTP_CODE:%{http_code}")
-        .arg("--data")
-        .arg(&encoded)
         .arg(url)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -593,34 +687,31 @@ async fn run_curl_get(
     include_headers: bool,
     timeout_secs: u64,
 ) -> Result<(u16, String), String> {
-    let mut cmd = Command::new("curl");
-    cmd.arg("-sS")
-        .arg("--max-time")
-        .arg(timeout_secs.to_string());
-    if include_headers {
-        cmd.arg("-i");
+    let (proxy_opt, prefer_proxy) = current_curl_proxy_routes().await;
+    let Some(proxy_url) = proxy_opt else {
+        return run_curl_get_once(url, include_headers, timeout_secs, None).await;
+    };
+    let first_proxy = if prefer_proxy {
+        Some(proxy_url.as_str())
+    } else {
+        None
+    };
+    let second_proxy = if prefer_proxy {
+        None
+    } else {
+        Some(proxy_url.as_str())
+    };
+    let first = run_curl_get_once(url, include_headers, timeout_secs, first_proxy).await;
+    if matches!(first, Ok((code, _)) if code > 0 && code < 500) {
+        return first;
     }
-    cmd.arg("-w")
-        .arg("\n__HTTP_CODE:%{http_code}")
-        .arg(url)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let out = cmd
-        .output()
-        .await
-        .map_err(|e| format!("Failed to execute curl: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let (body, code) = split_curl_http_code(&stdout);
-    if !out.status.success() && code == 0 {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("curl exited with status {}", out.status)
-        } else {
-            err
-        });
+    let second = run_curl_get_once(url, include_headers, timeout_secs, second_proxy).await;
+    if matches!(second, Ok((code, _)) if code > 0 && code < 500) {
+        let mut st = service_state().write().await;
+        st.prefer_proxy = second_proxy.is_some();
+        return second;
     }
-    Ok((code, body))
+    first.or(second)
 }
 
 fn split_curl_http_code(raw: &str) -> (String, u16) {
@@ -726,6 +817,8 @@ struct LoungeSession {
     command_offset: u64,
 }
 
+const INITIAL_LOUNGE_COMMAND_RID: u64 = 2;
+
 async fn connect_lounge_session(
     lounge_token: &str,
     device_id: &str,
@@ -734,7 +827,7 @@ async fn connect_lounge_session(
     let (code, body) = run_curl_post_form(
         &url,
         &[
-            ("app", "web"),
+            ("app", "youtube-desktop"),
             ("mdx-version", "3"),
             ("name", "Tachyon TV"),
             ("id", device_id),
@@ -760,7 +853,7 @@ async fn connect_lounge_session(
         sid: String::new(),
         gsessionid: String::new(),
         last_event_id: 0,
-        command_offset: 1,
+        command_offset: INITIAL_LOUNGE_COMMAND_RID,
     };
 
     let mut parser = BrowserChannelParser::default();
@@ -841,10 +934,13 @@ async fn send_lounge_command(
     }
 }
 
-async fn fetch_segments_cached(video_id: &str, categories: &[String]) -> Vec<SkipSegment> {
+async fn fetch_segments_cached(
+    video_id: &str,
+    categories: &[String],
+) -> Result<Vec<SkipSegment>, String> {
     let vid = video_id.trim();
     if vid.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let cache_key = format!("{}:{}", vid, categories.join(","));
     let now = now_u64();
@@ -853,7 +949,7 @@ async fn fetch_segments_cached(video_id: &str, categories: &[String]) -> Vec<Ski
         if let Some(hit) = st.segment_cache.get(&cache_key)
             && now.saturating_sub(hit.fetched_at) < SEGMENT_CACHE_TTL_SECS
         {
-            return hit.segments.clone();
+            return Ok(hit.segments.clone());
         }
     }
 
@@ -866,9 +962,15 @@ async fn fetch_segments_cached(video_id: &str, categories: &[String]) -> Vec<Ski
         url_encode_component(&cats_json),
         url_encode_component(actions_json),
     );
-    let segments = match run_curl_get(&url, false, 6).await {
+    let segments = match run_curl_get(&url, false, 8).await {
         Ok((200, body)) => parse_sponsorblock_segments(&body, vid),
-        _ => Vec::new(),
+        Ok((404, _)) => Vec::new(),
+        Ok((code, _)) => {
+            return Err(format!("SponsorBlock API returned HTTP {code}"));
+        }
+        Err(err) => {
+            return Err(format!("SponsorBlock request failed: {err}"));
+        }
     };
 
     let mut st = service_state().write().await;
@@ -882,7 +984,7 @@ async fn fetch_segments_cached(video_id: &str, categories: &[String]) -> Vec<Ski
             segments: segments.clone(),
         },
     );
-    segments
+    Ok(segments)
 }
 
 #[derive(Debug, Default)]
@@ -902,6 +1004,17 @@ struct PlaybackTracker {
     last_skip_ad_at: Option<Instant>,
     ad_skip_attempts: u8,
     pending_segment_fetch: bool,
+    segment_fetch_retry_at: Option<Instant>,
+}
+
+fn lounge_state_is_playing(st_code: &str, video_id: &str, prev_playing: bool) -> bool {
+    match st_code.trim() {
+        "1" => true,
+        "2" | "0" | "-1" | "5" => false,
+        "3" => prev_playing || !video_id.trim().is_empty(),
+        "" => !video_id.trim().is_empty(),
+        _ => prev_playing,
+    }
 }
 
 impl PlaybackTracker {
@@ -999,7 +1112,6 @@ async fn run_single_device_loop(
         };
 
         backoff_secs = 5;
-        let _ = send_lounge_command(&mut session, "getNowPlaying", &[]).await;
 
         {
             let mut st = service_state().write().await;
@@ -1022,17 +1134,22 @@ async fn run_single_device_loop(
             url_encode_component(&session.gsessionid),
         );
 
-        let Ok(mut child) = Command::new("curl")
-            .args([
-                "-sS",
-                "-N",
-                "--http1.1",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "600",
-                &sub_url,
-            ])
+        let (proxy_opt, prefer_proxy) = current_curl_proxy_routes().await;
+        let mut sub_cmd = Command::new("curl");
+        sub_cmd.args([
+            "-sS",
+            "-N",
+            "--http1.1",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "600",
+        ]);
+        if prefer_proxy && let Some(ref proxy_url) = proxy_opt {
+            sub_cmd.arg("--proxy").arg(proxy_url);
+        }
+        let Ok(mut child) = sub_cmd
+            .arg(&sub_url)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
@@ -1065,6 +1182,8 @@ async fn run_single_device_loop(
         };
         let mut tick = tokio::time::interval(Duration::from_millis(450));
         tick.tick().await;
+        let mut initial_now_playing_sent = false;
+        let mut last_now_playing_poll = Instant::now();
 
         let mut disconnected_cleanly = false;
         loop {
@@ -1102,14 +1221,30 @@ async fn run_single_device_loop(
                     }
                     if tracker.pending_segment_fetch {
                         tracker.pending_segment_fetch = false;
-                        let cats = { service_state().read().await.settings.categories.clone() };
-                        tracker.segments = fetch_segments_cached(&tracker.video_id, &cats).await;
+                        load_segments_for_tracker(&cfg.id, &mut tracker).await;
                     }
                 }
                 _ = tick.tick() => {
                     if *shutdown_rx.borrow() {
                         let _ = child.kill().await;
                         break;
+                    }
+                    if !initial_now_playing_sent {
+                        initial_now_playing_sent = true;
+                        last_now_playing_poll = Instant::now();
+                        let _ = send_lounge_command(&mut session, "getNowPlaying", &[]).await;
+                    } else if tracker.video_id.is_empty()
+                        && last_now_playing_poll.elapsed() >= Duration::from_secs(15)
+                    {
+                        last_now_playing_poll = Instant::now();
+                        let _ = send_lounge_command(&mut session, "getNowPlaying", &[]).await;
+                    }
+                    if let Some(retry_at) = tracker.segment_fetch_retry_at
+                        && Instant::now() >= retry_at
+                        && !tracker.video_id.is_empty()
+                        && tracker.segments.is_empty()
+                    {
+                        load_segments_for_tracker(&cfg.id, &mut tracker).await;
                     }
                     process_playback_tick(&cfg.id, &mut session, &mut tracker).await;
                 }
@@ -1122,6 +1257,31 @@ async fn run_single_device_loop(
         rt.connected = false;
         rt.online = false;
         rt.playback_state = "stopped".to_string();
+    }
+}
+
+async fn load_segments_for_tracker(dev_id: &str, tracker: &mut PlaybackTracker) {
+    let cats = { service_state().read().await.settings.categories.clone() };
+    match fetch_segments_cached(&tracker.video_id, &cats).await {
+        Ok(segs) => {
+            tracker.segments = segs;
+            tracker.segment_fetch_retry_at = None;
+            let seg_len = tracker.segments.len();
+            let mut st = service_state().write().await;
+            if let Some(rt) = st.runtimes.get_mut(dev_id) {
+                rt.loaded_segments = seg_len;
+                rt.last_error.clear();
+            }
+        }
+        Err(err) => {
+            tracker.segments.clear();
+            tracker.segment_fetch_retry_at = Some(Instant::now() + Duration::from_secs(15));
+            let mut st = service_state().write().await;
+            if let Some(rt) = st.runtimes.get_mut(dev_id) {
+                rt.loaded_segments = 0;
+                rt.last_error = err;
+            }
+        }
     }
 }
 
@@ -1181,13 +1341,14 @@ async fn handle_lounge_event(
                 tracker.skipped_uuids.clear();
                 tracker.segments.clear();
                 tracker.mute_segment_end = None;
+                tracker.segment_fetch_retry_at = None;
                 tracker.pending_segment_fetch = !vid.is_empty();
             } else if !channel.is_empty() {
                 tracker.channel_name = channel;
             }
             tracker.base_time = cur_time;
             tracker.last_sync = Some(Instant::now());
-            tracker.is_playing = st_code == "1";
+            tracker.is_playing = lounge_state_is_playing(&st_code, &vid, tracker.is_playing);
             tracker.ad_playing = false;
             tracker.ad_skippable = false;
 
@@ -1197,10 +1358,14 @@ async fn handle_lounge_event(
                 rt.channel_name = tracker.channel_name.clone();
                 rt.current_time_secs = tracker.base_time;
                 rt.ad_playing = false;
+                if tracker.pending_segment_fetch || tracker.video_id.is_empty() {
+                    rt.loaded_segments = 0;
+                }
                 rt.playback_state = match st_code.as_str() {
                     "1" => "playing".to_string(),
                     "2" => "paused".to_string(),
                     "3" => "buffering".to_string(),
+                    "" if tracker.is_playing => "playing".to_string(),
                     _ => "idle".to_string(),
                 };
             }
@@ -1222,7 +1387,8 @@ async fn handle_lounge_event(
                 tracker.base_time = t;
             }
             tracker.last_sync = Some(Instant::now());
-            tracker.is_playing = st_code == "1";
+            tracker.is_playing =
+                lounge_state_is_playing(&st_code, &tracker.video_id, tracker.is_playing);
 
             let mut st = service_state().write().await;
             if let Some(rt) = st.runtimes.get_mut(dev_id) {
@@ -2269,6 +2435,7 @@ async fn stop_supervisor() {
 }
 
 async fn start_supervisor(state: &AppState) -> Result<(), String> {
+    refresh_fallback_proxy_url(state).await;
     let mut slot = supervisor_slot().lock().await;
     if slot.is_some() {
         return Ok(());
@@ -2347,6 +2514,7 @@ pub fn spawn_autostart_if_enabled(state: Arc<AppState>) {
 }
 
 pub async fn get_status(state: &AppState) -> Value {
+    refresh_fallback_proxy_url(state).await;
     let path = tv_skip_config_path(state);
     let disk_settings = load_tv_skip_settings(&path);
     let mut st = service_state().write().await;
@@ -2375,6 +2543,7 @@ pub async fn get_status(state: &AppState) -> Value {
                 "skipped_segments": rt.map(|r| r.skipped_segments).unwrap_or(0),
                 "skipped_ads": rt.map(|r| r.skipped_ads).unwrap_or(0),
                 "muted_ads": rt.map(|r| r.muted_ads).unwrap_or(0),
+                "loaded_segments": rt.map(|r| r.loaded_segments).unwrap_or(0),
                 "last_error": rt.map(|r| r.last_error.as_str()).unwrap_or(""),
             })
         })
@@ -2480,6 +2649,7 @@ pub async fn discover_devices() -> Value {
 }
 
 pub async fn pair_device(state: &AppState, body: &Value) -> Result<Value, String> {
+    refresh_fallback_proxy_url(state).await;
     let path = tv_skip_config_path(state);
     let tv_code = body
         .get("tv_code")
@@ -2836,5 +3006,29 @@ IP address       HW type     Flags       HW address            Mask     Device
                 Ipv4Addr::new(192, 168, 1, 52)
             ]
         );
+    }
+
+    #[test]
+    fn test_browser_channel_parser_handles_utf16_emoji_length_drift() {
+        let mut parser = BrowserChannelParser::default();
+        // UTF-16 length includes surrogate pair (+1) compared to Rust char count
+        let payload = r#"[[2,["nowPlaying",{"videoId":"dQw4w9WgXcQ","title":"🔥 test","currentTime":"12.5"}]]]"#;
+        let utf16_len = payload.encode_utf16().count() + 1;
+        assert!(parser.push_line(&utf16_len.to_string()).is_empty());
+        let batches = parser.push_line(payload);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0][0][1][0], "nowPlaying");
+    }
+
+    #[test]
+    fn test_lounge_state_is_playing_and_initial_rid() {
+        assert_eq!(INITIAL_LOUNGE_COMMAND_RID, 2);
+        assert!(lounge_state_is_playing("", "dQw4w9WgXcQ", false));
+        assert!(!lounge_state_is_playing("", "", false));
+        assert!(lounge_state_is_playing("1", "dQw4w9WgXcQ", false));
+        assert!(!lounge_state_is_playing("2", "dQw4w9WgXcQ", true));
+        assert!(!lounge_state_is_playing("0", "dQw4w9WgXcQ", true));
+        assert!(!lounge_state_is_playing("-1", "dQw4w9WgXcQ", true));
+        assert!(lounge_state_is_playing("3", "dQw4w9WgXcQ", true));
     }
 }
