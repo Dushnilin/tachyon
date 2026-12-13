@@ -416,6 +416,32 @@ pub(crate) fn clash_request_read_timeout(method: &str, path: &str, body: Option<
         } else {
             Duration::from_millis(query_ms.saturating_add(6000).clamp(5000, 35_000))
         }
+    } else if method == "POST"
+        && (path == "/tachyon/route-check"
+            || path.starts_with("/tachyon/route-check/")
+            || path.starts_with("/tachyon/route-check?"))
+    {
+        // Match tachyon-core clash_api.rs: TCP probes default to enabled with a
+        // 5000ms budget clamped to 200..=15000ms.
+        let parsed = body.and_then(|b| serde_json::from_str::<Value>(b).ok());
+        let probe_ms = parsed
+            .as_ref()
+            .filter(|v| {
+                let is_udp = v
+                    .get("network")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case("udp"));
+                let want_probe = v.get("probe").and_then(Value::as_bool).unwrap_or(!is_udp);
+                want_probe && !is_udp
+            })
+            .map(|v| {
+                v.get("timeout")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5_000)
+                    .clamp(200, 15_000)
+            })
+            .unwrap_or(0);
+        Duration::from_millis(probe_ms.saturating_add(2000).min(30_000))
     } else if path.starts_with("/tachyon/address-check") {
         let timeout_ms = body
             .and_then(|b| serde_json::from_str::<Value>(b).ok())
@@ -19510,6 +19536,40 @@ mod core_mgr_tests {
     fn test_bug006_should_sigkill_verified_pid_checks_identity() {
         assert!(!CoreManager::should_sigkill_verified_pid(4242, |_| false));
         assert!(CoreManager::should_sigkill_verified_pid(4242, |p| p == 4242));
+    }
+
+    #[test]
+    fn route_check_read_timeout_accounts_for_active_probe() {
+        let path = "/tachyon/route-check";
+        let timeout = |body| clash_request_read_timeout("POST", path, Some(body));
+        assert_eq!(
+            timeout(r#"{"probe":true,"timeout":3500}"#),
+            Duration::from_millis(5500)
+        );
+        assert_eq!(timeout(r#"{"probe":true}"#), Duration::from_millis(7000));
+        assert_eq!(
+            timeout(r#"{"target":"example.com"}"#),
+            Duration::from_millis(7000)
+        );
+        assert_eq!(
+            timeout(r#"{"probe":true,"timeout":18446744073709551615}"#),
+            Duration::from_millis(17_000)
+        );
+        assert_eq!(
+            clash_request_read_timeout(
+                "POST",
+                "/tachyon/route-check/",
+                Some(r#"{"probe":true,"timeout":3500}"#)
+            ),
+            Duration::from_millis(5500)
+        );
+        for body in [
+            r#"{"probe":false,"timeout":3500}"#,
+            r#"{"network":"udp","timeout":3500}"#,
+            "invalid",
+        ] {
+            assert_eq!(timeout(body), Duration::from_secs(2));
+        }
     }
 
     #[test]
