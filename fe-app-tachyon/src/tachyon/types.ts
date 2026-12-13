@@ -932,6 +932,7 @@ export namespace Tachyon {
     tachyon_core_version_ok: 0 | 1;
     tachyon_core_service_exist: 0 | 1;
     tachyon_core_autostart_disabled: 0 | 1;
+    tachyon_core_init_candidates?: string[];
     tachyon_core_process_running: 0 | 1;
     tachyon_core_ports_listening: 0 | 1;
     tachyon_core_cert_pin?: 0 | 1;

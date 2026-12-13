@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:51+0300\n"
-"PO-Revision-Date: 2026-12-12 23:51+0300\n"
+"POT-Creation-Date: 2026-12-13 08:06+0300\n"
+"PO-Revision-Date: 2026-12-13 08:06+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -2917,7 +2917,7 @@ msgstr ""
 msgid "Check domain"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:108
+#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:115
 msgid "Check init.d for a separate tachyon-core or sing-box startup script"
 msgstr ""
 
@@ -2930,6 +2930,10 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:275
 msgid "Check mode:"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:109
+msgid "Check startup scripts in init.d"
 msgstr ""
 
 #: src/views/section.ts:5947
@@ -12089,7 +12093,7 @@ msgstr ""
 msgid "Not installed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:125
+#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:132
 msgid "Not listening"
 msgstr ""
 
@@ -18387,11 +18391,11 @@ msgstr ""
 msgid "Tachyon Core installed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:120
+#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:127
 msgid "Tachyon Core listening ports"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:115
+#: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:122
 msgid "Tachyon Core process running"
 msgstr ""
 
