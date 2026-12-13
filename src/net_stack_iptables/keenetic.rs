@@ -2,6 +2,7 @@
 use super::*;
 use crate::keenetic_policy::{self, Scope};
 use anyhow::{Result, ensure};
+use sha2::{Digest, Sha256};
 
 const PRE: &str = "-A PREROUTING -j TACHYON_PREROUTING";
 const DIVERT: &str = "-A PREROUTING -p tcp -m socket -j TACHYON_DIVERT";
@@ -141,6 +142,49 @@ fn move_hooks(section: &mut String, live: &str, v6: bool, selected: bool, nat: b
     Ok(())
 }
 
+// Keep the first hook's position relative to firmware rules. Recreate only
+// missing or duplicated unconditional jumps, in the same commit as the chains.
+fn prepare_filter_hooks(rules: &mut String, live: &str) -> Result<()> {
+    let start = rules
+        .find("*filter\n")
+        .ok_or_else(|| anyhow::anyhow!("Missing filter table"))?;
+    let end = rules[start..]
+        .find("\nCOMMIT")
+        .ok_or_else(|| anyhow::anyhow!("Missing filter commit"))?;
+    let mut changes = String::new();
+    for (chain, guard) in GUARD_HOOKS {
+        let prefix = format!("-A {chain} ");
+        let jump = format!("-A {chain} -j TACHYON_{chain}");
+        let mut hooks = live
+            .lines()
+            .filter(|l| l.starts_with(&prefix))
+            .enumerate()
+            .filter(|(_, l)| *l == jump);
+        let position = if let Some((index, _)) = hooks.next() {
+            let duplicates = hooks.count();
+            if duplicates == 0 {
+                continue;
+            }
+            for _ in 0..=duplicates {
+                writeln!(changes, "-D {chain} -j TACHYON_{chain}")?;
+            }
+            index + 1
+        } else {
+            let guard_hook = format!("-A {chain} -j {guard}");
+            1 + usize::from(live.lines().any(|l| l == guard_hook))
+        };
+        writeln!(changes, "-I {chain} {position} -j TACHYON_{chain}")?;
+    }
+    if !changes.is_empty() {
+        rules.insert_str(start + end + 1, &changes);
+    }
+    Ok(())
+}
+
+pub(super) async fn prepare_filter(bin: &str, rules: &mut String) -> Result<()> {
+    prepare_filter_hooks(rules, &listing(bin, "filter").await?)
+}
+
 pub(super) async fn prepare_hooks(
     store: &RouterStoreData,
     bin: &str,
@@ -152,11 +196,13 @@ pub(super) async fn prepare_hooks(
         return Ok(());
     }
     let selected = store.settings.selected_policies();
+    let was_selected = event_path("enabled").exists();
     let live = match listing(bin, "mangle").await {
-        Err(_) if !selected && !event_path("enabled").exists() => return Ok(()),
+        Err(_) if !selected && !was_selected => return Ok(()),
         result => result?,
     };
     if selected
+        || was_selected
         || live
             .lines()
             .any(|l| l.starts_with("-A TACHYON_PREROUTING ") && l.contains("-m connmark "))
@@ -172,6 +218,9 @@ pub(super) async fn prepare_hooks(
         let mut tail = rules.split_off(start);
         move_hooks(&mut tail, &nat, v6, true, true)?;
         rules.push_str(&tail);
+    }
+    if selected {
+        prepare_filter(bin, rules).await?;
     }
     Ok(())
 }
@@ -204,7 +253,7 @@ async fn load_policy_modules() {
 
 pub(crate) async fn validate_policy_kernel(store: &RouterStoreData) -> Result<()> {
     load_policy_modules().await;
-    check_kernel(store, None, false).await
+    check_kernel(store, None, false).await.map(|_| ())
 }
 
 // Compare the actual dispatch rules after a firmware reload. An intact jump
@@ -214,33 +263,32 @@ fn verify_dispatch(
     store: &RouterStoreData,
     chain: &str,
     target: &str,
-    packet: bool,
+    v6: bool,
 ) -> Result<()> {
     let mut desired = String::new();
+    let packet = chain == "TACHYON_PREROUTING";
+    if chain == "TACHYON_FORWARD" {
+        append_direct_exclusions(&mut desired, chain, store, v6);
+    }
     append_policy_dispatch(&mut desired, store, chain, target, packet);
     let prefix = format!("-A {chain} ");
-    let jump = format!(" -j {target}");
-    let bindings = |s: &str| {
-        s.lines()
-            .filter(|l| {
-                l.starts_with(&prefix)
-                    && l.ends_with(&jump)
-                    && !l.starts_with("-A TACHYON_PREROUTING -i lo ")
-            })
-            .map(|line| line.replace("/0xffffffff", ""))
-            .collect::<Vec<_>>()
-    };
+    // The policy gate is always the tail of the entry chain. In particular,
+    // access restrictions must precede the jumps, not just exist somewhere.
+    let actual = chain_rules(live, &prefix).collect::<Vec<_>>();
+    let expected = chain_rules(&desired, &prefix).collect::<Vec<_>>();
+    let jump = format!("-j {target}");
+    let reentry = format!("-i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} {jump}");
+    let before = actual.strip_suffix(expected.as_slice());
     ensure!(
-        bindings(live) == bindings(&desired),
+        before.is_some_and(|rules| if packet {
+            rules == [reentry]
+        } else {
+            rules
+                .iter()
+                .all(|l| l != "-j RETURN" && !l.ends_with(&jump))
+        }),
         "Keenetic policy dispatch changed in {chain}"
     );
-    let normalized = live.to_ascii_lowercase();
-    for deny in desired.lines().filter(|l| l.contains("--mac-source ")) {
-        ensure!(
-            normalized.contains(&deny.to_ascii_lowercase()),
-            "Missing access restriction in {chain}"
-        );
-    }
     Ok(())
 }
 
@@ -300,7 +348,41 @@ fn verify_leak_guard(filter: &str) -> Result<()> {
     Ok(())
 }
 
-async fn check_kernel(store: &RouterStoreData, stale: Option<&Scope>, verify: bool) -> Result<()> {
+// Compare the kernel's own -S representation across refreshes. Do not hash
+// NDM assignments, packet counters or the independently managed kill switch.
+fn record_rules(hash: &mut Sha256, v6: bool, table: &str, live: &str) {
+    hash.update([u8::from(v6)]);
+    hash.update(table);
+    for line in live.lines() {
+        if line.starts_with("-A TACHYON_") && !line.starts_with("-A TACHYON_KILLSWITCH") {
+            hash.update(line);
+            hash.update(b"\n");
+        }
+    }
+}
+
+fn ordered_dns(nat: &str) -> bool {
+    let mut hooks = prerouting(nat);
+    hooks.next() == Some(DNS) && !hooks.any(|l| l == DNS)
+}
+
+fn verify_filter_hooks(filter: &str) -> Result<()> {
+    for (chain, _) in GUARD_HOOKS {
+        let hook = format!("-A {chain} -j TACHYON_{chain}");
+        ensure!(
+            filter.lines().filter(|l| *l == hook).count() == 1,
+            "Expected one Keenetic filter hook in {chain}"
+        );
+    }
+    Ok(())
+}
+
+async fn check_kernel(
+    store: &RouterStoreData,
+    stale: Option<&Scope>,
+    verify: bool,
+) -> Result<[u8; 32]> {
+    let mut hash = Sha256::new();
     let s = &store.settings;
     let state = crate::store::resolve_effective_ipv6_state(
         &store.settings,
@@ -357,7 +439,8 @@ async fn check_kernel(store: &RouterStoreData, stale: Option<&Scope>, verify: bo
                         "Keenetic TProxy hook order changed"
                     )
                 );
-                verify_dispatch(&live, store, "TACHYON_PREROUTING", "TACHYON_TPROXY", true)?;
+                verify_dispatch(&live, store, "TACHYON_PREROUTING", "TACHYON_TPROXY", v6)?;
+                record_rules(&mut hash, v6, "mangle", &live);
             }
             let targets = std::fs::read_to_string(format!("/proc/net/{stem}_tables_targets"))?;
             ensure!(
@@ -374,14 +457,15 @@ async fn check_kernel(store: &RouterStoreData, stale: Option<&Scope>, verify: bo
                 let nat = listing(&bin, "nat").await?;
                 if verify {
                     ensure!(
-                        prerouting(&nat).next() == Some(DNS),
+                        ordered_dns(&nat),
                         s.policy_text(
                             "Изменился порядок правил DNS в Keenetic.",
                             "Keenetic DNS hook order changed"
                         )
                     );
-                    verify_dispatch(&nat, store, "TACHYON_DNS_NAT", "TACHYON_POLICY_DNS", false)?;
+                    verify_dispatch(&nat, store, "TACHYON_DNS_NAT", "TACHYON_POLICY_DNS", v6)?;
                     verify_dns_targets(&nat, store, v6, dual)?;
+                    record_rules(&mut hash, v6, "nat", &nat);
                 }
             }
         }
@@ -390,23 +474,12 @@ async fn check_kernel(store: &RouterStoreData, stale: Option<&Scope>, verify: bo
             if !intercept {
                 verify_leak_guard(&filter)?;
             }
-            ensure!(
-                iptables_s_has_jump(&filter, "FORWARD", "TACHYON_FORWARD"),
-                s.policy_text(
-                    "Отсутствует переход из цепочки FORWARD в Keenetic.",
-                    "Missing Keenetic forward hook"
-                )
-            );
-            verify_dispatch(
-                &filter,
-                store,
-                "TACHYON_FORWARD",
-                "TACHYON_POLICY_FWD",
-                false,
-            )?;
+            verify_filter_hooks(&filter)?;
+            verify_dispatch(&filter, store, "TACHYON_FORWARD", "TACHYON_POLICY_FWD", v6)?;
+            record_rules(&mut hash, v6, "filter", &filter);
         }
     }
-    Ok(())
+    Ok(hash.finalize().into())
 }
 
 fn event_path(suffix: &str) -> std::path::PathBuf {
@@ -425,16 +498,21 @@ pub(super) async fn finish(store: &RouterStoreData, ok: bool) -> Result<()> {
         return Ok(());
     }
     let s = &store.settings;
-    if ok && s.selected_policies() {
-        check_kernel(store, None, true).await?;
-    } else if ok {
+    if !ok {
+        keenetic_policy::apply_failed().await;
+        return Ok(());
+    }
+    let rules = if s.selected_policies() {
+        Some(check_kernel(store, None, true).await?)
+    } else {
         let _ = std::fs::remove_file(event_path("enabled"));
         for v6 in [false, true] {
             let _ = std::fs::remove_file(guard_cleanup_path(v6));
         }
         let _ = std::fs::remove_file(event_path("pending"));
-    }
-    keenetic_policy::applied(s, ok).await
+        None
+    };
+    keenetic_policy::applied(s, rules).await
 }
 
 async fn install(store: &RouterStoreData) -> Result<()> {
@@ -525,7 +603,7 @@ fn guard_transaction(live: &str, desired: Option<&str>) -> Result<String> {
     Ok(rules)
 }
 
-fn guard_rules<'a>(rules: &'a str, prefix: &'a str) -> impl Iterator<Item = String> + 'a {
+fn chain_rules<'a>(rules: &'a str, prefix: &'a str) -> impl Iterator<Item = String> + 'a {
     rules.lines().filter_map(move |l| {
         let rule = l.strip_prefix(prefix)?;
         let mut rule = normalized_rule(rule).replace("/0xffffffff", "");
@@ -552,7 +630,7 @@ fn verify_guard(live: &str, desired: Option<&str>) -> Result<()> {
             );
             let prefix = format!("-A {target} ");
             ensure!(
-                guard_rules(live, &prefix).eq(guard_rules(rules, &prefix)),
+                chain_rules(live, &prefix).eq(chain_rules(rules, &prefix)),
                 "Kill switch rules changed in {target}"
             );
         }
@@ -712,7 +790,7 @@ async fn refresh_with(
     }
     let result = check(&mut store).await;
     if let Err(err) = &result {
-        keenetic_policy::applied(&store.settings, false).await?;
+        keenetic_policy::apply_failed().await;
         if direct_fallback_veto(&store).is_some()
             && let Err(guard) = sync(&store, true).await
         {
@@ -724,7 +802,7 @@ async fn refresh_with(
         let minimal = core.state.live.read().await.safe_minimal_active;
         let hold = minimal && direct_fallback_veto(&store).is_some();
         if let Err(err) = sync(&store, hold).await {
-            keenetic_policy::applied(&store.settings, false).await?;
+            keenetic_policy::apply_failed().await;
             return Err(err);
         }
     }
@@ -734,21 +812,11 @@ async fn refresh_with(
 async fn check_or_repair(store: &mut RouterStoreData) -> Result<()> {
     let (scope, stale) = keenetic_policy::runtime(&store.settings).await?;
     store.settings.keenetic_scope = Some(scope.clone());
-    if keenetic_policy::current().await.as_ref() == Some(&scope)
-        && keenetic_policy::applied_ipv6().await
-            == Some(
-                crate::store::resolve_effective_ipv6_state(
-                    &store.settings,
-                    crate::store::detect_wan6_runtime_available(),
-                )
-                .is_active(),
-            )
-        && check_kernel(store, stale.then_some(&scope), true)
-            .await
-            .is_ok()
+    if let Some(expected) = keenetic_policy::applied_rules(&scope).await
+        && let Ok(actual) = check_kernel(store, stale.then_some(&scope), true).await
+        && actual == expected
         && check_iptables_active("tproxy").await
     {
-        keenetic_policy::verified().await;
         return Ok(());
     }
     reconcile_iptables_network_stack(store).await
@@ -909,7 +977,7 @@ mod tests {
         verify_leak_guard(&rules).unwrap();
         verify_leak_guard(&rules.replace("REJECT", "DROP")).unwrap();
         let empty = rules.replace("-A TACHYON_POLICY_FWD -j REJECT", "");
-        verify_dispatch(&empty, &d, "TACHYON_FORWARD", "TACHYON_POLICY_FWD", false).unwrap();
+        verify_dispatch(&empty, &d, "TACHYON_FORWARD", "TACHYON_POLICY_FWD", true).unwrap();
         assert!(verify_leak_guard(&empty).is_err());
     }
 
@@ -950,10 +1018,114 @@ mod tests {
     }
 
     #[test]
+    fn filter_hooks_keep_the_guard_and_firmware_order_and_only_replace_exact_duplicates() {
+        let live = "-A FORWARD -j TACHYON_KILLSWITCH\n\
+                    -A FORWARD -j NDM\n\
+                    -A FORWARD -j TACHYON_FORWARD\n\
+                    -A FORWARD -i br1 -j TACHYON_FORWARD\n\
+                    -A FORWARD -j TACHYON_FORWARD\n\
+                    -A INPUT -j TACHYON_KILLSWITCH_IN\n\
+                    -A INPUT -j NDM\n";
+        assert!(verify_filter_hooks(live).is_err());
+        let mut rules = "*filter\n-F TACHYON_INPUT\nCOMMIT\n".to_owned();
+        prepare_filter_hooks(&mut rules, live).unwrap();
+        assert_eq!(
+            rules,
+            "*filter\n-F TACHYON_INPUT\n\
+             -D FORWARD -j TACHYON_FORWARD\n\
+             -D FORWARD -j TACHYON_FORWARD\n\
+             -I FORWARD 3 -j TACHYON_FORWARD\n\
+             -I INPUT 2 -j TACHYON_INPUT\nCOMMIT\n"
+        );
+        let both = "-A FORWARD -j TACHYON_FORWARD\n-A INPUT -j TACHYON_INPUT\n";
+        verify_filter_hooks(both).unwrap();
+        let saved = rules.clone();
+        prepare_filter_hooks(&mut rules, both).unwrap();
+        assert_eq!(rules, saved);
+        assert!(verify_filter_hooks(&format!("{both}{both}")).is_err());
+        assert!(verify_filter_hooks("-A FORWARD -j TACHYON_FORWARD").is_err());
+        assert!(ordered_dns(&format!("{DNS}\n-A PREROUTING -j NDM")));
+        assert!(!ordered_dns(&format!("{DNS}\n-A PREROUTING -j NDM\n{DNS}")));
+        assert!(!ordered_dns(&format!("-A PREROUTING -j NDM\n{DNS}")));
+    }
+
+    #[test]
+    fn rule_fingerprint_tracks_payload_order_family_and_table_but_not_ndm_or_guards() {
+        let fingerprint = |v6, table: &str, rules: &str| {
+            let mut hash = Sha256::new();
+            record_rules(&mut hash, v6, table, rules);
+            hash.finalize()
+        };
+        let udp = "-A TACHYON_TPROXY -p udp -j TPROXY --on-port 1602";
+        let end = "-A TACHYON_TPROXY -j RETURN";
+        let rules = format!("{udp}\n{end}");
+        let expected = fingerprint(false, "mangle", &rules);
+        let changed = format!(
+            "{}-A INPUT -j TACHYON_KILLSWITCH_IN\n-A TACHYON_KILLSWITCH_IN -j DROP\n{rules}",
+            ndm(false)
+        );
+        assert_eq!(expected, fingerprint(false, "mangle", &changed));
+        assert_ne!(expected, fingerprint(true, "mangle", &rules));
+        assert_ne!(expected, fingerprint(false, "filter", &rules));
+        assert_ne!(expected, fingerprint(false, "mangle", end));
+        assert_ne!(
+            expected,
+            fingerprint(false, "mangle", &format!("{end}\n{udp}"))
+        );
+        assert_ne!(
+            expected,
+            fingerprint(false, "mangle", &rules.replace("1602", "1603"))
+        );
+    }
+
+    #[test]
+    fn forward_gate_accounts_for_an_explicit_catch_all_exclusion() {
+        let mut d = sample();
+        d.settings.excluded_ips = vec!["0.0.0.0/0".into(), "::/0".into()];
+        let (v4, v6) = compile_iptables_tproxy_ruleset(&d, true, 1053);
+        for (v6, rules, net) in [(false, v4, "0.0.0.0/0"), (true, v6.unwrap(), "::/0")] {
+            let entry = "-A TACHYON_FORWARD";
+            let excluded = format!("{entry} -s {net} -j RETURN");
+            assert!(rules.contains(&excluded));
+            let live = rules.replace(&excluded, &format!("{entry} -j RETURN"));
+            let verify =
+                |live: &str| verify_dispatch(live, &d, "TACHYON_FORWARD", "TACHYON_POLICY_FWD", v6);
+            verify(&live).unwrap();
+            assert!(verify(&rules.replace(&excluded, "")).is_err());
+        }
+    }
+
+    #[test]
+    fn a_matching_jump_cannot_hide_a_shadowed_policy_or_moved_access_check() {
+        let d = sample();
+        let rules = compile_iptables_tproxy_ruleset(&d, false, 1053).0;
+        for (entry, target) in [
+            ("TACHYON_PREROUTING", "TACHYON_TPROXY"),
+            ("TACHYON_DNS_NAT", "TACHYON_POLICY_DNS"),
+            ("TACHYON_FORWARD", "TACHYON_POLICY_FWD"),
+        ] {
+            let verify = |s: &str| verify_dispatch(s, &d, entry, target, false);
+            let denied = format!("-A {entry} -m mac --mac-source aa:bb:cc:dd:ee:01 -j RETURN");
+            let early = format!("-A {entry} -j RETURN");
+            verify(&rules.replace(&denied, &denied.replace("aa:bb:cc:dd:ee", "AA:BB:CC:DD:EE")))
+                .unwrap();
+            assert!(
+                verify(&rules.replace(&denied, &format!("{early}\n{denied}"))).is_err(),
+                "{entry}"
+            );
+            assert!(
+                verify(&format!("{}\n{denied}", rules.replace(&denied, ""))).is_err(),
+                "{entry}"
+            );
+        }
+    }
+
+    #[test]
     fn detect_drift_in_scoped_rules_even_if_the_jumps_survive() {
         let d = sample();
         let rules = compile_iptables_tproxy_ruleset(&d, false, 1053).0;
-        let verify = |s: &str| verify_dispatch(s, &d, "TACHYON_PREROUTING", "TACHYON_TPROXY", true);
+        let verify =
+            |s: &str| verify_dispatch(s, &d, "TACHYON_PREROUTING", "TACHYON_TPROXY", false);
         assert!(verify(&rules).is_ok());
         assert!(verify(&rules.replace("0xffffaaa", "0xffffaab")).is_err());
         assert!(verify(&rules.replace("aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:03")).is_err());

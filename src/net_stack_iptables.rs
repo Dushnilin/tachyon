@@ -3326,7 +3326,7 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
     if store.settings.selected_policies() {
         let result = Box::pin(keenetic::apply_selected(store)).await;
         if result.is_err() {
-            crate::keenetic_policy::applied(&store.settings, false).await?;
+            crate::keenetic_policy::apply_failed().await;
         }
         return result;
     }
@@ -3544,6 +3544,10 @@ where
 
     // 2. Compile IPv4 & IPv6 rulesets without flushing firmware rules
     let is_tun = store.settings.proxy_mode == "tun";
+    // In selected mode the hooks are part of the corresponding restore
+    // transaction and verified by finish(). A failed -C must not insert a
+    // second hook ahead of the firmware classifier or the kill switch.
+    let policy_hooks = store.settings.selected_policies();
     let (mut v4_rules, mut v6_rules_opt) = if is_tun {
         compile_iptables_tun_ruleset_with_caps(store, ipv6_active, dns_port, caps)
     } else {
@@ -3622,10 +3626,13 @@ where
             &["-j", "TACHYON_POSTROUTING"],
         )
         .await;
-        ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await?;
-        ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
-            .await?;
-        if caps.has_redirect {
+        if !policy_hooks {
+            ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"])
+                .await?;
+            ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
+                .await?;
+        }
+        if caps.has_redirect && (!policy_hooks || store.settings.dont_touch_dhcp) {
             ensure_required_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
                 .await?;
         }
@@ -3645,14 +3652,16 @@ where
                 })?;
         }
         // Phase 3: ensure mangle jumps, then remove legacy 0x04000000 rules.
-        ensure_required_iptables_jump(
-            ipt_bin,
-            "mangle",
-            "PREROUTING",
-            &["-j", "TACHYON_PREROUTING"],
-        )
-        .await?;
-        if caps.has_socket_match && !store.settings.selected_policies() {
+        if !policy_hooks {
+            ensure_required_iptables_jump(
+                ipt_bin,
+                "mangle",
+                "PREROUTING",
+                &["-j", "TACHYON_PREROUTING"],
+            )
+            .await?;
+        }
+        if caps.has_socket_match && !policy_hooks {
             ensure_required_iptables_jump(
                 ipt_bin,
                 "mangle",
@@ -3754,11 +3763,19 @@ where
             }
             cleanup_v6_rpdb(true, true).await?;
         } else {
-            ensure_required_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"])
+            if !policy_hooks {
+                ensure_required_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"])
+                    .await?;
+                ensure_required_iptables_jump(
+                    ip6_bin,
+                    "filter",
+                    "FORWARD",
+                    &["-j", "TACHYON_FORWARD"],
+                )
                 .await?;
-            ensure_required_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
-                .await?;
-            if ip6_nat_ok && caps.has_redirect {
+            }
+            if ip6_nat_ok && caps.has_redirect && (!policy_hooks || store.settings.dont_touch_dhcp)
+            {
                 ensure_iptables_jump(ip6_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
                     .await;
             }
@@ -3780,14 +3797,16 @@ where
                     })?;
             }
             // Phase 3: ensure mangle jumps, then remove legacy 0x04000000 rules.
-            ensure_required_iptables_jump(
-                ip6_bin,
-                "mangle",
-                "PREROUTING",
-                &["-j", "TACHYON_PREROUTING"],
-            )
-            .await?;
-            if caps.has_socket_match && !store.settings.selected_policies() {
+            if !policy_hooks {
+                ensure_required_iptables_jump(
+                    ip6_bin,
+                    "mangle",
+                    "PREROUTING",
+                    &["-j", "TACHYON_PREROUTING"],
+                )
+                .await?;
+            }
+            if caps.has_socket_match && !policy_hooks {
                 ensure_required_iptables_jump(
                     ip6_bin,
                     "mangle",
@@ -3811,16 +3830,22 @@ where
                 "ip6tables-restore binary is unavailable while IPv6 leak guard is enabled; refusing to leave IPv6 unguarded"
             );
         };
-        let guard_rules = compile_iptables_v6_leak_guard_ruleset(store, caps);
+        let mut guard_rules = compile_iptables_v6_leak_guard_ruleset(store, caps);
+        if policy_hooks {
+            keenetic::prepare_filter(ip6_bin, &mut guard_rules).await?;
+        }
         run_stdin_command(ip6_restore_bin, &["--noflush"], &guard_rules)
             .await
             .map_err(|err| anyhow::anyhow!("ip6tables-restore leak guard failed: {err:#}"))?;
-        if !ensure_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await {
-            anyhow::bail!(
-                "failed to ensure ip6tables filter/FORWARD -> TACHYON_FORWARD leak guard"
-            );
+        if !policy_hooks {
+            if !ensure_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await
+            {
+                anyhow::bail!(
+                    "failed to ensure ip6tables filter/FORWARD -> TACHYON_FORWARD leak guard"
+                );
+            }
+            ensure_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
         }
-        ensure_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
         teardown_family_mangle_and_nat_iptables(ip6_bin).await;
         cleanup_v6_rpdb(is_tun, true).await?;
     } else {

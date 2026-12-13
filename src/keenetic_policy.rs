@@ -253,6 +253,7 @@ struct Discovery {
     error: Option<RciError>,
     ready: bool,
     applied: Option<Scope>,
+    applied_rules: Option<[u8; 32]>,
     applied_ipv6: Option<bool>,
     last_failure: bool,
 }
@@ -500,31 +501,30 @@ pub async fn runtime(s: &GlobalSettings) -> Result<(Scope, bool)> {
     Ok((resolve(s, &d.catalog, &disabled, &d.denied), false))
 }
 
-pub async fn applied(s: &GlobalSettings, ok: bool) -> Result<()> {
+pub async fn applied(s: &GlobalSettings, rules: Option<[u8; 32]>) -> Result<()> {
     let mut d = DISCOVERY.lock().await;
-    d.last_failure = !ok;
-    if ok {
-        if s.selected_policies() {
-            remember_removed(s, &[], true)?;
-            d.applied = s.keenetic_scope.clone();
-            d.applied_ipv6 = Some(
-                crate::store::resolve_effective_ipv6_state(
-                    s,
-                    crate::store::detect_wan6_runtime_available(),
-                )
-                .is_active(),
-            );
-        } else {
-            d.applied = None;
-            d.applied_ipv6 = None;
-            // A damaged deletion record must not prevent recovery via "all".
-            if let Err(e) = std::fs::remove_file(disabled_path())
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("[tachyon] Cannot clear removed Keenetic policies: {e}");
-            }
+    if s.selected_policies() {
+        remember_removed(s, &[], true)?;
+        d.applied = s.keenetic_scope.clone();
+        d.applied_ipv6 = Some(
+            crate::store::resolve_effective_ipv6_state(
+                s,
+                crate::store::detect_wan6_runtime_available(),
+            )
+            .is_active(),
+        );
+    } else {
+        d.applied = None;
+        d.applied_ipv6 = None;
+        // A damaged deletion record must not prevent recovery via "all".
+        if let Err(e) = std::fs::remove_file(disabled_path())
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("[tachyon] Cannot clear removed Keenetic policies: {e}");
         }
     }
+    d.applied_rules = rules;
+    d.last_failure = false;
     Ok(())
 }
 
@@ -532,8 +532,20 @@ pub async fn applied_ipv6() -> Option<bool> {
     DISCOVERY.lock().await.applied_ipv6
 }
 
-pub async fn verified() {
-    DISCOVERY.lock().await.last_failure = false;
+pub async fn apply_failed() {
+    let mut d = DISCOVERY.lock().await;
+    d.last_failure = true;
+    // Keep the last known bindings for recovery, but force a fresh apply.
+    d.applied_rules = None;
+}
+
+pub async fn applied_rules(scope: &Scope) -> Option<[u8; 32]> {
+    let d = DISCOVERY.lock().await;
+    if d.applied.as_ref() == Some(scope) {
+        d.applied_rules
+    } else {
+        None
+    }
 }
 
 pub async fn current() -> Option<Scope> {
