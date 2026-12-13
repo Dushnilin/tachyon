@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,6 +45,15 @@ static LIST_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static LAST_CORE_CHECK_FAIL_AT: store::PortableAtomicU64 = store::PortableAtomicU64::new(0);
 static LAST_TACHYON_CHECK_FAIL_AT: store::PortableAtomicU64 = store::PortableAtomicU64::new(0);
 const CHECK_FAIL_BACKOFF_SECS: u64 = 30 * 60;
+
+// A failed replacement interrupts DNS because the core is stopped before the swap.
+// Keep the cooldown in memory so a full filesystem cannot prevent recording it.
+const CORE_SPACE_BACKOFF: Duration = Duration::from_secs(6 * 60 * 60);
+static CORE_SPACE_FAILURE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+fn core_auto_install_allowed(failure: Option<Instant>, now: Instant) -> bool {
+    failure.is_none_or(|at| now.saturating_duration_since(at) >= CORE_SPACE_BACKOFF)
+}
 
 pub fn resolve_known_component(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -3527,10 +3536,46 @@ pub fn sync_staged_entware_assets(
     updated
 }
 
+fn prepare_binary_durable<'a>(
+    source: &Path,
+    target: &'a Path,
+) -> std::io::Result<Option<crate::platform::PendingWrite<'a>>> {
+    use std::io::Write;
+    let bytes = std::fs::read(source)?;
+    if crate::platform::file_bytes_equal(target, &bytes) {
+        set_unix_mode(target, 0o755);
+        return Ok(None);
+    }
+    crate::platform::prepare_durable_write(target, |file| {
+        file.write_all(&bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    })
+    .map(Some)
+}
+
 fn install_binary_durable(extracted_bin: &Path, target_bin: &Path) -> std::io::Result<()> {
-    let bytes = std::fs::read(extracted_bin)?;
-    let _ = crate::platform::write_file_if_changed_durable(target_bin, &bytes)?;
-    set_unix_mode(target_bin, 0o755);
+    prepare_binary_durable(extracted_bin, target_bin)?.map_or(Ok(()), |write| write.commit())
+}
+
+fn restore_core_binary(data_dir: &Path, target: &Path, ram: Option<&Path>) -> anyhow::Result<()> {
+    if let Some(copy) = ram {
+        // The flash backup can be from an earlier release.
+        if let Err(err) = atomic_swap_binary(copy, target) {
+            if !is_enospc(&err) || !copy.is_file() {
+                return Err(err.into());
+            }
+            // A small overlay may only fit one binary. Keep the RAM copy until recovery succeeds.
+            std::fs::remove_file(target)?;
+            atomic_swap_binary(copy, target)?;
+        }
+    } else {
+        snapshots::rollback_binary(data_dir, "tachyon-core", target)?;
+    }
     Ok(())
 }
 
@@ -3642,6 +3687,30 @@ fn component_error_payload(
 
 fn is_enospc(err: &std::io::Error) -> bool {
     err.kind() == std::io::ErrorKind::StorageFull || err.raw_os_error() == Some(28)
+}
+
+fn core_install_error(context: &str, err: &std::io::Error, target: &Path, source: &Path) -> String {
+    if !is_enospc(err) {
+        return format!("{context}: {err}");
+    }
+    *CORE_SPACE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    let mut msg = format!(
+        "{context}: недостаточно места для {} ({err}).",
+        target.display()
+    );
+    if let Some(free) = query_available_space_bytes(target) {
+        msg.push_str(&format!(" Свободно {:.1} МиБ.", free as f64 / 1048576.0));
+    }
+    if let Ok(meta) = source.metadata() {
+        msg.push_str(&format!(
+            " Размер файла {:.1} МиБ.",
+            meta.len() as f64 / 1048576.0
+        ));
+    }
+    format!(
+        "{msg} Автоустановка отложена на {} ч. Повторить вручную можно сразу.",
+        CORE_SPACE_BACKOFF.as_secs() / 3600
+    )
 }
 
 pub(crate) fn should_write_flash_backup(
@@ -4239,16 +4308,7 @@ async fn install_core_binary_release(
         );
     }
     let ram_rollback = stage_dir.join("rollback-tachyon-core");
-    let copy_ram_rollback = |src: &Path, dst: &Path| -> std::io::Result<bool> {
-        if dst.is_file() {
-            return Ok(true);
-        }
-        if src.is_file() {
-            std::fs::copy(src, dst)?;
-            return Ok(true);
-        }
-        Ok(false)
-    };
+    let mut ram_backup_ready = false;
     if staged.backup_enabled && core_bin_path.is_file() {
         let new_size = std::fs::metadata(&extracted_bin)
             .map(|m| m.len())
@@ -4261,7 +4321,12 @@ async fn install_core_binary_release(
                 .map(|m| m.len())
                 .unwrap_or(0);
         let avail_flash = query_available_space_bytes(&core_bin_path);
-        if should_write_flash_backup(avail_flash, cur_size, new_size, existing_backup_size) {
+        let use_ram = if should_write_flash_backup(
+            avail_flash,
+            cur_size,
+            new_size,
+            existing_backup_size,
+        ) {
             append_job_log(
                 job_id,
                 Some("backup"),
@@ -4287,14 +4352,29 @@ async fn install_core_binary_release(
                         "[WARN] Не удалось сохранить резервную копию во флеш ({err_str}) — использую временную копию в RAM для отката"
                     ),
                 );
-                let _ = copy_ram_rollback(&core_bin_path, &ram_rollback);
+                true
+            } else {
+                false
             }
         } else {
-            let _ = copy_ram_rollback(&core_bin_path, &ram_rollback);
+            true
+        };
+        if use_ram {
+            if let Err(e) = std::fs::copy(&core_bin_path, &ram_rollback) {
+                let msg = core_install_error(
+                    "Ошибка копирования ядра в RAM",
+                    &e,
+                    &ram_rollback,
+                    &core_bin_path,
+                );
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                return component_error_payload(canon, action, job_id, &current, msg);
+            }
+            ram_backup_ready = true;
             append_job_log(
                 job_id,
                 Some("backup"),
-                "[INFO] Во флеш-памяти ограничен запас места — постоянный бэкап на диске пропущен, резервная копия для отката сохранена в RAM (/tmp)",
+                "[INFO] Резервная копия для отката сохранена в RAM (/tmp)",
             );
         }
     }
@@ -4307,6 +4387,25 @@ async fn install_core_binary_release(
             core_bin_path.display()
         ),
     );
+    // On compressed UBIFS only writing and syncing the actual file proves it fits.
+    let entware = crate::platform::is_entware();
+    let pending = if entware {
+        match prepare_binary_durable(&extracted_bin, &core_bin_path) {
+            Ok(write) => write,
+            Err(e) => {
+                let msg = core_install_error(
+                    "Ошибка подготовки ядра",
+                    &e,
+                    &core_bin_path,
+                    &extracted_bin,
+                );
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                return component_error_payload(canon, action, job_id, &current, msg);
+            }
+        }
+    } else {
+        None
+    };
     let _ = core.stop().await;
     if core_config_path.is_file() {
         let cfg_for_ct = core_config_path.clone();
@@ -4324,8 +4423,8 @@ async fn install_core_binary_release(
             );
         }
     }
-    let install_res = if crate::platform::is_entware() {
-        install_binary_durable(&extracted_bin, &core_bin_path)
+    let install_res = if entware {
+        pending.map_or(Ok(()), |write| write.commit())
     } else {
         match atomic_swap_binary(&extracted_bin, &core_bin_path) {
             Ok(()) => Ok(()),
@@ -4335,8 +4434,14 @@ async fn install_core_binary_release(
                     Some("installing"),
                     "[WARN] Недостаточно места для атомарной копии рядом со старым файлом — выполняю замену на месте (с откатом из RAM)...",
                 );
-                match copy_ram_rollback(&core_bin_path, &ram_rollback) {
+                let rollback = if ram_backup_ready || !core_bin_path.is_file() {
+                    Ok(ram_backup_ready)
+                } else {
+                    std::fs::copy(&core_bin_path, &ram_rollback).map(|_| true)
+                };
+                match rollback {
                     Ok(true) => {
+                        ram_backup_ready = true;
                         let _ = std::fs::remove_file(&core_bin_path);
                         match atomic_swap_binary(&extracted_bin, &core_bin_path) {
                             Ok(()) => Ok(()),
@@ -4390,15 +4495,15 @@ async fn install_core_binary_release(
     };
 
     if let Err(e) = install_res {
+        let msg = core_install_error(
+            "Ошибка замены бинарного файла ядра",
+            &e,
+            &core_bin_path,
+            &extracted_bin,
+        );
         let _ = std::fs::remove_dir_all(&stage_dir);
         let _ = core.start().await;
-        return component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("Ошибка замены бинарного файла ядра: {e}"),
-        );
+        return component_error_payload(canon, action, job_id, &current, msg);
     }
 
     if !crate::platform::is_entware() && core_bin_path == Path::new("/usr/bin/tachyon-core") {
@@ -4435,22 +4540,33 @@ async fn install_core_binary_release(
         );
         let dd = data_dir.clone();
         let dst = core_bin_path.clone();
-        let flash_rolled_back = tokio::task::spawn_blocking(move || {
-            snapshots::rollback_binary(&dd, "tachyon-core", &dst).is_ok()
-        })
-        .await
-        .unwrap_or(false);
-        if !flash_rolled_back
-            && ram_rollback.is_file()
-            && atomic_swap_binary(&ram_rollback, &core_bin_path).is_err()
-        {
-            let _ = std::fs::remove_file(&core_bin_path);
-            let _ = atomic_swap_binary(&ram_rollback, &core_bin_path);
+        let ram = ram_backup_ready.then(|| ram_rollback.clone());
+        let rollback =
+            tokio::task::spawn_blocking(move || restore_core_binary(&dd, &dst, ram.as_deref()))
+                .await
+                .unwrap_or_else(|err| Err(err.into()));
+        if let Err(err) = rollback {
+            let mut msg = format!("Новое ядро не запустилось ({e}). Ошибка отката: {err}");
+            if ram_backup_ready {
+                msg.push_str(&format!(" Копия сохранена: {}", ram_rollback.display()));
+            } else {
+                let _ = std::fs::remove_dir_all(&stage_dir);
+            }
+            return component_error_payload(canon, action, job_id, &current, msg);
         }
         let _ = std::fs::remove_dir_all(&stage_dir);
         let _ =
             crypto_gen::write_file_if_changed(&core_ver_path, format!("{current}\n").as_bytes());
-        let _ = core.start().await;
+        if let Err(restart) = core.start().await {
+            return component_error_payload(
+                canon,
+                action,
+                job_id,
+                &current,
+                format!("После отката на {current} ядро не запустилось: {restart}"),
+            );
+        }
+
         core.refresh_core_version().await;
         return component_error_payload(
             canon,
@@ -4462,6 +4578,7 @@ async fn install_core_binary_release(
     }
     let _ = std::fs::remove_dir_all(&stage_dir);
 
+    *CORE_SPACE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     write_installed_build_entry(
         &data_dir,
         canon,
@@ -7343,7 +7460,11 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
     let wants_core = wants_all || targets.iter().any(|t| canonical_component(t) == "sing_box");
     let wants_tachyon = wants_all || targets.iter().any(|t| canonical_component(t) == "tachyon");
 
-    if wants_core && is_cache_outdated(&core_cache) {
+    let space_failure = *CORE_SPACE_FAILURE.lock().unwrap_or_else(|e| e.into_inner());
+    if wants_core
+        && core_auto_install_allowed(space_failure, Instant::now())
+        && is_cache_outdated(&core_cache)
+    {
         run_component_install_and_wait(core, "sing_box").await;
     }
     if wants_tachyon && is_cache_outdated(&tachyon_cache) {
@@ -8051,6 +8172,72 @@ pub async fn safe_update_rollback(state: &Arc<store::AppState>, core: &Arc<CoreM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn core_binary_changes_only_on_commit() {
+        let dir = std::env::temp_dir().join(format!("tachyon-core-stage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("core");
+        let source = dir.join("release");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&source, b"new").unwrap();
+        let pending = prepare_binary_durable(&source, &target).unwrap().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        pending.commit().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(prepare_binary_durable(&source, &target).unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn core_rollback_prefers_current_ram_copy_over_stale_flash() {
+        let dir = std::env::temp_dir().join(format!("tachyon-core-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("core");
+        let ram = dir.join("rollback");
+        std::fs::write(&target, b"stale").unwrap();
+        snapshots::backup_binary(&dir, "tachyon-core", &target, "1").unwrap();
+        std::fs::write(&target, b"broken").unwrap();
+        assert!(restore_core_binary(&dir, &target, Some(&ram)).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"broken");
+        std::fs::write(&ram, b"previous").unwrap();
+        restore_core_binary(&dir, &target, Some(&ram)).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+        restore_core_binary(&dir, &target, None).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"stale");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_storage_errors_pause_core_auto_install() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let msg = core_install_error("test", &denied, &path, &path);
+        assert_eq!(msg, format!("test: {denied}"));
+        assert!(CORE_SPACE_FAILURE.lock().unwrap().is_none());
+        let full = std::io::Error::from_raw_os_error(28);
+        let msg = core_install_error("test", &full, &path, &path);
+        let failure = CORE_SPACE_FAILURE.lock().unwrap().take();
+        assert!(!core_auto_install_allowed(failure, Instant::now()));
+        assert!(msg.contains("Размер файла"));
+        assert!(msg.contains("отложена на 6 ч"));
+    }
+
+    #[test]
+    fn core_space_backoff_expires_without_extending_on_poll() {
+        let start = Instant::now();
+        assert!(core_auto_install_allowed(None, start));
+        assert!(!core_auto_install_allowed(
+            Some(start),
+            start + Duration::from_secs(600)
+        ));
+        let expiry = start + CORE_SPACE_BACKOFF;
+        assert!(!core_auto_install_allowed(
+            Some(start),
+            expiry - Duration::from_secs(1)
+        ));
+        assert!(core_auto_install_allowed(Some(start), expiry));
+    }
 
     #[test]
     fn list_update_reports_apply_failure_without_leaking_core_error() {
