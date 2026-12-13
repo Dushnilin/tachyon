@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 14:25+0300\n"
-"PO-Revision-Date: 2026-12-13 14:25+0300\n"
+"POT-Creation-Date: 2026-12-13 17:31+0300\n"
+"PO-Revision-Date: 2026-12-13 17:31+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -496,6 +496,15 @@ msgstr "Adaptive 2.0 (Автоподбор: клон ClientHello + RAW-инъе�
 
 msgid "Adaptive 3.0 Auto-Learning (auto_tune)"
 msgstr "Автоподбор Adaptive 3.0 (auto_tune)"
+
+msgid "Adaptive Checkpoint Interval (seconds)"
+msgstr "Интервал сохранения снимков Adaptive (секунды)"
+
+msgid "Adaptive Checkpoints Directory (External Storage)"
+msgstr "Каталог снимков Adaptive (внешний накопитель)"
+
+msgid "Adaptive Checkpoints Status"
+msgstr "Состояние снимков Adaptive"
 
 msgid "Adaptive L3 Desync & Address Scoreboard"
 msgstr "Таблица адаптивного L3 Desync и адресов"
@@ -1102,6 +1111,9 @@ msgstr "Применить стратегию к"
 
 msgid "Apply TUN MTU"
 msgstr "Применить TUN MTU"
+
+msgid "Apply WAN HTTPS listener"
+msgstr "Применить WAN HTTPS-публикацию"
 
 msgid "Apply failed"
 msgstr "Ошибка применения"
@@ -2051,6 +2063,9 @@ msgstr "Проверить обновления"
 msgid "Checking"
 msgstr "Проверяется"
 
+msgid "Checking Adaptive checkpoint capability..."
+msgstr "Проверка поддержки снимков Adaptive в ядре..."
+
 msgid "Checking Connection..."
 msgstr "Проверка соединения..."
 
@@ -2452,6 +2467,9 @@ msgstr "Аккаунт / ID устройства Cloudflare"
 
 msgid "Code type"
 msgstr "Тип кода"
+
+msgid "Cold-start restore"
+msgstr "Восстановление при старте"
 
 msgid "Collapse"
 msgstr "Свернуть"
@@ -2897,6 +2915,9 @@ msgstr "Для применения изменений потребуется п
 msgid "Core startup management"
 msgstr "Управление запуском ядра"
 
+msgid "Core support"
+msgstr "Поддержка ядра"
+
 msgid "Could not compare FakeIP and control public IPs"
 msgstr "Не удалось сравнить публичные IP FakeIP и контрольной проверки"
 
@@ -3004,6 +3025,9 @@ msgstr "Текущий адрес роутера"
 
 msgid "Current section cannot be used as its own transit section"
 msgstr "Текущая секция не может использоваться как собственная транзитная секция"
+
+msgid "Current tachyon-core version does not support versioned Adaptive profile export."
+msgstr "Текущая версия tachyon-core не поддерживает версионированный экспорт профилей Adaptive."
 
 msgid "Current uplink speed"
 msgstr "Текущая исходящая скорость"
@@ -3764,6 +3788,9 @@ msgstr "Прямой выход мимо прокси (WAN)"
 msgid "Direct via router WAN"
 msgstr "Напрямую через домашний интернет"
 
+msgid "Directory on mounted external storage (for example /mnt/usb/tachyon-adaptive). Internal flash, overlay, and /tmp paths are blocked to protect flash memory."
+msgstr "Каталог на подключённом внешнем накопителе (например /mnt/usb/tachyon-adaptive). Внутренняя флеш-память, overlay и /tmp заблокированы для защиты флеш-памяти."
+
 msgid "Disable"
 msgstr "Отключить"
 
@@ -4229,6 +4256,9 @@ msgstr "Включить автостарт"
 msgid "Enable built-in DNS resolver for domains handled by this section"
 msgstr "Включить встроенный DNS-резолвер для доменов, обрабатываемых этой секцией"
 
+msgid "Enable isolated WAN HTTPS publication"
+msgstr "Включить изолированную WAN HTTPS-публикацию"
+
 msgid "Enable list updates"
 msgstr "Включить обновление списков"
 
@@ -4559,6 +4589,9 @@ msgstr "Развернуть боковое меню"
 msgid "Expand top toolbar"
 msgstr "Развернуть панель инструментов"
 
+msgid "Expected HTTP Status Codes by URL"
+msgstr "Ожидаемые HTTP-коды ответа по URL"
+
 msgid "Expected HTTP status code(s) for probe success (e.g. 200, 204). Leave empty for any completed request."
 msgstr "Ожидаемые HTTP-коды ответа для успешной проверки (например, 200, 204). Оставьте пустым для любого завершённого запроса."
 
@@ -4622,6 +4655,9 @@ msgstr "Внешний (интерфейс WAN)"
 msgid "External (WAN)"
 msgstr "Внешний (WAN)"
 
+msgid "External domain"
+msgstr "Внешний домен"
+
 msgid "External fwmark"
 msgstr "Внешний fwmark"
 
@@ -4630,6 +4666,12 @@ msgstr "Внешний порт"
 
 msgid "External port advertised in client links, subscriptions, and QR codes (e.g. 443 behind Nginx/HAProxy). Leave empty to use the listen port."
 msgstr "Внешний порт для клиентских ссылок, подписок и QR-кодов (например, 443 за Nginx/HAProxy). Оставьте пустым, чтобы использовать порт прослушивания."
+
+msgid "External storage not mounted"
+msgstr "Внешний накопитель не смонтирован"
+
+msgid "External storage ready"
+msgstr "Внешний накопитель готов"
 
 msgid "Extra CLI Strategy String (optional)"
 msgstr "Дополнительная CLI-строка (необязательно)"
@@ -4894,6 +4936,9 @@ msgstr "Не удалось загрузить таблицу L3"
 
 msgid "Failed to load change history"
 msgstr "Не удалось загрузить историю изменений"
+
+msgid "Failed to load checkpoint status"
+msgstr "Не удалось загрузить статус снимков"
 
 msgid "Failed to load device profiles"
 msgstr "Не удалось загрузить профили устройств"
@@ -5705,6 +5750,9 @@ msgstr "Маршрут HTTP-пробы не доказывает маршрут 
 msgid "HTTP response"
 msgstr "HTTP-ответ"
 
+msgid "HTTP status codes must be integers between 100 and 599"
+msgstr "HTTP-коды должны быть целыми числами от 100 до 599"
+
 msgid "HTTP/HTTPS subscription link imported into the global connection pool."
 msgstr "Ссылка на подписку HTTP/HTTPS, импортируемая в глобальный пул подключений."
 
@@ -5716,6 +5764,9 @@ msgstr "Порт HTTPS / QUIC"
 
 msgid "HTTPS Forward Proxy (PAC)"
 msgstr "HTTPS-прокси (PAC)"
+
+msgid "HTTPS port"
+msgstr "Порт HTTPS"
 
 msgid "HTTPS/HTTP2/HTTP3 forward proxy mimicking standard browser traffic"
 msgstr "Прокси поверх стандартного HTTPS с эмуляцией браузерного трафика"
@@ -6875,6 +6926,9 @@ msgstr "Инверсия условий (NOT): выбранные условия
 msgid "Isolate Local LAN"
 msgstr "Изолировать локальную сеть"
 
+msgid "Isolated WAN HTTPS subscription listener applied"
+msgstr "Изолированный WAN HTTPS-слушатель подписок применён"
+
 msgid "Isolated sandbox failed to probe external WAN (check DNS and nftables routing mark)."
 msgstr "Изолированной песочнице не удалось выполнить внешнюю WAN-проверку (проверьте DNS и маркер маршрутизации nftables)."
 
@@ -7702,6 +7756,9 @@ msgstr "Минимум активных резервных сессий"
 
 msgid "Minimum delay in seconds between route transitions to prevent flapping."
 msgstr "Минимальная задержка в секундах между переключениями маршрута для защиты от дребезга."
+
+msgid "Minimum interval between external storage writes when Adaptive revision changes (300 to 86400 seconds, default 1800)."
+msgstr "Минимальный интервал записи на внешний накопитель при изменении ревизии Adaptive (от 300 до 86400 секунд, по умолчанию 1800)."
 
 msgid "Minimum latency difference in milliseconds that triggers switching to a faster server."
 msgstr "Минимальная разница задержки в миллисекундах, при которой происходит переключение на более быстрый сервер."
@@ -8606,6 +8663,9 @@ msgstr "Конфигурация OpenVPN загружена из %s."
 msgid "OpenVPN configuration loaded successfully!"
 msgstr "Конфигурация OpenVPN успешно загружена!"
 
+msgid "OpenWrt WAN HTTPS Publication (isolated uHTTPd + fw4)"
+msgstr "WAN HTTPS-публикация OpenWrt (изолированный uHTTPd + fw4)"
+
 msgid "Operation completed successfully!"
 msgstr "Операция успешно завершена!"
 
@@ -8626,6 +8686,9 @@ msgstr "Операция запущена. Ожидание вывода лог�
 
 msgid "Operation timed out"
 msgstr "Время ожидания истекло"
+
+msgid "Opt-in versioned snapshots of learned Adaptive profiles on mounted external storage (USB). The working cache stays strictly in RAM (/tmp); keeps 2 newest SHA-256 verified generations and restores on cold start before traffic begins."
+msgstr "Опциональные версионированные снимки обученных профилей Adaptive на подключённом внешнем накопителе (USB). Рабочий кэш остаётся строго в ОЗУ (/tmp); хранятся 2 последних поколения с проверкой SHA-256, восстановление идёт на холодном старте до начала обработки трафика."
 
 msgid "Optimize AWG MTU"
 msgstr "Оптимизировать MTU AWG"
@@ -8677,6 +8740,9 @@ msgstr "Необязательная строка параметров key=value
 
 msgid "Optional name displayed at the top of all Telegram bot messages to identify this router when multiple routers share the same bot token."
 msgstr "Необязательное имя, отображаемое в верхней части всех сообщений Telegram-бота для идентификации этого роутера, когда один токен бота используется на нескольких роутерах."
+
+msgid "Optional per-URL HTTP status validation without following redirects. Format: https://sentry.io=200,302. Leave empty to accept any HTTP response (100-599)."
+msgstr "Опциональная проверка HTTP-кодов по каждому URL без следования редиректам. Формат: https://sentry.io=200,302. Если оставить пустым, принимается любой HTTP-ответ (100-599)."
 
 msgid "Optional per-rule UDP association inactivity timeout (e.g. 30s, 5m)."
 msgstr "Необязательный таймаут неактивности UDP-сессии для правила (например 30s, 5m)."
@@ -9008,6 +9074,9 @@ msgstr "Путь должен содержать как минимум одну 
 msgid "Path must end with cache.db"
 msgstr "Путь должен заканчиваться на cache.db"
 
+msgid "Path must not contain .."
+msgstr "Путь не должен содержать .."
+
 msgid "Pattern Builder"
 msgstr "Конструктор паттернов"
 
@@ -9335,8 +9404,17 @@ msgstr "Префикс, добавляемый к серверам этой по
 msgid "Prefix text"
 msgstr "Текст префикса"
 
+msgid "Preflight"
+msgstr "Предпроверка"
+
+msgid "Preflight OK (currently disabled)"
+msgstr "Предпроверка пройдена (сейчас отключено)"
+
 msgid "Preflight route conflicts"
 msgstr "Предварительные конфликты маршрутов"
+
+msgid "Preflight validation failed"
+msgstr "Предпроверка не пройдена"
 
 msgid "Preflight warnings"
 msgstr "Предупреждения анализатора"
@@ -9545,6 +9623,9 @@ msgstr "Иконка профиля / Аватар"
 msgid "Profile Name"
 msgstr "Имя профиля"
 
+msgid "Profiles"
+msgstr "Профилей"
+
 msgid "Prometheus Metrics (/metrics)"
 msgstr "Метрики Prometheus (/metrics)"
 
@@ -9670,6 +9751,9 @@ msgstr "Публичный ключ"
 
 msgid "Public host"
 msgstr "Публичный хост"
+
+msgid "Publishes ONLY /sub/<token> over HTTPS on a separate isolated uHTTPd listener and targeted fw4 port rule. Panel, API, and ubus remain blocked from WAN."
+msgstr "Публикует ТОЛЬКО /sub/<token> по HTTPS на отдельном изолированном слушателе uHTTPd и точечном правиле fw4. Панель, API и ubus остаются закрытыми со стороны WAN."
 
 msgid "Purple"
 msgstr "Фиолетовый"
@@ -10364,6 +10448,9 @@ msgstr "Откатить до"
 msgid "Review unsaved changes and restore points"
 msgstr "Просмотр несохранённых изменений и точек восстановления"
 
+msgid "Revision"
+msgstr "Ревизия"
+
 msgid "Roaming / Handover"
 msgstr "Роуминг / бесшовное переключение"
 
@@ -10826,6 +10913,9 @@ msgstr "Сохранить и применить"
 msgid "Save & update subscriptions once to populate the server cache."
 msgstr "Сохраните настройки и обновите подписки, чтобы заполнить кэш серверов."
 
+msgid "Save Adaptive Profiles to External Storage"
+msgstr "Сохранять профили Adaptive на внешний накопитель"
+
 msgid "Save Custom Patterns"
 msgstr "Сохранить пользовательские шаблоны"
 
@@ -10843,6 +10933,9 @@ msgstr "Сохранять резервную копию перед обновл
 
 msgid "Save login settings"
 msgstr "Сохранить настройки входа"
+
+msgid "Save snapshot now"
+msgstr "Сохранить снимок сейчас"
 
 msgid "Save to activate the new subscription URL."
 msgstr "Сохраните настройки, чтобы активировать новый URL подписки."
@@ -11699,6 +11792,12 @@ msgstr "Имя снимка (необязательно)"
 msgid "Snapshot restored. The service restarts and the page will reload."
 msgstr "Снапшот восстановлен. Сервис перезапускается, страница будет перезагружена."
 
+msgid "Snapshot saved"
+msgstr "Снимок сохранён"
+
+msgid "Snapshot skipped"
+msgstr "Сохранение пропущено"
+
 msgid "Snell PSK"
 msgstr "Ключ Snell PSK (Pre-Shared Key)"
 
@@ -11788,6 +11887,9 @@ msgstr "Укажите порт (1–65535) или диапазон портов
 
 msgid "Specify a website domain (e.g. youtube.com, discord.com, chatgpt.com) to automatically load its favicon.ico on the Dashboard, or leave empty for automatic detection."
 msgstr "Укажите домен сайта (например, youtube.com, discord.com, chatgpt.com) для автоматической загрузки его иконки favicon.ico на дашборде, либо оставьте пустым для автоопределения."
+
+msgid "Specify at least one HTTP status code (100-599)"
+msgstr "Укажите хотя бы один HTTP-код (100-599)"
 
 msgid "Specify different files"
 msgstr "Укажите разные файлы"
@@ -12061,6 +12163,9 @@ msgstr "ФС хранилища не поддерживает POSIX-права (
 
 msgid "Store auto-detected domains in /etc instead of /tmp to survive reboots."
 msgstr "Хранить автоопределённые домены в /etc вместо /tmp для сохранения после перезагрузки."
+
+msgid "Stored generations"
+msgstr "Сохранённых поколений"
 
 msgid "Strategy"
 msgstr "Стратегия"
@@ -12551,8 +12656,14 @@ msgstr "Подмена или несовпадение TLS-сертификат�
 msgid "TLS certificate error"
 msgstr "Ошибка сертификата TLS"
 
+msgid "TLS certificate path (PEM)"
+msgstr "Путь к TLS-сертификату (PEM)"
+
 msgid "TLS error"
 msgstr "Ошибка TLS"
+
+msgid "TLS private key path (PEM)"
+msgstr "Путь к приватному TLS-ключу (PEM)"
 
 msgid "TLS probe supports the active DoH server; other DNS protocols are not verified."
 msgstr "TLS-проба поддерживает активный DoH-сервер; другие протоколы DNS не проверены."
@@ -13409,6 +13520,9 @@ msgstr "ОТДАЧА (TX)"
 msgid "URL must not contain spaces or control characters"
 msgstr "URL не должен содержать пробелы или управляющие символы"
 
+msgid "URL must start with http:// or https://"
+msgstr "URL должен начинаться с http:// или https://"
+
 msgid "URL must start with vless://, vmess://, ss://, trojan://, socks4://, socks4a://, socks5://, http://, https://, hysteria2://, hy2://, tuic://, fptn://, or fptn:"
 msgstr "URL должен начинаться с vless://, vmess://, ss://, trojan://, socks4://, socks4a://, socks5://, http://, https://, hysteria2://, hy2://, tuic://, fptn:// или fptn:"
 
@@ -13817,6 +13931,9 @@ msgstr "Используйте формат длительности, напри
 msgid "Use duration format like 1d, 12h or 6h"
 msgstr "Укажите длительность в формате 1d, 12h или 6h"
 
+msgid "Use format URL=code1,code2 (for example https://sentry.io=200,302)"
+msgstr "Используйте формат URL=код1,код2 (например https://sentry.io=200,302)"
+
 msgid "Use letters, digits, dots, underscores, or hyphens"
 msgstr "Используйте буквы, цифры, точки, подчёркивания или дефисы"
 
@@ -14029,6 +14146,9 @@ msgstr "DNS из настроек WAN"
 
 msgid "WAN Failover Probe Hosts"
 msgstr "Проверочные хосты WAN Failover"
+
+msgid "WAN HTTPS subscription listener disabled."
+msgstr "WAN HTTPS-слушатель подписок отключён."
 
 msgid "WAN network flaps:"
 msgstr "Обрывов WAN:"

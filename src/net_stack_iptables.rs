@@ -2238,7 +2238,100 @@ fn compile_tun_family_ruleset(
     );
     let _ = writeln!(out, "COMMIT");
 
+    // 3. *mangle: preserve WAN->LAN port forwarding (DNAT) and inbound routed replies in TUN mode.
+    // Reply packets arriving from LAN interfaces belong to inbound-initiated flows and must bypass
+    // TUN policy rule `9000: not fwmark 0x2022/0xffff lookup 2022` so they exit via main/WAN
+    // instead of being routed into `tun0` (preserving upper NDM fwmark bits via `/0x0000ffff`).
+    if caps.has_conntrack && !lan_ifaces.is_empty() {
+        let _ = writeln!(out, "*mangle");
+        let _ = writeln!(out, ":TACHYON_TUN_MANGLE - [0:0]");
+        let _ = writeln!(out, "-F TACHYON_TUN_MANGLE");
+        for iface in &lan_ifaces {
+            let pat = to_iptables_iface_pattern(iface);
+            let _ = writeln!(
+                out,
+                "-A TACHYON_TUN_MANGLE -i {pat} -m conntrack --ctdir REPLY -j MARK --set-xmark 0x00002022/0x0000ffff"
+            );
+            if !ipv6 {
+                let _ = writeln!(
+                    out,
+                    "-A TACHYON_TUN_MANGLE -i {pat} -m conntrack --ctstate DNAT -j MARK --set-xmark 0x00002022/0x0000ffff"
+                );
+            }
+        }
+        let _ = writeln!(out, "COMMIT");
+    }
+
     out
+}
+
+fn strip_ctdir_reply_rules(sec: &str) -> String {
+    let mut out = String::with_capacity(sec.len());
+    for line in sec.lines() {
+        if !line.contains("--ctdir REPLY") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+async fn apply_tun_mangle_section(
+    ipt_bin: &str,
+    ipt_restore_bin: &str,
+    mangle_sec: Option<String>,
+    ipv6: bool,
+) {
+    let Some(sec) = mangle_sec else {
+        remove_iptables_jump_all(
+            ipt_bin,
+            "mangle",
+            "PREROUTING",
+            &["-j", "TACHYON_TUN_MANGLE"],
+        )
+        .await;
+        flush_and_delete_chain(ipt_bin, "mangle", "TACHYON_TUN_MANGLE").await;
+        return;
+    };
+    let applied = match run_stdin_command(ipt_restore_bin, &["--noflush"], &sec).await {
+        Ok(()) => true,
+        Err(err) if !ipv6 && sec.contains("--ctdir REPLY") => {
+            let fallback = strip_ctdir_reply_rules(&sec);
+            match run_stdin_command(ipt_restore_bin, &["--noflush"], &fallback).await {
+                Ok(()) => true,
+                Err(fb_err) => {
+                    eprintln!(
+                        "[tachyon] TUN IPv4 mangle DNAT bypass skipped ({err:#}; fallback {fb_err:#})"
+                    );
+                    false
+                }
+            }
+        }
+        Err(err) => {
+            eprintln!(
+                "[tachyon] TUN {} mangle inbound reply bypass skipped ({err:#})",
+                if ipv6 { "IPv6" } else { "IPv4" }
+            );
+            false
+        }
+    };
+    if applied {
+        ensure_iptables_jump(
+            ipt_bin,
+            "mangle",
+            "PREROUTING",
+            &["-j", "TACHYON_TUN_MANGLE"],
+        )
+        .await;
+    } else {
+        remove_iptables_jump_all(
+            ipt_bin,
+            "mangle",
+            "PREROUTING",
+            &["-j", "TACHYON_TUN_MANGLE"],
+        )
+        .await;
+    }
 }
 
 /// Compile IPv4 (and optional IPv6) `iptables-restore --noflush` rulesets for TUN mode
@@ -3624,6 +3717,7 @@ where
         .await;
         remove_iptables_jump_all(ipt_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
         remove_tproxy_mangle_input_accept(ipt_bin).await;
+        apply_tun_mangle_section(ipt_bin, ipt_restore_bin, v4_mangle, false).await;
         ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await?;
         ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
             .await?;
@@ -3640,6 +3734,14 @@ where
         }
         apply_v4_tun_rpdb().await?;
     } else {
+        remove_iptables_jump_all(
+            ipt_bin,
+            "mangle",
+            "PREROUTING",
+            &["-j", "TACHYON_TUN_MANGLE"],
+        )
+        .await;
+        flush_and_delete_chain(ipt_bin, "mangle", "TACHYON_TUN_MANGLE").await;
         remove_iptables_jump_all(
             ipt_bin,
             "nat",
@@ -3767,6 +3869,7 @@ where
             .await;
             remove_iptables_jump_all(ip6_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
             remove_tproxy_mangle_input_accept(ip6_bin).await;
+            apply_tun_mangle_section(ip6_bin, ip6_restore_bin, mangle_sec, true).await;
             ensure_required_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"])
                 .await?;
             ensure_required_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
@@ -3784,6 +3887,14 @@ where
             }
             cleanup_v6_rpdb(true, true).await?;
         } else {
+            remove_iptables_jump_all(
+                ip6_bin,
+                "mangle",
+                "PREROUTING",
+                &["-j", "TACHYON_TUN_MANGLE"],
+            )
+            .await;
+            flush_and_delete_chain(ip6_bin, "mangle", "TACHYON_TUN_MANGLE").await;
             if !policy_hooks {
                 ensure_required_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"])
                     .await?;
@@ -3927,12 +4038,14 @@ async fn teardown_family_mangle_and_nat_iptables(bin: &str) {
     )
     .await;
     remove_iptables_jump_all(bin, "mangle", "PREROUTING", &["-j", "TACHYON_PREROUTING"]).await;
+    remove_iptables_jump_all(bin, "mangle", "PREROUTING", &["-j", "TACHYON_TUN_MANGLE"]).await;
     remove_iptables_jump_all(bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
     remove_iptables_jump_all(bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"]).await;
     remove_iptables_jump_all(bin, "nat", "POSTROUTING", &["-j", "TACHYON_POSTROUTING"]).await;
 
     for (table, chain) in [
         ("mangle", "TACHYON_PREROUTING"),
+        ("mangle", "TACHYON_TUN_MANGLE"),
         ("mangle", "TACHYON_TPROXY"),
         ("mangle", "TACHYON_DIVERT"),
         ("mangle", "TACHYON_OUTPUT"),
@@ -4923,6 +5036,30 @@ mod tests {
         assert!(
             v4.contains("-A TACHYON_DNS_NAT -i br0 -p udp --dport 53 -j REDIRECT --to-ports 1053")
         );
+        // Issue #824: WAN->LAN port forwarding (DNAT) and inbound replies must bypass TUN.
+        assert!(v4.contains("*mangle\n:TACHYON_TUN_MANGLE - [0:0]\n-F TACHYON_TUN_MANGLE\n"));
+        assert!(v4.contains(
+            "-A TACHYON_TUN_MANGLE -i br0 -m conntrack --ctdir REPLY -j MARK --set-xmark 0x00002022/0x0000ffff"
+        ));
+        assert!(v4.contains(
+            "-A TACHYON_TUN_MANGLE -i br0 -m conntrack --ctstate DNAT -j MARK --set-xmark 0x00002022/0x0000ffff"
+        ));
+        let stripped = strip_ctdir_reply_rules(&v4);
+        assert!(!stripped.contains("--ctdir REPLY"));
+        assert!(stripped.contains("--ctstate DNAT"));
+
+        let (_, v6_tun) = compile_iptables_tun_ruleset(&store, true, 1053);
+        let v6_tun = v6_tun.expect("IPv6 TUN ruleset");
+        assert!(v6_tun.contains(
+            "-A TACHYON_TUN_MANGLE -i br0 -m conntrack --ctdir REPLY -j MARK --set-xmark 0x00002022/0x0000ffff"
+        ));
+        assert!(!v6_tun.contains("--ctstate DNAT"));
+
+        let mut no_ct_caps = EntwareNetCaps::full_for_preview();
+        no_ct_caps.has_conntrack = false;
+        let (v4_no_ct, _) =
+            compile_iptables_tun_ruleset_with_caps(&store, false, 1053, &no_ct_caps);
+        assert!(!v4_no_ct.contains("TACHYON_TUN_MANGLE"));
 
         let ks = compile_iptables_kill_switch(&["br0".to_string(), "br1".to_string()]);
         assert!(ks.contains(":TACHYON_KILLSWITCH - [0:0]"));

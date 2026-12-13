@@ -452,9 +452,10 @@ export function renderCoreTelemetry(
   const rssBytes = Number(memory.rss_bytes) || 0;
   const vmBytes = Number(memory.vm_bytes) || 0;
   const sysAvailBytes = Number(memory.system_available_bytes) || 0;
+  const hasSysAvail = sysAvailBytes > 0;
   const totalRamBytes = (Number(memory.total_ram_mb) || 0) * 1024 * 1024;
   const usedSysPct =
-    totalRamBytes > 0
+    totalRamBytes > 0 && hasSysAvail
       ? Math.min(
           100,
           Math.max(
@@ -553,7 +554,7 @@ export function renderCoreTelemetry(
           E(
             'span',
             {},
-            `${tr('Свободно ОЗУ', 'Free RAM')}: ${formatBytes(sysAvailBytes)}`,
+            `${tr('Свободно ОЗУ', 'Free RAM')}: ${hasSysAvail ? formatBytes(sysAvailBytes) : 'N/A'}`,
           ),
         ]),
         E('div', { class: 'tachyon_diag-telemetry__progress-track' }, [

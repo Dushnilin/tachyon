@@ -10073,6 +10073,36 @@ fn enrich_leak_telemetry(
     leak
 }
 
+/// Fill `system_available_bytes` (and `total_ram_mb`) from `/proc/meminfo` fallback
+/// when `tachyon-core` returns `0` (for example on Linux < 3.14 without `MemAvailable:`).
+pub(crate) fn enrich_core_memory_fallback(memory: &mut Value) {
+    let Some(obj) = memory.as_object_mut() else {
+        return;
+    };
+    let cur_avail = obj
+        .get("system_available_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cur_total_mb = obj.get("total_ram_mb").and_then(Value::as_u64).unwrap_or(0);
+    if cur_avail > 0 && cur_total_mb > 0 {
+        return;
+    }
+    let (total_bytes, avail_bytes_opt) =
+        crate::sys_info::read_system_memory_total_and_available_bytes();
+    if cur_avail == 0
+        && let Some(avail_bytes) = avail_bytes_opt
+        && avail_bytes > 0
+    {
+        obj.insert("system_available_bytes".to_string(), json!(avail_bytes));
+    }
+    if cur_total_mb == 0 && total_bytes > 0 {
+        obj.insert(
+            "total_ram_mb".to_string(),
+            json!(total_bytes / (1024 * 1024)),
+        );
+    }
+}
+
 async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let store_snap = state.data.read().await.clone();
     let tag_display_map = build_telemetry_tag_display_map(&store_snap);
@@ -10113,7 +10143,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
     #[cfg(not(feature = "adguard-hosts"))]
     let _ = &live_logs_snap;
 
-    let memory = mem_res.unwrap_or_else(|_| {
+    let mut memory = mem_res.unwrap_or_else(|_| {
         json!({
             "rss_bytes": 0,
             "vm_bytes": 0,
@@ -10134,6 +10164,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
             }
         })
     });
+    enrich_core_memory_fallback(&mut memory);
 
     let dev_stats = aggregate_device_traffic_and_history(dev_res.as_ref().ok());
     let cf_stats = aggregate_connection_and_flight_stats(

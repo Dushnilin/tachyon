@@ -679,6 +679,14 @@ async fn handle_conn(
         }
         #[cfg(feature = "server-inbounds")]
         {
+            if is_router_sub_rate_limited() {
+                return send_json(
+                    &mut stream,
+                    429,
+                    &json!({"error": "too many invalid subscription requests"}),
+                )
+                .await;
+            }
             let d = state.data.read().await;
             if !d.settings.server_subscription_enabled {
                 return send_json(
@@ -689,6 +697,7 @@ async fn handle_conn(
                 .await;
             }
             if !is_router_sub_authorized(sub_tok, &d.settings.server_subscription_token) {
+                record_router_sub_auth_failure();
                 return send_json(
                     &mut stream,
                     401,
@@ -3192,10 +3201,15 @@ async fn dispatch_api(
                             .or_else(|| p.strip_prefix("id="))
                     })
                     .unwrap_or("");
+                core.sync_inbound_client_traffic_from_core(false).await;
                 let d = state.data.read().await;
                 let Some(srv) = d.servers.iter().find(|s| s.id == srv_id) else {
                     return send_json(stream, 404, &json!({"error": "server not found"})).await;
                 };
+                let traffic_accounting_supported =
+                    crate::core_mgr::CoreManager::server_protocol_supports_client_traffic(
+                        &srv.protocol,
+                    );
                 let eff_host = resolve_effective_sub_host(&d, host_hdr);
                 let host_for_srv = if srv.public_host.trim().is_empty() {
                     eff_host.as_deref()
@@ -3251,6 +3265,7 @@ async fn dispatch_api(
                             "sub_id": c.sub_id,
                             "up": c.up,
                             "down": c.down,
+                            "traffic_accounting_supported": traffic_accounting_supported,
                             "total_limit_bytes": c.total_limit_bytes,
                             "expiry_time": c.expiry_time,
                             "ip_limit": c.ip_limit,
@@ -3272,6 +3287,7 @@ async fn dispatch_api(
                         "server_id": srv.id,
                         "label": srv.label,
                         "protocol": srv.protocol,
+                        "traffic_accounting_supported": traffic_accounting_supported,
                         "awg_local_address": srv.awg_local_address,
                         "clients_managed": srv.clients_managed,
                         "active_count": active_count,
@@ -3634,6 +3650,7 @@ async fn dispatch_api(
                 };
                 let srv_id = val.get("server_id").and_then(Value::as_str).unwrap_or("");
                 let cli_id = val.get("client_id").and_then(Value::as_str).unwrap_or("");
+                core.sync_inbound_client_traffic_from_core(false).await;
                 let mut candidate = state.data.read().await.clone();
                 let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
                     return send_json(stream, 404, &json!({"error": "server not found"})).await;
@@ -3647,6 +3664,89 @@ async fn dispatch_api(
                     Ok(plan) => {
                         let _ = core.apply_or_reload().await;
                         send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("GET", "/api/servers/sub-wan/status") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = state;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let d = state.data.read().await;
+                let report = crate::sub_wan::check_sub_wan_preflight(&d, cfg!(target_os = "linux"));
+                send_json(stream, 200, &json!({"ok": true, "sub_wan": report})).await
+            }
+        }
+        ("POST", "/api/servers/sub-wan/apply") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                        .await;
+                };
+                let mut candidate = state.data.read().await.clone();
+                if let Some(en) = val.get("enabled").and_then(Value::as_bool) {
+                    candidate.settings.server_sub_wan_enabled = en;
+                }
+                if let Some(p) = val
+                    .get("port")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u16::try_from(n).ok())
+                {
+                    candidate.settings.server_sub_wan_port = p;
+                }
+                if let Some(dom) = val.get("domain").and_then(Value::as_str) {
+                    candidate.settings.server_sub_wan_domain = dom.trim().to_string();
+                }
+                if let Some(cert) = val.get("cert_path").and_then(Value::as_str) {
+                    candidate.settings.server_sub_wan_cert = cert.trim().to_string();
+                }
+                if let Some(key) = val.get("key_path").and_then(Value::as_str) {
+                    candidate.settings.server_sub_wan_key = key.trim().to_string();
+                }
+                if candidate.settings.server_sub_wan_enabled {
+                    let report = crate::sub_wan::check_sub_wan_preflight(
+                        &candidate,
+                        cfg!(target_os = "linux"),
+                    );
+                    if !report.ready {
+                        return send_json(
+                            stream,
+                            400,
+                            &json!({
+                                "ok": false,
+                                "error": report.issues.join("; "),
+                                "sub_wan": report,
+                            }),
+                        )
+                        .await;
+                    }
+                }
+                let snap = candidate.clone();
+                match commit_and_sync(state, candidate).await {
+                    Ok(_) => {
+                        if let Err(err) = crate::sub_wan::sync_openwrt_sub_wan_uhttpd(&snap).await {
+                            return send_json(stream, 500, &json!({"ok": false, "error": err}))
+                                .await;
+                        }
+                        crate::net_stack::sync_openwrt_firewall_rules(&snap).await;
+                        let report = crate::sub_wan::check_sub_wan_preflight(
+                            &snap,
+                            cfg!(target_os = "linux"),
+                        );
+                        send_json(stream, 200, &json!({"ok": true, "sub_wan": report})).await
                     }
                     Err(e) => {
                         send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
@@ -4116,6 +4216,21 @@ async fn dispatch_api(
                 .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
             send_json(stream, 200, &res).await
         }
+        ("GET", "/api/desync/checkpoint/status")
+        | ("GET", "/api/diagnostics/desync/checkpoint/status") => {
+            let res = crate::adaptive_checkpoints::get_adaptive_checkpoint_status(core).await;
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/desync/checkpoint/save")
+        | ("POST", "/api/diagnostics/desync/checkpoint/save") => {
+            let res = crate::adaptive_checkpoints::sync_adaptive_checkpoint(core, true).await;
+            let status = if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                200
+            } else {
+                400
+            };
+            send_json(stream, status, &res).await
+        }
         ("GET", "/api/diagnostics/flight-failures") => {
             let outbound = query.split('&').find_map(|p| p.strip_prefix("outbound="));
             let limit = query
@@ -4317,7 +4432,8 @@ async fn dispatch_api(
             send_json(stream, 200, &res).await
         }
         ("GET", "/api/core/memory") => {
-            let res = core.get_core_memory().await;
+            let mut res = core.get_core_memory().await;
+            crate::ubus_bridge::enrich_core_memory_fallback(&mut res);
             send_json(stream, 200, &res).await
         }
         ("GET", "/api/core/stats") | ("POST", "/api/core/stats") => {
@@ -6637,12 +6753,43 @@ async fn send_html(stream: &mut TcpStream, html: &str) -> anyhow::Result<()> {
 async fn send_plain(stream: &mut TcpStream, text: &str) -> anyhow::Result<()> {
     let bytes = text.as_bytes();
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nProfile-Update-Interval: 6\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nProfile-Update-Interval: 6\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     stream.write_all(head.as_bytes()).await?;
     stream.write_all(bytes).await?;
     Ok(())
+}
+
+#[cfg(feature = "server-inbounds")]
+fn router_sub_fail_window() -> &'static std::sync::Mutex<(u64, u32)> {
+    static WIN: std::sync::OnceLock<std::sync::Mutex<(u64, u32)>> = std::sync::OnceLock::new();
+    WIN.get_or_init(|| std::sync::Mutex::new((0, 0)))
+}
+
+#[cfg(feature = "server-inbounds")]
+fn is_router_sub_rate_limited() -> bool {
+    let now = crate::store::unix_now_secs().max(0) as u64;
+    let Ok(mut guard) = router_sub_fail_window().lock() else {
+        return false;
+    };
+    if now.saturating_sub(guard.0) >= 60 {
+        *guard = (now, 0);
+        return false;
+    }
+    guard.1 >= 20
+}
+
+#[cfg(feature = "server-inbounds")]
+fn record_router_sub_auth_failure() {
+    let now = crate::store::unix_now_secs().max(0) as u64;
+    if let Ok(mut guard) = router_sub_fail_window().lock() {
+        if now.saturating_sub(guard.0) >= 60 {
+            *guard = (now, 1);
+        } else {
+            guard.1 = guard.1.saturating_add(1);
+        }
+    }
 }
 
 async fn send_empty_cors(stream: &mut TcpStream, cors_origin: Option<&str>) -> anyhow::Result<()> {

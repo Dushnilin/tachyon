@@ -1112,6 +1112,49 @@ function createBalancersContent(section) {
   o.depends('balancer_type', 'priority');
 
   o = section.option(
+    form.DynamicList,
+    'expected_status_by_url',
+    _('Expected HTTP Status Codes by URL'),
+    _(
+      'Optional per-URL HTTP status validation without following redirects. Format: https://sentry.io=200,302. Leave empty to accept any HTTP response (100-599).',
+    ),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.placeholder = 'https://sentry.io=200,302';
+  o.depends('balancer_type', 'urltest');
+  o.depends('balancer_type', 'priority');
+  o.validate = function (_section_id, value) {
+    const raw = String(value || '').trim();
+    if (!raw) return true;
+    const eqIdx = raw.lastIndexOf('=');
+    if (eqIdx <= 0) {
+      return _(
+        'Use format URL=code1,code2 (for example https://sentry.io=200,302)',
+      );
+    }
+    const urlPart = raw.slice(0, eqIdx).trim();
+    const codesPart = raw.slice(eqIdx + 1).trim();
+    if (!/^https?:\/\/\S+$/i.test(urlPart)) {
+      return _('URL must start with http:// or https://');
+    }
+    const codes = codesPart
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!codes.length) {
+      return _('Specify at least one HTTP status code (100-599)');
+    }
+    for (const c of codes) {
+      const n = Number(c);
+      if (!Number.isInteger(n) || n < 100 || n > 599) {
+        return _('HTTP status codes must be integers between 100 and 599');
+      }
+    }
+    return true;
+  };
+
+  o = section.option(
     form.Value,
     'check_interval',
     _('Check Interval'),

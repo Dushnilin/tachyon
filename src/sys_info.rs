@@ -1627,6 +1627,19 @@ pub(crate) fn parse_proc_meminfo_bytes(raw: &str) -> (u64, Option<u64>, u64, u64
     )
 }
 
+/// Read `(mem_total_bytes, mem_avail_bytes)` from `/proc/meminfo`, supporting kernels < 3.14
+/// that do not expose `MemAvailable:`.
+pub(crate) fn read_system_memory_total_and_available_bytes() -> (u64, Option<u64>) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/proc/meminfo") {
+            let (total, avail, _, _) = parse_proc_meminfo_bytes(&raw);
+            return (total, avail);
+        }
+    }
+    (0, None)
+}
+
 /// Detect active non-loopback, non-tunnel LAN and WAN global IPv6 addresses plus
 /// candidate routed IPv6 prefixes (`/64` derived from global WAN/LAN addresses).
 pub fn detect_router_ipv6_ips() -> (String, String, Vec<String>) {
