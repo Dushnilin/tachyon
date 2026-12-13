@@ -2041,23 +2041,7 @@ function createConditionsContent(section) {
     } else {
       setArrayIfChanged(sectionId, 'community_lists', arr);
     }
-    const cid = String(sectionId || '');
-    const syncParentSection = (secName: string) => {
-      if (uci.get(UCI_PACKAGE, secName, '.type') === 'section') {
-        setArrayIfChanged(secName, 'community_lists', arr);
-      }
-    };
-    if (cid.startsWith('cond_')) {
-      syncParentSection(cid.slice(5));
-    }
-    (uci.sections(UCI_PACKAGE, 'section') || []).forEach((sec: any) => {
-      const sname = sec && sec['.name'];
-      if (!sname) return;
-      const refs = asArray(sec.condition_refs);
-      if (refs.length === 1 && refs[0] === cid) {
-        syncParentSection(sname);
-      }
-    });
+    syncConditionOptionToParentSection(sectionId, 'community_lists', arr);
   };
   const origCommRemove = o.remove;
   o.remove = function (sectionId) {
@@ -2066,23 +2050,7 @@ function createConditionsContent(section) {
     } else {
       unsetIfPresent(sectionId, 'community_lists');
     }
-    const cid = String(sectionId || '');
-    const unsetParentSection = (secName: string) => {
-      if (uci.get(UCI_PACKAGE, secName, '.type') === 'section') {
-        unsetIfPresent(secName, 'community_lists');
-      }
-    };
-    if (cid.startsWith('cond_')) {
-      unsetParentSection(cid.slice(5));
-    }
-    (uci.sections(UCI_PACKAGE, 'section') || []).forEach((sec: any) => {
-      const sname = sec && sec['.name'];
-      if (!sname) return;
-      const refs = asArray(sec.condition_refs);
-      if (refs.length === 1 && refs[0] === cid) {
-        unsetParentSection(sname);
-      }
-    });
+    syncConditionOptionToParentSection(sectionId, 'community_lists', null);
   };
 
   o = section.taboption(
@@ -2100,38 +2068,32 @@ function createConditionsContent(section) {
 
   function syncConditionOptionToParentSection(condId, key, val) {
     const cid = String(condId || '');
-    if (!cid) return;
-    const targetSections = new Set<string>();
-    if (cid.startsWith('cond_')) {
-      const parentSec = cid.slice(5);
-      if (uci.get(UCI_PACKAGE, parentSec, '.type') === 'section') {
-        targetSections.add(parentSec);
-      }
+    if (!cid || !cid.startsWith('cond_')) return;
+    const parentSec = cid.slice(5);
+    if (!parentSec || uci.get(UCI_PACKAGE, parentSec, '.type') !== 'section') {
+      return;
     }
-    (uci.sections(UCI_PACKAGE, 'section') || []).forEach((sec: any) => {
-      const sname = sec && sec['.name'];
-      if (!sname) return;
-      const refs = asArray(sec.condition_refs);
-      if (refs.length === 1 && refs[0] === cid) {
-        targetSections.add(sname);
-      }
-    });
-    targetSections.forEach((parentSec) => {
-      if (
-        val === null ||
-        val === undefined ||
-        val === '' ||
-        (Array.isArray(val) && val.length === 0)
-      ) {
-        unsetIfPresent(parentSec, key);
-      } else if (Array.isArray(val)) {
-        setArrayIfChanged(parentSec, key, val);
-      } else if (
-        String(uci.get(UCI_PACKAGE, parentSec, key) ?? '') !== String(val)
-      ) {
-        uci.set(UCI_PACKAGE, parentSec, key, val);
-      }
-    });
+    const expr = String(
+      uci.get(UCI_PACKAGE, parentSec, 'condition_expression') || '',
+    ).trim();
+    const refs = asArray(uci.get(UCI_PACKAGE, parentSec, 'condition_refs'));
+    if (expr || (refs.length > 0 && !(refs.length === 1 && refs[0] === cid))) {
+      return;
+    }
+    if (
+      val === null ||
+      val === undefined ||
+      val === '' ||
+      (Array.isArray(val) && val.length === 0)
+    ) {
+      unsetIfPresent(parentSec, key);
+    } else if (Array.isArray(val)) {
+      setArrayIfChanged(parentSec, key, val);
+    } else if (
+      String(uci.get(UCI_PACKAGE, parentSec, key) ?? '') !== String(val)
+    ) {
+      uci.set(UCI_PACKAGE, parentSec, key, val);
+    }
   }
 
   function validateRuleSetOrUrlItem(_sectionId, value) {

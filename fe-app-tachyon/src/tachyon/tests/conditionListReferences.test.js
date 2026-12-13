@@ -20,15 +20,21 @@ const signedUrl =
 function createEditor() {
   const db = {
     condition: { '.name': 'condition', '.type': 'condition' },
+    cond_linked: { '.name': 'cond_linked', '.type': 'condition' },
     linked: {
       '.name': 'linked',
+      '.type': 'section',
+      condition_refs: ['cond_linked'],
+    },
+    pool_user: {
+      '.name': 'pool_user',
       '.type': 'section',
       condition_refs: ['condition'],
     },
     composite: {
       '.name': 'composite',
       '.type': 'section',
-      condition_refs: ['condition', 'other'],
+      condition_refs: ['cond_linked', 'other'],
     },
   };
   const uci = {
@@ -77,30 +83,34 @@ function createEditor() {
 }
 
 describe.each(referenceKeys)('Traffic Conditions %s references', (key) => {
-  it('saves complete URLs, trims empty entries and deduplicates exact values', () => {
+  it('saves complete URLs, trims empty entries, mirrors private cond_<sec> only, and never pollutes sections referencing shared pool conditions', () => {
     const { db, options } = createEditor();
     const refs = [youtubeUrl, signedUrl, 'http://example.com/list.txt'];
-    options[key].write('condition', [' ', ...refs, ` ${youtubeUrl} `]);
-    expect(db.condition[key]).toEqual(refs);
+    options[key].write('cond_linked', [' ', ...refs, ` ${youtubeUrl} `]);
+    expect(db.cond_linked[key]).toEqual(refs);
     expect(db.linked[key]).toEqual(refs);
     expect(db.composite[key]).toBeUndefined();
+
+    options[key].write('condition', [signedUrl]);
+    expect(db.condition[key]).toEqual([signedUrl]);
+    expect(db.pool_user[key]).toBeUndefined();
   });
 
   it('does not rewrite unchanged references in the condition or linked section', () => {
     const { db, uci, options } = createEditor();
-    db.condition[key] = [signedUrl];
+    db.cond_linked[key] = [signedUrl];
     db.linked[key] = [signedUrl];
-    options[key].write('condition', [signedUrl]);
+    options[key].write('cond_linked', [signedUrl]);
     expect(uci.set).not.toHaveBeenCalled();
     expect(uci.unset).not.toHaveBeenCalled();
   });
 
   it('replaces an already truncated URL when the complete URL is entered again', () => {
     const { db, options } = createEditor();
-    db.condition[key] = ['https:'];
+    db.cond_linked[key] = ['https:'];
     db.linked[key] = ['https:'];
-    options[key].write('condition', [youtubeUrl]);
-    expect(db.condition[key]).toEqual([youtubeUrl]);
+    options[key].write('cond_linked', [youtubeUrl]);
+    expect(db.cond_linked[key]).toEqual([youtubeUrl]);
     expect(db.linked[key]).toEqual([youtubeUrl]);
   });
 
@@ -120,8 +130,8 @@ describe.each(referenceKeys)('Traffic Conditions %s references', (key) => {
   it('saves a pending URL that has not been added with the plus button', () => {
     const { db, options, pending } = createEditor();
     pending[key] = signedUrl;
-    options[key].write('condition', options[key].formvalue('condition'));
-    expect(db.condition[key]).toEqual([signedUrl]);
+    options[key].write('cond_linked', options[key].formvalue('cond_linked'));
+    expect(db.cond_linked[key]).toEqual([signedUrl]);
     expect(db.linked[key]).toEqual([signedUrl]);
   });
 
@@ -135,13 +145,13 @@ describe.each(referenceKeys)('Traffic Conditions %s references', (key) => {
   });
 
   it.each(['write', 'remove'])(
-    'clears condition and linked references through %s',
+    'clears condition and private linked references through %s',
     (action) => {
       const { db, options } = createEditor();
-      db.condition[key] = [youtubeUrl];
+      db.cond_linked[key] = [youtubeUrl];
       db.linked[key] = [youtubeUrl];
-      options[key][action]('condition', []);
-      expect(db.condition[key]).toBeUndefined();
+      options[key][action]('cond_linked', []);
+      expect(db.cond_linked[key]).toBeUndefined();
       expect(db.linked[key]).toBeUndefined();
     },
   );

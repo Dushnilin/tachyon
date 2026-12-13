@@ -467,6 +467,10 @@ function attachModalNoOpParseGuard(modalMap, defaultSid) {
         initialStateBySid.set(sid, {
           active: Boolean(opt.isActive(sid)),
           formVal: cloneModalFormValue(opt.formvalue(sid)),
+          cfgVal:
+            typeof opt.cfgvalue === 'function'
+              ? cloneModalFormValue(opt.cfgvalue(sid))
+              : undefined,
         });
         trackedPairs.push({ opt, sid });
       });
@@ -498,10 +502,13 @@ function attachModalNoOpParseGuard(modalMap, defaultSid) {
           return true;
         }
         const curVal = targetOpt.formvalue(sid);
-        return (
-          !areModalFormValuesEqual(curVal, snap.formVal) ||
-          !areModalFormValuesEqual(curVal, targetOpt.cfgvalue(sid))
-        );
+        if (!areModalFormValuesEqual(curVal, snap.formVal)) {
+          return true;
+        }
+        if (areModalFormValuesEqual(snap.formVal, snap.cfgVal)) {
+          return false;
+        }
+        return !areModalFormValuesEqual(curVal, targetOpt.cfgvalue(sid));
       };
 
       opt.__isModalOptChangedForSid = isOptChangedForSid;
