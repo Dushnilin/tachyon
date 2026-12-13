@@ -37026,8 +37026,8 @@ AllowedIPs = 0.0.0.0/0
         assert_eq!(parsed[0].1["content_padding_addition"], json!("64"));
         assert_eq!(parsed[0].1["mtu"], json!(1280));
 
-        // warpscout-style AWG 3.1 config omits MTU and S1/S2/H1..H4 -> populate safe WARP defaults
-        let warpscout_ini = "\
+        // minimal AWG 3.1 config omits MTU and S1/S2/H1..H4 -> populate safe WARP defaults
+        let minimal_warp_awg_ini = "\
 [Interface]
 PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 Address = 172.16.0.2/32, fd01:db8::2/128
@@ -37042,7 +37042,7 @@ RandomTrailers = 1
 PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
 Endpoint = 188.114.96.95:500
 ";
-        let ws_parsed = parse_amnezia_conf_outbounds_with_prefix("awg-ws", warpscout_ini);
+        let ws_parsed = parse_amnezia_conf_outbounds_with_prefix("awg-ws", minimal_warp_awg_ini);
         assert_eq!(ws_parsed.len(), 1);
         assert_eq!(ws_parsed[0].1["mtu"], json!(1280));
         assert_eq!(ws_parsed[0].1["s1"], json!(0));

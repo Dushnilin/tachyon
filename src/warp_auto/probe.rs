@@ -1,6 +1,6 @@
 //! Candidate endpoint generation and isolated tachyon-core SOCKS5 verification probes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -863,12 +863,85 @@ pub(super) struct BatchProbeStats {
     pub(super) filtered_data: usize,
     pub(super) filtered_apps: usize,
     pub(super) observed_geo_samples: Vec<String>,
+    pub(super) app_reject_reasons: HashMap<String, usize>,
     pub(super) probes_sent: usize,
     pub(super) bytes_downloaded: usize,
     pub(super) probed_count: usize,
     pub(super) meta_ok_count: usize,
     pub(super) aborted_reason: Option<String>,
     pub(super) startup_error: Option<String>,
+}
+
+pub(super) fn batch_verify_concurrency() -> usize {
+    if is_low_ram_host() { 2 } else { 4 }
+}
+
+pub(super) fn reuse_service_eval_flag(
+    svc_outcome: Option<&super::service_discovery::ServiceBatchEvalOutcome>,
+    service_id: &str,
+) -> Option<bool> {
+    svc_outcome
+        .and_then(|o| o.evaluations.get(service_id))
+        .map(|e| super::service_discovery::is_service_eval_passing(e, 0))
+}
+
+pub(super) fn should_run_legacy_app_check(
+    flag_enabled: bool,
+    svc_outcome: Option<&super::service_discovery::ServiceBatchEvalOutcome>,
+    service_id: &str,
+) -> bool {
+    flag_enabled && reuse_service_eval_flag(svc_outcome, service_id).is_none()
+}
+
+pub(super) fn summarize_candidate_app_rejection(
+    src: &OutboundSource,
+    cand: &VerifiedCandidate,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let req_services = super::service_discovery::normalize_service_ids(&src.warp_auto_services);
+    for sid in &req_services {
+        if let Some(ev) = cand.service_evaluations.get(sid)
+            && !super::service_discovery::is_service_eval_passing(ev, 0)
+            && ev.status != super::service_discovery::STATUS_NOT_TESTED
+        {
+            let short_reason = ev
+                .failure_reason
+                .split(';')
+                .next()
+                .map(str::trim)
+                .unwrap_or("");
+            let tag = if short_reason.is_empty() {
+                format!("{sid}:{}", ev.status)
+            } else {
+                format!("{sid} ({short_reason})")
+            };
+            if !reasons.contains(&tag) {
+                reasons.push(tag);
+            }
+        }
+    }
+    if src.warp_auto_check_youtube
+        && cand.youtube_ok != Some(true)
+        && !cand.service_evaluations.contains_key("youtube")
+    {
+        reasons.push("youtube:failed".to_string());
+    }
+    if src.warp_auto_check_discord
+        && cand.discord_ok != Some(true)
+        && !cand.service_evaluations.contains_key("discord")
+    {
+        reasons.push("discord:failed".to_string());
+    }
+    if src.warp_auto_check_telegram
+        && cand.telegram_ok != Some(true)
+        && !cand.service_evaluations.contains_key("telegram")
+    {
+        reasons.push("telegram:failed".to_string());
+    }
+    if !src.warp_auto_check_custom_url.trim().is_empty() && cand.custom_url_ok != Some(true) {
+        reasons.push("custom_url:failed".to_string());
+    }
+    reasons
 }
 
 pub(super) fn is_low_ram_host() -> bool {
@@ -1208,7 +1281,7 @@ pub(super) struct BatchProbeParams<'a> {
     pub(super) core_version: &'a str,
     pub(super) route_settings: &'a ProbeCoreRouteSettings,
     pub(super) net_ctx: &'a super::service_discovery::ScanNetworkContext,
-    pub(super) scan_budget: &'a super::service_discovery::ScanBudgetTracker,
+    pub(super) scan_budget: &'a Arc<super::service_discovery::ScanBudgetTracker>,
     pub(super) matrix: &'a Arc<std::sync::Mutex<super::service_discovery::CompatibilityMatrix>>,
 }
 
@@ -1277,6 +1350,7 @@ pub(super) async fn verify_candidates_batch_isolated(
         filtered_data: 0,
         filtered_apps: 0,
         observed_geo_samples: Vec::new(),
+        app_reject_reasons: HashMap::new(),
         probes_sent: 0,
         bytes_downloaded: 0,
         probed_count: 0,
@@ -1551,8 +1625,21 @@ pub(super) async fn verify_candidates_batch_isolated(
         }
     }
 
+    // Stage 2: Cheap synchronous Geo Filter Gate before concurrent Stage 3 + Stage 4 verification.
+    struct Stage2Candidate {
+        cand: CandidateEndpoint,
+        port: u16,
+        meta_ms: u32,
+        meta_sz: usize,
+        colo: String,
+        colo_cc: String,
+        exit_cc: String,
+        egress_ip_hash: String,
+    }
+
+    let mut stage2_passed = Vec::new();
     for (cand, port, meta_ms, meta_sz, mj) in stage1_passed {
-        if stats.verified.len() >= early_stop_at || stats.aborted_reason.is_some() {
+        if stats.aborted_reason.is_some() {
             break;
         }
         if let Some(c) = ctrl
@@ -1564,13 +1651,6 @@ pub(super) async fn verify_candidates_batch_isolated(
         if Instant::now() >= deadline {
             stats.aborted_reason = Some("scan_timeout".to_string());
             break;
-        }
-        if let Some(c) = ctrl {
-            c.set_counts(
-                base_checked + stats.probed_count,
-                total_candidates,
-                base_found + stats.verified.len(),
-            );
         }
         let colo = mj
             .pointer("/colo/iata")
@@ -1601,7 +1681,6 @@ pub(super) async fn verify_candidates_batch_isolated(
             crate::crypto_gen::sha256_bytes_hex(client_ip.as_bytes())[..12].to_string()
         };
 
-        // Stage 2: Geo Filter Gate
         if !matches_geo_filters(src, &colo, &colo_cc, &exit_cc) {
             stats.filtered_geo += 1;
             let sample = if !colo.is_empty() && !exit_cc.is_empty() {
@@ -1622,249 +1701,483 @@ pub(super) async fn verify_candidates_batch_isolated(
             continue;
         }
 
-        // Stage 3: Real Data Transfer + 3x generate_204 durability burst
-        stats.probes_sent += 1;
-        let (dl_ok, dl_code, dl_size, dl_ms, _) = curl_via_proxy(
+        stage2_passed.push(Stage2Candidate {
+            cand,
             port,
-            &dl_url,
-            Some("https://speed.cloudflare.com"),
-            Some((min_bytes + 4096) as u64),
-            7,
-            ctrl,
-            deadline,
-        )
-        .await;
-        stats.bytes_downloaded += dl_size;
-        if !dl_ok || dl_code != 200 || dl_size < min_bytes {
-            stats.filtered_data += 1;
-            continue;
-        }
-
-        let mut burst_lat = Vec::new();
-        for b_idx in 0..3 {
-            if b_idx > 0 {
-                tokio::time::sleep(Duration::from_millis(120)).await;
-            }
-            stats.probes_sent += 1;
-            let (bok, bcode, bsz, bms, _) = curl_via_proxy(
-                port,
-                "https://www.gstatic.com/generate_204",
-                None,
-                Some(1024),
-                4,
-                ctrl,
-                deadline,
-            )
-            .await;
-            stats.bytes_downloaded += bsz;
-            if bok && (200..400).contains(&bcode) {
-                burst_lat.push(bms);
-            }
-        }
-        let burst_ok = burst_lat.len();
-        let torn = burst_ok == 0;
-        let loss_pct = ((3 - burst_ok) as f32 / 3.0) * 100.0;
-        let jitter_ms = if burst_lat.len() >= 2 {
-            let min_v = *burst_lat.iter().min().unwrap_or(&meta_ms);
-            let max_v = *burst_lat.iter().max().unwrap_or(&meta_ms);
-            max_v.saturating_sub(min_v)
-        } else {
-            0
-        };
-        let avg_latency = if !burst_lat.is_empty() {
-            (burst_lat.iter().sum::<u32>() + meta_ms) / (burst_lat.len() as u32 + 1)
-        } else {
-            meta_ms
-        };
-        if torn {
-            stats.filtered_data += 1;
-            continue;
-        }
-
-        let req_services = super::service_discovery::normalize_service_ids(&src.warp_auto_services);
-        let svc_outcome = if !req_services.is_empty() {
-            let base_used = meta_sz + dl_size + (burst_ok * 512);
-            scan_budget.record_app(0, base_used);
-            let out = super::service_discovery::evaluate_candidate_services_native(
-                port,
-                src,
-                &cand,
-                &i1_val,
-                &colo,
-                &colo_cc,
-                &exit_cc,
-                &egress_ip_hash,
-                base_used,
-                jitter_ms,
-                loss_pct,
-                core_version,
-                net_ctx,
-                data_dir,
-                scan_budget,
-                matrix,
-                ctrl,
-                deadline,
-            )
-            .await;
-            stats.probes_sent += out.probes_sent;
-            stats.bytes_downloaded += out.bytes_downloaded;
-            Some(out)
-        } else {
-            None
-        };
-
-        // Stage 4: Optional Application Checks (lightweight, exact body/code check, strict no-redirect on custom URL)
-        let youtube_ok = if src.warp_auto_check_youtube {
-            stats.probes_sent += 1;
-            let (ok, code, size, _, body) = curl_via_proxy(
-                port,
-                "https://www.youtube.com/robots.txt",
-                None,
-                Some(32_768),
-                5,
-                ctrl,
-                deadline,
-            )
-            .await;
-            stats.bytes_downloaded += size;
-            let ctrl_ok = ok && code == 200 && size > 50 && body.contains("User-agent");
-            if ctrl_ok {
-                stats.probes_sent += 1;
-                let (cdn_ok, cdn_code, cdn_sz, _, cdn_body) = curl_via_proxy_capped(
-                    port,
-                    "https://redirector.googlevideo.com/report_mapping",
-                    24_576,
-                    6,
-                    ctrl,
-                    deadline,
-                )
-                .await;
-                stats.bytes_downloaded += cdn_sz;
-                Some(cdn_ok && is_valid_googlevideo_report_mapping(cdn_code, &cdn_body))
-            } else {
-                Some(false)
-            }
-        } else {
-            svc_outcome
-                .as_ref()
-                .and_then(|o| o.evaluations.get("youtube"))
-                .map(|e| super::service_discovery::is_service_eval_passing(e, 0))
-        };
-        let discord_ok = if src.warp_auto_check_discord {
-            stats.probes_sent += 1;
-            let (ok, code, sz, _, body) = curl_via_proxy(
-                port,
-                "https://discord.com/api/v10/gateway",
-                None,
-                Some(16_384),
-                5,
-                ctrl,
-                deadline,
-            )
-            .await;
-            stats.bytes_downloaded += sz;
-            Some(ok && code == 200 && body.contains("gateway.discord.gg"))
-        } else {
-            svc_outcome
-                .as_ref()
-                .and_then(|o| o.evaluations.get("discord"))
-                .map(|e| super::service_discovery::is_service_eval_passing(e, 0))
-        };
-        let telegram_ok = if src.warp_auto_check_telegram {
-            stats.probes_sent += 1;
-            let (ok, code, size, _, _) = curl_via_proxy(
-                port,
-                "https://web.telegram.org/",
-                None,
-                Some(65_536),
-                5,
-                ctrl,
-                deadline,
-            )
-            .await;
-            stats.bytes_downloaded += size;
-            Some(ok && (200..400).contains(&code) && size >= 512)
-        } else {
-            svc_outcome
-                .as_ref()
-                .and_then(|o| o.evaluations.get("telegram"))
-                .map(|e| super::service_discovery::is_service_eval_passing(e, 0))
-        };
-        let custom_url_ok = if !custom_url_valid.is_empty() {
-            stats.probes_sent += 1;
-            let (ok, code, sz, _, _) = curl_via_proxy(
-                port,
-                &custom_url_valid,
-                None,
-                Some(262_144),
-                6,
-                ctrl,
-                deadline,
-            )
-            .await;
-            stats.bytes_downloaded += sz;
-            Some(ok && (200..300).contains(&code))
-        } else {
-            None
-        };
-
-        let cand_is_masque = is_masque_protocol(&cand.protocol);
-        let cand_is_awg31 = cand.protocol == "awg31";
-        let cand_res = VerifiedCandidate {
-            protocol: cand.protocol,
-            endpoint: cand.endpoint,
-            host: cand.host,
-            port: cand.port,
-            sni: if cand_is_masque {
-                cand.sni
-            } else {
-                String::new()
-            },
-            i1: if cand_is_awg31 {
-                i1_val.clone()
-            } else {
-                String::new()
-            },
+            meta_ms,
+            meta_sz,
             colo,
-            colo_country: colo_cc,
-            exit_country: exit_cc,
-            latency_ms: avg_latency.max(dl_ms / 4),
-            jitter_ms,
-            loss_pct,
-            torn,
-            data_ok: true,
-            data_bytes: dl_size,
-            youtube_ok,
-            discord_ok,
-            telegram_ok,
-            custom_url_ok,
-            service_evaluations: svc_outcome
-                .as_ref()
-                .map(|o| o.evaluations.clone())
-                .unwrap_or_default(),
-            service_match_mode: svc_outcome
-                .as_ref()
-                .map(|o| o.match_mode.clone())
-                .unwrap_or_default(),
-            service_and_matched: svc_outcome.as_ref().is_some_and(|o| o.and_matched),
-            service_any_matched: svc_outcome.as_ref().is_some_and(|o| o.any_matched),
-            verified_unix: unix_now_secs(),
-        };
-        if let Some(c) = ctrl
-            && c.is_cancelled()
-        {
-            stats.aborted_reason = Some("cancelled_by_user".to_string());
-            break;
+            colo_cc,
+            exit_cc,
+            egress_ip_hash,
+        });
+    }
+
+    // Stage 3 + Stage 4: Run data transfer, durability burst, and service checks concurrently
+    // across stage2_passed with bounded parallelism (2 on low RAM, 4 on standard RAM).
+    enum Stage34Outcome {
+        FilteredData {
+            probes_sent: usize,
+            bytes_downloaded: usize,
+        },
+        FilteredApps {
+            probes_sent: usize,
+            bytes_downloaded: usize,
+            reject_reasons: Vec<String>,
+        },
+        Verified {
+            probes_sent: usize,
+            bytes_downloaded: usize,
+            candidate: Box<VerifiedCandidate>,
+        },
+    }
+
+    if stats.aborted_reason.is_none()
+        && stats.verified.len() < early_stop_at
+        && !stage2_passed.is_empty()
+    {
+        let max_conc = batch_verify_concurrency().max(1);
+        let sem = Arc::new(tokio::sync::Semaphore::new(max_conc));
+        let mut join_set: tokio::task::JoinSet<Stage34Outcome> = tokio::task::JoinSet::new();
+        let mut pending = stage2_passed.into_iter();
+
+        let src_arc = Arc::new(src.clone());
+        let net_ctx_arc = Arc::new(net_ctx.clone());
+        let data_dir_arc = Arc::new(data_dir.to_path_buf());
+        let core_ver_arc = Arc::new(core_version.to_string());
+        let dl_url_arc = Arc::new(dl_url);
+        let i1_arc = Arc::new(i1_val);
+        let custom_url_arc = Arc::new(custom_url_valid);
+        let req_services_arc = Arc::new(super::service_discovery::normalize_service_ids(
+            &src.warp_auto_services,
+        ));
+
+        loop {
+            while join_set.len() < max_conc
+                && stats.verified.len() < early_stop_at
+                && stats.aborted_reason.is_none()
+            {
+                if let Some(c) = ctrl
+                    && c.is_cancelled()
+                {
+                    stats.aborted_reason = Some("cancelled_by_user".to_string());
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    stats.aborted_reason = Some("scan_timeout".to_string());
+                    break;
+                }
+                let Some(item) = pending.next() else {
+                    break;
+                };
+                let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                    break;
+                };
+                let src_c = Arc::clone(&src_arc);
+                let net_ctx_c = Arc::clone(&net_ctx_arc);
+                let data_dir_c = Arc::clone(&data_dir_arc);
+                let core_ver_c = Arc::clone(&core_ver_arc);
+                let dl_url_c = Arc::clone(&dl_url_arc);
+                let i1_c = Arc::clone(&i1_arc);
+                let custom_url_c = Arc::clone(&custom_url_arc);
+                let req_services_c = Arc::clone(&req_services_arc);
+                let scan_budget_c = Arc::clone(scan_budget);
+                let matrix_c = Arc::clone(matrix);
+                let ctrl_c = ctrl.cloned();
+
+                join_set.spawn(async move {
+                    let _permit = permit;
+                    let mut local_probes = 0usize;
+                    let mut local_bytes = 0usize;
+                    let Stage2Candidate {
+                        cand,
+                        port,
+                        meta_ms,
+                        meta_sz,
+                        colo,
+                        colo_cc,
+                        exit_cc,
+                        egress_ip_hash,
+                    } = item;
+
+                    // Stage 3: Real Data Transfer + 3x generate_204 durability burst
+                    local_probes += 1;
+                    let (dl_ok, dl_code, dl_size, dl_ms, _) = curl_via_proxy(
+                        port,
+                        &dl_url_c,
+                        Some("https://speed.cloudflare.com"),
+                        Some((min_bytes + 4096) as u64),
+                        7,
+                        ctrl_c.as_ref(),
+                        deadline,
+                    )
+                    .await;
+                    local_bytes += dl_size;
+                    if !dl_ok || dl_code != 200 || dl_size < min_bytes {
+                        return Stage34Outcome::FilteredData {
+                            probes_sent: local_probes,
+                            bytes_downloaded: local_bytes,
+                        };
+                    }
+
+                    let mut burst_lat = Vec::new();
+                    for b_idx in 0..3 {
+                        if ctrl_c.as_ref().is_some_and(|c| c.is_cancelled())
+                            || Instant::now() >= deadline
+                        {
+                            break;
+                        }
+                        if b_idx > 0 {
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                        }
+                        local_probes += 1;
+                        let (bok, bcode, bsz, bms, _) = curl_via_proxy(
+                            port,
+                            "https://www.gstatic.com/generate_204",
+                            None,
+                            Some(1024),
+                            4,
+                            ctrl_c.as_ref(),
+                            deadline,
+                        )
+                        .await;
+                        local_bytes += bsz;
+                        if bok && (200..400).contains(&bcode) {
+                            burst_lat.push(bms);
+                        }
+                    }
+                    let burst_ok = burst_lat.len();
+                    let torn = burst_ok == 0;
+                    let loss_pct = ((3 - burst_ok) as f32 / 3.0) * 100.0;
+                    let jitter_ms = if burst_lat.len() >= 2 {
+                        let min_v = *burst_lat.iter().min().unwrap_or(&meta_ms);
+                        let max_v = *burst_lat.iter().max().unwrap_or(&meta_ms);
+                        max_v.saturating_sub(min_v)
+                    } else {
+                        0
+                    };
+                    let avg_latency = if !burst_lat.is_empty() {
+                        (burst_lat.iter().sum::<u32>() + meta_ms) / (burst_lat.len() as u32 + 1)
+                    } else {
+                        meta_ms
+                    };
+                    if torn {
+                        return Stage34Outcome::FilteredData {
+                            probes_sent: local_probes,
+                            bytes_downloaded: local_bytes,
+                        };
+                    }
+
+                    let svc_outcome = if !req_services_c.is_empty() {
+                        let base_used = meta_sz + dl_size + (burst_ok * 512);
+                        scan_budget_c.record_app(0, base_used);
+                        let out = super::service_discovery::evaluate_candidate_services_native(
+                            port,
+                            &src_c,
+                            &cand,
+                            &i1_c,
+                            &colo,
+                            &colo_cc,
+                            &exit_cc,
+                            &egress_ip_hash,
+                            base_used,
+                            jitter_ms,
+                            loss_pct,
+                            &core_ver_c,
+                            &net_ctx_c,
+                            &data_dir_c,
+                            &scan_budget_c,
+                            &matrix_c,
+                            ctrl_c.as_ref(),
+                            deadline,
+                        )
+                        .await;
+                        local_probes += out.probes_sent;
+                        local_bytes += out.bytes_downloaded;
+                        Some(out)
+                    } else {
+                        None
+                    };
+
+                    let svc_already_rejected = svc_outcome.as_ref().is_some_and(|o| {
+                        let mode = super::service_discovery::normalize_match_mode(
+                            &src_c.warp_auto_match_mode,
+                        );
+                        !super::service_discovery::recompute_service_compatibility(
+                            &req_services_c,
+                            &mode,
+                            &o.evaluations,
+                            0,
+                        )
+                        .matched
+                    });
+
+                    // Stage 4: Optional legacy application checks (reuse svc_outcome when already evaluated)
+                    let youtube_ok = if let Some(reused) =
+                        reuse_service_eval_flag(svc_outcome.as_ref(), "youtube")
+                    {
+                        Some(reused)
+                    } else if should_run_legacy_app_check(
+                        src_c.warp_auto_check_youtube,
+                        svc_outcome.as_ref(),
+                        "youtube",
+                    ) && !svc_already_rejected
+                    {
+                        local_probes += 1;
+                        let (ok, code, size, _, body) = curl_via_proxy(
+                            port,
+                            "https://www.youtube.com/robots.txt",
+                            None,
+                            Some(32_768),
+                            5,
+                            ctrl_c.as_ref(),
+                            deadline,
+                        )
+                        .await;
+                        local_bytes += size;
+                        let ctrl_ok = ok && code == 200 && size > 50 && body.contains("User-agent");
+                        if ctrl_ok {
+                            local_probes += 1;
+                            let (cdn_ok, cdn_code, cdn_sz, _, cdn_body) = curl_via_proxy_capped(
+                                port,
+                                "https://redirector.googlevideo.com/report_mapping",
+                                24_576,
+                                6,
+                                ctrl_c.as_ref(),
+                                deadline,
+                            )
+                            .await;
+                            local_bytes += cdn_sz;
+                            Some(cdn_ok && is_valid_googlevideo_report_mapping(cdn_code, &cdn_body))
+                        } else {
+                            Some(false)
+                        }
+                    } else {
+                        None
+                    };
+
+                    let discord_ok = if let Some(reused) =
+                        reuse_service_eval_flag(svc_outcome.as_ref(), "discord")
+                    {
+                        Some(reused)
+                    } else if should_run_legacy_app_check(
+                        src_c.warp_auto_check_discord,
+                        svc_outcome.as_ref(),
+                        "discord",
+                    ) && !svc_already_rejected
+                    {
+                        local_probes += 1;
+                        let (ok, code, sz, _, body) = curl_via_proxy(
+                            port,
+                            "https://discord.com/api/v10/gateway",
+                            None,
+                            Some(16_384),
+                            5,
+                            ctrl_c.as_ref(),
+                            deadline,
+                        )
+                        .await;
+                        local_bytes += sz;
+                        Some(ok && code == 200 && body.contains("gateway.discord.gg"))
+                    } else {
+                        None
+                    };
+
+                    let telegram_ok = if let Some(reused) =
+                        reuse_service_eval_flag(svc_outcome.as_ref(), "telegram")
+                    {
+                        Some(reused)
+                    } else if should_run_legacy_app_check(
+                        src_c.warp_auto_check_telegram,
+                        svc_outcome.as_ref(),
+                        "telegram",
+                    ) && !svc_already_rejected
+                    {
+                        local_probes += 1;
+                        let (ok, code, size, _, _) = curl_via_proxy(
+                            port,
+                            "https://web.telegram.org/",
+                            None,
+                            Some(65_536),
+                            5,
+                            ctrl_c.as_ref(),
+                            deadline,
+                        )
+                        .await;
+                        local_bytes += size;
+                        Some(ok && (200..400).contains(&code) && size >= 512)
+                    } else {
+                        None
+                    };
+
+                    let custom_url_ok = if !custom_url_c.is_empty() && !svc_already_rejected {
+                        local_probes += 1;
+                        let (ok, code, sz, _, _) = curl_via_proxy(
+                            port,
+                            &custom_url_c,
+                            None,
+                            Some(262_144),
+                            6,
+                            ctrl_c.as_ref(),
+                            deadline,
+                        )
+                        .await;
+                        local_bytes += sz;
+                        Some(ok && (200..300).contains(&code))
+                    } else {
+                        None
+                    };
+
+                    let cand_is_masque = is_masque_protocol(&cand.protocol);
+                    let cand_is_awg31 = cand.protocol == "awg31";
+                    let cand_res = VerifiedCandidate {
+                        protocol: cand.protocol,
+                        endpoint: cand.endpoint,
+                        host: cand.host,
+                        port: cand.port,
+                        sni: if cand_is_masque {
+                            cand.sni
+                        } else {
+                            String::new()
+                        },
+                        i1: if cand_is_awg31 {
+                            (*i1_c).clone()
+                        } else {
+                            String::new()
+                        },
+                        colo,
+                        colo_country: colo_cc,
+                        exit_country: exit_cc,
+                        latency_ms: avg_latency.max(dl_ms / 4),
+                        jitter_ms,
+                        loss_pct,
+                        torn,
+                        data_ok: true,
+                        data_bytes: dl_size,
+                        youtube_ok,
+                        discord_ok,
+                        telegram_ok,
+                        custom_url_ok,
+                        service_evaluations: svc_outcome
+                            .as_ref()
+                            .map(|o| o.evaluations.clone())
+                            .unwrap_or_default(),
+                        service_match_mode: svc_outcome
+                            .as_ref()
+                            .map(|o| o.match_mode.clone())
+                            .unwrap_or_default(),
+                        service_and_matched: svc_outcome.as_ref().is_some_and(|o| o.and_matched),
+                        service_any_matched: svc_outcome.as_ref().is_some_and(|o| o.any_matched),
+                        verified_unix: unix_now_secs(),
+                    };
+
+                    if !candidate_matches_all_checks(&src_c, &cand_res) {
+                        let reject_reasons = summarize_candidate_app_rejection(&src_c, &cand_res);
+                        Stage34Outcome::FilteredApps {
+                            probes_sent: local_probes,
+                            bytes_downloaded: local_bytes,
+                            reject_reasons,
+                        }
+                    } else {
+                        Stage34Outcome::Verified {
+                            probes_sent: local_probes,
+                            bytes_downloaded: local_bytes,
+                            candidate: Box::new(cand_res),
+                        }
+                    }
+                });
+            }
+
+            if stats.verified.len() >= early_stop_at || stats.aborted_reason.is_some() {
+                join_set.abort_all();
+                break;
+            }
+            if join_set.is_empty() {
+                break;
+            }
+
+            let next_res = tokio::select! {
+                joined = join_set.join_next() => joined,
+                reason = wait_cancelled_or_deadline(ctrl, deadline) => {
+                    stats.aborted_reason = Some(reason.to_string());
+                    join_set.abort_all();
+                    break;
+                }
+            };
+            let Some(joined) = next_res else {
+                break;
+            };
+            let Ok(outcome) = joined else {
+                continue;
+            };
+
+            if let Some(c) = ctrl
+                && c.is_cancelled()
+            {
+                stats.aborted_reason = Some("cancelled_by_user".to_string());
+                join_set.abort_all();
+                break;
+            }
+
+            match outcome {
+                Stage34Outcome::FilteredData {
+                    probes_sent,
+                    bytes_downloaded,
+                } => {
+                    stats.probes_sent += probes_sent;
+                    stats.bytes_downloaded += bytes_downloaded;
+                    if Instant::now() >= deadline {
+                        stats.aborted_reason = Some("scan_timeout".to_string());
+                        join_set.abort_all();
+                        break;
+                    }
+                    stats.filtered_data += 1;
+                }
+                Stage34Outcome::FilteredApps {
+                    probes_sent,
+                    bytes_downloaded,
+                    reject_reasons,
+                } => {
+                    stats.probes_sent += probes_sent;
+                    stats.bytes_downloaded += bytes_downloaded;
+                    if Instant::now() >= deadline {
+                        stats.aborted_reason = Some("scan_timeout".to_string());
+                        join_set.abort_all();
+                        break;
+                    }
+                    stats.filtered_apps += 1;
+                    for reason in reject_reasons {
+                        *stats.app_reject_reasons.entry(reason).or_insert(0) += 1;
+                    }
+                }
+                Stage34Outcome::Verified {
+                    probes_sent,
+                    bytes_downloaded,
+                    candidate,
+                } => {
+                    stats.probes_sent += probes_sent;
+                    stats.bytes_downloaded += bytes_downloaded;
+                    stats.verified.push(*candidate);
+                    if let Some(c) = ctrl {
+                        c.set_counts(
+                            base_checked + stats.probed_count,
+                            total_candidates,
+                            base_found + stats.verified.len(),
+                        );
+                    }
+                    if stats.verified.len() >= early_stop_at {
+                        join_set.abort_all();
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        stats.aborted_reason = Some("scan_timeout".to_string());
+                        join_set.abort_all();
+                        break;
+                    }
+                }
+            }
         }
-        if Instant::now() >= deadline {
-            stats.aborted_reason = Some("scan_timeout".to_string());
-            break;
-        }
-        if !candidate_matches_all_checks(src, &cand_res) {
-            stats.filtered_apps += 1;
-            continue;
-        }
-        stats.verified.push(cand_res);
+        join_set.abort_all();
     }
 
     child_guard.kill_and_wait().await;

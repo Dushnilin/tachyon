@@ -73,7 +73,7 @@ export {
   deriveMasqueNodeNameFromFilename,
   extractMasqueEntries,
   extractMasqueNodeNames,
-  extractPortFromWarpScoutFilename,
+  extractPortFromMasqueFilename,
   formatMasqueEffectiveTag,
   formatMasqueImportSummary,
   getMasqueEntryDedupKey,

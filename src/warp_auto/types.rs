@@ -24,7 +24,7 @@ pub const DEFAULT_MIN_DATA_KB: u32 = 64;
 pub const DEFAULT_COOLDOWN_SECS: i64 = 900;
 pub(super) const REACTIVE_REPAIR_COOLDOWN_SECS: i64 = 180;
 pub(super) const REACTIVE_SCAN_MIN_GAP_SECS: i64 = 120;
-pub const DEFAULT_SCAN_DEADLINE_SECS: u64 = 120;
+pub const DEFAULT_SCAN_DEADLINE_SECS: u64 = 180;
 pub const DEFAULT_AWG_I1: &str = "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>";
 pub const DEFAULT_MASQUE_SNI: &str = "consumer-masque.cloudflareclient.com";
 /// Fixed tunnel MTU used across WARP Auto WG/AWG31/MASQUE probe & runtime nodes.
@@ -962,14 +962,14 @@ pub fn apply_runtime_transport_overrides(
 pub enum ScannerBackend {
     #[default]
     Auto,
-    #[serde(alias = "warpscout", alias = "scanner", alias = "external")]
+    #[serde(alias = "scanner", alias = "external")]
     BuiltIn,
 }
 
 impl ScannerBackend {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "built_in" | "builtin" | "core" | "warpscout" | "scanner" | "external" => Self::BuiltIn,
+            "built_in" | "builtin" | "core" | "scanner" | "external" => Self::BuiltIn,
             _ => Self::Auto,
         }
     }

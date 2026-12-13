@@ -7,7 +7,7 @@ import {
   deriveMasqueNodeNameFromFilename,
   extractMasqueEntries,
   extractMasqueNodeNames,
-  extractPortFromWarpScoutFilename,
+  extractPortFromMasqueFilename,
   formatMasqueImportSummary,
   getMasqueEntryDedupKey,
   importUsqueFilesBatch,
@@ -126,7 +126,7 @@ describe('masqueConfigList', () => {
   });
 
   it.each([2, 5, 10, 20])(
-    'imports batch of %i valid WarpScout usque JSON files as independent nodes',
+    'imports batch of %i valid usque JSON files as independent nodes',
     (count) => {
       const files = Array.from({ length: count }, (_, idx) => {
         const ip = `162.159.198.${1 + (idx % 20)}`;
@@ -304,21 +304,21 @@ describe('masqueConfigList', () => {
     expect(new Set(parsed.map((p) => getMasqueEntryDedupKey(p))).size).toBe(3);
   });
 
-  it('extracts port from WarpScout filenames without overriding explicit JSON values', () => {
+  it('extracts port from MASQUE filenames without overriding explicit JSON values', () => {
     expect(
-      extractPortFromWarpScoutFilename(
+      extractPortFromMasqueFilename(
         'warp-AMS-masque-162.159.198.1-4443.json',
         '162.159.198.1',
       ),
     ).toBe(4443);
     expect(
-      extractPortFromWarpScoutFilename(
+      extractPortFromMasqueFilename(
         'warp-FRA-masque-h2-162.159.198.2-8443 (1).json',
         '162.159.198.2',
       ),
     ).toBe(8443);
     expect(
-      extractPortFromWarpScoutFilename(
+      extractPortFromMasqueFilename(
         'warp-AMS-masque-[2606:4700:102::1]-2408.json',
         '2606:4700:102::1',
       ),
@@ -344,7 +344,7 @@ describe('masqueConfigList', () => {
     );
   });
 
-  it('defaults to port 443 for non-WarpScout filenames without port', () => {
+  it('defaults to port 443 for plain MASQUE filenames without port', () => {
     for (const fname of [
       'config.json',
       'usque-2.json',
@@ -352,9 +352,7 @@ describe('masqueConfigList', () => {
       'warp-AMS-masque.json',
       'warp-AMS-masque-162.159.198.1-99999.json',
     ]) {
-      expect(
-        extractPortFromWarpScoutFilename(fname, '162.159.198.1'),
-      ).toBeNull();
+      expect(extractPortFromMasqueFilename(fname, '162.159.198.1')).toBeNull();
       const parsed = parseUsqueJsonToMasqueEntry(
         makeSyntheticUsqueJson({ endpoint_v4: '162.159.198.1' }),
         fname,

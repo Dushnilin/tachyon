@@ -2663,9 +2663,9 @@ async fn verify_candidates_batch_isolated_exits_fast_on_early_core_exit() {
     let net_ctx = super::service_discovery::compute_network_context_hash(
         &settings, &src, false, "wan:test", &bundle,
     );
-    let budget = super::service_discovery::ScanBudgetTracker::for_tier(
+    let budget = Arc::new(super::service_discovery::ScanBudgetTracker::for_tier(
         super::service_discovery::ResourceTier::Low,
-    );
+    ));
     let matrix = Arc::new(std::sync::Mutex::new(
         super::service_discovery::CompatibilityMatrix::default(),
     ));
@@ -4028,4 +4028,127 @@ fn temp_probe_config_binds_tunnel_domain_resolver_on_probe_nodes() {
         crate::cli_forward_read_timeout_secs(Some("warp_auto_scan")),
         130
     );
+}
+
+#[test]
+fn scan_timeout_preserves_verified_candidates_and_formats_app_reject_summary() {
+    assert_eq!(DEFAULT_SCAN_DEADLINE_SECS, 180);
+
+    // 1. Timeout with >= 1 verified candidate must continue reconciliation with a non-fatal note.
+    let mut rejects = HashMap::new();
+    rejects.insert("telegram (dc5_91_108_prefix_unreachable)".to_string(), 3);
+    let keep = resolve_scan_abort_decision(
+        Some("scan_timeout"),
+        2,
+        5,
+        3,
+        &rejects,
+        DEFAULT_SCAN_DEADLINE_SECS,
+    );
+    match keep {
+        ScanAbortDecision::Continue { non_fatal_note } => {
+            let note = non_fatal_note.expect("timeout with partial verified slots must set note");
+            assert!(note.contains("180s"));
+            assert!(note.contains("2/5"));
+        }
+        ScanAbortDecision::Abort { error_message } => {
+            panic!(
+                "expected Continue on scan_timeout with verified slots, got Abort: {error_message}"
+            );
+        }
+    }
+
+    // 2. Timeout with 0 verified candidates and filtered_apps > 0 must include top service reasons.
+    rejects.insert("youtube (traffic_budget_exceeded)".to_string(), 2);
+    let abort_apps = resolve_scan_abort_decision(
+        Some("scan_timeout"),
+        0,
+        5,
+        5,
+        &rejects,
+        DEFAULT_SCAN_DEADLINE_SECS,
+    );
+    match abort_apps {
+        ScanAbortDecision::Abort { error_message } => {
+            assert!(error_message.contains("180s"));
+            assert!(error_message.contains("отсеяно по сервисам 5"));
+            assert!(error_message.contains("telegram (dc5_91_108_prefix_unreachable) x3"));
+            assert!(error_message.contains("youtube (traffic_budget_exceeded) x2"));
+        }
+        ScanAbortDecision::Continue { .. } => {
+            panic!("expected Abort on scan_timeout with 0 verified candidates");
+        }
+    }
+
+    // 3. Explicit user cancellation must always abort even when some candidates were already verified.
+    let cancelled = resolve_scan_abort_decision(
+        Some("cancelled_by_user"),
+        3,
+        5,
+        0,
+        &rejects,
+        DEFAULT_SCAN_DEADLINE_SECS,
+    );
+    assert!(matches!(cancelled, ScanAbortDecision::Abort { .. }));
+}
+
+#[test]
+fn legacy_app_checks_reuse_service_discovery_outcome_without_duplicate_probes() {
+    let mut evals = HashMap::new();
+    evals.insert(
+        "youtube".to_string(),
+        ServiceEvalRecord {
+            service_id: "youtube".to_string(),
+            status: super::service_discovery::STATUS_VERIFIED.to_string(),
+            ..Default::default()
+        },
+    );
+    evals.insert(
+        "telegram".to_string(),
+        ServiceEvalRecord {
+            service_id: "telegram".to_string(),
+            status: super::service_discovery::STATUS_PARTIAL.to_string(),
+            failure_reason: "dc5_91_108_prefix_unreachable".to_string(),
+            ..Default::default()
+        },
+    );
+    let outcome = super::service_discovery::ServiceBatchEvalOutcome {
+        evaluations: evals,
+        match_mode: "and".to_string(),
+        and_matched: false,
+        any_matched: true,
+        probes_sent: 5,
+        bytes_downloaded: 12_288,
+    };
+
+    // Already evaluated services must reuse svc_outcome and never trigger duplicate legacy probes.
+    assert_eq!(
+        reuse_service_eval_flag(Some(&outcome), "youtube"),
+        Some(true)
+    );
+    assert!(!should_run_legacy_app_check(
+        true,
+        Some(&outcome),
+        "youtube"
+    ));
+
+    assert_eq!(
+        reuse_service_eval_flag(Some(&outcome), "telegram"),
+        Some(false)
+    );
+    assert!(!should_run_legacy_app_check(
+        true,
+        Some(&outcome),
+        "telegram"
+    ));
+
+    // Services absent from svc_outcome still allow legacy probe when enabled.
+    assert_eq!(reuse_service_eval_flag(Some(&outcome), "discord"), None);
+    assert!(should_run_legacy_app_check(true, Some(&outcome), "discord"));
+    assert!(!should_run_legacy_app_check(
+        false,
+        Some(&outcome),
+        "discord"
+    ));
+    assert!(should_run_legacy_app_check(true, None, "youtube"));
 }
