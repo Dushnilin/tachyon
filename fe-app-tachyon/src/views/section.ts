@@ -8132,6 +8132,30 @@ function detachSharedLinkedConditionIds(section_id) {
 }
 
 const initialConditionRefsBySection = new Map();
+const initialLinkedConditionIdsBySection = new Map();
+const initialPoolConditionSnapshotBySection = new Map();
+const conditionLogicPreviewUpdaters = new Map();
+
+const SCALAR_LINKED_CONDITION_KEYS = new Set([
+  'geoip_mode',
+  'community_subnets',
+  'use_inline_ruleset',
+  'override_address',
+  'override_port',
+  'udp_timeout',
+  'mode_overrides_json',
+  'preferred_by',
+]);
+
+function areNormalizedLinkedConditionValuesEqual(key, left, right) {
+  if (SCALAR_LINKED_CONDITION_KEYS.has(key) || String(key).endsWith('_mode')) {
+    return String(left ?? '').trim() === String(right ?? '').trim();
+  }
+  return stringArraysEqual(
+    normalizeOptionValues(left),
+    normalizeOptionValues(right),
+  );
+}
 
 function captureInitialConditionRefs(section_id) {
   if (!section_id) return;
@@ -8139,12 +8163,155 @@ function captureInitialConditionRefs(section_id) {
     uci.get(UCI_PACKAGE, section_id, 'condition_refs'),
   );
   initialConditionRefsBySection.set(section_id, new Set(refs));
+
+  const linkedIds = getLinkedSectionConditionIds(section_id);
+  if (typeof initialLinkedConditionIdsBySection !== 'undefined') {
+    initialLinkedConditionIdsBySection.set(section_id, linkedIds.slice());
+  }
+
+  if (typeof initialPoolConditionSnapshotBySection !== 'undefined') {
+    if (linkedIds.length === 1 && linkedIds[0] !== `cond_${section_id}`) {
+      const poolCondId = linkedIds[0];
+      const condVals = {};
+      const secVals = {};
+      const loadedVals = {};
+      LINKED_CONDITION_OPTION_KEYS.forEach((k) => {
+        const rawCond = uci.get(UCI_PACKAGE, poolCondId, k);
+        const rawSec = uci.get(UCI_PACKAGE, section_id, k);
+        const rawLoaded = getSectionOrLinkedConditionOption(section_id, k);
+        condVals[k] = Array.isArray(rawCond) ? rawCond.slice() : rawCond;
+        secVals[k] = Array.isArray(rawSec) ? rawSec.slice() : rawSec;
+        loadedVals[k] = Array.isArray(rawLoaded)
+          ? rawLoaded.slice()
+          : rawLoaded;
+      });
+      if (typeof loadCombinedDomainText === 'function') {
+        try {
+          loadedVals.domain = loadCombinedDomainText(section_id);
+        } catch (_e) {}
+      }
+      initialPoolConditionSnapshotBySection.set(section_id, {
+        poolCondId,
+        condVals,
+        secVals,
+        loadedVals,
+      });
+    } else {
+      initialPoolConditionSnapshotBySection.delete(section_id);
+    }
+  }
+}
+
+function clearInitialConditionRefs(section_id) {
+  if (!section_id) return;
+  initialConditionRefsBySection.delete(section_id);
+  if (typeof initialLinkedConditionIdsBySection !== 'undefined') {
+    initialLinkedConditionIdsBySection.delete(section_id);
+  }
+  if (typeof initialPoolConditionSnapshotBySection !== 'undefined') {
+    initialPoolConditionSnapshotBySection.delete(section_id);
+  }
+}
+
+function pruneStaleMirroredPoolConditionOptions(section_id) {
+  if (
+    !section_id ||
+    typeof initialLinkedConditionIdsBySection === 'undefined' ||
+    typeof initialPoolConditionSnapshotBySection === 'undefined'
+  ) {
+    return;
+  }
+  const snap = initialPoolConditionSnapshotBySection.get(section_id);
+  if (!snap || snap.poolCondId === `cond_${section_id}`) return;
+  const initialLinkedIds =
+    initialLinkedConditionIdsBySection.get(section_id) || [];
+  const currentLinkedIds = getLinkedSectionConditionIds(section_id);
+  if (stringArraysEqual(initialLinkedIds, currentLinkedIds)) return;
+
+  LINKED_CONDITION_OPTION_KEYS.forEach((k) => {
+    const curSecVal = uci.get(UCI_PACKAGE, section_id, k);
+    if (curSecVal === undefined || curSecVal === null) return;
+    const oldCondVal = snap.condVals[k];
+    if (oldCondVal === undefined || oldCondVal === null) return;
+    if (areNormalizedLinkedConditionValuesEqual(k, curSecVal, oldCondVal)) {
+      unsetIfPresent(section_id, k);
+    }
+  });
+}
+
+function shouldSkipUneditedPoolConditionMirrorWrite(
+  section_id,
+  key,
+  incomingValue,
+) {
+  if (
+    !section_id ||
+    !LINKED_CONDITION_OPTION_KEYS.has(key) ||
+    typeof initialLinkedConditionIdsBySection === 'undefined' ||
+    typeof initialPoolConditionSnapshotBySection === 'undefined'
+  ) {
+    return false;
+  }
+  const snap = initialPoolConditionSnapshotBySection.get(section_id);
+  if (!snap || snap.poolCondId === `cond_${section_id}`) return false;
+  const initialLinkedIds =
+    initialLinkedConditionIdsBySection.get(section_id) || [];
+  const currentLinkedIds = getLinkedSectionConditionIds(section_id);
+  if (stringArraysEqual(initialLinkedIds, currentLinkedIds)) return false;
+
+  const initialLoaded = snap.loadedVals[key];
+  if (
+    !areNormalizedLinkedConditionValuesEqual(key, incomingValue, initialLoaded)
+  ) {
+    return false;
+  }
+
+  const origSecVal = snap.secVals[key];
+  const origCondVal = snap.condVals[key];
+  const origSecHasValue =
+    origSecVal !== undefined &&
+    origSecVal !== null &&
+    origSecVal !== '' &&
+    (!Array.isArray(origSecVal) || origSecVal.length > 0);
+  const origCondHasValue =
+    origCondVal !== undefined &&
+    origCondVal !== null &&
+    origCondVal !== '' &&
+    (!Array.isArray(origCondVal) || origCondVal.length > 0);
+  const hadIndependentSectionValue =
+    origSecHasValue &&
+    (!origCondHasValue ||
+      !areNormalizedLinkedConditionValuesEqual(key, origSecVal, origCondVal));
+  if (hadIndependentSectionValue) {
+    return false;
+  }
+
+  unsetIfPresent(section_id, key);
+  return true;
+}
+
+function refreshConditionLogicPreview(section_id, overrideRefs) {
+  if (!section_id || typeof conditionLogicPreviewUpdaters === 'undefined') {
+    return;
+  }
+  const updater = conditionLogicPreviewUpdaters.get(section_id);
+  if (typeof updater === 'function') {
+    updater(overrideRefs);
+  }
 }
 
 function syncLinkedConditionOption(section_id, key, value) {
   if (!LINKED_CONDITION_OPTION_KEYS.has(key)) return;
   const previewIds = getLinkedSectionConditionIds(section_id);
   if (!previewIds.length) return;
+
+  if (typeof initialLinkedConditionIdsBySection !== 'undefined') {
+    const initialLinkedIds =
+      initialLinkedConditionIdsBySection.get(section_id) || [];
+    if (!stringArraysEqual(initialLinkedIds, previewIds)) {
+      return;
+    }
+  }
 
   const isEmptyValue =
     value === null ||
@@ -8213,6 +8380,12 @@ function stringArraysEqual(left, right) {
 function writeListOption(section_id, key, values) {
   const normalized = normalizeOptionValues(values);
   syncLinkedConditionOption(section_id, key, normalized);
+  if (
+    typeof shouldSkipUneditedPoolConditionMirrorWrite === 'function' &&
+    shouldSkipUneditedPoolConditionMirrorWrite(section_id, key, normalized)
+  ) {
+    return;
+  }
 
   const existingRaw = uci.get(UCI_PACKAGE, section_id, key);
   if (stringArraysEqual(normalizeOptionValues(existingRaw), normalized)) {
@@ -10145,6 +10318,32 @@ function addTextConditionField(section, config) {
       typeof config.textNormalize === 'function'
         ? config.textNormalize(input)
         : input;
+
+    if (
+      typeof shouldSkipUneditedPoolConditionMirrorWrite === 'function' &&
+      shouldSkipUneditedPoolConditionMirrorWrite(
+        section_id,
+        optionName,
+        normalized,
+      )
+    ) {
+      if (config.key !== optionName) {
+        unsetIfPresent(section_id, config.key);
+      }
+      if (legacyTextOptionName !== optionName) {
+        unsetIfPresent(section_id, legacyTextOptionName);
+      }
+      unsetIfPresent(section_id, `${config.key}_text_mode`);
+      if (config.key === 'ip_cidr') {
+        for (const legacyKey of ['user_subnets', 'ip_cidrs', 'subnets']) {
+          unsetIfPresent(section_id, legacyKey);
+        }
+      }
+      if (typeof config.afterWrite === 'function') {
+        config.afterWrite(section_id);
+      }
+      return;
+    }
 
     if (normalized.length) {
       if (
@@ -18113,6 +18312,25 @@ function createSectionContent(section) {
     captureInitialConditionRefs(sectionId);
     return form.DynamicList.prototype.load.call(this, sectionId);
   };
+  o.write = function (sectionId, value) {
+    const refs = Array.from(new Set(parseConditionRefs(value)));
+    const existingRaw = uci.get(UCI_PACKAGE, sectionId, 'condition_refs');
+    if (!stringArraysEqual(parseConditionRefs(existingRaw), refs)) {
+      if (refs.length) {
+        uci.set(UCI_PACKAGE, sectionId, 'condition_refs', refs);
+      } else {
+        unsetIfPresent(sectionId, 'condition_refs');
+      }
+    }
+    pruneStaleMirroredPoolConditionOptions(sectionId);
+  };
+  o.remove = function (sectionId) {
+    unsetIfPresent(sectionId, 'condition_refs');
+    pruneStaleMirroredPoolConditionOptions(sectionId);
+  };
+  o.onchange = function (_ev, sectionId, value) {
+    refreshConditionLogicPreview(sectionId, value);
+  };
   configureLiveDynamicListChoices(o, () =>
     (uci.sections(UCI_PACKAGE, 'condition') || []).map((c) => ({
       value: c['.name'],
@@ -18128,10 +18346,14 @@ function createSectionContent(section) {
     _('How multiple selected Conditions work together inside this section.'),
   );
   o.modalonly = true;
-  o.default = 'and';
-  o.value('and', _('AND (all selected conditions must match)'));
+  o.default = 'or';
+  o.rmempty = false;
   o.value('or', _('OR (any selected condition matches)'));
+  o.value('and', _('AND (all selected conditions must match)'));
   o.value('not', _('NOT (invert selected conditions)'));
+  o.onchange = function (_ev, sectionId) {
+    refreshConditionLogicPreview(sectionId);
+  };
   dependsOnRoutingAction(o);
   o.depends('action', 'dns');
 
@@ -18146,6 +18368,22 @@ function createSectionContent(section) {
   );
   o.modalonly = true;
   o.placeholder = 'baned_domains AND my_devices';
+  o.write = function (sectionId, value) {
+    const clean = String(value || '').trim();
+    if (clean) {
+      uci.set(UCI_PACKAGE, sectionId, 'condition_expression', clean);
+    } else {
+      unsetIfPresent(sectionId, 'condition_expression');
+    }
+    pruneStaleMirroredPoolConditionOptions(sectionId);
+  };
+  o.remove = function (sectionId) {
+    unsetIfPresent(sectionId, 'condition_expression');
+    pruneStaleMirroredPoolConditionOptions(sectionId);
+  };
+  o.onchange = function (_ev, sectionId) {
+    refreshConditionLogicPreview(sectionId);
+  };
   dependsOnRoutingAction(o);
   o.depends('action', 'dns');
 
@@ -18180,15 +18418,109 @@ function createSectionContent(section) {
       [summaryBox, warningBox],
     );
 
-    const hasListVals = (raw) => {
+    const extractCondTokens = (raw) => {
       if (Array.isArray(raw)) {
-        return raw.some((v) => String(v ?? '').trim().length > 0);
+        return raw.map((v) => String(v ?? '').trim()).filter(Boolean);
       }
       if (typeof raw === 'string') {
-        return raw.split(/[\s,;]+/).some((v) => v.trim().length > 0);
+        return raw
+          .split(/[\r\n,;]+/)
+          .flatMap((line) => {
+            const clean = line.replace(/\s+(\/\/|#).*$/, '').trim();
+            if (!clean || clean.startsWith('//') || clean.startsWith('#')) {
+              return [];
+            }
+            return clean.split(/\s+/);
+          })
+          .map((v) => v.trim())
+          .filter(Boolean);
       }
-      return false;
+      return [];
     };
+
+    const collectUniqueTokens = (obj, keys) => {
+      if (!obj) return [];
+      const seen = new Set();
+      const out = [];
+      keys.forEach((k) => {
+        extractCondTokens(obj[k]).forEach((tok) => {
+          if (tok && !seen.has(tok)) {
+            seen.add(tok);
+            out.push(tok);
+          }
+        });
+      });
+      return out;
+    };
+
+    const formatTokenPreview = (tokens, maxCount = 5) => {
+      if (!tokens.length) return '';
+      if (tokens.length <= maxCount) return tokens.join(', ');
+      return `${tokens.slice(0, maxCount).join(', ')} (+${tokens.length - maxCount})`;
+    };
+
+    const describeConditionContents = (condObj) => {
+      if (!condObj) return _('No matchers configured');
+      const parts = [];
+      const lists = collectUniqueTokens(condObj, [
+        'community_lists',
+        'rule_set',
+        'rule_set_with_subnets',
+        'domain_ip_lists',
+      ]);
+      if (lists.length) {
+        parts.push(`${_('Lists')}: ${formatTokenPreview(lists)}`);
+      }
+      const domains = collectUniqueTokens(condObj, [
+        'domain',
+        'domain_text',
+        'domain_suffix',
+        'domain_suffix_text',
+        'domain_keyword',
+        'domain_keyword_text',
+        'domain_regex',
+        'domain_regex_text',
+        'user_domains',
+        'user_domains_text',
+      ]);
+      if (domains.length) {
+        parts.push(`${_('Domains')}: ${formatTokenPreview(domains)}`);
+      }
+      const subnets = collectUniqueTokens(condObj, [
+        'ip_cidr',
+        'ip_cidr_text',
+        'user_subnets',
+        'geoip_country',
+      ]);
+      if (subnets.length) {
+        parts.push(`${_('Subnets / GeoIP')}: ${formatTokenPreview(subnets)}`);
+      }
+      const devices = collectUniqueTokens(condObj, [
+        'source_ip_cidr',
+        'source_ip_cidr_text',
+        'source_macs',
+        'source_hostnames',
+        'fully_routed_ips',
+        'fully_routed_ips_text',
+        'ports',
+        'ports_text',
+        'protocol',
+        'dscp',
+      ]);
+      if (devices.length) {
+        parts.push(`${_('Devices / Ports')}: ${formatTokenPreview(devices)}`);
+      }
+      const nested = collectUniqueTokens(condObj, ['children', 'members']);
+      const nestedExpr = String(condObj.expression || '').trim();
+      if (nested.length || nestedExpr) {
+        parts.push(
+          `${_('Nested conditions')}: ${nestedExpr || formatTokenPreview(nested)}`,
+        );
+      }
+      return parts.length ? parts.join(' | ') : _('No matchers configured');
+    };
+
+    const hasListVals = (raw) => extractCondTokens(raw).length > 0;
 
     const hasSourceKeys = (obj) =>
       obj &&
@@ -18206,7 +18538,6 @@ function createSectionContent(section) {
       obj &&
       [
         'community_lists',
-        'community_subnets',
         'rule_set',
         'rule_set_with_subnets',
         'domain_ip_lists',
@@ -18225,17 +18556,24 @@ function createSectionContent(section) {
         'geoip_country',
       ].some((k) => hasListVals(obj[k]));
 
-    function updateLogicPreview() {
-      const refs = parseConditionRefs(
-        readLiveFilterOptionValue(ownerOption, sectionId, 'condition_refs', []),
-      );
+    function updateLogicPreview(overrideRefs) {
+      const rawRefs =
+        overrideRefs !== undefined
+          ? overrideRefs
+          : readLiveFilterOptionValue(
+              ownerOption,
+              sectionId,
+              'condition_refs',
+              [],
+            );
+      const refs = parseConditionRefs(rawRefs);
       const operator = String(
         readLiveFilterOptionValue(
           ownerOption,
           sectionId,
           'condition_operator',
-          'and',
-        ) || 'and',
+          'or',
+        ) || 'or',
       )
         .trim()
         .toLowerCase();
@@ -18265,37 +18603,41 @@ function createSectionContent(section) {
           );
         });
 
+      const snap = initialPoolConditionSnapshotBySection.get(sectionId);
+      const initialLinkedIds =
+        initialLinkedConditionIdsBySection.get(sectionId) || [];
+      const liveSingleLinked =
+        !expr &&
+        refs.length === 1 &&
+        condById[refs[0]] &&
+        !isCompositeConditionRecord(refs[0])
+          ? [refs[0]]
+          : [];
+      const unlinkedInitialPool =
+        Boolean(snap) && !stringArraysEqual(initialLinkedIds, liveSingleLinked);
+
+      const readEffectiveDirect = (key) => {
+        const val = readLiveFilterOptionValue(ownerOption, sectionId, key, []);
+        if (
+          unlinkedInitialPool &&
+          snap &&
+          areNormalizedLinkedConditionValuesEqual(
+            key,
+            val,
+            snap.loadedVals[key],
+          )
+        ) {
+          return [];
+        }
+        return val;
+      };
+
       const directObj = {
-        source_ip_cidr: readLiveFilterOptionValue(
-          ownerOption,
-          sectionId,
-          'source_ip_cidr',
-          [],
-        ),
-        source_macs: readLiveFilterOptionValue(
-          ownerOption,
-          sectionId,
-          'source_macs',
-          [],
-        ),
-        community_lists: readLiveFilterOptionValue(
-          ownerOption,
-          sectionId,
-          'community_lists',
-          [],
-        ),
-        user_domains: readLiveFilterOptionValue(
-          ownerOption,
-          sectionId,
-          'user_domains',
-          [],
-        ),
-        ip_cidr: readLiveFilterOptionValue(
-          ownerOption,
-          sectionId,
-          'ip_cidr',
-          [],
-        ),
+        source_ip_cidr: readEffectiveDirect('source_ip_cidr'),
+        source_macs: readEffectiveDirect('source_macs'),
+        community_lists: readEffectiveDirect('community_lists'),
+        user_domains: readEffectiveDirect('user_domains'),
+        ip_cidr: readEffectiveDirect('ip_cidr'),
       };
 
       const hasSource =
@@ -18308,11 +18650,13 @@ function createSectionContent(section) {
         activeConds.length >= 2
           ? expr
             ? /\bAND\b/i.test(expr)
-            : operator !== 'or' && operator !== 'not'
-          : hasSourceKeys(directObj) && hasDestKeys(directObj);
+            : operator === 'and'
+          : operator === 'not'
+            ? false
+            : hasSourceKeys(directObj) && hasDestKeys(directObj);
 
       const showWarning = hasSource && hasDest && isAndMode;
-      const showSummary = activeConds.length >= 2 || showWarning;
+      const showSummary = activeConds.length >= 1 || showWarning;
 
       if (!showSummary) {
         root.style.display = 'none';
@@ -18326,38 +18670,42 @@ function createSectionContent(section) {
           : c.id,
       );
 
-      if (activeConds.length >= 2) {
+      if (activeConds.length >= 1) {
+        let modeBadge = 'OR';
         let modeLine = '';
         let compiledLine = '';
         if (expr) {
-          modeLine = _tr(
-            'Логика объединения: задана булевым выражением.',
-            'Combination logic: custom boolean expression.',
-          );
+          modeBadge = 'EXPR';
+          modeLine = _('Combination logic: custom boolean expression.');
           compiledLine = expr;
-        } else if (operator === 'or') {
-          modeLine = _tr(
-            'Достаточно ЛЮБОГО условия (OR) — правило сработает, если выполнено хотя бы одно из выбранных условий.',
-            'ANY selected condition matches (OR) — rule triggers when at least one selected condition matches.',
-          );
-          compiledLine = labels.join(' OR ');
         } else if (operator === 'not') {
-          modeLine = _tr(
-            'Инверсия условий (NOT) — выбранные условия исключаются.',
-            'Inverted conditions (NOT) — selected conditions are negated.',
+          modeBadge = 'NOT';
+          modeLine = _(
+            'Inverted conditions (NOT): selected conditions are excluded.',
           );
           compiledLine = `NOT (${labels.join(' OR ')})`;
-        } else {
-          modeLine = _tr(
-            'Совпадают ВСЕ выбранные условия (AND) — правило сработает только при одновременном выполнении каждого условия.',
-            'ALL selected conditions must match (AND) — rule triggers only when every selected condition matches simultaneously.',
+        } else if (activeConds.length === 1) {
+          modeBadge = operator === 'and' ? 'AND' : 'OR';
+          modeLine = _('Selected condition from pool (OR mode):');
+          compiledLine = labels[0];
+        } else if (operator === 'and') {
+          modeBadge = 'AND';
+          modeLine = _(
+            'ALL selected conditions must match (AND): rule triggers only when every selected condition matches simultaneously.',
           );
           compiledLine = labels.join(' AND ');
+        } else {
+          modeBadge = 'OR';
+          modeLine = _(
+            'ANY selected condition matches (OR): rule triggers when at least one selected condition matches.',
+          );
+          compiledLine = labels.join(' OR ');
         }
+
         summaryBox.style.display = '';
         summaryBox.innerHTML = '';
         summaryBox.appendChild(
-          E('div', { style: 'font-weight:600;' }, modeLine),
+          E('div', { style: 'font-weight:600;' }, `[${modeBadge}] ${modeLine}`),
         );
         summaryBox.appendChild(
           E(
@@ -18366,17 +18714,40 @@ function createSectionContent(section) {
               style:
                 'margin-top:4px;font-family:monospace;font-size:11px;opacity:0.85;word-break:break-word;',
             },
-            `${_tr('Скомпилируется', 'Compiled rule')}: ${compiledLine}`,
+            `${_('Compiled rule')}: ${compiledLine}`,
           ),
         );
+
+        const detailsWrap = E('div', {
+          class: 'tachyon-condition-logic-items',
+          style: 'margin-top:6px;display:flex;flex-direction:column;gap:4px;',
+        });
+        activeConds.forEach((item, idx) => {
+          const itemTitle = labels[idx] || item.id;
+          const itemDetails = describeConditionContents(item.data);
+          detailsWrap.appendChild(
+            E(
+              'div',
+              {
+                class: 'tachyon-condition-logic-item',
+                style:
+                  'padding:4px 8px;border-radius:4px;background:rgba(128,128,128,0.08);font-size:11px;',
+              },
+              [
+                E('strong', {}, `${itemTitle}: `),
+                E('span', { style: 'opacity:0.9;' }, itemDetails),
+              ],
+            ),
+          );
+        });
+        summaryBox.appendChild(detailsWrap);
       } else {
         summaryBox.style.display = 'none';
       }
 
       if (showWarning) {
         warningBox.style.display = '';
-        warningBox.textContent = _tr(
-          'Внимание: при режиме AND выбраны и условие источника (устройство / source_ip / MAC), и условие назначения (домены / ip_cidr / списки). Правило сработает только с выбранного устройства и НЕ затронет приложение на телефоне и других клиентах. Для совместной маршрутизации устройства и приложения выберите OR.',
+        warningBox.textContent = _(
           'Warning: in AND mode, both a source condition (device / source_ip / MAC) and a destination condition (domains / ip_cidr / lists) are active. The rule will match ONLY traffic from the selected device and will NOT affect the app on phones or other clients. Select OR to route both the device and the app.',
         );
       } else {
@@ -18384,12 +18755,27 @@ function createSectionContent(section) {
       }
     }
 
+    conditionLogicPreviewUpdaters.set(sectionId, updateLogicPreview);
+
+    const setTimer =
+      typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+        ? window.setTimeout.bind(window)
+        : typeof setTimeout === 'function'
+          ? setTimeout
+          : () => 0;
+    const clearTimer =
+      typeof window !== 'undefined' && typeof window.clearTimeout === 'function'
+        ? window.clearTimeout.bind(window)
+        : typeof clearTimeout === 'function'
+          ? clearTimeout
+          : () => {};
+
     function scheduleUpdate() {
-      if (timerId) clearTimeout(timerId);
-      timerId = setTimeout(updateLogicPreview, 60);
+      if (timerId) clearTimer(timerId);
+      timerId = setTimer(() => updateLogicPreview(), 30);
     }
 
-    setTimeout(() => {
+    setTimer(() => {
       const scopeEl =
         root.closest('.cbi-section') ||
         root.closest('.modal') ||
@@ -18401,8 +18787,9 @@ function createSectionContent(section) {
         scopeEl.addEventListener('click', scheduleUpdate, true);
       }
       updateLogicPreview();
-    }, 60);
+    }, 0);
 
+    updateLogicPreview();
     return root;
   };
 
@@ -18443,6 +18830,16 @@ function createSectionContent(section) {
   };
   geoipModeOption.write = function (section_id, value) {
     syncLinkedConditionOption(section_id, 'geoip_mode', value);
+    if (
+      typeof shouldSkipUneditedPoolConditionMirrorWrite === 'function' &&
+      shouldSkipUneditedPoolConditionMirrorWrite(
+        section_id,
+        'geoip_mode',
+        value,
+      )
+    ) {
+      return;
+    }
     return form.ListValue.prototype.write.apply(this, arguments);
   };
   [
@@ -18710,6 +19107,16 @@ function createSectionContent(section) {
   dependsOnRoutingAction(communitySubnetsOption);
   communitySubnetsOption.write = function (section_id, value) {
     syncLinkedConditionOption(section_id, 'community_subnets', value);
+    if (
+      typeof shouldSkipUneditedPoolConditionMirrorWrite === 'function' &&
+      shouldSkipUneditedPoolConditionMirrorWrite(
+        section_id,
+        'community_subnets',
+        value,
+      )
+    ) {
+      return;
+    }
     return form.Flag.prototype.write.apply(this, arguments);
   };
 
@@ -19751,8 +20158,14 @@ function createSectionContent(section) {
     getSectionOrLinkedConditionOption(id, 'use_inline_ruleset') || '0';
   useInlineRulesetOption.write = function (id, v) {
     const norm = v === '1' || v === true ? '1' : '0';
-    uci.set(UCI_PACKAGE, id, 'use_inline_ruleset', norm);
     syncLinkedConditionOption(id, 'use_inline_ruleset', norm);
+    if (
+      typeof shouldSkipUneditedPoolConditionMirrorWrite === 'function' &&
+      shouldSkipUneditedPoolConditionMirrorWrite(id, 'use_inline_ruleset', norm)
+    ) {
+      return;
+    }
+    uci.set(UCI_PACKAGE, id, 'use_inline_ruleset', norm);
   };
 
   const overrideAddressOption = section.taboption(
@@ -19775,9 +20188,15 @@ function createSectionContent(section) {
     getSectionOrLinkedConditionOption(id, 'override_address') || '';
   overrideAddressOption.write = function (id, v) {
     const clean = String(v || '').trim();
+    syncLinkedConditionOption(id, 'override_address', clean || null);
+    if (
+      typeof shouldSkipUneditedPoolConditionMirrorWrite === 'function' &&
+      shouldSkipUneditedPoolConditionMirrorWrite(id, 'override_address', clean)
+    ) {
+      return;
+    }
     if (clean) uci.set(UCI_PACKAGE, id, 'override_address', clean);
     else unsetIfPresent(id, 'override_address');
-    syncLinkedConditionOption(id, 'override_address', clean || null);
   };
 
   const overridePortOption = section.taboption(
@@ -19801,9 +20220,15 @@ function createSectionContent(section) {
     getSectionOrLinkedConditionOption(id, 'override_port') || '';
   overridePortOption.write = function (id, v) {
     const clean = String(v || '').trim();
+    syncLinkedConditionOption(id, 'override_port', clean || null);
+    if (
+      typeof shouldSkipUneditedPoolConditionMirrorWrite === 'function' &&
+      shouldSkipUneditedPoolConditionMirrorWrite(id, 'override_port', clean)
+    ) {
+      return;
+    }
     if (clean) uci.set(UCI_PACKAGE, id, 'override_port', clean);
     else unsetIfPresent(id, 'override_port');
-    syncLinkedConditionOption(id, 'override_port', clean || null);
   };
 
   const udpTimeoutOption = section.taboption(
@@ -19824,9 +20249,15 @@ function createSectionContent(section) {
     getSectionOrLinkedConditionOption(id, 'udp_timeout') || '';
   udpTimeoutOption.write = function (id, v) {
     const clean = String(v || '').trim();
+    syncLinkedConditionOption(id, 'udp_timeout', clean || null);
+    if (
+      typeof shouldSkipUneditedPoolConditionMirrorWrite === 'function' &&
+      shouldSkipUneditedPoolConditionMirrorWrite(id, 'udp_timeout', clean)
+    ) {
+      return;
+    }
     if (clean) uci.set(UCI_PACKAGE, id, 'udp_timeout', clean);
     else unsetIfPresent(id, 'udp_timeout');
-    syncLinkedConditionOption(id, 'udp_timeout', clean || null);
   };
 
   addDashboardServerFilterOptions(section);
@@ -22451,11 +22882,50 @@ function configureSectionSection(sectionRef, options = {}) {
 
   const originalRemove = sectionRef.remove;
   sectionRef.remove = function (section_id) {
+    clearInitialConditionRefs(section_id);
+    conditionLogicPreviewUpdaters.delete(section_id);
     cascadeDeleteSection(section_id);
     return originalRemove
       ? originalRemove.apply(this, arguments)
       : form.GridSection.prototype.remove.apply(this, arguments);
   };
+
+  const originalMoreModal = sectionRef.renderMoreOptionsModal;
+  if (typeof originalMoreModal === 'function') {
+    sectionRef.renderMoreOptionsModal = function (section_id) {
+      const rawSid =
+        typeof section_id === 'string' && section_id
+          ? uci.resolveSID?.(UCI_PACKAGE, section_id) || section_id
+          : null;
+      if (rawSid) {
+        captureInitialConditionRefs(rawSid);
+      }
+      return originalMoreModal.apply(this, arguments);
+    };
+  }
+
+  const originalModalCancel = sectionRef.handleModalCancel;
+  if (typeof originalModalCancel === 'function') {
+    sectionRef.handleModalCancel = function (modalMap) {
+      const targetMap =
+        modalMap ||
+        (typeof this.getActiveModalMap === 'function' &&
+        typeof dom !== 'undefined' &&
+        typeof dom.findClassInstance === 'function'
+          ? dom.findClassInstance(this.getActiveModalMap())
+          : null);
+      const targetSid =
+        targetMap?.section || targetMap?.children?.[0]?.section || null;
+      try {
+        return originalModalCancel.apply(this, arguments);
+      } finally {
+        if (targetSid) {
+          clearInitialConditionRefs(targetSid);
+          conditionLogicPreviewUpdaters.delete(targetSid);
+        }
+      }
+    };
+  }
 
   const originalAdd = sectionRef.handleAdd;
   sectionRef.handleAdd = function (ev, name) {

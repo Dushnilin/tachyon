@@ -1128,6 +1128,8 @@ describe('Tachyon 2.0 beta.16 section & modal regressions', () => {
       transpileSnippet(`
         const LINKED_CONDITION_OPTION_KEYS = ${linkedKeysInit};
         const initialConditionRefsBySection = new Map();
+        const initialLinkedConditionIdsBySection = new Map();
+        const initialPoolConditionSnapshotBySection = new Map();
         ${normalizeOptsFn}
         ${normalizeDynFn}
         ${parseCondRefsFn}
@@ -1237,5 +1239,466 @@ describe('Tachyon 2.0 beta.16 section & modal regressions', () => {
       'aa:bb:cc:dd:ee:02',
       '192.168.1.60',
     ]);
+  });
+
+  it('#804: pool condition transitions (1->2, 2->1, 0->2, 1->other), OR default, attachModalNoOpParseGuard cfgVal snapshot, and live preview', async () => {
+    const isEmptyObjFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'isEmptyObject',
+    );
+    const areUciEqFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'areUciValuesEqual',
+    );
+    const cloneModalValFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'cloneModalFormValue',
+    );
+    const areModalEqFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'areModalFormValuesEqual',
+    );
+    const getUciFingerprintFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'getUciStateFingerprint',
+    );
+    const sanitizeDeletesFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'sanitizeUciDeletes',
+    );
+    const attachGuardFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'attachModalNoOpParseGuard',
+    );
+
+    const normalizeOptsFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'normalizeOptionValues',
+    );
+    const normalizeDynFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'normalizeDynamicListItems',
+    );
+    const parseCondRefsFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'parseConditionRefs',
+    );
+    const linkedExistsFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'linkedSectionExists',
+    );
+    const makeUniqueCondFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'makeUniqueLinkedConditionId',
+    );
+    const isCompCondFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'isCompositeConditionRecord',
+    );
+    const getLinkedIdsFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'getLinkedSectionConditionIds',
+    );
+    const getLinkedIdFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'getLinkedSectionConditionId',
+    );
+    const getSecOrCondFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'getSectionOrLinkedConditionOption',
+    );
+    const detachFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'detachSharedLinkedConditionIds',
+    );
+    const areNormLinkedEqFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'areNormalizedLinkedConditionValuesEqual',
+    );
+    const captureInitFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'captureInitialConditionRefs',
+    );
+    const pruneStaleFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'pruneStaleMirroredPoolConditionOptions',
+    );
+    const skipMirrorFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'shouldSkipUneditedPoolConditionMirrorWrite',
+    );
+    const syncLinkedFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'syncLinkedConditionOption',
+    );
+    const getConfigListFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'getConfigListValues',
+    );
+    const strArrEqFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'stringArraysEqual',
+    );
+    const writeListFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'writeListOption',
+    );
+    const unsetIfPresentFn = extractFunctionDecl(
+      sectionAst,
+      sectionSource,
+      'unsetIfPresent',
+    );
+    const linkedKeysInit = extractVarInit(
+      sectionAst,
+      sectionSource,
+      'LINKED_CONDITION_OPTION_KEYS',
+    );
+    const scalarKeysInit = extractVarInit(
+      sectionAst,
+      sectionSource,
+      'SCALAR_LINKED_CONDITION_KEYS',
+    );
+
+    // Verify condition_operator option defaults to 'or' first with rmempty = false
+    expect(sectionSource).toMatch(
+      /'condition_operator'[\s\S]{0,400}o\.default\s*=\s*'or'[\s\S]{0,80}o\.rmempty\s*=\s*false[\s\S]{0,120}o\.value\('or'/,
+    );
+
+    const makeStoreEnv = (initialRecords) => {
+      const state = {
+        creates: { tachyon: {} },
+        changes: { tachyon: {} },
+        deletes: { tachyon: {} },
+        values: {
+          tachyon: JSON.parse(JSON.stringify(initialRecords)),
+        },
+      };
+      const uciMock = {
+        state,
+        get(_pkg, sid, opt) {
+          const rec = state.values.tachyon[sid];
+          if (!rec) return null;
+          if (!opt) return rec;
+          return rec[opt] !== undefined ? rec[opt] : null;
+        },
+        set(_pkg, sid, opt, val) {
+          state.values.tachyon[sid] ||= { '.type': 'section', '.name': sid };
+          state.values.tachyon[sid][opt] = Array.isArray(val)
+            ? val.slice()
+            : val;
+        },
+        unset(_pkg, sid, opt) {
+          if (state.values.tachyon[sid]) {
+            delete state.values.tachyon[sid][opt];
+          }
+        },
+        add(_pkg, type, name) {
+          state.values.tachyon[name] = { '.type': type, '.name': name };
+          return name;
+        },
+        sections(_pkg, type) {
+          return Object.entries(state.values.tachyon)
+            .filter(([, v]) => !type || v['.type'] === type)
+            .map(([k, v]) => ({ '.name': k, ...v }));
+        },
+      };
+
+      const helpers = new Function(
+        'UCI_PACKAGE',
+        'uci',
+        transpileSnippet(`
+          const LINKED_CONDITION_OPTION_KEYS = ${linkedKeysInit};
+          const SCALAR_LINKED_CONDITION_KEYS = ${scalarKeysInit};
+          const initialConditionRefsBySection = new Map();
+          const initialLinkedConditionIdsBySection = new Map();
+          const initialPoolConditionSnapshotBySection = new Map();
+          ${isEmptyObjFn}
+          ${areUciEqFn}
+          ${cloneModalValFn}
+          ${areModalEqFn}
+          ${getUciFingerprintFn}
+          ${sanitizeDeletesFn}
+          ${attachGuardFn}
+          ${normalizeOptsFn}
+          ${normalizeDynFn}
+          ${parseCondRefsFn}
+          ${linkedExistsFn}
+          ${makeUniqueCondFn}
+          ${isCompCondFn}
+          ${getLinkedIdsFn}
+          ${getLinkedIdFn}
+          ${getSecOrCondFn}
+          ${detachFn}
+          ${areNormLinkedEqFn}
+          ${captureInitFn}
+          ${pruneStaleFn}
+          ${skipMirrorFn}
+          ${syncLinkedFn}
+          ${getConfigListFn}
+          ${strArrEqFn}
+          ${writeListFn}
+          ${unsetIfPresentFn}
+          return {
+            attachModalNoOpParseGuard,
+            captureInitialConditionRefs,
+            pruneStaleMirroredPoolConditionOptions,
+            syncLinkedConditionOption,
+            getConfigListValues,
+            writeListOption,
+            parseConditionRefs,
+            unsetIfPresent,
+          };
+        `),
+      )('tachyon', uciMock);
+
+      const buildModal = (sid) => {
+        helpers.captureInitialConditionRefs(sid);
+        const formValues = {
+          condition_refs: helpers.parseConditionRefs(
+            uciMock.get('tachyon', sid, 'condition_refs'),
+          ),
+          condition_operator:
+            uciMock.get('tachyon', sid, 'condition_operator') || 'or',
+          community_lists: helpers.getConfigListValues(sid, 'community_lists'),
+        };
+        const makeOpt = (option, cfgFn, writeFn, removeFn) => ({
+          option,
+          isActive: () => true,
+          isValid: () => true,
+          formvalue: () => formValues[option],
+          cfgvalue: () => cfgFn(sid),
+          parse(targetSid) {
+            const val = this.formvalue(targetSid);
+            if (val == null || (Array.isArray(val) && val.length === 0)) {
+              removeFn(targetSid);
+            } else {
+              writeFn(targetSid, val);
+            }
+            return Promise.resolve();
+          },
+        });
+
+        const condRefsOpt = makeOpt(
+          'condition_refs',
+          (s) =>
+            helpers.parseConditionRefs(
+              uciMock.get('tachyon', s, 'condition_refs'),
+            ),
+          (s, val) => {
+            const refs = Array.from(new Set(helpers.parseConditionRefs(val)));
+            if (refs.length) uciMock.set('tachyon', s, 'condition_refs', refs);
+            else helpers.unsetIfPresent(s, 'condition_refs');
+            helpers.pruneStaleMirroredPoolConditionOptions(s);
+          },
+          (s) => {
+            helpers.unsetIfPresent(s, 'condition_refs');
+            helpers.pruneStaleMirroredPoolConditionOptions(s);
+          },
+        );
+        const condOpOpt = makeOpt(
+          'condition_operator',
+          (s) => uciMock.get('tachyon', s, 'condition_operator'),
+          (s, val) => uciMock.set('tachyon', s, 'condition_operator', val),
+          () => {},
+        );
+        const commListsOpt = makeOpt(
+          'community_lists',
+          (s) => helpers.getConfigListValues(s, 'community_lists'),
+          (s, val) => helpers.writeListOption(s, 'community_lists', val),
+          (s) => {
+            helpers.unsetIfPresent(s, 'community_lists');
+            helpers.syncLinkedConditionOption(s, 'community_lists', null);
+          },
+        );
+
+        const children = [condRefsOpt, condOpOpt, commListsOpt];
+        const modalMap = {
+          section: sid,
+          children: [{ section: sid, cfgsections: () => [sid], children }],
+          async save() {
+            for (const opt of children) {
+              await opt.parse(sid);
+            }
+          },
+        };
+        helpers.attachModalNoOpParseGuard(modalMap, sid);
+        return { formValues, modalMap, commListsOpt };
+      };
+
+      return { uciMock, helpers, buildModal };
+    };
+
+    // 1. 1 -> 2 transition (['cond_ai'] -> ['cond_ai', 'cond_custom'])
+    //    Must NOT copy cond_ai.community_lists onto sec, must prune stale mirror on sec, and default operator to 'or'.
+    {
+      const { uciMock, buildModal } = makeStoreEnv({
+        sec_pool: {
+          '.type': 'section',
+          '.name': 'sec_pool',
+          condition_refs: ['cond_ai'],
+          // Even if an older version mirrored cond_ai onto sec_pool, 1 -> 2 must clean it up!
+          community_lists: ['openai', 'anthropic', 'google_ai'],
+        },
+        cond_ai: {
+          '.type': 'condition',
+          '.name': 'cond_ai',
+          name: 'AI & Cloud Services',
+          condition_type: 'atomic',
+          community_lists: ['openai', 'anthropic', 'google_ai'],
+        },
+        cond_custom: {
+          '.type': 'condition',
+          '.name': 'cond_custom',
+          name: 'Custom Domains',
+          condition_type: 'atomic',
+          user_domains: ['custom.example'],
+        },
+      });
+
+      const { formValues, modalMap, commListsOpt } = buildModal('sec_pool');
+      expect(formValues.community_lists).toEqual([
+        'openai',
+        'anthropic',
+        'google_ai',
+      ]);
+      formValues.condition_refs = ['cond_ai', 'cond_custom'];
+      await modalMap.save();
+
+      expect(uciMock.get('tachyon', 'sec_pool', 'condition_refs')).toEqual([
+        'cond_ai',
+        'cond_custom',
+      ]);
+      expect(uciMock.get('tachyon', 'sec_pool', 'condition_operator')).toBe(
+        'or',
+      );
+      expect(uciMock.get('tachyon', 'sec_pool', 'community_lists')).toBeNull();
+      // Even if writeListOption is called directly without NoOp guard, unedited pool lists must not copy onto sec_pool
+      commListsOpt.parse('sec_pool');
+      expect(uciMock.get('tachyon', 'sec_pool', 'community_lists')).toBeNull();
+      expect(uciMock.get('tachyon', 'cond_ai', 'community_lists')).toEqual([
+        'openai',
+        'anthropic',
+        'google_ai',
+      ]);
+      expect(
+        uciMock.get('tachyon', 'cond_custom', 'community_lists'),
+      ).toBeNull();
+    }
+
+    // 2. 2 -> 1 transition (['cond_ai', 'cond_custom'] -> ['cond_ai'])
+    //    Must NEVER wipe cond_ai.community_lists!
+    {
+      const { uciMock, helpers, buildModal } = makeStoreEnv({
+        sec_two: {
+          '.type': 'section',
+          '.name': 'sec_two',
+          condition_refs: ['cond_ai', 'cond_custom'],
+          condition_operator: 'or',
+        },
+        cond_ai: {
+          '.type': 'condition',
+          '.name': 'cond_ai',
+          name: 'AI & Cloud Services',
+          condition_type: 'atomic',
+          community_lists: ['openai', 'anthropic', 'google_ai'],
+        },
+        cond_custom: {
+          '.type': 'condition',
+          '.name': 'cond_custom',
+          name: 'Custom Domains',
+          condition_type: 'atomic',
+          user_domains: ['custom.example'],
+        },
+      });
+
+      const { formValues, modalMap } = buildModal('sec_two');
+      expect(formValues.community_lists).toEqual([]);
+      formValues.condition_refs = ['cond_ai'];
+      await modalMap.save();
+
+      expect(uciMock.get('tachyon', 'sec_two', 'condition_refs')).toEqual([
+        'cond_ai',
+      ]);
+      expect(uciMock.get('tachyon', 'cond_ai', 'community_lists')).toEqual([
+        'openai',
+        'anthropic',
+        'google_ai',
+      ]);
+      // Direct syncLinkedConditionOption(..., null) after 2 -> 1 must also be a strict no-op
+      helpers.syncLinkedConditionOption('sec_two', 'community_lists', null);
+      expect(uciMock.get('tachyon', 'cond_ai', 'community_lists')).toEqual([
+        'openai',
+        'anthropic',
+        'google_ai',
+      ]);
+    }
+
+    // 3. 0 -> 2 transition ([] -> ['cond_ai', 'cond_custom'])
+    {
+      const { uciMock, buildModal } = makeStoreEnv({
+        sec_zero: {
+          '.type': 'section',
+          '.name': 'sec_zero',
+        },
+        cond_ai: {
+          '.type': 'condition',
+          '.name': 'cond_ai',
+          name: 'AI & Cloud Services',
+          condition_type: 'atomic',
+          community_lists: ['openai', 'anthropic', 'google_ai'],
+        },
+        cond_custom: {
+          '.type': 'condition',
+          '.name': 'cond_custom',
+          name: 'Custom Domains',
+          condition_type: 'atomic',
+          user_domains: ['custom.example'],
+        },
+      });
+
+      const { formValues, modalMap } = buildModal('sec_zero');
+      expect(formValues.condition_refs).toEqual([]);
+      formValues.condition_refs = ['cond_ai', 'cond_custom'];
+      await modalMap.save();
+
+      expect(uciMock.get('tachyon', 'sec_zero', 'condition_refs')).toEqual([
+        'cond_ai',
+        'cond_custom',
+      ]);
+      expect(uciMock.get('tachyon', 'sec_zero', 'condition_operator')).toBe(
+        'or',
+      );
+      expect(uciMock.get('tachyon', 'sec_zero', 'community_lists')).toBeNull();
+      expect(uciMock.get('tachyon', 'cond_ai', 'community_lists')).toEqual([
+        'openai',
+        'anthropic',
+        'google_ai',
+      ]);
+    }
   });
 });

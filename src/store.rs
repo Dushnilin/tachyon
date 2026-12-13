@@ -5168,6 +5168,7 @@ impl RouterStoreData {
         s.apply_ai_lists_1_8();
         s.apply_strip_redundant_composite_parent_domains_v1();
         s.apply_separate_condition_domains_v1(None);
+        s.apply_section_condition_operator_default_or_v1();
         s
     }
 }
@@ -5185,6 +5186,7 @@ impl Default for RouterStoreData {
         s.apply_ai_lists_1_8();
         s.apply_strip_redundant_composite_parent_domains_v1();
         s.apply_separate_condition_domains_v1(None);
+        s.apply_section_condition_operator_default_or_v1();
         s
     }
 }
@@ -5419,6 +5421,170 @@ fn remap_cond_ref_vec(items: Vec<String>, id_remap: &HashMap<String, String>) ->
         }
     }
     out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConditionBoolExpr {
+    Cond(String),
+    Not(Box<ConditionBoolExpr>),
+    And(Vec<ConditionBoolExpr>),
+    Or(Vec<ConditionBoolExpr>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CondBoolToken {
+    LParen,
+    RParen,
+    And,
+    Or,
+    Not,
+    Ident(String),
+}
+
+fn tokenize_condition_bool_expr(raw: &str) -> Option<Vec<CondBoolToken>> {
+    let mut tokens = Vec::new();
+    let mut chars = raw.char_indices().peekable();
+    while let Some(&(idx, ch)) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        match ch {
+            '(' => {
+                chars.next();
+                tokens.push(CondBoolToken::LParen);
+            }
+            ')' => {
+                chars.next();
+                tokens.push(CondBoolToken::RParen);
+            }
+            '!' => {
+                chars.next();
+                tokens.push(CondBoolToken::Not);
+            }
+            '&' => {
+                chars.next();
+                if chars.peek().is_some_and(|&(_, next)| next == '&') {
+                    chars.next();
+                }
+                tokens.push(CondBoolToken::And);
+            }
+            '|' => {
+                chars.next();
+                if chars.peek().is_some_and(|&(_, next)| next == '|') {
+                    chars.next();
+                }
+                tokens.push(CondBoolToken::Or);
+            }
+            c if is_cond_expr_ident_char(c) => {
+                let start = idx;
+                let mut end = idx + c.len_utf8();
+                chars.next();
+                while let Some(&(next_idx, next_ch)) = chars.peek() {
+                    if is_cond_expr_ident_char(next_ch) {
+                        end = next_idx + next_ch.len_utf8();
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                let word = &raw[start..end];
+                if word.eq_ignore_ascii_case("and") {
+                    tokens.push(CondBoolToken::And);
+                } else if word.eq_ignore_ascii_case("or") {
+                    tokens.push(CondBoolToken::Or);
+                } else if word.eq_ignore_ascii_case("not") {
+                    tokens.push(CondBoolToken::Not);
+                } else {
+                    tokens.push(CondBoolToken::Ident(word.to_string()));
+                }
+            }
+            _ => return None,
+        }
+    }
+    (!tokens.is_empty()).then_some(tokens)
+}
+
+pub fn parse_condition_bool_expr(raw: &str) -> Option<ConditionBoolExpr> {
+    const MAX_EXPR_DEPTH: usize = 16;
+
+    fn parse_or(
+        tokens: &[CondBoolToken],
+        pos: &mut usize,
+        depth: usize,
+    ) -> Option<ConditionBoolExpr> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        let first = parse_and(tokens, pos, depth)?;
+        let mut items = vec![first];
+        while tokens.get(*pos) == Some(&CondBoolToken::Or) {
+            *pos += 1;
+            items.push(parse_and(tokens, pos, depth)?);
+        }
+        if items.len() == 1 {
+            items.pop()
+        } else {
+            Some(ConditionBoolExpr::Or(items))
+        }
+    }
+
+    fn parse_and(
+        tokens: &[CondBoolToken],
+        pos: &mut usize,
+        depth: usize,
+    ) -> Option<ConditionBoolExpr> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        let first = parse_unary(tokens, pos, depth)?;
+        let mut items = vec![first];
+        while tokens.get(*pos) == Some(&CondBoolToken::And) {
+            *pos += 1;
+            items.push(parse_unary(tokens, pos, depth)?);
+        }
+        if items.len() == 1 {
+            items.pop()
+        } else {
+            Some(ConditionBoolExpr::And(items))
+        }
+    }
+
+    fn parse_unary(
+        tokens: &[CondBoolToken],
+        pos: &mut usize,
+        depth: usize,
+    ) -> Option<ConditionBoolExpr> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        match tokens.get(*pos)? {
+            CondBoolToken::Not => {
+                *pos += 1;
+                let inner = parse_unary(tokens, pos, depth + 1)?;
+                Some(ConditionBoolExpr::Not(Box::new(inner)))
+            }
+            CondBoolToken::LParen => {
+                *pos += 1;
+                let inner = parse_or(tokens, pos, depth + 1)?;
+                if tokens.get(*pos) != Some(&CondBoolToken::RParen) {
+                    return None;
+                }
+                *pos += 1;
+                Some(inner)
+            }
+            CondBoolToken::Ident(id) => {
+                *pos += 1;
+                Some(ConditionBoolExpr::Cond(id.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    let tokens = tokenize_condition_bool_expr(raw.trim())?;
+    let mut pos = 0usize;
+    let expr = parse_or(&tokens, &mut pos, 0)?;
+    (pos == tokens.len()).then_some(expr)
 }
 
 pub fn validate_tailscale_network_options(
@@ -5676,6 +5842,7 @@ impl RouterStoreData {
                 connection_type: "desync".to_string(),
                 action: "desync".to_string(),
                 condition_refs: vec!["cond_media".to_string()],
+                condition_operator: "or".to_string(),
                 outbound_source_refs: vec!["src_adaptive_desync".to_string()],
                 ..Default::default()
             });
@@ -6200,6 +6367,211 @@ impl RouterStoreData {
         }
 
         self.applied_migrations.push(MIGRATION_ID.to_string());
+        true
+    }
+
+    /// One-shot migration (`section_condition_operator_default_or_v1`):
+    /// - Switch sections with `< 2` condition_refs and `condition_operator == "and"` (or `""`) to `"or"`.
+    /// - Switch sections with `>= 2` condition_refs, `condition_operator == "and"`, and empty
+    ///   `condition_expression` to `"or"` when `>= 2` active referenced conditions contain only
+    ///   destination criteria without source/L4 filters (preserving intentional `device AND dest`
+    ///   or `TCP AND port` intersections).
+    /// - Restore default `community_lists = ["openai", "anthropic", "google_ai"]` on `cond_ai`
+    ///   (`name == "AI & Cloud Services"`) if all of its matchers, `children`, and `expression`
+    ///   were wiped empty.
+    pub fn apply_section_condition_operator_default_or_v1(&mut self) -> bool {
+        self.apply_section_condition_operator_default_or_v1_with_json(None)
+    }
+
+    pub fn apply_section_condition_operator_default_or_v1_with_json(
+        &mut self,
+        sections_json_path: Option<&Path>,
+    ) -> bool {
+        const MIGRATION_ID: &str = "section_condition_operator_default_or_v1";
+        if self.applied_migrations.iter().any(|m| m == MIGRATION_ID) {
+            return false;
+        }
+
+        fn has_tokens(items: &[String]) -> bool {
+            items.iter().any(|s| !s.trim().is_empty())
+        }
+
+        fn is_empty_builtin_cond_ai(cond: &TrafficCondition) -> bool {
+            cond.id.trim() == "cond_ai"
+                && cond.name.trim() == "AI & Cloud Services"
+                && !cond.invert
+                && !has_tokens(&cond.children)
+                && cond.expression.trim().is_empty()
+                && !has_tokens(&cond.community_lists)
+                && !has_tokens(&cond.domains)
+                && !cond
+                    .domains_raw
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                && !has_tokens(&cond.user_domains)
+                && !has_tokens(&cond.exclude_domains)
+                && !has_tokens(&cond.user_subnets)
+                && !cond
+                    .user_subnets_raw
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                && !has_tokens(&cond.exclude_subnets)
+                && !has_tokens(&cond.asn_list)
+                && !has_tokens(&cond.remote_domain_lists)
+                && !has_tokens(&cond.remote_subnet_lists)
+                && !has_tokens(&cond.geoip_codes)
+                && !has_tokens(&cond.geosite_codes)
+                && !has_tokens(&cond.client_ips)
+                && !has_tokens(&cond.exclude_client_ips)
+                && !has_tokens(&cond.ports)
+                && !has_tokens(&cond.source_ports)
+                && !has_tokens(&cond.exclude_ports)
+                && cond.l4_proto.trim().is_empty()
+                && !has_tokens(&cond.protocol)
+                && !has_tokens(&cond.excluded_protocol)
+                && !has_tokens(&cond.dscp)
+                && cond.time_window.trim().is_empty()
+                && !has_tokens(&cond.rule_set)
+                && !has_tokens(&cond.rule_set_with_subnets)
+                && !has_tokens(&cond.domain_ip_lists)
+                && !has_tokens(&cond.fully_routed_ips)
+                && !has_tokens(&cond.source_macs)
+                && !has_tokens(&cond.source_hostnames)
+                && !has_tokens(&cond.source_inbounds)
+                && !has_tokens(&cond.clash_modes)
+        }
+
+        fn is_dest_only_active_condition(cond: &TrafficCondition) -> bool {
+            if !cond.enabled || cond.invert || cond.is_composite() {
+                return false;
+            }
+            let has_dest = has_tokens(&cond.community_lists)
+                || has_tokens(&cond.domains)
+                || cond
+                    .domains_raw
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || has_tokens(&cond.user_domains)
+                || has_tokens(&cond.rule_set)
+                || has_tokens(&cond.remote_domain_lists)
+                || has_tokens(&cond.rule_set_with_subnets)
+                || has_tokens(&cond.domain_ip_lists)
+                || has_tokens(&cond.remote_subnet_lists)
+                || has_tokens(&cond.user_subnets)
+                || cond
+                    .user_subnets_raw
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || has_tokens(&cond.geoip_codes)
+                || has_tokens(&cond.geosite_codes);
+            let has_source_or_l4 = has_tokens(&cond.client_ips)
+                || has_tokens(&cond.exclude_client_ips)
+                || has_tokens(&cond.source_macs)
+                || has_tokens(&cond.source_hostnames)
+                || has_tokens(&cond.fully_routed_ips)
+                || has_tokens(&cond.ports)
+                || has_tokens(&cond.source_ports)
+                || has_tokens(&cond.exclude_ports)
+                || !cond.l4_proto.trim().is_empty()
+                || has_tokens(&cond.protocol)
+                || has_tokens(&cond.excluded_protocol)
+                || has_tokens(&cond.dscp)
+                || has_tokens(&cond.clash_modes)
+                || has_tokens(&cond.source_inbounds)
+                || !cond.time_window.trim().is_empty();
+            has_dest && !has_source_or_l4
+        }
+
+        let mut restored_cond_ai = false;
+        for cond in &mut self.conditions {
+            if is_empty_builtin_cond_ai(cond) {
+                cond.community_lists = vec![
+                    "openai".to_string(),
+                    "anthropic".to_string(),
+                    "google_ai".to_string(),
+                ];
+                restored_cond_ai = true;
+            }
+        }
+
+        let cond_by_id: HashMap<&str, &TrafficCondition> = self
+            .conditions
+            .iter()
+            .filter_map(|c| {
+                let cid = c.id.trim();
+                (!cid.is_empty()).then_some((cid, c))
+            })
+            .collect();
+
+        let mut migrated_section_ids: Vec<String> = Vec::new();
+        for sec in &mut self.sections {
+            let op = sec.condition_operator.trim();
+            let non_empty_refs: Vec<&str> = sec
+                .condition_refs
+                .iter()
+                .map(|r| r.trim())
+                .filter(|r| !r.is_empty())
+                .collect();
+            let should_switch_to_or = if non_empty_refs.len() < 2 {
+                op.is_empty() || op.eq_ignore_ascii_case("and")
+            } else if op.is_empty() {
+                true
+            } else if op.eq_ignore_ascii_case("and") && sec.condition_expression.trim().is_empty() {
+                let dest_only_cnt = non_empty_refs
+                    .iter()
+                    .filter(|&&cid| {
+                        cond_by_id
+                            .get(cid)
+                            .copied()
+                            .is_some_and(is_dest_only_active_condition)
+                    })
+                    .count();
+                dest_only_cnt >= 2
+            } else {
+                false
+            };
+
+            if should_switch_to_or {
+                sec.condition_operator = "or".to_string();
+                migrated_section_ids.push(sec.id.clone());
+            }
+        }
+
+        self.applied_migrations.push(MIGRATION_ID.to_string());
+
+        if let Some(sec_path) = sections_json_path
+            && sec_path.exists()
+            && let Ok(raw) = std::fs::read_to_string(sec_path)
+            && let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&raw)
+        {
+            let mut json_dirty = false;
+            if restored_cond_ai
+                && let Some(cond_obj) = map.get_mut("cond_ai").and_then(Value::as_object_mut)
+            {
+                cond_obj.insert(
+                    "community_lists".to_string(),
+                    json!(["openai", "anthropic", "google_ai"]),
+                );
+                json_dirty = true;
+            }
+            for sid in &migrated_section_ids {
+                if let Some(sec_obj) = map.get_mut(sid).and_then(Value::as_object_mut) {
+                    sec_obj.insert("condition_operator".to_string(), json!("or"));
+                    json_dirty = true;
+                }
+            }
+            if let Some(settings_obj) = map.get_mut("settings").and_then(Value::as_object_mut) {
+                settings_obj.insert(
+                    "applied_migrations".to_string(),
+                    json!(self.applied_migrations),
+                );
+                json_dirty = true;
+            }
+            if json_dirty {
+                let _ = crypto_gen::write_json_if_changed(sec_path, &Value::Object(map));
+            }
+        }
+
         true
     }
 
@@ -8819,7 +9191,9 @@ impl RouterStoreData {
                         condition_refs: b.list("condition_refs"),
                         condition_operator: b
                             .opt("condition_operator")
-                            .unwrap_or("and")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("or")
                             .to_string(),
                         condition_expression: b
                             .opt("condition_expression")
@@ -9977,6 +10351,7 @@ impl RouterStoreData {
         self.apply_ai_lists_1_8();
         self.apply_strip_redundant_composite_parent_domains_v1();
         self.apply_separate_condition_domains_v1(None);
+        self.apply_section_condition_operator_default_or_v1();
         imported
     }
 
@@ -14748,6 +15123,9 @@ pub(crate) fn normalize_loaded_store_data(
     }
     let sections_json = path.parent().map(|p| p.join("config_sections.json"));
     if parsed.apply_separate_condition_domains_v1(sections_json.as_deref()) {
+        migrated = true;
+    }
+    if parsed.apply_section_condition_operator_default_or_v1_with_json(sections_json.as_deref()) {
         migrated = true;
     }
     if parsed.settings.subscription_engine != "core" {
@@ -21448,5 +21826,197 @@ config urltest 'legacy_auto'
             .expect("srv_valid_range");
         assert_eq!(valid.listen_port, 2012);
         assert_eq!(valid.listen_port_range, "2012-2022");
+    }
+
+    #[test]
+    fn test_issue_804_uci_import_and_migration_condition_operator_default_or_v1() {
+        // 1. UCI import without condition_operator or with empty condition_operator defaults to "or"
+        let uci_raw = "\
+config condition 'cond_one'
+\toption enabled '1'
+\toption name 'Set One'
+\tlist user_domains 'one.example'
+
+config condition 'cond_two'
+\toption enabled '1'
+\toption name 'Set Two'
+\tlist user_domains 'two.example'
+
+config section 'sec_two_sets'
+\toption enabled '1'
+\toption label 'Two Pool Sets'
+\toption action 'proxy'
+\tlist condition_refs 'cond_one'
+\tlist condition_refs 'cond_two'
+
+config section 'sec_empty_op'
+\toption enabled '1'
+\toption label 'Empty Op'
+\toption action 'proxy'
+\toption condition_operator ''
+\tlist condition_refs 'cond_one'
+";
+        let blocks = parse_legacy_uci_blocks(uci_raw);
+        let mut imported_store = RouterStoreData::empty_base();
+        imported_store.import_from_blocks_with_cache(&blocks, Path::new("/nonexistent-sub-cache"));
+        let s1 = imported_store
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_two_sets")
+            .expect("sec_two_sets");
+        assert_eq!(s1.condition_operator, "or");
+        let s2 = imported_store
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_empty_op")
+            .expect("sec_empty_op");
+        assert_eq!(s2.condition_operator, "or");
+
+        // 2. Migration section_condition_operator_default_or_v1:
+        //    - restores wiped empty cond_ai ("AI & Cloud Services")
+        //    - migrates <2 refs with "and"/"" to "or"
+        //    - migrates >=2 destination-only refs with "and" and empty expression to "or"
+        //    - preserves intentional device AND destination and TCP AND port intersections
+        //    - is idempotent via applied_migrations
+        let mut store = RouterStoreData::empty_base();
+        store.conditions = vec![
+            TrafficCondition {
+                id: "cond_ai".to_string(),
+                enabled: true,
+                name: "AI & Cloud Services".to_string(),
+                condition_type: "atomic".to_string(),
+                community_subnets: true,
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "cond_media".to_string(),
+                enabled: true,
+                name: "YouTube & Media".to_string(),
+                condition_type: "atomic".to_string(),
+                community_lists: vec!["youtube".to_string()],
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "cond_device".to_string(),
+                enabled: true,
+                name: "Gaming PC".to_string(),
+                condition_type: "atomic".to_string(),
+                client_ips: vec!["192.168.1.50/32".to_string()],
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "cond_tcp".to_string(),
+                enabled: true,
+                name: "TCP Only".to_string(),
+                condition_type: "atomic".to_string(),
+                l4_proto: "tcp".to_string(),
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "cond_port_443".to_string(),
+                enabled: true,
+                name: "Port 443".to_string(),
+                condition_type: "atomic".to_string(),
+                ports: vec!["443".to_string()],
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![
+            RoutingSection {
+                id: "sec_single_and".to_string(),
+                enabled: true,
+                condition_refs: vec!["cond_media".to_string()],
+                condition_operator: "and".to_string(),
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_two_dest_and".to_string(),
+                enabled: true,
+                condition_refs: vec!["cond_ai".to_string(), "cond_media".to_string()],
+                condition_operator: "and".to_string(),
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_device_and_dest".to_string(),
+                enabled: true,
+                condition_refs: vec!["cond_device".to_string(), "cond_media".to_string()],
+                condition_operator: "and".to_string(),
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_tcp_and_port".to_string(),
+                enabled: true,
+                condition_refs: vec!["cond_tcp".to_string(), "cond_port_443".to_string()],
+                condition_operator: "and".to_string(),
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_explicit_not".to_string(),
+                enabled: true,
+                condition_refs: vec!["cond_media".to_string()],
+                condition_operator: "not".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        assert!(store.apply_section_condition_operator_default_or_v1());
+        assert!(
+            store
+                .applied_migrations
+                .iter()
+                .any(|m| m == "section_condition_operator_default_or_v1")
+        );
+
+        let restored_ai = store
+            .conditions
+            .iter()
+            .find(|c| c.id == "cond_ai")
+            .expect("cond_ai");
+        assert_eq!(
+            restored_ai.community_lists,
+            vec![
+                "openai".to_string(),
+                "anthropic".to_string(),
+                "google_ai".to_string()
+            ]
+        );
+
+        let by_id = |id: &str| {
+            store
+                .sections
+                .iter()
+                .find(|s| s.id == id)
+                .expect(id)
+                .condition_operator
+                .as_str()
+        };
+        assert_eq!(by_id("sec_single_and"), "or");
+        assert_eq!(by_id("sec_two_dest_and"), "or");
+        assert_eq!(by_id("sec_device_and_dest"), "and");
+        assert_eq!(by_id("sec_tcp_and_port"), "and");
+        assert_eq!(by_id("sec_explicit_not"), "not");
+
+        // Idempotency: user can explicitly switch a 2-dest section back to "and" or clear cond_ai later
+        store.sections[1].condition_operator = "and".to_string();
+        store.conditions[0].community_lists.clear();
+        assert!(!store.apply_section_condition_operator_default_or_v1());
+        assert_eq!(store.sections[1].condition_operator, "and");
+        assert!(store.conditions[0].community_lists.is_empty());
+
+        // Boolean expression parser check
+        let expr =
+            parse_condition_bool_expr("cond_ai OR (cond_device AND NOT cond_media)").expect("expr");
+        assert_eq!(
+            expr,
+            ConditionBoolExpr::Or(vec![
+                ConditionBoolExpr::Cond("cond_ai".to_string()),
+                ConditionBoolExpr::And(vec![
+                    ConditionBoolExpr::Cond("cond_device".to_string()),
+                    ConditionBoolExpr::Not(Box::new(ConditionBoolExpr::Cond(
+                        "cond_media".to_string()
+                    ))),
+                ]),
+            ])
+        );
     }
 }

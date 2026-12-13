@@ -19672,15 +19672,123 @@ fn compile_core_config_with_rt_dir(
                 }
             }
         }
-        let combine_and_conditions = (sec.condition_operator.trim().eq_ignore_ascii_case("and")
-            || !sec.condition_expression.trim().is_empty())
-            && sec
-                .condition_refs
-                .iter()
-                .filter(|cid| cond_map.get(cid.as_str()).is_some_and(|c| c.enabled))
-                .count()
-                >= 2;
-        if combine_and_conditions {
+        let sec_expr_trimmed = sec.condition_expression.trim();
+        let sec_op_lower = sec.condition_operator.trim().to_ascii_lowercase();
+        let active_cond_count = sec
+            .condition_refs
+            .iter()
+            .filter(|cid| cond_map.get(cid.as_str()).is_some_and(|c| c.enabled))
+            .count();
+        let has_custom_cond_expr = !sec_expr_trimmed.is_empty();
+        let is_not_cond_operator = !has_custom_cond_expr && sec_op_lower == "not";
+        let combine_and_conditions =
+            !has_custom_cond_expr && sec_op_lower == "and" && active_cond_count >= 2;
+        let is_standalone_or_conditions =
+            !has_custom_cond_expr && !is_not_cond_operator && !combine_and_conditions;
+
+        if has_custom_cond_expr {
+            if let Some(parsed_expr) = crate::store::parse_condition_bool_expr(sec_expr_trimmed)
+                && let Some(mut expr_rule) = compile_section_condition_bool_expr(
+                    &parsed_expr,
+                    &cond_map,
+                    &target_outbound_tag,
+                    &store.settings.rulesets_dir,
+                    &store.settings.github_mirror,
+                    &mut rule_sets,
+                    &mut seen_rule_sets,
+                    ipv6_active,
+                    is_section_bypass_or_direct(sec),
+                    &mut outbounds,
+                    false,
+                )
+            {
+                if let Some(obj) = expr_rule.as_object_mut() {
+                    obj.insert("outbound".to_string(), json!(target_outbound_tag));
+                }
+                let wrapped = wrap_rule_with_inverted_subrules(
+                    expr_rule,
+                    &sec_exc_dom_and_src_subs,
+                    &sec_exc_route_only_subs,
+                );
+                if !section_emitted_rules.contains(&wrapped) {
+                    maybe_emit_ip_pre_resolve(
+                        &mut rules,
+                        &wrapped,
+                        &sec.source_macs,
+                        &rule_sets,
+                        store.settings.fakeip_enabled,
+                        pre_resolve_ip,
+                        &target_outbound_tag,
+                        has_following_catchall,
+                        resolve_dns_server,
+                        &mut emitted_ip_resolve_keys,
+                    );
+                    emit_tunneled_quic_reject(&mut rules, &wrapped);
+                    section_emitted_rules.push(wrapped.clone());
+                    rules.push(wrapped);
+                    section_matched_any = true;
+                }
+            }
+        } else if is_not_cond_operator {
+            let mut not_branches = Vec::new();
+            let mut active_cnt = 0usize;
+            for cref in &sec.condition_refs {
+                let Some(cond) = cond_map.get(cref.as_str()).copied() else {
+                    continue;
+                };
+                if !cond.enabled {
+                    continue;
+                }
+                active_cnt += 1;
+                if let Some(branch) = compile_single_section_condition_subrule(
+                    cond,
+                    &cond_map,
+                    &target_outbound_tag,
+                    &store.settings.rulesets_dir,
+                    &store.settings.github_mirror,
+                    &mut rule_sets,
+                    &mut seen_rule_sets,
+                    ipv6_active,
+                    is_section_bypass_or_direct(sec),
+                    &mut outbounds,
+                    true,
+                ) {
+                    not_branches.push(branch);
+                }
+            }
+            if active_cnt >= 1 && not_branches.len() == active_cnt {
+                let combined = json!({
+                    "type": "logical",
+                    "mode": "or",
+                    "invert": true,
+                    "rules": not_branches,
+                    "outbound": target_outbound_tag
+                });
+                let wrapped = wrap_rule_with_inverted_subrules(
+                    combined,
+                    &sec_exc_dom_and_src_subs,
+                    &sec_exc_route_only_subs,
+                );
+                if !section_emitted_rules.contains(&wrapped) {
+                    maybe_emit_ip_pre_resolve(
+                        &mut rules,
+                        &wrapped,
+                        &sec.source_macs,
+                        &rule_sets,
+                        store.settings.fakeip_enabled,
+                        pre_resolve_ip,
+                        &target_outbound_tag,
+                        has_following_catchall,
+                        resolve_dns_server,
+                        &mut emitted_ip_resolve_keys,
+                    );
+                    emit_tunneled_quic_reject(&mut rules, &wrapped);
+                    section_emitted_rules.push(wrapped.clone());
+                    rules.push(wrapped);
+                    section_matched_any = true;
+                }
+            }
+        } else if combine_and_conditions {
             let mut and_branches = Vec::new();
             let mut active_cnt = 0usize;
             for cref in &sec.condition_refs {
@@ -19830,14 +19938,14 @@ fn compile_core_config_with_rt_dir(
         let mut covered_subnets: HashSet<String> = HashSet::new();
         let mut covered_geoip: HashSet<String> = HashSet::new();
         let mut covered_geosite: HashSet<String> = HashSet::new();
-        let mut has_active_cond_ref = false;
+        let mut has_active_cond_ref = has_custom_cond_expr && section_matched_any;
         for cref in &sec.condition_refs {
             if let Some(c) = cond_map.get(cref.as_str()).copied()
                 && c.enabled
             {
                 has_active_cond_ref = true;
                 let ctype = c.condition_type.trim().to_ascii_lowercase();
-                let is_standalone_atomic = !combine_and_conditions
+                let is_standalone_atomic = is_standalone_or_conditions
                     && !c.invert
                     && !matches!(ctype.as_str(), "all" | "not")
                     && (c.children.is_empty() || !matches!(ctype.as_str(), "any"));
@@ -29761,6 +29869,182 @@ fn build_condition_rule(
         &cond.udp_timeout,
     );
     Some(val)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_single_section_condition_subrule(
+    cond: &TrafficCondition,
+    cond_map: &HashMap<&str, &TrafficCondition>,
+    outbound_tag: &str,
+    rulesets_dir: &str,
+    github_mirror: &str,
+    rule_sets: &mut Vec<Value>,
+    seen_rule_sets: &mut HashMap<String, bool>,
+    enable_ipv6: bool,
+    inject_ru_domains: bool,
+    outbounds: &mut [Value],
+    in_negation: bool,
+) -> Option<Value> {
+    let cond_owned;
+    let eff_cond = if cond.geoip_mode.trim().is_empty() && !cond.geoip_codes.is_empty() {
+        let mut c = cond.clone();
+        c.geoip_mode = "include".to_string();
+        cond_owned = c;
+        &cond_owned
+    } else {
+        cond
+    };
+    let mut sub_val = build_condition_rule(
+        eff_cond,
+        cond_map,
+        outbound_tag,
+        rulesets_dir,
+        github_mirror,
+        rule_sets,
+        seen_rule_sets,
+        enable_ipv6,
+        inject_ru_domains,
+        outbounds,
+        0,
+        in_negation,
+    )?;
+    if let Some(m) = sub_val.as_object_mut() {
+        m.remove("outbound");
+    }
+    let (cond_exc_dom_subs, cond_exc_subs) =
+        collect_condition_exclusion_subrules(eff_cond, enable_ipv6);
+    Some(wrap_rule_with_inverted_subrules(
+        sub_val,
+        &cond_exc_dom_subs,
+        &cond_exc_subs,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_section_condition_bool_expr(
+    expr: &crate::store::ConditionBoolExpr,
+    cond_map: &HashMap<&str, &TrafficCondition>,
+    outbound_tag: &str,
+    rulesets_dir: &str,
+    github_mirror: &str,
+    rule_sets: &mut Vec<Value>,
+    seen_rule_sets: &mut HashMap<String, bool>,
+    enable_ipv6: bool,
+    inject_ru_domains: bool,
+    outbounds: &mut [Value],
+    in_negation: bool,
+) -> Option<Value> {
+    match expr {
+        crate::store::ConditionBoolExpr::Cond(cid) => {
+            let cond = cond_map.get(cid.trim()).copied()?;
+            if !cond.enabled {
+                return None;
+            }
+            compile_single_section_condition_subrule(
+                cond,
+                cond_map,
+                outbound_tag,
+                rulesets_dir,
+                github_mirror,
+                rule_sets,
+                seen_rule_sets,
+                enable_ipv6,
+                inject_ru_domains,
+                outbounds,
+                in_negation,
+            )
+        }
+        crate::store::ConditionBoolExpr::Not(inner) => {
+            let inner_rule = compile_section_condition_bool_expr(
+                inner,
+                cond_map,
+                outbound_tag,
+                rulesets_dir,
+                github_mirror,
+                rule_sets,
+                seen_rule_sets,
+                enable_ipv6,
+                inject_ru_domains,
+                outbounds,
+                true,
+            )?;
+            Some(json!({
+                "type": "logical",
+                "mode": "or",
+                "invert": true,
+                "rules": [inner_rule]
+            }))
+        }
+        crate::store::ConditionBoolExpr::And(items) => {
+            let mut branches = Vec::with_capacity(items.len());
+            for item in items {
+                let branch = compile_section_condition_bool_expr(
+                    item,
+                    cond_map,
+                    outbound_tag,
+                    rulesets_dir,
+                    github_mirror,
+                    rule_sets,
+                    seen_rule_sets,
+                    enable_ipv6,
+                    inject_ru_domains,
+                    outbounds,
+                    in_negation,
+                )?;
+                branches.push(branch);
+            }
+            if branches.is_empty() {
+                None
+            } else if branches.len() == 1 {
+                branches.pop()
+            } else {
+                Some(json!({
+                    "type": "logical",
+                    "mode": "and",
+                    "rules": branches
+                }))
+            }
+        }
+        crate::store::ConditionBoolExpr::Or(items) => {
+            let mut branches = Vec::with_capacity(items.len());
+            for item in items {
+                if in_negation
+                    && let crate::store::ConditionBoolExpr::Cond(cid) = item
+                    && cond_map.get(cid.trim()).is_some_and(|c| !c.enabled)
+                {
+                    continue;
+                }
+                match compile_section_condition_bool_expr(
+                    item,
+                    cond_map,
+                    outbound_tag,
+                    rulesets_dir,
+                    github_mirror,
+                    rule_sets,
+                    seen_rule_sets,
+                    enable_ipv6,
+                    inject_ru_domains,
+                    outbounds,
+                    in_negation,
+                ) {
+                    Some(branch) => branches.push(branch),
+                    None if in_negation => return None,
+                    None => {}
+                }
+            }
+            if branches.is_empty() {
+                None
+            } else if branches.len() == 1 {
+                branches.pop()
+            } else {
+                Some(json!({
+                    "type": "logical",
+                    "mode": "or",
+                    "rules": branches
+                }))
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -49288,5 +49572,164 @@ proxies:
                 "MAC-scoped section must never emit unscoped global resolve rule under FakeIP: {rr}"
             );
         }
+    }
+
+    #[test]
+    fn test_issue_804_condition_operator_or_and_not_and_expression_compilation() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.outbound_sources = vec![OutboundSource {
+            id: "src_vpn".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+        let sections_map = json!({
+            "cond_alpha": {
+                ".type": "condition",
+                ".name": "cond_alpha",
+                ".index": 0,
+                "enabled": "1",
+                "name": "Alpha",
+                "user_domains": ["alpha.example"]
+            },
+            "cond_beta": {
+                ".type": "condition",
+                ".name": "cond_beta",
+                ".index": 1,
+                "enabled": "1",
+                "name": "Beta",
+                "user_domains": ["beta.example"]
+            },
+            "cond_dev": {
+                ".type": "condition",
+                ".name": "cond_dev",
+                ".index": 2,
+                "enabled": "1",
+                "name": "Dev",
+                "source_ip_cidr": ["192.168.1.50/32"]
+            },
+            "sec_or": {
+                ".type": "section",
+                ".name": "sec_or",
+                ".index": 3,
+                "enabled": "1",
+                "label": "Default OR",
+                "action": "proxy",
+                "outbound_source_refs": ["src_vpn"],
+                "condition_refs": ["cond_alpha", "cond_beta"]
+            }
+        });
+        store.import_from_json_sections(sections_map.as_object().unwrap());
+        // Restore proxy link node since import_from_json_sections replaces outbound_sources without cache
+        store.outbound_sources = vec![OutboundSource {
+            id: "src_vpn".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+
+        // 1. Imported 2-condition section defaults to "or" and emits standalone rules for BOTH sets
+        assert_eq!(store.sections[0].condition_operator, "or");
+        let cfg_or = compile_core_config_with_wan6(&store, false).expect("compile OR section");
+        let or_rules: Vec<&Value> = cfg_or["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.get("outbound")
+                    .and_then(Value::as_str)
+                    .is_some_and(|o| o.contains("sec_or") || o.contains("VPN1"))
+            })
+            .collect();
+        let or_dump = serde_json::to_string(&or_rules).unwrap();
+        assert!(
+            or_dump.contains("alpha.example"),
+            "missing alpha: {or_dump}"
+        );
+        assert!(or_dump.contains("beta.example"), "missing beta: {or_dump}");
+        assert!(
+            !or_rules
+                .iter()
+                .any(|r| r["type"] == "logical" && r["mode"] == "and"),
+            "default OR must not compile into logical AND: {or_dump}"
+        );
+
+        // 2. Explicit "and" compiles logical mode="and"
+        store.sections[0].condition_refs = vec!["cond_dev".to_string(), "cond_alpha".to_string()];
+        store.sections[0].condition_operator = "and".to_string();
+        let cfg_and = compile_core_config_with_wan6(&store, false).expect("compile AND section");
+        let has_logical_and = cfg_and["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| {
+                let s = serde_json::to_string(r).unwrap();
+                r["type"] == "logical"
+                    && r["mode"] == "and"
+                    && s.contains("192.168.1.50/32")
+                    && s.contains("alpha.example")
+            });
+        assert!(has_logical_and, "expected logical AND rule in route.rules");
+
+        // 3. Explicit "not" compiles logical mode="or", invert=true, and does NOT suppress inline domains via covered_*
+        store.sections[0].condition_refs = vec!["cond_alpha".to_string()];
+        store.sections[0].condition_operator = "not".to_string();
+        store.sections[0].user_domains = vec!["alpha.example".to_string()];
+        let cfg_not = compile_core_config_with_wan6(&store, false).expect("compile NOT section");
+        let sec_rules: Vec<&Value> = cfg_not["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.get("outbound")
+                    .and_then(Value::as_str)
+                    .is_some_and(|o| o.contains("sec_or") || o.contains("VPN1"))
+            })
+            .collect();
+        assert!(
+            sec_rules.iter().any(|r| {
+                r["type"] == "logical" && r["mode"] == "or" && r["invert"] == json!(true)
+            }),
+            "expected logical OR invert=true for NOT operator: {sec_rules:?}"
+        );
+        assert!(
+            sec_rules.iter().any(|r| {
+                r["invert"] != json!(true)
+                    && serde_json::to_string(r).unwrap().contains("alpha.example")
+            }),
+            "NOT condition must not mark alpha.example as covered_* for inline user_domains: {sec_rules:?}"
+        );
+
+        // 4. Non-empty condition_expression compiles boolean OR instead of forcing logical AND
+        store.sections[0].user_domains.clear();
+        store.sections[0].condition_operator = "and".to_string();
+        store.sections[0].condition_refs = vec!["cond_alpha".to_string(), "cond_beta".to_string()];
+        store.sections[0].condition_expression = "cond_alpha OR cond_beta".to_string();
+        let cfg_expr =
+            compile_core_config_with_wan6(&store, false).expect("compile boolean OR expression");
+        let has_expr_or = cfg_expr["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| {
+                let s = serde_json::to_string(r).unwrap();
+                r["type"] == "logical"
+                    && r["mode"] == "or"
+                    && r["invert"] != json!(true)
+                    && s.contains("alpha.example")
+                    && s.contains("beta.example")
+            });
+        assert!(
+            has_expr_or,
+            "boolean OR expression must compile as logical OR, not logical AND"
+        );
     }
 }

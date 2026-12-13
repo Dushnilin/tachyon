@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:59+0300\n"
-"PO-Revision-Date: 2026-12-12 23:59+0300\n"
+"POT-Creation-Date: 2026-12-13 11:06+0300\n"
+"PO-Revision-Date: 2026-12-13 11:06+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -290,6 +290,9 @@ msgstr "Не удалось сгенерировать стратегии чер
 msgid "AI synthesis timed out waiting for LLM response"
 msgstr "ИИ-синтез завершился по таймауту ожидания ответа от LLM"
 
+msgid "ALL selected conditions must match (AND): rule triggers only when every selected condition matches simultaneously."
+msgstr "Совпадают ВСЕ выбранные условия (AND): правило сработает только при одновременном выполнении каждого условия."
+
 msgid "ALPN"
 msgstr "ALPN"
 
@@ -298,6 +301,9 @@ msgstr "ALPN-протоколы (через запятую)"
 
 msgid "AND (all selected conditions must match)"
 msgstr "И (AND — все выбранные условия должны совпасть)"
+
+msgid "ANY selected condition matches (OR): rule triggers when at least one selected condition matches."
+msgstr "Достаточно ЛЮБОГО условия (OR): правило сработает, если выполнено хотя бы одно из выбранных условий."
 
 msgid "API Key for OpenAI (sk-...), Anthropic, DeepSeek, OpenRouter, or Gemini (optional for Ollama / LM Studio)"
 msgstr "API-ключ для OpenAI (sk-...), Anthropic, DeepSeek, OpenRouter или Gemini (необязательно для Ollama / LM Studio)"
@@ -2459,6 +2465,9 @@ msgstr "Свернуть панель инструментов"
 msgid "Color Themes"
 msgstr "Цветовые темы оформления"
 
+msgid "Combination logic: custom boolean expression."
+msgstr "Логика объединения: задана булевым выражением."
+
 msgid "Combinatorial Deep Fuzzing (~150-300+)"
 msgstr "Глубокий комбинаторный перебор (~150–300+)"
 
@@ -2494,6 +2503,9 @@ msgstr "Компактный конвейер"
 
 msgid "Compiled Condition Logic"
 msgstr "Скомпилированная логика условия"
+
+msgid "Compiled rule"
+msgstr "Скомпилируется"
 
 msgid "Compiles small custom domain/IP lists from this condition as an inline rule_set inside the generated configuration."
 msgstr "Компилирует небольшие пользовательские списки доменов/IP из этого условия как встроенный rule_set внутри сгенерированной конфигурации."
@@ -3631,6 +3643,9 @@ msgstr "Режим устройства обновлен"
 
 msgid "Devices (MAC / IP)"
 msgstr "Устройства (MAC / IP)"
+
+msgid "Devices / Ports"
+msgstr "Устройства / порты"
 
 msgid "Devices that are isolated as guests. Enter IP or MAC addresses, or pick from active LAN devices."
 msgstr "Устройства, изолированные в качестве гостевых. Введите IP- или MAC-адреса, либо выберите из активных устройств сети."
@@ -6848,6 +6863,9 @@ msgstr "Некорректная ссылка vpn://: используйте WG/
 msgid "Invert Condition (NOT)"
 msgstr "Инвертировать условие (НЕ / NOT)"
 
+msgid "Inverted conditions (NOT): selected conditions are excluded."
+msgstr "Инверсия условий (NOT): выбранные условия исключаются."
+
 msgid "Isolate Local LAN"
 msgstr "Изолировать локальную сеть"
 
@@ -7901,6 +7919,9 @@ msgstr "Нужен туннель"
 msgid "Negate the result of this condition."
 msgstr "Инвертировать результат проверки этого условия."
 
+msgid "Nested conditions"
+msgstr "Вложенные условия"
+
 msgid "Netherlands (nl)"
 msgstr "Нидерланды (nl)"
 
@@ -8122,6 +8143,9 @@ msgstr "Проблем не обнаружено"
 
 msgid "No log entries yet"
 msgstr "Записей в журнале пока нет"
+
+msgid "No matchers configured"
+msgstr "Критерии не заданы"
 
 msgid "No matchers set"
 msgstr "Критерии не заданы"
@@ -11156,6 +11180,9 @@ msgstr "Выбран"
 msgid "Selected Devices are Guests (Explicit list)"
 msgstr "Выбранные устройства — гости (явный список)"
 
+msgid "Selected condition from pool (OR mode):"
+msgstr "Выбранный набор условий из пула (режим OR):"
+
 msgid "Selected node"
 msgstr "Выбранный узел"
 
@@ -12082,6 +12109,9 @@ msgstr "Подсеть %s — диапазон Cloudflare Anycast, исполь�
 
 msgid "Subnet %s is a shared Anycast/CDN range (%s). Third-party websites hosted on this CDN will also be routed through this section."
 msgstr "Подсеть %s является публичным Anycast/CDN-диапазоном (%s). Сторонние сайты, размещенные на этом CDN, также будут направляться через эту секцию."
+
+msgid "Subnets / GeoIP"
+msgstr "Подсети / GeoIP"
 
 msgid "Subnets / IP (CIDR)"
 msgstr "Подсети / IP (CIDR)"
@@ -14104,6 +14134,9 @@ msgstr "Внимание: сейчас выбрана DNS-стратегия «�
 
 msgid "Warning: current filter excludes all servers!"
 msgstr "Внимание: текущий фильтр исключает все серверы!"
+
+msgid "Warning: in AND mode, both a source condition (device / source_ip / MAC) and a destination condition (domains / ip_cidr / lists) are active. The rule will match ONLY traffic from the selected device and will NOT affect the app on phones or other clients. Select OR to route both the device and the app."
+msgstr "Внимание: при режиме AND выбраны и условие источника (устройство / source_ip / MAC), и условие назначения (домены / ip_cidr / списки). Правило сработает только с выбранного устройства и НЕ затронет приложение на телефоне и других клиентах. Для совместной маршрутизации устройства и приложения выберите OR."
 
 msgid "Watchdog Status"
 msgstr "Статус Watchdog"

@@ -61,4 +61,22 @@ describe('buildConditionLogicPreview', () => {
     expect(res.hasDestinationCondition).toBe(true);
     expect(res.showAndSourceDestWarning).toBe(false);
   });
+
+  it('#804: defaults conditionOperator to OR and shows preview for single active pool condition', () => {
+    const twoRes = buildConditionLogicPreview({
+      conditionRefs: ['streaming_apps', 'custom_domains'],
+      conditionsById,
+    });
+    expect(twoRes.visible).toBe(true);
+    expect(twoRes.mode).toBe('or');
+    expect(twoRes.compiledPreview).toBe('Streaming Apps OR Custom Domains');
+
+    const singleRes = buildConditionLogicPreview({
+      conditionRefs: ['streaming_apps'],
+      conditionsById,
+    });
+    expect(singleRes.visible).toBe(true);
+    expect(singleRes.mode).toBe('single');
+    expect(singleRes.compiledPreview).toBe('Streaming Apps');
+  });
 });
