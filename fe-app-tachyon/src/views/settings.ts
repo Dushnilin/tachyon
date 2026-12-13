@@ -9833,6 +9833,157 @@ function createSettingsContent(section, capabilities) {
 
   o = section.taboption(
     'advanced',
+    form.Flag,
+    'adaptive_checkpoint_enabled',
+    _('Save Adaptive Profiles to External Storage'),
+    _(
+      'Opt-in versioned snapshots of learned Adaptive profiles on mounted external storage (USB). The working cache stays strictly in RAM (/tmp); keeps 2 newest SHA-256 verified generations and restores on cold start before traffic begins.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'adaptive_checkpoint_dir',
+    _('Adaptive Checkpoints Directory (External Storage)'),
+    _(
+      'Directory on mounted external storage (for example /mnt/usb/tachyon-adaptive). Internal flash, overlay, and /tmp paths are blocked to protect flash memory.',
+    ),
+  );
+  o.placeholder = '/mnt/usb/tachyon-adaptive';
+  o.depends('adaptive_checkpoint_enabled', '1');
+  o.validate = function (_section_id, value) {
+    const v = String(value || '').trim();
+    if (!v) return true;
+    if (!v.startsWith('/')) {
+      return _('Path must be absolute (start with /)');
+    }
+    if (v.includes('..')) {
+      return _('Path must not contain ..');
+    }
+    return true;
+  };
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'adaptive_checkpoint_interval_secs',
+    _('Adaptive Checkpoint Interval (seconds)'),
+    _(
+      'Minimum interval between external storage writes when Adaptive revision changes (300 to 86400 seconds, default 1800).',
+    ),
+  );
+  o.datatype = 'range(300,86400)';
+  o.default = '1800';
+  o.placeholder = '1800';
+  o.depends('adaptive_checkpoint_enabled', '1');
+
+  o = section.taboption(
+    'advanced',
+    form.DummyValue,
+    '_adaptive_checkpoint_panel',
+    _('Adaptive Checkpoints Status'),
+  );
+  o.cfgvalue = function () {
+    return '';
+  };
+  o.renderWidget = function () {
+    const statusBox = E(
+      'div',
+      {
+        style:
+          'font-size:12px;line-height:1.45;opacity:.9;margin-bottom:8px;word-break:break-word;',
+      },
+      _('Checking Adaptive checkpoint capability...'),
+    );
+    const saveBtn = E(
+      'button',
+      {
+        type: 'button',
+        class: 'cbi-button cbi-button-action',
+      },
+      _('Save snapshot now'),
+    );
+    const refreshBtn = E(
+      'button',
+      {
+        type: 'button',
+        class: 'cbi-button',
+      },
+      _('Refresh'),
+    );
+
+    const loadStatus = async () => {
+      try {
+        const res = await fetch('/api/desync/checkpoint/status', {
+          credentials: 'same-origin',
+        });
+        const data = await res.json();
+        if (!data || !data.core_supported) {
+          statusBox.textContent =
+            (data && data.unavailable_reason) ||
+            _(
+              'Current tachyon-core version does not support versioned Adaptive profile export.',
+            );
+          saveBtn.disabled = true;
+          return;
+        }
+        const rev = Number(data.core?.revision || 0);
+        const entries = Number(data.core?.entry_count || 0);
+        const gens = Array.isArray(data.generations) ? data.generations : [];
+        const mountText = data.mount_valid
+          ? _('External storage ready')
+          : data.mount_error || _('External storage not mounted');
+        const restoreState = data.core?.last_restore?.state || 'idle';
+        statusBox.textContent = `${_('Core support')}: v${data.core?.schema_version || 1} | ${_('Revision')}: ${rev} | ${_('Profiles')}: ${entries} | ${_('Stored generations')}: ${gens.length}/2 | ${mountText} | ${_('Cold-start restore')}: ${restoreState}`;
+        saveBtn.disabled = !data.mount_valid;
+      } catch (err) {
+        statusBox.textContent = `${_('Failed to load checkpoint status')}: ${err?.message || err}`;
+      }
+    };
+
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      try {
+        const res = await fetch('/api/desync/checkpoint/save', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        const data = await res.json();
+        if (data && data.ok) {
+          statusBox.textContent = data.saved
+            ? `${_('Snapshot saved')}: rev ${data.generation?.revision || 0} (${data.generation?.entry_count || 0})`
+            : `${_('Snapshot skipped')}: ${data.reason || 'up to date'}`;
+        } else {
+          statusBox.textContent =
+            (data && data.error) || _('Failed to save snapshot');
+        }
+      } catch (err) {
+        statusBox.textContent = `${_('Failed to save snapshot')}: ${err?.message || err}`;
+      } finally {
+        await loadStatus();
+      }
+    });
+    refreshBtn.addEventListener('click', () => {
+      void loadStatus();
+    });
+
+    void loadStatus();
+    return E('div', { style: 'max-width:680px;' }, [
+      statusBox,
+      E('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [
+        saveBtn,
+        refreshBtn,
+      ]),
+    ]);
+  };
+
+  o = section.taboption(
+    'advanced',
     form.ListValue,
     'log_level',
     _('Log Level'),

@@ -2705,6 +2705,7 @@ impl CoreManager {
         cfg_path: &Path,
         memory_limit_mb: u32,
         overlay_path: Option<&str>,
+        adaptive_checkpoint_paths: Option<&str>,
     ) -> Result<Child, String> {
         let mut cmd = Command::new(bin_path);
         let cfg_str = cfg_path.to_string_lossy().into_owned();
@@ -2722,6 +2723,12 @@ impl CoreManager {
             crate::ubus_bridge::is_daemon_mode(),
             memory_limit_mb,
         );
+        if let Some(ckpt_paths) = adaptive_checkpoint_paths
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            cmd.env(crate::adaptive_checkpoints::CHECKPOINT_ENV_VAR, ckpt_paths);
+        }
 
         let mut child = cmd
             .spawn()
@@ -3177,6 +3184,8 @@ impl CoreManager {
         let mem_limit = store_snapshot.settings.memory_limit_mb;
         let overlay_path = (!store_snapshot.settings.core_overlay_path.trim().is_empty())
             .then_some(store_snapshot.settings.core_overlay_path.as_str());
+        let adaptive_ckpt_env =
+            crate::adaptive_checkpoints::build_core_restore_env_value(&store_snapshot);
         if let Some(ec_addr) = prepared_cfg
             .get("experimental")
             .and_then(|e| e.get("clash_api"))
@@ -3191,7 +3200,13 @@ impl CoreManager {
             let _ = Self::wait_for_tcp_port_release(ec_addr, Duration::from_millis(2000)).await;
         }
         let mut child = match boxed_fut(|| {
-            Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit, overlay_path)
+            Self::spawn_and_verify_core(
+                &bin_path,
+                &cfg_path,
+                mem_limit,
+                overlay_path,
+                adaptive_ckpt_env.as_deref(),
+            )
         })
         .await
         {
@@ -3215,7 +3230,13 @@ impl CoreManager {
                     }
                     Self::write_section_errors(&quarantined);
                     match boxed_fut(|| {
-                        Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit, overlay_path)
+                        Self::spawn_and_verify_core(
+                            &bin_path,
+                            &cfg_path,
+                            mem_limit,
+                            overlay_path,
+                            adaptive_ckpt_env.as_deref(),
+                        )
                     })
                     .await
                     {
@@ -3308,7 +3329,13 @@ impl CoreManager {
                         self.state.refresh_disk_fingerprint();
                     }
                     match boxed_fut(|| {
-                        Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit, overlay_path)
+                        Self::spawn_and_verify_core(
+                            &bin_path,
+                            &cfg_path,
+                            mem_limit,
+                            overlay_path,
+                            adaptive_ckpt_env.as_deref(),
+                        )
                     })
                     .await
                     {
@@ -4046,8 +4073,13 @@ impl CoreManager {
                 .servers
                 .iter()
                 .any(|s| s.enabled && s.open_firewall_port)
+                || store_snapshot.settings.server_sub_wan_enabled
             {
                 net_stack::sync_openwrt_firewall_rules(&store_snapshot).await;
+            }
+            #[cfg(feature = "server-inbounds")]
+            if store_snapshot.settings.server_sub_wan_enabled {
+                let _ = crate::sub_wan::sync_openwrt_sub_wan_uhttpd(&store_snapshot).await;
             }
         }
         let (prev_applied_digest, prev_desired_digest) = {
@@ -10829,8 +10861,199 @@ impl CoreManager {
                         qos_mgr.reconcile_expired_device_qos_tick().await;
                     });
                 }
+                if tick_count.is_multiple_of(60) {
+                    let ckpt_mgr = Arc::clone(&mgr);
+                    tokio::spawn(async move {
+                        let _ =
+                            crate::adaptive_checkpoints::sync_adaptive_checkpoint(&ckpt_mgr, false)
+                                .await;
+                    });
+                }
             }
         });
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    pub(crate) fn server_protocol_supports_client_traffic(protocol: &str) -> bool {
+        matches!(
+            protocol.trim().to_ascii_lowercase().as_str(),
+            "vless"
+                | "vmess"
+                | "trojan"
+                | "shadowsocks"
+                | "ss"
+                | "hysteria2"
+                | "tuic"
+                | "anytls"
+                | "naive"
+                | "mieru"
+                | "fptn"
+                | "trusttunnel"
+                | "wdtt"
+                | "mixed"
+                | "socks"
+                | "http"
+        )
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    pub(crate) fn apply_inbound_users_stats_deltas(
+        servers: &mut [crate::store::InboundServer],
+        inbound_users: &[Value],
+        seen: &mut std::collections::HashMap<(String, String), (u64, u64)>,
+    ) -> (u64, Vec<(String, String)>) {
+        let mut total_delta_bytes = 0u64;
+        let mut newly_exceeded: Vec<(String, String)> = Vec::new();
+        for item in inbound_users {
+            let Some(inbound_tag) = item.get("inbound").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(user) = item.get("user").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(srv_id) = inbound_tag.strip_prefix("srv-") else {
+                continue;
+            };
+            if user.is_empty() {
+                continue;
+            }
+            let cur_up = item.get("up").and_then(Value::as_u64).unwrap_or(0);
+            let cur_down = item.get("down").and_then(Value::as_u64).unwrap_or(0);
+            let key = (inbound_tag.to_string(), user.to_string());
+            let (prev_up, prev_down) = seen.get(&key).copied().unwrap_or((0, 0));
+            let delta_up = if cur_up >= prev_up {
+                cur_up - prev_up
+            } else {
+                cur_up
+            };
+            let delta_down = if cur_down >= prev_down {
+                cur_down - prev_down
+            } else {
+                cur_down
+            };
+            seen.insert(key, (cur_up, cur_down));
+            if delta_up == 0 && delta_down == 0 {
+                continue;
+            }
+            let Some(srv) = servers.iter_mut().find(|s| s.id == srv_id) else {
+                continue;
+            };
+            let matched_idx = srv
+                .clients
+                .iter()
+                .position(|c| {
+                    let eff = if c.name.is_empty() {
+                        c.id.as_str()
+                    } else {
+                        c.name.as_str()
+                    };
+                    eff == user || c.id == user
+                })
+                .or_else(|| (srv.clients.len() == 1 && srv.label == user).then_some(0));
+            let Some(cli_idx) = matched_idx else {
+                continue;
+            };
+            let cli = &mut srv.clients[cli_idx];
+            let was_exceeded = cli.total_limit_bytes > 0
+                && cli.up.saturating_add(cli.down) >= cli.total_limit_bytes;
+            cli.up = cli.up.saturating_add(delta_up);
+            cli.down = cli.down.saturating_add(delta_down);
+            total_delta_bytes = total_delta_bytes
+                .saturating_add(delta_up)
+                .saturating_add(delta_down);
+            let now_exceeded = cli.total_limit_bytes > 0
+                && cli.up.saturating_add(cli.down) >= cli.total_limit_bytes;
+            if !was_exceeded && now_exceeded {
+                newly_exceeded.push((inbound_tag.to_string(), user.to_string()));
+            }
+        }
+        (total_delta_bytes, newly_exceeded)
+    }
+
+    /// Poll `tachyon-core` `GET /tachyon/stats` and accumulate non-decreasing per-client
+    /// `(up, down)` byte deltas into `srv.clients`, persisting to disk on a 5-minute debounce
+    /// (or immediately on quota breach / explicit `force_persist`) to avoid flash wear.
+    #[cfg(feature = "server-inbounds")]
+    pub(crate) async fn sync_inbound_client_traffic_from_core(&self, force_persist: bool) {
+        use std::sync::{Mutex, OnceLock};
+        struct BaselineState {
+            pid: Option<u32>,
+            seen: std::collections::HashMap<(String, String), (u64, u64)>,
+            last_poll_unix: u64,
+            last_persisted_unix: u64,
+            dirty_bytes: u64,
+        }
+        static BASELINE: OnceLock<Mutex<BaselineState>> = OnceLock::new();
+
+        let (running, core_pid) = {
+            let live = self.state.live.read().await;
+            (live.core_running, live.core_pid)
+        };
+        if !running {
+            return;
+        }
+        let has_clients = {
+            let d = self.state.data.read().await;
+            d.servers.iter().any(|s| s.enabled && !s.clients.is_empty())
+        };
+        if !has_clients {
+            return;
+        }
+
+        let now = crate::store::unix_now_secs().max(0) as u64;
+        let lock = BASELINE.get_or_init(|| {
+            Mutex::new(BaselineState {
+                pid: None,
+                seen: std::collections::HashMap::new(),
+                last_poll_unix: 0,
+                last_persisted_unix: 0,
+                dirty_bytes: 0,
+            })
+        });
+        if !force_persist
+            && let Ok(guard) = lock.lock()
+            && guard.pid == core_pid
+            && now.saturating_sub(guard.last_poll_unix) < 2
+        {
+            return;
+        }
+
+        let stats = self.get_core_stats(false).await;
+        let Some(inbound_users) = stats.get("inbound_users").and_then(Value::as_array) else {
+            return;
+        };
+
+        let mut newly_exceeded: Vec<(String, String)> = Vec::new();
+        {
+            let mut d = self.state.data.write().await;
+            if let Ok(mut guard) = lock.lock() {
+                if guard.pid != core_pid {
+                    guard.pid = core_pid;
+                    guard.seen.clear();
+                }
+                guard.last_poll_unix = now;
+                let (delta, exceeded) = Self::apply_inbound_users_stats_deltas(
+                    &mut d.servers,
+                    inbound_users,
+                    &mut guard.seen,
+                );
+                guard.dirty_bytes = guard.dirty_bytes.saturating_add(delta);
+                newly_exceeded = exceeded;
+                let should_save = guard.dirty_bytes > 0
+                    && (force_persist
+                        || !newly_exceeded.is_empty()
+                        || guard.last_persisted_unix == 0
+                        || now.saturating_sub(guard.last_persisted_unix) >= 300);
+                if should_save && self.state.save_locked(&d).is_ok() {
+                    guard.dirty_bytes = 0;
+                    guard.last_persisted_unix = now;
+                }
+            }
+        }
+
+        for (inbound_tag, user) in newly_exceeded {
+            let _ = self.kick_core_session(&user, &inbound_tag).await;
+        }
     }
 
     #[cfg(feature = "server-inbounds")]
@@ -10842,6 +11065,7 @@ impl CoreManager {
         if self.is_manually_stopped() || !self.state.live.read().await.core_running {
             return;
         }
+        self.sync_inbound_client_traffic_from_core(false).await;
         let fp = {
             let d = self.state.data.read().await;
             let mut parts: Vec<String> = Vec::new();
@@ -23588,5 +23812,96 @@ mod core_mgr_tests {
             missing.spawn().is_err(),
             "missing binary must return Err instead of swallowing execvp failure"
         );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn inbound_client_traffic_deltas_accumulate_across_protocols_and_restarts() {
+        assert!(CoreManager::server_protocol_supports_client_traffic(
+            "vless"
+        ));
+        assert!(CoreManager::server_protocol_supports_client_traffic(
+            "hysteria2"
+        ));
+        assert!(CoreManager::server_protocol_supports_client_traffic(
+            "naive"
+        ));
+        assert!(CoreManager::server_protocol_supports_client_traffic(
+            "mieru"
+        ));
+        assert!(!CoreManager::server_protocol_supports_client_traffic("awg"));
+        assert!(!CoreManager::server_protocol_supports_client_traffic(
+            "wireguard"
+        ));
+
+        let mut servers = vec![
+            crate::store::InboundServer {
+                id: "s_vless".into(),
+                label: "VLESS Reality".into(),
+                protocol: "vless".into(),
+                enabled: true,
+                clients_managed: true,
+                clients: vec![crate::store::InboundClient {
+                    id: "c1".into(),
+                    name: "alice".into(),
+                    enabled: true,
+                    total_limit_bytes: 5_000,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            crate::store::InboundServer {
+                id: "s_hy2".into(),
+                label: "HY2".into(),
+                protocol: "hysteria2".into(),
+                enabled: true,
+                clients_managed: true,
+                clients: vec![crate::store::InboundClient {
+                    id: "c2".into(),
+                    name: "bob".into(),
+                    enabled: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ];
+
+        let mut seen = std::collections::HashMap::new();
+        let batch1 = vec![
+            json!({"inbound": "srv-s_vless", "user": "alice", "up": 1000, "down": 2000}),
+            json!({"inbound": "srv-s_hy2", "user": "bob", "up": 500, "down": 1500}),
+        ];
+        let (d1, exc1) =
+            CoreManager::apply_inbound_users_stats_deltas(&mut servers, &batch1, &mut seen);
+        assert_eq!(d1, 5000);
+        assert!(exc1.is_empty());
+        assert_eq!(servers[0].clients[0].up, 1000);
+        assert_eq!(servers[0].clients[0].down, 2000);
+        assert_eq!(servers[1].clients[0].up, 500);
+        assert_eq!(servers[1].clients[0].down, 1500);
+
+        // Second poll with identical totals adds 0 delta.
+        let (d2, exc2) =
+            CoreManager::apply_inbound_users_stats_deltas(&mut servers, &batch1, &mut seen);
+        assert_eq!(d2, 0);
+        assert!(exc2.is_empty());
+
+        // Simulated Core restart (counters restart from 0 -> 1200/1300) accumulates on top and trips 5000B quota.
+        seen.clear();
+        let batch_after_restart = vec![json!({
+            "inbound": "srv-s_vless",
+            "user": "alice",
+            "up": 1200,
+            "down": 1300
+        })];
+        let (d3, exc3) = CoreManager::apply_inbound_users_stats_deltas(
+            &mut servers,
+            &batch_after_restart,
+            &mut seen,
+        );
+        assert_eq!(d3, 2500);
+        assert_eq!(servers[0].clients[0].up, 2200);
+        assert_eq!(servers[0].clients[0].down, 3300);
+        assert_eq!(exc3, vec![("srv-s_vless".to_string(), "alice".to_string())]);
     }
 }

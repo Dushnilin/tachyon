@@ -3973,8 +3973,10 @@ function showServerClientsModal(sectionId) {
                 ? _('Quota exceeded')
                 : _('Disabled');
         const usedBytes = Number(cli.up || 0) + Number(cli.down || 0);
-        const quotaText =
-          Number(cli.total_limit_bytes || 0) > 0
+        const accountingSupported = cli.traffic_accounting_supported !== false;
+        const quotaText = !accountingSupported
+          ? 'N/A'
+          : Number(cli.total_limit_bytes || 0) > 0
             ? `${formatClientTrafficBytes(usedBytes)} / ${formatClientTrafficBytes(cli.total_limit_bytes)}`
             : formatClientTrafficBytes(usedBytes);
         const rawSubUrl = cli.sub_url
@@ -8926,6 +8928,129 @@ function showSubscriptionModal(section) {
       ]),
       qr,
       notice,
+      (() => {
+        const wanEnabled = E('input', { type: 'checkbox' });
+        wanEnabled.checked =
+          uci.get(UCI_PACKAGE, 'settings', 'server_sub_wan_enabled') === '1';
+        const wanDomain = E('input', {
+          class: 'cbi-input-text',
+          type: 'text',
+          placeholder: 'sub.example.com',
+          value:
+            uci.get(UCI_PACKAGE, 'settings', 'server_sub_wan_domain') ||
+            host.value ||
+            '',
+        });
+        const wanPort = E('input', {
+          class: 'cbi-input-text',
+          type: 'number',
+          min: 443,
+          max: 65535,
+          value:
+            uci.get(UCI_PACKAGE, 'settings', 'server_sub_wan_port') || '8449',
+        });
+        const wanCert = E('input', {
+          class: 'cbi-input-text',
+          type: 'text',
+          placeholder: '/etc/acme/example.com/fullchain.cer',
+          value: uci.get(UCI_PACKAGE, 'settings', 'server_sub_wan_cert') || '',
+        });
+        const wanKey = E('input', {
+          class: 'cbi-input-text',
+          type: 'text',
+          placeholder: '/etc/acme/example.com/example.com.key',
+          value: uci.get(UCI_PACKAGE, 'settings', 'server_sub_wan_key') || '',
+        });
+        const wanStatus = E(
+          'div',
+          { style: 'font-size:12px;margin:.5em 0;opacity:.9;' },
+          '',
+        );
+        const wanApplyBtn = E(
+          'button',
+          {
+            type: 'button',
+            class: 'cbi-button cbi-button-action',
+            click: async () => {
+              wanApplyBtn.disabled = true;
+              try {
+                const res = await callJsonApi(
+                  '/api/servers/sub-wan/apply',
+                  'POST',
+                  {
+                    enabled: wanEnabled.checked,
+                    domain: wanDomain.value.trim(),
+                    port: Number(wanPort.value) || 8449,
+                    cert_path: wanCert.value.trim(),
+                    key_path: wanKey.value.trim(),
+                  },
+                );
+                if (res && res.ok) {
+                  wanStatus.textContent = wanEnabled.checked
+                    ? `${_('Isolated WAN HTTPS subscription listener applied')}: ${res.sub_wan?.wan_url || ''}`
+                    : _('WAN HTTPS subscription listener disabled.');
+                } else {
+                  wanStatus.textContent =
+                    (res && res.error) || _('Preflight validation failed');
+                }
+              } catch (err) {
+                wanStatus.textContent = err?.message || String(err);
+              } finally {
+                wanApplyBtn.disabled = false;
+              }
+            },
+          },
+          _('Apply WAN HTTPS listener'),
+        );
+        void callJsonApi('/api/servers/sub-wan/status', 'GET')
+          .then((res) => {
+            if (!res || !res.sub_wan) return;
+            const sw = res.sub_wan;
+            wanEnabled.checked = Boolean(sw.enabled);
+            if (sw.domain) wanDomain.value = sw.domain;
+            if (sw.port) wanPort.value = String(sw.port);
+            if (sw.cert_path) wanCert.value = sw.cert_path;
+            if (sw.key_path) wanKey.value = sw.key_path;
+            if (Array.isArray(sw.issues) && sw.issues.length) {
+              wanStatus.textContent = `${_('Preflight')}: ${sw.issues.join('; ')}`;
+            } else if (sw.enabled) {
+              wanStatus.textContent = `${_('Active')}: ${sw.wan_url || ''}`;
+            } else {
+              wanStatus.textContent = _('Preflight OK (currently disabled)');
+            }
+          })
+          .catch(() => {});
+        return E(
+          'details',
+          {
+            style:
+              'margin-top:1em;padding:.75em;border:1px solid var(--border-color-medium,#3a3f4b);border-radius:8px;',
+          },
+          [
+            E(
+              'summary',
+              { style: 'cursor:pointer;font-weight:600;' },
+              _('OpenWrt WAN HTTPS Publication (isolated uHTTPd + fw4)'),
+            ),
+            E(
+              'p',
+              { style: 'font-size:12px;opacity:.85;margin:.5em 0;' },
+              _(
+                'Publishes ONLY /sub/<token> over HTTPS on a separate isolated uHTTPd listener and targeted fw4 port rule. Panel, API, and ubus remain blocked from WAN.',
+              ),
+            ),
+            field(_('Enable isolated WAN HTTPS publication'), wanEnabled),
+            E('div', { style: 'display:flex;gap:1em;flex-wrap:wrap;' }, [
+              field(_('External domain'), wanDomain),
+              field(_('HTTPS port'), wanPort),
+            ]),
+            field(_('TLS certificate path (PEM)'), wanCert),
+            field(_('TLS private key path (PEM)'), wanKey),
+            wanStatus,
+            wanApplyBtn,
+          ],
+        );
+      })(),
       E(
         'div',
         {

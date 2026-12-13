@@ -27464,6 +27464,27 @@ fn build_balancer_outbound(
         };
         obj.insert("multi_url_strategy".into(), json!(eff_strat));
     }
+    if !bal.expected_status_by_url.is_empty() {
+        let mut expected_obj = Map::new();
+        for (raw_url, codes) in &bal.expected_status_by_url {
+            let u = raw_url.trim();
+            if (u.starts_with("http://") || u.starts_with("https://")) && !codes.is_empty() {
+                let mut clean: Vec<u16> = codes
+                    .iter()
+                    .copied()
+                    .filter(|&c| (100..=599).contains(&c))
+                    .collect();
+                clean.sort_unstable();
+                clean.dedup();
+                if !clean.is_empty() {
+                    expected_obj.insert(u.to_string(), json!(clean));
+                }
+            }
+        }
+        if !expected_obj.is_empty() {
+            obj.insert("expected_status_by_url".into(), Value::Object(expected_obj));
+        }
+    }
     obj.insert(
         "interval".into(),
         json!(format!("{}s", bal.check_interval.max(15))),
@@ -27925,6 +27946,7 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                                 bal.testing_url.trim()
                             },
                             "health_urls": bal.health_urls,
+                            "expected_status_by_url": bal.expected_status_by_url,
                             "multi_url_strategy": bal.multi_url_strategy,
                             "active_check_interval": if bal.active_check_interval.trim().is_empty() {
                                 "5s"
@@ -27968,6 +27990,7 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                                 bal.testing_url.trim()
                             },
                             "testing_urls": bal.testing_urls,
+                            "expected_status_by_url": bal.expected_status_by_url,
                             "multi_url_strategy": bal.multi_url_strategy,
                             "interval": format!("{}s", bal.check_interval.max(15)),
                             "tolerance": bal.tolerance,
@@ -49324,6 +49347,10 @@ proxies:
                 "https://cp.cloudflare.com/generate_204".into(),
                 "https://www.gstatic.com/generate_204".into(),
             ],
+            expected_status_by_url: std::collections::BTreeMap::from([(
+                "https://cp.cloudflare.com/generate_204".to_string(),
+                vec![200, 204],
+            )]),
             multi_url_strategy: "best_case".into(),
             check_interval: 60,
             ..Default::default()
@@ -49357,6 +49384,10 @@ proxies:
             "compiled failover urltest must emit additional testing_urls: {bal_out}"
         );
         assert_eq!(bal_out["multi_url_strategy"], "best_case");
+        assert_eq!(
+            bal_out["expected_status_by_url"],
+            json!({"https://cp.cloudflare.com/generate_204": [200, 204]})
+        );
 
         let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&cfg);
         let v1_bal = v1["upstreams"]
@@ -49365,6 +49396,10 @@ proxies:
             .iter()
             .find(|u| u["type"] == "fallback")
             .expect("v1 fallback upstream");
+        assert_eq!(
+            v1_bal["expected_status_by_url"],
+            json!({"https://cp.cloudflare.com/generate_204": [200, 204]})
+        );
         assert_eq!(
             v1_bal["urls"],
             json!(["https://cp.cloudflare.com/generate_204"])

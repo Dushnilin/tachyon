@@ -5,6 +5,7 @@
 
 #![recursion_limit = "256"]
 
+mod adaptive_checkpoints;
 #[cfg(feature = "monitoring-full")]
 mod adaptive_probes;
 #[cfg(feature = "adguard-hosts")]
@@ -42,6 +43,8 @@ mod snapshots;
 mod store;
 #[cfg(feature = "stream")]
 mod stream_mgr;
+#[cfg(feature = "server-inbounds")]
+mod sub_wan;
 #[cfg(feature = "switch-history")]
 mod switch_history;
 mod sys_info;

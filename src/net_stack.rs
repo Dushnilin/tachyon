@@ -9281,6 +9281,56 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
         cmds.push(vec!["delete".into(), "firewall.tachyon_ts_panel".into()]);
     }
 
+    #[cfg(feature = "server-inbounds")]
+    {
+        let sub_wan_port = crate::sub_wan::effective_sub_wan_port(store);
+        let allow_sub_wan = store.settings.server_sub_wan_enabled
+            && store.settings.server_subscription_enabled
+            && crate::sub_wan::find_sub_wan_port_conflict(store, sub_wan_port).is_none();
+        if allow_sub_wan {
+            let port_str = sub_wan_port.to_string();
+            let sub_matches = existing
+                .get("tachyon_sub_wan")
+                .is_some_and(|(sec_type, opts)| {
+                    sec_type == "rule"
+                        && opts.get("target").map(String::as_str) == Some("ACCEPT")
+                        && opts.get("dest_port").map(String::as_str) == Some(port_str.as_str())
+                        && opts.get("proto").map(String::as_str) == Some("tcp")
+                        && opts.get("src").map(String::as_str) == Some("wan")
+                        && opts.get("enabled").map(String::as_str) == Some("1")
+                });
+            if !sub_matches {
+                cmds.push(vec!["set".into(), "firewall.tachyon_sub_wan=rule".into()]);
+                cmds.push(vec![
+                    "set".into(),
+                    "firewall.tachyon_sub_wan.name=Tachyon Subscriptions HTTPS".into(),
+                ]);
+                cmds.push(vec![
+                    "set".into(),
+                    "firewall.tachyon_sub_wan.src=wan".into(),
+                ]);
+                cmds.push(vec![
+                    "set".into(),
+                    format!("firewall.tachyon_sub_wan.dest_port={port_str}"),
+                ]);
+                cmds.push(vec![
+                    "set".into(),
+                    "firewall.tachyon_sub_wan.proto=tcp".into(),
+                ]);
+                cmds.push(vec![
+                    "set".into(),
+                    "firewall.tachyon_sub_wan.target=ACCEPT".into(),
+                ]);
+                cmds.push(vec![
+                    "set".into(),
+                    "firewall.tachyon_sub_wan.enabled=1".into(),
+                ]);
+            }
+        } else if existing.contains_key("tachyon_sub_wan") {
+            cmds.push(vec!["delete".into(), "firewall.tachyon_sub_wan".into()]);
+        }
+    }
+
     cmds
 }
 

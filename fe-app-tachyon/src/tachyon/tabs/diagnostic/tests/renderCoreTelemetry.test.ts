@@ -339,4 +339,20 @@ describe('renderCoreTelemetry localization', () => {
     expect(failoverText).toContain('Restore Primary');
     expect(failoverText).toContain('67 ms');
   });
+
+  it('shows N/A instead of 0 B when system_available_bytes is unavailable', () => {
+    const rendered = renderCoreTelemetry({
+      memory: {
+        rss_bytes: 16 * 1024 * 1024,
+        vm_bytes: 32 * 1024 * 1024,
+        system_available_bytes: 0,
+        total_ram_mb: 256,
+        pressure_level: 'normal',
+        under_pressure: false,
+      },
+    });
+    const text = collectAllText(rendered);
+    expect(text).toContain('Free RAM: N/A');
+    expect(text).not.toContain('Free RAM: 0 B');
+  });
 });

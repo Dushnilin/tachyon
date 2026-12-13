@@ -4,7 +4,7 @@
 //! configuration writes pass through `write_json_if_changed`, and all runtime telemetry rings/maps
 //! have strict capacity caps and automatic TTL eviction.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -358,6 +358,139 @@ pub fn sanitize_cache_path(raw: &str) -> String {
 
 fn default_sidebar_pos() -> String {
     "left".to_string()
+}
+
+fn default_sub_wan_port() -> u16 {
+    8449
+}
+
+fn default_adaptive_checkpoint_interval_secs() -> u64 {
+    1800
+}
+
+pub(crate) fn parse_expected_status_rule_line(raw: &str) -> Option<(String, Vec<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (url_part, codes_part) = trimmed.rsplit_once('=')?;
+    let url = url_part.trim();
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return None;
+    }
+    let mut codes: Vec<u16> = codes_part
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .filter_map(|tok| tok.trim().parse::<u16>().ok())
+        .filter(|&c| (100..=599).contains(&c))
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+    if codes.is_empty() {
+        return None;
+    }
+    Some((url.to_string(), codes))
+}
+
+pub(crate) fn parse_expected_status_by_url_list(items: &[String]) -> BTreeMap<String, Vec<u16>> {
+    let mut map = BTreeMap::new();
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.starts_with('{')
+            && let Ok(obj) = serde_json::from_str::<BTreeMap<String, Vec<u16>>>(trimmed)
+        {
+            for (u, mut codes) in obj {
+                let u_trim = u.trim();
+                if !u_trim.starts_with("http://") && !u_trim.starts_with("https://") {
+                    continue;
+                }
+                codes.retain(|&c| (100..=599).contains(&c));
+                codes.sort_unstable();
+                codes.dedup();
+                if !codes.is_empty() {
+                    map.insert(u_trim.to_string(), codes);
+                }
+            }
+            continue;
+        }
+        if let Some((u, codes)) = parse_expected_status_rule_line(trimmed) {
+            map.insert(u, codes);
+        }
+    }
+    map
+}
+
+pub(crate) fn format_expected_status_by_url_uci(map: &BTreeMap<String, Vec<u16>>) -> Vec<String> {
+    map.iter()
+        .filter(|(_, codes)| !codes.is_empty())
+        .map(|(url, codes)| {
+            let joined = codes
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{url}={joined}")
+        })
+        .collect()
+}
+
+fn deserialize_expected_status_by_url<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Vec<u16>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Value::deserialize(deserializer)?;
+    let mut out = BTreeMap::new();
+    match val {
+        Value::Object(obj) => {
+            for (k, v) in obj {
+                let url = k.trim();
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    continue;
+                }
+                let mut codes = Vec::new();
+                if let Some(arr) = v.as_array() {
+                    for item in arr {
+                        let parsed = item
+                            .as_u64()
+                            .and_then(|n| u16::try_from(n).ok())
+                            .or_else(|| item.as_str().and_then(|s| s.trim().parse::<u16>().ok()));
+                        if let Some(c) = parsed
+                            && (100..=599).contains(&c)
+                        {
+                            codes.push(c);
+                        }
+                    }
+                } else if let Some(s) = v.as_str() {
+                    for tok in s.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+                        if let Ok(c) = tok.trim().parse::<u16>()
+                            && (100..=599).contains(&c)
+                        {
+                            codes.push(c);
+                        }
+                    }
+                }
+                codes.sort_unstable();
+                codes.dedup();
+                if !codes.is_empty() {
+                    out.insert(url.to_string(), codes);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            let lines: Vec<String> = arr
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            out = parse_expected_status_by_url_list(&lines);
+        }
+        Value::String(s) => {
+            let lines: Vec<String> = s.lines().map(str::to_string).collect();
+            out = parse_expected_status_by_url_list(&lines);
+        }
+        _ => {}
+    }
+    Ok(out)
 }
 
 fn default_accent_theme() -> String {
@@ -1950,6 +2083,24 @@ pub struct GlobalSettings {
     #[serde(default)]
     pub server_subscription_port: u16,
 
+    #[serde(default)]
+    pub server_sub_wan_enabled: bool,
+    #[serde(default = "default_sub_wan_port")]
+    pub server_sub_wan_port: u16,
+    #[serde(default)]
+    pub server_sub_wan_domain: String,
+    #[serde(default)]
+    pub server_sub_wan_cert: String,
+    #[serde(default)]
+    pub server_sub_wan_key: String,
+
+    #[serde(default)]
+    pub adaptive_checkpoint_enabled: bool,
+    #[serde(default)]
+    pub adaptive_checkpoint_dir: String,
+    #[serde(default = "default_adaptive_checkpoint_interval_secs")]
+    pub adaptive_checkpoint_interval_secs: u64,
+
     #[serde(default = "default_true")]
     pub honeypot_enabled: bool,
     #[serde(default)]
@@ -2343,6 +2494,14 @@ impl Default for GlobalSettings {
             server_subscription_servers: Vec::new(),
             server_subscription_scheme: "https".to_string(),
             server_subscription_port: 0,
+            server_sub_wan_enabled: false,
+            server_sub_wan_port: default_sub_wan_port(),
+            server_sub_wan_domain: String::new(),
+            server_sub_wan_cert: String::new(),
+            server_sub_wan_key: String::new(),
+            adaptive_checkpoint_enabled: false,
+            adaptive_checkpoint_dir: String::new(),
+            adaptive_checkpoint_interval_secs: default_adaptive_checkpoint_interval_secs(),
             honeypot_enabled: true,
             decoy_mode: "none".to_string(),
             auto_heal_enabled: false,
@@ -3953,6 +4112,12 @@ pub struct BalancerConfig {
     pub testing_url: String,
     #[serde(default)]
     pub testing_urls: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_expected_status_by_url"
+    )]
+    pub expected_status_by_url: BTreeMap<String, Vec<u16>>,
     #[serde(default)]
     pub multi_url_strategy: String,
     /// Probe interval in seconds (default 180).
@@ -4080,6 +4245,7 @@ impl Default for BalancerConfig {
             mode: String::new(),
             testing_url: String::new(),
             testing_urls: Vec::new(),
+            expected_status_by_url: BTreeMap::new(),
             multi_url_strategy: String::new(),
             check_interval: 0,
             check_interval_jitter: 0,
@@ -7933,6 +8099,37 @@ impl RouterStoreData {
                     {
                         self.settings.server_subscription_port = v;
                     }
+                    if let Some(v) = b.opt("server_sub_wan_enabled") {
+                        self.settings.server_sub_wan_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("server_sub_wan_port")
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                    {
+                        self.settings.server_sub_wan_port = v;
+                    }
+                    if let Some(v) = b.opt("server_sub_wan_domain") {
+                        self.settings.server_sub_wan_domain = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("server_sub_wan_cert") {
+                        self.settings.server_sub_wan_cert = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("server_sub_wan_key") {
+                        self.settings.server_sub_wan_key = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("adaptive_checkpoint_enabled") {
+                        self.settings.adaptive_checkpoint_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("adaptive_checkpoint_dir") {
+                        self.settings.adaptive_checkpoint_dir = v.trim().to_string();
+                    }
+                    if let Some(v) = b
+                        .opt("adaptive_checkpoint_interval_secs")
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                    {
+                        self.settings.adaptive_checkpoint_interval_secs =
+                            crate::adaptive_checkpoints::effective_interval_secs(v);
+                    }
                     if let Some(v) = b.opt("agent_api_token") {
                         self.settings.agent_api_token = v.to_string();
                     }
@@ -10405,6 +10602,9 @@ impl RouterStoreData {
                     .unwrap_or("https://www.gstatic.com/generate_204")
                     .to_string(),
                 testing_urls: b.list("testing_urls"),
+                expected_status_by_url: parse_expected_status_by_url_list(
+                    &b.list("expected_status_by_url"),
+                ),
                 multi_url_strategy: b
                     .opt("multi_url_strategy")
                     .or_else(|| b.opt("url_aggregation"))
@@ -12045,6 +12245,10 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 json!(format!("{}%", bal.check_interval_jitter)),
             ));
         }
+        let expected_status_uci = format_expected_status_by_url_uci(&bal.expected_status_by_url);
+        if !expected_status_uci.is_empty() {
+            bal_extra.push(("expected_status_by_url", json!(expected_status_uci)));
+        }
         bal_extra.push((
             "detect_server_country",
             json!(format_detect_server_country_uci(
@@ -12065,6 +12269,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                     "check_interval_jitter",
                     "detect_server_country",
                     "detect_server_country_mode",
+                    "expected_status_by_url",
                 ],
                 &["section"],
                 existing_obj(&bal.id),
@@ -21408,6 +21613,61 @@ config settings 'settings'
         reimported.import_from_blocks_impl(&blocks, std::path::Path::new("/nonexistent"), false);
         assert_eq!(reimported.settings.server_subscription_mode, "selected");
         assert!(reimported.settings.server_subscription_servers.is_empty());
+    }
+
+    #[test]
+    fn test_expected_status_by_url_and_adaptive_checkpoint_uci_roundtrip() {
+        let mut store = RouterStoreData::default();
+        store.settings.adaptive_checkpoint_enabled = true;
+        store.settings.adaptive_checkpoint_dir = "/mnt/usb/tachyon-adaptive".to_string();
+        store.settings.adaptive_checkpoint_interval_secs = 900;
+        store.settings.server_sub_wan_enabled = true;
+        store.settings.server_sub_wan_port = 8450;
+        store.settings.server_sub_wan_domain = "sub.example.com".to_string();
+        store.balancers.push(BalancerConfig {
+            id: "bal_http_codes".into(),
+            enabled: true,
+            name: "HTTP Status Balancer".into(),
+            balancer_type: "priority".into(),
+            mode: "priority".into(),
+            testing_url: "https://www.gstatic.com/generate_204".into(),
+            health_urls: vec!["https://sentry.io".into()],
+            expected_status_by_url: BTreeMap::from([
+                ("https://sentry.io".to_string(), vec![200, 302]),
+                (
+                    "https://www.gstatic.com/generate_204".to_string(),
+                    vec![204],
+                ),
+            ]),
+            ..Default::default()
+        });
+
+        let synced = sync_store_to_json_sections(&store, None);
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(synced.as_object().expect("sections object"));
+        assert!(reimported.settings.adaptive_checkpoint_enabled);
+        assert_eq!(
+            reimported.settings.adaptive_checkpoint_dir,
+            "/mnt/usb/tachyon-adaptive"
+        );
+        assert_eq!(reimported.settings.adaptive_checkpoint_interval_secs, 900);
+        assert!(reimported.settings.server_sub_wan_enabled);
+        assert_eq!(reimported.settings.server_sub_wan_port, 8450);
+        assert_eq!(reimported.settings.server_sub_wan_domain, "sub.example.com");
+        let bal = reimported
+            .balancers
+            .iter()
+            .find(|b| b.id == "bal_http_codes")
+            .expect("reimported balancer");
+        assert_eq!(
+            bal.expected_status_by_url.get("https://sentry.io"),
+            Some(&vec![200, 302])
+        );
+        assert_eq!(
+            bal.expected_status_by_url
+                .get("https://www.gstatic.com/generate_204"),
+            Some(&vec![204])
+        );
     }
 
     #[test]
