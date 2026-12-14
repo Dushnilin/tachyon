@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildFaviconCandidateUrls,
   createSectionIconContent,
+  normalizeFaviconDomainInput,
 } from '../tabs/dashboard/partials/renderOverviewRow';
 
 function createMockElement(
@@ -94,22 +95,86 @@ describe('issues #759 and #726 UI regression fixes', () => {
     vi.restoreAllMocks();
   });
 
-  it('#759 builds multi-provider favicon candidate list for gosuslugi.ru and happy-decoder.cc', () => {
+  it('#759 builds multi-provider favicon candidate list prioritizing Yandex v2 before DuckDuckGo for gosuslugi.ru and happy-decoder.cc', () => {
     expect(buildFaviconCandidateUrls('gosuslugi.ru')).toEqual([
-      'https://icons.duckduckgo.com/ip3/gosuslugi.ru.ico',
+      'https://favicon.yandex.net/favicon/v2/https://gosuslugi.ru/?size=32',
       'https://gosuslugi.ru/favicon.ico',
-      'https://favicon.yandex.net/favicon/gosuslugi.ru',
       'https://www.google.com/s2/favicons?domain=gosuslugi.ru&sz=64',
+      'https://icons.duckduckgo.com/ip3/gosuslugi.ru.ico',
     ]);
     expect(buildFaviconCandidateUrls('https://happy-decoder.cc/path')).toEqual([
-      'https://icons.duckduckgo.com/ip3/happy-decoder.cc.ico',
+      'https://favicon.yandex.net/favicon/v2/https://happy-decoder.cc/?size=32',
       'https://happy-decoder.cc/favicon.ico',
-      'https://favicon.yandex.net/favicon/happy-decoder.cc',
       'https://www.google.com/s2/favicons?domain=happy-decoder.cc&sz=64',
+      'https://icons.duckduckgo.com/ip3/happy-decoder.cc.ico',
     ]);
   });
 
-  it('#759 advances favicon fallbacks on error and 1x1 placeholder loads before showing SVG fallback', () => {
+  it('#759 supports Cyrillic IDN domains via punycode normalization', () => {
+    expect(normalizeFaviconDomainInput('госуслуги.рф')).toBe(
+      'xn--c1aapkosapc.xn--p1ai',
+    );
+    expect(normalizeFaviconDomainInput('https://госуслуги.рф/lk')).toBe(
+      'xn--c1aapkosapc.xn--p1ai',
+    );
+    expect(buildFaviconCandidateUrls('госуслуги.рф')).toEqual([
+      'https://favicon.yandex.net/favicon/v2/https://xn--c1aapkosapc.xn--p1ai/?size=32',
+      'https://xn--c1aapkosapc.xn--p1ai/favicon.ico',
+      'https://www.google.com/s2/favicons?domain=xn--c1aapkosapc.xn--p1ai&sz=64',
+      'https://icons.duckduckgo.com/ip3/xn--c1aapkosapc.xn--p1ai.ico',
+    ]);
+  });
+
+  it('#759 supports public and private IP targets with optional ports and http scheme without leaking LAN IPs', () => {
+    expect(buildFaviconCandidateUrls('1.1.1.1')).toEqual([
+      'https://1.1.1.1/favicon.ico',
+      'http://1.1.1.1/favicon.ico',
+      'https://favicon.yandex.net/favicon/v2/https://1.1.1.1/?size=32',
+      'https://www.google.com/s2/favicons?domain=1.1.1.1&sz=64',
+    ]);
+    expect(buildFaviconCandidateUrls('192.168.1.1')).toEqual([
+      'https://192.168.1.1/favicon.ico',
+      'http://192.168.1.1/favicon.ico',
+      'https://192.168.1.1/favicon.png',
+      'http://192.168.1.1/favicon.png',
+    ]);
+    expect(buildFaviconCandidateUrls('192.168.1.1:8080')).toEqual([
+      'https://192.168.1.1:8080/favicon.ico',
+      'http://192.168.1.1:8080/favicon.ico',
+      'https://192.168.1.1:8080/favicon.png',
+      'http://192.168.1.1:8080/favicon.png',
+    ]);
+    expect(normalizeFaviconDomainInput('http://192.168.1.1:8096/web')).toBe(
+      'http://192.168.1.1:8096',
+    );
+    expect(buildFaviconCandidateUrls('http://192.168.1.1:8096/web')).toEqual([
+      'http://192.168.1.1:8096/favicon.ico',
+      'http://192.168.1.1:8096/favicon.png',
+      'https://192.168.1.1:8096/favicon.ico',
+    ]);
+
+    const ipRoot = createSectionIconContent(
+      { code: 'lan', sectionName: 'lan' } as any,
+      { iconNodes: [createMockElement('path') as any] },
+      'http://192.168.1.1/admin',
+    ) as any;
+    expect(ipRoot.children[0].getAttribute('src')).toBe(
+      'http://192.168.1.1/favicon.ico',
+    );
+  });
+
+  it('#759 rejects unsafe schemes, credentials, and invalid inputs', () => {
+    expect(normalizeFaviconDomainInput('javascript:alert(1)')).toBe('');
+    expect(buildFaviconCandidateUrls('javascript:alert(1)')).toEqual([]);
+    expect(normalizeFaviconDomainInput('data:image/png;base64,AA')).toBe('');
+    expect(buildFaviconCandidateUrls('data:image/png;base64,AA')).toEqual([]);
+    expect(normalizeFaviconDomainInput('user:pass@example.com')).toBe('');
+    expect(buildFaviconCandidateUrls('user:pass@example.com')).toEqual([]);
+    expect(normalizeFaviconDomainInput('svg')).toBe('svg');
+    expect(buildFaviconCandidateUrls('svg')).toEqual([]);
+  });
+
+  it('#759 advances favicon fallbacks on 1x1 placeholder loads and errors before showing SVG fallback', () => {
     const root = createSectionIconContent(
       { code: 'gov', sectionName: 'gov' } as any,
       { iconNodes: [createMockElement('path') as any] },
@@ -119,26 +184,26 @@ describe('issues #759 and #726 UI regression fixes', () => {
     const imgEl = root.children[0];
     const svgEl = root.children[1];
     expect(imgEl.getAttribute('src')).toBe(
-      'https://icons.duckduckgo.com/ip3/gosuslugi.ru.ico',
+      'https://favicon.yandex.net/favicon/v2/https://gosuslugi.ru/?size=32',
     );
     expect(svgEl.style.display).toBe('none');
 
-    // 1st fallback via HTTP 404/error
-    imgEl.dispatchEvent('error');
-    expect(imgEl.getAttribute('src')).toBe('https://gosuslugi.ru/favicon.ico');
-
-    // 2nd fallback via error -> yandex
-    imgEl.dispatchEvent('error');
-    expect(imgEl.getAttribute('src')).toBe(
-      'https://favicon.yandex.net/favicon/gosuslugi.ru',
-    );
-
-    // 3rd fallback via 1x1 transparent PNG response from yandex -> google
+    // 1st fallback via 1x1 transparent PNG response from yandex v2 -> direct favicon.ico
     imgEl.naturalWidth = 1;
     imgEl.naturalHeight = 1;
     imgEl.dispatchEvent('load');
+    expect(imgEl.getAttribute('src')).toBe('https://gosuslugi.ru/favicon.ico');
+
+    // 2nd fallback via error -> google
+    imgEl.dispatchEvent('error');
     expect(imgEl.getAttribute('src')).toBe(
       'https://www.google.com/s2/favicons?domain=gosuslugi.ru&sz=64',
+    );
+
+    // 3rd fallback via error -> duckduckgo
+    imgEl.dispatchEvent('error');
+    expect(imgEl.getAttribute('src')).toBe(
+      'https://icons.duckduckgo.com/ip3/gosuslugi.ru.ico',
     );
 
     // Final error hides img and exposes SVG icon

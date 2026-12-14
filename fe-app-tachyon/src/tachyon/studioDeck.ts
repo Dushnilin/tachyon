@@ -47,6 +47,7 @@ const STUDIO_MULTI_USER_SERVER_PROTOCOLS = new Set([
 ]);
 import {
   buildFaviconCandidateUrls,
+  normalizeFaviconDomainInput,
   openSectionIconPickerModal,
   renderServiceVectorSvg,
   renderSectionCustomPrefixBadge,
@@ -842,10 +843,9 @@ function resolveSectionTelemetry(sid: string): {
   if (!customIconDomain) {
     customIconDomain = String(raw.icon_domain || '').trim();
   }
-  const forceDefaultSvg =
-    customIconDomain.toLowerCase() === 'svg' ||
-    customIconDomain.toLowerCase() === 'none';
-  let faviconDomain = forceDefaultSvg ? '' : customIconDomain;
+  const normalizedCustomIcon = normalizeFaviconDomainInput(customIconDomain);
+  const forceDefaultSvg = normalizedCustomIcon === 'svg';
+  let faviconDomain = forceDefaultSvg ? '' : normalizedCustomIcon;
 
   if (keyLower.includes('youtube') || keyLower.includes('yt')) {
     if (!faviconDomain && !forceDefaultSvg) faviconDomain = 'youtube.com';
@@ -4743,10 +4743,21 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
         : null;
       const createFaviconElement = (domain: string): Element => {
         const urls = buildFaviconCandidateUrls(domain);
-        if (!urls.length) return renderSectionFallbackIcon();
+        const toSafeFaviconUrl = (rawUrl: string): string | null => {
+          try {
+            const parsed = new URL(rawUrl);
+            return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+              ? parsed.href
+              : null;
+          } catch {
+            return null;
+          }
+        };
+        const initialSrc = urls.length ? toSafeFaviconUrl(urls[0]) : null;
+        if (!initialSrc) return renderSectionFallbackIcon();
         let urlIndex = 0;
         const imgEl = E('img', {
-          src: urls[0],
+          src: initialSrc,
           alt: '',
           loading: 'lazy',
           referrerPolicy: 'no-referrer',
@@ -4754,8 +4765,10 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
         } as any) as HTMLImageElement;
         const tryNextUrl = () => {
           urlIndex += 1;
-          if (urlIndex < urls.length) {
-            imgEl.setAttribute('src', urls[urlIndex]);
+          const nextSrc =
+            urlIndex < urls.length ? toSafeFaviconUrl(urls[urlIndex]) : null;
+          if (nextSrc) {
+            imgEl.setAttribute('src', nextSrc);
           } else if (imgEl.parentElement) {
             imgEl.parentElement.replaceChildren(renderSectionFallbackIcon());
           }

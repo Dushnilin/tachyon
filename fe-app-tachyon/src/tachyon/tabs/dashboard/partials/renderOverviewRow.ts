@@ -1663,33 +1663,241 @@ function toStringArray(val: unknown): string[] {
 const SAFE_FAVICON_DOMAIN_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
-function normalizeFaviconDomainInput(raw: string): string {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return '';
-  if (trimmed.toLowerCase() === 'svg' || trimmed.toLowerCase() === 'none') {
-    return 'svg';
+function isValidIpv4Host(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  for (let i = 1; i <= 4; i++) {
+    const part = m[i];
+    if (part.length > 1 && part.startsWith('0')) return false;
+    if (Number(part) > 255) return false;
   }
-  const host = trimmed
-    .replace(/^https?:\/\//i, '')
-    .split(/[/?#:]/)[0]
-    .trim()
-    .toLowerCase();
-  if (renderServiceVectorSvg(host) !== null) return host;
-  if (!SAFE_FAVICON_DOMAIN_RE.test(host)) return '';
-  return host;
+  return true;
+}
+
+function isValidIpv6Host(host: string): boolean {
+  return (
+    host.startsWith('[') &&
+    host.endsWith(']') &&
+    host.includes(':') &&
+    /^[0-9a-f:.[\]]+$/i.test(host)
+  );
+}
+
+function isPrivateOrLocalHost(host: string): boolean {
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home.arpa') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (isValidIpv4Host(host)) {
+    const [a, b] = host.split('.').map(Number);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (isValidIpv6Host(host)) {
+    const lc = host.toLowerCase();
+    return (
+      lc === '[::1]' ||
+      lc === '[::]' ||
+      /^\[fe[89ab][0-9a-f]:/.test(lc) ||
+      /^\[f[cd][0-9a-f]{2}:/.test(lc)
+    );
+  }
+  return false;
+}
+
+type FaviconTarget =
+  | { kind: 'svg' }
+  | {
+      kind: 'target';
+      normalized: string;
+      host: string;
+      port: string;
+      explicitScheme: 'http:' | 'https:' | null;
+      isIp: boolean;
+      isPrivate: boolean;
+    };
+
+function parseFaviconTarget(raw: string): FaviconTarget | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  if (trimmed.toLowerCase() === 'svg' || trimmed.toLowerCase() === 'none') {
+    return { kind: 'svg' };
+  }
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 32 || code === 127) return null;
+  }
+  if (trimmed.includes('@')) return null;
+
+  let explicitScheme: 'http:' | 'https:' | null = null;
+  let toParse = trimmed;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    if (/^https:\/\//i.test(trimmed)) {
+      explicitScheme = 'https:';
+    } else if (/^http:\/\//i.test(trimmed)) {
+      explicitScheme = 'http:';
+    } else {
+      return null;
+    }
+  } else {
+    const colonIdx = trimmed.indexOf(':');
+    if (
+      colonIdx >= 0 &&
+      !trimmed.startsWith('[') &&
+      !/^\d+(?:[/?#]|$)/.test(trimmed.slice(colonIdx + 1))
+    ) {
+      return null;
+    }
+    toParse = `https://${trimmed.replace(/^\*\./, '')}`;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(toParse);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) return null;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+
+  const host = parsed.hostname.replace(/\.+$/, '').toLowerCase();
+  const port = parsed.port;
+  if (port) {
+    const pNum = Number(port);
+    if (!Number.isInteger(pNum) || pNum < 1 || pNum > 65535) return null;
+  }
+
+  if (
+    !port &&
+    explicitScheme !== 'http:' &&
+    renderServiceVectorSvg(host) !== null
+  ) {
+    return {
+      kind: 'target',
+      normalized: host,
+      host,
+      port: '',
+      explicitScheme,
+      isIp: false,
+      isPrivate: false,
+    };
+  }
+
+  const rawAuthority = (
+    explicitScheme
+      ? trimmed.slice(explicitScheme.length + 2)
+      : trimmed.replace(/^\*\./, '')
+  ).split(/[/?#]/)[0];
+  if (
+    !rawAuthority.includes('.') &&
+    !rawAuthority.includes(':') &&
+    host !== 'localhost'
+  ) {
+    return null;
+  }
+
+  const isIp = isValidIpv4Host(host) || isValidIpv6Host(host);
+  const isDomain =
+    !isIp && (SAFE_FAVICON_DOMAIN_RE.test(host) || host === 'localhost');
+  if (!isIp && !isDomain) return null;
+
+  const isPrivate = isPrivateOrLocalHost(host);
+  const hostPort = port ? `${host}:${port}` : host;
+  const normalized =
+    explicitScheme === 'http:' && (isIp || isPrivate || port)
+      ? `http://${hostPort}`
+      : hostPort;
+
+  return {
+    kind: 'target',
+    normalized,
+    host,
+    port,
+    explicitScheme,
+    isIp,
+    isPrivate,
+  };
+}
+
+export function normalizeFaviconDomainInput(raw: string): string {
+  const target = parseFaviconTarget(raw);
+  if (!target) return '';
+  if (target.kind === 'svg') return 'svg';
+  return target.normalized;
 }
 
 export function buildFaviconCandidateUrls(domainOrUrl: string): string[] {
-  const norm = normalizeFaviconDomainInput(domainOrUrl);
-  if (!norm || norm === 'svg' || !SAFE_FAVICON_DOMAIN_RE.test(norm)) return [];
-  if (renderServiceVectorSvg(norm) !== null) return [];
-  const encoded = encodeURIComponent(norm);
-  return [
-    `https://icons.duckduckgo.com/ip3/${encoded}.ico`,
-    `https://${encoded}/favicon.ico`,
-    `https://favicon.yandex.net/favicon/${encoded}`,
-    `https://www.google.com/s2/favicons?domain=${encoded}&sz=64`,
-  ];
+  const target = parseFaviconTarget(domainOrUrl);
+  if (!target || target.kind !== 'target') return [];
+  if (
+    !target.port &&
+    !target.isIp &&
+    renderServiceVectorSvg(target.host) !== null
+  ) {
+    return [];
+  }
+
+  const urls: string[] = [];
+  const pushUnique = (u: string) => {
+    if (!urls.includes(u)) urls.push(u);
+  };
+
+  const hostPort = target.port ? `${target.host}:${target.port}` : target.host;
+  const encodedHost = encodeURIComponent(target.host);
+
+  if (target.isPrivate || target.port || target.explicitScheme === 'http:') {
+    if (target.explicitScheme === 'http:') {
+      pushUnique(`http://${hostPort}/favicon.ico`);
+      pushUnique(`http://${hostPort}/favicon.png`);
+      pushUnique(`https://${hostPort}/favicon.ico`);
+    } else {
+      pushUnique(`https://${hostPort}/favicon.ico`);
+      pushUnique(`http://${hostPort}/favicon.ico`);
+      pushUnique(`https://${hostPort}/favicon.png`);
+      pushUnique(`http://${hostPort}/favicon.png`);
+    }
+    if (!target.isPrivate && !target.port) {
+      pushUnique(
+        `https://favicon.yandex.net/favicon/v2/https://${encodedHost}/?size=32`,
+      );
+      pushUnique(
+        `https://www.google.com/s2/favicons?domain=${encodedHost}&sz=64`,
+      );
+    }
+    return urls;
+  }
+
+  if (target.isIp) {
+    pushUnique(`https://${target.host}/favicon.ico`);
+    pushUnique(`http://${target.host}/favicon.ico`);
+    pushUnique(
+      `https://favicon.yandex.net/favicon/v2/https://${encodedHost}/?size=32`,
+    );
+    pushUnique(
+      `https://www.google.com/s2/favicons?domain=${encodedHost}&sz=64`,
+    );
+    return urls;
+  }
+
+  // Yandex v2 returns real 32x32 PNGs and a 1x1 PNG stub on missing domains,
+  // whereas DuckDuckGo returns HTTP 404 with a valid 48x48 placeholder PNG that
+  // triggers `load` instead of `error` and halts fallback progression.
+  pushUnique(
+    `https://favicon.yandex.net/favicon/v2/https://${encodedHost}/?size=32`,
+  );
+  pushUnique(`https://${encodedHost}/favicon.ico`);
+  pushUnique(`https://www.google.com/s2/favicons?domain=${encodedHost}&sz=64`);
+  pushUnique(`https://icons.duckduckgo.com/ip3/${encodedHost}.ico`);
+  return urls;
 }
 
 export function resolveSectionFaviconDomain(
@@ -1783,11 +1991,7 @@ export function resolveSectionFaviconDomain(
 
       for (const d of condDomains) {
         const cleanDom = normalizeFaviconDomainInput(d.replace(/^\*\./, ''));
-        if (
-          cleanDom &&
-          cleanDom !== 'svg' &&
-          /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanDom)
-        ) {
+        if (cleanDom && cleanDom !== 'svg') {
           return cleanDom;
         }
       }
@@ -1872,15 +2076,17 @@ export function createSectionIconContent(
   }
 
   let urlIndex = 0;
-  const toSafeHttpsUrl = (rawUrl: string): string | null => {
+  const toSafeFaviconUrl = (rawUrl: string): string | null => {
     try {
       const parsed = new URL(rawUrl);
-      return parsed.protocol === 'https:' ? parsed.href : null;
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+        ? parsed.href
+        : null;
     } catch {
       return null;
     }
   };
-  const initialSrc = toSafeHttpsUrl(urls[0]);
+  const initialSrc = toSafeFaviconUrl(urls[0]);
   if (!initialSrc) {
     return E('span', { class: 'tachyon-routing-row__icon-inner' }, [
       svgFallback,
@@ -1897,7 +2103,7 @@ export function createSectionIconContent(
   const tryNextUrl = () => {
     urlIndex += 1;
     const nextSrc =
-      urlIndex < urls.length ? toSafeHttpsUrl(urls[urlIndex]) : null;
+      urlIndex < urls.length ? toSafeFaviconUrl(urls[urlIndex]) : null;
     if (nextSrc) {
       imgEl.setAttribute('src', nextSrc);
     } else {
