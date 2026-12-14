@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 19:27+0300\n"
-"PO-Revision-Date: 2026-12-14 19:27+0300\n"
+"POT-Creation-Date: 2026-12-14 20:01+0300\n"
+"PO-Revision-Date: 2026-12-14 20:01+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -132,7 +132,7 @@ msgstr ""
 msgid "-- Select rule section for manual apply --"
 msgstr ""
 
-#: src/views/outbounds.ts:12046
+#: src/views/outbounds.ts:12044
 msgid "-- Select section --"
 msgstr ""
 
@@ -1944,8 +1944,8 @@ msgstr ""
 msgid "Automatic (Priority Failover when mixing connections / DPI + VPN)"
 msgstr ""
 
-#: src/views/outbounds.ts:12089
-#: src/views/outbounds.ts:12093
+#: src/views/outbounds.ts:12087
+#: src/views/outbounds.ts:12091
 msgid "Automatic (default)"
 msgstr ""
 
@@ -2332,7 +2332,7 @@ msgstr ""
 msgid "Bind Strategy to LAN Devices"
 msgstr ""
 
-#: src/views/outbounds.ts:12129
+#: src/views/outbounds.ts:12127
 msgid "Bind individual servers inside this subscription or share-link pool to specific network interfaces (format: ServerName=interface, e.g. NL-1=eth1 or DE=wg0). Overrides the default connection interface for matching nodes."
 msgstr ""
 
@@ -2738,7 +2738,7 @@ msgstr ""
 msgid "Cannot apply"
 msgstr ""
 
-#: src/views/outbounds.ts:12070
+#: src/views/outbounds.ts:12068
 msgid "Cannot chain an outbound through a section that uses this outbound (detour cycle)."
 msgstr ""
 
@@ -5275,7 +5275,7 @@ msgstr ""
 msgid "Detects and drops STUN/TURN packets in nftables to prevent real IP leaks via WebRTC."
 msgstr ""
 
-#: src/views/outbounds.ts:12035
+#: src/views/outbounds.ts:12033
 msgid "Detour Target Section"
 msgstr ""
 
@@ -12741,7 +12741,7 @@ msgstr ""
 msgid "Optional when WAN DNS is enabled"
 msgstr ""
 
-#: src/views/outbounds.ts:12083
+#: src/views/outbounds.ts:12081
 msgid "Optional: bind this connection to a specific network interface (e.g. eth1, wan2, wg0). Leave empty for automatic routing."
 msgstr ""
 
@@ -12829,7 +12829,7 @@ msgstr ""
 msgid "Out-of-window TCP Sequence (badseq)"
 msgstr ""
 
-#: src/views/outbounds.ts:12082
+#: src/views/outbounds.ts:12080
 msgid "Outbound Interface (bind_interface)"
 msgstr ""
 
@@ -13257,7 +13257,7 @@ msgstr ""
 msgid "Per-Rule UDP Timeout"
 msgstr ""
 
-#: src/views/outbounds.ts:12128
+#: src/views/outbounds.ts:12126
 msgid "Per-Server Outbound Interface Overrides"
 msgstr ""
 
@@ -16318,7 +16318,7 @@ msgstr ""
 msgid "Select the protocol for your router inbound server. Encryption keys, UUIDs, and certificates will be generated automatically."
 msgstr ""
 
-#: src/views/outbounds.ts:12036
+#: src/views/outbounds.ts:12034
 msgid "Select the routing Section through which this connection will establish its upstream tunnel."
 msgstr ""
 
