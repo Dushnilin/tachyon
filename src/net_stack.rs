@@ -211,6 +211,149 @@ fn selective_tproxy_base_eligible(store: &RouterStoreData) -> bool {
     })
 }
 
+/// Parse configured `p2p_ports` into deduplicated `(tcp_tokens, udp_tokens)` in nftables
+/// syntax (`"51413"`, `"50000-50250"`) when BitTorrent / P2P traffic is configured for direct
+/// bypass (`bittorrent_policy != "block"` and (`isolate_p2p` or `bittorrent_policy == "direct"`)).
+pub(crate) fn parse_p2p_bypass_ports(store: &RouterStoreData) -> (Vec<String>, Vec<String>) {
+    let bt_policy = store.settings.bittorrent_policy.trim().to_ascii_lowercase();
+    if bt_policy == "block" || (!store.settings.isolate_p2p && bt_policy != "direct") {
+        return (Vec::new(), Vec::new());
+    }
+    let raw = store.settings.p2p_ports.trim();
+    if raw.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let parse_port_or_range = |spec: &str| -> Option<String> {
+        let s = spec.trim();
+        if let Some((a, b)) = s.split_once('-').or_else(|| s.split_once(':')) {
+            let start = a.trim().parse::<u16>().ok()?;
+            let end = b.trim().parse::<u16>().ok()?;
+            if start == 0 || end == 0 || start > end {
+                return None;
+            }
+            if start == end {
+                Some(start.to_string())
+            } else {
+                Some(format!("{start}-{end}"))
+            }
+        } else {
+            let p = s.parse::<u16>().ok()?;
+            (p > 0).then(|| p.to_string())
+        }
+    };
+    let mut tcp = Vec::new();
+    let mut udp = Vec::new();
+    for tok in raw
+        .split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (want_tcp, want_udp, spec) = if let Some(rest) = tok
+            .strip_prefix("tcp:")
+            .or_else(|| tok.strip_prefix("TCP:"))
+        {
+            (true, false, rest)
+        } else if let Some(rest) = tok
+            .strip_prefix("udp:")
+            .or_else(|| tok.strip_prefix("UDP:"))
+        {
+            (false, true, rest)
+        } else {
+            (true, true, tok)
+        };
+        let Some(norm) = parse_port_or_range(spec) else {
+            continue;
+        };
+        if want_tcp && !tcp.contains(&norm) {
+            tcp.push(norm.clone());
+        }
+        if want_udp && !udp.contains(&norm) {
+            udp.push(norm);
+        }
+    }
+    (tcp, udp)
+}
+
+fn append_p2p_port_bypass_returns(
+    out: &mut String,
+    store: &RouterStoreData,
+    ipv6_active: bool,
+    fakeip_v4: &str,
+    fakeip_v6: &str,
+) {
+    let (tcp_ports, udp_ports) = parse_p2p_bypass_ports(store);
+    if tcp_ports.is_empty() && udp_ports.is_empty() {
+        return;
+    }
+    for (proto, ports) in [("tcp", tcp_ports), ("udp", udp_ports)] {
+        if ports.is_empty() {
+            continue;
+        }
+        let expr = if ports.len() == 1 && !ports[0].contains('-') {
+            ports[0].clone()
+        } else {
+            format!("{{ {} }}", ports.join(", "))
+        };
+        if store.settings.fakeip_enabled {
+            let _ = writeln!(
+                out,
+                "        ip daddr != {fakeip_v4} {proto} dport {expr} return comment \"tachyon-p2p-ports-bypass\""
+            );
+            if ipv6_active {
+                let _ = writeln!(
+                    out,
+                    "        ip6 daddr != {fakeip_v6} {proto} dport {expr} return comment \"tachyon-p2p-ports-bypass\""
+                );
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "        {proto} dport {expr} return comment \"tachyon-p2p-ports-bypass\""
+            );
+        }
+    }
+}
+
+/// Explain why `selective_tproxy: true` fell back to full interception, if applicable.
+pub(crate) fn selective_tproxy_fallback_reason(
+    store: &RouterStoreData,
+    ipv6_active: bool,
+) -> Option<String> {
+    if !store.settings.selective_tproxy
+        || !matches!(store.settings.proxy_mode.as_str(), "tproxy" | "ebpf")
+    {
+        return None;
+    }
+    if !store.settings.fakeip_enabled {
+        return Some("fakeip_disabled".to_string());
+    }
+    if crate::config_gen::effective_routing_strategy(store).eq_ignore_ascii_case("full_tunnel") {
+        return Some("routing_strategy=full_tunnel".to_string());
+    }
+    if let Some(sec) = store.sections.iter().find(|sec| {
+        sec.enabled
+            && sec.match_all
+            && !matches!(
+                sec.action.trim().to_ascii_lowercase().as_str(),
+                "direct" | "bypass" | "hosts"
+            )
+            && !matches!(
+                sec.connection_type.trim().to_ascii_lowercase().as_str(),
+                "direct" | "bypass" | "hosts"
+            )
+    }) {
+        return Some(format!("section '{}' has match_all=true", sec.id));
+    }
+    let targets = collect_selective_tproxy_targets_with_ipv6(store, ipv6_active);
+    if targets.has_unresolved_ip_targets {
+        return Some(
+            "unresolved_ip_targets (geoip/asn or uncached/binary .srs/over-budget IP ruleset)"
+                .to_string(),
+        );
+    }
+    None
+}
+
 /// True when selective TProxy bypass is active: only FakeIP destinations, embedded Tailscale,
 /// explicit routed subnets, `fully_routed_ips`/MACs, and optional `smart_detect` `plus`-mode
 /// `tcp dport { 80, 443 }` enter TProxy `:1602`; direct WAN connections (including UDP and
@@ -3543,6 +3686,14 @@ fn compile_nftables_ruleset_full_with_opts(
     } else {
         None
     };
+    if selective_targets.is_none()
+        && let Some(reason) = selective_tproxy_fallback_reason(store, ipv6_active)
+    {
+        let _ = writeln!(
+            out,
+            "    # selective_tproxy fallback to full mode: {reason}"
+        );
+    }
     const INLINE_DST_LIMIT: usize = 8;
     if let Some(ref targets) = selective_targets {
         if targets.dst_v4.len() > INLINE_DST_LIMIT {
@@ -3795,6 +3946,7 @@ fn compile_nftables_ruleset_full_with_opts(
             ports.join(", ")
         );
     }
+    append_p2p_port_bypass_returns(&mut out, store, ipv6_active, fakeip_v4, fakeip_v6);
 
     let (direct_dst_v4, direct_dst_v6) = collect_direct_bypass_dst_cidrs(store, ipv6_active);
     if !direct_dst_v4.is_empty() {
@@ -4273,6 +4425,7 @@ fn append_router_mangle_output_chain(out: &mut String, ctx: RouterMangleOutputCt
             ports.join(", ")
         );
     }
+    append_p2p_port_bypass_returns(out, store, ctx.ipv6_active, ctx.fakeip_v4, ctx.fakeip_v6);
     if store.settings.torrserver_direct_enabled
         && let Some((level, ref cgroup_rel)) = ctx.opts.torrserver_cgroup
     {
@@ -4797,6 +4950,7 @@ fn compile_tun_guard_ruleset_full_with_opts(
                 ports.join(", ")
             );
         }
+        append_p2p_port_bypass_returns(&mut out, store, ipv6_active, fakeip_v4, fakeip_v6);
         let _ = writeln!(out, "        ip daddr @localv4 return");
         if need_localv6 {
             let _ = writeln!(
@@ -9240,12 +9394,115 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
                 "firewall.tachyon_lan_tun.dest=tachyon".into(),
             ]);
         }
+
+        // Also forward any extra OpenWrt firewall zones matching `source_network_interfaces`
+        // (e.g. WireGuard `wg0` / guest bridges) into the `tachyon` TUN zone so packets from
+        // those interfaces are not dropped by fw4 before reaching `tun0`.
+        let mut desired_extra_tun_fwds: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        if !store.settings.source_network_interfaces.is_empty() {
+            let src_ifaces_lc: Vec<String> = store
+                .settings
+                .source_network_interfaces
+                .iter()
+                .filter_map(|raw| sanitize_iface_pattern(raw))
+                .map(|s| s.to_ascii_lowercase())
+                .filter(|s| s != "lo" && s != "br-lan" && s != "lan")
+                .collect();
+            if !src_ifaces_lc.is_empty() {
+                let mut zkeys: Vec<&String> = existing.keys().collect();
+                zkeys.sort();
+                for key in zkeys {
+                    let (sec_type, opts) = &existing[key];
+                    if sec_type != "zone" {
+                        continue;
+                    }
+                    let zname = opts.get("name").map(String::as_str).unwrap_or("").trim();
+                    if zname.is_empty()
+                        || zname.eq_ignore_ascii_case("lan")
+                        || zname.eq_ignore_ascii_case("wan")
+                        || zname.eq_ignore_ascii_case("tachyon")
+                    {
+                        continue;
+                    }
+                    let zone_matches_src = opts
+                        .get("network")
+                        .into_iter()
+                        .chain(opts.get("device"))
+                        .flat_map(|v| v.split_whitespace())
+                        .any(|tok| {
+                            let t = tok.to_ascii_lowercase();
+                            src_ifaces_lc.iter().any(|pat| {
+                                if let Some(prefix) = pat.strip_suffix('*') {
+                                    t.starts_with(prefix)
+                                } else {
+                                    t == *pat || t.strip_prefix("br-") == Some(pat.as_str())
+                                }
+                            })
+                        });
+                    if zone_matches_src {
+                        let safe_id: String = zname
+                            .chars()
+                            .map(|c| {
+                                if c.is_ascii_alphanumeric() {
+                                    c.to_ascii_lowercase()
+                                } else {
+                                    '_'
+                                }
+                            })
+                            .collect();
+                        let fwd_key = format!("tachyon_src_{safe_id}_tun");
+                        desired_extra_tun_fwds.insert(fwd_key, zname.to_string());
+                    }
+                }
+            }
+        }
+        for (fwd_key, zname) in &desired_extra_tun_fwds {
+            let extra_matches = existing.get(fwd_key).is_some_and(|(sec_type, opts)| {
+                sec_type == "forwarding"
+                    && opts.get("src").map(String::as_str) == Some(zname.as_str())
+                    && opts.get("dest").map(String::as_str) == Some("tachyon")
+            });
+            if !extra_matches {
+                cmds.push(vec!["set".into(), format!("firewall.{fwd_key}=forwarding")]);
+                cmds.push(vec![
+                    "set".into(),
+                    format!("firewall.{fwd_key}.src={zname}"),
+                ]);
+                cmds.push(vec![
+                    "set".into(),
+                    format!("firewall.{fwd_key}.dest=tachyon"),
+                ]);
+            }
+        }
+        let mut stale_src_tun_keys: Vec<String> = existing
+            .keys()
+            .filter(|k| {
+                k.starts_with("tachyon_src_")
+                    && k.ends_with("_tun")
+                    && !desired_extra_tun_fwds.contains_key(*k)
+            })
+            .cloned()
+            .collect();
+        stale_src_tun_keys.sort();
+        for stale in stale_src_tun_keys {
+            cmds.push(vec!["delete".into(), format!("firewall.{stale}")]);
+        }
     } else {
         if existing.contains_key("tachyon_tun") {
             cmds.push(vec!["delete".into(), "firewall.tachyon_tun".into()]);
         }
         if existing.contains_key("tachyon_lan_tun") {
             cmds.push(vec!["delete".into(), "firewall.tachyon_lan_tun".into()]);
+        }
+        let mut stale_src_tun_keys: Vec<String> = existing
+            .keys()
+            .filter(|k| k.starts_with("tachyon_src_") && k.ends_with("_tun"))
+            .cloned()
+            .collect();
+        stale_src_tun_keys.sort();
+        for stale in stale_src_tun_keys {
+            cmds.push(vec!["delete".into(), format!("firewall.{stale}")]);
         }
     }
 
@@ -16477,5 +16734,95 @@ fc000000000000000000000000000001 05 40 00 80   br-lan
         assert_eq!(count_for("10.200.1.88/32")[0]["action"], "proxy");
         assert_eq!(count_for("10.200.1.99/32").len(), 1);
         assert_eq!(count_for("10.200.1.99/32")[0]["action"], "proxy");
+    }
+
+    #[test]
+    fn p2p_ports_bypass_in_nftables_respects_fakeip_and_block_policy() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.fakeip_enabled = true;
+        store.settings.isolate_p2p = true;
+        store.settings.bittorrent_policy = "direct".into();
+        store.settings.p2p_ports = "tcp:51413,udp:51413,tcp:50000-50250,udp:50000-50250".into();
+
+        let nft = compile_nftables_ruleset_with_wan6(&store, false, &[]);
+        assert!(
+            nft.contains(
+                "ip daddr != 198.18.0.0/15 tcp dport { 51413, 50000-50250 } return comment \"tachyon-p2p-ports-bypass\""
+            ),
+            "expected TCP p2p_ports bypass rule in nftables:\n{nft}"
+        );
+        assert!(
+            nft.contains(
+                "ip daddr != 198.18.0.0/15 udp dport { 51413, 50000-50250 } return comment \"tachyon-p2p-ports-bypass\""
+            ),
+            "expected UDP p2p_ports bypass rule in nftables:\n{nft}"
+        );
+
+        // When BitTorrent policy is `block`, traffic must reach core to be rejected, not bypass.
+        store.settings.bittorrent_policy = "block".into();
+        let nft_block = compile_nftables_ruleset_with_wan6(&store, false, &[]);
+        assert!(
+            !nft_block.contains("tachyon-p2p-ports-bypass"),
+            "bittorrent_policy=block must not bypass p2p_ports in nftables"
+        );
+
+        // Fallback reason must clearly report why selective_tproxy yielded to full mode.
+        store.settings.selective_tproxy = true;
+        store.sections.push(crate::store::RoutingSection {
+            id: "all_vpn".into(),
+            enabled: true,
+            action: "proxy".into(),
+            match_all: true,
+            ..Default::default()
+        });
+        let reason = selective_tproxy_fallback_reason(&store, false)
+            .expect("match_all proxy section must explain selective_tproxy fallback");
+        assert!(reason.contains("all_vpn"));
+    }
+
+    #[test]
+    fn tun_firewall_sync_forwards_extra_source_network_zones_and_cleans_up() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "tun".into();
+        store.settings.tun_interface = "tun0".into();
+        store.settings.source_network_interfaces = vec!["br-lan".into(), "wg0".into()];
+
+        let uci_with_wg = "\
+firewall.cfg01=zone
+firewall.cfg01.name='lan'
+firewall.cfg01.network='lan'
+firewall.cfg02=zone
+firewall.cfg02.name='wg'
+firewall.cfg02.network='wg0'
+firewall.cfg03=zone
+firewall.cfg03.name='wan'
+firewall.cfg03.network='wan'
+";
+        let cmds = build_firewall_sync_commands(&store, uci_with_wg);
+        assert!(
+            cmds.iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_src_wg_tun=forwarding"])
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_src_wg_tun.src=wg"])
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_src_wg_tun.dest=tachyon"])
+        );
+
+        // Leaving TUN mode cleans up extra source zone forwarding too.
+        store.settings.proxy_mode = "tproxy".into();
+        let uci_existing_fwd = format!(
+            "{uci_with_wg}firewall.tachyon_src_wg_tun=forwarding\nfirewall.tachyon_src_wg_tun.src='wg'\nfirewall.tachyon_src_wg_tun.dest='tachyon'\n"
+        );
+        let cleanup_cmds = build_firewall_sync_commands(&store, &uci_existing_fwd);
+        assert!(
+            cleanup_cmds
+                .iter()
+                .any(|c| c == &vec!["delete", "firewall.tachyon_src_wg_tun"])
+        );
     }
 }

@@ -12118,8 +12118,14 @@ pub async fn build_bugreport_yaml(state: &Arc<AppState>, core: &Arc<CoreManager>
     }
 
     let masked = crypto_gen::redact_json_value_stars(&report);
+    drop(report);
     let yaml_body = crate::yaml_codec::to_yaml_string(&masked);
-    format!("# Tachyon Bug Report (YAML) - private data masked with ***\n{yaml_body}")
+    drop(masked);
+    const HEADER: &str = "# Tachyon Bug Report (YAML) - private data masked with ***\n";
+    let mut out = String::with_capacity(HEADER.len() + yaml_body.len());
+    out.push_str(HEADER);
+    out.push_str(&yaml_body);
+    out
 }
 
 pub async fn build_nodes_status_report(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
@@ -18496,5 +18502,35 @@ IP address       HW type     Flags       HW address            Mask     Device
             &mut no_tun_findings,
         );
         assert!(no_tun_findings.is_empty());
+    }
+
+    #[test]
+    fn test_build_bugreport_yaml_runs_on_512kib_stack() {
+        std::thread::Builder::new()
+            .name("bugreport-512k".into())
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build runtime");
+                rt.block_on(async {
+                    let dir = std::env::temp_dir().join(format!(
+                        "tachyon_bugreport_512k_{}_{:08x}",
+                        std::process::id(),
+                        rand::random::<u32>()
+                    ));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let state = AppState::load_or_create(dir.join("tachyon.yaml")).expect("state");
+                    let core = CoreManager::new(Arc::clone(&state));
+                    let yaml = Box::pin(build_bugreport_yaml(&state, &core)).await;
+                    assert!(yaml.starts_with("# Tachyon Bug Report (YAML)"));
+                    assert!(yaml.contains("tachyon-bugreport/v1"));
+                    let _ = std::fs::remove_dir_all(&dir);
+                });
+            })
+            .expect("spawn 512k thread")
+            .join()
+            .expect("512k bugreport thread must not overflow stack or panic");
     }
 }

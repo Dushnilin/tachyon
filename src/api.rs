@@ -4634,11 +4634,11 @@ async fn dispatch_api(
             handle_config_plan(stream, state, method, body).await
         }
         ("GET", "/api/diagnostics/support-bundle") | ("GET", "/api/agent/v1/support-bundle") => {
-            let bundle = diagnostics::build_support_bundle_with_core(state, core).await;
+            let bundle = Box::pin(diagnostics::build_support_bundle_with_core(state, core)).await;
             send_json(stream, 200, &bundle).await
         }
         ("GET", "/api/diagnostics/bugreport") | ("GET", "/api/diagnostics/bug-report") => {
-            let yaml = diagnostics::build_bugreport_yaml(state, core).await;
+            let yaml = Box::pin(diagnostics::build_bugreport_yaml(state, core)).await;
             send_yaml_attachment(stream, &yaml, "tachyon-bugreport.yaml").await
         }
         #[cfg(feature = "monitoring-full")]
@@ -4724,7 +4724,7 @@ async fn dispatch_api(
         ("GET", "/api/updates/check")
         | ("GET", "/api/components/status")
         | ("GET", "/api/releases") => {
-            let info = core.check_updates().await;
+            let info = Box::pin(core.check_updates()).await;
             send_json(stream, 200, &info).await
         }
         ("GET", "/api/updates/status") => {
@@ -4744,7 +4744,7 @@ async fn dispatch_api(
             send_json(stream, 200, &st).await
         }
         ("POST", "/api/updates/lists") => {
-            let res = core.run_update_job("lists").await;
+            let res = Box::pin(core.run_update_job("lists")).await;
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/updates/run") => {
@@ -4752,7 +4752,7 @@ async fn dispatch_api(
                 .ok()
                 .and_then(|v| v.get("target").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| "lists".to_string());
-            let res = core.run_update_job(&target).await;
+            let res = Box::pin(core.run_update_job(&target)).await;
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/components/action") => {
@@ -4767,13 +4767,13 @@ async fn dispatch_api(
                 .and_then(Value::as_str)
                 .unwrap_or("update");
             let variant = val.get("variant").and_then(Value::as_str);
-            let res = core.component_action(component, action, variant).await;
+            let res = Box::pin(core.component_action(component, action, variant)).await;
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/wizard/preview") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
             let input = val.get("input").and_then(Value::as_str).unwrap_or("");
-            let res = core.preview_wizard_input(input).await;
+            let res = Box::pin(core.preview_wizard_input(input)).await;
             send_json(stream, 200, &res).await
         }
         ("GET", "/api/jobs") => {
@@ -5458,7 +5458,7 @@ async fn dispatch_api(
             .await
         }
         ("GET", "/api/agent/v1/snapshot") => {
-            let bundle = diagnostics::build_support_bundle_with_core(state, core).await;
+            let bundle = Box::pin(diagnostics::build_support_bundle_with_core(state, core)).await;
             send_json(stream, 200, &bundle).await
         }
         ("GET", "/api/dns/block-stats") => {

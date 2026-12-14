@@ -211,6 +211,18 @@ do_start() {
     fi
 
     rm -f "$PID_FILE" "${DAEMON_PID_FILE}" "${RUN_DIR}/manual_stop" /var/run/tachyon/manual_stop /tmp/tachyon-rs/manual_stop 2>/dev/null || true
+    # Cap daemon log size on tmpfs so RAM-constrained Entware routers never fill /tmp.
+    if [ -f "$LOG_FILE" ]; then
+        _log_sz="$(wc -c < "$LOG_FILE" 2>/dev/null || printf '0')"
+        case "$_log_sz" in
+            ''|*[!0-9]*) _log_sz=0 ;;
+        esac
+        if [ "$_log_sz" -gt 2097152 ] 2>/dev/null; then
+            : >"$LOG_FILE" 2>/dev/null || true
+        fi
+    fi
+    # Ensure main-thread stack is not artificially capped by Keenetic/NDM init.
+    ulimit -s 8192 2>/dev/null || true
     _prepare_kernel
     _wait_for_network
 

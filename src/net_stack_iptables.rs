@@ -707,6 +707,32 @@ fn append_excl_src_returns(
     }
 }
 
+fn append_p2p_port_bypass_iptables(
+    out: &mut String,
+    chain: &str,
+    store: &RouterStoreData,
+    fakeip_cidr: &str,
+) {
+    let (tcp_ports, udp_ports) = crate::net_stack::parse_p2p_bypass_ports(store);
+    if tcp_ports.is_empty() && udp_ports.is_empty() {
+        return;
+    }
+    let guard = if store.settings.fakeip_enabled {
+        format!(" ! -d {fakeip_cidr}")
+    } else {
+        String::new()
+    };
+    for (proto, ports) in [("tcp", tcp_ports), ("udp", udp_ports)] {
+        for tok in ports {
+            let ipt_tok = tok.replace('-', ":");
+            let _ = writeln!(
+                out,
+                "-A {chain}{guard} -p {proto} --dport {ipt_tok} -j RETURN"
+            );
+        }
+    }
+}
+
 fn append_proto_ports_rule(
     out: &mut String,
     chain: &str,
@@ -1722,6 +1748,7 @@ fn compile_tproxy_family_ruleset(
             );
         }
     }
+    append_p2p_port_bypass_iptables(&mut out, target_pre_chain, store, fakeip_cidr);
 
     let (direct_dst_v4, direct_dst_v6) =
         crate::net_stack::collect_direct_bypass_dst_cidrs(store, ipv6);
@@ -1940,6 +1967,7 @@ fn compile_tproxy_family_ruleset(
             );
         }
     }
+    append_p2p_port_bypass_iptables(&mut out, "TACHYON_OUTPUT", store, fakeip_cidr);
     if caps.has_conntrack {
         let _ = writeln!(
             out,
@@ -7151,5 +7179,42 @@ Chain TACHYON_OUTPUT (1 references)
             .find("-A TACHYON_KILLSWITCH -i br0 -j DROP")
             .expect("killswitch drop");
         assert!(idx_ks_ret < idx_ks_drop);
+    }
+
+    #[test]
+    fn p2p_ports_bypass_in_iptables_respects_fakeip_and_block_policy() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.fakeip_enabled = true;
+        store.settings.isolate_p2p = true;
+        store.settings.bittorrent_policy = "direct".into();
+        store.settings.p2p_ports = "tcp:51413,udp:51413,tcp:50000-50250,udp:50000-50250".into();
+
+        let caps = parse_entware_net_caps_from_signals(
+            Some("/opt/sbin/iptables".into()),
+            Some("/opt/sbin/ip6tables".into()),
+            true,
+            true,
+            "MARK\nCONNMARK\nTPROXY\nREDIRECT\nREJECT\n",
+            "comment\nsocket\nset\nmark\nconntrack\nconnmark\nmultiport\n",
+            true,
+        );
+        let (v4, _) = compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &caps);
+        assert!(v4.contains("-A TACHYON_TPROXY ! -d 198.18.0.0/15 -p tcp --dport 51413 -j RETURN"));
+        assert!(
+            v4.contains(
+                "-A TACHYON_TPROXY ! -d 198.18.0.0/15 -p tcp --dport 50000:50250 -j RETURN"
+            )
+        );
+        assert!(v4.contains("-A TACHYON_TPROXY ! -d 198.18.0.0/15 -p udp --dport 51413 -j RETURN"));
+        assert!(
+            v4.contains(
+                "-A TACHYON_TPROXY ! -d 198.18.0.0/15 -p udp --dport 50000:50250 -j RETURN"
+            )
+        );
+
+        store.settings.bittorrent_policy = "block".into();
+        let (v4_block, _) = compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &caps);
+        assert!(!v4_block.contains("--dport 50000:50250 -j RETURN"));
     }
 }

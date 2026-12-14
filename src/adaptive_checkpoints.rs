@@ -382,10 +382,44 @@ fn write_private_temp_file(tmp_path: &Path, raw: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_gen_filename_order(name: &str) -> Option<(u64, u64)> {
+/// Monotonic ordering tuple `(kind, primary_seq_or_rev, ts, rev)` parsed from a checkpoint filename.
+type GenOrderKey = (u8, u64, u64, u64);
+
+/// Parse ordering tuple `(kind, primary_seq_or_rev, ts, rev)` from a checkpoint filename.
+///
+/// Sequenced files (`gen_s<seq>_r<rev>_<ts>.json`, `kind = 1`) always sort newer than legacy
+/// revision-ordered files (`gen_<rev>_<ts>.json`, `kind = 0`) so a Core cache rollback that
+/// lowers `revision` can never be shadowed or pruned by an older snapshot on external storage.
+fn parse_gen_filename_order(name: &str) -> Option<GenOrderKey> {
     let stem = name.strip_prefix("gen_")?.strip_suffix(".json")?;
+    if let Some(rest) = stem.strip_prefix('s') {
+        let (seq_str, rest) = rest.split_once("_r")?;
+        let (rev_str, ts_str) = rest.split_once('_')?;
+        let seq = seq_str.parse::<u64>().ok()?;
+        let rev = rev_str.parse::<u64>().ok()?;
+        let ts = ts_str.parse::<u64>().ok()?;
+        return Some((1, seq, ts, rev));
+    }
     let (rev_str, ts_str) = stem.split_once('_')?;
-    Some((rev_str.parse::<u64>().ok()?, ts_str.parse::<u64>().ok()?))
+    let rev = rev_str.parse::<u64>().ok()?;
+    let ts = ts_str.parse::<u64>().ok()?;
+    Some((0, rev, ts, rev))
+}
+
+fn next_generation_seq(dir: &Path) -> u64 {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 1;
+    };
+    let mut max_seq = 0u64;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some((1, seq, _, _)) = parse_gen_filename_order(&name)
+            && seq > max_seq
+        {
+            max_seq = seq;
+        }
+    }
+    max_seq.saturating_add(1)
 }
 
 /// List stored generation files in `dir`, newest first, returning only verified valid files.
@@ -396,7 +430,7 @@ pub(crate) fn list_valid_generations(
     let Ok(rd) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut candidates: Vec<((u64, u64), PathBuf, String)> = Vec::new();
+    let mut candidates: Vec<(GenOrderKey, PathBuf, String)> = Vec::new();
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(order) = parse_gen_filename_order(&name) {
@@ -431,7 +465,7 @@ pub(crate) fn ordered_restore_candidate_paths(dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut items: Vec<((u64, u64), PathBuf)> = Vec::new();
+    let mut items: Vec<(GenOrderKey, PathBuf)> = Vec::new();
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(order) = parse_gen_filename_order(&name) {
@@ -480,7 +514,8 @@ pub(crate) fn publish_checkpoint_generation_in_dir(
     check_free_space_for_write(dir, raw.len())?;
 
     let pid = std::process::id();
-    let tmp_name = format!(".tmp-{pid}-{now_unix}-{}.json", info.revision);
+    let seq = next_generation_seq(dir);
+    let tmp_name = format!(".tmp-{pid}-{seq}-{now_unix}-{}.json", info.revision);
     let tmp_path = dir.join(&tmp_name);
     let _ = fs::remove_file(&tmp_path);
 
@@ -502,7 +537,7 @@ pub(crate) fn publish_checkpoint_generation_in_dir(
         return Err(err);
     }
 
-    let final_name = format!("gen_{:020}_{:012}.json", info.revision, now_unix);
+    let final_name = format!("gen_s{seq:020}_r{:020}_{now_unix:012}.json", info.revision);
     let final_path = dir.join(&final_name);
     if let Err(e) = fs::rename(&tmp_path, &final_path) {
         let _ = fs::remove_file(&tmp_path);
@@ -914,6 +949,109 @@ tmpfs /tmp tmpfs rw,nosuid,nodev,noatime 0 0
         assert_eq!(still_valid.len(), 2);
         assert_eq!(still_valid[0].1.revision, 3);
         assert_eq!(still_valid[1].1.revision, 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lower_revision_after_rollback_is_newest_and_survives_pruning() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-adaptive-rollback-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Seed two legacy USB snapshots with high Core revisions (5986 and 6064).
+        let legacy_5986 = sample_envelope_bytes(5986, 1, "legacy1.example");
+        let legacy_6064 = sample_envelope_bytes(6064, 1, "legacy2.example");
+        fs::write(
+            dir.join("gen_00000000000000005986_000000000100.json"),
+            &legacy_5986,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("gen_00000000000000006064_000000000200.json"),
+            &legacy_6064,
+        )
+        .unwrap();
+
+        // After rollback Core exports a lower revision (20). It must become newest and survive pruning.
+        let post_rollback = sample_envelope_bytes(20, 1, "fresh.example");
+        let saved = publish_checkpoint_generation_in_dir(&dir, &post_rollback, &[1], 300).unwrap();
+        assert!(dir.join(&saved.file_name).is_file());
+
+        let valid = list_valid_generations(&dir, &[1]);
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].1.revision, 20);
+        assert_eq!(valid[0].1.file_name, saved.file_name);
+        assert_eq!(valid[1].1.revision, 6064);
+
+        let restore = ordered_restore_candidate_paths(&dir);
+        assert_eq!(restore.len(), 2);
+        assert_eq!(restore[0], dir.join(&saved.file_name));
+
+        // Next lower-revision snapshot (15) must stay ahead of 20 and prune legacy 6064.
+        let next_lower = sample_envelope_bytes(15, 1, "newer-lower.example");
+        let saved2 = publish_checkpoint_generation_in_dir(&dir, &next_lower, &[1], 400).unwrap();
+        assert!(dir.join(&saved2.file_name).is_file());
+
+        let valid2 = list_valid_generations(&dir, &[1]);
+        assert_eq!(valid2.len(), 2);
+        assert_eq!(valid2[0].1.revision, 15);
+        assert_eq!(valid2[1].1.revision, 20);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_second_writes_clock_rollback_and_corrupt_newest_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-adaptive-clock-corrupt-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+
+        // Two saves in the exact same Unix second must preserve strict publication order.
+        let g1 = sample_envelope_bytes(50, 1, "first.example");
+        let g2 = sample_envelope_bytes(50, 1, "second.example");
+        let i1 = publish_checkpoint_generation_in_dir(&dir, &g1, &[1], 1_750_000_100).unwrap();
+        let i2 = publish_checkpoint_generation_in_dir(&dir, &g2, &[1], 1_750_000_100).unwrap();
+        assert_ne!(i1.file_name, i2.file_name);
+        assert!(dir.join(&i2.file_name).is_file());
+
+        // Clock rollback (timestamp goes backwards from 1_750_000_100 to 500) + lower revision.
+        let g3 = sample_envelope_bytes(3, 1, "clock-back.example");
+        let i3 = publish_checkpoint_generation_in_dir(&dir, &g3, &[1], 500).unwrap();
+        assert!(dir.join(&i3.file_name).is_file());
+
+        let valid = list_valid_generations(&dir, &[1]);
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].1.file_name, i3.file_name);
+        assert_eq!(valid[0].1.revision, 3);
+        assert_eq!(valid[1].1.file_name, i2.file_name);
+        assert_eq!(valid[1].1.revision, 50);
+
+        // Corrupt newest generation on disk: restore order still supplies [newest, prev],
+        // while `list_valid_generations` falls back to previous valid generation `i2`.
+        fs::write(dir.join(&i3.file_name), b"{corrupt").unwrap();
+        let restore = ordered_restore_candidate_paths(&dir);
+        assert_eq!(restore.len(), 2);
+        assert_eq!(restore[0], dir.join(&i3.file_name));
+        assert_eq!(restore[1], dir.join(&i2.file_name));
+
+        let valid_after_corrupt = list_valid_generations(&dir, &[1]);
+        assert_eq!(valid_after_corrupt.len(), 1);
+        assert_eq!(valid_after_corrupt[0].1.file_name, i2.file_name);
+
+        // Next valid publish gets seq 4 and stays ahead of the corrupt file and prev valid.
+        let g4 = sample_envelope_bytes(4, 1, "recovered.example");
+        let i4 = publish_checkpoint_generation_in_dir(&dir, &g4, &[1], 400).unwrap();
+        assert!(dir.join(&i4.file_name).is_file());
+        let valid_final = list_valid_generations(&dir, &[1]);
+        assert_eq!(valid_final.len(), 2);
+        assert_eq!(valid_final[0].1.file_name, i4.file_name);
+        assert_eq!(valid_final[1].1.file_name, i2.file_name);
 
         let _ = fs::remove_dir_all(&dir);
     }

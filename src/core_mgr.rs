@@ -10211,7 +10211,7 @@ impl CoreManager {
 
     /// Run a background component/lists update or lifecycle action and record progress in `LiveTelemetry.jobs`.
     pub async fn run_update_job(&self, target: &str) -> Value {
-        self.component_action(target, "update", None).await
+        Box::pin(self.component_action(target, "update", None)).await
     }
 
     /// Unified component lifecycle & update manager (`check`, `update`, `backup`, `restart`, `stop`, `rollback`, `set_variant`).
@@ -10292,7 +10292,9 @@ impl CoreManager {
 
         let res = match (component, action) {
             ("subscriptions", _) => {
-                let cnt = self.refresh_all_subscriptions().await.unwrap_or(0);
+                let cnt = boxed_fut(|| self.refresh_all_subscriptions())
+                    .await
+                    .unwrap_or(0);
                 json!({ "ok": true, "component": component, "action": action, "updated_subscriptions": cnt, "message": format!("Обновлено подписок: {cnt}") })
             }
             ("lists" | "rulesets", _) => {
@@ -10322,7 +10324,7 @@ impl CoreManager {
                                         .and_then(|rest| rest.split_whitespace().next())
                                         .and_then(|tok| tok.parse::<u64>().ok())
                                 })
-                                .is_some_and(|kb| kb > 0 && kb < 256 * 1024)
+                                .is_some_and(|kb| kb > 0 && kb <= 256 * 1024)
                         }
                         #[cfg(not(target_os = "linux"))]
                         {
@@ -10342,14 +10344,14 @@ impl CoreManager {
                 };
                 let mut dead_hosts = std::collections::HashSet::new();
                 let mut validators = crate::updater::read_list_validators();
-                let catalog = crate::updater::fetch_tachyon_lists_catalog(
+                let catalog = Box::pin(crate::updater::fetch_tachyon_lists_catalog(
                     self,
                     &github_mirror,
                     proxy_opt.as_deref(),
                     &mut dead_hosts,
-                )
+                ))
                 .await;
-                let trs_outcome = crate::updater::sync_community_trs_lists_with_catalog(
+                let trs_outcome = Box::pin(crate::updater::sync_community_trs_lists_with_catalog(
                     self,
                     &rulesets_dir,
                     &github_mirror,
@@ -10359,10 +10361,10 @@ impl CoreManager {
                     &mut dead_hosts,
                     &mut validators,
                     catalog.as_ref(),
-                )
+                ))
                 .await;
                 let mut any_changed = trs_outcome.any_changed;
-                let sub_outcome = crate::updater::sync_community_subnet_lists(
+                let sub_outcome = Box::pin(crate::updater::sync_community_subnet_lists(
                     self,
                     &rulesets_dir,
                     &github_mirror,
@@ -10370,9 +10372,9 @@ impl CoreManager {
                     &subnet_services,
                     &mut dead_hosts,
                     &mut validators,
-                )
+                ))
                 .await;
-                let plain_outcome = crate::updater::sync_remote_plain_lists(
+                let plain_outcome = Box::pin(crate::updater::sync_remote_plain_lists(
                     self,
                     &rulesets_dir,
                     &github_mirror,
@@ -10380,9 +10382,9 @@ impl CoreManager {
                     &remote_plain_urls,
                     &mut dead_hosts,
                     &mut validators,
-                )
+                ))
                 .await;
-                let subnet_ruleset_outcome = crate::updater::sync_remote_subnet_rulesets(
+                let subnet_ruleset_outcome = Box::pin(crate::updater::sync_remote_subnet_rulesets(
                     self,
                     &rulesets_dir,
                     &github_mirror,
@@ -10391,7 +10393,7 @@ impl CoreManager {
                     &mut dead_hosts,
                     &mut validators,
                     catalog.as_ref(),
-                )
+                ))
                 .await;
                 crate::updater::write_list_validators(&validators);
                 if sub_outcome.any_changed
@@ -10401,9 +10403,9 @@ impl CoreManager {
                     any_changed = true;
                 }
                 if any_changed {
-                    let _ = self.apply_or_reload().await;
+                    let _ = self.apply_or_reload_boxed().await;
                 }
-                let info = self.check_updates().await;
+                let info = boxed_fut(|| self.check_updates()).await;
                 let cnt = info
                     .get("lists_installed_count")
                     .and_then(Value::as_u64)
@@ -10824,19 +10826,20 @@ impl CoreManager {
                 if tick_count == 5 || tick_count.is_multiple_of(100) {
                     let sub_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
-                        let _ = sub_mgr.refresh_due_subscriptions(None).await;
+                        let _ = Box::pin(sub_mgr.refresh_due_subscriptions(None)).await;
                     });
                 }
                 if tick_count == 8 || tick_count.is_multiple_of(100) {
                     let list_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
-                        let _ = crate::diagnostics::tick_list_updates_if_due(&list_mgr).await;
+                        let _ =
+                            Box::pin(crate::diagnostics::tick_list_updates_if_due(&list_mgr)).await;
                     });
                 }
                 if tick_count == 10 || tick_count.is_multiple_of(200) {
                     let upd_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
-                        crate::updater::maybe_run_auto_update_tick(&upd_mgr).await;
+                        Box::pin(crate::updater::maybe_run_auto_update_tick(&upd_mgr)).await;
                     });
                 }
                 #[cfg(feature = "warp-auto")]
@@ -10845,28 +10848,29 @@ impl CoreManager {
                 if tick_count == 12 || tick_count.is_multiple_of(20) {
                     let warp_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
-                        crate::warp_auto::tick_due_warp_auto_sources(&warp_mgr).await;
+                        Box::pin(crate::warp_auto::tick_due_warp_auto_sources(&warp_mgr)).await;
                     });
                 }
                 #[cfg(feature = "server-inbounds")]
                 if tick_count.is_multiple_of(12) {
                     let cli_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
-                        cli_mgr.reconcile_active_inbound_clients_tick().await;
+                        Box::pin(cli_mgr.reconcile_active_inbound_clients_tick()).await;
                     });
                 }
                 if tick_count.is_multiple_of(12) {
                     let qos_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
-                        qos_mgr.reconcile_expired_device_qos_tick().await;
+                        Box::pin(qos_mgr.reconcile_expired_device_qos_tick()).await;
                     });
                 }
                 if tick_count.is_multiple_of(60) {
                     let ckpt_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
-                        let _ =
-                            crate::adaptive_checkpoints::sync_adaptive_checkpoint(&ckpt_mgr, false)
-                                .await;
+                        let _ = Box::pin(crate::adaptive_checkpoints::sync_adaptive_checkpoint(
+                            &ckpt_mgr, false,
+                        ))
+                        .await;
                     });
                 }
             }

@@ -6803,7 +6803,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
                         .and_then(|rest| rest.split_whitespace().next())
                         .and_then(|tok| tok.parse::<u64>().ok())
                 })
-                .is_some_and(|kb| kb > 0 && kb < 256 * 1024)
+                .is_some_and(|kb| kb > 0 && kb <= 256 * 1024)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -6862,7 +6862,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         + subnet_services.len()
         + remote_plain_urls.len()
         + remote_subnet_urls.len()) as u64;
-    let trs_outcome = sync_community_trs_lists_with_catalog(
+    let trs_outcome = Box::pin(sync_community_trs_lists_with_catalog(
         core.as_ref(),
         &rulesets_dir,
         &github_mirror,
@@ -6872,7 +6872,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         &mut dead_hosts,
         &mut validators,
         catalog.as_ref(),
-    )
+    ))
     .await;
     if trs_outcome.any_changed {
         any_changed = true;
@@ -6885,7 +6885,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
     if last_error.is_none() {
         last_error = trs_outcome.last_error.clone();
     }
-    let sub_outcome = sync_community_subnet_lists(
+    let sub_outcome = Box::pin(sync_community_subnet_lists(
         core.as_ref(),
         &rulesets_dir,
         &github_mirror,
@@ -6893,9 +6893,9 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         &subnet_services,
         &mut dead_hosts,
         &mut validators,
-    )
+    ))
     .await;
-    let plain_outcome = sync_remote_plain_lists(
+    let plain_outcome = Box::pin(sync_remote_plain_lists(
         core.as_ref(),
         &rulesets_dir,
         &github_mirror,
@@ -6903,9 +6903,9 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         &remote_plain_urls,
         &mut dead_hosts,
         &mut validators,
-    )
+    ))
     .await;
-    let subnet_ruleset_outcome = sync_remote_subnet_rulesets(
+    let subnet_ruleset_outcome = Box::pin(sync_remote_subnet_rulesets(
         core.as_ref(),
         &rulesets_dir,
         &github_mirror,
@@ -6914,7 +6914,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         &mut dead_hosts,
         &mut validators,
         catalog.as_ref(),
-    )
+    ))
     .await;
     write_list_validators(&validators);
     for outcome in [&sub_outcome, &plain_outcome, &subnet_ruleset_outcome] {
@@ -6931,7 +6931,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         }
     }
     let apply = if any_changed && !core.is_manually_stopped() {
-        core.apply_or_reload().await
+        Box::pin(core.apply_or_reload()).await
     } else {
         Ok(())
     };
@@ -7044,7 +7044,7 @@ pub async fn start_list_update_async(core: &Arc<CoreManager>) -> Value {
             "message": "Скачивание списков и наборов правил...",
             "started_at": now,
         }));
-        let res = perform_list_update(&core_c).await;
+        let res = Box::pin(perform_list_update(&core_c)).await;
         let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
         let msg = res
             .pointer("/result/message")

@@ -19421,12 +19421,14 @@ fn compile_core_config_with_rt_dir(
             }
         }
 
+        let mut fully_routed_rule_idx: Option<usize> = None;
         if !sec.fully_routed_ips.is_empty() {
             let mut cidrs = resolve_device_targets_to_cidrs(&sec.fully_routed_ips);
             if !ipv6_active {
                 cidrs.retain(|s| !s.contains(':'));
             }
             if !cidrs.is_empty() {
+                fully_routed_rule_idx = Some(rules.len());
                 rules.push(wrap_rule_with_inverted_subrules(
                     json!({
                         "source_ip_cidr": cidrs,
@@ -20163,10 +20165,11 @@ fn compile_core_config_with_rt_dir(
             rules.push(wrapped);
         }
 
-        // Apply section-level per-device neighbor matchers (`source_mac_address`, `source_hostname`),
-        // `clash_mode`, and per-rule routing overrides (`override_address`, `override_port`, `udp_timeout`).
-        for r in &mut rules[sec_rule_start..] {
-            apply_section_rule_augmentations(r, sec);
+        // Apply section-level per-device filters (`source_ip_cidr`, `source_mac_address`,
+        // `source_hostname`), `clash_mode`, and per-rule routing overrides.
+        for (offset, r) in rules[sec_rule_start..].iter_mut().enumerate() {
+            let is_fully_routed = fully_routed_rule_idx == Some(sec_rule_start + offset);
+            apply_section_rule_augmentations(r, sec, ipv6_active, is_fully_routed);
         }
         sec_rule_spans.push((
             sec,
@@ -20836,6 +20839,7 @@ fn compile_core_config_with_rt_dir(
                 obj.insert("detour".into(), json!(resolved_tag));
             }
         }
+        break_outbound_detour_cycles(outbounds, endpoints);
 
         // Built-in `direct` and `block` outbounds
         outbounds.push(json!({
@@ -24229,14 +24233,184 @@ fn apply_route_overrides_to_rule(
     }
 }
 
-fn apply_section_rule_augmentations(rule: &mut Value, sec: &RoutingSection) {
+/// Remove any `detour` field on an outbound or endpoint that creates a self-loop
+/// or cycle (directly via `detour` chains or indirectly through group `outbounds`).
+fn break_outbound_detour_cycles(outbounds: &mut [Value], endpoints: &mut [Value]) {
+    fn tag_of(item: &Value) -> Option<String> {
+        item.get("tag")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    fn detour_of(item: &Value) -> Option<String> {
+        item.get("detour")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    fn can_reach(start: &str, target: &str, edges: &HashMap<String, Vec<String>>) -> bool {
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut stack: Vec<&str> = vec![start];
+        while let Some(node) = stack.pop() {
+            if node == target {
+                return true;
+            }
+            if !visited.insert(node) {
+                continue;
+            }
+            if let Some(nexts) = edges.get(node) {
+                for nxt in nexts {
+                    if !visited.contains(nxt.as_str()) {
+                        stack.push(nxt.as_str());
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    let build_edges = |outs: &[Value], eps: &[Value]| -> HashMap<String, Vec<String>> {
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for item in outs.iter().chain(eps.iter()) {
+            let Some(tag) = tag_of(item) else {
+                continue;
+            };
+            let entry = map.entry(tag).or_default();
+            if let Some(det) = detour_of(item) {
+                entry.push(det);
+            }
+            if let Some(members) = item.get("outbounds").and_then(Value::as_array) {
+                for m in members {
+                    if let Some(mt) = m.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        entry.push(mt.to_string());
+                    }
+                }
+            }
+        }
+        map
+    };
+
+    // Pass 1: strip direct self-loops (`tag == detour`).
+    for item in outbounds.iter_mut().chain(endpoints.iter_mut()) {
+        if let (Some(tag), Some(det)) = (tag_of(item), detour_of(item))
+            && tag == det
+        {
+            eprintln!("[tachyon] removing self-referential detour '{det}' on outbound '{tag}'");
+            if let Some(obj) = item.as_object_mut() {
+                obj.remove("detour");
+            }
+        }
+    }
+
+    // Pass 2: strip any remaining `detour` that leads back to its own tag via chains or groups.
+    let total = outbounds.len() + endpoints.len();
+    for idx in 0..total {
+        let item_ref = if idx < outbounds.len() {
+            &outbounds[idx]
+        } else {
+            &endpoints[idx - outbounds.len()]
+        };
+        let (Some(tag), Some(det)) = (tag_of(item_ref), detour_of(item_ref)) else {
+            continue;
+        };
+        let edges = build_edges(outbounds, endpoints);
+        if can_reach(&det, &tag, &edges) {
+            eprintln!("[tachyon] removing cyclic detour '{det}' on outbound '{tag}'");
+            let item_mut = if idx < outbounds.len() {
+                &mut outbounds[idx]
+            } else {
+                &mut endpoints[idx - outbounds.len()]
+            };
+            if let Some(obj) = item_mut.as_object_mut() {
+                obj.remove("detour");
+            }
+        }
+    }
+}
+
+fn rule_value_has_exact_string_list(val: &Value, key: &str, expected: &[String]) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if let Some(field) = obj.get(key) {
+        let mut current: Vec<String> = Vec::new();
+        match field {
+            Value::String(s) => {
+                if !s.trim().is_empty() {
+                    current.push(s.trim().to_string());
+                }
+            }
+            Value::Array(arr) => {
+                for v in arr {
+                    if let Some(s) = v.as_str()
+                        && !s.trim().is_empty()
+                    {
+                        push_unique_str(&mut current, s);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if current == expected {
+            return true;
+        }
+    }
+    if obj.get("type").and_then(Value::as_str) == Some("logical")
+        && obj.get("mode").and_then(Value::as_str) == Some("and")
+        && !obj.get("invert").and_then(Value::as_bool).unwrap_or(false)
+        && let Some(sub_arr) = obj.get("rules").and_then(Value::as_array)
+    {
+        return sub_arr
+            .iter()
+            .any(|sub| rule_value_has_exact_string_list(sub, key, expected));
+    }
+    false
+}
+
+fn apply_section_rule_augmentations(
+    rule: &mut Value,
+    sec: &RoutingSection,
+    ipv6_active: bool,
+    is_fully_routed_rule: bool,
+) {
     apply_route_overrides_to_rule(
         rule,
         &sec.override_address,
         sec.override_port,
         &sec.udp_timeout,
     );
-    let macs = crate::store::collect_normalized_lladdrs(&sec.source_macs);
+    let mut macs = crate::store::collect_normalized_lladdrs(&sec.source_macs);
+    let mut raw_src_cidrs: Vec<String> = Vec::new();
+    if !is_fully_routed_rule {
+        for raw in &sec.source_ip_cidr {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(mac) = crate::store::normalize_lladdr(trimmed) {
+                push_unique_str(&mut macs, &mac);
+            } else {
+                raw_src_cidrs.push(trimmed.to_string());
+            }
+        }
+    }
+    let mut src_cidrs = if raw_src_cidrs.is_empty() {
+        Vec::new()
+    } else {
+        let mut resolved = resolve_device_targets_to_cidrs(&raw_src_cidrs);
+        if !ipv6_active {
+            resolved.retain(|s| !s.contains(':'));
+        }
+        resolved
+    };
+    if !src_cidrs.is_empty() && rule_value_has_exact_string_list(rule, "source_ip_cidr", &src_cidrs)
+    {
+        src_cidrs.clear();
+    }
     let hostnames: Vec<String> = sec
         .source_hostnames
         .iter()
@@ -24249,7 +24423,7 @@ fn apply_section_rule_augmentations(rule: &mut Value, sec: &RoutingSection) {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    if macs.is_empty() && hostnames.is_empty() && clash_modes.is_empty() {
+    if src_cidrs.is_empty() && macs.is_empty() && hostnames.is_empty() && clash_modes.is_empty() {
         return;
     }
     if let Some(obj) = rule.as_object_mut() {
@@ -24264,11 +24438,54 @@ fn apply_section_rule_augmentations(rule: &mut Value, sec: &RoutingSection) {
             if !clash_modes.is_empty() {
                 merge_string_list_field(obj, "clash_mode", &clash_modes);
             }
+            if !src_cidrs.is_empty() {
+                if !obj.contains_key("source_ip_cidr") {
+                    obj.insert("source_ip_cidr".into(), json!(src_cidrs));
+                } else {
+                    // Rule already has a different `source_ip_cidr` (e.g. from a condition);
+                    // intersect via logical AND instead of widening by union.
+                    let outbound = obj.remove("outbound");
+                    let action = obj.remove("action");
+                    let server = obj.remove("server");
+                    let override_address = obj.remove("override_address");
+                    let override_port = obj.remove("override_port");
+                    let udp_timeout = obj.remove("udp_timeout");
+                    let inner = Value::Object(std::mem::take(obj));
+                    let mut extra = Map::new();
+                    extra.insert("source_ip_cidr".into(), json!(src_cidrs));
+                    let mut outer = Map::new();
+                    outer.insert("type".into(), json!("logical"));
+                    outer.insert("mode".into(), json!("and"));
+                    outer.insert("rules".into(), json!([inner, Value::Object(extra)]));
+                    if let Some(v) = outbound {
+                        outer.insert("outbound".into(), v);
+                    }
+                    if let Some(v) = action {
+                        outer.insert("action".into(), v);
+                    }
+                    if let Some(v) = server {
+                        outer.insert("server".into(), v);
+                    }
+                    if let Some(v) = override_address {
+                        outer.insert("override_address".into(), v);
+                    }
+                    if let Some(v) = override_port {
+                        outer.insert("override_port".into(), v);
+                    }
+                    if let Some(v) = udp_timeout {
+                        outer.insert("udp_timeout".into(), v);
+                    }
+                    *obj = outer;
+                }
+            }
         } else if obj.get("mode").and_then(Value::as_str) == Some("and")
             && !obj.get("invert").and_then(Value::as_bool).unwrap_or(false)
             && let Some(sub_arr) = obj.get_mut("rules").and_then(Value::as_array_mut)
         {
             let mut extra = Map::new();
+            if !src_cidrs.is_empty() {
+                extra.insert("source_ip_cidr".into(), json!(src_cidrs));
+            }
             if !macs.is_empty() {
                 extra.insert("source_mac_address".into(), json!(macs));
             }
@@ -24283,6 +24500,9 @@ fn apply_section_rule_augmentations(rule: &mut Value, sec: &RoutingSection) {
             }
         } else {
             let mut extra = Map::new();
+            if !src_cidrs.is_empty() {
+                extra.insert("source_ip_cidr".into(), json!(src_cidrs));
+            }
             if !macs.is_empty() {
                 extra.insert("source_mac_address".into(), json!(macs));
             }
@@ -24295,6 +24515,7 @@ fn apply_section_rule_augmentations(rule: &mut Value, sec: &RoutingSection) {
             if !extra.is_empty() {
                 let outbound = obj.remove("outbound");
                 let action = obj.remove("action");
+                let server = obj.remove("server");
                 let override_address = obj.remove("override_address");
                 let override_port = obj.remove("override_port");
                 let udp_timeout = obj.remove("udp_timeout");
@@ -24308,6 +24529,9 @@ fn apply_section_rule_augmentations(rule: &mut Value, sec: &RoutingSection) {
                 }
                 if let Some(v) = action {
                     outer.insert("action".into(), v);
+                }
+                if let Some(v) = server {
+                    outer.insert("server".into(), v);
                 }
                 if let Some(v) = override_address {
                     outer.insert("override_address".into(), v);
@@ -24659,7 +24883,7 @@ fn expand_section_rules_for_mode_overrides(
             for mut er in extra_rules {
                 rewrite_route_target_on_rule(&mut er, &ov_target);
                 rewrite_clash_mode_on_rule(&mut er, &mode_list);
-                apply_section_rule_augmentations(&mut er, sec);
+                apply_section_rule_augmentations(&mut er, sec, ipv6_active, false);
                 rewrite_clash_mode_on_rule(&mut er, &mode_list);
                 out.push(er);
             }
@@ -49803,6 +50027,153 @@ proxies:
         assert_eq!(
             fakeip_legacy["inet6_range"].as_str(),
             Some(crate::store::LEGACY_FAKEIP_V6)
+        );
+    }
+
+    #[test]
+    fn break_outbound_detour_cycles_strips_self_loop_and_group_cycle_and_keeps_acyclic_chain() {
+        // 1. Direct OpenVPN self-detour via section ID (#832) + OpenVPN .ovpn profile with
+        //    udp:4545, auth SHA512, tls-crypt, no explicit cipher.
+        let mut store = RouterStoreData::factory_defaults();
+        store.outbound_sources = vec![OutboundSource {
+            id: "open_kvn".into(),
+            enabled: true,
+            name: "open_kvn".into(),
+            source_type: "openvpn".into(),
+            server: "198.51.100.45".into(),
+            server_port: 4545,
+            openvpn_proto: "udp".into(),
+            openvpn_auth: "SHA512".into(),
+            openvpn_ca: "CA_PEM".into(),
+            openvpn_cert: "CERT_PEM".into(),
+            openvpn_key: "KEY_PEM".into(),
+            openvpn_tls_crypt:
+                "-----BEGIN OpenVPN Static key V1-----\nAAAA\n-----END OpenVPN Static key V1-----"
+                    .into(),
+            outbound_detour_enabled: true,
+            outbound_detour_section: "sec_open_kvn".into(),
+            ..Default::default()
+        }];
+        store.sections = vec![RoutingSection {
+            id: "sec_open_kvn".into(),
+            enabled: true,
+            label: "OpenVPN".into(),
+            connection_type: "openvpn".into(),
+            action: "proxy".into(),
+            outbound_source_refs: vec!["open_kvn".into()],
+            user_domains: vec!["example.org".into()],
+            ..Default::default()
+        }];
+
+        let cfg = compile_core_config(&store).expect("compile openvpn self-detour");
+        let eps = cfg["endpoints"].as_array().expect("endpoints");
+        let ovpn = eps
+            .iter()
+            .find(|e| e["type"] == "openvpn-client")
+            .expect("openvpn-client endpoint");
+        assert_eq!(ovpn["server"], "198.51.100.45");
+        assert_eq!(ovpn["server_port"], 4545);
+        assert_eq!(ovpn["auth"], "SHA512");
+        assert_eq!(ovpn["tls"]["control_wrap"]["type"], "tls_crypt");
+        assert!(
+            ovpn.get("detour").is_none(),
+            "self-referential detour must be stripped to prevent detour cycle: {ovpn}"
+        );
+
+        // 2. Unit check on multi-hop cycle, selector-group cycle, and valid acyclic chain.
+        let mut outbounds = vec![
+            json!({ "type": "vless", "tag": "a", "detour": "b" }),
+            json!({ "type": "vless", "tag": "b", "detour": "a" }),
+            json!({ "type": "selector", "tag": "grp", "outbounds": ["ep-1"] }),
+            json!({ "type": "vless", "tag": "leaf", "detour": "hop" }),
+            json!({ "type": "vless", "tag": "hop" }),
+        ];
+        let mut endpoints =
+            vec![json!({ "type": "openvpn-client", "tag": "ep-1", "detour": "grp" })];
+        break_outbound_detour_cycles(&mut outbounds, &mut endpoints);
+        assert!(
+            outbounds[0].get("detour").is_none() || outbounds[1].get("detour").is_none(),
+            "2-hop detour cycle a <-> b must be broken"
+        );
+        assert!(
+            endpoints[0].get("detour").is_none(),
+            "detour cycle through selector group must be broken"
+        );
+        assert_eq!(
+            outbounds[3]["detour"], "hop",
+            "valid acyclic detour chain must be preserved"
+        );
+    }
+
+    #[test]
+    fn section_source_ip_cidr_augments_condition_refs_and_match_all_in_tun_mode() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "tun".into();
+        store.settings.ipv6_mode = "disabled".into();
+        store.settings.enable_ipv6 = false;
+        store.conditions = vec![TrafficCondition {
+            id: "cond_ru".into(),
+            enabled: true,
+            name: "RU domains".into(),
+            condition_type: "atomic".into(),
+            user_domains: vec!["gosuslugi.ru".into()],
+            ..Default::default()
+        }];
+        store.sections = vec![
+            RoutingSection {
+                id: "sec_wg_ru".into(),
+                enabled: true,
+                label: "РФ для клиентов WireGuard".into(),
+                connection_type: "direct".into(),
+                action: "direct".into(),
+                condition_refs: vec!["cond_ru".into()],
+                source_ip_cidr: vec!["10.8.20.101".into()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_wg_all".into(),
+                enabled: true,
+                label: "Все для клиента".into(),
+                connection_type: "direct".into(),
+                action: "direct".into(),
+                match_all: true,
+                source_ip_cidr: vec!["10.8.20.102".into()],
+                fully_routed_ips: vec!["10.8.20.200".into()],
+                ..Default::default()
+            },
+        ];
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile tun store");
+        let rules = cfg["route"]["rules"].as_array().expect("route rules");
+
+        let ru_rule = rules
+            .iter()
+            .find(|r| {
+                r.get("domain_suffix")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| a.iter().any(|v| v == "gosuslugi.ru"))
+            })
+            .expect("condition_ref rule emitted");
+        assert_eq!(
+            ru_rule["source_ip_cidr"],
+            json!(["10.8.20.101/32"]),
+            "condition_ref rule must inherit section source_ip_cidr filter: {ru_rule}"
+        );
+
+        assert!(
+            rules.iter().any(|r| {
+                r.get("outbound") == Some(&json!("direct"))
+                    && r.get("source_ip_cidr") == Some(&json!(["10.8.20.102/32"]))
+                    && r.get("domain_suffix").is_none()
+            }),
+            "match_all rule must inherit section source_ip_cidr filter"
+        );
+        assert!(
+            rules.iter().any(|r| {
+                r.get("outbound") == Some(&json!("direct"))
+                    && r.get("source_ip_cidr") == Some(&json!(["10.8.20.200/32"]))
+            }),
+            "fully_routed_ips rule must retain its own source_ip_cidr"
         );
     }
 }

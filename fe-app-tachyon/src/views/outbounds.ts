@@ -12004,6 +12004,28 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '0';
 
+  const sectionReferencesOutbound = (
+    sec: Record<string, unknown>,
+    outboundId: string,
+  ): boolean => {
+    if (!outboundId) return false;
+    const direct = [sec['.name'], sec.outbound_source, sec.source_id];
+    if (direct.some((v) => typeof v === 'string' && v.trim() === outboundId)) {
+      return true;
+    }
+    const list = sec.outbound_sources;
+    if (Array.isArray(list)) {
+      return list.some((v) => typeof v === 'string' && v.trim() === outboundId);
+    }
+    if (typeof list === 'string') {
+      return list
+        .split(/[\s,]+/)
+        .map((v) => v.trim())
+        .includes(outboundId);
+    }
+    return false;
+  };
+
   o = section.taboption(
     'advanced',
     form.ListValue,
@@ -12014,15 +12036,40 @@ function createOutboundsContent(section) {
     ),
   );
   o.modalonly = true;
+  o.rmempty = true;
   o.depends('outbound_detour_enabled', '1');
   o.load = function (sectionId) {
     this.keylist = [];
     this.vallist = [];
+    this.value('', _('-- Select section --'));
     (uci.sections(UCI_PACKAGE, 'section') || []).forEach((s) => {
       const sid = s['.name'];
-      if (sid) this.value(sid, s.label || s.name || sid);
+      if (sid && !sectionReferencesOutbound(s, sectionId)) {
+        this.value(sid, s.label || s.name || sid);
+      }
     });
-    return uci.get(UCI_PACKAGE, sectionId, 'outbound_detour_section');
+    const current = uci.get(UCI_PACKAGE, sectionId, 'outbound_detour_section');
+    if (
+      typeof current === 'string' &&
+      current &&
+      !this.keylist.includes(current)
+    ) {
+      return '';
+    }
+    return current;
+  };
+  o.validate = function (sectionId, value) {
+    const picked = typeof value === 'string' ? value.trim() : '';
+    if (!picked) return true;
+    const sec = (uci.sections(UCI_PACKAGE, 'section') || []).find(
+      (s) => s['.name'] === picked,
+    );
+    if (sec && sectionReferencesOutbound(sec, sectionId)) {
+      return _(
+        'Cannot chain an outbound through a section that uses this outbound (detour cycle).',
+      );
+    }
+    return true;
   };
 
   // Outbound Interface (bind_interface) — Issue #320

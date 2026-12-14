@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 14:25+0300\n"
-"PO-Revision-Date: 2026-12-14 14:25+0300\n"
+"POT-Creation-Date: 2026-12-14 22:27+0300\n"
+"PO-Revision-Date: 2026-12-14 22:27+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -94,6 +94,9 @@ msgstr "-- Выберите или введите порт/диапазон --"
 
 msgid "-- Select rule section for manual apply --"
 msgstr "-- Выберите секцию правил для ручного применения --"
+
+msgid "-- Select section --"
+msgstr "-- Выберите секцию --"
 
 msgid "-- Select server of this section --"
 msgstr "-- Выберите сервер этой секции --"
@@ -1897,6 +1900,9 @@ msgstr "Отменено"
 
 msgid "Cannot apply"
 msgstr "Невозможно применить"
+
+msgid "Cannot chain an outbound through a section that uses this outbound (detour cycle)."
+msgstr "Нельзя пускать подключение через секцию, которая использует это же подключение (цикл detour)."
 
 msgid "Cannot match the loaded rule-set: %s"
 msgstr "Не удалось сопоставить загруженный набор правил (rule-set): %s"
