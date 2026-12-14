@@ -1423,7 +1423,14 @@ fn format_inline_scalar(val: &Value) -> Option<String> {
         Value::Bool(false) => Some("false".to_string()),
         Value::Number(n) => Some(n.to_string()),
         Value::String(s) => {
-            if s.contains('\n') || s.contains('\r') {
+            if s.contains('\r')
+                || s.chars()
+                    .any(|c| (c as u32) < 0x20 && c != '\n' && c != '\t')
+                || s == "\n"
+                || s.ends_with("\n\n")
+            {
+                Some(format_quoted_string(s))
+            } else if s.contains('\n') {
                 None
             } else if needs_quotes(s) {
                 Some(format_quoted_string(s))
@@ -3146,5 +3153,26 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn packet_crlf_survives_yaml_roundtrip() {
+        for sample in [
+            "ABC\r\n",
+            "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive\r\n\r\n",
+            "\r",
+            "line1\rline2",
+            "\n",
+            "a\n\n",
+        ] {
+            let input = json!({"packet": sample, "type": "str"});
+            let yaml1 = to_yaml_string(&input);
+            let parsed1 = parse_yaml(&yaml1).expect("parse emitted YAML");
+            assert_eq!(parsed1["packet"], input["packet"], "pass1 for {sample:?}");
+
+            let yaml2 = to_yaml_string(&parsed1);
+            let parsed2 = parse_yaml(&yaml2).expect("parse re-emitted YAML");
+            assert_eq!(parsed2["packet"], input["packet"], "pass2 for {sample:?}");
+        }
     }
 }

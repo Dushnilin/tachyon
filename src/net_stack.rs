@@ -2056,7 +2056,7 @@ fn format_localv6_elements(fakeip_v6: &str, extra_local_v6: &[String]) -> String
     elems.join(",\n            ")
 }
 
-pub(crate) fn collect_managed_lan_ifaces(store: &RouterStoreData) -> Vec<String> {
+fn collect_excluded_lan_ifaces_lower(store: &RouterStoreData) -> Vec<String> {
     let mut excluded: Vec<String> = collect_tailscale_bypass_ifaces(store)
         .into_iter()
         .map(|s| s.to_ascii_lowercase())
@@ -2079,6 +2079,22 @@ pub(crate) fn collect_managed_lan_ifaces(store: &RouterStoreData) -> Vec<String>
             excluded.push(clean.to_ascii_lowercase());
         }
     }
+    excluded
+}
+
+fn is_tunnel_or_wan_iface_lower(lower: &str) -> bool {
+    lower.starts_with("tun")
+        || lower.starts_with("tap")
+        || lower.starts_with("tailscale")
+        || lower.starts_with("fptn")
+        || lower.starts_with("wg")
+        || lower.starts_with("awg")
+        || lower.starts_with("utun")
+        || lower.starts_with("wan")
+}
+
+pub(crate) fn collect_managed_lan_ifaces(store: &RouterStoreData) -> Vec<String> {
+    let excluded = collect_excluded_lan_ifaces_lower(store);
 
     let mut lan_ifaces = Vec::new();
     for raw in &store.settings.source_network_interfaces {
@@ -2087,14 +2103,7 @@ pub(crate) fn collect_managed_lan_ifaces(store: &RouterStoreData) -> Vec<String>
         };
         let lower = clean.to_ascii_lowercase();
         if excluded.iter().any(|e| e == &lower)
-            || lower.starts_with("tun")
-            || lower.starts_with("tap")
-            || lower.starts_with("tailscale")
-            || lower.starts_with("fptn")
-            || lower.starts_with("wg")
-            || lower.starts_with("awg")
-            || lower.starts_with("utun")
-            || lower.starts_with("wan")
+            || is_tunnel_or_wan_iface_lower(&lower)
             || lower.starts_with("podman")
             || lower.starts_with("docker")
             || lower.starts_with("veth")
@@ -2112,6 +2121,34 @@ pub(crate) fn collect_managed_lan_ifaces(store: &RouterStoreData) -> Vec<String>
         lan_ifaces.push(crate::platform::detect_default_lan_iface());
     }
     lan_ifaces
+}
+
+fn collect_ebpf_source_ifaces(store: &RouterStoreData) -> Vec<String> {
+    let excluded = collect_excluded_lan_ifaces_lower(store);
+    let mut ifaces = Vec::new();
+    for raw in &store.settings.source_network_interfaces {
+        let Some(clean) = sanitize_iface_name(raw) else {
+            continue;
+        };
+        let lower = clean.to_ascii_lowercase();
+        // Exclude WAN/tunnel and ephemeral veth interfaces, while keeping explicit
+        // container/VM bridges (e.g. podman0, docker0, cni-*, virbr*, lxc*) that
+        // the user selected in source_network_interfaces.
+        if excluded.iter().any(|e| e == &lower)
+            || is_tunnel_or_wan_iface_lower(&lower)
+            || lower.starts_with("veth")
+        {
+            continue;
+        }
+        if !ifaces.iter().any(|x| x == &clean) {
+            ifaces.push(clean);
+        }
+    }
+    if ifaces.is_empty() {
+        collect_managed_lan_ifaces(store)
+    } else {
+        ifaces
+    }
 }
 
 fn append_webrtc_filter_chain(
@@ -10948,8 +10985,8 @@ pub(crate) fn effective_ebpf_interfaces(store: &RouterStoreData) -> Vec<String> 
     if !explicit.is_empty() {
         return explicit;
     }
-    let candidates = collect_managed_lan_ifaces(store);
-    #[cfg(target_os = "linux")]
+    let candidates = collect_ebpf_source_ifaces(store);
+    #[cfg(all(target_os = "linux", not(test)))]
     {
         let live: Vec<String> = candidates
             .iter()
@@ -15783,7 +15820,32 @@ fe80::/64 dev br0 proto kernel metric 256
         assert_eq!(ifaces, vec!["br-lan", "br-guest"]);
         assert_eq!(
             effective_ebpf_interfaces(&store),
-            vec!["br-lan", "br-guest"]
+            vec![
+                "br-lan",
+                "br-guest",
+                "podman0",
+                "docker0",
+                "cni-podman0",
+                "virbr0",
+                "lxcbr0"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_effective_ebpf_interfaces_explicit_override_and_fallback() {
+        let mut store = RouterStoreData::default();
+        store.settings.source_network_interfaces = vec!["br-lan".into(), "podman0".into()];
+        store.settings.ebpf_interfaces = vec!["br-lan".into()];
+        assert_eq!(effective_ebpf_interfaces(&store), vec!["br-lan"]);
+
+        store.settings.ebpf_interfaces.clear();
+        assert_eq!(effective_ebpf_interfaces(&store), vec!["br-lan", "podman0"]);
+
+        store.settings.source_network_interfaces = vec!["veth1234abcd".into()];
+        assert_eq!(
+            effective_ebpf_interfaces(&store),
+            vec![crate::platform::detect_default_lan_iface()]
         );
     }
 
