@@ -8662,12 +8662,13 @@ fn match_condition_against_target_with_table(
     if !cond.l4_proto.is_empty() && !cond.l4_proto.eq_ignore_ascii_case(ctx.proto_lower) {
         return None;
     }
-    let has_client_filter = !cond.client_ips.is_empty() || !cond.source_macs.is_empty();
+    let eff = cond.effective_source_macs();
+    let has_client_filter = !cond.client_ips.is_empty() || !eff.is_empty();
     if has_client_filter
         && !cond
             .client_ips
             .iter()
-            .chain(cond.source_macs.iter())
+            .chain(eff.iter())
             .any(|entry| client_matches_entry(entry, ctx.client_ip, ctx.client_mac, ctx.mac_table))
     {
         return None;
@@ -10835,16 +10836,13 @@ fn eval_atomic_condition_trace(
         };
     }
 
-    let has_client_filter = !cond.client_ips.is_empty() || !cond.source_macs.is_empty();
+    let eff = cond.effective_source_macs();
+    let has_client_filter = !cond.client_ips.is_empty() || !eff.is_empty();
     let client_ok = if has_client_filter {
         let matched = (!q.source_ip.is_empty() || q.source_mac.is_some())
-            && cond
-                .client_ips
-                .iter()
-                .chain(cond.source_macs.iter())
-                .any(|e| {
-                    client_matches_entry(e, q.source_ip, q.source_mac.as_deref(), q.mac_table)
-                });
+            && cond.client_ips.iter().chain(eff.iter()).any(|e| {
+                client_matches_entry(e, q.source_ip, q.source_mac.as_deref(), q.mac_table)
+            });
         if matched {
             hits.push(format!(
                 "source({})",
@@ -15436,6 +15434,68 @@ IP address       HW type     Flags       HW address            Mask     Device
             trace["stages"]["4_dns_decision"]["runtime_dns_strategy"],
             "ipv4_only"
         );
+
+        let miss = build_route_trace_json_with_mac_table(&RouteTraceInput {
+            d: &store,
+            client_ip: "192.168.1.77",
+            domain: "example.org",
+            target_or_ip: "",
+            port: 443,
+            protocol: "tcp",
+            nft_active: true,
+            wan6_available: false,
+            mac_table: &table,
+        });
+        assert_eq!(miss["matched_section_id"], "final");
+        assert_eq!(miss["action"], "direct");
+        assert_eq!(miss["query"]["client_mac"], "11:22:33:44:55:66");
+    }
+
+    #[test]
+    fn test_source_policy_macs_in_route_trace() {
+        let arp = "\
+IP address       HW type     Flags       HW address            Mask     Device
+192.168.1.50     0x1         0x2         AA:BB:CC:DD:EE:FF     *        br-lan
+";
+        let leases = "1700000000 11:22:33:44:55:66 192.168.1.77 laptop *";
+        let table = parse_mac_ip_table(arp, leases);
+
+        let mut store = RouterStoreData::default();
+        store.settings.ipv6_mode = "auto".to_string();
+        store.sections = vec![RoutingSection {
+            id: "PolicySec".to_string(),
+            label: "PolicySec".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "vless".to_string(),
+            condition_refs: vec!["cond_policy".to_string()],
+            outbound_source_refs: vec!["sub_1".to_string()],
+            ..Default::default()
+        }];
+        store.conditions = vec![TrafficCondition {
+            id: "cond_policy".to_string(),
+            enabled: true,
+            name: "Policy Target".to_string(),
+            condition_type: "atomic".to_string(),
+            source_policies: vec!["Policy1".to_string()],
+            resolved_policy_macs: vec!["aa-bb-cc-dd-ee-ff".to_string()],
+            user_domains: vec!["example.org".to_string()],
+            ..Default::default()
+        }];
+
+        let trace = build_route_trace_json_with_mac_table(&RouteTraceInput {
+            d: &store,
+            client_ip: "192.168.1.50",
+            domain: "example.org",
+            target_or_ip: "",
+            port: 443,
+            protocol: "tcp",
+            nft_active: true,
+            wan6_available: false,
+            mac_table: &table,
+        });
+        assert_eq!(trace["matched_section_id"], "PolicySec");
+        assert_eq!(trace["query"]["client_mac"], "aa:bb:cc:dd:ee:ff");
 
         let miss = build_route_trace_json_with_mac_table(&RouteTraceInput {
             d: &store,

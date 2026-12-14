@@ -728,6 +728,90 @@ pub async fn fetch_rci_interfaces() -> Vec<String> {
         .unwrap_or_default()
 }
 
+impl RciError {
+    /// Stable machine-readable code for API responses (`/api/keenetic/*`).
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::TokenRequired => "rci_token_missing",
+            Self::InvalidTokenFile => "rci_token_unreadable",
+            Self::AccessDenied => "unauthorized",
+            Self::Unavailable => "network",
+            Self::InvalidResponse => "malformed",
+        }
+    }
+}
+
+/// Status of the RCI token file, surfaced by `GET /api/keenetic/rci-token`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RciTokenStatus {
+    pub present: bool,
+    pub valid: Option<bool>,
+}
+
+fn validate_token_value(s: &str) -> Result<String, RciError> {
+    let token = s.trim();
+    if token.is_empty()
+        || token.len() > RCI_MAX_TOKEN_BYTES
+        || !token.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(RciError::InvalidTokenFile);
+    }
+    Ok(token.to_owned())
+}
+
+/// Persist (or remove, when empty) the RCI token used by the panel.
+/// The panel never returns the plaintext token to the caller.
+pub async fn write_rci_token(token: &str) -> Result<(), RciError> {
+    let root = &crate::platform::paths().root;
+    let private = root.join(PRIVATE_DIR).join("token");
+    let legacy = root.join(RCI_TOKEN_FILE);
+
+    if token.trim().is_empty() {
+        let _ = tokio::fs::remove_file(&private).await;
+        let _ = tokio::fs::remove_file(&legacy).await;
+        return Ok(());
+    }
+
+    let value = validate_token_value(token)?;
+    let dir = private.parent().ok_or(RciError::InvalidTokenFile)?;
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|_| RciError::InvalidTokenFile)?;
+
+    let tmp = private.with_extension(format!("tmp.{}", std::process::id()));
+    if tokio::fs::write(&tmp, format!("{value}\n"))
+        .await
+        .is_err()
+    {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(RciError::InvalidTokenFile);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await;
+    }
+    if tokio::fs::rename(&tmp, &private).await.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(RciError::InvalidTokenFile);
+    }
+    // Drop the legacy path so the private directory wins on the next read.
+    let _ = tokio::fs::remove_file(&legacy).await;
+    Ok(())
+}
+
+/// Whether the RCI token file exists and whether it currently authenticates.
+pub async fn rci_token_status() -> RciTokenStatus {
+    let path = token_path(&crate::platform::paths().root);
+    let present = read_rci_token(&path).await.ok().flatten().is_some();
+    let valid = match get("/rci/show/version", true).await {
+        Ok(_) => Some(true),
+        Err(RciError::AccessDenied | RciError::TokenRequired) => Some(false),
+        Err(_) => None,
+    };
+    RciTokenStatus { present, valid }
+}
+
 fn generated_token(stdout: &str) -> Option<&str> {
     let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
     let value = lines.find_map(|l| l.strip_prefix("value:"))?.trim();

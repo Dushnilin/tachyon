@@ -3087,6 +3087,14 @@ pub struct RoutingSection {
     #[serde(default)]
     pub source_macs: Vec<String>,
     #[serde(default)]
+    pub source_policies: Vec<String>,
+    #[allow(dead_code)]
+    #[serde(default, skip)]
+    pub resolved_policy_macs: Vec<String>,
+    #[allow(dead_code)]
+    #[serde(default, skip)]
+    pub unresolved_source_policies: Vec<String>,
+    #[serde(default)]
     pub source_hostnames: Vec<String>,
     #[serde(default)]
     pub override_address: String,
@@ -3180,6 +3188,14 @@ pub struct TrafficCondition {
     #[serde(default)]
     pub source_macs: Vec<String>,
     #[serde(default)]
+    pub source_policies: Vec<String>,
+    #[allow(dead_code)]
+    #[serde(default, skip)]
+    pub resolved_policy_macs: Vec<String>,
+    #[allow(dead_code)]
+    #[serde(default, skip)]
+    pub unresolved_source_policies: Vec<String>,
+    #[serde(default)]
     pub source_hostnames: Vec<String>,
     #[serde(default)]
     pub source_inbounds: Vec<String>,
@@ -3206,6 +3222,25 @@ impl TrafficCondition {
             "all" | "any" | "not" | "composite" | "and" | "or"
         ) || self.children.iter().any(|c| !c.trim().is_empty())
             || !self.expression.trim().is_empty()
+    }
+
+    /// Union of `source_macs` and `resolved_policy_macs`, normalized to lowercase and
+    /// deduplicated (invalid/bogus entries dropped).
+    #[allow(dead_code)]
+    pub fn effective_source_macs(&self) -> Vec<String> {
+        collect_normalized_lladdrs(
+            self.source_macs
+                .iter()
+                .chain(self.resolved_policy_macs.iter()),
+        )
+    }
+
+    /// Fail-closed: source policies were requested but none resolved to MACs, or some remain
+    /// unresolved.
+    #[allow(dead_code)]
+    pub fn source_scope_failed_closed(&self) -> bool {
+        !self.source_policies.is_empty()
+            && (self.resolved_policy_macs.is_empty() || !self.unresolved_source_policies.is_empty())
     }
 }
 
@@ -5439,7 +5474,7 @@ fn condition_rule_signature(cond: &TrafficCondition) -> Option<String> {
         ("condition_type", vec![norm_type.to_string()]),
     ];
 
-    let list_fields: [(&str, &[String]); 27] = [
+    let list_fields: [(&str, &[String]); 28] = [
         ("community_lists", &cond.community_lists),
         ("domains", &cond.domains),
         ("user_domains", &cond.user_domains),
@@ -5467,6 +5502,7 @@ fn condition_rule_signature(cond: &TrafficCondition) -> Option<String> {
         ("source_hostnames", &cond.source_hostnames),
         ("source_inbounds", &cond.source_inbounds),
         ("clash_modes", &cond.clash_modes),
+        ("source_policies", &cond.source_policies),
     ];
 
     for (name, slice) in list_fields {
@@ -5851,6 +5887,25 @@ impl RoutingSection {
 
     pub fn is_embedded_tailscale(&self) -> bool {
         self.is_tailscale() && !self.is_native_tailscale()
+    }
+
+    /// Union of `source_macs` and `resolved_policy_macs`, normalized to lowercase and
+    /// deduplicated (invalid/bogus entries dropped).
+    #[allow(dead_code)]
+    pub fn effective_source_macs(&self) -> Vec<String> {
+        collect_normalized_lladdrs(
+            self.source_macs
+                .iter()
+                .chain(self.resolved_policy_macs.iter()),
+        )
+    }
+
+    /// Fail-closed: source policies were requested but none resolved to MACs, or some remain
+    /// unresolved.
+    #[allow(dead_code)]
+    pub fn source_scope_failed_closed(&self) -> bool {
+        !self.source_policies.is_empty()
+            && (self.resolved_policy_macs.is_empty() || !self.unresolved_source_policies.is_empty())
     }
 }
 
@@ -8435,6 +8490,9 @@ impl RouterStoreData {
                                 .iter()
                                 .chain(client_ip_tokens.iter()),
                         ),
+                        source_policies: b.clean_tokens(&["source_policies", "source_policy"]),
+                        resolved_policy_macs: Vec::new(),
+                        unresolved_source_policies: Vec::new(),
                         source_hostnames: b.clean_tokens(&["source_hostnames", "source_hostname"]),
                         source_inbounds: b.csv_list("source_inbounds"),
                         override_address: b
@@ -9824,6 +9882,9 @@ impl RouterStoreData {
                                 .iter()
                                 .chain(source_ip_tokens.iter()),
                         ),
+                        source_policies: b.clean_tokens(&["source_policies", "source_policy"]),
+                        resolved_policy_macs: Vec::new(),
+                        unresolved_source_policies: Vec::new(),
                         source_hostnames: b.clean_tokens(&["source_hostnames", "source_hostname"]),
                         override_address: b
                             .opt("override_address")
@@ -15788,6 +15849,7 @@ impl AppState {
         if yaml_mode {
             hydrate_sub_cache_from_tmpfs(&path, &mut data);
         }
+        crate::keenetic_policy::apply_cached(&mut data, &path);
 
         Ok(Self::build_initial_app_state(
             path,
@@ -15834,6 +15896,7 @@ impl AppState {
             let _ = write_store_json_if_changed(&self.path, &parsed);
         }
         *current = parsed;
+        crate::keenetic_policy::apply_cached(&mut current, &self.path);
         self.dirty.store(false, Ordering::Release);
         self.bump_generation();
         self.refresh_disk_fingerprint();
@@ -22580,5 +22643,89 @@ config outbound_source 'awg_v6'
         assert_eq!(re_exported["awg_v4"]["awg_server_port"], "55555");
         assert!(re_exported["awg_v4"].get("awg_preshared_key").is_none());
         assert!(re_exported["awg_v4"].get("awg_mtu").is_none());
+    }
+
+    #[test]
+    fn test_source_policies_serde_roundtrip_skips_runtime() {
+        let cond = TrafficCondition {
+            source_macs: vec!["aa:bb:cc:dd:ee:01".into()],
+            source_policies: vec!["Policy1".into()],
+            resolved_policy_macs: vec!["11:22:33:44:55:66".into()],
+            unresolved_source_policies: vec!["Ghost".into()],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cond).unwrap();
+        assert!(!json.contains("resolved_policy_macs"));
+        assert!(!json.contains("unresolved_source_policies"));
+        let back: TrafficCondition = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.source_policies, vec!["Policy1".to_string()]);
+        assert!(back.resolved_policy_macs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_load_or_create_applies_policy_cache() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-policy-cache-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let mut data = RouterStoreData::empty_base();
+        data.conditions.push(TrafficCondition {
+            id: "c1".into(),
+            source_policies: vec!["Policy1".into()],
+            ..Default::default()
+        });
+        let store_path = dir.join("store.json");
+        std::fs::write(&store_path, serde_json::to_string(&data).unwrap()).unwrap();
+
+        let mut snap = crate::keenetic_policy::PolicySnapshot::default();
+        snap.policies
+            .push(crate::keenetic_policy::PolicyCacheEntry {
+                id: "Policy1".into(),
+                description: String::new(),
+                macs: vec!["aa:bb:cc:dd:ee:01".into()],
+            });
+        crate::keenetic_policy::save_cache(&dir.join("keenetic-policy-macs.json"), &mut snap)
+            .unwrap();
+
+        let state = AppState::load_or_create(&store_path).unwrap();
+        let d = state.data.read().await;
+        assert_eq!(
+            d.conditions[0].resolved_policy_macs,
+            vec!["aa:bb:cc:dd:ee:01".to_string()]
+        );
+        assert!(d.conditions[0].unresolved_source_policies.is_empty());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_effective_source_macs_unions_and_dedups() {
+        let mut s = RoutingSection {
+            source_macs: vec!["AA:BB:CC:DD:EE:01".into()],
+            resolved_policy_macs: vec![
+                "aa:bb:cc:dd:ee:01".into(),
+                "11:22:33:44:55:66".into(),
+                "bogus".into(),
+            ],
+            ..Default::default()
+        };
+        let eff = s.effective_source_macs();
+        assert_eq!(
+            eff,
+            vec![
+                "aa:bb:cc:dd:ee:01".to_string(),
+                "11:22:33:44:55:66".to_string()
+            ]
+        );
+        assert!(!s.source_scope_failed_closed());
+        s.source_policies = vec!["Ghost".into()];
+        s.unresolved_source_policies = vec!["Ghost".into()];
+        assert!(s.source_scope_failed_closed());
     }
 }

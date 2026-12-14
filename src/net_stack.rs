@@ -1127,6 +1127,7 @@ fn collect_unscoped_section_cidrs<'a>(
         if cond.client_ips.is_empty()
             && cond.fully_routed_ips.is_empty()
             && cond.source_macs.is_empty()
+            && cond.source_policies.is_empty()
             && cond.ports.is_empty()
             && cond.l4_proto.trim().is_empty()
         {
@@ -1175,7 +1176,8 @@ pub(crate) fn collect_direct_bypass_dst_cidrs(
         let is_direct = matches!(act.as_str(), "direct" | "bypass") || ctype == "direct";
         let is_global_scope = sec.fully_routed_ips.is_empty()
             && sec.source_ip_cidr.is_empty()
-            && sec.source_macs.is_empty();
+            && sec.source_macs.is_empty()
+            && sec.source_policies.is_empty();
 
         if !is_direct {
             if matches!(act.as_str(), "hosts" | "dns") || matches!(ctype.as_str(), "hosts" | "dns")
@@ -1332,21 +1334,24 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
                 }
             }
         }
-        for tok in sec
-            .fully_routed_ips
-            .iter()
-            .chain(sec.source_ip_cidr.iter())
-            .chain(sec.source_macs.iter())
-        {
-            push_selective_ip_unique(
-                &mut out.src_v4,
-                &mut out.src_v6,
-                Some(&mut out.src_macs),
-                &mut seen_src_v4,
-                &mut seen_src_v6,
-                &mut seen_src_macs,
-                tok,
-            );
+        let sec_macs = sec.effective_source_macs();
+        if !sec.source_scope_failed_closed() {
+            for tok in sec
+                .fully_routed_ips
+                .iter()
+                .chain(sec.source_ip_cidr.iter())
+                .chain(sec_macs.iter())
+            {
+                push_selective_ip_unique(
+                    &mut out.src_v4,
+                    &mut out.src_v6,
+                    Some(&mut out.src_macs),
+                    &mut seen_src_v4,
+                    &mut seen_src_v6,
+                    &mut seen_src_macs,
+                    tok,
+                );
+            }
         }
         for cref in &sec.condition_refs {
             stack_conds.push(cref.as_str());
@@ -1361,6 +1366,9 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
             continue;
         };
         if !cond.enabled {
+            continue;
+        }
+        if cond.source_scope_failed_closed() {
             continue;
         }
         if !cond.geoip_codes.is_empty() || !cond.asn_list.is_empty() {
@@ -1455,7 +1463,8 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
                     tok,
                 );
             }
-            for tok in &cond.source_macs {
+            let cond_macs = cond.effective_source_macs();
+            for tok in &cond_macs {
                 push_selective_ip_unique(
                     &mut rule.src_v4,
                     &mut rule.src_v6,
@@ -1538,7 +1547,8 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
                     tok,
                 );
             }
-            for tok in &cond.source_macs {
+            let cond_macs = cond.effective_source_macs();
+            for tok in &cond_macs {
                 push_selective_ip_unique(
                     &mut out.src_v4,
                     &mut out.src_v6,
@@ -16823,6 +16833,69 @@ firewall.cfg03.network='wan'
             cleanup_cmds
                 .iter()
                 .any(|c| c == &vec!["delete", "firewall.tachyon_src_wg_tun"])
+        );
+    }
+
+    #[test]
+    fn test_collect_unscoped_section_cidrs_ignores_policy_scoped() {
+        let mut store = RouterStoreData::empty_base();
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "cond_policy".into(),
+            enabled: true,
+            source_policies: vec!["Policy1".into()],
+            user_subnets: vec!["203.0.113.0/24".into()],
+            ..Default::default()
+        });
+        let sec = crate::store::RoutingSection {
+            id: "sec".into(),
+            enabled: true,
+            condition_refs: vec!["cond_policy".into()],
+            ..Default::default()
+        };
+        let cond_map: HashMap<&str, &crate::store::TrafficCondition> = store
+            .conditions
+            .iter()
+            .map(|c| (c.id.as_str(), c))
+            .collect();
+
+        let cidrs = collect_unscoped_section_cidrs(&sec, &cond_map);
+        assert!(
+            !cidrs.contains(&"203.0.113.0/24"),
+            "policy-scoped condition must not promote user_subnets to unscoped CIDRs: {cidrs:?}"
+        );
+    }
+
+    #[test]
+    fn test_selective_tproxy_skips_fail_closed_policy_condition() {
+        let mut store = RouterStoreData::empty_base();
+        store.sections = vec![crate::store::RoutingSection {
+            id: "Proxy".into(),
+            enabled: true,
+            action: "proxy".into(),
+            connection_type: "proxy".into(),
+            condition_refs: vec!["cond_policy".into()],
+            ..Default::default()
+        }];
+        store.conditions = vec![crate::store::TrafficCondition {
+            id: "cond_policy".into(),
+            enabled: true,
+            source_policies: vec!["Ghost".into()],
+            unresolved_source_policies: vec!["Ghost".into()],
+            source_macs: vec!["AA:BB:CC:DD:EE:FF".into()],
+            user_subnets: vec!["203.0.113.0/24".into()],
+            ..Default::default()
+        }];
+
+        let targets = collect_selective_tproxy_targets_with_ipv6(&store, false);
+        assert!(
+            !targets.src_macs.iter().any(|m| m == "aa:bb:cc:dd:ee:ff"),
+            "fail-closed policy condition must not emit src_macs: {:?}",
+            targets.src_macs
+        );
+        assert!(
+            !targets.dst_v4.iter().any(|d| d == "203.0.113.0/24"),
+            "fail-closed policy condition must not emit dst CIDRs: {:?}",
+            targets.dst_v4
         );
     }
 }

@@ -7781,6 +7781,7 @@ const LINKED_CONDITION_OPTION_KEYS = new Set([
   'source_ip_cidr_text_mode',
   'source_macs',
   'source_hostnames',
+  'source_policies',
   'clash_modes',
   'mode_overrides_json',
   'use_inline_ruleset',
@@ -18529,6 +18530,7 @@ function createSectionContent(section) {
         'source_ip_cidr_text',
         'source_macs',
         'source_hostnames',
+        'source_policies',
         'clash_modes',
         'fully_routed_ips',
         'fully_routed_ips_text',
@@ -18635,6 +18637,12 @@ function createSectionContent(section) {
       const directObj = {
         source_ip_cidr: readEffectiveDirect('source_ip_cidr'),
         source_macs: readEffectiveDirect('source_macs'),
+        source_policies: readLiveFilterOptionValue(
+          ownerOption,
+          sectionId,
+          'source_policies',
+          [],
+        ),
         community_lists: readEffectiveDirect('community_lists'),
         user_domains: readEffectiveDirect('user_domains'),
         ip_cidr: readEffectiveDirect('ip_cidr'),
@@ -19851,6 +19859,35 @@ function createSectionContent(section) {
   sourceHostnamesOption.remove = function (id) {
     unsetIfPresent(id, 'source_hostnames');
     syncLinkedConditionOption(id, 'source_hostnames', null);
+  };
+
+  const sourcePoliciesOption = section.taboption(
+    'conditions',
+    form.DynamicList,
+    'source_policies',
+    _tr('Политики Keenetic', 'Keenetic Policies'),
+    _tr(
+      'Маршрутизировать трафик устройств, назначенных этим политикам Keenetic.',
+      'Route traffic from devices assigned to these Keenetic policies.',
+    ),
+  );
+  sourcePoliciesOption.modalonly = true;
+  sourcePoliciesOption.rmempty = true;
+  sourcePoliciesOption.optional = true;
+  sourcePoliciesOption.custom = false;
+  dependsOnRoutingAction(sourcePoliciesOption);
+  sourcePoliciesOption.load = (id) =>
+    getConfigListValues(id, 'source_policies');
+  sourcePoliciesOption.cfgvalue = (id) =>
+    getConfigListValues(id, 'source_policies');
+  sourcePoliciesOption.write = (id, v) =>
+    writeListOption(id, 'source_policies', v);
+  sourcePoliciesOption.remove = function (id) {
+    unsetIfPresent(id, 'source_policies');
+    syncLinkedConditionOption(id, 'source_policies', null);
+  };
+  sourcePoliciesOption.renderWidget = function (id, idx, cfgv) {
+    return main.createKeeneticPolicyDynamicListWidget(this, id, cfgv);
   };
 
   const clashModesOption = section.taboption(
@@ -22372,6 +22409,7 @@ function showSectionRulesModal(section_id) {
     ...getCleanList('source_ip_cidr'),
     ...getCleanList('source_macs'),
     ...getCleanList('source_hostnames'),
+    ...getCleanList('source_policies'),
     ...getCleanList('fully_routed_ips'),
   ].filter((v, idx, arr) => arr.indexOf(v) === idx);
   const ports = getCleanList('ports');

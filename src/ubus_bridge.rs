@@ -18412,6 +18412,7 @@ async fn sync_uci_to_rust_store_inner(
         let imported = candidate.import_from_json_sections(&snapshot);
         apply_entware_dns_from_json_sections(&snapshot, &mut candidate);
         drop(snapshot);
+        crate::keenetic_policy::apply_cached(&mut candidate, &state.path);
         if imported > 0 {
             let unchanged = current_val
                 .as_ref()

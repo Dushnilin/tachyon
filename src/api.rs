@@ -1116,6 +1116,83 @@ async fn dispatch_api(
             .await;
             send_json(stream, 200, &res).await
         }
+        ("GET", "/api/keenetic/policies") => {
+            let cache_path = crate::keenetic_policy::cache_path_for_store_path(&state.path);
+            let value = crate::keenetic_policy::build_keenetic_policies_payload(&cache_path).await;
+            send_json(stream, 200, &value).await
+        }
+        ("GET", "/api/keenetic/rci-token") => {
+            if !crate::platform::is_keenetic() {
+                send_json(
+                    stream,
+                    200,
+                    &json!({"ok": false, "keenetic": false, "error": "not_keenetic"}),
+                )
+                .await
+            } else {
+                let st = crate::platform_keenetic::rci_token_status().await;
+                send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "keenetic": true,
+                        "has_token": st.present,
+                        "valid": st.valid,
+                        "error": null
+                    }),
+                )
+                .await
+            }
+        }
+        ("POST", "/api/keenetic/rci-token") => {
+            if !crate::platform::is_keenetic() {
+                send_json(
+                    stream,
+                    200,
+                    &json!({"ok": false, "keenetic": false, "error": "not_keenetic"}),
+                )
+                .await
+            } else {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let explicit_remove = val.get("remove").and_then(Value::as_bool).unwrap_or(false);
+                let (token, token_present) = match val.get("token") {
+                    Some(Value::String(s)) => (s.clone(), true),
+                    Some(_) => {
+                        return send_json(stream, 200, &json!({"ok": false, "error": "malformed"}))
+                            .await;
+                    }
+                    None => (String::new(), false),
+                };
+                // Delete only on an explicit `remove:true` or an explicitly-empty string
+                // token. A missing `token` key with no `remove` is a no-op (return status).
+                let remove = explicit_remove || (token_present && token.trim().is_empty());
+                if !remove && !token_present {
+                    let st = crate::platform_keenetic::rci_token_status().await;
+                    return send_json(
+                        stream,
+                        200,
+                        &json!({"ok": true, "has_token": st.present, "valid": st.valid}),
+                    )
+                    .await;
+                }
+                let token_arg: &str = if remove { "" } else { token.as_str() };
+                match crate::platform_keenetic::write_rci_token(token_arg).await {
+                    Ok(()) => {
+                        let st = crate::platform_keenetic::rci_token_status().await;
+                        send_json(
+                            stream,
+                            200,
+                            &json!({"ok": true, "has_token": st.present, "valid": st.valid}),
+                        )
+                        .await
+                    }
+                    Err(e) => {
+                        send_json(stream, 200, &json!({"ok": false, "error": e.as_code()})).await
+                    }
+                }
+            }
+        }
         ("POST", "/api/core/start") => match core.start().await {
             Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
             Err(e) => send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await,
@@ -8238,13 +8315,16 @@ fn build_device_trace_sections(
             continue;
         }
         let mut excluded_by_cond = false;
+        let sec_eff = sec.effective_source_macs();
         let mut targeted = sec
             .source_ip_cidr
             .iter()
             .chain(sec.fully_routed_ips.iter())
+            .chain(sec_eff.iter())
             .any(|t| ip_or_mac_token_matches(t, target_ip, target_mac));
-        let mut has_client_restriction =
-            !sec.source_ip_cidr.is_empty() || !sec.fully_routed_ips.is_empty();
+        let mut has_client_restriction = !sec.source_ip_cidr.is_empty()
+            || !sec.fully_routed_ips.is_empty()
+            || !sec.source_policies.is_empty();
 
         for cond_id in &sec.condition_refs {
             if let Some(cond) = data.conditions.iter().find(|c| &c.id == cond_id) {
@@ -8256,13 +8336,17 @@ fn build_device_trace_sections(
                     excluded_by_cond = true;
                     break;
                 }
-                if !cond.client_ips.is_empty() || !cond.source_macs.is_empty() {
+                if !cond.client_ips.is_empty()
+                    || !cond.source_macs.is_empty()
+                    || !cond.source_policies.is_empty()
+                {
                     has_client_restriction = true;
                 }
+                let cond_eff = cond.effective_source_macs();
                 if cond
                     .client_ips
                     .iter()
-                    .chain(cond.source_macs.iter())
+                    .chain(cond_eff.iter())
                     .any(|t| ip_or_mac_token_matches(t, target_ip, target_mac))
                 {
                     targeted = true;

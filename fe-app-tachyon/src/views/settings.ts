@@ -5006,6 +5006,13 @@ function createSettingsContent(section, capabilities) {
           main.isEntwarePlatform(capabilities?.platform_info)),
     );
 
+  const isKeeneticRuntime = () =>
+    Boolean(
+      capabilities?.platform_info?.is_keenetic ||
+        (typeof main.isKeeneticPlatform === 'function' &&
+          main.isKeeneticPlatform(capabilities?.platform_info)),
+    );
+
   o = section.taboption(
     'dns',
     form.Flag,
@@ -5164,6 +5171,178 @@ function createSettingsContent(section, capabilities) {
   };
   o.checkDepends = function () {
     return isEntwareRuntime();
+  };
+
+  // ─── Keenetic RCI Token ──────────────────────────────────────────────────
+
+  function createKeeneticRciTokenWidget() {
+    const wrap = E('div', {
+      id: 'tachyon-keenetic-rci-token-widget',
+      style: 'display:flex;flex-direction:column;gap:8px;max-width:680px;',
+    });
+
+    const row = E('div', {
+      style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;',
+    });
+
+    const input = E('input', {
+      type: 'password',
+      id: 'tachyon-keenetic-rci-token-input',
+      class: 'cbi-input-text',
+      placeholder: _tr('Токен доступа Keenetic', 'Keenetic access token'),
+      autocomplete: 'new-password',
+      style: 'min-width:280px;font-variant-numeric:tabular-nums;',
+    });
+
+    const btnSave = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button cbi-button-positive' },
+      _tr('Сохранить', 'Save'),
+    );
+    const btnRemove = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button cbi-button-neutral' },
+      _tr('Удалить', 'Remove'),
+    );
+
+    const statusEl = E('div', {
+      style: 'font-size:12px;line-height:1.45;opacity:0.9;white-space:pre-wrap;',
+    });
+
+    const hintEl = E(
+      'div',
+      {
+        style:
+          'font-size:12px;line-height:1.45;opacity:0.75;white-space:pre-wrap;',
+      },
+      _tr(
+        'Создайте токен в веб-интерфейсе Keenetic: Пользователи → Токены доступа → Добавить токен.',
+        'Create a token in the Keenetic web interface: Users → Access Tokens → Add Token.',
+      ),
+    );
+
+    function setStatus(text, isError) {
+      statusEl.textContent = text;
+      statusEl.style.color = isError ? 'var(--tachyon-danger, #dc2626)' : '';
+    }
+
+    function describeToken(data) {
+      if (data && data.has_token && data.valid) {
+        return _tr('Токен задан и валиден', 'Token set and valid');
+      }
+      if (data && data.has_token) {
+        return _tr('Токен задан, но невалиден', 'Token set but invalid');
+      }
+      return _tr('Токен не задан', 'Token not set');
+    }
+
+    function refreshStatus() {
+      setStatus(_tr('Проверка статуса…', 'Checking status…'), false);
+      fetch('/api/keenetic/rci-token', { credentials: 'same-origin' })
+        .then(function (r) {
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data || data.ok === false) {
+            setStatus(
+              _tr('Ошибка: ', 'Error: ') +
+                ((data && data.error) || 'unknown'),
+              true,
+            );
+            return;
+          }
+          const invalid = Boolean(data.has_token) && data.valid === false;
+          setStatus(describeToken(data), invalid);
+        })
+        .catch(function (err) {
+          setStatus(
+            _tr('Ошибка: ', 'Error: ') +
+              (err && err.message ? err.message : String(err)),
+            true,
+          );
+        });
+    }
+
+    function submit(payload, busyText) {
+      setStatus(busyText, false);
+      fetch('/api/keenetic/rci-token', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+        .then(function (r) {
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data || data.ok === false) {
+            setStatus(
+              _tr('Ошибка: ', 'Error: ') +
+                ((data && data.error) || 'unknown'),
+              true,
+            );
+            return;
+          }
+          if (typeof main.invalidateKeeneticPolicyChoices === 'function') {
+            main.invalidateKeeneticPolicyChoices();
+          }
+          const invalid = Boolean(data.has_token) && data.valid === false;
+          setStatus(describeToken(data), invalid);
+          input.value = '';
+        })
+        .catch(function (err) {
+          setStatus(
+            _tr('Ошибка: ', 'Error: ') +
+              (err && err.message ? err.message : String(err)),
+            true,
+          );
+        });
+    }
+
+    btnSave.addEventListener('click', function () {
+      const token = (input.value || '').trim();
+      if (!token) {
+        setStatus(_tr('Введите токен', 'Enter a token'), true);
+        return;
+      }
+      submit({ token: token }, _tr('Сохранение токена…', 'Saving token…'));
+    });
+
+    btnRemove.addEventListener('click', function () {
+      submit({ token: '' }, _tr('Удаление токена…', 'Removing token…'));
+    });
+
+    row.appendChild(input);
+    row.appendChild(btnSave);
+    row.appendChild(btnRemove);
+    wrap.appendChild(row);
+    wrap.appendChild(statusEl);
+    wrap.appendChild(hintEl);
+
+    refreshStatus();
+
+    return wrap;
+  }
+
+  const keeneticRciTokenOpt = section.taboption(
+    'dns',
+    form.DummyValue,
+    '_keenetic_rci_token',
+    _tr('Токен доступа Keenetic (RCI)', 'Keenetic Access Token (RCI)'),
+    _tr(
+      'Токен для доступа к API Keenetic. Требуется для получения списка source_policies. Хранится в файле на устройстве (600) и никогда не отображается обратно.',
+      'Token for the Keenetic API. Required to fetch source_policies. Stored in a file on the device (0600) and never echoed back.',
+    ),
+  );
+  keeneticRciTokenOpt.checkDepends = function () {
+    return isKeeneticRuntime();
+  };
+  keeneticRciTokenOpt.rawhtml = true;
+  keeneticRciTokenOpt.cfgvalue = function () {
+    return createKeeneticRciTokenWidget();
+  };
+  keeneticRciTokenOpt.renderWidget = function () {
+    return createKeeneticRciTokenWidget();
   };
 
   // ─── DNS Strategy & FakeIP ───────────────────────────────────────────────

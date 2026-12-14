@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { buildConditionLogicPreview } from '../conditionLogicPreview';
+import {
+  buildConditionLogicPreview,
+  hasSourceConditionCriteria,
+} from '../conditionLogicPreview';
 
 describe('buildConditionLogicPreview', () => {
   const conditionsById = {
@@ -78,5 +81,12 @@ describe('buildConditionLogicPreview', () => {
     expect(singleRes.visible).toBe(true);
     expect(singleRes.mode).toBe('single');
     expect(singleRes.compiledPreview).toBe('Streaming Apps');
+  });
+
+  it('treats source_policies as source condition criteria', () => {
+    expect(
+      hasSourceConditionCriteria({ source_policies: ['Policy1'] }),
+    ).toBe(true);
+    expect(hasSourceConditionCriteria({ source_policies: [] })).toBe(false);
   });
 });

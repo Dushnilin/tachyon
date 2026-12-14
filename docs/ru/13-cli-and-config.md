@@ -82,6 +82,31 @@
 - **`core_config_dir/config.json`** — автоматически компилируемый конфиг для `tachyon-core` (не редактируйте вручную — перезаписывается при каждом `reload`).
 - **`rulesets/`**, **`subscription-cache/`**, **`hosts-lists/`**, **`snapshots/`**, **`backups/`**, **`server-certs/`**, **`backup-pre-2.0/`** — кэшированные `.trs`, подписки, списки hosts, снимки, резервные копии и TLS-сертификаты серверов.
 
+### Политики Keenetic (`source_policies`, только Entware/Keenetic)
+
+Условия (`TrafficCondition`) и секции (`RoutingSection`) могут отбирать трафик не только по явным MAC-адресам (`source_macs`), но и по политикам Keenetic через список `source_policies`:
+
+- В UCI (legacy-формат `/etc/config/tachyon`, импортируется через `tachyon import-legacy`) ключ задаётся повтором `list source_policies` — по одной строке на политику, одинаково для условия и секции:
+
+  ```
+  config condition
+      option name 'Kids devices'
+      list source_policies 'Policy1'
+      list source_policies 'Kids'
+
+  config section
+      option name 'Direct for Kids'
+      list source_policies 'Kids'
+  ```
+
+- В `tachyon.json` это массив строк `source_policies: ["Policy1", "Kids"]`. Идентификаторы сопоставляются с политиками Keenetic **без учёта регистра** по `id` (`Policy1`, `Policy2`, …) или по `description` (названию, заданному в веб-интерфейсе Keenetic).
+
+Фоном демон раз в ~60 секунд опрашивает локальный RCI роутера (`/rci/show/ip/policy` + `/rci/show/ip/hotspot`), резолвит каждую политику в набор MAC-адресов и складывает результат в кэш `keenetic-policy-macs.json` внутри `data_dir`. Резолв применяется при загрузке конфигурации, импорте, UCI-синке и каждом цикле поллера; при фактическом изменении набора MAC выполняется `reconcile-net` + перезагрузка ядра.
+
+Резолв даёт два runtime-поля, которые **не сериализуются** в `tachyon.json`: `resolved_policy_macs` (разрешённые MAC) и `unresolved_source_policies` (политики, которые не удалось разрешить). Итоговый MAC-набор условия/секции — объединение `source_macs` и `resolved_policy_macs`.
+
+**Fail-closed семантика.** Если у условия или секции задан непустой `source_policies`, но резолв пуст (нет токена RCI, ошибка RCI, политика не найдена) или хотя бы одна политика осталась неразрешённой — такое условие/секция **не эмитит правила вовсе**: оно не расширяется до catch-all, а OR-секция с fail-closed условием пропускается целиком. Это исключает сценарий, при котором сбой резолва случайно захватил бы трафик всех устройств.
+
 ### Оперативное состояние (`runtime_dir` и `/tmp/`, RAM / tmpfs)
 
 Следующие пути находятся строго в оперативной памяти и не расходуют ресурс флеш-памяти:

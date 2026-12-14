@@ -54,6 +54,56 @@ Tachyon 2.0 предоставляет машиночитаемый **Agent REST
   - `POST /api/routing-profiles/mwan3-hook` — установка/удаление хука `/etc/mwan3.user` (`{"enabled": true|false}`);
   - `POST /api/routing-profiles/mwan3-event` — обработка события смены интерфейса от `mwan3` (`{"action": "...", "interface": "..."}`).
 
+### Эндпоинты Keenetic: политики и RCI-токен
+
+Только на Keenetic (Entware). Позволяют UI и внешним агентам выбирать устройства по политикам Keenetic и управлять токеном доступа к RCI.
+
+| Метод и путь | Назначение |
+|---|---|
+| `GET /api/keenetic/policies` | Снимок политик Keenetic (id, описание, MAC, число хостов) с признаками свежести/ошибки |
+| `GET /api/keenetic/rci-token` | Статус RCI-токена: есть ли он, валиден ли (без возврата самого токена) |
+| `POST /api/keenetic/rci-token` | Записать, очистить или удалить RCI-токен |
+
+`GET /api/keenetic/policies` — живой резолв через RCI (`/rci/show/ip/policy` + `/rci/show/ip/hotspot`). `ok`/`token_ok` равны `true` только при успешном live-обновлении; при любой ошибке (нет/невалиден токен, сеть, разбор) возвращается `ok = token_ok = false`, а `cached = true` с последним удачным снимком (или пустым списком):
+
+```json
+{
+  "ok": true,
+  "token_ok": true,
+  "error": null,
+  "cached": false,
+  "updated_at": 1734000000,
+  "policies": [
+    { "id": "Policy1", "description": "Tachyon", "macs": ["aa:bb:cc:dd:ee:01"], "host_count": 1 },
+    { "id": "Policy2", "description": "Kids", "macs": ["11:22:33:44:55:66", "66:55:44:33:22:11"], "host_count": 2 }
+  ]
+}
+```
+
+```json
+{ "ok": false, "token_ok": false, "error": "unauthorized", "cached": true, "updated_at": 1734000000, "policies": [] }
+```
+
+`GET /api/keenetic/rci-token` — никогда не возвращает токен в открытом виде:
+
+```json
+{ "ok": true, "keenetic": true, "has_token": true, "valid": true, "error": null }
+```
+
+`POST /api/keenetic/rci-token` принимает JSON-тело `{"token": "..."}` (записать), `{"token": ""}` или `{"remove": true}` (очистить/удалить). Токен пишется в `/opt/etc/tachyon-rci.token` с правами `600`:
+
+```sh
+curl -fsS -H "Authorization: Bearer YOUR_AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"token":"YOUR_RCI_TOKEN"}' http://192.168.1.1:1680/api/keenetic/rci-token
+# → {"ok": true, "has_token": true, "valid": true}
+
+curl -fsS -H "Authorization: Bearer YOUR_AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"remove":true}' http://192.168.1.1:1680/api/keenetic/rci-token
+# → {"ok": true, "has_token": false, "valid": false}
+```
+
+На платформе, отличной от Keenetic, оба маршрута `rci-token` отвечают `{"ok": false, "keenetic": false, "error": "not_keenetic"}`; `GET /api/keenetic/policies` отвечает `{"ok": false, "token_ok": false, "error": "not_keenetic", "cached": true, "updated_at": 0, "policies": []}` (без поля `keenetic`).
+
 ### Имена узлов с эмодзи и пробелами в Clash API
 
 При обращении напрямую к Clash API (`127.0.0.1:9090`) имя прокси или группы балансировки, содержащее пробелы, флаг-эмодзи или кириллицу, необходимо предварительно кодировать по RFC 3986 (URL-encoding). Некодированные символы в пути HTTP-запроса отклоняются парсером HTTP.
