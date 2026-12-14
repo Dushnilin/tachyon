@@ -803,16 +803,43 @@ export function detectMatchingPreset(
 
 let cachedLayoutConfig: DashboardLayoutConfig | null = null;
 
+function cloneLayoutConfig(cfg: DashboardLayoutConfig): DashboardLayoutConfig {
+  return {
+    preset: cfg.preset,
+    widgets: clonePlacements(cfg.widgets),
+    sectionTypes: cloneSectionTypeFilter(cfg.sectionTypes),
+  };
+}
+
 export function getDashboardLayoutConfig(): DashboardLayoutConfig {
   if (cachedLayoutConfig) {
-    return {
-      preset: cachedLayoutConfig.preset,
-      widgets: clonePlacements(cachedLayoutConfig.widgets),
-      sectionTypes: cloneSectionTypeFilter(cachedLayoutConfig.sectionTypes),
-    };
+    return cloneLayoutConfig(cachedLayoutConfig);
   }
 
-  // 1. Try localStorage first for instant zero-latency UI (migrating v1..v4 if needed)
+  // 1. Router UI prefs are authoritative across devices and reloads
+  try {
+    const routerPrefs = getRouterUiPrefs();
+    if (
+      routerPrefs.dashboard_layout &&
+      typeof routerPrefs.dashboard_layout === 'object'
+    ) {
+      cachedLayoutConfig = normalizeDashboardLayoutConfig(
+        routerPrefs.dashboard_layout,
+      );
+      writeLocalStorageIfChanged(
+        STORAGE_KEY,
+        JSON.stringify({
+          ...cachedLayoutConfig,
+          schemaVersion: LAYOUT_SCHEMA_VERSION,
+        }),
+      );
+      return cloneLayoutConfig(cachedLayoutConfig);
+    }
+  } catch {
+    // ignore router prefs read error
+  }
+
+  // 2. Fallback to localStorage (migrating v1..v4 if needed)
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const saved = window.localStorage.getItem(STORAGE_KEY);
@@ -820,13 +847,7 @@ export function getDashboardLayoutConfig(): DashboardLayoutConfig {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
           cachedLayoutConfig = normalizeDashboardLayoutConfig(parsed);
-          return {
-            preset: cachedLayoutConfig.preset,
-            widgets: clonePlacements(cachedLayoutConfig.widgets),
-            sectionTypes: cloneSectionTypeFilter(
-              cachedLayoutConfig.sectionTypes,
-            ),
-          };
+          return cloneLayoutConfig(cachedLayoutConfig);
         }
       }
       for (let i = LEGACY_STORAGE_KEYS.length - 1; i >= 0; i -= 1) {
@@ -854,11 +875,7 @@ export function getDashboardLayoutConfig(): DashboardLayoutConfig {
               }
             });
             setRouterUiPrefs({ dashboard_layout: migratedPayload });
-            return {
-              preset: migrated.preset,
-              widgets: clonePlacements(migrated.widgets),
-              sectionTypes: cloneSectionTypeFilter(migrated.sectionTypes),
-            };
+            return cloneLayoutConfig(migrated);
           }
         } catch {
           // ignore invalid legacy entry
@@ -869,36 +886,8 @@ export function getDashboardLayoutConfig(): DashboardLayoutConfig {
     // ignore storage errors
   }
 
-  // 2. Fallback to router UI prefs (/etc/tachyon/ui-prefs.json) or UCI settings
+  // 3. Fallback to UCI settings
   try {
-    const routerPrefs = getRouterUiPrefs();
-    if (
-      routerPrefs.dashboard_layout &&
-      typeof routerPrefs.dashboard_layout === 'object'
-    ) {
-      cachedLayoutConfig = normalizeDashboardLayoutConfig(
-        routerPrefs.dashboard_layout,
-      );
-      try {
-        if (typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.setItem(
-            STORAGE_KEY,
-            JSON.stringify({
-              ...cachedLayoutConfig,
-              schemaVersion: LAYOUT_SCHEMA_VERSION,
-            }),
-          );
-        }
-      } catch {
-        // ignore
-      }
-      return {
-        preset: cachedLayoutConfig.preset,
-        widgets: clonePlacements(cachedLayoutConfig.widgets),
-        sectionTypes: cloneSectionTypeFilter(cachedLayoutConfig.sectionTypes),
-      };
-    }
-
     const uciObj = (globalThis as any).uci;
     if (uciObj && typeof uciObj.get === 'function') {
       const uciJson =
@@ -908,26 +897,14 @@ export function getDashboardLayoutConfig(): DashboardLayoutConfig {
         const parsed = JSON.parse(String(uciJson));
         if (parsed && typeof parsed === 'object') {
           cachedLayoutConfig = normalizeDashboardLayoutConfig(parsed);
-          try {
-            if (typeof window !== 'undefined' && window.localStorage) {
-              window.localStorage.setItem(
-                STORAGE_KEY,
-                JSON.stringify({
-                  ...cachedLayoutConfig,
-                  schemaVersion: LAYOUT_SCHEMA_VERSION,
-                }),
-              );
-            }
-          } catch {
-            // ignore
-          }
-          return {
-            preset: cachedLayoutConfig.preset,
-            widgets: clonePlacements(cachedLayoutConfig.widgets),
-            sectionTypes: cloneSectionTypeFilter(
-              cachedLayoutConfig.sectionTypes,
-            ),
-          };
+          writeLocalStorageIfChanged(
+            STORAGE_KEY,
+            JSON.stringify({
+              ...cachedLayoutConfig,
+              schemaVersion: LAYOUT_SCHEMA_VERSION,
+            }),
+          );
+          return cloneLayoutConfig(cachedLayoutConfig);
         }
       }
     }
@@ -937,11 +914,35 @@ export function getDashboardLayoutConfig(): DashboardLayoutConfig {
 
   const fallback = normalizeDashboardLayoutConfig(null);
   cachedLayoutConfig = fallback;
-  return {
-    preset: fallback.preset,
-    widgets: clonePlacements(fallback.widgets),
-    sectionTypes: cloneSectionTypeFilter(fallback.sectionTypes),
+  return cloneLayoutConfig(fallback);
+}
+
+export function syncDashboardLayoutFromRouterPrefs(
+  incomingLayout: any,
+): boolean {
+  if (!incomingLayout || typeof incomingLayout !== 'object') {
+    return false;
+  }
+  const normalized = normalizeDashboardLayoutConfig(incomingLayout);
+  if (
+    cachedLayoutConfig &&
+    JSON.stringify(cachedLayoutConfig) === JSON.stringify(normalized)
+  ) {
+    return false;
+  }
+  cachedLayoutConfig = normalized;
+  const payload = {
+    ...normalized,
+    schemaVersion: LAYOUT_SCHEMA_VERSION,
   };
+  writeLocalStorageIfChanged(STORAGE_KEY, JSON.stringify(payload));
+  applyDashboardLayoutToDom(normalized);
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(LAYOUT_CHANGE_EVENT, { detail: normalized }),
+    );
+  }
+  return true;
 }
 
 export function getDashboardSectionTypeFilter(): DashboardSectionTypeFilter {
@@ -1848,6 +1849,21 @@ export function buildDashboardLayoutEditorDom(options?: {
 
   (root as any)._layoutConfig = currentCfg;
   renderEditorContent();
+  let seenConnected = Boolean((root as any).isConnected);
+  const unsubEditorSync = subscribeDashboardLayoutChanges((nextCfg) => {
+    if ((root as any).isConnected) {
+      seenConnected = true;
+    } else if (seenConnected) {
+      unsubEditorSync();
+      return;
+    }
+    if (JSON.stringify(nextCfg) === JSON.stringify(currentCfg)) {
+      return;
+    }
+    currentCfg = cloneLayoutConfig(nextCfg);
+    (root as any)._layoutConfig = currentCfg;
+    renderEditorContent();
+  });
   return root;
 }
 

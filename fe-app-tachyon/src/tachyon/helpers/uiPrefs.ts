@@ -91,12 +91,15 @@ export function hydrateRouterUiPrefs(incoming: any): void {
     g.__tachyonUiPrefs && typeof g.__tachyonUiPrefs === 'object'
       ? g.__tachyonUiPrefs
       : {};
+  const activePending: RouterUiPrefs = saveTimer ? pendingPatch : {};
   g.__tachyonUiPrefs = {
-    ...incoming,
     ...current,
+    ...incoming,
+    ...activePending,
     studio_views: {
-      ...(incoming.studio_views || {}),
       ...(current.studio_views || {}),
+      ...(incoming.studio_views || {}),
+      ...(activePending.studio_views || {}),
     },
   };
 }
@@ -139,6 +142,12 @@ export function setRouterUiPrefs(patch: RouterUiPrefs): void {
     g.__tachyonUiPrefs = next;
   }
 
+  // Without the router-side exec there is nowhere to flush a patch, so do not
+  // accumulate pendingPatch or keep a timer alive just to drop it.
+  if (!hasFsExec) {
+    return;
+  }
+
   pendingPatch = {
     ...pendingPatch,
     ...changed,
@@ -148,12 +157,6 @@ export function setRouterUiPrefs(patch: RouterUiPrefs): void {
       ...(pendingPatch.studio_views || {}),
       ...changed.studio_views,
     };
-  }
-
-  // Without the router-side exec there is nowhere to flush a patch, so do not
-  // keep a timer alive just to drop it.
-  if (!hasFsExec) {
-    return;
   }
 
   if (saveTimer) {

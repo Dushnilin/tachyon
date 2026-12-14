@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 14:31+0300\n"
-"PO-Revision-Date: 2026-12-13 14:31+0300\n"
+"POT-Creation-Date: 2026-12-14 06:19+0300\n"
+"PO-Revision-Date: 2026-12-14 06:19+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -25,7 +25,7 @@ msgstr ""
 msgid "\"%s\" is the global rule of section \"%s\" and cannot be used here"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1769
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1770
 msgid "\"Classic Standard\" matches the original pre-widget dashboard. Choose a preset or build your own layout below"
 msgstr ""
 
@@ -180,7 +180,7 @@ msgstr ""
 msgid "1-Click Preset Quick Start — paste subscription & launch"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1761
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1762
 msgid "1. Dashboard Presets (5 layouts)"
 msgstr ""
 
@@ -196,7 +196,7 @@ msgstr ""
 msgid "1. Where should this connection be used?"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1655
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1656
 msgid "1/2 column (50%)"
 msgstr ""
 
@@ -245,7 +245,7 @@ msgstr ""
 msgid "2. Direct ISP Route for Games & RU Services + Yandex DNS"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1782
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1783
 msgid "2. Visual Dashboard Layout (2-Column Grid Canvas)"
 msgstr ""
 
@@ -270,7 +270,7 @@ msgstr ""
 msgid "3-byte client identifier for Cloudflare WARP over AmneziaWG (e.g. 12,34,56 or base64)."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1820
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1821
 msgid "3. Displayed Routing Section Types"
 msgstr ""
 
@@ -290,7 +290,7 @@ msgstr ""
 msgid "45 min — Deep (Recommended)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1653
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1654
 msgid "50% → Auto 100%"
 msgstr ""
 
@@ -464,7 +464,7 @@ msgstr ""
 msgid "Accept default DNS resolvers"
 msgstr ""
 
-#: src/views/tachyon.ts:3452
+#: src/views/tachyon.ts:3465
 msgid "Accept external proxy connections and route them with Tachyon Core."
 msgstr ""
 
@@ -834,15 +834,15 @@ msgstr ""
 msgid "Add User"
 msgstr ""
 
-#: src/views/tachyon.ts:3431
+#: src/views/tachyon.ts:3444
 msgid "Add a balancer"
 msgstr ""
 
-#: src/views/tachyon.ts:3395
+#: src/views/tachyon.ts:3408
 msgid "Add a condition"
 msgstr ""
 
-#: src/views/tachyon.ts:3488
+#: src/views/tachyon.ts:3501
 msgid "Add a family profile"
 msgstr ""
 
@@ -850,19 +850,19 @@ msgstr ""
 msgid "Add a randomized offset to automatic subscription updates (e.g. 15%, 25%, or 15m) so updates do not fire at fixed clock intervals."
 msgstr ""
 
-#: src/views/tachyon.ts:3510
+#: src/views/tachyon.ts:3523
 msgid "Add a schedule rule"
 msgstr ""
 
-#: src/views/tachyon.ts:3376
+#: src/views/tachyon.ts:3389
 msgid "Add a section"
 msgstr ""
 
-#: src/views/tachyon.ts:3460
+#: src/views/tachyon.ts:3473
 msgid "Add a server inbound"
 msgstr ""
 
-#: src/views/tachyon.ts:3413
+#: src/views/tachyon.ts:3426
 msgid "Add an outbound source"
 msgstr ""
 
@@ -2185,7 +2185,7 @@ msgstr ""
 #: src/views/balancers.ts:761
 #: src/views/section.ts:3356
 #: src/views/section.ts:3427
-#: src/views/tachyon.ts:3430
+#: src/views/tachyon.ts:3443
 msgid "Balancer"
 msgstr ""
 
@@ -2207,8 +2207,8 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:2829
 #: src/views/settings.ts:2149
-#: src/views/tachyon.ts:3130
-#: src/views/tachyon.ts:3422
+#: src/views/tachyon.ts:3143
+#: src/views/tachyon.ts:3435
 msgid "Balancers"
 msgstr ""
 
@@ -2409,7 +2409,7 @@ msgstr ""
 msgid "Block in interval"
 msgstr ""
 
-#: src/views/tachyon.ts:3502
+#: src/views/tachyon.ts:3515
 msgid "Block internet access or specific proxy sections for family profiles or individual devices based on time and days."
 msgstr ""
 
@@ -2832,7 +2832,7 @@ msgstr ""
 msgid "Changes made to the balancer apply automatically"
 msgstr ""
 
-#: src/views/tachyon.ts:3740
+#: src/views/tachyon.ts:3753
 msgid "Changes will apply seamlessly without disconnect"
 msgstr ""
 
@@ -3101,7 +3101,7 @@ msgstr ""
 msgid "Choose whether to restrict the entire internet (with optional daily screen time quota) or only specific sites/domains (by scheduled hours). Screen time quotas can also be set per child directly in Profiles."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2049
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2065
 msgid "Choose which categories of routing rules should be displayed in the Dashboard Routing Sections block."
 msgstr ""
 
@@ -3712,7 +3712,7 @@ msgstr ""
 msgid "Component update check interval"
 msgstr ""
 
-#: src/views/tachyon.ts:3568
+#: src/views/tachyon.ts:3581
 msgid "Components"
 msgstr ""
 
@@ -3743,7 +3743,7 @@ msgid "Concurrency"
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:658
-#: src/views/tachyon.ts:3394
+#: src/views/tachyon.ts:3407
 msgid "Condition"
 msgstr ""
 
@@ -3774,8 +3774,8 @@ msgstr ""
 #: src/tachyon/studioDeck.ts:5055
 #: src/views/section.ts:11270
 #: src/views/settings.ts:2152
-#: src/views/tachyon.ts:3128
-#: src/views/tachyon.ts:3386
+#: src/views/tachyon.ts:3141
+#: src/views/tachyon.ts:3399
 msgid "Conditions"
 msgstr ""
 
@@ -3820,7 +3820,7 @@ msgstr ""
 msgid "Configuration applied"
 msgstr ""
 
-#: src/views/tachyon.ts:1656
+#: src/views/tachyon.ts:1669
 msgid "Configuration for Tachyon service"
 msgstr ""
 
@@ -4253,7 +4253,7 @@ msgstr ""
 msgid "Core decision time"
 msgstr ""
 
-#: src/views/tachyon.ts:3741
+#: src/views/tachyon.ts:3754
 msgid "Core restart required for applied changes"
 msgstr ""
 
@@ -4575,7 +4575,7 @@ msgstr ""
 msgid "Custom tag (e.g. v1.2.3)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1237
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1238
 msgid "Custom • Widgets"
 msgstr ""
 
@@ -4583,7 +4583,7 @@ msgstr ""
 msgid "Customize Step-by-Step (4 steps) →"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1199
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1200
 msgid "Customize dashboard widgets, their views, width and order"
 msgstr ""
 
@@ -4978,15 +4978,15 @@ msgstr ""
 msgid "Dark base"
 msgstr ""
 
-#: src/views/tachyon.ts:3357
+#: src/views/tachyon.ts:3370
 msgid "Dashboard"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2040
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2056
 msgid "Dashboard Section Types Filter"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2116
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2132
 msgid "Dashboard Widgets & Presets Setup"
 msgstr ""
 
@@ -4994,7 +4994,7 @@ msgstr ""
 msgid "Dashboard currently unavailable"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1254
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1255
 msgid "Dashboard view:"
 msgstr ""
 
@@ -5370,7 +5370,7 @@ msgstr ""
 msgid "Diagnostic check failed to complete"
 msgstr ""
 
-#: src/views/tachyon.ts:3554
+#: src/views/tachyon.ts:3567
 msgid "Diagnostics"
 msgstr ""
 
@@ -5811,8 +5811,8 @@ msgid "Domains to block for the selected devices. Leave empty to block all inter
 msgstr ""
 
 #: src/helpers/searchableCheckboxMultiSelect.ts:838
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2034
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2110
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2050
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2126
 #: src/views/section.ts:13820
 #: src/views/section.ts:16118
 msgid "Done"
@@ -5913,11 +5913,11 @@ msgstr ""
 msgid "Draft"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1790
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1791
 msgid "Drag blocks with mouse (⠿) or ←↑ / ↓→ buttons. Two adjacent 50% widgets automatically sit side-by-side in 2 columns"
 msgstr ""
 
-#: src/views/tachyon.ts:3372
+#: src/views/tachyon.ts:3385
 msgid "Drag rows to change priority. The rule at the top is checked first."
 msgstr ""
 
@@ -5933,7 +5933,7 @@ msgstr ""
 msgid "Drag to reorder priority"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1629
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1630
 msgid "Drag to reposition in layout"
 msgstr ""
 
@@ -6218,7 +6218,7 @@ msgstr ""
 msgid "Enable list updates"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1828
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1829
 msgid "Enable or disable rule categories (proxy, desync, DNS, direct WAN, block) in the dashboard sections block"
 msgstr ""
 
@@ -6234,7 +6234,7 @@ msgstr ""
 msgid "Enable when an external reverse proxy (Nginx, HAProxy, etc. with SNI routing) forwards external traffic to this server on a local address. Keeps the internal port closed on WAN and avoids false firewall warnings."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1957
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1973
 #: src/views/outbounds.ts:10935
 #: src/views/section.ts:14887
 #: src/views/section.ts:2449
@@ -7281,8 +7281,8 @@ msgstr ""
 msgid "Failed to receive response from AI service."
 msgstr ""
 
-#: src/views/tachyon.ts:3773
-#: src/views/tachyon.ts:3792
+#: src/views/tachyon.ts:3786
+#: src/views/tachyon.ts:3805
 msgid "Failed to reload Tachyon service"
 msgstr ""
 
@@ -7702,13 +7702,13 @@ msgstr ""
 msgid "Family"
 msgstr ""
 
-#: src/views/tachyon.ts:3487
+#: src/views/tachyon.ts:3500
 msgid "Family Profile"
 msgstr ""
 
 #: src/tachyon/appShell.ts:2165
 #: src/tachyon/studioDeck.ts:2866
-#: src/views/tachyon.ts:3479
+#: src/views/tachyon.ts:3492
 msgid "Family Profiles"
 msgstr ""
 
@@ -8044,7 +8044,7 @@ msgstr ""
 msgid "Full configuration (including system settings)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1508
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1509
 msgid "Full dashboard width (100%)"
 msgstr ""
 
@@ -8052,7 +8052,7 @@ msgstr ""
 msgid "Full edition: client routing, inbound servers, family profiles and Telegram bot"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1656
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1657
 msgid "Full width (100%)"
 msgstr ""
 
@@ -8292,7 +8292,7 @@ msgstr ""
 msgid "Group ID (UCI)"
 msgstr ""
 
-#: src/views/tachyon.ts:3480
+#: src/views/tachyon.ts:3493
 msgid "Group devices into family profiles to manage content filtering, SafeSearch, and screen time limits in one place."
 msgstr ""
 
@@ -8317,7 +8317,7 @@ msgid "Guest Devices (MAC / IP)"
 msgstr ""
 
 #: src/tachyon/appShell.ts:2173
-#: src/views/tachyon.ts:3523
+#: src/views/tachyon.ts:3536
 msgid "Guest Mode"
 msgstr ""
 
@@ -8325,7 +8325,7 @@ msgstr ""
 msgid "Guest mode"
 msgstr ""
 
-#: src/views/tachyon.ts:3524
+#: src/views/tachyon.ts:3537
 msgid "Guest mode isolates guest devices from local LAN and router administration, while allowing internet access with daily quotas and schedules."
 msgstr ""
 
@@ -8415,7 +8415,7 @@ msgstr ""
 msgid "HWID"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1533
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1534
 msgid "Half width (50% — pairs side-by-side with adjacent 50% widget)"
 msgstr ""
 
@@ -8486,8 +8486,8 @@ msgstr ""
 msgid "Hex or binary payload for response"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1651
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1958
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1652
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1974
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4209
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:751
 msgid "Hidden"
@@ -8505,7 +8505,7 @@ msgstr ""
 msgid "Hidden on Dashboard while remaining active in routing"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1802
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1803
 msgid "Hidden widgets (click \"+\" to restore to dashboard)"
 msgstr ""
 
@@ -8632,7 +8632,7 @@ msgstr ""
 msgid "Hide values"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1450
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1451
 msgid "Hide widget from dashboard"
 msgstr ""
 
@@ -10419,7 +10419,7 @@ msgstr ""
 msgid "Launch Settings"
 msgstr ""
 
-#: src/views/tachyon.ts:3405
+#: src/views/tachyon.ts:3418
 msgid "Layer 1: Global Server Pool (subscriptions, proxy share links, network interfaces, JSON outbounds) imported once and shared across all groups and sections."
 msgstr ""
 
@@ -11339,7 +11339,7 @@ msgstr ""
 msgid "Monitored Interfaces"
 msgstr ""
 
-#: src/views/tachyon.ts:3540
+#: src/views/tachyon.ts:3553
 msgid "Monitoring"
 msgstr ""
 
@@ -11399,11 +11399,11 @@ msgstr ""
 msgid "Move down (Alt+↓)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1559
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1560
 msgid "Move left / up in grid"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1583
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1584
 msgid "Move right / down in grid"
 msgstr ""
 
@@ -11810,7 +11810,7 @@ msgstr ""
 msgid "No cached servers found yet — enter server names above or update subscriptions."
 msgstr ""
 
-#: src/views/tachyon.ts:3736
+#: src/views/tachyon.ts:3749
 msgid "No changes require core restart (will apply seamlessly without disconnect)"
 msgstr ""
 
@@ -12829,12 +12829,12 @@ msgstr ""
 msgid "Outbound JSON Objects"
 msgstr ""
 
-#: src/views/tachyon.ts:3412
+#: src/views/tachyon.ts:3425
 msgid "Outbound Source"
 msgstr ""
 
-#: src/views/tachyon.ts:3129
-#: src/views/tachyon.ts:3404
+#: src/views/tachyon.ts:3142
+#: src/views/tachyon.ts:3417
 msgid "Outbounds"
 msgstr ""
 
@@ -12998,7 +12998,7 @@ msgstr ""
 
 #: src/tachyon/appShell.ts:2169
 #: src/tachyon/studioDeck.ts:2880
-#: src/views/tachyon.ts:3501
+#: src/views/tachyon.ts:3514
 msgid "Parental Control"
 msgstr ""
 
@@ -14853,7 +14853,7 @@ msgstr ""
 msgid "Reset outbound pool state"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2022
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2038
 msgid "Reset to Default"
 msgstr ""
 
@@ -14861,7 +14861,7 @@ msgstr ""
 msgid "Reset to Factory Defaults"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2098
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:2114
 msgid "Reset to Standard"
 msgstr ""
 
@@ -15101,11 +15101,11 @@ msgstr ""
 msgid "Returned to higher-priority node"
 msgstr ""
 
-#: src/views/tachyon.ts:3423
+#: src/views/tachyon.ts:3436
 msgid "Reusable URLTest and Priority selection policies decoupled from specific server pools."
 msgstr ""
 
-#: src/views/tachyon.ts:3387
+#: src/views/tachyon.ts:3400
 msgid "Reusable atomic traffic conditions and composite boolean rules (AND / OR / NOT) with 2-mode Rule Tracer."
 msgstr ""
 
@@ -15893,7 +15893,7 @@ msgstr ""
 msgid "Schedule"
 msgstr ""
 
-#: src/views/tachyon.ts:3509
+#: src/views/tachyon.ts:3522
 msgid "Schedule Rule"
 msgstr ""
 
@@ -15971,7 +15971,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:967
 #: src/tachyon/tabs/monitoring/filters.ts:1243
 #: src/views/settings.ts:10101
-#: src/views/tachyon.ts:3376
+#: src/views/tachyon.ts:3389
 msgid "Section"
 msgstr ""
 
@@ -16073,8 +16073,8 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:6931
 #: src/views/settings.ts:2143
-#: src/views/tachyon.ts:3127
-#: src/views/tachyon.ts:3371
+#: src/views/tachyon.ts:3140
+#: src/views/tachyon.ts:3384
 msgid "Sections"
 msgstr ""
 
@@ -16497,7 +16497,7 @@ msgstr ""
 #: src/views/outbounds.ts:3442
 #: src/views/section.ts:3390
 #: src/views/section.ts:3411
-#: src/views/tachyon.ts:3459
+#: src/views/tachyon.ts:3472
 msgid "Server"
 msgstr ""
 
@@ -16678,7 +16678,7 @@ msgstr ""
 #: src/views/outbounds.ts:1845
 #: src/views/outbounds.ts:3051
 #: src/views/section.ts:11271
-#: src/views/tachyon.ts:3451
+#: src/views/tachyon.ts:3464
 msgid "Servers"
 msgstr ""
 
@@ -16812,7 +16812,7 @@ msgstr ""
 #: src/tachyon/languageSelector.ts:83
 #: src/views/section.ts:11269
 #: src/views/section.ts:2394
-#: src/views/tachyon.ts:3582
+#: src/views/tachyon.ts:3595
 msgid "Settings"
 msgstr ""
 
@@ -16985,7 +16985,7 @@ msgstr ""
 msgid "Show subscription metadata for this source on the dashboard"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1451
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1452
 msgid "Show widget on dashboard"
 msgstr ""
 
@@ -18607,7 +18607,7 @@ msgstr ""
 msgid "Tachyon Rules"
 msgstr ""
 
-#: src/views/tachyon.ts:1655
+#: src/views/tachyon.ts:1668
 msgid "Tachyon Settings"
 msgstr ""
 
@@ -18803,7 +18803,7 @@ msgstr ""
 msgid "Telegram Alerts"
 msgstr ""
 
-#: src/views/tachyon.ts:3600
+#: src/views/tachyon.ts:3613
 msgid "Telegram Bot"
 msgstr ""
 
@@ -20656,7 +20656,7 @@ msgstr ""
 msgid "View logs"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1663
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1664
 msgid "View:"
 msgstr ""
 
@@ -20943,11 +20943,11 @@ msgstr ""
 msgid "Wi-Fi Calling Direct (VoWiFi)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1682
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1683
 msgid "Widget style:"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1238
+#: src/tachyon/tabs/dashboard/dashboardLayout.ts:1239
 msgid "Widgets & Views"
 msgstr ""
 

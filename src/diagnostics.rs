@@ -2714,6 +2714,100 @@ fn keenetic_hardware_ppe_suspected() -> Option<bool> {
     }
 }
 
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn parse_fastnat_proc_value(raw: &str) -> Option<bool> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed != "0")
+    }
+}
+
+fn keenetic_fastnat_enabled() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/sys/net/ipv4/netfilter/ip_conntrack_fastnat")
+            .ok()
+            .and_then(|raw| parse_fastnat_proc_value(&raw))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+fn running_deleted_binary() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link("/proc/self/exe")
+            .map(|p| p.to_string_lossy().ends_with(" (deleted)"))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+fn append_fastnat_and_deleted_binary_findings(
+    is_entware: bool,
+    proxy_mode: &str,
+    fastnat_enabled: Option<bool>,
+    deleted_bin: bool,
+    en: bool,
+    findings: &mut Vec<DoctorFinding>,
+) {
+    if is_entware && proxy_mode.eq_ignore_ascii_case("tun") && fastnat_enabled == Some(true) {
+        findings.push(DoctorFinding {
+            id: "keenetic_fastnat_tun_conflict".to_string(),
+            severity: "warning".to_string(),
+            subsystem: "firewall".to_string(),
+            title: if en {
+                "Keenetic FastNAT is enabled in TUN mode (may break port forwarding)"
+            } else {
+                "На Keenetic включён FastNAT в режиме TUN (может нарушать проброс портов)"
+            }
+            .to_string(),
+            detail: if en {
+                "Kernel parameter ip_conntrack_fastnat=1 bypasses Netfilter conntrack/mangle rules after initial packets, causing WAN->LAN port-forwarded replies to enter tun0 instead of WAN. Disable FastNAT via Keenetic CLI: `system set net.ipv4.netfilter.ip_conntrack_fastnat 0` then `system configuration save`."
+            } else {
+                "Параметр ядра ip_conntrack_fastnat=1 переводит уже открытые соединения в ускоренный путь мимо цепочек mangle Netfilter, из-за чего ответные пакеты проброса портов (WAN->LAN) уходят в tun0 вместо WAN. Отключите FastNAT в Keenetic CLI: `system set net.ipv4.netfilter.ip_conntrack_fastnat 0` и сохраните `system configuration save`."
+            }
+            .to_string(),
+            ..Default::default()
+        });
+    }
+    if deleted_bin {
+        let restart_cmd = if is_entware {
+            "/opt/etc/init.d/S99tachyon restart"
+        } else {
+            "/etc/init.d/tachyon restart"
+        };
+        findings.push(DoctorFinding {
+            id: "stale_deleted_binary".to_string(),
+            severity: "warning".to_string(),
+            subsystem: "service".to_string(),
+            title: if en {
+                "Tachyon daemon is still running an old replaced binary"
+            } else {
+                "Служба Tachyon продолжает работать на старом удалённом бинарнике"
+            }
+            .to_string(),
+            detail: if en {
+                format!(
+                    "/proc/self/exe points to a removed executable after upgrade. Restart the service to apply the new binary: `{restart_cmd}`."
+                )
+            } else {
+                format!(
+                    "/proc/self/exe указывает на удалённый исполняемый файл после обновления. Перезапустите службу для применения новой версии: `{restart_cmd}`."
+                )
+            },
+            ..Default::default()
+        });
+    }
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn assemble_doctor_report_with_platform(
@@ -4098,6 +4192,15 @@ fn assemble_doctor_report_core(
             ..Default::default()
         });
     }
+
+    append_fastnat_and_deleted_binary_findings(
+        is_entware,
+        &proxy_mode,
+        keenetic_fastnat_enabled(),
+        running_deleted_binary(),
+        en,
+        &mut findings,
+    );
 
     // 11. odhcpd IPv6 DNS check (OpenWrt only; skipped on Entware)
     let wan6_doc = crate::store::probe_wan6_runtime_state();
@@ -18359,5 +18462,39 @@ IP address       HW type     Flags       HW address            Mask     Device
         ));
         assert!(!is_private_or_local_target_ip("2001:2::1", &settings));
         assert!(!is_private_or_local_target_ip("fc00::1", &settings));
+    }
+
+    #[test]
+    fn test_fastnat_tun_conflict_and_deleted_binary_findings() {
+        assert_eq!(parse_fastnat_proc_value("1\n"), Some(true));
+        assert_eq!(parse_fastnat_proc_value("0\n"), Some(false));
+        assert_eq!(parse_fastnat_proc_value("  "), None);
+
+        let mut findings = Vec::new();
+        append_fastnat_and_deleted_binary_findings(
+            true,
+            "tun",
+            Some(true),
+            true,
+            false,
+            &mut findings,
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.id == "keenetic_fastnat_tun_conflict")
+        );
+        assert!(findings.iter().any(|f| f.id == "stale_deleted_binary"));
+
+        let mut no_tun_findings = Vec::new();
+        append_fastnat_and_deleted_binary_findings(
+            true,
+            "tproxy",
+            Some(true),
+            false,
+            false,
+            &mut no_tun_findings,
+        );
+        assert!(no_tun_findings.is_empty());
     }
 }

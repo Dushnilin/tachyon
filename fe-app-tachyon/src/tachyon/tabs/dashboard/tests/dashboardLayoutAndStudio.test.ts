@@ -1838,4 +1838,52 @@ xiaomi.com`,
     expect(await confirmPromise).toBe(true);
     expect(moveMock).toHaveBeenCalledWith('tachyon', 'bypass_wide', 'sec_vpn');
   });
+
+  it('prefers router ui_prefs.dashboard_layout over stale localStorage and syncs without writeback', async () => {
+    const previousWindow = (globalThis as any).window;
+    const previousUiPrefs = (globalThis as any).__tachyonUiPrefs;
+    const dispatchEvent = vi.fn(() => true);
+    (globalThis as any).window = {
+      localStorage: (globalThis as any).localStorage,
+      dispatchEvent,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const uiPrefsMod = await import('../../../helpers/uiPrefs');
+
+    try {
+      const stale = dashboardLayoutMod.applyDashboardPreset('standard');
+      const serverCfg = {
+        ...stale,
+        preset: 'custom',
+        sectionTypes: {
+          ...stale.sectionTypes,
+          direct: true,
+          dns: true,
+          block: true,
+        },
+      };
+
+      // Simulate server hydrate arriving after cachedLayoutConfig was loaded from localStorage.
+      dispatchEvent.mockClear();
+      uiPrefsMod.hydrateRouterUiPrefs({ dashboard_layout: serverCfg });
+      const changed = dashboardLayoutMod.syncDashboardLayoutFromRouterPrefs(
+        (globalThis as any).__tachyonUiPrefs.dashboard_layout,
+      );
+      expect(changed).toBe(true);
+      expect(dispatchEvent).toHaveBeenCalledTimes(1);
+
+      const loaded = dashboardLayoutMod.getDashboardLayoutConfig();
+      expect(loaded.sectionTypes.direct).toBe(true);
+      expect(loaded.sectionTypes.dns).toBe(true);
+      expect(loaded.sectionTypes.block).toBe(true);
+      const storedRaw = (globalThis as any).localStorage.getItem(
+        'tachyon_dashboard_layout_v5',
+      );
+      expect(JSON.parse(String(storedRaw)).sectionTypes.direct).toBe(true);
+    } finally {
+      (globalThis as any).__tachyonUiPrefs = previousUiPrefs;
+      (globalThis as any).window = previousWindow;
+    }
+  });
 });

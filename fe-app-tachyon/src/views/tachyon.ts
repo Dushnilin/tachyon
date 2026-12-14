@@ -1505,14 +1505,27 @@ const EntryPoint = {
         uiCapabilities.luciLang = data.luci_lang.trim();
       }
       if (data?.ui_prefs && typeof data.ui_prefs === 'object') {
-        (globalThis as any).__tachyonUiPrefs = {
-          ...(data.ui_prefs || {}),
-          ...((globalThis as any).__tachyonUiPrefs || {}),
-          studio_views: {
-            ...(data.ui_prefs.studio_views || {}),
-            ...((globalThis as any).__tachyonUiPrefs?.studio_views || {}),
-          },
-        };
+        if (typeof main.hydrateRouterUiPrefs === 'function') {
+          main.hydrateRouterUiPrefs(data.ui_prefs);
+        } else {
+          (globalThis as any).__tachyonUiPrefs = {
+            ...((globalThis as any).__tachyonUiPrefs || {}),
+            ...(data.ui_prefs || {}),
+            studio_views: {
+              ...((globalThis as any).__tachyonUiPrefs?.studio_views || {}),
+              ...(data.ui_prefs.studio_views || {}),
+            },
+          };
+        }
+        if (
+          data.ui_prefs.dashboard_layout &&
+          typeof data.ui_prefs.dashboard_layout === 'object' &&
+          typeof main.syncDashboardLayoutFromRouterPrefs === 'function'
+        ) {
+          main.syncDashboardLayoutFromRouterPrefs(
+            data.ui_prefs.dashboard_layout,
+          );
+        }
       }
       const serverInboundsEnabledCount =
         typeof data?.server_inbounds_enabled_count !== 'undefined'

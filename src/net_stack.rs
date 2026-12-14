@@ -1836,17 +1836,23 @@ fn append_mss_clamp_chain(out: &mut String) {
     );
 }
 
-fn append_doh_reject_rules(out: &mut String, ipv6_active: bool) {
+fn append_doh_reject_rules_with_prefix(out: &mut String, ipv6_active: bool, action_prefix: &str) {
+    let v4_set = crate::config_gen::DOH_IPS_V4.join(", ");
     let _ = writeln!(
         out,
-        "        ip daddr {{ 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4, 9.9.9.9 }} tcp dport {{ 443, 853 }} reject"
+        "        ip daddr {{ {v4_set} }} meta l4proto {{ tcp, udp }} th dport {{ 443, 853 }} {action_prefix}reject"
     );
     if ipv6_active {
+        let v6_set = crate::config_gen::DOH_IPS_V6.join(", ");
         let _ = writeln!(
             out,
-            "        ip6 daddr {{ 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844, 2620:fe::fe, 2620:fe::9 }} tcp dport {{ 443, 853 }} reject"
+            "        ip6 daddr {{ {v6_set} }} meta l4proto {{ tcp, udp }} th dport {{ 443, 853 }} {action_prefix}reject"
         );
     }
+}
+
+fn append_doh_reject_rules(out: &mut String, ipv6_active: bool) {
+    append_doh_reject_rules_with_prefix(out, ipv6_active, "");
 }
 
 fn append_dns_redirect_chain(
@@ -4689,16 +4695,11 @@ fn compile_tun_guard_ruleset_full_with_opts(
             );
         }
         if store.settings.proxy_mode == "ebpf" {
-            let _ = writeln!(
-                out,
-                "        ip daddr {{ 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4, 9.9.9.9 }} tcp dport {{ 443, 853 }} meta mark set meta mark & 0xdfffffff reject"
+            append_doh_reject_rules_with_prefix(
+                &mut out,
+                ipv6_active,
+                "meta mark set meta mark & 0xdfffffff ",
             );
-            if ipv6_active {
-                let _ = writeln!(
-                    out,
-                    "        ip6 daddr {{ 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844, 2620:fe::fe, 2620:fe::9 }} tcp dport {{ 443, 853 }} meta mark set meta mark & 0xdfffffff reject"
-                );
-            }
         } else {
             append_doh_reject_rules(&mut out, ipv6_active);
         }
@@ -12183,16 +12184,16 @@ fd001122334455660000000000000001 05 40 00 80   br-lan
         assert!(tproxy_nft.contains(
             "th dport 853 reject with icmpx type port-unreachable comment \"tachyon-dns-intercept\""
         ));
-        assert!(tproxy_nft.contains(
-            "ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4, 9.9.9.9 } tcp dport { 443, 853 } reject"
-        ));
+        assert!(tproxy_nft.contains("104.16.248.249"));
+        assert!(tproxy_nft.contains("meta l4proto { tcp, udp } th dport { 443, 853 } reject"));
 
         let tun_nft = compile_tun_guard_ruleset_with_wan6(&store, true, &[])
             .expect("tun guard must emit when dns_intercept_all is enabled");
         assert!(tun_nft.contains("chain dns_redirect"));
         assert!(tun_nft.contains("chain dns_guard_prerouting"));
         assert!(tun_nft.contains("th dport 853 reject with icmpx type port-unreachable"));
-        assert!(tun_nft.contains("ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4, 9.9.9.9 }"));
+        assert!(tun_nft.contains("104.16.248.249"));
+        assert!(tun_nft.contains("meta l4proto { tcp, udp } th dport { 443, 853 } reject"));
     }
 
     #[test]

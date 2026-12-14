@@ -29,6 +29,8 @@ pub(crate) const EXCLUDED_DNS_INBOUND_PORT: u16 = 1604;
 pub(crate) const DOH_IPS_V4: &[&str] = &[
     "1.1.1.1",
     "1.0.0.1",
+    "104.16.248.249",
+    "104.16.249.249",
     "8.8.8.8",
     "8.8.4.4",
     "9.9.9.9",
@@ -41,12 +43,16 @@ pub(crate) const DOH_IPS_V4: &[&str] = &[
 pub(crate) const DOH_IPS_V6: &[&str] = &[
     "2606:4700:4700::1111",
     "2606:4700:4700::1001",
+    "2606:4700::6810:f8f9",
+    "2606:4700::6810:f9f9",
     "2001:4860:4860::8888",
     "2001:4860:4860::8844",
     "2620:fe::fe",
     "2620:fe::9",
     "2a02:6b8::feed:0ff",
     "2a02:6b8:0:1::feed:0ff",
+    "2a10:50c0::ad1:ff",
+    "2a10:50c0::ad2:ff",
 ];
 
 pub(crate) fn has_excluded_dns_bypass(store: &RouterStoreData) -> bool {
@@ -18722,7 +18728,7 @@ fn compile_core_config_with_rt_dir(
         }
         rules.push(json!({
             "inbound": &client_intercept_inbounds,
-            "network": "tcp",
+            "network": ["tcp", "udp"],
             "port": [443, 853],
             "ip_cidr": doh_cidrs,
             "action": "reject"
@@ -18865,22 +18871,10 @@ fn compile_core_config_with_rt_dir(
                 continue;
             }
             if prof.block_doh {
-                let mut doh_cidrs = vec![
-                    "1.1.1.1/32",
-                    "1.0.0.1/32",
-                    "8.8.8.8/32",
-                    "8.8.4.4/32",
-                    "9.9.9.9/32",
-                ];
+                let mut doh_cidrs: Vec<String> =
+                    DOH_IPS_V4.iter().map(|ip| format!("{ip}/32")).collect();
                 if ipv6_active {
-                    doh_cidrs.extend([
-                        "2606:4700:4700::1111/128",
-                        "2606:4700:4700::1001/128",
-                        "2001:4860:4860::8888/128",
-                        "2001:4860:4860::8844/128",
-                        "2620:fe::fe/128",
-                        "2620:fe::9/128",
-                    ]);
+                    doh_cidrs.extend(DOH_IPS_V6.iter().map(|ip| format!("{ip}/128")));
                 }
                 rules.push(json!({
                     "source_ip_cidr": dev_ips,
@@ -27398,10 +27392,7 @@ fn build_balancer_outbound(
         } else {
             bal.tolerance
         };
-        let eff_mode = if !tiers.is_empty() {
-            // tachyon-core rejects `balancer.tiers` unless `mode` is `"priority"`.
-            "priority"
-        } else if bal.switch_to_faster_same_priority || bal.pick_fastest {
+        let eff_mode = if bal.switch_to_faster_same_priority || bal.pick_fastest {
             "least_test"
         } else {
             "priority"
@@ -27515,19 +27506,20 @@ fn build_balancer_outbound(
     if is_priority && !tiers.is_empty() {
         balancer_opts.insert("tiers".into(), json!(tiers));
     }
-    let supports_balancer_block = matches!(
-        effective_mode,
-        "round_robin"
-            | "sticky"
-            | "stability"
-            | "least_load"
-            | "weighted"
-            | "passive"
-            | "priority"
-            | "hedged"
-            | "throughput"
-            | "quota"
-    );
+    let supports_balancer_block = is_priority
+        || matches!(
+            effective_mode,
+            "round_robin"
+                | "sticky"
+                | "stability"
+                | "least_load"
+                | "weighted"
+                | "passive"
+                | "priority"
+                | "hedged"
+                | "throughput"
+                | "quota"
+        );
     if supports_balancer_block {
         let early_abort_active = bal.passive_check && bal.early_abort != Some(false);
         if !bal.passive_check {
@@ -35677,11 +35669,18 @@ config timeserver 'ntp'
         }));
 
         let rules = cfg["route"]["rules"].as_array().unwrap();
-        assert!(rules.iter().any(|r| {
-            r["inbound"] == json!(["tproxy-in"])
-                && r["action"] == "reject"
-                && r["port"] == json!([443, 853])
-        }));
+        let doh_rule = rules
+            .iter()
+            .find(|r| {
+                r["inbound"] == json!(["tproxy-in"])
+                    && r["action"] == "reject"
+                    && r["port"] == json!([443, 853])
+            })
+            .expect("global block_doh reject rule");
+        assert_eq!(doh_rule["network"], json!(["tcp", "udp"]));
+        let doh_cidrs = doh_rule["ip_cidr"].as_array().expect("ip_cidr array");
+        assert!(doh_cidrs.contains(&json!("104.16.248.249/32")));
+        assert!(doh_cidrs.contains(&json!("104.16.249.249/32")));
         #[cfg(feature = "server-inbounds")]
         assert!(
             rules
@@ -37192,7 +37191,7 @@ Endpoint = 188.114.96.95:500
         );
 
         let initial_fastest = build_with(true, false);
-        assert_eq!(initial_fastest["mode"], json!("priority"));
+        assert_eq!(initial_fastest["mode"], json!("least_test"));
         assert_eq!(initial_fastest["tolerance"], json!(65535));
         assert_eq!(
             initial_fastest["balancer"]["tiers"],
@@ -37200,7 +37199,7 @@ Endpoint = 188.114.96.95:500
         );
 
         let adaptive_fastest = build_with(true, true);
-        assert_eq!(adaptive_fastest["mode"], json!("priority"));
+        assert_eq!(adaptive_fastest["mode"], json!("least_test"));
         assert_eq!(adaptive_fastest["tolerance"], json!(50));
         assert_eq!(
             adaptive_fastest["balancer"]["tiers"],
@@ -37600,8 +37599,8 @@ PersistentKeepalive = 25
         // Priority policies with tolerance = 30
         for (pick_fastest, switch_faster, expected_mode, expected_tol) in [
             (false, false, "priority", 30u32),
-            (true, false, "priority", 65535u32),
-            (true, true, "priority", 30u32),
+            (true, false, "least_test", 65535u32),
+            (true, true, "least_test", 30u32),
         ] {
             let bal = BalancerConfig {
                 id: "bal_prio_tol".to_string(),
@@ -42997,7 +42996,7 @@ proxies:
         assert!(bal["balancer"].get("early_abort_quarantine").is_none());
         assert!(bal.get("interval_jitter").is_none());
         assert!(bal["balancer"].get("balancer_pool").is_none());
-        assert_eq!(bal["mode"], "priority");
+        assert_eq!(bal["mode"], "least_test");
         assert!(bal["balancer"].get("tiers").is_some());
 
         store.balancers[0].passive_check = true;

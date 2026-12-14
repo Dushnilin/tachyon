@@ -4621,6 +4621,7 @@ async fn sync_apk_pkg_db(job_id: &str, archive_path: &Path, is_core: bool) {
 #[cfg_attr(not(unix), allow(dead_code))]
 fn build_tachyon_service_restart_script() -> &'static str {
     concat!(
+        "export PATH=\"/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}\"; ",
         "INIT=\"$1\"; ",
         "OLD_PID=\"$2\"; ",
         "PID_FILE=\"$3\"; ",
@@ -4638,6 +4639,9 @@ fn build_tachyon_service_restart_script() -> &'static str {
         "  kill -0 \"$_dp\" 2>/dev/null || return 1; ",
         "  if [ -r \"/proc/$_dp/comm\" ] && [ \"$(cat \"/proc/$_dp/comm\" 2>/dev/null)\" != \"tachyon\" ]; then ",
         "    return 1; ",
+        "  fi; ",
+        "  if command -v readlink >/dev/null 2>&1; then ",
+        "    case \"$(readlink \"/proc/$_dp/exe\" 2>/dev/null)\" in *' (deleted)') return 1 ;; esac; ",
         "  fi; ",
         "  return 0; ",
         "}; ",
@@ -10519,12 +10523,14 @@ arch mipsel-3.4_kn 20
     #[test]
     fn test_tachyon_service_restart_script_waits_for_old_pid_and_verifies_start() {
         let script = build_tachyon_service_restart_script();
+        assert!(script.contains("/opt/sbin:/opt/bin"));
         assert!(script.contains("trap '' HUP TERM INT"));
         assert!(script.contains("/sys/fs/cgroup/cgroup.procs"));
         assert!(script.contains("\"$INIT\" stop"));
         assert!(script.contains("old_alive"));
         assert!(script.contains("\"$INIT\" start"));
         assert!(script.contains("daemon_ready"));
+        assert!(script.contains(" (deleted)"));
         assert!(script.contains("while [ \"$_w\" -lt 12 ]"));
         assert!(script.contains("ubus call service delete '{\"name\":\"tachyon\"}'"));
         assert!(
