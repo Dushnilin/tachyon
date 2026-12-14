@@ -1284,6 +1284,15 @@ fn append_filter_forward_policy_rules(
                 reject_target,
                 caps,
             );
+            append_proto_ports_rule(
+                out,
+                chain,
+                &format!("-d {ip}"),
+                "udp",
+                &[443, 853],
+                reject_target,
+                caps,
+            );
         }
     }
 
@@ -2316,6 +2325,17 @@ async fn apply_tun_mangle_section(
         }
     };
     if applied {
+        if !ipv6
+            && let Ok(val) =
+                std::fs::read_to_string("/proc/sys/net/ipv4/netfilter/ip_conntrack_fastnat")
+        {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && trimmed != "0" {
+                eprintln!(
+                    "[tachyon] WARN: ip_conntrack_fastnat={trimmed} активен в режиме TUN — на Keenetic NDMS 2.x это может нарушать проброс портов (WAN->LAN); отключите через CLI: system set net.ipv4.netfilter.ip_conntrack_fastnat 0 && system configuration save"
+                );
+            }
+        }
         ensure_iptables_jump(
             ipt_bin,
             "mangle",
@@ -5122,6 +5142,8 @@ mod tests {
         assert!(!v4.contains("-m multiport"));
         assert!(!v4.contains("-j REJECT"));
         assert!(v4.contains("-j DROP"));
+        assert!(v4.contains("-d 104.16.248.249 -p udp --dport 443 -j DROP"));
+        assert!(v4.contains("-d 104.16.249.249 -p udp --dport 853 -j DROP"));
         assert!(v4.contains("-m mark --mark 0x00200000/0x00200000 -j RETURN"));
         assert!(v4.contains("-m mark --mark 0x00040000/0x00040000 -j RETURN"));
         assert!(!v4.contains("0x00340000/0x00340000"));

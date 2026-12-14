@@ -12477,7 +12477,32 @@ pub(crate) async fn read_filtered_conntrack_for_state(
 
 use crate::store::url_encode_component;
 
+fn ui_prefs_file_path() -> PathBuf {
+    json_sections_path()
+        .parent()
+        .map(|p| p.join("ui-prefs.json"))
+        .unwrap_or_else(|| crate::platform::paths().data_dir.join("ui-prefs.json"))
+}
+
+fn read_ui_prefs_from_path(path: &Path) -> Option<Value> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val = serde_json::from_str::<Value>(&raw).ok()?;
+    val.is_object().then_some(val)
+}
+
+fn write_ui_prefs_to_path(path: &Path, val: &Value) {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = crypto_gen::write_json_if_changed(path, val);
+}
+
 fn read_uci_ui_prefs() -> Value {
+    if let Some(val) = read_ui_prefs_from_path(&ui_prefs_file_path()) {
+        return val;
+    }
     if let Ok(store) = json_sections_store().read()
         && let Some(raw) = store
             .get("settings")
@@ -12498,6 +12523,7 @@ fn write_uci_ui_prefs(patch: &Value) -> Value {
             cur_obj.insert(k.clone(), v.clone());
         }
     }
+    write_ui_prefs_to_path(&ui_prefs_file_path(), &current);
     let serialized = serde_json::to_string(&current).unwrap_or_else(|_| "{}".to_string());
     if let Ok(mut store) = json_sections_store().write() {
         let next_idx = next_section_index(&store);
@@ -26219,6 +26245,40 @@ tls=TLSv1.3
             build_capabilities_json(&d, ui["ui_prefs"].clone())
         };
         assert_eq!(ui["capabilities"], direct_caps);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ui_prefs_file_persistence_preserves_dashboard_layout_and_section_types() {
+        let tmp = std::env::temp_dir().join(format!(
+            "tachyon_ui_prefs_disk_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let prefs_path = tmp.join("ui-prefs.json");
+        assert!(read_ui_prefs_from_path(&prefs_path).is_none());
+
+        let payload = json!({
+            "ui_mode": "advanced",
+            "dashboard_layout": {
+                "preset": "custom",
+                "sectionTypes": { "direct": true, "dns": true, "reject": true },
+                "widgets": [{ "id": "traffic_chart", "enabled": false }]
+            }
+        });
+        write_ui_prefs_to_path(&prefs_path, &payload);
+        let reloaded = read_ui_prefs_from_path(&prefs_path).expect("persisted ui-prefs.json");
+        assert_eq!(reloaded["dashboard_layout"]["preset"], json!("custom"));
+        assert_eq!(
+            reloaded["dashboard_layout"]["sectionTypes"]["direct"],
+            json!(true)
+        );
+        assert_eq!(
+            reloaded["dashboard_layout"]["widgets"][0]["enabled"],
+            json!(false)
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

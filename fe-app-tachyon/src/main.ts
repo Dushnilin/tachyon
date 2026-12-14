@@ -166,7 +166,9 @@ export {
   openDashboardCustomizeModal,
   renderDashboardLayoutSettingsPanel,
   saveDashboardLayoutConfig,
+  syncDashboardLayoutFromRouterPrefs,
 } from './tachyon/tabs/dashboard/dashboardLayout';
+export { hydrateRouterUiPrefs } from './tachyon/helpers/uiPrefs';
 export {
   navigateToServerInbound,
   openServerClientsModalForSection,
