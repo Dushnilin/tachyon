@@ -46,7 +46,7 @@ pub(crate) struct AdaptiveCheckpointRuntimeState {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct CheckpointEnvelopeHeader {
+struct CheckpointEnvelopeHeader<'a> {
     schema_version: u32,
     revision: u64,
     #[serde(default)]
@@ -54,7 +54,8 @@ struct CheckpointEnvelopeHeader {
     entry_count: usize,
     payload_len: u64,
     sha256: String,
-    payload: Value,
+    #[serde(borrow)]
+    payload: &'a serde_json::value::RawValue,
 }
 
 fn runtime_state() -> &'static Mutex<AdaptiveCheckpointRuntimeState> {
@@ -299,7 +300,7 @@ pub(crate) fn verify_checkpoint_envelope_bytes(
     if raw.len() > CHECKPOINT_MAX_BYTES {
         return Err("Размер снимка превышает допустимый предел".to_string());
     }
-    let env: CheckpointEnvelopeHeader = serde_json::from_slice(raw)
+    let env: CheckpointEnvelopeHeader<'_> = serde_json::from_slice(raw)
         .map_err(|_| "Повреждённая JSON-структура снимка".to_string())?;
     if !readable_versions.is_empty() && !readable_versions.contains(&env.schema_version) {
         return Err(format!(
@@ -307,8 +308,8 @@ pub(crate) fn verify_checkpoint_envelope_bytes(
             env.schema_version
         ));
     }
-    let payload_bytes = serde_json::to_vec(&env.payload)
-        .map_err(|_| "Не удалось сериализовать секцию payload".to_string())?;
+    // Core signs the original JSON bytes, including the order of object fields.
+    let payload_bytes = env.payload.get().as_bytes();
     if payload_bytes.len() as u64 != env.payload_len {
         return Err("Несовпадение длины секции payload снимка".to_string());
     }
@@ -316,7 +317,7 @@ pub(crate) fn verify_checkpoint_envelope_bytes(
         env.schema_version,
         env.revision,
         env.payload_len,
-        &payload_bytes,
+        payload_bytes,
     );
     let got = env.sha256.trim().to_ascii_lowercase();
     if !constant_time_eq_bytes(got.as_bytes(), expected.as_bytes()) {
@@ -644,8 +645,8 @@ pub(crate) async fn sync_adaptive_checkpoint(core: &CoreManager, force: bool) ->
     }
 
     // 3. Export consistent single-revision snapshot from Core.
-    let export_val = match core
-        .clash_request("GET", "/tachyon/desync/checkpoint/export", None)
+    let raw_export = match core
+        .clash_request_raw("GET", "/tachyon/desync/checkpoint/export", None)
         .await
     {
         Ok(v) => v,
@@ -657,19 +658,10 @@ pub(crate) async fn sync_adaptive_checkpoint(core: &CoreManager, force: bool) ->
             return json!({"ok": false, "error": reason});
         }
     };
-    let raw_bytes = match serde_json::to_vec(&export_val) {
-        Ok(b) => b,
-        Err(e) => {
-            let reason = format!("Ошибка сериализации снимка: {e}");
-            if let Ok(mut st) = runtime_state().lock() {
-                st.last_error = Some(reason.clone());
-            }
-            return json!({"ok": false, "error": reason});
-        }
-    };
 
     // 4. Verify & atomically publish generation, retaining 2 latest valid copies.
-    match publish_checkpoint_generation_in_dir(&dir, &raw_bytes, &readable_versions, now) {
+    match publish_checkpoint_generation_in_dir(&dir, raw_export.as_bytes(), &readable_versions, now)
+    {
         Ok(gen_info) => {
             if let Ok(mut st) = runtime_state().lock() {
                 st.last_saved_revision = gen_info.revision;
@@ -778,6 +770,21 @@ pub(crate) async fn get_adaptive_checkpoint_status(core: &CoreManager) -> Value 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_core_payload_order_and_rejects_same_length_tampering() {
+        // The Core serializer emits struct fields in declaration order.
+        let payload = r#"{"domains":[{"key":"example.org","tier":"l1","mode":1}],"subnets":[],"udp_recipes":[],"route_dnas":[]}"#;
+        let len = payload.len() as u64;
+        let hash = compute_envelope_sha256_hex(1, 7, len, payload.as_bytes());
+        let raw = format!(
+            r#"{{"schema_version":1,"revision":7,"entry_count":1,"payload_len":{len},"sha256":"{hash}","payload":{payload}}}"#
+        );
+        verify_checkpoint_envelope_bytes(raw.as_bytes(), &[1]).unwrap();
+        let changed = raw.replace("example.org", "example.net");
+        assert_eq!(raw.len(), changed.len());
+        assert!(verify_checkpoint_envelope_bytes(changed.as_bytes(), &[1]).is_err());
+    }
 
     fn sample_envelope_bytes(rev: u64, schema_version: u32, host: &str) -> Vec<u8> {
         let payload = json!({
