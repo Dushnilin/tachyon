@@ -2000,21 +2000,29 @@ mod tests {
         let eng = StreamEngine::new(0, None, false, StreamSettings::default());
         let base = vec!["udp://custom.example:6969/announce".to_string()];
 
-        let mut s0 = StreamSettings::default();
-        s0.retrackers_mode = 0;
+        let s0 = StreamSettings {
+            retrackers_mode: 0,
+            ..StreamSettings::default()
+        };
         assert_eq!(eng.effective_trackers_for(&base, &s0).await, base);
 
-        let mut s1 = StreamSettings::default();
-        s1.retrackers_mode = 1;
+        let s1 = StreamSettings {
+            retrackers_mode: 1,
+            ..StreamSettings::default()
+        };
         let out1 = eng.effective_trackers_for(&base, &s1).await;
         assert!(out1.len() > 1 && out1[0] == base[0]);
 
-        let mut s2 = StreamSettings::default();
-        s2.retrackers_mode = 2;
+        let s2 = StreamSettings {
+            retrackers_mode: 2,
+            ..StreamSettings::default()
+        };
         assert!(eng.effective_trackers_for(&base, &s2).await.is_empty());
 
-        let mut s3 = StreamSettings::default();
-        s3.retrackers_mode = 3;
+        let s3 = StreamSettings {
+            retrackers_mode: 3,
+            ..StreamSettings::default()
+        };
         let out3 = eng.effective_trackers_for(&base, &s3).await;
         assert!(!out3.is_empty() && !out3.contains(&base[0]));
 

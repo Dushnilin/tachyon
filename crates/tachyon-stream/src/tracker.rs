@@ -433,6 +433,7 @@ async fn announce_udp_addr(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn announce_udp(
     url: &str,
     info_hash: &[u8; 20],

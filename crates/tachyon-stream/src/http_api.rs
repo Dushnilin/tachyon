@@ -650,13 +650,13 @@ impl AuthRateLimiter {
             return false;
         };
         let now = Instant::now();
-        if let Some(ent) = map.get(&ip) {
-            if let Some(until) = ent.locked_until {
-                if now < until {
-                    return true;
-                }
-                map.remove(&ip);
+        if let Some(ent) = map.get(&ip)
+            && let Some(until) = ent.locked_until
+        {
+            if now < until {
+                return true;
             }
+            map.remove(&ip);
         }
         false
     }
@@ -745,10 +745,9 @@ impl HttpRuntimeState {
         } else if was_active
             && !enable
             && let Ok(mut g) = self.dlna_ssdp_tx.lock()
+            && let Some(tx) = g.take()
         {
-            if let Some(tx) = g.take() {
-                let _ = tx.send(true);
-            }
+            let _ = tx.send(true);
         }
     }
 }
@@ -924,7 +923,7 @@ fn find_matching_sub_tracks<'a>(
             if f.id == target.id || !is_subtitle_or_ext_audio_ext(&f.path) {
                 return false;
             }
-            if !target_stem.is_empty() && contains_whole_name(&f.path, &target_stem) {
+            if !target_stem.is_empty() && contains_whole_name(&f.path, target_stem) {
                 return true;
             }
             let sub_dir = Path::new(&f.path)
