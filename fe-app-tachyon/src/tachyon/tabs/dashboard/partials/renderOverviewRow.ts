@@ -4354,6 +4354,38 @@ export function renderDashboardSectionsAndNodes(
         ),
       ),
     ];
+    const uciRef = getGlobalUci();
+    const sourcePolicyProxyMode = String(
+      uciRef && typeof uciRef.get === 'function'
+        ? (uciRef.get('tachyon', 'settings', 'proxy_mode') ?? '')
+        : '',
+    ).trim();
+    const sourcePolicyRaw =
+      uciRef && typeof uciRef.get === 'function'
+        ? uciRef.get('tachyon', section.sectionName, 'source_policies')
+        : undefined;
+    const hasSourcePolicies = Array.isArray(sourcePolicyRaw)
+      ? sourcePolicyRaw.some((v) => String(v ?? '').trim().length > 0)
+      : typeof sourcePolicyRaw === 'string' && sourcePolicyRaw.trim().length > 0;
+    if (
+      hasSourcePolicies &&
+      sourcePolicyProxyMode &&
+      sourcePolicyProxyMode.toLowerCase() !== 'tproxy'
+    ) {
+      badgeNodes.unshift(
+        E(
+          'span',
+          {
+            class: 'tachyon-routing-row__status-badge is-warning',
+            title: tr(
+              'Для политик Keenetic требуется proxy_mode=tproxy (сейчас: %s). Фильтрация устройств отключена.',
+              'Keenetic policies require proxy_mode=tproxy (current: %s). Device filtering is disabled.',
+            ).replace('%s', sourcePolicyProxyMode || '—'),
+          },
+          [renderAlertTriangleIcon(11), E('span', {}, ' TProxy')],
+        ),
+      );
+    }
     const activeTempOverride = (tempOverrides || []).find(
       (item) =>
         item.section_id === section.sectionName ||

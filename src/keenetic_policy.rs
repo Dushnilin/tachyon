@@ -1181,3 +1181,29 @@ pub async fn refresh_and_apply(state: &crate::store::AppState) -> anyhow::Result
     let after = store_policy_fingerprint(&data);
     Ok(before != after)
 }
+
+/// Soft warnings when `source_policies` are configured but MAC scope cannot be
+/// applied because `proxy_mode` is not `tproxy`.
+pub(crate) fn source_policies_scope_warnings(store: &RouterStoreData) -> Vec<String> {
+    if store.settings.proxy_mode.trim().eq_ignore_ascii_case("tproxy") {
+        return Vec::new();
+    }
+    let ru = store.settings.keenetic_ru();
+    let mode = store.settings.proxy_mode.trim();
+    let mut warnings = Vec::new();
+    for sec in store.sections.iter().filter(|s| s.enabled && !s.source_policies.is_empty()) {
+        warnings.push(if ru {
+            format!("Секция '{}': для политик Keenetic требуется proxy_mode=tproxy (сейчас: {}). Фильтрация устройств отключена.", sec.id, mode)
+        } else {
+            format!("Section '{}': Keenetic policies require proxy_mode=tproxy (current: {}). Device filtering is disabled.", sec.id, mode)
+        });
+    }
+    for cond in store.conditions.iter().filter(|c| c.enabled && !c.source_policies.is_empty()) {
+        warnings.push(if ru {
+            format!("Условие '{}': для политик Keenetic требуется proxy_mode=tproxy (сейчас: {}). Фильтрация устройств отключена.", cond.id, mode)
+        } else {
+            format!("Condition '{}': Keenetic policies require proxy_mode=tproxy (current: {}). Device filtering is disabled.", cond.id, mode)
+        });
+    }
+    warnings
+}

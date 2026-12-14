@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 23:01+0300\n"
-"PO-Revision-Date: 2026-12-14 23:01+0300\n"
+"POT-Creation-Date: 2026-12-14 00:40+0300\n"
+"PO-Revision-Date: 2026-12-14 00:40+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -96,7 +96,7 @@ msgid "-- Select rule section for manual apply --"
 msgstr "-- Выберите секцию правил для ручного применения --"
 
 msgid "-- Select section --"
-msgstr "-- Выберите секцию --"
+msgstr ""
 
 msgid "-- Select server of this section --"
 msgstr "-- Выберите сервер этой секции --"
@@ -1902,7 +1902,7 @@ msgid "Cannot apply"
 msgstr "Невозможно применить"
 
 msgid "Cannot chain an outbound through a section that uses this outbound (detour cycle)."
-msgstr "Нельзя пускать подключение через секцию, которая использует это же подключение (цикл detour)."
+msgstr ""
 
 msgid "Cannot match the loaded rule-set: %s"
 msgstr "Не удалось сопоставить загруженный набор правил (rule-set): %s"
@@ -7031,6 +7031,9 @@ msgstr "КБ"
 msgid "Kazakhstan (kz)"
 msgstr "Казахстан (kz)"
 
+msgid "Keenetic policies require proxy_mode=tproxy (current: %s). Device filtering is disabled."
+msgstr "Для политик Keenetic требуется proxy_mode=tproxy (сейчас: %s). Фильтрация устройств отключена."
+
 msgid "Keep (default behavior)"
 msgstr "Оставить (по умолчанию)"
 
@@ -7058,8 +7061,8 @@ msgstr "Таймаут Keepalive"
 msgid "KeepaliveTimeout (s)"
 msgstr "Таймаут Keepalive (с)"
 
-msgid "Keeps FakeIP cache persistent across reboots and pre-resolves popular blocked domains on startup so first-visit latency is 0 ms."
-msgstr "Сохраняет FakeIP-кэш между перезагрузками и заранее резолвит популярные заблокированные домены при старте — задержка при первом визите 0 мс."
+msgid "Keeps FakeIP cache persistent across reboots and pre-resolves popular blocked domains on startup so first-visit latency is 0 ms."
+msgstr "Сохраняет FakeIP-кэш между перезагрузками и заранее резолвит популярные заблокированные домены при старте — задержка при первом визите 0 мс."
 
 msgid "Key Direction"
 msgstr "Направление ключа (key-direction)"
@@ -7612,6 +7615,9 @@ msgstr "Сопоставлять IP-адреса или подсети назн�
 
 msgid "Match destination ports. Use a single port or a range"
 msgstr "Сопоставлять порты назначения. Используйте один порт или диапазон"
+
+msgid "Match devices assigned to the selected Keenetic policies."
+msgstr "Устройства, входящие в выбранные политики Keenetic."
 
 msgid "Match traffic by packet DSCP mark (assigned in Windows via Policy-Based QoS). Examples: 46 (EF), 0x2e, 34 (AF41)"
 msgstr "Сопоставлять трафик по DSCP-метке пакета (назначается в Windows через Policy-Based QoS). Примеры: 46 (EF), 0x2e, 34 (AF41)"
@@ -11861,6 +11867,9 @@ msgstr "IP источника (например, 192.168.1.50)"
 msgid "Source IP..."
 msgstr "Source IP..."
 
+msgid "Source Keenetic Policies"
+msgstr "Политики Keenetic источника"
+
 msgid "Source MAC (e.g. AA:BB:CC:11:22:33)"
 msgstr "MAC источника (например, AA:BB:CC:11:22:33)"
 
@@ -15208,6 +15217,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Keenetic policy MAC scope requires proxy_mode=tproxy (current: %s); the scope will be ignored."
+msgstr "Скоуп политик Keenetic по MAC требует proxy_mode=tproxy (сейчас: %s); он не будет применяться."
 
 msgid "Init.d conflict"
 msgstr "Конфликт init.d"

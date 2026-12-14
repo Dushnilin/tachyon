@@ -52,6 +52,7 @@ import {
   OutboundCountryGroup,
   WorldRegion,
 } from '../../../helpers/country';
+import { tr } from '../../../helpers/i18n';
 
 const gridHoveredSections = new Set<string>();
 const gridFrozenOutboundOrders = new Map<string, string[]>();
@@ -2033,6 +2034,7 @@ function renderDefaultState({
                     [
                       E('span', {}, section.displayName),
                       renderConfigErrorBadge(section),
+                      renderSourcePoliciesTproxyBadge(section),
                       E(
                         'span',
                         {
@@ -3736,6 +3738,7 @@ function renderDefaultState({
                     ),
                     E('span', {}, section.displayName),
                     renderConfigErrorBadge(section),
+                    renderSourcePoliciesTproxyBadge(section),
                     ...(activeTempOverride
                       ? [
                           renderTempOverrideBadge(
@@ -4285,6 +4288,43 @@ function renderConfigErrorBadge(section: Tachyon.OutboundGroup) {
       title: section.configError,
     },
     _('Has errors'),
+  );
+}
+
+function renderSourcePoliciesTproxyBadge(section: Tachyon.OutboundGroup) {
+  const uciRef = getUciHandle();
+  const name = section?.sectionName;
+  if (!uciRef || typeof uciRef.get !== 'function' || !name) {
+    return '';
+  }
+
+  const proxyMode = String(
+    uciRef.get('tachyon', 'settings', 'proxy_mode') ?? '',
+  ).trim();
+  if (!proxyMode || proxyMode.toLowerCase() === 'tproxy') {
+    return '';
+  }
+
+  const raw = uciRef.get('tachyon', name, 'source_policies');
+  const hasPolicies = Array.isArray(raw)
+    ? raw.some((v) => String(v ?? '').trim().length > 0)
+    : typeof raw === 'string' && raw.trim().length > 0;
+  if (!hasPolicies) {
+    return '';
+  }
+
+  return E(
+    'span',
+    {
+      class:
+        'tachyon_dashboard-page__outbound-section__source-policies-tproxy-badge',
+      style: 'display: inline-flex; align-items: center; color: #b58900; cursor: help;',
+      title: tr(
+        'Для политик Keenetic требуется proxy_mode=tproxy (сейчас: %s). Фильтрация устройств отключена.',
+        'Keenetic policies require proxy_mode=tproxy (current: %s). Device filtering is disabled.',
+      ).replace('%s', proxyMode || '—'),
+    },
+    renderAlertTriangleIcon(14),
   );
 }
 

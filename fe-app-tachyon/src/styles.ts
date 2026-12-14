@@ -4336,6 +4336,12 @@ body > header .dropdown-menu {
     border: 1px dashed rgba(148, 163, 184, 0.45);
 }
 
+.tachyon-routing-row__status-badge.is-warning {
+    background: rgba(181, 137, 0, 0.12);
+    color: #e0b52f;
+    border: 1px solid rgba(181, 137, 0, 0.34);
+}
+
 .tachyon-routing-row.is-dashboard-hidden,
 .tachyon-routing-matrix-card.is-dashboard-hidden,
 .tachyon-routing-compact-tile.is-dashboard-hidden,
@@ -9448,6 +9454,12 @@ body[data-tachyon-ui-mode="simple"] [data-name="_prefix_color_presets"] {
     background: rgba(148, 163, 184, 0.08);
     color: var(--text-color-medium, #94a3b8);
     border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.tachyon-studio-badge--warning {
+    background: rgba(181, 137, 0, 0.12);
+    color: #e0b52f;
+    border: 1px solid rgba(181, 137, 0, 0.34);
 }
 
 /* Studio Pipeline & Chips */

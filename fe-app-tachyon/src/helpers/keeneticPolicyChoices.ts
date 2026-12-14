@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { attachSearchableCheckboxMultiSelect } from './searchableCheckboxMultiSelect';
+import { tr } from '../tachyon/helpers/i18n';
 
 const KEENETIC_POLICIES_ENDPOINT = '/api/keenetic/policies';
 
@@ -137,6 +138,14 @@ export function invalidateKeeneticPolicyChoices(): void {
   keeneticPolicyChoicesCache = null;
 }
 
+export function needsKeeneticTproxyHint(
+  proxyMode: string,
+  selectedCount: number,
+): boolean {
+  const mode = `${proxyMode ?? ''}`.trim().toLowerCase();
+  return selectedCount > 0 && mode !== '' && mode !== 'tproxy';
+}
+
 export function createKeeneticPolicyDynamicListWidget(
   option: any,
   sectionId: string,
@@ -246,6 +255,27 @@ export function createKeeneticPolicyDynamicListWidget(
 
     node.addEventListener('mousedown', maybeLoadChoices, true);
     node.addEventListener('focusin', maybeLoadChoices, true);
+
+    const proxyMode = String(
+      typeof uci !== 'undefined' && uci && typeof uci.get === 'function'
+        ? (uci.get('tachyon', 'settings', 'proxy_mode') ?? '')
+        : '',
+    );
+    if (needsKeeneticTproxyHint(proxyMode, values.length)) {
+      node.appendChild(
+        E(
+          'div',
+          {
+            class: 'tachyon-keenetic-policy-tproxy-hint',
+            style: 'color: #b58900; font-size: 12px; margin-top: 4px;',
+          },
+          tr(
+            'Для политик Keenetic требуется proxy_mode=tproxy (сейчас: %s). Фильтрация устройств отключена.',
+            'Keenetic policies require proxy_mode=tproxy (current: %s). Device filtering is disabled.',
+          ).replace('%s', proxyMode),
+        ),
+      );
+    }
 
     return node;
   });

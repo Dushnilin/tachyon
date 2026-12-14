@@ -1286,6 +1286,8 @@ pub(crate) fn analyze_config_plan_with_compiled(
         }
     };
 
+    warnings.extend(crate::keenetic_policy::source_policies_scope_warnings(candidate));
+
     let report = ConfigPlanReport {
         valid: errors.is_empty(),
         restart_impact: "hot_reload".to_string(),
@@ -3018,5 +3020,58 @@ mod tests {
             "expected route regression for 10.1.2.3 moved from sec_host_vpn to bypass_wide: {:?}",
             plan.route_regressions
         );
+    }
+
+    #[test]
+    fn test_source_policies_scope_warning_tproxy_required() {
+        use crate::store::{RouterStoreData, RoutingSection, TrafficCondition};
+
+        // tun + section policy -> warning, plan stays valid
+        let mut d = RouterStoreData::factory_defaults();
+        d.settings.proxy_mode = "tun".into();
+        d.sections.push(RoutingSection {
+            id: "Main".into(),
+            enabled: true,
+            source_policies: vec!["Test".into()],
+            ..Default::default()
+        });
+        d.conditions.push(TrafficCondition {
+            id: "condA".into(),
+            enabled: true,
+            source_policies: vec!["VPN".into()],
+            ..Default::default()
+        });
+        let report = analyze_config_plan(&d);
+        assert!(report.valid, "soft warning must not invalidate: {:?}", report.errors);
+        assert!(report.warnings.iter().any(|w| w.contains("Main") && w.contains("proxy_mode=tproxy")),
+            "section warning expected: {:?}", report.warnings);
+        assert!(report.warnings.iter().any(|w| w.contains("condA") && w.contains("proxy_mode=tproxy")),
+            "condition warning expected: {:?}", report.warnings);
+
+        // tproxy (case-insensitive) -> no warning
+        let mut t = RouterStoreData::factory_defaults();
+        t.settings.proxy_mode = "TPROXY".into();
+        t.sections.push(RoutingSection {
+            id: "Main".into(), enabled: true,
+            source_policies: vec!["Test".into()], ..Default::default()
+        });
+        let rt = analyze_config_plan(&t);
+        assert!(!rt.warnings.iter().any(|w| w.contains("proxy_mode=tproxy")),
+            "no warning when tproxy: {:?}", rt.warnings);
+
+        // disabled section / empty source_policies -> no warning
+        let mut s = RouterStoreData::factory_defaults();
+        s.settings.proxy_mode = "tun".into();
+        s.sections.push(RoutingSection {
+            id: "Off".into(), enabled: false,
+            source_policies: vec!["Test".into()], ..Default::default()
+        });
+        s.sections.push(RoutingSection {
+            id: "Empty".into(), enabled: true,
+            source_policies: vec![], ..Default::default()
+        });
+        let rs = analyze_config_plan(&s);
+        assert!(!rs.warnings.iter().any(|w| w.contains("Off") || w.contains("Empty")),
+            "disabled/empty must not warn: {:?}", rs.warnings);
     }
 }

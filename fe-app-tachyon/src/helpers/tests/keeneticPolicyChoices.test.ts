@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createKeeneticPolicyDynamicListWidget,
   invalidateKeeneticPolicyChoices,
+  needsKeeneticTproxyHint,
   normalizeKeeneticPolicyPayload,
   policyChoiceLabel,
 } from '../keeneticPolicyChoices';
@@ -135,3 +136,18 @@ describe('keeneticPolicyChoices', () => {
     );
   });
 });
+
+describe('needsKeeneticTproxyHint', () => {
+  it('flags non-tproxy modes with selection', () => {
+    expect(needsKeeneticTproxyHint('tun', 1)).toBe(true);
+    expect(needsKeeneticTproxyHint('socks', 2)).toBe(true);
+    expect(needsKeeneticTproxyHint('TUN', 1)).toBe(true);
+  });
+  it('stays silent for tproxy / empty mode / no selection', () => {
+    expect(needsKeeneticTproxyHint('tproxy', 1)).toBe(false);
+    expect(needsKeeneticTproxyHint('TPROXY', 1)).toBe(false);
+    expect(needsKeeneticTproxyHint('', 1)).toBe(false);
+    expect(needsKeeneticTproxyHint('tun', 0)).toBe(false);
+  });
+});
+
