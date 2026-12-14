@@ -647,7 +647,7 @@ pub fn has_managed_dnsmasq(dont_touch_dhcp: bool) -> bool {
     has_managed_dnsmasq_for(detect_platform(), dont_touch_dhcp)
 }
 
-fn file_bytes_equal(path: &Path, expected: &[u8]) -> bool {
+pub(crate) fn file_bytes_equal(path: &Path, expected: &[u8]) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
@@ -684,7 +684,34 @@ pub fn write_file_if_changed_durable(path: &Path, content: &[u8]) -> std::io::Re
     if file_bytes_equal(path, content) {
         return Ok(false);
     }
+    prepare_durable_write(path, |file| file.write_all(content))?.commit()?;
+    Ok(true)
+}
 
+pub(crate) struct PendingWrite<'a> {
+    path: &'a Path,
+    tmp: PathBuf,
+}
+
+impl PendingWrite<'_> {
+    pub(crate) fn commit(self) -> std::io::Result<()> {
+        std::fs::rename(&self.tmp, self.path)?;
+        #[cfg(unix)]
+        sync_parent_dir(self.path);
+        Ok(())
+    }
+}
+
+impl Drop for PendingWrite<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.tmp);
+    }
+}
+
+pub(crate) fn prepare_durable_write(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> std::io::Result<PendingWrite<'_>> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -730,23 +757,13 @@ pub fn write_file_if_changed_durable(path: &Path, content: &[u8]) -> std::io::Re
         }
     };
 
-    let write_res = (|| -> std::io::Result<()> {
-        file.write_all(content)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp_path, path)?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    #[cfg(unix)]
-    sync_parent_dir(path);
-
-    Ok(true)
+    let pending = PendingWrite {
+        path,
+        tmp: tmp_path,
+    };
+    write(&mut file)?;
+    file.sync_all()?;
+    Ok(pending)
 }
 
 /// Best-effort persistence of a renamed directory entry on Unix filesystems.
@@ -1191,6 +1208,22 @@ tmpfs /tmp tmpfs rw 0 0
         let target = dir.join("nested/config.json");
 
         assert!(write_file_if_changed_durable(&target, b"{\"v\":1}\n").unwrap());
+        let failed = prepare_durable_write(&target, |file| {
+            file.write_all(b"partial")?;
+            Err(std::io::Error::from_raw_os_error(28))
+        });
+        assert!(matches!(failed, Err(e) if e.raw_os_error() == Some(28)));
+        assert_eq!(
+            std::fs::read_dir(target.parent().unwrap()).unwrap().count(),
+            1
+        );
+        let pending =
+            prepare_durable_write(&target, |file| file.write_all(b"replacement")).unwrap();
+        let tmp = pending.tmp.clone();
+        assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":1}\n");
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"replacement");
+        drop(pending);
+        assert!(!tmp.exists());
         assert!(!write_file_if_changed_durable(&target, b"{\"v\":1}\n").unwrap());
         assert!(write_file_if_changed_durable(&target, b"{\"v\":2}\n").unwrap());
         assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":2}\n");
