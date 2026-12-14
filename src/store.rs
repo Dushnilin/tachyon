@@ -12065,7 +12065,8 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         {
             src_extra.push(("sni", json!(src.fptn_sni.trim())));
         }
-        let is_awg_src = src.source_type.eq_ignore_ascii_case("awg");
+        let is_awg_src = src.source_type.eq_ignore_ascii_case("awg")
+            || src.source_type.eq_ignore_ascii_case("wireguard");
         let is_warp_src = src.source_type.eq_ignore_ascii_case("warp");
         if is_awg_src {
             let normalized = crate::config_gen::normalize_wg_local_addresses(
@@ -12078,6 +12079,25 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             }
             if !src.wg_reserved.trim().is_empty() {
                 src_extra.push(("awg_reserved", json!(src.wg_reserved.trim())));
+            }
+            if !src.wg_private_key.trim().is_empty() {
+                src_extra.push(("awg_private_key", json!(src.wg_private_key.trim())));
+            }
+            if !src.wg_peer_public_key.trim().is_empty() {
+                src_extra.push(("awg_peer_public_key", json!(src.wg_peer_public_key.trim())));
+            }
+            if !src.wg_preshared_key.trim().is_empty() {
+                src_extra.push(("awg_preshared_key", json!(src.wg_preshared_key.trim())));
+            }
+            let (ep_host, ep_port) = split_wg_endpoint_host_port(&src.wg_endpoint);
+            if !ep_host.is_empty() {
+                src_extra.push(("awg_server_address", json!(ep_host)));
+            }
+            if let Some(port) = ep_port {
+                src_extra.push(("awg_server_port", json!(port)));
+            }
+            if src.wg_mtu > 0 {
+                src_extra.push(("awg_mtu", json!(src.wg_mtu.to_string())));
             }
         }
         if is_warp_src {
@@ -12130,6 +12150,12 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 "byedpi_cmd_opts",
                 "awg_local_address",
                 "awg_reserved",
+                "awg_private_key",
+                "awg_peer_public_key",
+                "awg_preshared_key",
+                "awg_server_address",
+                "awg_server_port",
+                "awg_mtu",
                 "warp_local_address",
             ]
         } else if is_warp_src {
@@ -12881,7 +12907,60 @@ fn extract_uci_source_port_specs(
     (single_port, ports)
 }
 
+fn split_wg_endpoint_host_port(endpoint: &str) -> (String, Option<String>) {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return (String::new(), None);
+    }
+    if let Some(after_open) = trimmed.strip_prefix('[')
+        && let Some((host, tail)) = after_open.split_once(']')
+    {
+        let port = tail
+            .strip_prefix(':')
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_string);
+        return (host.trim().to_string(), port);
+    }
+    if trimmed.matches(':').count() == 1
+        && let Some((host, port)) = trimmed.rsplit_once(':')
+    {
+        let h = host.trim();
+        let p = port.trim();
+        if !h.is_empty() && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+            return (h.to_string(), Some(p.to_string()));
+        }
+    }
+    (trimmed.to_string(), None)
+}
+
 fn extract_uci_wg_endpoint(b: &LegacyUciBlock, prefer_awg: bool) -> String {
+    if prefer_awg && b.options.contains_key("awg_endpoint") {
+        return b
+            .opt("awg_endpoint")
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+    }
+    if prefer_awg
+        && (b.options.contains_key("awg_server_address")
+            || b.options.contains_key("awg_server_port"))
+    {
+        let host = b.opt("awg_server_address").map(str::trim).unwrap_or("");
+        if host.is_empty() {
+            return String::new();
+        }
+        let port = b.opt_nonzero_u16(&["awg_server_port", "wg_server_port", "server_port", "port"]);
+        return if port > 0 {
+            if host.contains(':') && !host.starts_with('[') {
+                format!("[{host}]:{port}")
+            } else {
+                format!("{host}:{port}")
+            }
+        } else {
+            host.to_string()
+        };
+    }
     if let Some(ep) = b.opt_any(if prefer_awg {
         &["awg_endpoint", "wg_endpoint"]
     } else {
@@ -13112,17 +13191,29 @@ fn fill_outbound_source_from_uci_block(
                 src.wg_endpoint = ep;
             }
         }
-        if src.wg_private_key.is_empty()
-            && let Some(v) = b.opt_any(if prefer_awg {
+        if src.wg_private_key.is_empty() {
+            if prefer_awg && b.options.contains_key("awg_private_key") {
+                src.wg_private_key = b
+                    .opt("awg_private_key")
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+            } else if let Some(v) = b.opt_any(if prefer_awg {
                 &["awg_private_key", "wg_private_key", "private_key"]
             } else {
                 &["wg_private_key", "awg_private_key", "private_key"]
-            })
-        {
-            src.wg_private_key = v.to_string();
+            }) {
+                src.wg_private_key = v.to_string();
+            }
         }
-        if src.wg_peer_public_key.is_empty()
-            && let Some(v) = b.opt_any(if prefer_awg {
+        if src.wg_peer_public_key.is_empty() {
+            if prefer_awg && b.options.contains_key("awg_peer_public_key") {
+                src.wg_peer_public_key = b
+                    .opt("awg_peer_public_key")
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+            } else if let Some(v) = b.opt_any(if prefer_awg {
                 &[
                     "awg_peer_public_key",
                     "awg_public_key",
@@ -13136,18 +13227,24 @@ fn fill_outbound_source_from_uci_block(
                     "awg_public_key",
                     "peer_public_key",
                 ]
-            })
-        {
-            src.wg_peer_public_key = v.to_string();
+            }) {
+                src.wg_peer_public_key = v.to_string();
+            }
         }
-        if src.wg_preshared_key.is_empty()
-            && let Some(v) = b.opt_any(if prefer_awg {
+        if src.wg_preshared_key.is_empty() {
+            if prefer_awg && b.options.contains_key("awg_preshared_key") {
+                src.wg_preshared_key = b
+                    .opt("awg_preshared_key")
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+            } else if let Some(v) = b.opt_any(if prefer_awg {
                 &["awg_preshared_key", "wg_preshared_key", "preshared_key"]
             } else {
                 &["wg_preshared_key", "awg_preshared_key", "preshared_key"]
-            })
-        {
-            src.wg_preshared_key = v.to_string();
+            }) {
+                src.wg_preshared_key = v.to_string();
+            }
         }
         if src.wg_local_address.is_empty() {
             let raw_addrs = if st == "awg"
@@ -13203,11 +13300,18 @@ fn fill_outbound_source_from_uci_block(
             }
         }
         if src.wg_mtu == 0 {
-            src.wg_mtu = b.opt_nonzero_u16(if prefer_awg {
-                &["awg_mtu", "wg_mtu", "mtu"]
+            if prefer_awg && b.options.contains_key("awg_mtu") {
+                src.wg_mtu = b
+                    .opt("awg_mtu")
+                    .and_then(|v| v.trim().parse::<u16>().ok())
+                    .unwrap_or(0);
             } else {
-                &["wg_mtu", "awg_mtu", "mtu"]
-            });
+                src.wg_mtu = b.opt_nonzero_u16(if prefer_awg {
+                    &["awg_mtu", "wg_mtu", "mtu"]
+                } else {
+                    &["wg_mtu", "awg_mtu", "mtu"]
+                });
+            }
         }
         if src.awg_version.is_empty()
             && let Some(v) = b.opt_any(&["awg_version"])
@@ -22394,5 +22498,87 @@ config section 'sec_empty_op'
                 ]),
             ])
         );
+    }
+
+    #[test]
+    fn test_issue839_awg_outbound_fields_survive_yaml_reboot_and_edit_roundtrip() {
+        let uci = "\
+config outbound_source 'awg_v4'
+\toption enabled '1'
+\toption name 'AWG IPv4'
+\toption source_type 'awg'
+\toption awg_version '2.0'
+\toption awg_private_key 'PRIVKEY_V4=='
+\toption awg_peer_public_key 'PUBKEY_V4=='
+\toption awg_preshared_key 'PSK_V4=='
+\toption awg_server_address '203.0.113.10'
+\toption awg_server_port '51820'
+\toption awg_mtu '1408'
+\tlist awg_local_address '10.8.0.2/32'
+
+config outbound_source 'awg_v6'
+\toption enabled '1'
+\toption name 'AWG IPv6'
+\toption source_type 'awg'
+\toption awg_private_key 'PRIVKEY_V6=='
+\toption awg_peer_public_key 'PUBKEY_V6=='
+\toption awg_server_address '2001:db8::10'
+\toption awg_server_port '2408'
+\toption awg_mtu '1280'
+\tlist awg_local_address '10.9.0.2/32'
+";
+        let parsed = parse_uci_text_to_json_sections(uci);
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(&parsed);
+
+        // Simulate router reboot: YAML serialization/deserialization without `existing` UCI sections.
+        let store_val = serde_json::to_value(&store).expect("serialize store json");
+        let yaml = crate::yaml_codec::to_yaml_string(&store_val);
+        let parsed_val = crate::yaml_codec::parse_yaml(&yaml).expect("parse yaml after reboot");
+        let rebooted: RouterStoreData =
+            serde_json::from_value(parsed_val).expect("deserialize store after reboot");
+        let exported = sync_store_to_json_sections(&rebooted, None);
+
+        assert_eq!(exported["awg_v4"]["awg_private_key"], "PRIVKEY_V4==");
+        assert_eq!(exported["awg_v4"]["awg_peer_public_key"], "PUBKEY_V4==");
+        assert_eq!(exported["awg_v4"]["awg_preshared_key"], "PSK_V4==");
+        assert_eq!(exported["awg_v4"]["awg_server_address"], "203.0.113.10");
+        assert_eq!(exported["awg_v4"]["awg_server_port"], "51820");
+        assert_eq!(exported["awg_v4"]["awg_mtu"], "1408");
+        assert_eq!(exported["awg_v4"]["wg_endpoint"], "203.0.113.10:51820");
+
+        assert_eq!(exported["awg_v6"]["awg_private_key"], "PRIVKEY_V6==");
+        assert_eq!(exported["awg_v6"]["awg_peer_public_key"], "PUBKEY_V6==");
+        assert_eq!(exported["awg_v6"]["awg_server_address"], "2001:db8::10");
+        assert_eq!(exported["awg_v6"]["awg_server_port"], "2408");
+        assert_eq!(exported["awg_v6"]["awg_mtu"], "1280");
+        assert_eq!(exported["awg_v6"]["wg_endpoint"], "[2001:db8::10]:2408");
+
+        // Editing awg_* fields and clearing awg_preshared_key / awg_mtu must not resurrect old wg_* values.
+        let mut edited = exported.clone();
+        edited["awg_v4"]["awg_private_key"] = serde_json::json!("NEW_PRIV==");
+        edited["awg_v4"]["awg_server_address"] = serde_json::json!("198.51.100.77");
+        edited["awg_v4"]["awg_server_port"] = serde_json::json!("55555");
+        edited["awg_v4"]["awg_preshared_key"] = serde_json::json!("");
+        edited["awg_v4"]["awg_mtu"] = serde_json::json!("");
+
+        let mut edited_store = RouterStoreData::default();
+        edited_store.import_from_json_sections(edited.as_object().unwrap());
+        let src4 = edited_store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_v4")
+            .unwrap();
+        assert_eq!(src4.wg_private_key, "NEW_PRIV==");
+        assert_eq!(src4.wg_endpoint, "198.51.100.77:55555");
+        assert!(src4.wg_preshared_key.is_empty());
+        assert_eq!(src4.wg_mtu, 0);
+
+        let re_exported = sync_store_to_json_sections(&edited_store, Some(&edited));
+        assert_eq!(re_exported["awg_v4"]["awg_private_key"], "NEW_PRIV==");
+        assert_eq!(re_exported["awg_v4"]["awg_server_address"], "198.51.100.77");
+        assert_eq!(re_exported["awg_v4"]["awg_server_port"], "55555");
+        assert!(re_exported["awg_v4"].get("awg_preshared_key").is_none());
+        assert!(re_exported["awg_v4"].get("awg_mtu").is_none());
     }
 }
