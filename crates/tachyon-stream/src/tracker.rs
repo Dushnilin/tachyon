@@ -22,6 +22,120 @@ fn url_encode_bytes(bytes: &[u8]) -> String {
     out
 }
 
+/// Check if an IP address is private, loopback, link-local, CGNAT, multicast, or unspecified.
+pub fn is_disallowed_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            let is_cgnat = oct[0] == 100 && (oct[1] & 0xC0) == 64;
+            let is_benchmark = oct[0] == 198 && (oct[1] == 18 || oct[1] == 19);
+            let is_reserved_192_0_0 = oct[0] == 192 && oct[1] == 0 && oct[2] == 0;
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast()
+                || v4.is_unspecified()
+                || is_cgnat
+                || is_benchmark
+                || is_reserved_192_0_0
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_disallowed_ip(IpAddr::V4(v4));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
+fn parse_http_host_and_port(url: &str) -> Result<(String, u16)> {
+    let trimmed = url.trim();
+    let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("http://") {
+        (80u16, r)
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        (443u16, r)
+    } else {
+        bail!("unsupported URL scheme: expected http:// or https://");
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+    if authority.is_empty() {
+        bail!("URL host is empty");
+    }
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    if let Some(after_bracket) = host_port.strip_prefix('[') {
+        let Some((ipv6_host, tail)) = after_bracket.split_once(']') else {
+            bail!("invalid IPv6 URL host");
+        };
+        let port = if let Some(p_str) = tail.strip_prefix(':') {
+            p_str
+                .parse::<u16>()
+                .map_err(|_| anyhow::anyhow!("invalid URL port"))?
+        } else if tail.is_empty() {
+            default_port
+        } else {
+            bail!("invalid URL authority suffix");
+        };
+        if ipv6_host.is_empty() {
+            bail!("empty IPv6 URL host");
+        }
+        return Ok((ipv6_host.to_string(), port));
+    }
+    if let Some((host, p_str)) = host_port.rsplit_once(':')
+        && !host.contains(':')
+    {
+        let port = p_str
+            .parse::<u16>()
+            .map_err(|_| anyhow::anyhow!("invalid URL port"))?;
+        if host.is_empty() {
+            bail!("empty URL host");
+        }
+        return Ok((host.to_string(), port));
+    }
+    Ok((host_port.to_string(), default_port))
+}
+
+/// Reject private/loopback/link-local targets before fetching remote metadata or tracker lists.
+pub async fn validate_public_http_url(url: &str) -> Result<()> {
+    let (host, port) = parse_http_host_and_port(url)?;
+    let host_clean = host.trim_end_matches('.');
+    if host_clean.eq_ignore_ascii_case("localhost")
+        || host_clean.to_ascii_lowercase().ends_with(".localhost")
+        || host_clean.to_ascii_lowercase().ends_with(".local")
+        || host_clean.to_ascii_lowercase().ends_with(".internal")
+    {
+        bail!("refusing local hostname '{host}'");
+    }
+    if let Ok(ip) = host_clean.parse::<IpAddr>() {
+        if is_disallowed_ip(ip) {
+            bail!("refusing non-public IP address {ip}");
+        }
+        return Ok(());
+    }
+    let resolved: Vec<SocketAddr> =
+        tokio::time::timeout(Duration::from_secs(4), lookup_host((host_clean, port)))
+            .await
+            .map_err(|_| anyhow::anyhow!("DNS resolution timeout for {host}"))??
+            .collect();
+    if resolved.is_empty() {
+        bail!("DNS resolution returned no addresses for {host}");
+    }
+    for addr in resolved {
+        if is_disallowed_ip(addr.ip()) {
+            bail!("refusing non-public resolved address {}", addr.ip());
+        }
+    }
+    Ok(())
+}
+
 pub fn parse_compact_peers_v4(raw: &[u8]) -> Vec<SocketAddr> {
     let mut out = Vec::with_capacity(raw.len() / 6);
     for chunk in raw.as_chunks::<6>().0 {
@@ -327,14 +441,18 @@ async fn announce_udp(
     downloaded: usize,
     left: u64,
     direct_bypass: bool,
+    enable_ipv6: bool,
 ) -> Result<Vec<SocketAddr>> {
     let rest = url
         .strip_prefix("udp://")
         .ok_or_else(|| anyhow::anyhow!("not udp tracker"))?;
     let host_port = rest.split('/').next().unwrap_or(rest);
     let mut addrs: Vec<SocketAddr> = lookup_host(host_port).await?.collect();
+    if !enable_ipv6 {
+        addrs.retain(|a| a.is_ipv4());
+    }
     if addrs.is_empty() {
-        bail!("tracker DNS returned no addresses");
+        bail!("tracker DNS returned no matching addresses");
     }
     addrs.sort_by_key(|a| u8::from(!a.is_ipv4()));
 
@@ -358,7 +476,8 @@ async fn announce_udp(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("udp tracker announce failed")))
 }
 
-pub async fn announce_tracker(
+#[allow(clippy::too_many_arguments)]
+pub async fn announce_tracker_with_ipv6(
     url: &str,
     info_hash: &[u8; 20],
     peer_id: &[u8; 20],
@@ -366,9 +485,10 @@ pub async fn announce_tracker(
     downloaded: usize,
     left: u64,
     direct_bypass: bool,
+    enable_ipv6: bool,
 ) -> Result<Vec<SocketAddr>> {
     let trimmed = url.trim();
-    if trimmed.starts_with("udp://") {
+    let mut peers = if trimmed.starts_with("udp://") {
         announce_udp(
             trimmed,
             info_hash,
@@ -377,8 +497,9 @@ pub async fn announce_tracker(
             downloaded,
             left,
             direct_bypass,
+            enable_ipv6,
         )
-        .await
+        .await?
     } else if trimmed.starts_with("http://") {
         announce_http(
             trimmed,
@@ -389,12 +510,38 @@ pub async fn announce_tracker(
             left,
             direct_bypass,
         )
-        .await
+        .await?
     } else if trimmed.starts_with("https://") {
-        announce_https(trimmed, info_hash, peer_id, listen_port, downloaded, left).await
+        announce_https(trimmed, info_hash, peer_id, listen_port, downloaded, left).await?
     } else {
         bail!("unsupported tracker scheme: {trimmed}")
+    };
+    if !enable_ipv6 {
+        peers.retain(|p| p.is_ipv4());
     }
+    Ok(peers)
+}
+
+pub async fn announce_tracker(
+    url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    listen_port: u16,
+    downloaded: usize,
+    left: u64,
+    direct_bypass: bool,
+) -> Result<Vec<SocketAddr>> {
+    announce_tracker_with_ipv6(
+        url,
+        info_hash,
+        peer_id,
+        listen_port,
+        downloaded,
+        left,
+        direct_bypass,
+        false,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -540,5 +687,47 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(peers, vec!["10.0.0.9:6885".parse().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn ssrf_guard_blocks_private_loopback_cgnat_and_ula_ips() {
+        assert!(is_disallowed_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_disallowed_ip("10.0.0.1".parse().unwrap()));
+        assert!(is_disallowed_ip("172.16.5.1".parse().unwrap()));
+        assert!(is_disallowed_ip("192.168.1.1".parse().unwrap()));
+        assert!(is_disallowed_ip("169.254.10.1".parse().unwrap()));
+        assert!(is_disallowed_ip("100.64.0.5".parse().unwrap()));
+        assert!(is_disallowed_ip("::1".parse().unwrap()));
+        assert!(is_disallowed_ip("fc00::1".parse().unwrap()));
+        assert!(is_disallowed_ip("fe80::1".parse().unwrap()));
+        assert!(is_disallowed_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_disallowed_ip("1.1.1.1".parse().unwrap()));
+        assert!(!is_disallowed_ip("2606:4700:4700::1111".parse().unwrap()));
+
+        assert!(
+            validate_public_http_url("http://127.0.0.1/test.torrent")
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_public_http_url("http://192.168.1.10/test.torrent")
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_public_http_url("http://[::1]:8080/test")
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_public_http_url("file:///etc/passwd")
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_public_http_url("https://1.1.1.1/file.torrent")
+                .await
+                .is_ok()
+        );
     }
 }
