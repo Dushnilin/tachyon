@@ -636,6 +636,7 @@ mod tests {
             direct_bypass: true,
             username: "admin".to_string(),
             password: "secret".to_string(),
+            ..StreamSettings::default()
         };
         save_persisted_settings(&dir, &custom).expect("save settings");
         let loaded = load_persisted_settings(&dir, false);

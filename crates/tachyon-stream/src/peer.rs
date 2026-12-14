@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -16,7 +16,7 @@ use crate::metainfo::{TorrentMeta, parse_info_dict_bytes};
 use crate::net_mark::connect_tcp_marked;
 use crate::sha1::Sha1;
 use crate::storage::{BlockSubmitOutcome, PieceStorage};
-use crate::tracker::parse_compact_peers_v4;
+use crate::tracker::{parse_compact_peers_v4, parse_compact_peers_v6};
 
 const BT_HEADER: &[u8; 20] = b"\x13BitTorrent protocol";
 const INITIAL_PIPELINE_BLOCKS: usize = 6;
@@ -31,11 +31,81 @@ const METADATA_PIECE_SIZE: usize = 16 * 1024;
 const LOCAL_UT_METADATA_ID: u8 = 1;
 const LOCAL_UT_PEX_ID: u8 = 2;
 
+struct RateLimiterState {
+    rate_bps: f64,
+    tokens: f64,
+    last_refill: Instant,
+}
+
+/// Token-bucket bandwidth limiter in pure Rust (KiB/s, 0 = unlimited).
+pub struct RateLimiter {
+    inner: StdMutex<RateLimiterState>,
+}
+
+impl RateLimiter {
+    pub fn new(kib_per_sec: u32) -> Self {
+        let rate_bps = f64::from(kib_per_sec) * 1024.0;
+        let burst = rate_bps.max(32_768.0);
+        Self {
+            inner: StdMutex::new(RateLimiterState {
+                rate_bps,
+                tokens: burst,
+                last_refill: Instant::now(),
+            }),
+        }
+    }
+
+    pub fn set_rate_kib(&self, kib_per_sec: u32) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.rate_bps = f64::from(kib_per_sec) * 1024.0;
+            let burst = g.rate_bps.max(32_768.0);
+            if g.tokens > burst {
+                g.tokens = burst;
+            }
+            g.last_refill = Instant::now();
+        }
+    }
+
+    pub async fn acquire(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        loop {
+            let wait = {
+                let Ok(mut g) = self.inner.lock() else {
+                    return;
+                };
+                if g.rate_bps <= 0.0 {
+                    return;
+                }
+                let now = Instant::now();
+                let elapsed = now.duration_since(g.last_refill).as_secs_f64();
+                g.last_refill = now;
+                let burst = g.rate_bps.max(32_768.0);
+                g.tokens = (g.tokens + elapsed * g.rate_bps).min(burst);
+                let need = (bytes as f64).min(burst);
+                if g.tokens >= need {
+                    g.tokens -= bytes as f64;
+                    return;
+                }
+                let deficit = need - g.tokens;
+                Duration::from_secs_f64((deficit / g.rate_bps).clamp(0.005, 0.25))
+            };
+            tokio::time::sleep(wait).await;
+        }
+    }
+}
+
 pub struct PeerCallbacks {
     pub info_hash: [u8; 20],
     pub peer_id: [u8; 20],
     pub trackers: Vec<String>,
     pub direct_bypass: bool,
+    pub disable_pex: bool,
+    pub enable_ipv6: bool,
+    pub disable_upload: bool,
+    pub download_limiter: Option<Arc<RateLimiter>>,
+    pub upload_limiter: Option<Arc<RateLimiter>>,
     pub get_storage: Arc<dyn Fn() -> Option<Arc<PieceStorage>> + Send + Sync>,
     pub on_metadata: Arc<dyn Fn(TorrentMeta) + Send + Sync>,
     pub on_discovered_peers: Arc<dyn Fn(Vec<SocketAddr>) + Send + Sync>,
@@ -61,13 +131,19 @@ async fn send_bt_message(stream: &mut TcpStream, msg_id: u8, payload: &[u8]) -> 
     Ok(())
 }
 
-async fn send_ext_handshake(stream: &mut TcpStream, metadata_size: Option<usize>) -> Result<()> {
+async fn send_ext_handshake(
+    stream: &mut TcpStream,
+    metadata_size: Option<usize>,
+    enable_pex: bool,
+) -> Result<()> {
     let mut m = BTreeMap::new();
     m.insert(
         b"ut_metadata".to_vec(),
         BValue::Int(i64::from(LOCAL_UT_METADATA_ID)),
     );
-    m.insert(b"ut_pex".to_vec(), BValue::Int(i64::from(LOCAL_UT_PEX_ID)));
+    if enable_pex {
+        m.insert(b"ut_pex".to_vec(), BValue::Int(i64::from(LOCAL_UT_PEX_ID)));
+    }
 
     let mut root = BTreeMap::new();
     root.insert(b"m".to_vec(), BValue::Dict(m));
@@ -229,13 +305,59 @@ impl Drop for PeerBlocksGuard {
     }
 }
 
+/// Handle an inbound BitTorrent TCP connection after reading its 68-byte handshake.
+pub async fn read_inbound_handshake(stream: &mut TcpStream) -> Result<[u8; 68]> {
+    let mut peer_hs = [0u8; 68];
+    tokio::time::timeout(Duration::from_secs(4), stream.read_exact(&mut peer_hs)).await??;
+    if &peer_hs[..20] != BT_HEADER {
+        bail!("invalid inbound peer handshake");
+    }
+    Ok(peer_hs)
+}
+
+pub async fn serve_inbound_peer(
+    mut stream: TcpStream,
+    peer_hs: [u8; 68],
+    cb: Arc<PeerCallbacks>,
+    _global_permit: OwnedSemaphorePermit,
+    _torrent_permit: OwnedSemaphorePermit,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
+    let _ = stream.set_nodelay(true);
+    let hs = build_handshake(&cb.info_hash, &cb.peer_id);
+    tokio::time::timeout(Duration::from_secs(4), stream.write_all(&hs)).await??;
+
+    let peer_supports_ext = (peer_hs[25] & 0x10) != 0;
+    let storage_opt = (cb.get_storage)();
+    if peer_supports_ext {
+        let meta_sz = storage_opt.as_ref().map(|s| s.meta.raw_info.len());
+        let _ = send_ext_handshake(&mut stream, meta_sz, !cb.disable_pex).await;
+    }
+    if !cb.disable_upload
+        && let Some(ref st) = storage_opt
+    {
+        let total = st.meta.piece_hashes.len();
+        let bf_len = total.div_ceil(8);
+        let mut bf = vec![0u8; bf_len];
+        for i in 0..total {
+            if st.try_get_verified_piece_bytes(i).is_some() {
+                bf[i / 8] |= 1 << (7 - (i % 8));
+            }
+        }
+        let _ = send_bt_message(&mut stream, 5, &bf).await;
+        let _ = send_bt_message(&mut stream, 1, &[]).await; // Unchoke inbound requester
+    }
+    let _ = send_bt_message(&mut stream, 2, &[]).await;
+    run_peer_session_loop(stream, cb, shutdown_rx).await
+}
+
 /// Run a single bounded outbound BitTorrent peer session until cancellation, EOF, or error.
 pub async fn run_peer_session(
     addr: SocketAddr,
     cb: Arc<PeerCallbacks>,
     _global_permit: OwnedSemaphorePermit,
     _torrent_permit: OwnedSemaphorePermit,
-    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let mut stream = connect_tcp_marked(addr, cb.direct_bypass, Duration::from_secs(4)).await?;
     let _ = stream.set_nodelay(true);
@@ -251,12 +373,23 @@ pub async fn run_peer_session(
     let peer_supports_ext = (peer_hs[25] & 0x10) != 0;
     if peer_supports_ext {
         let meta_sz = (cb.get_storage)().map(|s| s.meta.raw_info.len());
-        let _ = send_ext_handshake(&mut stream, meta_sz).await;
+        let _ = send_ext_handshake(&mut stream, meta_sz, !cb.disable_pex).await;
     }
 
     // Always express interest so peer unchokes us for streaming.
     send_bt_message(&mut stream, 2, &[]).await?;
+    if !cb.disable_upload {
+        let _ = send_bt_message(&mut stream, 1, &[]).await;
+    }
 
+    run_peer_session_loop(stream, cb, shutdown_rx).await
+}
+
+async fn run_peer_session_loop(
+    mut stream: TcpStream,
+    cb: Arc<PeerCallbacks>,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
     let mut peer_choking = true;
     let mut choked_since = Some(tokio::time::Instant::now());
     let mut last_tx_at = tokio::time::Instant::now();
@@ -420,12 +553,40 @@ pub async fn run_peer_session(
                     }
                 }
             }
+            6 if !cb.disable_upload && payload.len() == 12 => {
+                let idx =
+                    u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+                let begin =
+                    u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+                let len =
+                    u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]]) as usize;
+                if (1..=32 * 1024).contains(&len)
+                    && let Some(ref storage) = storage_opt
+                    && let Some(piece_bytes) = storage.try_get_verified_piece_bytes(idx)
+                    && let Some(end) = begin.checked_add(len)
+                    && let Some(slice) = piece_bytes.get(begin..end)
+                {
+                    if let Some(ref ul) = cb.upload_limiter {
+                        ul.acquire(slice.len()).await;
+                    }
+                    let mut resp = Vec::with_capacity(8 + slice.len());
+                    resp.extend_from_slice(&(idx as u32).to_be_bytes());
+                    resp.extend_from_slice(&(begin as u32).to_be_bytes());
+                    resp.extend_from_slice(slice);
+                    if send_bt_message(&mut stream, 7, &resp).await.is_ok() {
+                        last_tx_at = tokio::time::Instant::now();
+                    }
+                }
+            }
             7 if payload.len() >= 8 => {
                 let idx =
                     u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
                 let begin =
                     u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
                 let block = &payload[8..];
+                if let Some(ref dl) = cb.download_limiter {
+                    dl.acquire(block.len()).await;
+                }
                 let sent_at = pending_blocks.remove(&(idx, begin));
                 if let Some(ref storage) = storage_opt {
                     let outcome = storage.submit_block(blocks_guard.peer_token, idx, begin, block);
@@ -495,10 +656,18 @@ pub async fn run_peer_session(
                         }
                     }
                 } else if ext_id == LOCAL_UT_PEX_ID
+                    && !cb.disable_pex
                     && let Ok(dict) = bencode::decode(body)
-                    && let Some(added) = dict.get("added").and_then(BValue::as_bytes)
                 {
-                    let new_peers = parse_compact_peers_v4(added);
+                    let mut new_peers = Vec::new();
+                    if let Some(added) = dict.get("added").and_then(BValue::as_bytes) {
+                        new_peers.extend(parse_compact_peers_v4(added));
+                    }
+                    if cb.enable_ipv6
+                        && let Some(added6) = dict.get("added6").and_then(BValue::as_bytes)
+                    {
+                        new_peers.extend(parse_compact_peers_v6(added6));
+                    }
                     if !new_peers.is_empty() {
                         (cb.on_discovered_peers)(new_peers);
                     }
@@ -541,7 +710,7 @@ pub(crate) async fn spawn_mock_bt_seed(
                         if stream.write_all(&my_hs).await.is_err() {
                             return;
                         }
-                        let _ = send_ext_handshake(&mut stream, Some(meta_c.raw_info.len())).await;
+                        let _ = send_ext_handshake(&mut stream, Some(meta_c.raw_info.len()), true).await;
 
                         // Bitfield with all bits set
                         let num_pieces = pieces_c.len();
@@ -654,7 +823,7 @@ mod tests {
             stream.read_exact(&mut peer_hs).await.unwrap();
             let my_hs = build_handshake(&meta_srv.info_hash, b"-TS0001-REQQSEED0000");
             stream.write_all(&my_hs).await.unwrap();
-            let _ = send_ext_handshake(&mut stream, Some(meta_srv.raw_info.len())).await;
+            let _ = send_ext_handshake(&mut stream, Some(meta_srv.raw_info.len()), true).await;
             let _ = send_bt_message(&mut stream, 5, &[0b1100_0000]).await;
             let _ = send_bt_message(&mut stream, 1, &[]).await; // Unchoke
 
@@ -737,6 +906,11 @@ mod tests {
             peer_id: *b"-TS0001-CLIENT000000",
             trackers: Vec::new(),
             direct_bypass: false,
+            disable_pex: false,
+            enable_ipv6: false,
+            disable_upload: true,
+            download_limiter: None,
+            upload_limiter: None,
             get_storage: Arc::new(move || Some(Arc::clone(&storage_cb))),
             on_metadata: Arc::new(|_| {}),
             on_discovered_peers: Arc::new(|_| {}),
@@ -817,6 +991,11 @@ mod tests {
             peer_id: *b"-TS0001-CLIENT000001",
             trackers: Vec::new(),
             direct_bypass: false,
+            disable_pex: false,
+            enable_ipv6: false,
+            disable_upload: true,
+            download_limiter: None,
+            upload_limiter: None,
             get_storage: Arc::new(move || Some(Arc::clone(&storage_cb))),
             on_metadata: Arc::new(|_| {}),
             on_discovered_peers: Arc::new(|_| {}),
@@ -853,5 +1032,90 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(1), fast_task).await;
         slow_task.abort();
         slow_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_paces_transfer_and_zero_is_unlimited() {
+        let fast = RateLimiter::new(0);
+        let t0 = Instant::now();
+        fast.acquire(256 * 1024).await;
+        assert!(t0.elapsed() < Duration::from_millis(50));
+
+        // 64 KiB/s with initial burst=64 KiB: draining full 64 KiB burst forces ~250ms wait for next 16 KiB.
+        let lim = RateLimiter::new(64);
+        lim.acquire(64 * 1024).await;
+        let t1 = Instant::now();
+        lim.acquire(16 * 1024).await;
+        assert!(t1.elapsed() >= Duration::from_millis(120));
+    }
+
+    #[tokio::test]
+    async fn inbound_peer_serves_verified_piece_when_upload_enabled() {
+        let piece_len = 64 * 1024;
+        let (meta, pieces) = build_large_test_torrent(1, piece_len);
+        let storage = PieceStorage::new(Arc::clone(&meta), piece_len, 2, None);
+        storage.store_verified_piece(0, pieces[0].clone()).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let storage_cb = Arc::clone(&storage);
+        let cb = Arc::new(PeerCallbacks {
+            info_hash: meta.info_hash,
+            peer_id: *b"-TS0001-INBOUND00000",
+            trackers: Vec::new(),
+            direct_bypass: false,
+            disable_pex: false,
+            enable_ipv6: false,
+            disable_upload: false,
+            download_limiter: None,
+            upload_limiter: None,
+            get_storage: Arc::new(move || Some(Arc::clone(&storage_cb))),
+            on_metadata: Arc::new(|_| {}),
+            on_discovered_peers: Arc::new(|_| {}),
+        });
+        let g_sem = Arc::new(Semaphore::new(4));
+        let t_sem = Arc::new(Semaphore::new(4));
+        let (sh_tx, sh_rx) = tokio::sync::watch::channel(false);
+
+        let srv = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let hs = read_inbound_handshake(&mut stream).await.unwrap();
+            let _ = serve_inbound_peer(
+                stream,
+                hs,
+                cb,
+                g_sem.acquire_owned().await.unwrap(),
+                t_sem.acquire_owned().await.unwrap(),
+                sh_rx,
+            )
+            .await;
+        });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let my_hs = build_handshake(&meta.info_hash, b"-TS0001-LEECH0000000");
+        client.write_all(&my_hs).await.unwrap();
+        let mut srv_hs = [0u8; 68];
+        client.read_exact(&mut srv_hs).await.unwrap();
+        assert_eq!(&srv_hs[28..48], &meta.info_hash);
+
+        let mut req = [0u8; 12];
+        req[8..12].copy_from_slice(&(16384u32).to_be_bytes());
+        send_bt_message(&mut client, 6, &req).await.unwrap();
+
+        let got_piece = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Ok(Some((7, payload))) =
+                    read_bt_message(&mut client, Duration::from_secs(2)).await
+                {
+                    break payload;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(&got_piece[8..], &pieces[0][..16384]);
+
+        let _ = sh_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(1), srv).await;
     }
 }

@@ -349,6 +349,85 @@ pub fn is_media_extension(path: &str) -> bool {
     .any(|ext| lower.ends_with(ext))
 }
 
+pub fn is_subtitle_ext(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".srt", ".vtt", ".ass", ".ssa", ".sub"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+pub fn is_subtitle_or_ext_audio_ext(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [
+        ".srt", ".vtt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".mka", ".ac3", ".eac3", ".dts",
+        ".aac",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+pub fn file_stem_for_match(path: &str) -> &str {
+    let fname = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    match fname.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => fname,
+    }
+}
+
+/// Checks whether `candidate_path`'s filename contains `media_stem` as a whole token
+/// (avoiding false matches like `Movie2.srt` or `MyMovie.srt` for `Movie`).
+pub fn contains_whole_name(candidate_path: &str, media_stem: &str) -> bool {
+    if media_stem.is_empty() {
+        return false;
+    }
+    let fname = candidate_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(candidate_path);
+    let cand_low = fname.to_lowercase();
+    let stem_low = media_stem.to_lowercase();
+    let mut search_from = 0usize;
+    while let Some(rel) = cand_low[search_from..].find(&stem_low) {
+        let start = search_from + rel;
+        let end = start + stem_low.len();
+        let left_ok = start == 0
+            || cand_low[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric());
+        let right_ok = end == cand_low.len()
+            || cand_low[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric());
+        if left_ok && right_ok {
+            return true;
+        }
+        if let Some(ch) = cand_low[start..].chars().next() {
+            search_from = start + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+/// Converts SubRip (`.srt`) subtitle timestamps/markup into WebVTT (`WEBVTT`).
+pub fn srt_to_vtt(srt: &str) -> String {
+    let mut out = String::with_capacity(srt.len() + 16);
+    out.push_str("WEBVTT\n\n");
+    for line in srt.trim_start_matches('\u{FEFF}').lines() {
+        let clean = line.trim_end_matches('\r');
+        if clean.contains("-->") {
+            out.push_str(&clean.replace(',', "."));
+        } else {
+            out.push_str(clean);
+        }
+        out.push('\n');
+    }
+    out
+}
+
 pub fn mime_for_filename(path: &str) -> &'static str {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".mkv") {
@@ -361,7 +440,7 @@ pub fn mime_for_filename(path: &str) -> &'static str {
         "video/x-msvideo"
     } else if lower.ends_with(".mov") {
         "video/quicktime"
-    } else if lower.ends_with(".ts") || lower.ends_with(".m2ts") {
+    } else if lower.ends_with(".ts") || lower.ends_with(".m2ts") || lower.ends_with(".mts") {
         "video/mp2t"
     } else if lower.ends_with(".mp3") {
         "audio/mpeg"
@@ -371,10 +450,16 @@ pub fn mime_for_filename(path: &str) -> &'static str {
         "audio/ogg"
     } else if lower.ends_with(".wav") {
         "audio/wav"
+    } else if lower.ends_with(".m4a") || lower.ends_with(".aac") {
+        "audio/mp4"
+    } else if lower.ends_with(".mka") {
+        "audio/x-matroska"
     } else if lower.ends_with(".srt") {
         "application/x-subrip"
     } else if lower.ends_with(".vtt") {
         "text/vtt"
+    } else if lower.ends_with(".ass") || lower.ends_with(".ssa") {
+        "text/x-ssa"
     } else {
         "application/octet-stream"
     }

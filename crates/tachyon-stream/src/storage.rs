@@ -549,6 +549,35 @@ impl PieceStorage {
         let _ = self.clear_ram_cache();
     }
 
+    pub fn clear_disk_cache(&self) {
+        let disk_dir = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .disk_dir
+            .clone();
+        if let Some(dir) = disk_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    pub fn try_get_verified_piece_bytes(&self, piece_idx: usize) -> Option<Vec<u8>> {
+        let disk_dir = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cp) = g.pieces.get(&piece_idx) {
+                return Some(cp.data.clone());
+            }
+            g.disk_dir.clone()
+        };
+        if let Some(dir) = disk_dir
+            && let Ok(raw) = std::fs::read(dir.join(format!("p_{piece_idx}.bin")))
+            && raw.len() == self.meta.piece_size(piece_idx)
+        {
+            return Some(raw);
+        }
+        None
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }

@@ -35,13 +35,22 @@ fn xml_escape(s: &str) -> String {
 }
 
 pub fn build_upnp_device_xml(base_url: &str) -> String {
+    build_upnp_device_xml_with_name(base_url, "")
+}
+
+pub fn build_upnp_device_xml_with_name(base_url: &str, friendly_name: &str) -> String {
+    let display_name = if friendly_name.trim().is_empty() {
+        "Tachyon Stream"
+    } else {
+        friendly_name.trim()
+    };
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <root xmlns="urn:schemas-upnp-org:device-1-0">
   <specVersion><major>1</major><minor>0</minor></specVersion>
   <device>
     <deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>
-    <friendlyName>Tachyon Stream</friendlyName>
+    <friendlyName>{name}</friendlyName>
     <manufacturer>Tachyon</manufacturer>
     <modelName>tachyon-stream</modelName>
     <modelNumber>0.1.0</modelNumber>
@@ -58,6 +67,7 @@ pub fn build_upnp_device_xml(base_url: &str) -> String {
     </serviceList>
   </device>
 </root>"#,
+        name = xml_escape(display_name),
         base = xml_escape(base_url)
     )
 }

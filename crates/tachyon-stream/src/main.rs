@@ -151,6 +151,9 @@ fn main() -> Result<()> {
         if cli.dlna {
             initial.enable_dlna = true;
         }
+        if cli.read_only {
+            initial.read_only_db = true;
+        }
 
         let bind_addr: SocketAddr = format!("{}:{}", cli.bind, cli.port).parse()?;
         let listener = TcpListener::bind(bind_addr).await?;
