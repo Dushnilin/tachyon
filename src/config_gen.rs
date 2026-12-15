@@ -19159,8 +19159,34 @@ fn compile_core_config_with_rt_dir(
         let is_ds = s.action == "desync" || s.connection_type == "desync";
         let has_device_scope = !s.source_ip_cidr.is_empty()
             || !s.source_macs.is_empty()
+            || !s.source_policies.is_empty()
             || !s.source_hostnames.is_empty();
         is_ds && has_device_scope && !s.match_all
+    }
+    fn section_conditions_failed_closed(
+        sec: &RoutingSection,
+        cond_map: &HashMap<&str, &TrafficCondition>,
+    ) -> bool {
+        let mut stack: Vec<&str> = sec.condition_refs.iter().map(String::as_str).collect();
+        let mut visited = std::collections::HashSet::new();
+        while let Some(cid) = stack.pop() {
+            if !visited.insert(cid) {
+                continue;
+            }
+            let Some(cond) = cond_map.get(cid).copied() else {
+                continue;
+            };
+            if !cond.enabled {
+                continue;
+            }
+            if cond.source_scope_failed_closed() {
+                return true;
+            }
+            for child in &cond.children {
+                stack.push(child.as_str());
+            }
+        }
+        false
     }
     let ordered_sections: Vec<&RoutingSection> = {
         let base_ordered: Vec<&RoutingSection> = if let Some(catchall_idx) = first_catchall_idx {
@@ -19216,6 +19242,13 @@ fn compile_core_config_with_rt_dir(
     let mut sec_rule_spans: Vec<(&RoutingSection, String, usize, usize)> = Vec::new();
 
     for (sec_idx, sec) in ordered_sections.iter().copied().enumerate() {
+        if sec.source_scope_failed_closed() || section_conditions_failed_closed(sec, &cond_map) {
+            eprintln!(
+                "[tachyon] section '{}' skipped: unresolved source_policies",
+                sec.id
+            );
+            continue;
+        }
         let has_following_catchall = effective_routing_strategy(store)
             .eq_ignore_ascii_case("full_tunnel")
             || ordered_sections[sec_idx + 1..].iter().any(|later| {
@@ -19645,7 +19678,12 @@ fn compile_core_config_with_rt_dir(
             if !direct_geo_tags.is_empty() {
                 let mut direct_rule = Map::new();
                 let mut client_scope_ok = true;
-                if !sec.source_ip_cidr.is_empty() || !sec.source_macs.is_empty() {
+                if sec.source_scope_failed_closed() {
+                    client_scope_ok = false;
+                } else if !sec.source_ip_cidr.is_empty()
+                    || !sec.source_macs.is_empty()
+                    || !sec.source_policies.is_empty()
+                {
                     let cidrs = if !sec.source_ip_cidr.is_empty() {
                         let mut resolved = resolve_device_targets_to_cidrs(&sec.source_ip_cidr);
                         if !ipv6_active {
@@ -19655,7 +19693,7 @@ fn compile_core_config_with_rt_dir(
                     } else {
                         Vec::new()
                     };
-                    let macs = crate::store::collect_normalized_lladdrs(&sec.source_macs);
+                    let macs = sec.effective_source_macs();
                     if cidrs.is_empty() && macs.is_empty() {
                         client_scope_ok = false;
                     } else {
@@ -20088,6 +20126,7 @@ fn compile_core_config_with_rt_dir(
                 && (!sec.ports.is_empty()
                     || !sec.source_ip_cidr.is_empty()
                     || !sec.source_macs.is_empty()
+                    || !sec.source_policies.is_empty()
                     || !sec.source_hostnames.is_empty()
                     || !sec.clash_modes.is_empty()
                     || !sec.source_ports.is_empty()
@@ -20112,6 +20151,9 @@ fn compile_core_config_with_rt_dir(
                 geosite_codes: eff_geosite_codes,
                 client_ips: sec.source_ip_cidr.clone(),
                 source_macs: sec.source_macs.clone(),
+                source_policies: sec.source_policies.clone(),
+                resolved_policy_macs: sec.resolved_policy_macs.clone(),
+                unresolved_source_policies: sec.unresolved_source_policies.clone(),
                 source_hostnames: sec.source_hostnames.clone(),
                 clash_modes: sec.clash_modes.clone(),
                 override_address: sec.override_address.clone(),
@@ -24402,7 +24444,7 @@ fn apply_section_rule_augmentations(
         sec.override_port,
         &sec.udp_timeout,
     );
-    let mut macs = crate::store::collect_normalized_lladdrs(&sec.source_macs);
+    let mut macs = sec.effective_source_macs();
     let mut raw_src_cidrs: Vec<String> = Vec::new();
     if !is_fully_routed_rule {
         for raw in &sec.source_ip_cidr {
@@ -24430,6 +24472,7 @@ fn apply_section_rule_augmentations(
     {
         src_cidrs.clear();
     }
+
     let hostnames: Vec<String> = sec
         .source_hostnames
         .iter()
@@ -29314,6 +29357,17 @@ fn collect_atomic_condition_parts_with_tables(
     let mut cidr_targets: Vec<String> = Vec::new();
     let mut mac_targets: Vec<String> = Vec::new();
     let mut invalid_mac_target = false;
+    if cond.source_scope_failed_closed() {
+        return AtomicConditionParts {
+            scope,
+            branches,
+            excluded_geoip_rule_sets: Vec::new(),
+            discord_udp_voice_fired: false,
+            blocked_unresolved_clients: true,
+            blocked_unresolved_criteria: false,
+            has_unresolved_ruleset: false,
+        };
+    }
     for raw in &cond.client_ips {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -29332,6 +29386,17 @@ fn collect_atomic_condition_parts_with_tables(
         }
         if let Some(mac) = crate::store::normalize_lladdr(trimmed) {
             push_unique_str(&mut mac_targets, &mac);
+        } else {
+            invalid_mac_target = true;
+        }
+    }
+    for mac in &cond.resolved_policy_macs {
+        let t = mac.trim().to_ascii_lowercase();
+        if t.is_empty() {
+            continue;
+        }
+        if crate::store::is_mac_address(&t) {
+            push_unique_str(&mut mac_targets, &t);
         } else {
             invalid_mac_target = true;
         }
@@ -36035,6 +36100,191 @@ config timeserver 'ntp'
         assert!(
             leaked_rules.is_empty(),
             "invalid source_macs condition must never degrade into an unscoped rule"
+        );
+    }
+
+    #[test]
+    fn test_source_policies_fail_closed_and_union() {
+        let arp = "IP address       HW type     Flags       HW address            Mask     Device\n192.168.1.50     0x1         0x2         aa:bb:cc:11:22:33     *        br-lan\n";
+        let leases = "1700000000 aa:bb:cc:44:55:66 192.168.1.60 phone *\n";
+
+        let mut rule_sets = Vec::new();
+        let mut seen_rs = HashMap::new();
+
+        // case 1: union source_macs + resolved_policy_macs, not fail-closed
+        let cond_union = crate::store::TrafficCondition {
+            id: "c_union".to_string(),
+            enabled: true,
+            source_macs: vec!["aa:bb:cc:11:22:33".to_string()],
+            source_policies: vec!["Policy1".to_string()],
+            resolved_policy_macs: vec!["aa:bb:cc:44:55:66".to_string()],
+            user_domains: vec!["client.example".to_string()],
+            ..Default::default()
+        };
+        let parts_union = collect_atomic_condition_parts_with_tables(
+            &cond_union,
+            "/tmp/rs",
+            "",
+            &mut rule_sets,
+            &mut seen_rs,
+            AtomicConditionTablesOpts {
+                enable_ipv6: false,
+                inject_ru_domains: false,
+                tables: Some((arp, leases)),
+            },
+        );
+        assert!(!parts_union.blocked_unresolved_clients);
+        assert_eq!(
+            parts_union.scope.get("source_mac_address"),
+            Some(&json!(["aa:bb:cc:11:22:33", "aa:bb:cc:44:55:66"]))
+        );
+
+        // case 2: unresolved policy -> fail-closed
+        let cond_bad = crate::store::TrafficCondition {
+            id: "c_bad".to_string(),
+            enabled: true,
+            source_policies: vec!["Ghost".to_string()],
+            unresolved_source_policies: vec!["Ghost".to_string()],
+            user_domains: vec!["must-not-leak.example".to_string()],
+            ..Default::default()
+        };
+        let parts_bad = collect_atomic_condition_parts_with_tables(
+            &cond_bad,
+            "/tmp/rs",
+            "",
+            &mut rule_sets,
+            &mut seen_rs,
+            AtomicConditionTablesOpts {
+                enable_ipv6: false,
+                inject_ru_domains: false,
+                tables: Some((arp, leases)),
+            },
+        );
+        assert!(parts_bad.blocked_unresolved_clients);
+
+        // case 3: policy resolved to empty MAC list -> fail-closed
+        let cond_empty = crate::store::TrafficCondition {
+            id: "c_empty".to_string(),
+            enabled: true,
+            source_policies: vec!["Policy1".to_string()],
+            resolved_policy_macs: vec![],
+            unresolved_source_policies: vec![],
+            user_domains: vec!["also-must-not-leak.example".to_string()],
+            ..Default::default()
+        };
+        let parts_empty = collect_atomic_condition_parts_with_tables(
+            &cond_empty,
+            "/tmp/rs",
+            "",
+            &mut rule_sets,
+            &mut seen_rs,
+            AtomicConditionTablesOpts {
+                enable_ipv6: false,
+                inject_ru_domains: false,
+                tables: Some((arp, leases)),
+            },
+        );
+        assert!(parts_empty.blocked_unresolved_clients);
+    }
+
+    #[test]
+    fn test_geoip_exclude_direct_policy_scoped_section_keeps_mac_scope() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.fakeip_enabled = false;
+        store.settings.enable_ipv6 = true;
+        store.settings.ipv6_mode = "dual_stack".to_string();
+        store.outbound_sources = vec![OutboundSource {
+            id: "src_vpn".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+        store.sections.clear();
+        store.sections.push(RoutingSection {
+            id: "sec_policy_only".to_string(),
+            enabled: true,
+            label: "Policy Only".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_vpn".to_string()],
+            ipv6_support: "0".to_string(),
+            geoip_codes: vec!["ru".to_string()],
+            geoip_mode: "exclude_direct".to_string(),
+            user_domains: vec!["policy-scoped.example".to_string()],
+            source_policies: vec!["Policy1".to_string()],
+            resolved_policy_macs: vec!["AA-BB-CC-DD-EE-02".to_string()],
+            ..Default::default()
+        });
+
+        let cfg =
+            compile_core_config_with_wan6(&store, true).expect("compile policy-scoped section");
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        let geo_direct_rule = route_rules
+            .iter()
+            .find(|r| {
+                r.get("outbound").and_then(Value::as_str) == Some("direct")
+                    && r.get("rule_set")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.iter().any(|v| v == "geoip-ru"))
+            })
+            .expect("exclude_direct geoip rule must be emitted");
+        assert_eq!(
+            geo_direct_rule.get("source_mac_address"),
+            Some(&json!(["aa:bb:cc:dd:ee:02"])),
+            "exclude_direct geoip rule must keep resolved policy MAC scope: {geo_direct_rule}"
+        );
+    }
+
+    #[test]
+    fn test_section_fail_closed_condition_is_skipped_entirely() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.fakeip_enabled = false;
+        store.outbound_sources = vec![OutboundSource {
+            id: "src_vpn".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+        store.conditions = vec![TrafficCondition {
+            id: "c_ghost".to_string(),
+            enabled: true,
+            condition_type: "atomic".to_string(),
+            source_policies: vec!["Ghost".to_string()],
+            unresolved_source_policies: vec!["Ghost".to_string()],
+            user_domains: vec!["ghost.example".to_string()],
+            ..Default::default()
+        }];
+        store.sections = vec![RoutingSection {
+            id: "sec_ghost".to_string(),
+            enabled: true,
+            label: "Ghost".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_vpn".to_string()],
+            condition_refs: vec!["c_ghost".to_string()],
+            ..Default::default()
+        }];
+
+        let cfg = compile_core_config_with_wan6(&store, true).expect("compile fail-closed section");
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(
+            !route_rules
+                .iter()
+                .any(|r| r.get("outbound").and_then(Value::as_str) == Some("VPN1")),
+            "fail-closed section must emit no routing rule for its outbound: {route_rules:#?}"
+        );
+        let route_str = serde_json::to_string(route_rules).unwrap();
+        assert!(
+            !route_str.contains("ghost.example"),
+            "fail-closed section must not leak its condition's domain rules: {route_str}"
         );
     }
 

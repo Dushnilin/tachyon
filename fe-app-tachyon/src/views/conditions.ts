@@ -610,6 +610,7 @@ function configureConditionsSection(sectionRef) {
       'source_ip_cidr',
       'source_macs',
       'source_hostnames',
+      'source_policies',
       'clash_modes',
       'use_inline_ruleset',
       'override_address',
@@ -2582,6 +2583,31 @@ function createConditionsContent(section) {
   o.remove = function (sectionId) {
     unsetIfPresent(sectionId, 'source_macs');
     syncConditionOptionToParentSection(sectionId, 'source_macs', null);
+  };
+
+  const policySourceOption = section.taboption(
+    'network',
+    form.DynamicList,
+    'source_policies',
+    _('Source Keenetic Policies'),
+    _('Match devices assigned to the selected Keenetic policies.'),
+  );
+  policySourceOption.modalonly = true;
+  policySourceOption.depends('condition_type', 'atomic');
+  policySourceOption.rmempty = true;
+  policySourceOption.optional = true;
+  policySourceOption.custom = false;
+  policySourceOption.write = (sid, v) => {
+    const arr = Array.from(new Set(asArray(v)));
+    setArrayIfChanged(sid, 'source_policies', arr);
+    syncConditionOptionToParentSection(sid, 'source_policies', arr);
+  };
+  policySourceOption.remove = (sid) => {
+    unsetIfPresent(sid, 'source_policies');
+    syncConditionOptionToParentSection(sid, 'source_policies', null);
+  };
+  policySourceOption.renderWidget = function (sid, idx, cfgv) {
+    return main.createKeeneticPolicyDynamicListWidget(this, sid, cfgv);
   };
 
   o = section.taboption(

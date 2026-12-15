@@ -10873,8 +10873,54 @@ impl CoreManager {
                         .await;
                     });
                 }
+                if tick_count == 10 || tick_count.is_multiple_of(20) {
+                    let pm = Arc::clone(&mgr);
+                    tokio::spawn(async move {
+                        pm.keenetic_policy_tick().await;
+                    });
+                }
             }
         });
+    }
+
+    /// Periodically refresh the Keenetic policy→MAC snapshot from RCI, apply it
+    /// to the store, and — only when the resolution actually changed —
+    /// reconcile the network stack and reload the core.
+    async fn keenetic_policy_tick(&self) {
+        if !crate::platform::is_keenetic() {
+            return;
+        }
+        if self.is_manually_stopped() {
+            return;
+        }
+        match crate::keenetic_policy::refresh_and_apply(&self.state).await {
+            Ok(true) => {
+                let d = self.state.data.read().await.clone();
+                if let Err(e) = crate::net_stack::reconcile_network_stack(&d).await {
+                    eprintln!("[tachyon] keenetic-policy reconcile-net failed: {e:#}");
+                }
+                if !self.is_manually_stopped() {
+                    let _ = self.apply_or_reload().await;
+                }
+                self.state.live.write().await.push_event(
+                    "info",
+                    "keenetic-policy",
+                    "Keenetic policy MACs changed",
+                );
+            }
+            Ok(false) => {}
+            Err(e) => {
+                // Throttle error logging to at most once per 5 minutes.
+                static LAST_LOG: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let now = crate::store::unix_now_secs() as u64;
+                let last = LAST_LOG.load(std::sync::atomic::Ordering::Relaxed);
+                if now.saturating_sub(last) >= 300 {
+                    LAST_LOG.store(now, std::sync::atomic::Ordering::Relaxed);
+                    eprintln!("[tachyon] keenetic-policy refresh failed: {e:#}");
+                }
+            }
+        }
     }
 
     #[cfg(feature = "server-inbounds")]

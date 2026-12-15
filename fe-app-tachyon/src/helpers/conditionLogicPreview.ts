@@ -49,6 +49,7 @@ const SOURCE_KEYS = [
   'source_ip_cidr',
   'source_ip_cidr_text',
   'source_macs',
+  'source_policies',
   'fully_routed_ips',
   'fully_routed_ips_text',
 ] as const;

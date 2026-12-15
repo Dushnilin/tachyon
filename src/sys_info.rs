@@ -819,9 +819,15 @@ fn collect_store_configured_macs(store: &crate::store::RouterStoreData) -> Vec<S
         for raw in &sec.source_macs {
             push_raw(raw);
         }
+        for raw in &sec.resolved_policy_macs {
+            push_raw(raw);
+        }
     }
     for cond in &store.conditions {
         for raw in &cond.source_macs {
+            push_raw(raw);
+        }
+        for raw in &cond.resolved_policy_macs {
             push_raw(raw);
         }
     }
@@ -866,6 +872,7 @@ pub fn merge_configured_offline_devices(
                 && sec
                     .source_macs
                     .iter()
+                    .chain(sec.resolved_policy_macs.iter())
                     .filter_map(|raw| normalize_mac_upper(raw))
                     .any(|sm| sm == m)
             {

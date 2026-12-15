@@ -4801,6 +4801,38 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
           tel.actionLabel,
         ),
       ];
+      const proxyMode = String(
+        typeof uci !== 'undefined' && uci && typeof uci.get === 'function'
+          ? (uci.get(UCI_PACKAGE, 'settings', 'proxy_mode') ?? '')
+          : '',
+      ).trim();
+      const sourcePoliciesRaw =
+        typeof uci !== 'undefined' && uci && typeof uci.get === 'function'
+          ? uci.get(UCI_PACKAGE, sid, 'source_policies')
+          : undefined;
+      const hasSourcePolicies = Array.isArray(sourcePoliciesRaw)
+        ? sourcePoliciesRaw.some((v) => String(v ?? '').trim().length > 0)
+        : typeof sourcePoliciesRaw === 'string' &&
+          sourcePoliciesRaw.trim().length > 0;
+      if (
+        hasSourcePolicies &&
+        proxyMode &&
+        proxyMode.toLowerCase() !== 'tproxy'
+      ) {
+        badgeEls.unshift(
+          E(
+            'span',
+            {
+              class: 'tachyon-studio-badge tachyon-studio-badge--warning',
+              title: tr(
+                'Для политик Keenetic требуется proxy_mode=tproxy (сейчас: %s). Фильтрация устройств отключена.',
+                'Keenetic policies require proxy_mode=tproxy (current: %s). Device filtering is disabled.',
+              ).replace('%s', proxyMode || '—'),
+            },
+            [renderAlertTriangleIcon(11), E('span', {}, ' TProxy')],
+          ),
+        );
+      }
       tel.protocols.forEach((p) => {
         badgeEls.push(
           E(

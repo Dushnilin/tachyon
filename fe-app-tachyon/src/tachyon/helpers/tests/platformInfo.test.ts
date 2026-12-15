@@ -4,6 +4,7 @@ import {
   formatPlatformBadge,
   isEntwarePlatform,
   isIptablesFirewall,
+  isKeeneticPlatform,
   isOpenWrtOnlyFixCode,
   isOpenWrtOnlyNotice,
   validateEntwareDnsPort,
@@ -97,6 +98,12 @@ describe('Entware / Keenetic platform UI guards, badges, DNS settings, and secti
     expect(
       isOpenWrtOnlyNotice('fw4 flow offloading enabled', openwrtInfo),
     ).toBe(false);
+  });
+
+  it('isKeeneticPlatform reflects the is_keenetic platform flag', () => {
+    expect(isKeeneticPlatform(keeneticInfo)).toBe(true);
+    expect(isKeeneticPlatform(openwrtInfo)).toBe(false);
+    expect(isKeeneticPlatform(null)).toBe(false);
   });
 
   it('validates entware_dns_port in 1..65535', () => {

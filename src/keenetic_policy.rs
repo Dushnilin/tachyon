@@ -899,3 +899,311 @@ mod tests {
         );
     }
 }
+
+// =====================================================================
+// `source_policies`: per-section Keenetic policy → MAC membership scope.
+// Complements the global mark-based interception gate above (these two
+// features address different layers and are independent).
+// =====================================================================
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PolicyCacheEntry {
+    pub id: String,
+    pub description: String,
+    pub macs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PolicySnapshot {
+    pub version: u32,
+    pub updated_at: i64,
+    pub policies: Vec<PolicyCacheEntry>,
+}
+
+impl Default for PolicySnapshot {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            updated_at: 0,
+            policies: Vec::new(),
+        }
+    }
+}
+
+impl PolicySnapshot {
+    pub fn from_rci(policies: &[rci::Policy], hosts: &[rci::KeeneticHostEntry]) -> Self {
+        let mut buckets: BTreeMap<String, PolicyCacheEntry> = BTreeMap::new();
+        for policy in policies {
+            buckets
+                .entry(policy.id.clone())
+                .or_insert_with(|| PolicyCacheEntry {
+                    id: policy.id.clone(),
+                    description: policy.description.clone(),
+                    macs: Vec::new(),
+                });
+        }
+        for host in hosts {
+            let policy_id = host.policy.trim();
+            if policy_id.is_empty() || host.denied {
+                continue;
+            }
+            let Some(mac) = crate::store::normalize_lladdr(&host.mac) else {
+                continue;
+            };
+            if let Some(entry) = buckets.get_mut(policy_id)
+                && !entry.macs.contains(&mac)
+            {
+                entry.macs.push(mac);
+            }
+        }
+        let mut policies: Vec<PolicyCacheEntry> = buckets.into_values().collect();
+        for entry in &mut policies {
+            entry.macs.sort();
+        }
+        policies.sort_by(|a, b| a.id.cmp(&b.id));
+        Self {
+            version: 1,
+            updated_at: crate::store::unix_now_secs(),
+            policies,
+        }
+    }
+
+    pub fn find(&self, token: &str) -> Option<&PolicyCacheEntry> {
+        let token = token.trim();
+        if token.is_empty() {
+            return None;
+        }
+        let by_id = token
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("policy"));
+        self.policies.iter().find(|policy| {
+            if by_id {
+                policy.id.eq_ignore_ascii_case(token)
+            } else {
+                policy.description.eq_ignore_ascii_case(token)
+            }
+        })
+    }
+
+    pub fn fingerprint(&self) -> String {
+        let mut entries: Vec<&PolicyCacheEntry> = self.policies.iter().collect();
+        entries.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut parts = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let mut macs: Vec<&str> = entry.macs.iter().map(String::as_str).collect();
+            macs.sort_unstable();
+            parts.push(format!("{}:{}", entry.id, macs.join(",")));
+        }
+        parts.join("|")
+    }
+}
+
+pub fn cache_path_for_store_path(store_path: &std::path::Path) -> std::path::PathBuf {
+    match store_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            parent.join("keenetic-policy-macs.json")
+        }
+        _ => crate::platform::paths()
+            .data_dir
+            .join("keenetic-policy-macs.json"),
+    }
+}
+
+pub fn load_cache(path: &std::path::Path) -> PolicySnapshot {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return PolicySnapshot::default();
+    };
+    let mut snapshot: PolicySnapshot = serde_json::from_str(&raw).unwrap_or_default();
+    if snapshot.version == 0 {
+        snapshot.version = 1;
+    }
+    snapshot
+}
+
+pub fn save_cache(
+    path: &std::path::Path,
+    snapshot: &mut PolicySnapshot,
+) -> anyhow::Result<bool> {
+    if snapshot.version == 0 {
+        snapshot.version = 1;
+    }
+    crate::crypto_gen::write_json_if_changed(path, snapshot)
+}
+
+pub struct PolicyResolution {
+    pub macs: Vec<String>,
+    pub unresolved: Vec<String>,
+}
+
+pub fn resolve_tokens(tokens: &[String], snapshot: &PolicySnapshot) -> PolicyResolution {
+    let mut macs: Vec<String> = Vec::new();
+    let mut unresolved: Vec<String> = Vec::new();
+    for raw in tokens {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        match snapshot.find(token) {
+            Some(entry) => {
+                for mac in &entry.macs {
+                    if !macs.contains(mac) {
+                        macs.push(mac.clone());
+                    }
+                }
+            }
+            None => {
+                if !unresolved.iter().any(|u| u == token) {
+                    unresolved.push(token.to_string());
+                }
+            }
+        }
+    }
+    PolicyResolution { macs, unresolved }
+}
+
+pub fn apply_snapshot(store: &mut RouterStoreData, snapshot: &PolicySnapshot) {
+    for section in &mut store.sections {
+        let resolution = resolve_tokens(&section.source_policies, snapshot);
+        section.resolved_policy_macs = resolution.macs;
+        section.unresolved_source_policies = resolution.unresolved;
+    }
+    for condition in &mut store.conditions {
+        let resolution = resolve_tokens(&condition.source_policies, snapshot);
+        condition.resolved_policy_macs = resolution.macs;
+        condition.unresolved_source_policies = resolution.unresolved;
+    }
+}
+
+pub fn apply_cached(store: &mut RouterStoreData, store_path: &std::path::Path) {
+    let snapshot = load_cache(&cache_path_for_store_path(store_path));
+    apply_snapshot(store, &snapshot);
+}
+
+pub async fn refresh_from_rci() -> Result<PolicySnapshot, rci::RciError> {
+    let policies = rci::policies(false).await?;
+    let hosts = rci::policy_hosts().await?;
+    Ok(PolicySnapshot::from_rci(&policies, &hosts))
+}
+
+pub fn snapshot_to_payload(
+    snapshot: &PolicySnapshot,
+    token_ok: bool,
+    cached: bool,
+    error: Option<&str>,
+) -> Value {
+    let policies: Vec<Value> = snapshot
+        .policies
+        .iter()
+        .map(|policy| {
+            json!({
+                "id": policy.id,
+                "description": policy.description,
+                "macs": policy.macs,
+                "host_count": policy.macs.len(),
+            })
+        })
+        .collect();
+    json!({
+        "ok": token_ok,
+        "token_ok": token_ok,
+        "error": error,
+        "cached": cached,
+        "updated_at": snapshot.updated_at,
+        "policies": policies,
+    })
+}
+
+pub async fn build_keenetic_policies_payload(cache_path: &std::path::Path) -> Value {
+    if !crate::platform::is_keenetic() {
+        return snapshot_to_payload(
+            &PolicySnapshot::default(),
+            false,
+            true,
+            Some("not_keenetic"),
+        );
+    }
+    match refresh_from_rci().await {
+        Ok(snapshot) => {
+            let mut cache = snapshot.clone();
+            if load_cache(cache_path).fingerprint() != snapshot.fingerprint() {
+                let _ = save_cache(cache_path, &mut cache);
+            }
+            snapshot_to_payload(&snapshot, true, false, None)
+        }
+        Err(error) => {
+            let cached = load_cache(cache_path);
+            snapshot_to_payload(&cached, false, true, Some(error.as_code()))
+        }
+    }
+}
+
+fn join_sorted(values: &[String]) -> String {
+    let mut sorted: Vec<&str> = values.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    sorted.join(",")
+}
+
+fn store_policy_fingerprint(store: &RouterStoreData) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for section in &store.sections {
+        parts.push(format!(
+            "s:{}:{}|{}|{}",
+            section.id,
+            join_sorted(&section.source_policies),
+            join_sorted(&section.resolved_policy_macs),
+            join_sorted(&section.unresolved_source_policies),
+        ));
+    }
+    for condition in &store.conditions {
+        parts.push(format!(
+            "c:{}:{}|{}|{}",
+            condition.id,
+            join_sorted(&condition.source_policies),
+            join_sorted(&condition.resolved_policy_macs),
+            join_sorted(&condition.unresolved_source_policies),
+        ));
+    }
+    parts.join("||")
+}
+
+pub async fn refresh_and_apply(state: &crate::store::AppState) -> anyhow::Result<bool> {
+    let snapshot = refresh_from_rci().await?;
+    let cache_path = cache_path_for_store_path(&state.path);
+    if load_cache(&cache_path).fingerprint() != snapshot.fingerprint() {
+        let mut cache = snapshot.clone();
+        save_cache(&cache_path, &mut cache)?;
+    }
+    let mut data = state.data.write().await;
+    let before = store_policy_fingerprint(&data);
+    apply_snapshot(&mut data, &snapshot);
+    let after = store_policy_fingerprint(&data);
+    Ok(before != after)
+}
+
+/// Soft warnings when `source_policies` are configured but MAC scope cannot be
+/// applied because `proxy_mode` is not `tproxy`.
+pub(crate) fn source_policies_scope_warnings(store: &RouterStoreData) -> Vec<String> {
+    if store.settings.proxy_mode.trim().eq_ignore_ascii_case("tproxy") {
+        return Vec::new();
+    }
+    let ru = store.settings.keenetic_ru();
+    let mode = store.settings.proxy_mode.trim();
+    let mut warnings = Vec::new();
+    for sec in store.sections.iter().filter(|s| s.enabled && !s.source_policies.is_empty()) {
+        warnings.push(if ru {
+            format!("Секция '{}': для политик Keenetic требуется proxy_mode=tproxy (сейчас: {}). Фильтрация устройств отключена.", sec.id, mode)
+        } else {
+            format!("Section '{}': Keenetic policies require proxy_mode=tproxy (current: {}). Device filtering is disabled.", sec.id, mode)
+        });
+    }
+    for cond in store.conditions.iter().filter(|c| c.enabled && !c.source_policies.is_empty()) {
+        warnings.push(if ru {
+            format!("Условие '{}': для политик Keenetic требуется proxy_mode=tproxy (сейчас: {}). Фильтрация устройств отключена.", cond.id, mode)
+        } else {
+            format!("Condition '{}': Keenetic policies require proxy_mode=tproxy (current: {}). Device filtering is disabled.", cond.id, mode)
+        });
+    }
+    warnings
+}

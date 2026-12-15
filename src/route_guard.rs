@@ -135,6 +135,7 @@ fn condition_has_narrowing_scope<'a>(
         || !cond.client_ips.is_empty()
         || !cond.exclude_client_ips.is_empty()
         || !cond.source_macs.is_empty()
+        || !cond.source_policies.is_empty()
         || !cond.source_inbounds.is_empty()
         || !cond.ports.is_empty()
         || !cond.source_ports.is_empty()
@@ -166,6 +167,7 @@ fn section_has_client_or_port_scope(
 ) -> bool {
     if !sec.source_ip_cidr.is_empty()
         || !sec.source_macs.is_empty()
+        || !sec.source_policies.is_empty()
         || !sec.excluded_ips.is_empty()
         || !sec.exclude_ports.is_empty()
         || !sec.ports.is_empty()
@@ -1385,6 +1387,40 @@ mod tests {
                 .iter()
                 .any(|d| d.target == PROBE_UNLISTED_DOMAIN && d.after_section == "sec_ft"),
             "expected selective -> full_tunnel strategy diff without explicit domains, got {diffs_ft:?}"
+        );
+    }
+
+    #[test]
+    fn test_policy_scope_marks_narrowing() {
+        let mut store = RouterStoreData::empty_base();
+        store.conditions.push(TrafficCondition {
+            id: "cond_policy".into(),
+            enabled: true,
+            condition_type: "atomic".into(),
+            source_policies: vec!["Policy1".into()],
+            ..Default::default()
+        });
+        let cond_by_id: HashMap<&str, &TrafficCondition> = store
+            .conditions
+            .iter()
+            .map(|c| (c.id.as_str(), c))
+            .collect();
+
+        let mut visited = HashSet::new();
+        assert!(
+            condition_has_narrowing_scope("cond_policy", &cond_by_id, &mut visited),
+            "source_policies alone must mark a condition as narrowing"
+        );
+
+        let sec = RoutingSection {
+            id: "sec_policy".into(),
+            enabled: true,
+            source_policies: vec!["Policy1".into()],
+            ..Default::default()
+        };
+        assert!(
+            section_has_client_or_port_scope(&sec, &cond_by_id),
+            "source_policies alone must mark a section as client/port-scoped"
         );
     }
 }

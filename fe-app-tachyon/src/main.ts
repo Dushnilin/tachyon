@@ -147,6 +147,12 @@ export {
   normalizeMultiSelectChoices,
 } from './helpers/searchableCheckboxMultiSelect';
 export {
+  createKeeneticPolicyDynamicListWidget,
+  invalidateKeeneticPolicyChoices,
+  normalizeKeeneticPolicyPayload,
+  policyChoiceLabel,
+} from './helpers/keeneticPolicyChoices';
+export {
   attachPriorityTiersEditor,
   reorderPriorityTierValues,
   resolvePriorityTierDescriptor,
@@ -250,6 +256,7 @@ export {
   formatPlatformBadge,
   getPlatformInfo,
   isEntwarePlatform,
+  isKeeneticPlatform,
   isOpenWrtOnlyFixCode,
   isOpenWrtOnlyNotice,
   validateEntwareDnsPort,

@@ -32,6 +32,12 @@ export function isEntwarePlatform(
   return Boolean(getPlatformInfo(explicit)?.is_entware);
 }
 
+export function isKeeneticPlatform(
+  explicit?: Tachyon.PlatformInfo | null,
+): boolean {
+  return Boolean(getPlatformInfo(explicit)?.is_keenetic);
+}
+
 export function isIptablesFirewall(
   explicit?: Tachyon.PlatformInfo | null,
 ): boolean {

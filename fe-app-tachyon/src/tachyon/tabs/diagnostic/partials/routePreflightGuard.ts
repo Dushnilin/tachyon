@@ -32,10 +32,18 @@ export function mountRoutePreflightGuard(): HTMLElement | null {
       const routeDiffs = Array.isArray(plan.route_regressions)
         ? plan.route_regressions
         : [];
-      if (routeWarnings.length === 0 && routeDiffs.length === 0) {
+      const plainWarnings = Array.isArray(plan.warnings) ? plan.warnings : [];
+      if (
+        plainWarnings.length === 0 &&
+        routeWarnings.length === 0 &&
+        routeDiffs.length === 0
+      ) {
         return;
       }
       const items: HTMLElement[] = [];
+      for (const w of plainWarnings.slice(0, 6)) {
+        items.push(E('li', { style: 'margin: 2px 0;' }, `${w}`));
+      }
       for (const rw of routeWarnings.slice(0, 6)) {
         items.push(
           E(
