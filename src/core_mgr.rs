@@ -10911,8 +10911,7 @@ impl CoreManager {
             Ok(false) => {}
             Err(e) => {
                 // Throttle error logging to at most once per 5 minutes.
-                static LAST_LOG: std::sync::atomic::AtomicU64 =
-                    std::sync::atomic::AtomicU64::new(0);
+                static LAST_LOG: PortableAtomicU64 = PortableAtomicU64::new(0);
                 let now = crate::store::unix_now_secs() as u64;
                 let last = LAST_LOG.load(std::sync::atomic::Ordering::Relaxed);
                 if now.saturating_sub(last) >= 300 {
