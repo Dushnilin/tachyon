@@ -5482,10 +5482,38 @@ async fn handle_srv_create(
         awg_jmax: json_u16(&cfg, "awg_jmax"),
         awg_s1: json_u16(&cfg, "awg_s1"),
         awg_s2: json_u16(&cfg, "awg_s2"),
-        awg_h1: json_u32(&cfg, "awg_h1"),
-        awg_h2: json_u32(&cfg, "awg_h2"),
-        awg_h3: json_u32(&cfg, "awg_h3"),
-        awg_h4: json_u32(&cfg, "awg_h4"),
+        awg_h1: {
+            let s = json_str(&cfg, "awg_h1");
+            if s.is_empty() {
+                json_u32(&cfg, "awg_h1").to_string()
+            } else {
+                s
+            }
+        },
+        awg_h2: {
+            let s = json_str(&cfg, "awg_h2");
+            if s.is_empty() {
+                json_u32(&cfg, "awg_h2").to_string()
+            } else {
+                s
+            }
+        },
+        awg_h3: {
+            let s = json_str(&cfg, "awg_h3");
+            if s.is_empty() {
+                json_u32(&cfg, "awg_h3").to_string()
+            } else {
+                s
+            }
+        },
+        awg_h4: {
+            let s = json_str(&cfg, "awg_h4");
+            if s.is_empty() {
+                json_u32(&cfg, "awg_h4").to_string()
+            } else {
+                s
+            }
+        },
         awg_keepalive: json_u16(&cfg, "awg_keepalive"),
         awg_private_key: json_str(&cfg, "awg_private_key"),
         awg_server_public_key: json_str(&cfg, "awg_server_public_key"),

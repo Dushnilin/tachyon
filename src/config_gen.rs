@@ -15142,9 +15142,30 @@ fn detect_lan_interface_cidrs(lan_iface: &str, ipv6_active: bool) -> Vec<String>
     }
 }
 
+fn normalize_source_inbound_tag(raw: &str) -> String {
+    let id = raw.trim();
+    if id.starts_with("srv-") {
+        id.to_string()
+    } else if let Some(rest) = id
+        .strip_prefix("server-")
+        .and_then(|s| s.strip_suffix("-in-inner"))
+        .filter(|s| !s.is_empty())
+    {
+        format!("srv-{rest}-inner")
+    } else if let Some(rest) = id
+        .strip_prefix("server-")
+        .and_then(|s| s.strip_suffix("-in"))
+        .filter(|s| !s.is_empty())
+    {
+        format!("srv-{rest}")
+    } else {
+        format!("srv-{id}")
+    }
+}
+
 #[cfg(feature = "server-inbounds")]
 fn server_effective_inbound_tag(srv: &InboundServer) -> String {
-    if srv.protocol == "shadowtls" {
+    if srv.protocol == "shadowtls" && srv.shadowtls_detour.trim().is_empty() {
         format!("srv-{}-inner", srv.id)
     } else {
         format!("srv-{}", srv.id)
@@ -19371,22 +19392,20 @@ fn compile_core_config_with_rt_dir(
             let in_tags: Vec<String> = sec
                 .source_inbounds
                 .iter()
-                .map(|id| {
-                    if id.starts_with("srv-") {
-                        id.clone()
-                    } else {
-                        format!("srv-{id}")
-                    }
-                })
+                .map(|id| id.trim())
+                .filter(|id| !id.is_empty())
+                .map(normalize_source_inbound_tag)
                 .collect();
-            rules.push(wrap_rule_with_inverted_subrules(
-                json!({
-                    "inbound": in_tags,
-                    "outbound": target_outbound_tag
-                }),
-                &sec_exc_dom_and_src_subs,
-                &sec_exc_route_only_subs,
-            ));
+            if !in_tags.is_empty() {
+                rules.push(wrap_rule_with_inverted_subrules(
+                    json!({
+                        "inbound": in_tags,
+                        "outbound": target_outbound_tag
+                    }),
+                    &sec_exc_dom_and_src_subs,
+                    &sec_exc_route_only_subs,
+                ));
+            }
         }
 
         // Section-level exclusions (domains, devices/IPs/MACs, subnets, ports) are attached as
@@ -29377,13 +29396,7 @@ fn collect_atomic_condition_parts_with_tables(
             .iter()
             .map(|id| id.trim())
             .filter(|id| !id.is_empty())
-            .map(|id| {
-                if id.starts_with("srv-") {
-                    id.to_string()
-                } else {
-                    format!("srv-{id}")
-                }
-            })
+            .map(normalize_source_inbound_tag)
             .collect();
         if !in_tags.is_empty() {
             scope.insert("inbound".into(), json!(in_tags));
@@ -30479,7 +30492,7 @@ pub(crate) fn active_inbound_clients(srv: &InboundServer) -> Vec<&InboundClient>
 #[cfg(feature = "server-inbounds")]
 fn build_inbound_transport(srv: &InboundServer) -> Option<Value> {
     let net = srv.transport.trim();
-    if net.is_empty() || net == "tcp" {
+    if net.is_empty() || net.eq_ignore_ascii_case("tcp") || net.eq_ignore_ascii_case("raw") {
         return None;
     }
     let mut t = Map::new();
@@ -30508,24 +30521,38 @@ fn build_inbound_transport(srv: &InboundServer) -> Option<Value> {
         t.insert("type".into(), json!("quic"));
         return Some(Value::Object(t));
     }
-    t.insert("type".into(), json!(net));
+    t.insert("type".into(), json!(net_lc));
     if !srv.transport_path.is_empty() {
         t.insert("path".into(), json!(srv.transport_path));
+    } else if net_lc == "xhttp" {
+        t.insert("path".into(), json!("/"));
     }
     if !srv.transport_service_name.is_empty() {
         t.insert("service_name".into(), json!(srv.transport_service_name));
     }
     if !srv.transport_host.is_empty() {
-        if net == "ws" || net == "httpupgrade" {
+        if net_lc == "ws" {
             t.insert("headers".into(), json!({ "Host": srv.transport_host }));
+        } else if matches!(net_lc.as_str(), "httpupgrade" | "xhttp") {
+            t.insert("host".into(), json!(srv.transport_host));
         } else {
             t.insert("host".into(), json!([srv.transport_host]));
         }
     } else if !srv.transport_hosts.is_empty() {
-        t.insert("host".into(), json!(srv.transport_hosts));
+        if matches!(net_lc.as_str(), "httpupgrade" | "xhttp") {
+            if let Some(first) = srv.transport_hosts.first() {
+                t.insert("host".into(), json!(first));
+            }
+        } else {
+            t.insert("host".into(), json!(srv.transport_hosts));
+        }
     }
-    if net == "xhttp" && !srv.transport_xhttp_mode.is_empty() {
-        t.insert("mode".into(), json!(srv.transport_xhttp_mode));
+    if net_lc == "xhttp" {
+        let mode = srv.transport_xhttp_mode.trim();
+        t.insert(
+            "mode".into(),
+            json!(if mode.is_empty() { "auto" } else { mode }),
+        );
     }
     Some(Value::Object(t))
 }
@@ -30540,18 +30567,22 @@ fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
             }
             let active_clients = active_inbound_clients(srv);
             let mut peers = Vec::new();
+            let psk = srv.awg_preshared_key.trim();
             for c in &active_clients {
                 if !c.wg_public_key.trim().is_empty() {
                     let client_allowed = normalize_wg_local_addresses(
                         std::slice::from_ref(&c.wg_client_ip),
                         "10.8.0.2/32",
                     );
-                    peers.push(json!({
+                    let mut peer = json!({
                         "public_key": c.wg_public_key.trim(),
                         "allowed_ips": client_allowed,
-                        "pre_shared_key": srv.awg_preshared_key,
                         "persistent_keepalive_interval": srv.awg_keepalive.max(25)
-                    }));
+                    });
+                    if !psk.is_empty() {
+                        peer["pre_shared_key"] = json!(psk);
+                    }
+                    peers.push(peer);
                 }
             }
             if peers.is_empty() {
@@ -30562,12 +30593,15 @@ fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
                     std::slice::from_ref(&srv.awg_client_address),
                     "10.8.0.2/32",
                 );
-                peers.push(json!({
+                let mut peer = json!({
                     "public_key": srv.awg_peer_public_key,
                     "allowed_ips": fallback_allowed,
-                    "pre_shared_key": srv.awg_preshared_key,
                     "persistent_keepalive_interval": srv.awg_keepalive.max(25)
-                }));
+                });
+                if !psk.is_empty() {
+                    peer["pre_shared_key"] = json!(psk);
+                }
+                peers.push(peer);
             }
             let ver = srv.awg_version.trim();
             let allow_v3 = ver == "3.0" || ver == "3.1" || ver.is_empty();
@@ -30576,11 +30610,19 @@ fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
             let has_hpk = allow_v3 && is_valid_non_zero_awg_hpk(hpk);
             let (eff_jmin, eff_jmax) = normalize_awg_jmin_jmax(srv.awg_jmin, srv.awg_jmax);
             let bump_s = |val: u16| if has_hpk && val < 12 { 20 } else { val };
+            let awg_h_val = |raw: &str, fallback: u32| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    json!(fallback)
+                } else {
+                    parse_awg_int_or_range(trimmed).unwrap_or_else(|| json!(fallback))
+                }
+            };
 
             let mut ep = json!({
                 "type": "wireguard",
                 "tag": tag,
-                "listen_port": srv.listen_port,
+                "listen_port": if srv.listen_port == 0 { 51820 } else { srv.listen_port },
                 "address": normalize_wg_local_addresses(std::slice::from_ref(&srv.awg_local_address), "10.8.0.1/24"),
                 "private_key": srv.awg_private_key,
                 "mtu": srv.awg_mtu.max(1280),
@@ -30592,10 +30634,10 @@ fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
                 "s2": bump_s(srv.awg_s2),
                 "s3": bump_s(srv.awg_s3),
                 "s4": bump_s(srv.awg_s4),
-                "h1": srv.awg_h1,
-                "h2": srv.awg_h2,
-                "h3": srv.awg_h3,
-                "h4": srv.awg_h4
+                "h1": awg_h_val(&srv.awg_h1, 1),
+                "h2": awg_h_val(&srv.awg_h2, 2),
+                "h3": awg_h_val(&srv.awg_h3, 3),
+                "h4": awg_h_val(&srv.awg_h4, 4)
             });
             for (k, v) in [
                 ("i1", &srv.awg_i1),
@@ -30831,16 +30873,51 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
     if srv.clients_managed && active_clients.is_empty() {
         return Vec::new();
     }
+    let tag = format!("srv-{}", srv.id);
     if srv.protocol == "json_inbound" && !srv.inbound_json.trim().is_empty() {
+        let ensure_tag = |mut obj: Value, idx: usize| -> Value {
+            if let Some(map) = obj.as_object_mut() {
+                let has_tag = map
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_tag {
+                    let fallback = if idx == 0 {
+                        tag.clone()
+                    } else {
+                        format!("{tag}-{idx}")
+                    };
+                    map.insert("tag".to_string(), Value::String(fallback));
+                }
+            }
+            obj
+        };
         return match serde_json::from_str::<Value>(&srv.inbound_json) {
-            Ok(Value::Array(arr)) => arr.into_iter().filter(|v| v.is_object()).collect(),
-            Ok(obj) if obj.is_object() => vec![obj],
+            Ok(Value::Array(arr)) => arr
+                .into_iter()
+                .filter(|v| v.is_object())
+                .enumerate()
+                .map(|(i, v)| ensure_tag(v, i))
+                .collect(),
+            Ok(obj) if obj.is_object() => vec![ensure_tag(obj, 0)],
             _ => Vec::new(),
         };
     }
-    let tag = format!("srv-{}", srv.id);
     let (cert_path, key_path) = server_tls_cert_key_paths(srv);
     let tls_obj = if srv.security == "reality" && server_protocol_supports_reality(&srv.protocol) {
+        let short_ids: Vec<String> = srv
+            .reality_short_id
+            .split([',', ' ', '\t', '\n', '\r'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let short_id_val = if short_ids.is_empty() {
+            json!([""])
+        } else {
+            json!(short_ids)
+        };
+        let max_td = srv.reality_max_time_difference.trim();
         Some(json!({
             "enabled": true,
             "server_name": if srv.tls_server_name.is_empty() { "www.microsoft.com" } else { &srv.tls_server_name },
@@ -30848,11 +30925,11 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 "enabled": true,
                 "handshake": {
                     "server": if srv.reality_handshake_server.is_empty() { "www.microsoft.com" } else { &srv.reality_handshake_server },
-                    "server_port": srv.reality_handshake_server_port.max(443)
+                    "server_port": if srv.reality_handshake_server_port == 0 { 443 } else { srv.reality_handshake_server_port }
                 },
                 "private_key": srv.reality_private_key,
-                "short_id": [srv.reality_short_id],
-                "max_time_difference": "1m"
+                "short_id": short_id_val,
+                "max_time_difference": if max_td.is_empty() { "1m" } else { max_td }
             }
         }))
     } else if server_requires_tls(srv) {
@@ -30870,7 +30947,7 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
         });
         if !srv.tls_alpn.is_empty() {
             t["alpn"] = json!(srv.tls_alpn);
-        } else if !matches!(srv.protocol.as_str(), "http" | "mixed") {
+        } else if srv.protocol == "tuic" {
             t["alpn"] = json!(["h3"]);
         }
         Some(t)
@@ -31132,35 +31209,63 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             vec![obj]
         }
         "shadowtls" => {
-            let inner_tag = format!("{tag}-inner");
-            let inner_port = srv.listen_port.saturating_add(15000);
-            vec![
-                json!({
+            let ext_detour = srv.shadowtls_detour.trim();
+            let stls_ver = if srv.shadowtls_version == 0 {
+                3
+            } else {
+                srv.shadowtls_version
+            };
+            let handshake_port = if srv.shadowtls_handshake_server_port == 0 {
+                443
+            } else {
+                srv.shadowtls_handshake_server_port
+            };
+            let mut out = Vec::new();
+            let detour_tag = if ext_detour.is_empty() {
+                let inner_tag = format!("{tag}-inner");
+                let inner_port = if (1..50000).contains(&srv.listen_port) {
+                    srv.listen_port + 15000
+                } else {
+                    38388
+                };
+                let ss_method = if srv.method.trim().is_empty() {
+                    "aes-128-gcm"
+                } else {
+                    srv.method.trim()
+                };
+                out.push(json!({
                     "type": "shadowsocks",
                     "tag": inner_tag,
                     "listen": "127.0.0.1",
                     "listen_port": inner_port,
-                    "method": "aes-128-gcm",
+                    "method": ss_method,
                     "password": srv.password
-                }),
-                json!({
-                    "type": "shadowtls",
-                    "tag": tag,
-                    "listen": srv.listen,
-                    "listen_port": srv.listen_port,
-                    "password": srv.password,
-                    "version": srv.shadowtls_version.max(3),
-                    "users": [{
-                        "name": srv.label,
-                        "password": srv.password
-                    }],
-                    "handshake": {
-                        "server": if srv.shadowtls_handshake_server.is_empty() { "www.microsoft.com" } else { &srv.shadowtls_handshake_server },
-                        "server_port": srv.shadowtls_handshake_server_port.max(443)
-                    },
-                    "detour": inner_tag
-                }),
-            ]
+                }));
+                inner_tag
+            } else {
+                ext_detour.to_string()
+            };
+            let mut stls_obj = json!({
+                "type": "shadowtls",
+                "tag": tag,
+                "listen": srv.listen,
+                "listen_port": srv.listen_port,
+                "password": srv.password,
+                "version": stls_ver,
+                "handshake": {
+                    "server": if srv.shadowtls_handshake_server.is_empty() { "www.microsoft.com" } else { &srv.shadowtls_handshake_server },
+                    "server_port": handshake_port
+                },
+                "detour": detour_tag
+            });
+            if stls_ver >= 3 {
+                stls_obj["users"] = json!([{
+                    "name": srv.label,
+                    "password": srv.password
+                }]);
+            }
+            out.push(stls_obj);
+            out
         }
         "naive" => {
             let users: Vec<Value> = if srv.clients_managed && !active_clients.is_empty() {
@@ -31214,11 +31319,39 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 "listen_port": srv.listen_port,
                 "uuid": if srv.tewfai_uuid.is_empty() { &srv.server_uuid } else { &srv.tewfai_uuid },
                 "password": if srv.tewfai_password.is_empty() { &srv.password } else { &srv.tewfai_password },
-                "quic": {
-                    "enabled": true
-                },
                 "inner_cipher": if srv.tewfai_inner_cipher.is_empty() { "aes-256-gcm" } else { &srv.tewfai_inner_cipher },
             });
+            if srv
+                .tewfai_inbound_transport
+                .trim()
+                .eq_ignore_ascii_case("quic")
+            {
+                obj["quic"] = json!({ "enabled": true });
+            }
+            if srv.tewfai_max_streams > 0 {
+                obj["max_streams"] = json!(srv.tewfai_max_streams);
+            }
+            if srv.tewfai_pqc_enabled {
+                obj["pqc"] = json!(true);
+            }
+            if srv.tewfai_handover_enabled {
+                obj["handover"] = json!({ "enabled": true });
+            }
+            if srv.tewfai_fec_enabled {
+                obj["fec"] = json!(true);
+            }
+            if srv.tewfai_shaper_enabled {
+                let sp = srv.tewfai_shaper_profile.trim().to_ascii_lowercase();
+                let mode = if matches!(sp.as_str(), "fixed" | "off") {
+                    sp.as_str()
+                } else {
+                    "adaptive"
+                };
+                obj["shaper"] = json!({ "mode": mode });
+            }
+            if srv.tewfai_mtu > 0 {
+                obj["mtu"] = json!(srv.tewfai_mtu);
+            }
             if let Some(tls) = tls_obj {
                 obj["tls"] = tls;
             }
@@ -31494,6 +31627,254 @@ mod bug002_config_gen_tests {
             .find(|i| i["type"] == "mtproto")
             .expect("mtproto inbound");
         assert_eq!(mtp["users"][0]["secret"], bad_secret);
+    }
+
+    #[test]
+    fn legacy_190_inbounds_import_compile_and_ui_roundtrip() {
+        let legacy_uci = r#"
+config settings 'settings'
+	option proxy_mode 'tproxy'
+
+config server 'vless_rel_19'
+	option enabled '1'
+	option label 'Legacy VLESS Reality'
+	option protocol 'vless'
+	option listen_port '443'
+	option server_uuid '11111111-2222-4333-8444-555555555555'
+	option vless_flow 'xtls-rprx-vision'
+	option tls_server_name 'www.microsoft.com'
+	option reality_handshake_server 'www.microsoft.com'
+	option reality_handshake_server_port '8443'
+	option reality_private_key '4G0bB8r1sX2pQ9mW3nL5kJ7hV6cT1xZ8yF4aD0eR2kE'
+	option reality_public_key 'PUBKEY123'
+	list reality_short_id '5a'
+	list reality_short_id '6b'
+	option reality_max_time_difference '2m'
+	option transport 'raw'
+
+config server 'vless_xhttp_19'
+	option enabled '1'
+	option label 'Legacy XHTTP'
+	option protocol 'vless'
+	option listen_port '8444'
+	option security 'tls'
+	option server_uuid '11111111-2222-4333-8444-555555555556'
+	option transport 'xhttp'
+	option transport_host 'cdn.example.com'
+	option transport_path '/xh'
+
+config server 'trojan_19'
+	option enabled '1'
+	option label 'Legacy Trojan'
+	option protocol 'trojan'
+	option listen_port '8445'
+	option server_password 'trojan-pass'
+	option server_country 'DE'
+	option transport 'httpupgrade'
+	option transport_host 'hu.example.com'
+	option transport_path '/hu'
+
+config server 'tuic_19'
+	option enabled '1'
+	option label 'Legacy TUIC'
+	option protocol 'tuic'
+	option listen_port '8446'
+	option server_uuid '11111111-2222-4333-8444-555555555557'
+	option server_password 'tuic-pass'
+
+config server 'socks_19'
+	option enabled '1'
+	option label 'Legacy SOCKS'
+	option protocol 'socks'
+	option listen_port '1081'
+	option server_username 'alice'
+	option server_password 'socks-pass'
+
+config server 'awg_19'
+	option enabled '1'
+	option label 'Legacy AWG'
+	option protocol 'awg'
+	option awg_server_port '51821'
+	option awg_private_key '4G0bB8r1sX2pQ9mW3nL5kJ7hV6cT1xZ8yF4aD0eR2kE='
+	option awg_peer_public_key '4G0bB8r1sX2pQ9mW3nL5kJ7hV6cT1xZ8yF4aD0eR2kE='
+	list awg_local_address '10.8.0.1/24'
+	list awg_peer_allowed_ips '10.8.0.9/32'
+	option awg_h1 '1000-2000'
+
+config server 'tewfai_tcp_19'
+	option enabled '1'
+	option label 'Legacy Tewfai TCP'
+	option protocol 'tewfai'
+	option listen_port '8447'
+	option tewfai_uuid '11111111-2222-4333-8444-555555555558'
+	option tewfai_password 'tf-pass'
+	option tewfai_max_streams '16'
+	option tewfai_pqc_enabled '1'
+	option tewfai_fec_enabled '1'
+	option tewfai_mtu '1360'
+
+config server 'shadowtls_19'
+	option enabled '1'
+	option label 'Legacy ShadowTLS'
+	option protocol 'shadowtls'
+	option listen_port '55000'
+	option server_password 'stls-pass'
+	option shadowsocks_method 'chacha20-ietf-poly1305'
+	option shadowtls_version '3'
+
+config server 'json_in_19'
+	option enabled '1'
+	option label 'Legacy JSON'
+	option protocol 'json_inbound'
+	option routing_mode 'direct'
+	option inbound_json '{"type":"mixed","listen":"127.0.0.1","listen_port":1082}'
+
+config section 'sec_from_legacy_in'
+	option enabled '1'
+	option action 'direct'
+	list source_inbounds 'server-vless_rel_19-in'
+	list source_inbounds 'server-shadowtls_19-in-inner'
+"#;
+        let dir =
+            std::env::temp_dir().join(format!("tachyon_legacy_190_inb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let uci_path = dir.join("tachyon.uci");
+        std::fs::write(&uci_path, legacy_uci).expect("write uci");
+
+        let mut store = RouterStoreData::empty_base();
+        store.import_legacy_router_files_from(&uci_path, &dir.join("missing.uci"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let cfg = compile_core_config(&store).expect("compile legacy 1.9.0 inbounds");
+        let inbounds = cfg["inbounds"].as_array().expect("inbounds");
+        let endpoints = cfg["endpoints"].as_array().expect("endpoints");
+
+        // 1. VLESS Reality default security, multi short_id, max_time_difference, raw -> no transport
+        let vless = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-vless_rel_19")
+            .expect("vless_rel_19");
+        assert_eq!(vless["tls"]["enabled"], json!(true));
+        assert_eq!(vless["tls"]["reality"]["enabled"], json!(true));
+        assert_eq!(vless["tls"]["reality"]["short_id"], json!(["5a", "6b"]));
+        assert_eq!(vless["tls"]["reality"]["max_time_difference"], json!("2m"));
+        assert_eq!(
+            vless["tls"]["reality"]["handshake"]["server_port"],
+            json!(8443)
+        );
+        assert!(
+            vless.get("transport").is_none(),
+            "transport=raw must omit transport block"
+        );
+
+        // 2. XHTTP host must be a string (not array) and TCP TLS must NOT force alpn=h3
+        let xhttp = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-vless_xhttp_19")
+            .expect("vless_xhttp_19");
+        assert_eq!(xhttp["transport"]["type"], json!("xhttp"));
+        assert_eq!(xhttp["transport"]["host"], json!("cdn.example.com"));
+        assert!(
+            xhttp["tls"].get("alpn").is_none(),
+            "TCP VLESS+TLS must not force alpn=h3"
+        );
+
+        // 3. Trojan TLS default security, no forced alpn=h3, httpupgrade host string
+        let trojan = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-trojan_19")
+            .expect("trojan_19");
+        assert_eq!(trojan["tls"]["enabled"], json!(true));
+        assert!(
+            trojan["tls"].get("alpn").is_none(),
+            "Trojan TLS must not force alpn=h3"
+        );
+        assert_eq!(trojan["transport"]["type"], json!("httpupgrade"));
+        assert_eq!(trojan["transport"]["host"], json!("hu.example.com"));
+
+        // 4. TUIC still gets default alpn=["h3"]
+        let tuic = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-tuic_19")
+            .expect("tuic_19");
+        assert_eq!(tuic["tls"]["alpn"], json!(["h3"]));
+
+        // 5. SOCKS defaults to auth enabled when option omitted in 1.9.0
+        let socks = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-socks_19")
+            .expect("socks_19");
+        assert_eq!(socks["users"][0]["username"], json!("alice"));
+        assert_eq!(socks["users"][0]["password"], json!("socks-pass"));
+
+        // 6. AWG inherits awg_server_port, 1.9.0 defaults (jc=4, s1=0, s2=0, h2=2), range h1, peer allowed_ips, no empty PSK
+        let awg = endpoints
+            .iter()
+            .find(|e| e["tag"] == "srv-awg_19")
+            .expect("awg_19");
+        assert_eq!(awg["listen_port"], json!(51821));
+        assert_eq!(awg["jc"], json!(4));
+        assert_eq!(awg["s1"], json!(0));
+        assert_eq!(awg["s2"], json!(0));
+        assert_eq!(awg["h1"], json!("1000-2000"));
+        assert_eq!(awg["h2"], json!(2));
+        assert_eq!(awg["peers"][0]["allowed_ips"], json!(["10.8.0.9/32"]));
+        assert!(awg["peers"][0].get("pre_shared_key").is_none());
+
+        // 7. Tewfai TCP does not force quic and forwards max_streams/pqc/fec/mtu
+        let tewfai = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-tewfai_tcp_19")
+            .expect("tewfai_tcp_19");
+        assert!(tewfai.get("quic").is_none());
+        assert_eq!(tewfai["max_streams"], json!(16));
+        assert_eq!(tewfai["pqc"], json!(true));
+        assert_eq!(tewfai["fec"], json!(true));
+        assert_eq!(tewfai["mtu"], json!(1360));
+
+        // 8. ShadowTLS respects shadowsocks_method and high port fallback (38388)
+        let stls_inner = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-shadowtls_19-inner")
+            .expect("shadowtls_19-inner");
+        assert_eq!(stls_inner["method"], json!("chacha20-ietf-poly1305"));
+        assert_eq!(stls_inner["listen_port"], json!(38388));
+
+        // 9. json_inbound without explicit tag gets srv-<id> and participates in routing_mode=direct
+        let json_in = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-json_in_19")
+            .expect("json_in_19");
+        assert_eq!(json_in["type"], json!("mixed"));
+        let rules = cfg["route"]["rules"].as_array().expect("route rules");
+        assert!(
+            rules
+                .iter()
+                .any(|r| r["inbound"] == json!(["srv-json_in_19"])
+                    && r["outbound"] == json!("direct")),
+            "json_inbound without explicit tag must be matched by routing_mode=direct"
+        );
+
+        // 10. Legacy 1.9.0 source_inbounds (`server-<id>-in`) normalize to `srv-<id>`
+        assert!(
+            rules
+                .iter()
+                .any(|r| { r["inbound"] == json!(["srv-vless_rel_19", "srv-shadowtls_19-inner"]) }),
+            "legacy server-<id>-in source_inbounds tags must normalize to srv-<id>"
+        );
+
+        // 11. UI JSON sections expose server_password / shadowsocks_method / server_country
+        let sections = crate::store::sync_store_to_json_sections(&store, None);
+        assert_eq!(
+            sections["trojan_19"]["server_password"],
+            json!("trojan-pass")
+        );
+        assert_eq!(sections["trojan_19"]["server_country"], json!("DE"));
+        assert_eq!(
+            sections["shadowtls_19"]["shadowsocks_method"],
+            json!("chacha20-ietf-poly1305")
+        );
     }
 
     #[test]
@@ -31787,7 +32168,11 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
                         &srv.client_fingerprint
                     },
                     srv.reality_public_key,
-                    srv.reality_short_id,
+                    srv.reality_short_id
+                        .split([',', ' ', '\t', '\n', '\r'])
+                        .map(str::trim)
+                        .find(|s| !s.is_empty())
+                        .unwrap_or(""),
                     if srv.transport.is_empty() {
                         "tcp"
                     } else {
@@ -32181,6 +32566,10 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
                     }
                 }
             }
+            fn awg_header_or<'a>(raw: &'a str, def: &'a str) -> &'a str {
+                let t = raw.trim();
+                if t.is_empty() { def } else { t }
+            }
             format!(
                 "awg://{}@{host}:{port}?publickey={}&address={}&jc={}&jmin={}&jmax={}&s1={}&s2={}&h1={}&h2={}&h3={}&h4={}{extra}#{label}",
                 srv.awg_client_private_key,
@@ -32195,10 +32584,10 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
                 srv.awg_jmax,
                 bump_s(srv.awg_s1),
                 bump_s(srv.awg_s2),
-                srv.awg_h1,
-                srv.awg_h2,
-                srv.awg_h3,
-                srv.awg_h4
+                awg_header_or(&srv.awg_h1, "1"),
+                awg_header_or(&srv.awg_h2, "2"),
+                awg_header_or(&srv.awg_h3, "3"),
+                awg_header_or(&srv.awg_h4, "4")
             )
         }
         "mtproto" => {
@@ -32346,17 +32735,18 @@ pub fn build_server_wg_conf(srv: &InboundServer, host_override: Option<&str>) ->
         if s4_eff > 0 {
             lines.push(format!("S4 = {s4_eff}"));
         }
-        if srv.awg_h1 > 0 || srv.awg_jc > 0 {
-            lines.push(format!("H1 = {}", srv.awg_h1));
-        }
-        if srv.awg_h2 > 0 || srv.awg_jc > 0 {
-            lines.push(format!("H2 = {}", srv.awg_h2));
-        }
-        if srv.awg_h3 > 0 || srv.awg_jc > 0 {
-            lines.push(format!("H3 = {}", srv.awg_h3));
-        }
-        if srv.awg_h4 > 0 || srv.awg_jc > 0 {
-            lines.push(format!("H4 = {}", srv.awg_h4));
+        for (h_key, h_raw, h_def) in [
+            ("H1", &srv.awg_h1, "1"),
+            ("H2", &srv.awg_h2, "2"),
+            ("H3", &srv.awg_h3, "3"),
+            ("H4", &srv.awg_h4, "4"),
+        ] {
+            let trimmed = h_raw.trim();
+            if !trimmed.is_empty() && trimmed != "0" {
+                lines.push(format!("{h_key} = {trimmed}"));
+            } else if srv.awg_jc > 0 {
+                lines.push(format!("{h_key} = {h_def}"));
+            }
         }
         for (k, v) in [
             ("I1", &srv.awg_i1),
@@ -39979,10 +40369,10 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             awg_s2: 6,
             awg_s3: 7,
             awg_s4: 8,
-            awg_h1: 11,
-            awg_h2: 22,
-            awg_h3: 33,
-            awg_h4: 44,
+            awg_h1: "11".to_string(),
+            awg_h2: "22".to_string(),
+            awg_h3: "33".to_string(),
+            awg_h4: "44".to_string(),
             awg_i1: "<b 0x1122>".to_string(),
             awg_j1: "<r 8>".to_string(),
             awg_itime: 150,

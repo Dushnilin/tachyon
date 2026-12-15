@@ -4583,6 +4583,8 @@ pub struct InboundServer {
     #[serde(default)]
     pub tewfai_mtu: u16,
     #[serde(default)]
+    pub tewfai_max_streams: u32,
+    #[serde(default)]
     pub wdtt_mode: String,
     #[serde(default)]
     pub wdtt_obfs: String,
@@ -4614,6 +4616,8 @@ pub struct InboundServer {
     pub shadowtls_handshake_server_port: u16,
     #[serde(default)]
     pub shadowtls_version: u8,
+    #[serde(default)]
+    pub shadowtls_detour: String,
     #[serde(default)]
     pub mieru_transport: String,
     #[serde(default)]
@@ -4698,14 +4702,14 @@ pub struct InboundServer {
     pub awg_s3: u16,
     #[serde(default)]
     pub awg_s4: u16,
-    #[serde(default)]
-    pub awg_h1: u32,
-    #[serde(default)]
-    pub awg_h2: u32,
-    #[serde(default)]
-    pub awg_h3: u32,
-    #[serde(default)]
-    pub awg_h4: u32,
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
+    pub awg_h1: String,
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
+    pub awg_h2: String,
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
+    pub awg_h3: String,
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
+    pub awg_h4: String,
     #[serde(default)]
     pub awg_i1: String,
     #[serde(default)]
@@ -9865,6 +9869,8 @@ impl RouterStoreData {
                         "46000"
                     } else if proto == "tailscale" {
                         "0"
+                    } else if matches!(proto.as_str(), "awg" | "wireguard") {
+                        "51820"
                     } else {
                         "443"
                     };
@@ -9872,13 +9878,24 @@ impl RouterStoreData {
                         46000
                     } else if proto == "tailscale" {
                         0
+                    } else if matches!(proto.as_str(), "awg" | "wireguard") {
+                        51820
                     } else {
                         443
                     };
                     let explicit_raw_port = b
                         .opt("listen_port")
                         .map(str::trim)
-                        .filter(|s| !s.is_empty());
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            if matches!(proto.as_str(), "awg" | "wireguard") {
+                                b.opt("awg_server_port")
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            } else {
+                                None
+                            }
+                        });
                     let raw_port = explicit_raw_port.unwrap_or(default_port_str);
                     let listen_port = raw_port
                         .split(['-', ':', ',', ' ', '\t'])
@@ -9958,14 +9975,65 @@ impl RouterStoreData {
                                 .unwrap_or("")
                                 .to_string(),
                             wg_client_ip: b
-                                .opt("awg_client_address")
-                                .unwrap_or("10.8.0.2/32")
-                                .to_string(),
+                                .csv_any(&[
+                                    "awg_client_address",
+                                    "awg_peer_allowed_ips",
+                                    "awg_allowed_ips",
+                                ])
+                                .unwrap_or_else(|| "10.8.0.2/32".to_string()),
                         }],
                     };
 
                     let is_tailscale_proto = proto.eq_ignore_ascii_case("tailscale");
                     let is_json_inbound_proto = proto.eq_ignore_ascii_case("json_inbound");
+                    let default_security = match proto.to_ascii_lowercase().as_str() {
+                        "vless" => "reality",
+                        "trojan" | "hysteria2" | "tuic" | "anytls" | "naive" | "fptn"
+                        | "trusttunnel" | "tewfai" | "masque" | "openconnect" => "tls",
+                        _ => "none",
+                    };
+                    let security = b
+                        .opt("security")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(default_security)
+                        .to_string();
+                    let socks_auth_enabled = match b.opt("socks_auth_enabled") {
+                        Some(v) => parse_bool(v),
+                        None => proto.eq_ignore_ascii_case("socks"),
+                    };
+                    let reality_short_id = b.csv_list("reality_short_id").join(",");
+                    let awg_version = b
+                        .opt("awg_version")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            let has_v31 = b
+                                .opt_any(&[
+                                    "awg_rekey_after_time",
+                                    "awg_rekey_timeout",
+                                    "awg_reject_after_time",
+                                    "awg_keepalive_timeout",
+                                    "awg_max_handshake_attempts",
+                                ])
+                                .is_some()
+                                || b.opt("awg_random_trailers").is_some_and(parse_bool)
+                                || b.opt("awg_disable_cookies").is_some_and(parse_bool);
+                            if has_v31 {
+                                "3.1".to_string()
+                            } else if b
+                                .opt_any(&[
+                                    "awg_header_protection_key",
+                                    "awg_content_padding_addition",
+                                ])
+                                .is_some()
+                            {
+                                "3.0".to_string()
+                            } else {
+                                "2.0".to_string()
+                            }
+                        });
                     self.servers.push(InboundServer {
                         id: b.name.clone(),
                         enabled: b.opt("enabled").is_none_or(parse_bool),
@@ -9992,7 +10060,7 @@ impl RouterStoreData {
                             .is_some_and(parse_bool),
                         routing_mode: b.opt("routing_mode").unwrap_or("rules").to_string(),
                         routing_section: b.opt("routing_section").unwrap_or("").to_string(),
-                        security: b.opt("security").unwrap_or("none").to_string(),
+                        security,
                         server_uuid: srv_uuid,
                         server_username: b.opt("server_username").unwrap_or("").to_string(),
                         password: srv_pw,
@@ -10005,7 +10073,7 @@ impl RouterStoreData {
                             .opt("vmess_alter_id")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0),
-                        socks_auth_enabled: b.opt("socks_auth_enabled").is_some_and(parse_bool),
+                        socks_auth_enabled,
                         vless_flow: flow,
                         tls_server_name: b.opt("tls_server_name").unwrap_or("").to_string(),
                         tls_certificate_path: b
@@ -10028,7 +10096,7 @@ impl RouterStoreData {
                             .unwrap_or(443),
                         reality_private_key: b.opt("reality_private_key").unwrap_or("").to_string(),
                         reality_public_key: b.opt("reality_public_key").unwrap_or("").to_string(),
-                        reality_short_id: b.opt("reality_short_id").unwrap_or("").to_string(),
+                        reality_short_id,
                         reality_max_time_difference: b
                             .opt("reality_max_time_difference")
                             .unwrap_or("")
@@ -10077,7 +10145,7 @@ impl RouterStoreData {
                         tewfai_password: b.opt("tewfai_password").unwrap_or("").to_string(),
                         tewfai_inbound_transport: b
                             .opt("tewfai_inbound_transport")
-                            .unwrap_or("quic")
+                            .unwrap_or("tcp")
                             .to_string(),
                         tewfai_inner_cipher: b
                             .opt("tewfai_inner_cipher")
@@ -10101,6 +10169,10 @@ impl RouterStoreData {
                             .is_some_and(parse_bool),
                         tewfai_mtu: b
                             .opt("tewfai_mtu")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        tewfai_max_streams: b
+                            .opt("tewfai_max_streams")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0),
                         hysteria2_obfs_type: b.opt("hysteria2_obfs_type").unwrap_or("").to_string(),
@@ -10132,6 +10204,7 @@ impl RouterStoreData {
                             .opt("shadowtls_version")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(3),
+                        shadowtls_detour: b.opt("shadowtls_detour").unwrap_or("").to_string(),
                         mieru_transport: b.opt("mieru_transport").unwrap_or("TCP").to_string(),
                         trusttunnel_quic: b.opt("trusttunnel_quic").is_some_and(parse_bool),
                         masque_ipv4_pool: b
@@ -10216,7 +10289,7 @@ impl RouterStoreData {
                             .opt("mtproto_handshake_timeout")
                             .unwrap_or("")
                             .to_string(),
-                        awg_version: b.opt("awg_version").unwrap_or("1.5").to_string(),
+                        awg_version,
                         awg_mtu: b
                             .opt("awg_mtu")
                             .and_then(|s| s.parse().ok())
@@ -10225,33 +10298,44 @@ impl RouterStoreData {
                             .csv_any(&["awg_local_address"])
                             .unwrap_or_else(|| "10.8.0.1/24".to_string()),
                         awg_client_address: b
-                            .opt("awg_client_address")
-                            .unwrap_or("10.8.0.2/32")
-                            .to_string(),
+                            .csv_any(&[
+                                "awg_client_address",
+                                "awg_peer_allowed_ips",
+                                "awg_allowed_ips",
+                            ])
+                            .unwrap_or_else(|| "10.8.0.2/32".to_string()),
                         awg_dns: b.opt("awg_dns").unwrap_or("1.1.1.1").to_string(),
-                        awg_jc: b.opt("awg_jc").and_then(|s| s.parse().ok()).unwrap_or(5),
+                        awg_jc: b.opt("awg_jc").and_then(|s| s.parse().ok()).unwrap_or(4),
                         awg_jmin: b.opt("awg_jmin").and_then(|s| s.parse().ok()).unwrap_or(40),
                         awg_jmax: b.opt("awg_jmax").and_then(|s| s.parse().ok()).unwrap_or(70),
-                        awg_s1: b.opt("awg_s1").and_then(|s| s.parse().ok()).unwrap_or(17),
-                        awg_s2: b.opt("awg_s2").and_then(|s| s.parse().ok()).unwrap_or(26),
+                        awg_s1: b.opt("awg_s1").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        awg_s2: b.opt("awg_s2").and_then(|s| s.parse().ok()).unwrap_or(0),
                         awg_s3: b.opt("awg_s3").and_then(|s| s.parse().ok()).unwrap_or(0),
                         awg_s4: b.opt("awg_s4").and_then(|s| s.parse().ok()).unwrap_or(0),
                         awg_h1: b
                             .opt("awg_h1")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(448892597),
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("1")
+                            .to_string(),
                         awg_h2: b
                             .opt("awg_h2")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(523644185),
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("2")
+                            .to_string(),
                         awg_h3: b
                             .opt("awg_h3")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(1107499361),
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("3")
+                            .to_string(),
                         awg_h4: b
                             .opt("awg_h4")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(1965444834),
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("4")
+                            .to_string(),
                         awg_i1: b.opt("awg_i1").unwrap_or("").to_string(),
                         awg_i2: b.opt("awg_i2").unwrap_or("").to_string(),
                         awg_i3: b.opt("awg_i3").unwrap_or("").to_string(),
@@ -12355,6 +12439,12 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         } else {
             Vec::new()
         };
+        let srv_rename_keys: &[(&str, &str)] = &[
+            ("password", "server_password"),
+            ("method", "shadowsocks_method"),
+            ("country", "server_country"),
+            ("tailscale_use_exit_node", "tailscale_exit_node"),
+        ];
         out.insert(
             srv.id.clone(),
             struct_to_json_section(
@@ -12362,7 +12452,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 &srv.id,
                 idx,
                 srv,
-                &[],
+                srv_rename_keys,
                 srv_skip,
                 &[],
                 existing_obj(&srv.id),
