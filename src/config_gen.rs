@@ -15118,22 +15118,126 @@ fn parse_ip_addr_cidrs(raw: &str, ipv6_active: bool) -> Vec<String> {
     cidrs
 }
 
+fn is_private_lan_routable_v4(ip: std::net::Ipv4Addr) -> bool {
+    let oct = ip.octets();
+    // RFC 1918 private networks only; explicitly exclude loopback, link-local,
+    // Tailscale CGNAT (100.64.0.0/10), FakeIP (198.18.0.0/15), and public space.
+    oct[0] == 10
+        || (oct[0] == 172 && (16..=31).contains(&oct[1]))
+        || (oct[0] == 192 && oct[1] == 168)
+}
+
+fn is_private_lan_routable_v6(ip: std::net::Ipv6Addr) -> bool {
+    let seg = ip.segments();
+    // ULA fc00::/7 excluding Tailscale's fd7a:115c:a1e0::/48 range.
+    (seg[0] & 0xfe00) == 0xfc00 && !(seg[0] == 0xfd7a && seg[1] == 0x115c && seg[2] == 0xa1e0)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_ip_route_lan_cidrs(raw: &str, ipv6_active: bool) -> Vec<String> {
+    let mut cidrs = Vec::new();
+    for line in raw.lines() {
+        let mut tokens = line.split_whitespace();
+        let Some(mut first) = tokens.next() else {
+            continue;
+        };
+        if first == "unicast" {
+            let Some(next) = tokens.next() else {
+                continue;
+            };
+            first = next;
+        }
+        if matches!(
+            first,
+            "default"
+                | "unreachable"
+                | "blackhole"
+                | "prohibit"
+                | "throw"
+                | "local"
+                | "broadcast"
+                | "multicast"
+                | "anycast"
+                | "nat"
+        ) {
+            continue;
+        }
+        let (addr_str, pfx_opt) = match first.split_once('/') {
+            Some((a, p)) => match p.parse::<u8>() {
+                Ok(n) => (a, Some(n)),
+                Err(_) => continue,
+            },
+            None => (first, None),
+        };
+        let Ok(ip) = addr_str.parse::<std::net::IpAddr>() else {
+            continue;
+        };
+        let cand = match ip {
+            std::net::IpAddr::V4(v4) => {
+                let pfx = pfx_opt.unwrap_or(32);
+                if !(8..=32).contains(&pfx) || !is_private_lan_routable_v4(v4) {
+                    continue;
+                }
+                format!("{v4}/{pfx}")
+            }
+            std::net::IpAddr::V6(v6) => {
+                if !ipv6_active {
+                    continue;
+                }
+                let pfx = pfx_opt.unwrap_or(128);
+                if !(7..=128).contains(&pfx) || !is_private_lan_routable_v6(v6) {
+                    continue;
+                }
+                format!("{v6}/{pfx}")
+            }
+        };
+        if let Some(masked) = crate::store::mask_cidr(&cand) {
+            push_unique_str(&mut cidrs, &masked);
+        }
+    }
+    cidrs
+}
+
 fn detect_lan_interface_cidrs(lan_iface: &str, ipv6_active: bool) -> Vec<String> {
     if lan_iface.trim().is_empty() {
         return Vec::new();
     }
     #[cfg(target_os = "linux")]
     {
-        let out = crate::net_stack::std_ip_command()
+        let mut cidrs = match crate::net_stack::std_ip_command()
             .args(["-o", "addr", "show", "dev", lan_iface])
-            .output();
-        match out {
+            .output()
+        {
             Ok(res) if res.status.success() => {
                 let raw = String::from_utf8_lossy(&res.stdout);
                 parse_ip_addr_cidrs(&raw, ipv6_active)
             }
             _ => Vec::new(),
+        };
+        // Include static/gateway private subnets routed via `lan_iface` (e.g. a second
+        // router subnet `192.168.1.0/24 via 192.168.10.186 dev br-lan`, issue #852).
+        if let Ok(res) = crate::net_stack::std_ip_command()
+            .args(["-4", "-o", "route", "show", "dev", lan_iface])
+            .output()
+            && res.status.success()
+        {
+            let raw = String::from_utf8_lossy(&res.stdout);
+            for cidr in parse_ip_route_lan_cidrs(&raw, false) {
+                push_unique_str(&mut cidrs, &cidr);
+            }
         }
+        if ipv6_active
+            && let Ok(res) = crate::net_stack::std_ip_command()
+                .args(["-6", "-o", "route", "show", "dev", lan_iface])
+                .output()
+            && res.status.success()
+        {
+            let raw = String::from_utf8_lossy(&res.stdout);
+            for cidr in parse_ip_route_lan_cidrs(&raw, true) {
+                push_unique_str(&mut cidrs, &cidr);
+            }
+        }
+        cidrs
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -39229,6 +39333,69 @@ PersistentKeepalive = 25
                 && r["ip_is_private"] == json!(true)
                 && r["auth_user"] == json!(["guest@ts"])
         }));
+    }
+
+    #[test]
+    fn test_lan_interface_cidrs_include_static_gateway_routes_behind_second_router() {
+        let addr_out = "3: br-lan    inet 192.168.10.1/24 brd 192.168.10.255 scope global br-lan\\       valid_lft forever preferred_lft forever\n\
+                        3: br-lan    inet6 fe80::1/64 scope link\\       valid_lft forever preferred_lft forever\n";
+        let route_v4 = "192.168.10.0/24 proto kernel scope link src 192.168.10.1\n\
+                        192.168.1.0/24 via 192.168.10.186 proto static\n\
+                        10.20.30.40 via 192.168.10.186 proto static\n\
+                        100.64.0.0/10 via 192.168.10.2 proto static\n\
+                        198.18.0.0/15 via 192.168.10.2 proto static\n\
+                        8.8.8.0/24 via 192.168.10.2 proto static\n\
+                        default via 192.168.10.254 metric 100\n";
+        let route_v6 = "fd12:3456:789a::/64 via fe80::186 proto static\n\
+                        fd7a:115c:a1e0::/48 via fe80::186 proto static\n\
+                        fe80::/64 proto kernel metric 256\n";
+
+        let mut cidrs = parse_ip_addr_cidrs(addr_out, true);
+        for c in parse_ip_route_lan_cidrs(route_v4, false) {
+            push_unique_str(&mut cidrs, &c);
+        }
+        for c in parse_ip_route_lan_cidrs(route_v6, true) {
+            push_unique_str(&mut cidrs, &c);
+        }
+        assert_eq!(
+            cidrs,
+            vec![
+                "192.168.10.0/24",
+                "192.168.1.0/24",
+                "10.20.30.40/32",
+                "fd12:3456:789a::/64",
+            ]
+        );
+
+        let mut store = RouterStoreData::empty_base();
+        store.servers.push(InboundServer {
+            id: "Tailscale".to_string(),
+            enabled: true,
+            protocol: "tailscale".to_string(),
+            routing_mode: "section".to_string(),
+            routing_section: "sec_proxy".to_string(),
+            tailscale_auth_key: "tskey-auth-test".to_string(),
+            tailscale_advertise_routes: vec![
+                "192.168.10.0/24".to_string(),
+                "192.168.1.0/24".to_string(),
+            ],
+            ..Default::default()
+        });
+        let cfg = compile_core_config_with_lan_env(&store, false, Some(("br-lan", &cidrs)), None)
+            .expect("compile tailscale config with downstream static route");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let lan_rule = rules
+            .iter()
+            .find(|r| r["outbound"] == "lan-direct-out")
+            .expect("lan-direct-out rule");
+        let rule_cidrs: Vec<&str> = lan_rule["ip_cidr"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(rule_cidrs.contains(&"192.168.10.0/24"));
+        assert!(rule_cidrs.contains(&"192.168.1.0/24"));
     }
 
     #[test]
