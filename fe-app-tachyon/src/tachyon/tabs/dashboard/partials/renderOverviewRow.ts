@@ -4366,7 +4366,8 @@ export function renderDashboardSectionsAndNodes(
         : undefined;
     const hasSourcePolicies = Array.isArray(sourcePolicyRaw)
       ? sourcePolicyRaw.some((v) => String(v ?? '').trim().length > 0)
-      : typeof sourcePolicyRaw === 'string' && sourcePolicyRaw.trim().length > 0;
+      : typeof sourcePolicyRaw === 'string' &&
+        sourcePolicyRaw.trim().length > 0;
     if (
       hasSourcePolicies &&
       sourcePolicyProxyMode &&

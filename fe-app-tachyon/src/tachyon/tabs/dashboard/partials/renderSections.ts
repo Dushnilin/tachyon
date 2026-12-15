@@ -4318,7 +4318,8 @@ function renderSourcePoliciesTproxyBadge(section: Tachyon.OutboundGroup) {
     {
       class:
         'tachyon_dashboard-page__outbound-section__source-policies-tproxy-badge',
-      style: 'display: inline-flex; align-items: center; color: #b58900; cursor: help;',
+      style:
+        'display: inline-flex; align-items: center; color: #b58900; cursor: help;',
       title: tr(
         'Для политик Keenetic требуется proxy_mode=tproxy (сейчас: %s). Фильтрация устройств отключена.',
         'Keenetic policies require proxy_mode=tproxy (current: %s). Device filtering is disabled.',

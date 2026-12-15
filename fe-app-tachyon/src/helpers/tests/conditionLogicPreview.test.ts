@@ -84,9 +84,9 @@ describe('buildConditionLogicPreview', () => {
   });
 
   it('treats source_policies as source condition criteria', () => {
-    expect(
-      hasSourceConditionCriteria({ source_policies: ['Policy1'] }),
-    ).toBe(true);
+    expect(hasSourceConditionCriteria({ source_policies: ['Policy1'] })).toBe(
+      true,
+    );
     expect(hasSourceConditionCriteria({ source_policies: [] })).toBe(false);
   });
 });

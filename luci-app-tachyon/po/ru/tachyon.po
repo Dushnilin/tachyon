@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 00:40+0300\n"
-"PO-Revision-Date: 2026-12-14 00:40+0300\n"
+"POT-Creation-Date: 2026-12-15 21:06+0300\n"
+"PO-Revision-Date: 2026-12-15 21:06+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -7061,8 +7061,8 @@ msgstr "Таймаут Keepalive"
 msgid "KeepaliveTimeout (s)"
 msgstr "Таймаут Keepalive (с)"
 
-msgid "Keeps FakeIP cache persistent across reboots and pre-resolves popular blocked domains on startup so first-visit latency is 0 ms."
-msgstr "Сохраняет FakeIP-кэш между перезагрузками и заранее резолвит популярные заблокированные домены при старте — задержка при первом визите 0 мс."
+msgid "Keeps FakeIP cache persistent across reboots and pre-resolves popular blocked domains on startup so first-visit latency is 0 ms."
+msgstr ""
 
 msgid "Key Direction"
 msgstr "Направление ключа (key-direction)"
@@ -15218,6 +15218,9 @@ msgstr "🇱🇻 Латвия (lv)"
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
 
+msgid "Keeps FakeIP cache persistent across reboots and pre-resolves popular blocked domains on startup so first-visit latency is 0 ms."
+msgstr "Сохраняет кэш FakeIP между перезагрузками и предварительно разрешает популярные заблокированные домены при запуске, чтобы задержка первого обращения была 0 мс."
+
 msgid "Keenetic policy MAC scope requires proxy_mode=tproxy (current: %s); the scope will be ignored."
 msgstr "Скоуп политик Keenetic по MAC требует proxy_mode=tproxy (сейчас: %s); он не будет применяться."
 
@@ -18058,9 +18061,6 @@ msgstr "Только указанные серверы"
 
 msgid "Select all"
 msgstr "Выбрать все"
-
-msgid "Keeps FakeIP cache persistent across reboots and pre-resolves popular blocked domains on startup so first-visit latency is 0 ms."
-msgstr "Сохраняет кэш FakeIP между перезагрузками и предварительно разрешает популярные заблокированные домены при запуске, чтобы задержка первого обращения была 0 мс."
 
 msgid "Configure User-Agent в the item settings"
 msgstr "Настройте User-Agent в параметрах элемента"
