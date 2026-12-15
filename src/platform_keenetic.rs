@@ -779,10 +779,7 @@ pub async fn write_rci_token(token: &str) -> Result<(), RciError> {
         .map_err(|_| RciError::InvalidTokenFile)?;
 
     let tmp = private.with_extension(format!("tmp.{}", std::process::id()));
-    if tokio::fs::write(&tmp, format!("{value}\n"))
-        .await
-        .is_err()
-    {
+    if tokio::fs::write(&tmp, format!("{value}\n")).await.is_err() {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(RciError::InvalidTokenFile);
     }

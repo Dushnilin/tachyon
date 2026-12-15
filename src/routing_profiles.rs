@@ -641,7 +641,11 @@ async fn probe_single_direct_target(target: String, timeout: Duration) -> bool {
         return false;
     };
     matches!(
-        tokio::time::timeout(timeout, crate::net_stack::connect_tcp_bypass_host(&host_port)).await,
+        tokio::time::timeout(
+            timeout,
+            crate::net_stack::connect_tcp_bypass_host(&host_port)
+        )
+        .await,
         Ok(Ok(_))
     )
 }
@@ -710,7 +714,10 @@ async fn probe_profile_tunnel_health(
             "/proxies/{encoded}/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout={timeout_ms}"
         );
         if let Ok(val) = core.clash_request("GET", &path, None).await
-            && val.get("delay").and_then(Value::as_u64).is_some_and(|d| d > 0)
+            && val
+                .get("delay")
+                .and_then(Value::as_u64)
+                .is_some_and(|d| d > 0)
         {
             return true;
         }
@@ -724,7 +731,11 @@ async fn run_whitelist_probes_if_due(
     now: i64,
     force: bool,
 ) {
-    if store.settings.routing_profile_mode.eq_ignore_ascii_case("manual") {
+    if store
+        .settings
+        .routing_profile_mode
+        .eq_ignore_ascii_case("manual")
+    {
         return;
     }
     let profiles = normalize_routing_profiles(store.settings.routing_profiles.clone());
@@ -1381,38 +1392,68 @@ config member 'wanb_m2_w1'
         let mut st = WhitelistProbeProfileState::default();
 
         // Both groups fail -> WAN down / uncertain; must NOT activate or increment streak.
-        assert!(!evaluate_whitelist_probe_step(&mut st, false, 0, 3, None, 3, 2, true, 10));
+        assert!(!evaluate_whitelist_probe_step(
+            &mut st, false, 0, 3, None, 3, 2, true, 10
+        ));
         assert!(!st.active);
         assert_eq!(st.status, "wan_down_uncertain");
         assert_eq!(st.activate_streak, 0);
 
         // Baseline OK, all 3 restricted fail -> streak 1, 2 (suspect), 3 with dead tunnel -> blocked.
-        assert!(!evaluate_whitelist_probe_step(&mut st, true, 0, 3, None, 3, 2, true, 40));
+        assert!(!evaluate_whitelist_probe_step(
+            &mut st, true, 0, 3, None, 3, 2, true, 40
+        ));
         assert_eq!(st.status, "suspect");
         assert_eq!(st.activate_streak, 1);
 
-        assert!(!evaluate_whitelist_probe_step(&mut st, true, 0, 3, None, 3, 2, true, 70));
+        assert!(!evaluate_whitelist_probe_step(
+            &mut st, true, 0, 3, None, 3, 2, true, 70
+        ));
         assert_eq!(st.status, "suspect");
         assert_eq!(st.activate_streak, 2);
 
         // 3rd consecutive detection, but tunnel check failed -> do NOT activate.
-        assert!(!evaluate_whitelist_probe_step(&mut st, true, 0, 3, Some(false), 3, 2, true, 100));
+        assert!(!evaluate_whitelist_probe_step(
+            &mut st,
+            true,
+            0,
+            3,
+            Some(false),
+            3,
+            2,
+            true,
+            100
+        ));
         assert!(!st.active);
         assert_eq!(st.status, "tunnel_unavailable");
 
         // Next check with healthy tunnel -> activates!
-        assert!(evaluate_whitelist_probe_step(&mut st, true, 0, 3, Some(true), 3, 2, true, 130));
+        assert!(evaluate_whitelist_probe_step(
+            &mut st,
+            true,
+            0,
+            3,
+            Some(true),
+            3,
+            2,
+            true,
+            130
+        ));
         assert!(st.active);
         assert_eq!(st.status, "active");
 
         // Single normal check -> recovering (needs recover_threshold = 2).
-        assert!(!evaluate_whitelist_probe_step(&mut st, true, 2, 3, None, 3, 2, true, 160));
+        assert!(!evaluate_whitelist_probe_step(
+            &mut st, true, 2, 3, None, 3, 2, true, 160
+        ));
         assert!(st.active);
         assert_eq!(st.status, "recovering");
         assert_eq!(st.recover_streak, 1);
 
         // Second consecutive normal check -> returns to normal!
-        assert!(evaluate_whitelist_probe_step(&mut st, true, 3, 3, None, 3, 2, true, 190));
+        assert!(evaluate_whitelist_probe_step(
+            &mut st, true, 3, 3, None, 3, 2, true, 190
+        ));
         assert!(!st.active);
         assert_eq!(st.status, "normal");
 

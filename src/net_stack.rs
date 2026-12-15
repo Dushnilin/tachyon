@@ -17100,8 +17100,8 @@ firewall.cfg03.network='wan'
             ..Default::default()
         });
 
-        let guard = compile_tun_guard_ruleset_with_wan6(&store, true, &[])
-            .expect("ebpf guard ruleset");
+        let guard =
+            compile_tun_guard_ruleset_with_wan6(&store, true, &[]).expect("ebpf guard ruleset");
         assert!(
             guard.contains("chain ebpf_selective_scoped_prerouting {"),
             "ebpf selective mode must emit scoped prerouting chain for Discord voice UDP:\n{guard}"

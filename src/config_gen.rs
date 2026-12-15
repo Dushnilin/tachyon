@@ -50907,7 +50907,10 @@ proxies:
         let tr = &inbounds[0]["transport"];
         assert_eq!(tr["type"], json!("xhttp"));
         assert_eq!(tr["host"], json!("cdn.example.com"));
-        assert!(tr["host"].is_string(), "xhttp transport.host must be string: {tr}");
+        assert!(
+            tr["host"].is_string(),
+            "xhttp transport.host must be string: {tr}"
+        );
         assert_eq!(tr["path"], json!("/api/xhttp path"));
         assert_eq!(tr["mode"], json!("auto"));
         assert_eq!(inbounds[0]["tls"]["alpn"], json!(["h2", "http/1.1"]));
@@ -50915,16 +50918,25 @@ proxies:
         // 2. Share URI must contain encoded path, mode, host, and alpn.
         let uri_full = build_server_share_uri(&srv_full, None);
         assert!(uri_full.contains("type=xhttp"), "uri={uri_full}");
-        assert!(uri_full.contains("path=%2Fapi%2Fxhttp%20path"), "uri={uri_full}");
+        assert!(
+            uri_full.contains("path=%2Fapi%2Fxhttp%20path"),
+            "uri={uri_full}"
+        );
         assert!(uri_full.contains("mode=auto"), "uri={uri_full}");
         assert!(uri_full.contains("host=cdn.example.com"), "uri={uri_full}");
         assert!(uri_full.contains("alpn=h2%2Chttp%2F1.1"), "uri={uri_full}");
 
         let parsed = parse_proxy_uri(&uri_full, 0).expect("xhttp share URI must parse back");
         assert_eq!(parsed.outbound_json["transport"]["type"], json!("xhttp"));
-        assert_eq!(parsed.outbound_json["transport"]["path"], json!("/api/xhttp path"));
+        assert_eq!(
+            parsed.outbound_json["transport"]["path"],
+            json!("/api/xhttp path")
+        );
         assert_eq!(parsed.outbound_json["transport"]["mode"], json!("auto"));
-        assert_eq!(parsed.outbound_json["transport"]["host"], json!("cdn.example.com"));
+        assert_eq!(
+            parsed.outbound_json["transport"]["host"],
+            json!("cdn.example.com")
+        );
 
         // 3. Empty host & empty path -> omit host, emit default path=%2F and mode=auto.
         let srv_empty = InboundServer {
@@ -50951,7 +50963,10 @@ proxies:
         assert!(uri_empty.contains("type=xhttp"), "uri={uri_empty}");
         assert!(uri_empty.contains("path=%2F"), "uri={uri_empty}");
         assert!(uri_empty.contains("mode=auto"), "uri={uri_empty}");
-        assert!(!uri_empty.contains("&host="), "empty host must be omitted: {uri_empty}");
+        assert!(
+            !uri_empty.contains("&host="),
+            "empty host must be omitted: {uri_empty}"
+        );
 
         // 4. VLESS REALITY + XHTTP also includes path, mode, host.
         srv_full.security = "reality".into();
@@ -50959,11 +50974,20 @@ proxies:
         srv_full.reality_short_id = "abcd".into();
         srv_full.transport_xhttp_mode = "packet-up".into();
         let uri_reality = build_server_share_uri(&srv_full, None);
-        assert!(uri_reality.contains("security=reality"), "uri={uri_reality}");
+        assert!(
+            uri_reality.contains("security=reality"),
+            "uri={uri_reality}"
+        );
         assert!(uri_reality.contains("type=xhttp"), "uri={uri_reality}");
-        assert!(uri_reality.contains("path=%2Fapi%2Fxhttp%20path"), "uri={uri_reality}");
+        assert!(
+            uri_reality.contains("path=%2Fapi%2Fxhttp%20path"),
+            "uri={uri_reality}"
+        );
         assert!(uri_reality.contains("mode=packet-up"), "uri={uri_reality}");
-        assert!(uri_reality.contains("host=cdn.example.com"), "uri={uri_reality}");
+        assert!(
+            uri_reality.contains("host=cdn.example.com"),
+            "uri={uri_reality}"
+        );
 
         // 5. Router subscription payload carries the same XHTTP URI parameters.
         let mut store = RouterStoreData::empty_base();
