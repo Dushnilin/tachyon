@@ -2808,6 +2808,37 @@ fn append_fastnat_and_deleted_binary_findings(
     }
 }
 
+fn append_ip_symlink_busybox_finding(
+    clobbered: Option<(&str, &str)>,
+    en: bool,
+    findings: &mut Vec<DoctorFinding>,
+) {
+    let Some((symlink_path, real_bin)) = clobbered else {
+        return;
+    };
+    findings.push(DoctorFinding {
+        id: "ip_symlink_busybox".to_string(),
+        severity: "warning".to_string(),
+        subsystem: "routing".to_string(),
+        title: if en {
+            "BusyBox overwrote /sbin/ip symlink (ip-full still installed)"
+        } else {
+            "BusyBox перезаписал ссылку /sbin/ip (ip-full остался установлен)"
+        }
+        .to_string(),
+        detail: if en {
+            format!(
+                "`{symlink_path}` currently points to BusyBox while `{real_bin}` is installed (a known OpenWrt busybox upgrade issue). Tachyon invokes `{real_bin}` directly so TProxy routing stays active, but restoring the symlink is recommended for other scripts: `ln -sf {real_bin} {symlink_path}`."
+            )
+        } else {
+            format!(
+                "Ссылка `{symlink_path}` сейчас указывает на BusyBox, хотя `{real_bin}` установлен (известная проблема после обновления пакета busybox в OpenWrt). Tachyon автоматически вызывает `{real_bin}` напрямую, поэтому маршрутизация TProxy продолжает работать, но для остальных скриптов системы рекомендуется восстановить ссылку: `ln -sf {real_bin} {symlink_path}`."
+            )
+        },
+        ..Default::default()
+    });
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn assemble_doctor_report_with_platform(
@@ -4198,6 +4229,11 @@ fn assemble_doctor_report_core(
         &proxy_mode,
         keenetic_fastnat_enabled(),
         running_deleted_binary(),
+        en,
+        &mut findings,
+    );
+    append_ip_symlink_busybox_finding(
+        crate::net_stack::detect_busybox_clobbered_ip_symlink(),
         en,
         &mut findings,
     );
@@ -7307,10 +7343,7 @@ fn explain_route_with_mac_table(
         let is_excluded_client = sec.excluded_ips.iter().any(|ip| {
             client_matches_entry(ip, client_ip, resolved_client_mac.as_deref(), mac_table)
         });
-        let is_excluded_port = sec
-            .exclude_ports
-            .iter()
-            .any(|p| p.trim() == eff_port.to_string());
+        let is_excluded_port = port_list_matches_port(&sec.exclude_ports, eff_port);
         let is_excluded_domain = sec
             .exclude_domains
             .iter()
@@ -8705,7 +8738,7 @@ fn match_condition_against_target_with_table(
         }));
     }
 
-    if !cond.ports.is_empty() && cond.ports.iter().any(|p| p.trim() == ctx.port.to_string()) {
+    if !cond.ports.is_empty() && port_list_matches_port(&cond.ports, ctx.port) {
         return Some(ConditionMatch::Matched(if ctx.en {
             format!("Port {} in condition \"{}\"", ctx.port, cond.name)
         } else {
@@ -10805,13 +10838,50 @@ struct TraceRulesEvalResult {
     unmatched_leaves: Vec<String>,
 }
 
+/// Parse a single port (`"50000"`, `":50000"`) or inclusive port range
+/// (`"50000-50100"`, `"50000:50100"`, `":19294-19344"`) into `(lo, hi)`.
+pub(crate) fn parse_port_range_token(raw: &str) -> Option<(u16, u16)> {
+    let clean = raw.trim().trim_start_matches(':').trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some((a, b)) = clean.split_once(['-', ':']) {
+        let p1 = a.trim().parse::<u16>().ok()?;
+        let p2 = b.trim().parse::<u16>().ok()?;
+        if p1 == 0 || p2 == 0 {
+            return None;
+        }
+        Some(if p1 <= p2 { (p1, p2) } else { (p2, p1) })
+    } else {
+        let p = clean.parse::<u16>().ok()?;
+        (p > 0).then_some((p, p))
+    }
+}
+
+pub(crate) fn port_list_matches_range(specs: &[String], q_lo: u16, q_hi: u16) -> bool {
+    let (lo_q, hi_q) = if q_lo <= q_hi {
+        (q_lo, q_hi)
+    } else {
+        (q_hi, q_lo)
+    };
+    specs.iter().any(|entry| {
+        entry
+            .split([',', ';', ' ', '\t', '\n'])
+            .any(|tok| parse_port_range_token(tok).is_some_and(|(lo, hi)| lo <= hi_q && lo_q <= hi))
+    })
+}
+
+pub(crate) fn port_list_matches_port(specs: &[String], port: u16) -> bool {
+    port > 0 && port_list_matches_range(specs, port, port)
+}
+
 struct TraceRulesQuery<'a> {
     search_raw: &'a str,
     search_lower: &'a str,
     is_ip: bool,
     source_ip: &'a str,
     source_mac: Option<String>,
-    port_num: Option<u16>,
+    port_range: Option<(u16, u16)>,
     mac_table: &'a MacIpTable,
     comm_dirs: &'a [PathBuf],
 }
@@ -10858,10 +10928,15 @@ fn eval_atomic_condition_trace(
 
     let port_ok = if !cond.ports.is_empty() {
         let matched = q
-            .port_num
-            .is_some_and(|p| cond.ports.iter().any(|tok| tok.trim() == p.to_string()));
+            .port_range
+            .is_some_and(|(lo, hi)| port_list_matches_range(&cond.ports, lo, hi));
         if matched {
-            hits.push(format!("port({})", q.port_num.unwrap_or_default()));
+            let label = match q.port_range {
+                Some((lo, hi)) if lo == hi => format!("port({lo})"),
+                Some((lo, hi)) => format!("port({lo}-{hi})"),
+                None => "port(0)".to_string(),
+            };
+            hits.push(label);
         } else {
             unmatched_leaves.push(format!("port({})", cond.ports.join(",")));
         }
@@ -11072,9 +11147,27 @@ pub fn trace_rules_two_mode(store: &RouterStoreData, payload: &Value) -> Value {
                 .or_else(|| v.as_u64().map(|n| n.to_string()))
         })
         .unwrap_or_default();
-    let explicit_port = raw_port.trim().parse::<u16>().ok().filter(|&p| p > 0);
-    let (norm_search, norm_port) = normalize_route_target(raw_search, explicit_port.unwrap_or(0));
-    let search_clean = if norm_search.is_empty() {
+    let explicit_port_range = parse_port_range_token(&raw_port);
+    let search_as_port_range = if explicit_port_range.is_none()
+        && !raw_search.contains('.')
+        && raw_search.parse::<std::net::IpAddr>().is_err()
+        && parse_normalized_mac(raw_search).is_none()
+    {
+        parse_port_range_token(raw_search)
+    } else {
+        None
+    };
+    let explicit_port = explicit_port_range
+        .filter(|(lo, hi)| lo == hi)
+        .map(|(lo, _)| lo);
+    let (norm_search, norm_port) = if search_as_port_range.is_some() {
+        (String::new(), 0)
+    } else {
+        normalize_route_target(raw_search, explicit_port.unwrap_or(0))
+    };
+    let search_clean = if search_as_port_range.is_some() {
+        String::new()
+    } else if norm_search.is_empty() {
         raw_search.to_string()
     } else {
         norm_search
@@ -11096,7 +11189,10 @@ pub fn trace_rules_two_mode(store: &RouterStoreData, payload: &Value) -> Value {
     let resolved_mac =
         parse_normalized_mac(source_mac_raw).or_else(|| mac_table.resolve_client_mac(source_ip));
     let comm_dirs = default_community_subnet_dirs();
-    let port_num = explicit_port.or((norm_port > 0).then_some(norm_port));
+    let port_range = explicit_port_range
+        .or(search_as_port_range)
+        .or_else(|| (norm_port > 0).then_some((norm_port, norm_port)));
+    let port_num = port_range.filter(|(lo, hi)| lo == hi).map(|(lo, _)| lo);
 
     let q = TraceRulesQuery {
         search_raw: &search_clean,
@@ -11104,7 +11200,7 @@ pub fn trace_rules_two_mode(store: &RouterStoreData, payload: &Value) -> Value {
         is_ip,
         source_ip,
         source_mac: resolved_mac.clone(),
-        port_num,
+        port_range,
         mac_table: &mac_table,
         comm_dirs: &comm_dirs,
     };
@@ -11202,11 +11298,8 @@ pub fn trace_rules_two_mode(store: &RouterStoreData, payload: &Value) -> Value {
                 .excluded_ips
                 .iter()
                 .any(|e| client_matches_entry(e, source_ip, resolved_mac.as_deref(), &mac_table));
-        let sec_excluded_port = port_num.is_some_and(|p| {
-            sec.exclude_ports
-                .iter()
-                .any(|tok| tok.trim() == p.to_string())
-        });
+        let sec_excluded_port =
+            port_range.is_some_and(|(lo, hi)| port_list_matches_range(&sec.exclude_ports, lo, hi));
         let sec_excluded_domain = !search_lower.is_empty()
             && sec
                 .exclude_domains
@@ -18592,5 +18685,88 @@ IP address       HW type     Flags       HW address            Mask     Device
             .expect("spawn 512k thread")
             .join()
             .expect("512k bugreport thread must not overflow stack or panic");
+    }
+
+    #[test]
+    fn test_trace_rules_two_mode_matches_port_ranges_and_exclude_port_ranges() {
+        let mut store = RouterStoreData::empty_base();
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "cond_discord_udp".into(),
+            enabled: true,
+            name: "Discord (UDP 19294-19344, 50000-50100)".into(),
+            condition_type: "atomic".into(),
+            ports: vec!["19294-19344".into(), "50000-50100".into()],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_discord_udp".into(),
+            label: "Discord (UDP)".into(),
+            enabled: true,
+            action: "proxy".into(),
+            connection_type: "proxy".into(),
+            condition_refs: vec!["cond_discord_udp".into()],
+            exclude_ports: vec!["50050-50060".into()],
+            ..Default::default()
+        });
+
+        // 1) Presence mode with single port inside range (50000) in the port field.
+        let presence = trace_rules_two_mode(
+            &store,
+            &json!({ "mode": "presence", "search": "", "port": "50000" }),
+        );
+        assert_eq!(presence["presence_conditions"].as_array().unwrap().len(), 1);
+        assert_eq!(presence["presence_sections"].as_array().unwrap().len(), 1);
+
+        // 2) Exact mode with port inside second range (50100) wins the section.
+        let exact = trace_rules_two_mode(
+            &store,
+            &json!({ "mode": "exact", "search": "", "port": "50100" }),
+        );
+        assert_eq!(exact["winning_section"]["id"], "sec_discord_udp");
+
+        // 3) Range query in either `port` or `search` field matches overlapping ranges.
+        let range_in_search = trace_rules_two_mode(
+            &store,
+            &json!({ "mode": "presence", "search": "19300-19310", "port": "" }),
+        );
+        assert_eq!(
+            range_in_search["presence_conditions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 4) Excluded port range on section skips section even when condition matches.
+        let excluded = trace_rules_two_mode(
+            &store,
+            &json!({ "mode": "exact", "search": "", "port": "50055" }),
+        );
+        assert!(excluded["winning_section"].is_null());
+
+        // 5) Port outside ranges does not match.
+        let miss = trace_rules_two_mode(
+            &store,
+            &json!({ "mode": "presence", "search": "", "port": "50101" }),
+        );
+        assert!(miss["presence_conditions"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_doctor_flags_busybox_clobbered_ip_symlink() {
+        let mut findings = Vec::new();
+        append_ip_symlink_busybox_finding(
+            Some(("/sbin/ip", "/usr/libexec/ip-full")),
+            false,
+            &mut findings,
+        );
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].id, "ip_symlink_busybox");
+        assert!(findings[0].detail.contains("/usr/libexec/ip-full"));
+        assert!(
+            findings[0]
+                .detail
+                .contains("ln -sf /usr/libexec/ip-full /sbin/ip")
+        );
     }
 }

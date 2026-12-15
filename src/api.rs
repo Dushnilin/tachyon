@@ -6497,7 +6497,7 @@ async fn resolve_peer_mac_if_needed(
     if let Some(std::net::IpAddr::V6(v6)) = parse_peer_ip(peer_ip).map(normalize_ip_addr)
         && let Ok(Ok(out)) = tokio::time::timeout(
             Duration::from_millis(400),
-            tokio::process::Command::new("ip")
+            crate::net_stack::tokio_ip_command()
                 .args(["-6", "neigh", "show", &v6.to_string()])
                 .output(),
         )

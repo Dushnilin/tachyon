@@ -29,6 +29,16 @@ export PATH TACHYON_ROOT TACHYON_DATA_DIR
 [ -x "$PROG" ] || exit 0
 [ -e "${RUN_DIR}/manual_stop" ] || [ -e /var/run/tachyon/manual_stop ] && exit 0
 
+_resolve_ip_bin() {
+    for _cand in /usr/libexec/ip-full /usr/sbin/ip-full /sbin/ip-full /opt/sbin/ip-full /usr/libexec/ip-tiny; do
+        if [ -x "$_cand" ]; then
+            printf '%s' "$_cand"
+            return 0
+        fi
+    done
+    command -v ip 2>/dev/null || return 1
+}
+
 # A pid file alone is not proof: verify the process is still Tachyon.
 _daemon_running() {
     for _pf in "${RUN_DIR}/tachyon.pid" "${RUN_DIR}/daemon.pid" /var/run/tachyon/daemon.pid /var/run/tachyon/tachyon.pid; do
@@ -256,11 +266,12 @@ _rules_fingerprint() {
         if command -v nft >/dev/null 2>&1; then
             nft list table inet TachyonTable 2>/dev/null || true
         fi
-        if command -v ip >/dev/null 2>&1; then
-            ip -4 rule show 2>/dev/null | _filter_tproxy_ip_rules || true
-            ip -4 route show table 100 2>/dev/null || true
-            ip -6 rule show 2>/dev/null | _filter_tproxy_ip_rules || true
-            ip -6 route show table 100 2>/dev/null || true
+        _ip_bin="$(_resolve_ip_bin 2>/dev/null || true)"
+        if [ -n "$_ip_bin" ]; then
+            "$_ip_bin" -4 rule show 2>/dev/null | _filter_tproxy_ip_rules || true
+            "$_ip_bin" -4 route show table 100 2>/dev/null || true
+            "$_ip_bin" -6 rule show 2>/dev/null | _filter_tproxy_ip_rules || true
+            "$_ip_bin" -6 route show table 100 2>/dev/null || true
         fi
     )"
     [ -n "$_rules" ] || return 0

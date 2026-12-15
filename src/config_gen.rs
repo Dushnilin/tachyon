@@ -15124,7 +15124,7 @@ fn detect_lan_interface_cidrs(lan_iface: &str, ipv6_active: bool) -> Vec<String>
     }
     #[cfg(target_os = "linux")]
     {
-        let out = std::process::Command::new("ip")
+        let out = crate::net_stack::std_ip_command()
             .args(["-o", "addr", "show", "dev", lan_iface])
             .output();
         match out {
@@ -28338,14 +28338,34 @@ fn insert_port_matchers(
     let mut exact_ports: Vec<u16> = Vec::new();
     let mut port_ranges: Vec<String> = Vec::new();
     for p in ports {
-        let clean = p.trim();
-        if clean.is_empty() {
-            continue;
-        }
-        if clean.contains('-') || clean.contains(':') {
-            port_ranges.push(clean.replace('-', ":"));
-        } else if let Ok(num) = clean.parse::<u16>() {
-            exact_ports.push(num);
+        for raw in p.split([',', ';', ' ', '\t', '\n']) {
+            let clean = raw.trim().trim_start_matches(':').trim();
+            if clean.is_empty() {
+                continue;
+            }
+            if let Some((a, b)) = clean.split_once(['-', ':']) {
+                if let (Ok(p1), Ok(p2)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>())
+                    && p1 > 0
+                    && p2 > 0
+                {
+                    let (lo, hi) = if p1 <= p2 { (p1, p2) } else { (p2, p1) };
+                    if lo == hi {
+                        if !exact_ports.contains(&lo) {
+                            exact_ports.push(lo);
+                        }
+                    } else {
+                        let range = format!("{lo}:{hi}");
+                        if !port_ranges.contains(&range) {
+                            port_ranges.push(range);
+                        }
+                    }
+                }
+            } else if let Ok(num) = clean.parse::<u16>()
+                && num > 0
+                && !exact_ports.contains(&num)
+            {
+                exact_ports.push(num);
+            }
         }
     }
     if !exact_ports.is_empty() {

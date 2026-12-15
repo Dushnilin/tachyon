@@ -5233,17 +5233,106 @@ fn compile_tun_guard_ruleset_full_with_opts(
     Some(out)
 }
 
+pub(crate) const IP_FULL_CANDIDATES: &[&str] = &[
+    "/usr/libexec/ip-full",
+    "/usr/sbin/ip-full",
+    "/sbin/ip-full",
+    "/opt/sbin/ip-full",
+    "/usr/libexec/ip-tiny",
+];
+
+pub(crate) const IP_FALLBACK_CANDIDATES: &[&str] =
+    &["/opt/sbin/ip", "/usr/sbin/ip", "/sbin/ip", "/bin/ip"];
+
+fn path_points_to_busybox(path: &str) -> bool {
+    let p = Path::new(path);
+    if let Ok(target) = std::fs::read_link(p)
+        && target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.to_ascii_lowercase().contains("busybox"))
+    {
+        return true;
+    }
+    if let Ok(canon) = std::fs::canonicalize(p)
+        && canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.to_ascii_lowercase().contains("busybox"))
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) fn select_preferred_ip_bin<E, B>(mut exists: E, mut is_busybox: B) -> &'static str
+where
+    E: FnMut(&str) -> bool,
+    B: FnMut(&str) -> bool,
+{
+    for &cand in IP_FULL_CANDIDATES {
+        if exists(cand) && !is_busybox(cand) {
+            return cand;
+        }
+    }
+    for &cand in IP_FALLBACK_CANDIDATES {
+        if exists(cand) && !is_busybox(cand) {
+            return cand;
+        }
+    }
+    "ip"
+}
+
+pub(crate) fn detect_busybox_clobbered_ip_symlink_with<E, B>(
+    mut exists: E,
+    mut is_busybox: B,
+) -> Option<(&'static str, &'static str)>
+where
+    E: FnMut(&str) -> bool,
+    B: FnMut(&str) -> bool,
+{
+    let real_bin = IP_FULL_CANDIDATES
+        .iter()
+        .copied()
+        .find(|&p| exists(p) && !is_busybox(p))?;
+    let clobbered = ["/sbin/ip", "/usr/sbin/ip"]
+        .into_iter()
+        .find(|&p| exists(p) && is_busybox(p))?;
+    Some((clobbered, real_bin))
+}
+
+/// Detect when an OpenWrt `busybox` upgrade overwrote `/sbin/ip` back to BusyBox
+/// while `ip-full` / `ip-tiny` is still installed at `/usr/libexec/ip-*`.
+pub(crate) fn detect_busybox_clobbered_ip_symlink() -> Option<(&'static str, &'static str)> {
+    detect_busybox_clobbered_ip_symlink_with(|p| Path::new(p).is_file(), path_points_to_busybox)
+}
+
+/// Resolve the real `iproute2` binary (`ip-full` / `ip-tiny`), bypassing BusyBox
+/// even when `/sbin/ip` symlink was overwritten by a `busybox` package upgrade.
+pub(crate) fn resolve_ip_bin() -> &'static str {
+    select_preferred_ip_bin(|p| Path::new(p).is_file(), path_points_to_busybox)
+}
+
+pub(crate) fn tokio_ip_command() -> Command {
+    Command::new(resolve_ip_bin())
+}
+
+pub(crate) fn std_ip_command() -> std::process::Command {
+    std::process::Command::new(resolve_ip_bin())
+}
+
 pub(crate) async fn run_checked_ip(args: &[&str]) -> anyhow::Result<()> {
-    let out = Command::new("ip").args(args).output().await?;
+    let ip_bin = resolve_ip_bin();
+    let out = Command::new(ip_bin).args(args).output().await?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("ip {} failed: {}", args.join(" "), err.trim());
+        anyhow::bail!("{ip_bin} {} failed: {}", args.join(" "), err.trim());
     }
     Ok(())
 }
 
 async fn run_ip_stdout(args: &[&str]) -> Option<String> {
-    let out = Command::new("ip").args(args).output().await.ok()?;
+    let out = tokio_ip_command().args(args).output().await.ok()?;
     if !out.status.success() {
         return None;
     }
@@ -5338,7 +5427,7 @@ async fn del_ip_rule_all(ip6: bool, args: &[&str]) {
         full_args.push("rule");
         full_args.push("del");
         full_args.extend_from_slice(args);
-        let ok = Command::new("ip")
+        let ok = tokio_ip_command()
             .args(&full_args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -6696,7 +6785,7 @@ pub async fn sync_odhcpd_lan_ipv6(store: &RouterStoreData, ipv6_state: Effective
         for iface in collect_managed_lan_ifaces(store) {
             if let Some(ref raw_if6) = raw_if6_opt {
                 for gua_cidr in collect_proc_if_inet6_gua_addrs(raw_if6, &iface) {
-                    let _ = Command::new("ip")
+                    let _ = tokio_ip_command()
                         .args(["-6", "addr", "del", &gua_cidr, "dev", &iface])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -6704,7 +6793,7 @@ pub async fn sync_odhcpd_lan_ipv6(store: &RouterStoreData, ipv6_state: Effective
                         .await;
                 }
             } else {
-                let _ = Command::new("ip")
+                let _ = tokio_ip_command()
                     .args(["-6", "addr", "flush", "dev", &iface, "to", "2000::/3"])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -7007,13 +7096,13 @@ async fn flush_tproxy_route_table_family(ipv6: bool) {
     }
     r_100.extend(["route", "flush", "table", TPROXY_ROUTE_TABLE]);
     r_tachyon.extend(["route", "flush", "table", "tachyon"]);
-    let _ = Command::new("ip")
+    let _ = tokio_ip_command()
         .args(&r_100)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .await;
-    let _ = Command::new("ip")
+    let _ = tokio_ip_command()
         .args(&r_tachyon)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -7257,7 +7346,7 @@ pub(crate) async fn cleanup_stale_fakeip_v6_routes_checked_at(
         |cidr| {
             let owned = cidr.to_string();
             async move {
-                let _ = Command::new("ip")
+                let _ = tokio_ip_command()
                     .args(["-6", "route", "del", &owned, "dev", "lo"])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -7285,7 +7374,7 @@ pub(crate) async fn cleanup_stale_fakeip_v6_routes_best_effort_at(
         .collect();
     let del_cidrs = collect_stale_fakeip_v6_cidrs(current_cidr_opt, &tracked, None);
     for cidr in &del_cidrs {
-        let _ = Command::new("ip")
+        let _ = tokio_ip_command()
             .args(["-6", "route", "del", cidr, "dev", "lo"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -7347,7 +7436,7 @@ pub(crate) async fn cleanup_policy_rules_v4() {
             del_ip_rule_all(false, args).await;
         }
     }
-    let _ = Command::new("ip")
+    let _ = tokio_ip_command()
         .args([
             "route",
             "del",
@@ -7373,7 +7462,7 @@ pub(crate) async fn cleanup_policy_rules_v6_without_fakeip_routes() {
             del_ip_rule_all(true, args).await;
         }
     }
-    let _ = Command::new("ip")
+    let _ = tokio_ip_command()
         .args([
             "-6",
             "route",
@@ -8941,7 +9030,7 @@ async fn cleanup_post_apply_obsolete_policy_rules_family(ipv6: bool) -> anyhow::
         r_tachyon.push("-6");
     }
     r_tachyon.extend(["route", "flush", "table", "tachyon"]);
-    let _ = Command::new("ip")
+    let _ = tokio_ip_command()
         .args(&r_tachyon)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -10715,7 +10804,7 @@ pub(crate) async fn run_status_with_timeout(
 }
 
 async fn run_ip_stdout_with_timeout(args: &[&str], timeout: std::time::Duration) -> Option<String> {
-    let mut cmd = Command::new("ip");
+    let mut cmd = tokio_ip_command();
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
     cmd.kill_on_drop(true);
     let out = tokio::time::timeout(timeout, cmd.output())
@@ -17157,6 +17246,58 @@ firewall.cfg03.network='wan'
         assert!(
             discord_pos < console_pos,
             "Discord voice UDP jump must precede game console UDP direct bypass:\n{pre}"
+        );
+    }
+
+    #[test]
+    fn test_select_preferred_ip_bin_bypasses_busybox_clobbered_sbin_ip() {
+        // OpenWrt 25.12 + busybox 1.37.0-r8: /sbin/ip points to busybox while /usr/libexec/ip-full exists.
+        let picked = select_preferred_ip_bin(
+            |p| matches!(p, "/sbin/ip" | "/usr/libexec/ip-full"),
+            |p| p == "/sbin/ip",
+        );
+        assert_eq!(picked, "/usr/libexec/ip-full");
+
+        // Detection flags the clobbered /sbin/ip symlink with the exact real binary path.
+        assert_eq!(
+            detect_busybox_clobbered_ip_symlink_with(
+                |p| matches!(p, "/sbin/ip" | "/usr/libexec/ip-full"),
+                |p| p == "/sbin/ip",
+            ),
+            Some(("/sbin/ip", "/usr/libexec/ip-full"))
+        );
+
+        // Healthy /sbin/ip -> /usr/libexec/ip-full does not trigger the clobbered warning.
+        assert_eq!(
+            detect_busybox_clobbered_ip_symlink_with(
+                |p| matches!(p, "/sbin/ip" | "/usr/libexec/ip-full"),
+                |_| false,
+            ),
+            None
+        );
+
+        // Falls back to ip-tiny when ip-full is absent.
+        assert_eq!(
+            select_preferred_ip_bin(
+                |p| matches!(p, "/sbin/ip" | "/usr/libexec/ip-tiny"),
+                |p| p == "/sbin/ip",
+            ),
+            "/usr/libexec/ip-tiny"
+        );
+
+        // Falls back to non-busybox /opt/sbin/ip on Entware.
+        assert_eq!(
+            select_preferred_ip_bin(
+                |p| matches!(p, "/sbin/ip" | "/opt/sbin/ip"),
+                |p| p == "/sbin/ip",
+            ),
+            "/opt/sbin/ip"
+        );
+
+        // Falls back to PATH "ip" when only BusyBox or nothing is present.
+        assert_eq!(
+            select_preferred_ip_bin(|p| p == "/sbin/ip", |p| p == "/sbin/ip"),
+            "ip"
         );
     }
 }

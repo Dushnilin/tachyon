@@ -329,7 +329,7 @@ pub(super) fn hash_wan_routes_and_addrs(
 pub fn detect_wan_route_fingerprint() -> String {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(out) = std::process::Command::new("ip")
+        if let Ok(out) = crate::net_stack::std_ip_command()
             .args(["-4", "route", "show", "default"])
             .output()
             && out.status.success()
@@ -339,7 +339,7 @@ pub fn detect_wan_route_fingerprint() -> String {
             if !routes.is_empty() {
                 let mut entries = Vec::with_capacity(routes.len());
                 for r in &routes {
-                    let addrs = std::process::Command::new("ip")
+                    let addrs = crate::net_stack::std_ip_command()
                         .args(["-4", "-o", "addr", "show", "dev", &r.dev, "scope", "global"])
                         .output()
                         .ok()

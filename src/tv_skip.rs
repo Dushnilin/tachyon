@@ -2095,7 +2095,7 @@ fn discover_lan_neighbor_ips(own_ips: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
             return ips;
         }
     }
-    let Ok(out) = std::process::Command::new("ip")
+    let Ok(out) = crate::net_stack::std_ip_command()
         .args(["-4", "neigh", "show"])
         .output()
     else {
@@ -2227,7 +2227,7 @@ async fn scan_mdns_dial_hints(bind_addrs: &[Ipv4Addr]) -> Vec<MdnsDeviceHint> {
 
 #[cfg(target_os = "linux")]
 fn discover_bind_lan_ipv4s() -> Vec<Ipv4Addr> {
-    let Ok(out) = std::process::Command::new("ip")
+    let Ok(out) = crate::net_stack::std_ip_command()
         .args(["-4", "-o", "addr", "show"])
         .output()
     else {

@@ -3558,7 +3558,7 @@ async fn resolve_wan_iface_info(iface: &str) -> WanIfaceRuntime {
     if gateway.is_none()
         && let Ok(Ok(out)) = tokio::time::timeout(
             Duration::from_secs(2),
-            tokio::process::Command::new("ip")
+            crate::net_stack::tokio_ip_command()
                 .args(["-4", "route", "show", "default", "dev", &device])
                 .output(),
         )
@@ -3645,7 +3645,7 @@ async fn apply_wan_default_route_preference(
 ) -> bool {
     let current_routes = tokio::time::timeout(
         Duration::from_secs(2),
-        tokio::process::Command::new("ip")
+        crate::net_stack::tokio_ip_command()
             .args(["-4", "route", "show", "default"])
             .output(),
     )
@@ -3680,7 +3680,7 @@ async fn apply_wan_default_route_preference(
 
     let target_ok = tokio::time::timeout(
         Duration::from_secs(2),
-        tokio::process::Command::new("ip").args(&args).status(),
+        crate::net_stack::tokio_ip_command().args(&args).status(),
     )
     .await
     .is_ok_and(|r| r.is_ok_and(|s| s.success()));
@@ -3701,7 +3701,7 @@ async fn apply_wan_default_route_preference(
         if has_zero_metric {
             let _ = tokio::time::timeout(
                 Duration::from_secs(2),
-                tokio::process::Command::new("ip")
+                crate::net_stack::tokio_ip_command()
                     .args(["-4", "route", "del", "default", "dev", &other_rt.device])
                     .status(),
             )
@@ -3723,7 +3723,7 @@ async fn apply_wan_default_route_preference(
         deprio_args.push("200".to_string());
         let _ = tokio::time::timeout(
             Duration::from_secs(2),
-            tokio::process::Command::new("ip")
+            crate::net_stack::tokio_ip_command()
                 .args(&deprio_args)
                 .status(),
         )

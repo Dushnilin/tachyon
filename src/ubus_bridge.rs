@@ -11384,7 +11384,7 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let ip_out = std::process::Command::new("ip")
+        let ip_out = crate::net_stack::std_ip_command()
             .args(["-o", "addr", "show"])
             .output()
             .ok()
@@ -18759,7 +18759,7 @@ fn handle_fallback_system_ubus_sync(
                     .to_ascii_lowercase();
                 let up = oper == "up" || oper == "unknown";
                 let mut ipaddrs = Vec::new();
-                if let Ok(out) = std::process::Command::new("ip")
+                if let Ok(out) = crate::net_stack::std_ip_command()
                     .args(["-o", "-4", "addr", "show", "dev", &ifname])
                     .output()
                     && out.status.success()
@@ -18819,7 +18819,7 @@ fn handle_fallback_system_ubus_sync(
                     .to_ascii_lowercase();
                 let up = oper == "up" || oper == "unknown";
                 let mut v4_arr = Vec::new();
-                if let Ok(out) = std::process::Command::new("ip")
+                if let Ok(out) = crate::net_stack::std_ip_command()
                     .args(["-o", "-4", "addr", "show", "dev", &ifname])
                     .output()
                     && out.status.success()
@@ -18837,7 +18837,7 @@ fn handle_fallback_system_ubus_sync(
                     }
                 }
                 let mut v6_arr = Vec::new();
-                if let Ok(out) = std::process::Command::new("ip")
+                if let Ok(out) = crate::net_stack::std_ip_command()
                     .args(["-o", "-6", "addr", "show", "dev", &ifname])
                     .output()
                     && out.status.success()
