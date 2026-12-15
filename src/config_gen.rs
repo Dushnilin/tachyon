@@ -39367,35 +39367,39 @@ PersistentKeepalive = 25
             ]
         );
 
-        let mut store = RouterStoreData::empty_base();
-        store.servers.push(InboundServer {
-            id: "Tailscale".to_string(),
-            enabled: true,
-            protocol: "tailscale".to_string(),
-            routing_mode: "section".to_string(),
-            routing_section: "sec_proxy".to_string(),
-            tailscale_auth_key: "tskey-auth-test".to_string(),
-            tailscale_advertise_routes: vec![
-                "192.168.10.0/24".to_string(),
-                "192.168.1.0/24".to_string(),
-            ],
-            ..Default::default()
-        });
-        let cfg = compile_core_config_with_lan_env(&store, false, Some(("br-lan", &cidrs)), None)
-            .expect("compile tailscale config with downstream static route");
-        let rules = cfg["route"]["rules"].as_array().unwrap();
-        let lan_rule = rules
-            .iter()
-            .find(|r| r["outbound"] == "lan-direct-out")
-            .expect("lan-direct-out rule");
-        let rule_cidrs: Vec<&str> = lan_rule["ip_cidr"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        assert!(rule_cidrs.contains(&"192.168.10.0/24"));
-        assert!(rule_cidrs.contains(&"192.168.1.0/24"));
+        #[cfg(feature = "server-inbounds")]
+        {
+            let mut store = RouterStoreData::empty_base();
+            store.servers.push(InboundServer {
+                id: "Tailscale".to_string(),
+                enabled: true,
+                protocol: "tailscale".to_string(),
+                routing_mode: "section".to_string(),
+                routing_section: "sec_proxy".to_string(),
+                tailscale_auth_key: "tskey-auth-test".to_string(),
+                tailscale_advertise_routes: vec![
+                    "192.168.10.0/24".to_string(),
+                    "192.168.1.0/24".to_string(),
+                ],
+                ..Default::default()
+            });
+            let cfg =
+                compile_core_config_with_lan_env(&store, false, Some(("br-lan", &cidrs)), None)
+                    .expect("compile tailscale config with downstream static route");
+            let rules = cfg["route"]["rules"].as_array().unwrap();
+            let lan_rule = rules
+                .iter()
+                .find(|r| r["outbound"] == "lan-direct-out")
+                .expect("lan-direct-out rule");
+            let rule_cidrs: Vec<&str> = lan_rule["ip_cidr"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert!(rule_cidrs.contains(&"192.168.10.0/24"));
+            assert!(rule_cidrs.contains(&"192.168.1.0/24"));
+        }
     }
 
     #[test]
