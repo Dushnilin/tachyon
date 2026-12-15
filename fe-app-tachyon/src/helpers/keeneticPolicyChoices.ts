@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { attachSearchableCheckboxMultiSelect } from './searchableCheckboxMultiSelect';
 import { tr } from '../tachyon/helpers/i18n';
+import { getPlatformInfo } from '../tachyon/helpers/platformInfo';
 
 const KEENETIC_POLICIES_ENDPOINT = '/api/keenetic/policies';
 
@@ -151,6 +152,17 @@ export function createKeeneticPolicyDynamicListWidget(
   sectionId: string,
   cfgvalue: unknown,
 ): Promise<HTMLElement> {
+  const platformInfo = getPlatformInfo();
+  if (platformInfo && !platformInfo.is_keenetic) {
+    const hiddenNode = document.createElement('div');
+    hiddenNode.className = 'hide';
+    return Promise.resolve(hiddenNode);
+  }
+  if (typeof fetch !== 'function') {
+    const hiddenNode = document.createElement('div');
+    hiddenNode.className = 'hide';
+    return Promise.resolve(hiddenNode);
+  }
   return loadKeeneticPolicyChoices().then((normalized) => {
     if (normalized.error === 'not_keenetic') {
       const hiddenNode = document.createElement('div');

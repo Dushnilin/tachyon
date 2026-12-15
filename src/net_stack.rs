@@ -1882,6 +1882,72 @@ fn append_excluded_dns_redirects(
     }
 }
 
+fn store_has_enabled_discord_routing(store: &RouterStoreData) -> bool {
+    let is_discord_token = |raw: &str| {
+        let low = raw.trim().to_ascii_lowercase();
+        let canonical = crate::config_gen::resolve_tachyon_list_canonical_name(
+            low.trim_start_matches("trs-"),
+            crate::config_gen::is_low_ram_device(),
+        );
+        canonical == "discord"
+    };
+    let cond_map: HashMap<&str, &crate::store::TrafficCondition> = store
+        .conditions
+        .iter()
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+    let mut stack: Vec<&str> = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    for sec in store.sections.iter().filter(|s| s.enabled) {
+        let act = sec.action.trim().to_ascii_lowercase();
+        let ctype = sec.connection_type.trim().to_ascii_lowercase();
+        if matches!(
+            act.as_str(),
+            "direct" | "bypass" | "hosts" | "block" | "reject" | "dns"
+        ) || matches!(
+            ctype.as_str(),
+            "direct" | "bypass" | "hosts" | "block" | "reject" | "dns"
+        ) {
+            continue;
+        }
+        if sec.community_lists.iter().any(|l| is_discord_token(l))
+            || sec
+                .rule_set_with_subnets
+                .iter()
+                .any(|l| is_discord_token(l))
+        {
+            return true;
+        }
+        for cref in &sec.condition_refs {
+            stack.push(cref.as_str());
+        }
+    }
+    while let Some(cid) = stack.pop() {
+        if !visited.insert(cid) {
+            continue;
+        }
+        let Some(cond) = cond_map.get(cid) else {
+            continue;
+        };
+        if !cond.enabled {
+            continue;
+        }
+        if cond.community_lists.iter().any(|l| is_discord_token(l))
+            || cond
+                .rule_set_with_subnets
+                .iter()
+                .any(|l| is_discord_token(l))
+            || cond.rule_set.iter().any(|l| is_discord_token(l))
+        {
+            return true;
+        }
+        for child in &cond.children {
+            stack.push(child.as_str());
+        }
+    }
+    false
+}
+
 fn append_game_console_udp_returns(
     out: &mut String,
     store: &RouterStoreData,
@@ -3779,6 +3845,68 @@ fn compile_nftables_ruleset_full_with_opts(
         append_guest_zero_trust_chain(&mut out, store, need_localv6, ipv6_active, fakeip_v6, true);
     }
 
+    let emit_console_discord_voice_chain = store.settings.game_console_optimizer
+        && !store.settings.game_console_ips.is_empty()
+        && store_has_enabled_discord_routing(store);
+    if emit_console_discord_voice_chain {
+        let mut src_v4 = Vec::new();
+        let mut src_v6 = Vec::new();
+        let mut src_macs = Vec::new();
+        for raw_console in &store.settings.game_console_ips {
+            let tok = raw_console.trim();
+            if let Some((ip_part, prefix_part)) = tok.split_once('/') {
+                if let (Ok(_), Ok(p)) = (
+                    ip_part.parse::<std::net::Ipv4Addr>(),
+                    prefix_part.parse::<u8>(),
+                ) && p <= 32
+                {
+                    src_v4.push(tok.to_string());
+                } else if let (Ok(_), Ok(p)) = (
+                    ip_part.parse::<std::net::Ipv6Addr>(),
+                    prefix_part.parse::<u8>(),
+                ) && p <= 128
+                {
+                    src_v6.push(tok.to_string());
+                }
+            } else if tok.parse::<std::net::Ipv4Addr>().is_ok() {
+                src_v4.push(tok.to_string());
+            } else if tok.parse::<std::net::Ipv6Addr>().is_ok() {
+                src_v6.push(tok.to_string());
+            } else if let Some(lladdr) = crate::store::normalize_lladdr(tok) {
+                src_macs.push(lladdr);
+            }
+        }
+        let mut voice_v4: Vec<String> = crate::config_gen::DEFAULT_DISCORD_VOICE_SUBNETS_V4
+            .iter()
+            .chain(crate::config_gen::DISCORD_DEDICATED_SUBNETS.iter())
+            .map(|s| (*s).to_string())
+            .collect();
+        voice_v4.sort();
+        voice_v4.dedup();
+        let voice_ports = normalize_nft_port_tokens(
+            &crate::config_gen::DISCORD_VOICE_PORT_RANGES
+                .iter()
+                .map(|p| (*p).to_string())
+                .collect::<Vec<_>>(),
+        );
+        let console_discord_rule = SelectiveScopedRule {
+            src_v4,
+            src_v6,
+            src_macs,
+            dst_v4: voice_v4,
+            dst_v6: if ipv6_active {
+                vec![crate::config_gen::DISCORD_VOICE_SUBNET_V6.to_string()]
+            } else {
+                Vec::new()
+            },
+            l4_proto: "udp".to_string(),
+            ports: voice_ports,
+        };
+        let _ = writeln!(out, "    chain console_discord_voice_tproxy {{");
+        append_selective_scoped_nft_rules(&mut out, &console_discord_rule, ipv6_active);
+        let _ = writeln!(out, "    }}");
+    }
+
     let _ = writeln!(
         out,
         "    chain prerouting {{
@@ -3982,6 +4110,10 @@ fn compile_nftables_ruleset_full_with_opts(
             "        {fakeip_guard}ip6 daddr {{ {} }} return comment \"tachyon-direct-dst-bypass-v6\"",
             direct_dst_v6.join(", ")
         );
+    }
+
+    if emit_console_discord_voice_chain {
+        let _ = writeln!(out, "        jump console_discord_voice_tproxy");
     }
 
     append_game_console_udp_returns(&mut out, store, ipv6_active, fakeip_v4, fakeip_v6);
@@ -5007,6 +5139,57 @@ fn compile_tun_guard_ruleset_full_with_opts(
             );
         }
         let _ = writeln!(out, "    }}");
+
+        // In `ebpf` selective mode, eBPF TC maps match destination CIDRs, clients,
+        // and single-port overrides, while multi-port/CIDR+port-range rules (such as
+        // Discord voice UDP 50000-65535 on Cloudflare voice subnets or custom UDP/TCP
+        // port-scoped conditions) live in `targets.scoped_rules`. Intercept those
+        // unmarked LAN packets in prerouting so eBPF mode matches TProxy parity (#850).
+        if let Some(ref targets) = ebpf_selective_targets {
+            let scoped_for_nft: Vec<&SelectiveScopedRule> = targets
+                .scoped_rules
+                .iter()
+                .filter(|r| {
+                    !(r.src_v4.is_empty()
+                        && r.src_v6.is_empty()
+                        && r.src_macs.is_empty()
+                        && r.dst_v4.is_empty()
+                        && r.dst_v6.is_empty()
+                        && r.l4_proto == "tcp"
+                        && r.ports.len() == 2
+                        && r.ports[0] == "80"
+                        && r.ports[1] == "443")
+                })
+                .collect();
+            if !scoped_for_nft.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "    chain ebpf_selective_scoped_prerouting {{
+        type filter hook prerouting priority mangle; policy accept;
+        meta mark & {BYPASS_FWMARK} == {BYPASS_FWMARK} return
+        meta mark & {TPROXY_FWMARK} == {TPROXY_FWMARK} return
+        iifname \"lo\" return"
+                );
+                append_ifname_match_return(&mut out, "        ", "iifname", &bypass_ifaces);
+                append_source_iface_guard(&mut out, store);
+                append_client_exclusion_returns(&mut out, &store.settings.excluded_ips);
+                for mac in &bypass_macs {
+                    let _ = writeln!(out, "        ether saddr {mac} return");
+                }
+                let _ = writeln!(out, "        ip daddr @localv4 return");
+                if need_localv6 {
+                    let _ = writeln!(
+                        out,
+                        "        ip6 daddr != {fakeip_v6} ip6 daddr @localv6 return"
+                    );
+                }
+                append_p2p_port_bypass_returns(&mut out, store, ipv6_active, fakeip_v4, fakeip_v6);
+                for scoped in scoped_for_nft {
+                    append_selective_scoped_nft_rules(&mut out, scoped, ipv6_active);
+                }
+                let _ = writeln!(out, "    }}");
+            }
+        }
 
         let fptn_ips = crate::config_gen::extract_fptn_server_ips(store);
         let fptn_v4: Vec<String> = fptn_ips
@@ -16896,6 +17079,84 @@ firewall.cfg03.network='wan'
             !targets.dst_v4.iter().any(|d| d == "203.0.113.0/24"),
             "fail-closed policy condition must not emit dst CIDRs: {:?}",
             targets.dst_v4
+        );
+    }
+
+    #[test]
+    fn test_ebpf_selective_emits_discord_voice_scoped_prerouting_issue_850() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "ebpf".into();
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+        store.settings.enable_ipv6 = true;
+        store.settings.ipv6_mode = "on".into();
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_discord".into(),
+            enabled: true,
+            action: "proxy".into(),
+            connection_type: "proxy".into(),
+            community_lists: vec!["discord".into()],
+            community_subnets: true,
+            ..Default::default()
+        });
+
+        let guard = compile_tun_guard_ruleset_with_wan6(&store, true, &[])
+            .expect("ebpf guard ruleset");
+        assert!(
+            guard.contains("chain ebpf_selective_scoped_prerouting {"),
+            "ebpf selective mode must emit scoped prerouting chain for Discord voice UDP:\n{guard}"
+        );
+        assert!(
+            guard.contains("meta mark & 0x20000000 == 0x20000000 return"),
+            "already eBPF-marked packets must bypass scoped prerouting:\n{guard}"
+        );
+        assert!(
+            guard.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 5000-5020, 3478, 19294-19344, 50000-65535 } tproxy ip to 127.0.0.1:1602"),
+            "Discord voice UDP rule must be emitted in ebpf selective mode:\n{guard}"
+        );
+        assert!(
+            guard.contains("ip6 daddr { 2606:4700::/32 } udp dport { 5000-5020, 3478, 19294-19344, 50000-65535 } tproxy ip6 to [::1]:1602"),
+            "IPv6 Discord voice UDP rule must be emitted in ebpf selective mode:\n{guard}"
+        );
+    }
+
+    #[test]
+    fn test_tproxy_game_console_optimizer_keeps_discord_voice_proxied() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.fakeip_enabled = true;
+        store.settings.game_console_optimizer = true;
+        store.settings.game_console_ips = vec!["192.168.1.55".into()];
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_discord".into(),
+            enabled: true,
+            action: "proxy".into(),
+            connection_type: "proxy".into(),
+            community_lists: vec!["discord".into()],
+            community_subnets: true,
+            ..Default::default()
+        });
+
+        let nft = compile_nftables_ruleset_with_wan6(&store, false, &[]);
+        assert!(
+            nft.contains("chain console_discord_voice_tproxy {"),
+            "expected dedicated console Discord voice chain:\n{nft}"
+        );
+        assert!(
+            nft.contains("ip saddr { 192.168.1.55 } ip daddr { 104.16.0.0/12, 162.158.0.0/15, 162.159.128.0/20, 172.64.0.0/13 } udp dport { 5000-5020, 3478, 19294-19344, 50000-65535 } tproxy ip to 127.0.0.1:1602"),
+            "expected console-scoped Discord voice tproxy rule:\n{nft}"
+        );
+        let pre_start = nft.find("chain prerouting {").expect("prerouting");
+        let pre = &nft[pre_start..];
+        let discord_pos = pre
+            .find("jump console_discord_voice_tproxy")
+            .expect("jump console_discord_voice_tproxy");
+        let console_pos = pre
+            .find("ip saddr 192.168.1.55 ip daddr != 198.18.0.0/15 meta l4proto udp return comment \"tachyon-game-console-udp\"")
+            .expect("console udp bypass rule");
+        assert!(
+            discord_pos < console_pos,
+            "Discord voice UDP jump must precede game console UDP direct bypass:\n{pre}"
         );
     }
 }

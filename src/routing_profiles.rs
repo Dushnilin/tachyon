@@ -39,6 +39,19 @@ pub struct Mwan3Status {
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct WhitelistProbeProfileState {
+    pub active: bool,
+    pub activate_streak: u32,
+    pub recover_streak: u32,
+    pub baseline_ok: Option<bool>,
+    pub restricted_ok_count: usize,
+    pub restricted_total: usize,
+    pub tunnel_ok: Option<bool>,
+    pub status: String,
+    pub checked_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct ActiveUplinkContext {
     pub active_iface: String,
     pub active_device: String,
@@ -46,6 +59,8 @@ pub struct ActiveUplinkContext {
     pub is_on_backup: bool,
     pub source: String,
     pub mwan3: Mwan3Status,
+    #[serde(default)]
+    pub whitelist_probe_active_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -56,6 +71,7 @@ struct ProfileSwitchRuntimeState {
     mwan3_event_iface: String,
     mwan3_event_action: String,
     mwan3_event_at: Option<Instant>,
+    whitelist_probes: HashMap<String, WhitelistProbeProfileState>,
 }
 
 static PROFILE_RUNTIME: LazyLock<Mutex<ProfileSwitchRuntimeState>> =
@@ -479,6 +495,292 @@ pub fn resolve_active_uplink_context(settings: &GlobalSettings) -> ActiveUplinkC
         is_on_backup,
         source,
         mwan3,
+        whitelist_probe_active_ids: active_whitelist_probe_ids(),
+    }
+}
+
+pub fn active_whitelist_probe_ids() -> Vec<String> {
+    PROFILE_RUNTIME
+        .lock()
+        .map(|g| {
+            g.whitelist_probes
+                .iter()
+                .filter(|(_, st)| st.active)
+                .map(|(id, _)| id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn snapshot_whitelist_probe_states() -> HashMap<String, WhitelistProbeProfileState> {
+    PROFILE_RUNTIME
+        .lock()
+        .map(|g| g.whitelist_probes.clone())
+        .unwrap_or_default()
+}
+
+/// Parse a user-provided control target (`ip:port`, `[ipv6]:port`, `host:port`,
+/// `https://host/path`, `http://host/path`, or bare host/IP) into `host:port` for direct TCP probe.
+pub fn normalize_probe_target_host_port(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (default_port, rest) = if let Some(after) = trimmed.strip_prefix("https://") {
+        (443u16, after)
+    } else if let Some(after) = trimmed.strip_prefix("http://") {
+        (80u16, after)
+    } else {
+        (443u16, trimmed)
+    };
+    let authority = rest.split(['/', '?', '#']).next()?.trim();
+    if authority.is_empty() {
+        return None;
+    }
+    if authority.parse::<std::net::SocketAddr>().is_ok() {
+        return Some(authority.to_string());
+    }
+    if let Ok(ip) = authority.parse::<std::net::IpAddr>() {
+        return Some(match ip {
+            std::net::IpAddr::V4(v4) => format!("{v4}:{default_port}"),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]:{default_port}"),
+        });
+    }
+    if authority.starts_with('[') {
+        if authority.contains("]:") {
+            return Some(authority.to_string());
+        }
+        if authority.ends_with(']') {
+            return Some(format!("{authority}:{default_port}"));
+        }
+        return None;
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':')
+        && !host.is_empty()
+        && port_str.parse::<u16>().is_ok()
+    {
+        return Some(format!("{host}:{port_str}"));
+    }
+    Some(format!("{authority}:{default_port}"))
+}
+
+/// Pure state transition for single-WAN whitelist detection (#849).
+///
+/// - If baseline targets fail (`!baseline_ok`), WAN itself looks down -> uncertain state,
+///   never auto-activates whitelist mode.
+/// - If baseline responds and ALL independent restricted targets fail -> increment activation
+///   streak; activate once `activate_threshold` consecutive checks confirm (and tunnel is OK
+///   when `check_tunnel` is enabled).
+/// - If baseline responds and at least one restricted target responds -> normal access;
+///   increment recovery streak and return to primary profile after `recover_threshold` checks.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_whitelist_probe_step(
+    state: &mut WhitelistProbeProfileState,
+    baseline_ok: bool,
+    restricted_ok_count: usize,
+    restricted_total: usize,
+    tunnel_ok: Option<bool>,
+    activate_threshold: u32,
+    recover_threshold: u32,
+    check_tunnel: bool,
+    now: i64,
+) -> bool {
+    let act_req = activate_threshold.max(1);
+    let rec_req = recover_threshold.max(1);
+    let prev_active = state.active;
+    state.baseline_ok = Some(baseline_ok);
+    state.restricted_ok_count = restricted_ok_count;
+    state.restricted_total = restricted_total;
+    state.tunnel_ok = tunnel_ok;
+    state.checked_at = now;
+
+    if !baseline_ok || restricted_total == 0 {
+        state.activate_streak = 0;
+        state.recover_streak = 0;
+        state.status = "wan_down_uncertain".to_string();
+        return false;
+    }
+
+    if restricted_ok_count == 0 {
+        state.recover_streak = 0;
+        state.activate_streak = state.activate_streak.saturating_add(1);
+        if !state.active {
+            if state.activate_streak >= act_req {
+                if !check_tunnel || tunnel_ok == Some(true) {
+                    state.active = true;
+                    state.status = "active".to_string();
+                } else {
+                    state.status = "tunnel_unavailable".to_string();
+                }
+            } else {
+                state.status = "suspect".to_string();
+            }
+        } else {
+            state.status = "active".to_string();
+        }
+    } else {
+        state.activate_streak = 0;
+        state.recover_streak = state.recover_streak.saturating_add(1);
+        if state.active {
+            if state.recover_streak >= rec_req {
+                state.active = false;
+                state.status = "normal".to_string();
+            } else {
+                state.status = "recovering".to_string();
+            }
+        } else {
+            state.status = "normal".to_string();
+        }
+    }
+
+    state.active != prev_active
+}
+
+async fn probe_single_direct_target(target: String, timeout: Duration) -> bool {
+    let Some(host_port) = normalize_probe_target_host_port(&target) else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(timeout, crate::net_stack::connect_tcp_bypass_host(&host_port)).await,
+        Ok(Ok(_))
+    )
+}
+
+async fn probe_direct_target_group(targets: &[String], timeout: Duration) -> (usize, usize) {
+    let normalized: Vec<String> = targets
+        .iter()
+        .filter_map(|t| normalize_probe_target_host_port(t))
+        .take(8)
+        .collect();
+    let total = normalized.len();
+    if total == 0 {
+        return (0, 0);
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for t in normalized {
+        set.spawn(probe_single_direct_target(t, timeout));
+    }
+    let mut ok_count = 0usize;
+    while let Some(res) = set.join_next().await {
+        if matches!(res, Ok(true)) {
+            ok_count += 1;
+        }
+    }
+    (ok_count, total)
+}
+
+async fn probe_profile_tunnel_health(
+    core: &CoreManager,
+    store: &RouterStoreData,
+    prof: &RoutingProfile,
+    timeout: Duration,
+) -> bool {
+    let core_running = { core.state.live.read().await.core_running };
+    if !core_running {
+        return false;
+    }
+    let target_sec_id = if !prof.default_tunnel_section.trim().is_empty() {
+        prof.default_tunnel_section.trim().to_string()
+    } else {
+        store
+            .sections
+            .iter()
+            .find(|s| {
+                s.enabled
+                    && !matches!(
+                        s.action.trim().to_ascii_lowercase().as_str(),
+                        "direct" | "bypass" | "hosts" | "block" | "reject" | "dns"
+                    )
+            })
+            .map(|s| s.id.clone())
+            .unwrap_or_default()
+    };
+    if target_sec_id.is_empty() {
+        return false;
+    }
+    let candidates = [
+        format!("sel-{target_sec_id}"),
+        format!("{target_sec_id}-out"),
+        target_sec_id,
+    ];
+    let timeout_ms = timeout.as_millis().clamp(1000, 10_000);
+    for tag in candidates {
+        let encoded = crate::store::url_encode_component(&tag);
+        let path = format!(
+            "/proxies/{encoded}/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout={timeout_ms}"
+        );
+        if let Ok(val) = core.clash_request("GET", &path, None).await
+            && val.get("delay").and_then(Value::as_u64).is_some_and(|d| d > 0)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+async fn run_whitelist_probes_if_due(
+    core: &CoreManager,
+    store: &RouterStoreData,
+    now: i64,
+    force: bool,
+) {
+    if store.settings.routing_profile_mode.eq_ignore_ascii_case("manual") {
+        return;
+    }
+    let profiles = normalize_routing_profiles(store.settings.routing_profiles.clone());
+    let probe_profiles: Vec<RoutingProfile> = profiles
+        .into_iter()
+        .filter(|p| p.enabled && p.trigger_mode == "whitelist_probe")
+        .collect();
+
+    if let Ok(mut g) = PROFILE_RUNTIME.lock() {
+        let valid_ids: HashSet<String> = probe_profiles.iter().map(|p| p.id.clone()).collect();
+        g.whitelist_probes.retain(|id, _| valid_ids.contains(id));
+    }
+
+    for prof in probe_profiles {
+        let prev = PROFILE_RUNTIME
+            .lock()
+            .ok()
+            .and_then(|g| g.whitelist_probes.get(&prof.id).cloned())
+            .unwrap_or_default();
+        if !force
+            && prev.checked_at > 0
+            && now.saturating_sub(prev.checked_at) < i64::from(prof.probe_interval_secs)
+        {
+            continue;
+        }
+        let timeout = Duration::from_millis(u64::from(prof.probe_timeout_ms));
+        let ((base_ok_cnt, base_tot), (rest_ok_cnt, rest_tot)) = tokio::join!(
+            probe_direct_target_group(&prof.probe_baseline_targets, timeout),
+            probe_direct_target_group(&prof.probe_restricted_targets, timeout),
+        );
+        let baseline_ok = base_tot > 0 && base_ok_cnt > 0;
+        let would_activate = !prev.active
+            && baseline_ok
+            && rest_tot > 0
+            && rest_ok_cnt == 0
+            && prev.activate_streak.saturating_add(1) >= prof.probe_activate_count.max(1);
+        let tunnel_ok = if prof.probe_check_tunnel && would_activate {
+            Some(probe_profile_tunnel_health(core, store, &prof, timeout).await)
+        } else {
+            prev.tunnel_ok
+        };
+        let mut next = prev;
+        evaluate_whitelist_probe_step(
+            &mut next,
+            baseline_ok,
+            rest_ok_cnt,
+            rest_tot,
+            tunnel_ok,
+            prof.probe_activate_count,
+            prof.probe_recover_count,
+            prof.probe_check_tunnel,
+            now,
+        );
+        if let Ok(mut g) = PROFILE_RUNTIME.lock() {
+            g.whitelist_probes.insert(prof.id.clone(), next);
+        }
     }
 }
 
@@ -535,6 +837,14 @@ pub fn select_auto_profile(
                 if let Some(iface) = matched {
                     return (prof.id.clone(), format!("{}: {}", ctx.source, iface));
                 }
+            }
+            "whitelist_probe"
+                if ctx
+                    .whitelist_probe_active_ids
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(&prof.id)) =>
+            {
+                return (prof.id.clone(), format!("whitelist_probe: {}", prof.id));
             }
             _ => {}
         }
@@ -807,9 +1117,13 @@ pub async fn evaluate_and_apply_auto_profile(
     if let (Some(act), Some(iface)) = (event_action, event_iface) {
         record_mwan3_event_hint(act, iface);
     }
-    let settings = { core.state.data.read().await.settings.clone() };
-    let ctx = resolve_active_uplink_context(&settings);
-    let (target_slug, computed_reason) = select_auto_profile(&settings, &ctx);
+    let store_snap = { core.state.data.read().await.clone() };
+    let now = crate::store::unix_now_secs();
+    let force_probe = trigger_reason == "manual_probe";
+    run_whitelist_probes_if_due(core, &store_snap, now, force_probe).await;
+    let settings = &store_snap.settings;
+    let ctx = resolve_active_uplink_context(settings);
+    let (target_slug, computed_reason) = select_auto_profile(settings, &ctx);
     let active_now = effective_slug_for_store(&settings.active_routing_profile);
     if target_slug == active_now {
         if let Ok(mut g) = PROFILE_RUNTIME.lock() {
@@ -876,6 +1190,7 @@ pub async fn build_routing_profiles_overview(core: &CoreManager) -> Value {
         "reason": reason,
         "effective_routing_strategy": effective_routing_strategy(&d),
         "profiles": profiles,
+        "whitelist_probe_states": snapshot_whitelist_probe_states(),
         "uplink": uplink,
         "mwan3": uplink.mwan3,
         "sections": sections,
@@ -1034,5 +1349,102 @@ config member 'wanb_m2_w1'
         let (slug, reason) = select_auto_profile(&settings, &ctx_primary);
         assert_eq!(slug, "backup");
         assert_eq!(reason, "manual");
+    }
+
+    #[test]
+    fn test_normalize_probe_target_host_port_formats() {
+        assert_eq!(
+            normalize_probe_target_host_port("1.1.1.1:443").as_deref(),
+            Some("1.1.1.1:443")
+        );
+        assert_eq!(
+            normalize_probe_target_host_port("8.8.8.8").as_deref(),
+            Some("8.8.8.8:443")
+        );
+        assert_eq!(
+            normalize_probe_target_host_port("https://vk.com/feed?a=1").as_deref(),
+            Some("vk.com:443")
+        );
+        assert_eq!(
+            normalize_probe_target_host_port("http://example.org/test").as_deref(),
+            Some("example.org:80")
+        );
+        assert_eq!(
+            normalize_probe_target_host_port("2606:4700:4700::1111").as_deref(),
+            Some("[2606:4700:4700::1111]:443")
+        );
+        assert_eq!(normalize_probe_target_host_port("   "), None);
+    }
+
+    #[test]
+    fn test_whitelist_probe_hysteresis_wan_down_uncertain_tunnel_gate_and_recovery_issue_849() {
+        let mut st = WhitelistProbeProfileState::default();
+
+        // Both groups fail -> WAN down / uncertain; must NOT activate or increment streak.
+        assert!(!evaluate_whitelist_probe_step(&mut st, false, 0, 3, None, 3, 2, true, 10));
+        assert!(!st.active);
+        assert_eq!(st.status, "wan_down_uncertain");
+        assert_eq!(st.activate_streak, 0);
+
+        // Baseline OK, all 3 restricted fail -> streak 1, 2 (suspect), 3 with dead tunnel -> blocked.
+        assert!(!evaluate_whitelist_probe_step(&mut st, true, 0, 3, None, 3, 2, true, 40));
+        assert_eq!(st.status, "suspect");
+        assert_eq!(st.activate_streak, 1);
+
+        assert!(!evaluate_whitelist_probe_step(&mut st, true, 0, 3, None, 3, 2, true, 70));
+        assert_eq!(st.status, "suspect");
+        assert_eq!(st.activate_streak, 2);
+
+        // 3rd consecutive detection, but tunnel check failed -> do NOT activate.
+        assert!(!evaluate_whitelist_probe_step(&mut st, true, 0, 3, Some(false), 3, 2, true, 100));
+        assert!(!st.active);
+        assert_eq!(st.status, "tunnel_unavailable");
+
+        // Next check with healthy tunnel -> activates!
+        assert!(evaluate_whitelist_probe_step(&mut st, true, 0, 3, Some(true), 3, 2, true, 130));
+        assert!(st.active);
+        assert_eq!(st.status, "active");
+
+        // Single normal check -> recovering (needs recover_threshold = 2).
+        assert!(!evaluate_whitelist_probe_step(&mut st, true, 2, 3, None, 3, 2, true, 160));
+        assert!(st.active);
+        assert_eq!(st.status, "recovering");
+        assert_eq!(st.recover_streak, 1);
+
+        // Second consecutive normal check -> returns to normal!
+        assert!(evaluate_whitelist_probe_step(&mut st, true, 3, 3, None, 3, 2, true, 190));
+        assert!(!st.active);
+        assert_eq!(st.status, "normal");
+
+        // Verify select_auto_profile routes to whitelist_probe when active and back to rule otherwise.
+        let settings = GlobalSettings {
+            routing_profiles: vec![RoutingProfile {
+                id: "whitelist".to_string(),
+                name: "Белые списки".to_string(),
+                enabled: true,
+                trigger_mode: "whitelist_probe".to_string(),
+                routing_strategy_override: "full_tunnel".to_string(),
+                priority: 200,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let ctx_normal = ActiveUplinkContext {
+            active_iface: "usb0".to_string(),
+            source: "route".to_string(),
+            whitelist_probe_active_ids: Vec::new(),
+            ..Default::default()
+        };
+        assert_eq!(select_auto_profile(&settings, &ctx_normal).0, "rule");
+
+        let ctx_wl = ActiveUplinkContext {
+            active_iface: "usb0".to_string(),
+            source: "route".to_string(),
+            whitelist_probe_active_ids: vec!["whitelist".to_string()],
+            ..Default::default()
+        };
+        let (picked, reason) = select_auto_profile(&settings, &ctx_wl);
+        assert_eq!(picked, "whitelist");
+        assert_eq!(reason, "whitelist_probe: whitelist");
     }
 }

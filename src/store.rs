@@ -1462,6 +1462,34 @@ pub fn normalize_profile_slug(raw: &str) -> Option<String> {
     Some(clipped)
 }
 
+fn default_probe_interval_secs() -> u32 {
+    30
+}
+
+fn default_probe_timeout_ms() -> u32 {
+    3000
+}
+
+fn default_probe_threshold() -> u32 {
+    3
+}
+
+pub fn default_whitelist_baseline_targets() -> Vec<String> {
+    vec![
+        "77.88.8.8:443".to_string(),
+        "vk.com:443".to_string(),
+        "yandex.ru:443".to_string(),
+    ]
+}
+
+pub fn default_whitelist_restricted_targets() -> Vec<String> {
+    vec![
+        "1.1.1.1:443".to_string(),
+        "8.8.8.8:443".to_string(),
+        "9.9.9.9:443".to_string(),
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoutingProfile {
     #[serde(default)]
@@ -1482,6 +1510,20 @@ pub struct RoutingProfile {
     pub kick_connections: String,
     #[serde(default = "default_routing_profile_priority")]
     pub priority: i32,
+    #[serde(default)]
+    pub probe_baseline_targets: Vec<String>,
+    #[serde(default)]
+    pub probe_restricted_targets: Vec<String>,
+    #[serde(default = "default_probe_interval_secs")]
+    pub probe_interval_secs: u32,
+    #[serde(default = "default_probe_timeout_ms")]
+    pub probe_timeout_ms: u32,
+    #[serde(default = "default_probe_threshold")]
+    pub probe_activate_count: u32,
+    #[serde(default = "default_probe_threshold")]
+    pub probe_recover_count: u32,
+    #[serde(default = "default_true")]
+    pub probe_check_tunnel: bool,
 }
 
 impl Default for RoutingProfile {
@@ -1496,6 +1538,13 @@ impl Default for RoutingProfile {
             default_tunnel_section: String::new(),
             kick_connections: default_kick_connections(),
             priority: default_routing_profile_priority(),
+            probe_baseline_targets: Vec::new(),
+            probe_restricted_targets: Vec::new(),
+            probe_interval_secs: default_probe_interval_secs(),
+            probe_timeout_ms: default_probe_timeout_ms(),
+            probe_activate_count: default_probe_threshold(),
+            probe_recover_count: default_probe_threshold(),
+            probe_check_tunnel: true,
         }
     }
 }
@@ -1554,7 +1603,48 @@ pub fn normalize_routing_profiles(items: Vec<RoutingProfile>) -> Vec<RoutingProf
             "wan_backup" | "backup" => "wan_backup".to_string(),
             "wan_primary" | "primary" => "wan_primary".to_string(),
             "wan_iface" | "iface" | "mwan3" => "wan_iface".to_string(),
+            "whitelist_probe" | "whitelist" | "probe" => "whitelist_probe".to_string(),
             _ => "manual".to_string(),
+        };
+        let clean_target_list = |items: Vec<String>| -> Vec<String> {
+            let mut res = Vec::new();
+            for raw in items {
+                let t = raw.trim();
+                if !t.is_empty() && !res.iter().any(|x: &String| x.eq_ignore_ascii_case(t)) {
+                    res.push(t.to_string());
+                }
+            }
+            res
+        };
+        item.probe_baseline_targets = clean_target_list(item.probe_baseline_targets);
+        item.probe_restricted_targets = clean_target_list(item.probe_restricted_targets);
+        if item.trigger_mode == "whitelist_probe" {
+            if item.probe_baseline_targets.is_empty() {
+                item.probe_baseline_targets = default_whitelist_baseline_targets();
+            }
+            if item.probe_restricted_targets.is_empty() {
+                item.probe_restricted_targets = default_whitelist_restricted_targets();
+            }
+        }
+        item.probe_interval_secs = if item.probe_interval_secs == 0 {
+            default_probe_interval_secs()
+        } else {
+            item.probe_interval_secs.clamp(10, 600)
+        };
+        item.probe_timeout_ms = if item.probe_timeout_ms == 0 {
+            default_probe_timeout_ms()
+        } else {
+            item.probe_timeout_ms.clamp(500, 15_000)
+        };
+        item.probe_activate_count = if item.probe_activate_count == 0 {
+            default_probe_threshold()
+        } else {
+            item.probe_activate_count.clamp(1, 20)
+        };
+        item.probe_recover_count = if item.probe_recover_count == 0 {
+            default_probe_threshold()
+        } else {
+            item.probe_recover_count.clamp(1, 20)
         };
         let mut clean_ifaces = Vec::new();
         for iface in item.trigger_ifaces {

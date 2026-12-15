@@ -32218,6 +32218,82 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
 
     match srv.protocol.as_str() {
         "vless" => {
+            let tr_type = if srv.transport.is_empty() {
+                "tcp"
+            } else {
+                srv.transport.as_str()
+            };
+            let tr_lc = tr_type.to_ascii_lowercase();
+            let effective_host = {
+                let direct = srv.transport_host.trim();
+                if !direct.is_empty() {
+                    Some(direct)
+                } else {
+                    srv.transport_hosts
+                        .iter()
+                        .map(|h| h.trim())
+                        .find(|h| !h.is_empty())
+                }
+            };
+            let mut transport_q = String::new();
+            match tr_lc.as_str() {
+                "xhttp" | "splithttp" => {
+                    let path = if srv.transport_path.trim().is_empty() {
+                        "/"
+                    } else {
+                        srv.transport_path.trim()
+                    };
+                    let mode = if srv.transport_xhttp_mode.trim().is_empty() {
+                        "auto"
+                    } else {
+                        srv.transport_xhttp_mode.trim()
+                    };
+                    transport_q.push_str(&format!(
+                        "&path={}&mode={}",
+                        url_encode_component(path),
+                        url_encode_component(mode)
+                    ));
+                    if let Some(h) = effective_host {
+                        transport_q.push_str(&format!("&host={}", url_encode_component(h)));
+                    }
+                }
+                "ws" | "httpupgrade" | "http" | "h2" => {
+                    if !srv.transport_path.trim().is_empty() {
+                        transport_q.push_str(&format!(
+                            "&path={}",
+                            url_encode_component(srv.transport_path.trim())
+                        ));
+                    }
+                    if let Some(h) = effective_host {
+                        transport_q.push_str(&format!("&host={}", url_encode_component(h)));
+                    }
+                }
+                "grpc" => {
+                    if !srv.transport_service_name.trim().is_empty() {
+                        transport_q.push_str(&format!(
+                            "&serviceName={}",
+                            url_encode_component(srv.transport_service_name.trim())
+                        ));
+                    }
+                }
+                "kcp" | "mkcp" => {
+                    if !srv.kcp_header_type.trim().is_empty()
+                        && !srv.kcp_header_type.eq_ignore_ascii_case("none")
+                    {
+                        transport_q.push_str(&format!(
+                            "&headerType={}",
+                            url_encode_component(srv.kcp_header_type.trim())
+                        ));
+                    }
+                    if !srv.kcp_seed.trim().is_empty() {
+                        transport_q.push_str(&format!(
+                            "&seed={}",
+                            url_encode_component(srv.kcp_seed.trim())
+                        ));
+                    }
+                }
+                _ => {}
+            }
             if srv.security == "reality" {
                 let flow_q = if srv.vless_flow.is_empty() || srv.vless_flow == "none" {
                     String::new()
@@ -32225,7 +32301,7 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
                     format!("&flow={}", srv.vless_flow)
                 };
                 format!(
-                    "vless://{}@{host}:{port}?encryption=none&security=reality&sni={sni}&fp={}&pbk={}&sid={}{flow_q}&type={}#{label}",
+                    "vless://{}@{host}:{port}?encryption=none&security=reality&sni={sni}&fp={}&pbk={}&sid={}{flow_q}&type={tr_type}{transport_q}#{label}",
                     srv.server_uuid,
                     if srv.client_fingerprint.is_empty() {
                         "chrome"
@@ -32238,49 +32314,36 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
                         .map(str::trim)
                         .find(|s| !s.is_empty())
                         .unwrap_or(""),
-                    if srv.transport.is_empty() {
-                        "tcp"
-                    } else {
-                        &srv.transport
-                    }
                 )
             } else {
-                let tr_type = if srv.transport.is_empty() {
-                    "tcp"
-                } else {
-                    srv.transport.as_str()
-                };
-                let tr_lc = tr_type.to_ascii_lowercase();
                 let sec = if matches!(tr_lc.as_str(), "kcp" | "mkcp") && !server_requires_tls(srv) {
                     "none"
                 } else {
                     "tls"
                 };
-                let mut extra_q = String::new();
-                if matches!(tr_lc.as_str(), "kcp" | "mkcp") {
-                    if !srv.kcp_header_type.trim().is_empty()
-                        && !srv.kcp_header_type.eq_ignore_ascii_case("none")
-                    {
-                        extra_q.push_str(&format!(
-                            "&headerType={}",
-                            url_encode_component(srv.kcp_header_type.trim())
-                        ));
+                let alpn_q = if sec == "tls" && !srv.tls_alpn.is_empty() {
+                    let clean_alpn: Vec<&str> = srv
+                        .tls_alpn
+                        .iter()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if clean_alpn.is_empty() {
+                        String::new()
+                    } else {
+                        format!("&alpn={}", url_encode_component(&clean_alpn.join(",")))
                     }
-                    if !srv.kcp_seed.trim().is_empty() {
-                        extra_q.push_str(&format!(
-                            "&seed={}",
-                            url_encode_component(srv.kcp_seed.trim())
-                        ));
-                    }
-                }
+                } else {
+                    String::new()
+                };
                 if sec == "none" {
                     format!(
-                        "vless://{}@{host}:{port}?encryption=none&security=none&type={tr_type}{extra_q}#{label}",
+                        "vless://{}@{host}:{port}?encryption=none&security=none&type={tr_type}{transport_q}#{label}",
                         srv.server_uuid
                     )
                 } else {
                     format!(
-                        "vless://{}@{host}:{port}?encryption=none&security=tls&sni={sni}&insecure=1&type={tr_type}{extra_q}#{label}",
+                        "vless://{}@{host}:{port}?encryption=none&security=tls&sni={sni}&insecure=1{alpn_q}&type={tr_type}{transport_q}#{label}",
                         srv.server_uuid
                     )
                 }
@@ -50815,5 +50878,100 @@ proxies:
             }),
             "fully_routed_ips rule must retain its own source_ip_cidr"
         );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_vless_xhttp_inbound_host_string_and_share_uri_issue_846() {
+        let mut srv_full = InboundServer {
+            id: "srv_xhttp_full".into(),
+            enabled: true,
+            label: "XHTTP-Full".into(),
+            protocol: "vless".into(),
+            listen_port: 8452,
+            public_host: "edge.example.com".into(),
+            security: "tls".into(),
+            tls_server_name: "edge.example.com".into(),
+            tls_alpn: vec!["h2".into(), "http/1.1".into()],
+            server_uuid: "11111111-2222-4333-8444-555555555555".into(),
+            transport: "xhttp".into(),
+            transport_path: "/api/xhttp path".into(),
+            transport_host: "cdn.example.com".into(),
+            transport_xhttp_mode: "auto".into(),
+            ..Default::default()
+        };
+
+        // 1. Core inbound must emit `transport.host` as string (never array) for XHTTP.
+        let inbounds = build_inbound_servers(&srv_full);
+        assert_eq!(inbounds.len(), 1);
+        let tr = &inbounds[0]["transport"];
+        assert_eq!(tr["type"], json!("xhttp"));
+        assert_eq!(tr["host"], json!("cdn.example.com"));
+        assert!(tr["host"].is_string(), "xhttp transport.host must be string: {tr}");
+        assert_eq!(tr["path"], json!("/api/xhttp path"));
+        assert_eq!(tr["mode"], json!("auto"));
+        assert_eq!(inbounds[0]["tls"]["alpn"], json!(["h2", "http/1.1"]));
+
+        // 2. Share URI must contain encoded path, mode, host, and alpn.
+        let uri_full = build_server_share_uri(&srv_full, None);
+        assert!(uri_full.contains("type=xhttp"), "uri={uri_full}");
+        assert!(uri_full.contains("path=%2Fapi%2Fxhttp%20path"), "uri={uri_full}");
+        assert!(uri_full.contains("mode=auto"), "uri={uri_full}");
+        assert!(uri_full.contains("host=cdn.example.com"), "uri={uri_full}");
+        assert!(uri_full.contains("alpn=h2%2Chttp%2F1.1"), "uri={uri_full}");
+
+        let parsed = parse_proxy_uri(&uri_full, 0).expect("xhttp share URI must parse back");
+        assert_eq!(parsed.outbound_json["transport"]["type"], json!("xhttp"));
+        assert_eq!(parsed.outbound_json["transport"]["path"], json!("/api/xhttp path"));
+        assert_eq!(parsed.outbound_json["transport"]["mode"], json!("auto"));
+        assert_eq!(parsed.outbound_json["transport"]["host"], json!("cdn.example.com"));
+
+        // 3. Empty host & empty path -> omit host, emit default path=%2F and mode=auto.
+        let srv_empty = InboundServer {
+            id: "srv_xhttp_empty".into(),
+            enabled: true,
+            label: "XHTTP-Empty".into(),
+            protocol: "vless".into(),
+            listen_port: 8453,
+            public_host: "edge.example.com".into(),
+            security: "tls".into(),
+            tls_server_name: "edge.example.com".into(),
+            server_uuid: "22222222-2222-4333-8444-555555555555".into(),
+            transport: "xhttp".into(),
+            transport_path: String::new(),
+            transport_host: String::new(),
+            transport_hosts: Vec::new(),
+            transport_xhttp_mode: String::new(),
+            ..Default::default()
+        };
+        let inbounds_empty = build_inbound_servers(&srv_empty);
+        assert_eq!(inbounds_empty[0]["transport"]["path"], json!("/"));
+        assert!(inbounds_empty[0]["transport"].get("host").is_none());
+        let uri_empty = build_server_share_uri(&srv_empty, None);
+        assert!(uri_empty.contains("type=xhttp"), "uri={uri_empty}");
+        assert!(uri_empty.contains("path=%2F"), "uri={uri_empty}");
+        assert!(uri_empty.contains("mode=auto"), "uri={uri_empty}");
+        assert!(!uri_empty.contains("&host="), "empty host must be omitted: {uri_empty}");
+
+        // 4. VLESS REALITY + XHTTP also includes path, mode, host.
+        srv_full.security = "reality".into();
+        srv_full.reality_public_key = "PUBKEY_TEST".into();
+        srv_full.reality_short_id = "abcd".into();
+        srv_full.transport_xhttp_mode = "packet-up".into();
+        let uri_reality = build_server_share_uri(&srv_full, None);
+        assert!(uri_reality.contains("security=reality"), "uri={uri_reality}");
+        assert!(uri_reality.contains("type=xhttp"), "uri={uri_reality}");
+        assert!(uri_reality.contains("path=%2Fapi%2Fxhttp%20path"), "uri={uri_reality}");
+        assert!(uri_reality.contains("mode=packet-up"), "uri={uri_reality}");
+        assert!(uri_reality.contains("host=cdn.example.com"), "uri={uri_reality}");
+
+        // 5. Router subscription payload carries the same XHTTP URI parameters.
+        let mut store = RouterStoreData::empty_base();
+        store.servers = vec![srv_empty];
+        let sub_b64 = build_router_subscription_payload(&store, Some("edge.example.com"), "base64");
+        let decoded = String::from_utf8(B64_STD.decode(sub_b64.trim()).expect("b64")).unwrap();
+        assert!(decoded.contains("type=xhttp"), "sub={decoded}");
+        assert!(decoded.contains("path=%2F"), "sub={decoded}");
+        assert!(decoded.contains("mode=auto"), "sub={decoded}");
     }
 }

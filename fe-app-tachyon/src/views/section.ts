@@ -19918,8 +19918,30 @@ function createSectionContent(section) {
 
   let cachedRoutingProfilesOverview = null;
   let routingProfilesFetchPromise = null;
-  const loadRoutingProfilesForSectionUi = () => {
-    if (cachedRoutingProfilesOverview) {
+  const syncRoutingProfileClashChoices = (data) => {
+    if (!data || !Array.isArray(data.profiles)) return;
+    for (const p of data.profiles) {
+      if (p?.id) {
+        clashModesOption.value(p.id, p.name ? `${p.name} (${p.id})` : p.id);
+      }
+    }
+  };
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function'
+  ) {
+    window.addEventListener('tachyon:routing-profiles-changed', (ev: any) => {
+      const detail = ev?.detail;
+      if (detail && Array.isArray(detail.profiles)) {
+        cachedRoutingProfilesOverview = detail;
+        syncRoutingProfileClashChoices(detail);
+      } else {
+        cachedRoutingProfilesOverview = null;
+      }
+    });
+  }
+  const loadRoutingProfilesForSectionUi = (forceRefresh = false) => {
+    if (!forceRefresh && cachedRoutingProfilesOverview) {
       return Promise.resolve(cachedRoutingProfilesOverview);
     }
     if (!routingProfilesFetchPromise) {
@@ -19930,18 +19952,11 @@ function createSectionContent(section) {
         .then((data) => {
           if (data && Array.isArray(data.profiles)) {
             cachedRoutingProfilesOverview = data;
-            for (const p of data.profiles) {
-              if (p?.id) {
-                clashModesOption.value(
-                  p.id,
-                  p.name ? `${p.name} (${p.id})` : p.id,
-                );
-              }
-            }
+            syncRoutingProfileClashChoices(data);
           }
           return cachedRoutingProfilesOverview;
         })
-        .catch(() => null)
+        .catch(() => cachedRoutingProfilesOverview)
         .finally(() => {
           routingProfilesFetchPromise = null;
         });
@@ -20164,16 +20179,34 @@ function createSectionContent(section) {
       });
     };
 
-    box.appendChild(
-      E(
-        'div',
-        { style: 'font-size:12px;opacity:0.7;' },
-        _tr('Загрузка сценариев…', 'Loading scenarios…'),
-      ),
-    );
-    void loadRoutingProfilesForSectionUi().then((overview) => {
-      if (box.isConnected) renderRows(overview);
-    });
+    if (cachedRoutingProfilesOverview) {
+      renderRows(cachedRoutingProfilesOverview);
+      const prevSig = JSON.stringify({
+        profiles: cachedRoutingProfilesOverview.profiles || [],
+        sections: cachedRoutingProfilesOverview.sections || [],
+      });
+      void loadRoutingProfilesForSectionUi(true).then((fresh) => {
+        if (!fresh) return;
+        const nextSig = JSON.stringify({
+          profiles: fresh.profiles || [],
+          sections: fresh.sections || [],
+        });
+        if (nextSig !== prevSig) {
+          renderRows(fresh);
+        }
+      });
+    } else {
+      box.appendChild(
+        E(
+          'div',
+          { style: 'font-size:12px;opacity:0.7;' },
+          _tr('Загрузка сценариев…', 'Loading scenarios…'),
+        ),
+      );
+      void loadRoutingProfilesForSectionUi(true).then((overview) => {
+        renderRows(overview);
+      });
+    }
     return box;
   };
 

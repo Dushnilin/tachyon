@@ -3816,7 +3816,7 @@ async fn maybe_tick_routing_profiles(core: &CoreManager, now: i64) {
         .watchdog
         .lock()
         .await
-        .cooldown_ready("routing_profiles_tick", now, 15);
+        .cooldown_ready("routing_profiles_tick", now, 10);
     if !ready {
         return;
     }

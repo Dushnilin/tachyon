@@ -5206,7 +5206,8 @@ function createSettingsContent(section, capabilities) {
     );
 
     const statusEl = E('div', {
-      style: 'font-size:12px;line-height:1.45;opacity:0.9;white-space:pre-wrap;',
+      style:
+        'font-size:12px;line-height:1.45;opacity:0.9;white-space:pre-wrap;',
     });
 
     const hintEl = E(
@@ -5245,8 +5246,7 @@ function createSettingsContent(section, capabilities) {
         .then(function (data) {
           if (!data || data.ok === false) {
             setStatus(
-              _tr('Ошибка: ', 'Error: ') +
-                ((data && data.error) || 'unknown'),
+              _tr('Ошибка: ', 'Error: ') + ((data && data.error) || 'unknown'),
               true,
             );
             return;
@@ -5277,8 +5277,7 @@ function createSettingsContent(section, capabilities) {
         .then(function (data) {
           if (!data || data.ok === false) {
             setStatus(
-              _tr('Ошибка: ', 'Error: ') +
-                ((data && data.error) || 'unknown'),
+              _tr('Ошибка: ', 'Error: ') + ((data && data.error) || 'unknown'),
               true,
             );
             return;
@@ -7007,6 +7006,21 @@ function createSettingsContent(section, capabilities) {
                     default_tunnel_section: secs[0]?.id || '',
                     kick_connections: 'all',
                     priority: 200,
+                    probe_baseline_targets: [
+                      '77.88.8.8:443',
+                      'vk.com:443',
+                      'yandex.ru:443',
+                    ],
+                    probe_restricted_targets: [
+                      '1.1.1.1:443',
+                      '8.8.8.8:443',
+                      '9.9.9.9:443',
+                    ],
+                    probe_interval_secs: 30,
+                    probe_timeout_ms: 3000,
+                    probe_activate_count: 3,
+                    probe_recover_count: 3,
+                    probe_check_tunnel: true,
                   });
                   render();
                 },
@@ -7102,6 +7116,259 @@ function createSettingsContent(section, capabilities) {
             ],
           );
 
+          const probeStates = stateOverview?.whitelist_probe_states || {};
+          const probeSt = probeStates[prof.id] || null;
+          const parseTargetList = (val) =>
+            String(val || '')
+              .split(/[,\n\s]+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+          const clampInt = (val, fallback, min, max) => {
+            const n = parseInt(String(val || ''), 10);
+            if (!Number.isFinite(n)) return fallback;
+            return Math.min(max, Math.max(min, n));
+          };
+          const probePanel = E(
+            'div',
+            {
+              style: `grid-column:1 / -1;display:${prof.trigger_mode === 'whitelist_probe' ? 'flex' : 'none'};flex-direction:column;gap:6px;padding:8px;border-top:1px dashed rgba(128,128,128,0.28);margin-top:4px;font-size:12px;`,
+            },
+            [
+              E(
+                'div',
+                {
+                  style:
+                    'display:flex;gap:8px;flex-wrap:wrap;align-items:center;',
+                },
+                [
+                  E(
+                    'span',
+                    { style: 'opacity:0.8;' },
+                    _tr(
+                      'Контрольные проверки напрямую через WAN (работают даже при одном USB-модеме):',
+                      'Direct WAN probes (work with a single WAN / USB modem):',
+                    ),
+                  ),
+                  probeSt
+                    ? E(
+                        'span',
+                        {
+                          style:
+                            'padding:1px 6px;border-radius:10px;border:1px solid rgba(128,128,128,0.35);font-size:11px;',
+                        },
+                        `${probeSt.status || 'idle'} (${probeSt.restricted_ok_count ?? 0}/${probeSt.restricted_total ?? 0})`,
+                      )
+                    : '',
+                ],
+              ),
+              E(
+                'div',
+                {
+                  style:
+                    'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px;',
+                },
+                [
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;flex-direction:column;gap:2px;margin:0;',
+                    },
+                    [
+                      E(
+                        'span',
+                        { style: 'opacity:0.75;' },
+                        _tr(
+                          'Группа 1 — доступны и при БС (через запятую)',
+                          'Group 1 — reachable even in whitelist (comma-separated)',
+                        ),
+                      ),
+                      E('input', {
+                        type: 'text',
+                        class: 'cbi-input-text',
+                        placeholder: '77.88.8.8:443, vk.com:443, yandex.ru:443',
+                        value: (prof.probe_baseline_targets?.length
+                          ? prof.probe_baseline_targets
+                          : ['77.88.8.8:443', 'vk.com:443', 'yandex.ru:443']
+                        ).join(', '),
+                        input: (ev) => {
+                          prof.probe_baseline_targets = parseTargetList(
+                            ev.target.value,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;flex-direction:column;gap:2px;margin:0;',
+                    },
+                    [
+                      E(
+                        'span',
+                        { style: 'opacity:0.75;' },
+                        _tr(
+                          'Группа 2 — доступны только при обычном доступе',
+                          'Group 2 — reachable only under normal direct access',
+                        ),
+                      ),
+                      E('input', {
+                        type: 'text',
+                        class: 'cbi-input-text',
+                        placeholder: '1.1.1.1:443, 8.8.8.8:443, 9.9.9.9:443',
+                        value: (prof.probe_restricted_targets?.length
+                          ? prof.probe_restricted_targets
+                          : ['1.1.1.1:443', '8.8.8.8:443', '9.9.9.9:443']
+                        ).join(', '),
+                        input: (ev) => {
+                          prof.probe_restricted_targets = parseTargetList(
+                            ev.target.value,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                ],
+              ),
+              E(
+                'div',
+                {
+                  style:
+                    'display:flex;gap:10px;flex-wrap:wrap;align-items:center;',
+                },
+                [
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;align-items:center;gap:4px;margin:0;',
+                    },
+                    [
+                      _tr('Интервал (с):', 'Interval (s):'),
+                      E('input', {
+                        type: 'number',
+                        min: '10',
+                        max: '600',
+                        class: 'cbi-input-text',
+                        style: 'width:70px;',
+                        value: String(prof.probe_interval_secs ?? 30),
+                        input: (ev) => {
+                          prof.probe_interval_secs = clampInt(
+                            ev.target.value,
+                            30,
+                            10,
+                            600,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;align-items:center;gap:4px;margin:0;',
+                    },
+                    [
+                      _tr('Таймаут (мс):', 'Timeout (ms):'),
+                      E('input', {
+                        type: 'number',
+                        min: '500',
+                        max: '15000',
+                        class: 'cbi-input-text',
+                        style: 'width:80px;',
+                        value: String(prof.probe_timeout_ms ?? 3000),
+                        input: (ev) => {
+                          prof.probe_timeout_ms = clampInt(
+                            ev.target.value,
+                            3000,
+                            500,
+                            15000,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;align-items:center;gap:4px;margin:0;',
+                    },
+                    [
+                      _tr('Подтв. вкл:', 'Activate N:'),
+                      E('input', {
+                        type: 'number',
+                        min: '1',
+                        max: '20',
+                        class: 'cbi-input-text',
+                        style: 'width:60px;',
+                        value: String(prof.probe_activate_count ?? 3),
+                        input: (ev) => {
+                          prof.probe_activate_count = clampInt(
+                            ev.target.value,
+                            3,
+                            1,
+                            20,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;align-items:center;gap:4px;margin:0;',
+                    },
+                    [
+                      _tr('Подтв. возврат:', 'Recover N:'),
+                      E('input', {
+                        type: 'number',
+                        min: '1',
+                        max: '20',
+                        class: 'cbi-input-text',
+                        style: 'width:60px;',
+                        value: String(prof.probe_recover_count ?? 3),
+                        input: (ev) => {
+                          prof.probe_recover_count = clampInt(
+                            ev.target.value,
+                            3,
+                            1,
+                            20,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;align-items:center;gap:4px;margin:0;',
+                    },
+                    [
+                      E('input', {
+                        type: 'checkbox',
+                        checked:
+                          prof.probe_check_tunnel !== false ? true : undefined,
+                        change: (ev) => {
+                          prof.probe_check_tunnel = Boolean(ev.target.checked);
+                        },
+                      }),
+                      _tr(
+                        'Проверять туннель перед включением',
+                        'Verify tunnel before switching',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          );
+
           children.push(
             E(
               'div',
@@ -7138,10 +7405,37 @@ function createSettingsContent(section, capabilities) {
                             prof.trigger_mode === 'wan_iface'
                               ? 'inline-block'
                               : 'none';
+                          probePanel.style.display =
+                            prof.trigger_mode === 'whitelist_probe'
+                              ? 'flex'
+                              : 'none';
+                          if (prof.trigger_mode === 'whitelist_probe') {
+                            if (!prof.probe_baseline_targets?.length) {
+                              prof.probe_baseline_targets = [
+                                '77.88.8.8:443',
+                                'vk.com:443',
+                                'yandex.ru:443',
+                              ];
+                            }
+                            if (!prof.probe_restricted_targets?.length) {
+                              prof.probe_restricted_targets = [
+                                '1.1.1.1:443',
+                                '8.8.8.8:443',
+                                '9.9.9.9:443',
+                              ];
+                            }
+                          }
                         },
                       },
                       [
                         ['manual', _tr('Только вручную', 'Manual only')],
+                        [
+                          'whitelist_probe',
+                          _tr(
+                            'Автодетект (БС / один WAN)',
+                            'Auto-detect (Whitelist / single WAN)',
+                          ),
+                        ],
                         [
                           'wan_backup',
                           _tr('На резервном WAN', 'On backup WAN'),
@@ -7264,6 +7558,7 @@ function createSettingsContent(section, capabilities) {
                     ),
                   ],
                 ),
+                probePanel,
               ],
             ),
           );
@@ -7305,6 +7600,16 @@ function createSettingsContent(section, capabilities) {
                     draftProfiles = (stateOverview.profiles || []).map((p) => ({
                       ...p,
                     }));
+                    if (
+                      typeof window !== 'undefined' &&
+                      typeof window.dispatchEvent === 'function'
+                    ) {
+                      window.dispatchEvent(
+                        new CustomEvent('tachyon:routing-profiles-changed', {
+                          detail: stateOverview,
+                        }),
+                      );
+                    }
                     ui.addNotification(
                       null,
                       E(

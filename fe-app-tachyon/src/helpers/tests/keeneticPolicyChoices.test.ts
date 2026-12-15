@@ -107,6 +107,21 @@ describe('keeneticPolicyChoices', () => {
 
   describe('createKeeneticPolicyDynamicListWidget gating', () => {
     it('returns a hidden node without fetching or notifying on non-Keenetic', async () => {
+      store.set({
+        servicesInfoWidget: {
+          loading: false,
+          error: null,
+          data: {
+            platformInfo: {
+              platform: 'openwrt',
+              display_name: 'OpenWrt',
+              firewall: 'nftables',
+              is_entware: false,
+              is_keenetic: false,
+            },
+          },
+        },
+      } as never);
       const fetchSpy = vi.fn();
       (globalThis as Record<string, unknown>).fetch = fetchSpy;
       const addNotification = vi.fn();
@@ -117,15 +132,41 @@ describe('keeneticPolicyChoices', () => {
       }));
       (globalThis as Record<string, unknown>).document = { createElement };
 
-      const node = await createKeeneticPolicyDynamicListWidget(
-        {},
-        'sid',
-        ['Policy1'],
-      );
+      const node = await createKeeneticPolicyDynamicListWidget({}, 'sid', [
+        'Policy1',
+      ]);
 
       expect(node.className).toBe('hide');
       expect(createElement).toHaveBeenCalledWith('div');
       expect(fetchSpy).not.toHaveBeenCalled();
+      expect(addNotification).not.toHaveBeenCalled();
+    });
+
+    it('returns a hidden node without notifying when backend reports not_keenetic', async () => {
+      const fetchSpy = vi.fn().mockResolvedValue({
+        json: async () => ({
+          ok: false,
+          token_ok: false,
+          cached: true,
+          error: 'not_keenetic',
+          policies: [],
+        }),
+      });
+      (globalThis as Record<string, unknown>).fetch = fetchSpy;
+      const addNotification = vi.fn();
+      (globalThis as Record<string, unknown>).ui = { addNotification };
+      const createElement = vi.fn((tag: string) => ({
+        tagName: tag.toUpperCase(),
+        className: '',
+      }));
+      (globalThis as Record<string, unknown>).document = { createElement };
+
+      const node = await createKeeneticPolicyDynamicListWidget({}, 'sid', [
+        'Policy1',
+      ]);
+
+      expect(node.className).toBe('hide');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(addNotification).not.toHaveBeenCalled();
     });
   });
@@ -150,4 +191,3 @@ describe('needsKeeneticTproxyHint', () => {
     expect(needsKeeneticTproxyHint('tun', 0)).toBe(false);
   });
 });
-
