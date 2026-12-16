@@ -210,6 +210,7 @@ fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
 }
 
 fn persist_json_sections(map: &Map<String, Value>) {
+    sync_legacy_uci_mirror_if_exists(map);
     if is_yaml_store_active() {
         return;
     }
@@ -218,7 +219,6 @@ fn persist_json_sections(map: &Map<String, Value>) {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(map.clone()));
-    sync_legacy_uci_mirror_if_exists(map);
 }
 
 fn sync_legacy_uci_mirror_if_exists(map: &Map<String, Value>) {

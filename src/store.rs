@@ -6167,6 +6167,66 @@ impl RouterStoreData {
         }
     }
 
+    /// Remove all dangling references to a deleted routing section ID across the store.
+    pub fn cleanup_dangling_section_refs(&mut self, removed_id: &str) {
+        let target = removed_id.trim();
+        if target.is_empty() {
+            return;
+        }
+        for sec in &mut self.sections {
+            if sec.outbound_detour_section.trim() == target {
+                sec.outbound_detour_section.clear();
+                sec.outbound_detour_enabled = false;
+            }
+            if sec.dns_detour_section.trim() == target {
+                sec.dns_detour_section.clear();
+            }
+            sec.mode_overrides
+                .retain(|ov| ov.target_section_id.trim() != target);
+        }
+        for bal in &mut self.balancers {
+            if bal.fallback_section.trim() == target {
+                bal.fallback_section.clear();
+            }
+        }
+        for src in &mut self.outbound_sources {
+            if src.download_via_proxy_section.trim() == target {
+                src.download_via_proxy_section.clear();
+            }
+            if src.outbound_detour_section.trim() == target {
+                src.outbound_detour_section.clear();
+            }
+        }
+        #[cfg(feature = "server-inbounds")]
+        for srv in &mut self.servers {
+            if srv.routing_section.trim() == target {
+                srv.routing_section.clear();
+            }
+        }
+        #[cfg(feature = "tg-bot")]
+        if self.telegram.bot_proxy_section.trim() == target {
+            self.telegram.bot_proxy_section.clear();
+        }
+        for field in [
+            &mut self.settings.default_tunnel_section,
+            &mut self.settings.route_router_traffic_section,
+            &mut self.settings.dns_detour_section,
+            &mut self.settings.smart_detect_section,
+            &mut self.settings.download_lists_via_proxy_section,
+            &mut self.settings.download_components_via_proxy_section,
+            &mut self.settings.warp_proxy_section,
+        ] {
+            if field.trim() == target {
+                field.clear();
+            }
+        }
+        for prof in &mut self.settings.routing_profiles {
+            if prof.default_tunnel_section.trim() == target {
+                prof.default_tunnel_section.clear();
+            }
+        }
+    }
+
     fn mark_legacy_uci_imported(&mut self) {
         if !self
             .applied_migrations
@@ -22907,5 +22967,61 @@ config outbound_source 'awg_v6'
         s.source_policies = vec!["Ghost".into()];
         s.unresolved_source_policies = vec!["Ghost".into()];
         assert!(s.source_scope_failed_closed());
+    }
+
+    #[test]
+    fn test_cleanup_dangling_section_refs_removes_all_links() {
+        let mut data = RouterStoreData::default();
+        data.settings.default_tunnel_section = "S_YT_copy".to_string();
+        data.settings.dns_detour_section = "S_YT_copy".to_string();
+        data.settings.routing_profiles.push(RoutingProfile {
+            id: "backup".to_string(),
+            default_tunnel_section: "S_YT_copy".to_string(),
+            ..Default::default()
+        });
+        data.sections.push(RoutingSection {
+            id: "Main".to_string(),
+            outbound_detour_enabled: true,
+            outbound_detour_section: "S_YT_copy".to_string(),
+            dns_detour_section: "S_YT_copy".to_string(),
+            mode_overrides: vec![SectionModeOverride {
+                mode: "backup".to_string(),
+                target_section_id: "S_YT_copy".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        data.balancers.push(BalancerConfig {
+            id: "Bl_VPN".to_string(),
+            fallback_section: "S_YT_copy".to_string(),
+            ..Default::default()
+        });
+        data.outbound_sources.push(OutboundSource {
+            id: "src1".to_string(),
+            download_via_proxy_section: "S_YT_copy".to_string(),
+            outbound_detour_section: "S_YT_copy".to_string(),
+            ..Default::default()
+        });
+
+        data.cleanup_dangling_section_refs("S_YT_copy");
+
+        assert!(data.settings.default_tunnel_section.is_empty());
+        assert!(data.settings.dns_detour_section.is_empty());
+        assert!(
+            data.settings.routing_profiles[0]
+                .default_tunnel_section
+                .is_empty()
+        );
+        assert!(!data.sections[0].outbound_detour_enabled);
+        assert!(data.sections[0].outbound_detour_section.is_empty());
+        assert!(data.sections[0].dns_detour_section.is_empty());
+        assert!(data.sections[0].mode_overrides.is_empty());
+        assert!(data.balancers[0].fallback_section.is_empty());
+        assert!(
+            data.outbound_sources[0]
+                .download_via_proxy_section
+                .is_empty()
+        );
+        assert!(data.outbound_sources[0].outbound_detour_section.is_empty());
     }
 }

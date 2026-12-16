@@ -3798,6 +3798,34 @@ pub(crate) fn evaluate_install_precheck(
     }
 }
 
+pub(crate) fn resolve_effective_release_tag(
+    action: &str,
+    tag_opt: Option<&str>,
+    current_version: &str,
+) -> Option<String> {
+    if let Some(tag) = normalize_release_tag(tag_opt) {
+        return Some(tag.to_string());
+    }
+    if action != "reinstall" {
+        return None;
+    }
+    let clean = current_version
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches(['v', 'V']);
+    if clean.is_empty()
+        || clean == "0.0.0"
+        || clean.eq_ignore_ascii_case("unknown")
+        || clean.eq_ignore_ascii_case("not")
+        || current_version.trim().eq_ignore_ascii_case("not installed")
+    {
+        return None;
+    }
+    Some(format!("v{clean}"))
+}
+
 async fn stage_release_binary(
     core: &Arc<CoreManager>,
     job_id: &str,
@@ -3814,6 +3842,7 @@ async fn stage_release_binary(
     } = *spec;
     let now = store::unix_now_secs();
     let current = current_component_version(core, canon).await;
+    let effective_tag = resolve_effective_release_tag(action, tag_opt, &current);
     let target_edition = resolve_target_edition_for_component(core, canon).await;
     let installed_edition = resolve_installed_edition_for_component(core, canon).await;
     let proxy = resolve_component_proxy(core).await;
@@ -3830,20 +3859,26 @@ async fn stage_release_binary(
         Some("checking"),
         &format!(
             "[INFO] Получение метаданных релиза {disp} ({}, edition={target_edition})...",
-            tag_opt.unwrap_or("latest")
+            effective_tag.as_deref().unwrap_or("latest")
         ),
     );
-    let rel = fetch_component_release_json(core, canon, repo, tag_opt, proxy.as_deref())
-        .await
-        .map_err(|e| {
-            component_error_payload(
-                canon,
-                action,
-                job_id,
-                &current,
-                format!("Не удалось получить релиз {disp}: {e}"),
-            )
-        })?;
+    let rel = fetch_component_release_json(
+        core,
+        canon,
+        repo,
+        effective_tag.as_deref(),
+        proxy.as_deref(),
+    )
+    .await
+    .map_err(|e| {
+        component_error_payload(
+            canon,
+            action,
+            job_id,
+            &current,
+            format!("Не удалось получить релиз {disp}: {e}"),
+        )
+    })?;
 
     let tag = rel
         .get("tag_name")
@@ -9763,6 +9798,38 @@ arch mipsel-3.4_kn 20
         assert_eq!(
             evaluate_install_precheck("install", "not installed", "2.0.0-rc.6", false),
             InstallPrecheckDecision::Proceed
+        );
+    }
+
+    #[test]
+    fn test_resolve_effective_release_tag_pins_current_version_on_reinstall() {
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", None, "1.9.15").as_deref(),
+            Some("v1.9.15")
+        );
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", None, "2.0.4-beta.8 (4bb788a)").as_deref(),
+            Some("v2.0.4-beta.8")
+        );
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", None, "v0.7.7-beta.6").as_deref(),
+            Some("v0.7.7-beta.6")
+        );
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", Some("v2.0.3"), "2.0.4-beta.8").as_deref(),
+            Some("v2.0.3")
+        );
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", None, "not installed"),
+            None
+        );
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", None, "0.0.0"),
+            None
+        );
+        assert_eq!(
+            resolve_effective_release_tag("install", None, "1.9.15"),
+            None
         );
     }
 

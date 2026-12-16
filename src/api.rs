@@ -2289,6 +2289,7 @@ async fn dispatch_api(
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
             candidate.sections.retain(|s| s.id != id);
+            candidate.cleanup_dangling_section_refs(id);
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     #[cfg(feature = "monitoring-full")]

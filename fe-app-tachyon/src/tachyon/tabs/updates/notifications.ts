@@ -60,7 +60,7 @@ export function getExpectedLatestVersionForAction(
   if (button.targetVersion) {
     return button.targetVersion;
   }
-  if (button.action !== 'install' && button.action !== 'reinstall') {
+  if (button.action !== 'install') {
     return undefined;
   }
 

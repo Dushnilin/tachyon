@@ -16091,6 +16091,66 @@ fn normalize_xhttp_int_value(val: &mut Value) {
     }
 }
 
+fn xhttp_range_bounds(val: &Value) -> Option<(u64, u64)> {
+    match val {
+        Value::Number(n) => {
+            let v = n.as_u64()?;
+            Some((v, v))
+        }
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let mut parts = trimmed.split('-');
+            let lo = parts.next()?.trim().parse::<u64>().ok()?;
+            let hi = match parts.next() {
+                Some(r) => {
+                    if parts.next().is_some() {
+                        return None;
+                    }
+                    r.trim().parse::<u64>().ok()?
+                }
+                None => lo,
+            };
+            if hi < lo {
+                return None;
+            }
+            Some((lo, hi))
+        }
+        _ => None,
+    }
+}
+
+fn xhttp_session_table_radix(table: &str) -> u64 {
+    match table.trim().to_ascii_lowercase().as_str() {
+        "" | "hex" => 16,
+        "dec" | "decimal" => 10,
+        "base32" => 32,
+        "base64" | "base64url" => 64,
+        "alnum" | "alphanumeric" => 62,
+        other => other.chars().count().max(2) as u64,
+    }
+}
+
+fn xhttp_session_id_space_valid(table: &str, length: &Value) -> bool {
+    let Some((lo, hi)) = xhttp_range_bounds(length) else {
+        return false;
+    };
+    if lo == 0 {
+        return false;
+    }
+    let radix = xhttp_session_table_radix(table);
+    let mut space = 0u64;
+    for n in lo..=hi.min(lo.saturating_add(64)) {
+        space = space.saturating_add(radix.saturating_pow(n.min(63) as u32));
+        if space >= (1u64 << 24) {
+            return true;
+        }
+    }
+    false
+}
+
 fn sanitize_xhttp_object(obj: &mut Map<String, Value>) {
     obj.remove("c_max_lifetime_ms");
     obj.remove("cMaxLifetimeMs");
@@ -16101,12 +16161,6 @@ fn sanitize_xhttp_object(obj: &mut Map<String, Value>) {
         "scMinPostsIntervalMs",
         "x_padding_bytes",
         "xPaddingBytes",
-        "session_length",
-        "sessionLength",
-        "sessionIDLength",
-        "session_id_length",
-        "uplink_chunk_size",
-        "uplinkChunkSize",
         "max_concurrency",
         "maxConcurrency",
         "max_connections",
@@ -16120,6 +16174,24 @@ fn sanitize_xhttp_object(obj: &mut Map<String, Value>) {
     ] {
         if let Some(v) = obj.get_mut(key) {
             normalize_xhttp_range_value(v, false);
+        }
+    }
+    for key in [
+        "session_length",
+        "sessionLength",
+        "sessionIDLength",
+        "session_id_length",
+        "uplink_chunk_size",
+        "uplinkChunkSize",
+    ] {
+        let remove = if let Some(v) = obj.get_mut(key) {
+            normalize_xhttp_range_value(v, false);
+            !xhttp_range_bounds(v).is_some_and(|(lo, _)| lo >= 1)
+        } else {
+            false
+        };
+        if remove {
+            obj.remove(key);
         }
     }
     for key in ["sc_stream_up_server_secs", "scStreamUpServerSecs"] {
@@ -16512,13 +16584,41 @@ fn sanitize_xhttp_transports(outbounds: &mut [Value]) {
             {
                 tr.remove("uplink_data_placement");
             }
-            if tr.contains_key("session_table")
-                && tr
-                    .get("session_length")
-                    .and_then(Value::as_str)
-                    .is_none_or(|s| s.trim().is_empty())
-            {
+            let session_table_str = tr
+                .get("session_table")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let valid_session_len = tr
+                .get("session_length")
+                .is_some_and(|v| xhttp_session_id_space_valid(&session_table_str, v));
+            if !valid_session_len {
+                tr.remove("session_length");
                 tr.remove("session_table");
+            }
+        }
+    }
+}
+
+fn sanitize_outbound_packet_encoding(outbounds: &mut [Value]) {
+    for ob in outbounds {
+        let Some(obj) = ob.as_object_mut() else {
+            continue;
+        };
+        let Some(raw) = obj.get("packet_encoding") else {
+            continue;
+        };
+        let normalized = raw.as_str().map(|s| s.trim().to_ascii_lowercase());
+        match normalized.as_deref() {
+            Some("xudp") => {
+                obj.insert("packet_encoding".into(), json!("xudp"));
+            }
+            Some("packetaddr") => {
+                obj.insert("packet_encoding".into(), json!("packetaddr"));
+            }
+            _ => {
+                obj.remove("packet_encoding");
             }
         }
     }
@@ -20969,6 +21069,7 @@ fn compile_core_config_with_rt_dir(
             share_wireguard_client_outbounds(outbounds, endpoints);
         }
         sanitize_xhttp_transports(outbounds);
+        sanitize_outbound_packet_encoding(outbounds);
         sanitize_invalid_reality_outbounds(outbounds, rules);
         sanitize_incompatible_snell_and_mtproto_outbounds(outbounds, rules);
         sanitize_dialer_fragments(outbounds);
@@ -37429,6 +37530,67 @@ config timeserver 'ntp'
         assert!(legacy_tr.get("uplink_data_placement").is_none());
         assert!(legacy_tr.get("session_table").is_none());
         assert!(legacy_tr.get("xmux").is_none());
+    }
+
+    #[test]
+    fn test_sanitize_xhttp_zero_session_length_and_packet_encoding_none() {
+        let mut outbounds = vec![
+            json!({
+                "type": "vless",
+                "tag": "node-zero-session",
+                "packet_encoding": "none",
+                "transport": {
+                    "type": "xhttp",
+                    "mode": "auto",
+                    "path": "/",
+                    "session_length": "0",
+                    "session_table": "hex",
+                    "uplink_chunk_size": "0-0"
+                }
+            }),
+            json!({
+                "type": "vless",
+                "tag": "node-small-session",
+                "packet_encoding": "XUDP",
+                "transport": {
+                    "type": "xhttp",
+                    "mode": "auto",
+                    "path": "/",
+                    "session_length": "2",
+                    "session_table": "hex"
+                }
+            }),
+            json!({
+                "type": "vmess",
+                "tag": "node-valid",
+                "packet_encoding": "packetaddr",
+                "transport": {
+                    "type": "xhttp",
+                    "mode": "auto",
+                    "path": "/",
+                    "session_length": "16-32",
+                    "session_table": "hex",
+                    "uplink_chunk_size": "64"
+                }
+            }),
+        ];
+
+        sanitize_xhttp_transports(&mut outbounds);
+        sanitize_outbound_packet_encoding(&mut outbounds);
+
+        assert!(outbounds[0].get("packet_encoding").is_none());
+        assert!(outbounds[0]["transport"].get("session_length").is_none());
+        assert!(outbounds[0]["transport"].get("session_table").is_none());
+        assert!(outbounds[0]["transport"].get("uplink_chunk_size").is_none());
+
+        assert_eq!(outbounds[1]["packet_encoding"], json!("xudp"));
+        assert!(outbounds[1]["transport"].get("session_length").is_none());
+        assert!(outbounds[1]["transport"].get("session_table").is_none());
+
+        assert_eq!(outbounds[2]["packet_encoding"], json!("packetaddr"));
+        assert_eq!(outbounds[2]["transport"]["session_length"], json!("16-32"));
+        assert_eq!(outbounds[2]["transport"]["session_table"], json!("hex"));
+        assert_eq!(outbounds[2]["transport"]["uplink_chunk_size"], json!("64"));
     }
 
     #[test]

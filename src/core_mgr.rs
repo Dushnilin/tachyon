@@ -1321,6 +1321,7 @@ impl CoreManager {
     /// Replace unreadable or malformed `custom-local-*` rule-sets with empty stubs and record errors
     /// instead of aborting `tachyon-core` startup.
     pub fn sanitize_broken_custom_local_rulesets(
+        store_snapshot: &crate::store::RouterStoreData,
         candidate_cfg: &mut Value,
         quarantined: &mut BTreeMap<String, String>,
     ) -> usize {
@@ -1365,7 +1366,9 @@ impl CoreManager {
                 let Some(out_tag) = rule.get("outbound").and_then(Value::as_str) else {
                     continue;
                 };
-                let Some(sec_id) = Self::extract_section_id_from_tag(out_tag) else {
+                let Some(sec_id) =
+                    Self::extract_section_id_from_tag_with_store(out_tag, store_snapshot)
+                else {
                     continue;
                 };
                 if let Some(rs_arr) = rule.get("rule_set").and_then(Value::as_array) {
@@ -1623,6 +1626,36 @@ impl CoreManager {
         }
     }
 
+    fn extract_section_id_from_tag_with_store(
+        tag: &str,
+        store: &crate::store::RouterStoreData,
+    ) -> Option<String> {
+        let t = tag.trim();
+        for prefix in ["sec-", "bal-", "urltest-", "pri-", "sel-", "desync-"] {
+            if let Some(rest) = t.strip_prefix(prefix) {
+                let trimmed = rest
+                    .strip_suffix("-out")
+                    .or_else(|| rest.strip_suffix("-mix"))
+                    .unwrap_or(rest);
+                if let Some(best) = store
+                    .sections
+                    .iter()
+                    .filter(|s| {
+                        !s.id.is_empty()
+                            && (trimmed == s.id
+                                || trimmed
+                                    .strip_prefix(s.id.as_str())
+                                    .is_some_and(|tail| tail.starts_with('-')))
+                    })
+                    .max_by_key(|s| s.id.len())
+                {
+                    return Some(best.id.clone());
+                }
+            }
+        }
+        Self::extract_section_id_from_tag(t)
+    }
+
     fn extract_section_id_from_tag(tag: &str) -> Option<String> {
         let t = tag.trim();
         if let Some(rest) = t.strip_prefix("sec-") {
@@ -1875,7 +1908,7 @@ impl CoreManager {
         cfg: &Value,
         store: &crate::store::RouterStoreData,
     ) -> Option<String> {
-        if let Some(sec_id) = Self::extract_section_id_from_tag(tag)
+        if let Some(sec_id) = Self::extract_section_id_from_tag_with_store(tag, store)
             && (store.sections.iter().any(|s| s.id == sec_id) || tag.starts_with("sec-"))
         {
             return Some(sec_id);
@@ -1889,7 +1922,8 @@ impl CoreManager {
                     .get("outbounds")
                     .and_then(Value::as_array)
                     .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(tag)))
-                    && let Some(sec_id) = Self::extract_section_id_from_tag(group_tag)
+                    && let Some(sec_id) =
+                        Self::extract_section_id_from_tag_with_store(group_tag, store)
                 {
                     return Some(sec_id);
                 }
@@ -1903,7 +1937,8 @@ impl CoreManager {
                         .and_then(Value::as_array)
                         .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(tag))))
                     && let Some(out_tag) = rule.get("outbound").and_then(Value::as_str)
-                    && let Some(sec_id) = Self::extract_section_id_from_tag(out_tag)
+                    && let Some(sec_id) =
+                        Self::extract_section_id_from_tag_with_store(out_tag, store)
                 {
                     return Some(sec_id);
                 }
@@ -1920,7 +1955,7 @@ impl CoreManager {
                 return Some(sec.id.clone());
             }
         }
-        Self::extract_section_id_from_tag(tag)
+        Self::extract_section_id_from_tag_with_store(tag, store)
     }
 
     fn section_label(store: &crate::store::RouterStoreData, sec_id: &str) -> String {
@@ -1933,7 +1968,7 @@ impl CoreManager {
                 if n.is_empty() {
                     format!("Секция '{}'", s.id)
                 } else {
-                    format!("Секция '{n}' ({})", s.id)
+                    format!("Секция '{n}'")
                 }
             })
             .unwrap_or_else(|| format!("Секция '{sec_id}'"))
@@ -2432,7 +2467,7 @@ impl CoreManager {
     {
         let mut cfg = initial_cfg;
         Self::sanitize_candidate_local_rulesets(&mut cfg);
-        Self::sanitize_broken_custom_local_rulesets(&mut cfg, &mut quarantined);
+        Self::sanitize_broken_custom_local_rulesets(store_snapshot, &mut cfg, &mut quarantined);
 
         let mut last_err: Option<String> = None;
         for _ in 0..16 {
@@ -2798,7 +2833,7 @@ impl CoreManager {
             let mut cfg = initial_cfg;
             let mut quarantined = seed_errors;
             Self::sanitize_candidate_local_rulesets(&mut cfg);
-            Self::sanitize_broken_custom_local_rulesets(&mut cfg, &mut quarantined);
+            Self::sanitize_broken_custom_local_rulesets(store_snapshot, &mut cfg, &mut quarantined);
 
             let mut last_err: Option<String> = None;
             let mut passed = false;
@@ -18369,6 +18404,93 @@ mod core_mgr_tests {
         );
         assert!(prepared["dns"]["servers"].as_array().unwrap().len() >= 3);
         assert!(prepared["experimental"]["clash_api"].is_object());
+    }
+
+    #[test]
+    fn test_quarantine_balancer_tag_resolves_parent_section_and_keeps_surviving_section_clean() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.sections.push(crate::store::RoutingSection {
+            id: "S_YT_copy".to_string(),
+            label: "YouTube".to_string(),
+            enabled: true,
+            ..Default::default()
+        });
+        let initial_cfg = json!({
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "vless", "tag": "bad-node" },
+                { "type": "vless", "tag": "good-node" },
+                { "type": "urltest", "tag": "bal-S_YT_copy-Bl_VPN", "outbounds": ["bad-node", "good-node"] },
+                { "type": "selector", "tag": "sel-S_YT_copy", "outbounds": ["bal-S_YT_copy-Bl_VPN", "good-node"] }
+            ],
+            "route": {
+                "rules": [
+                    { "domain": ["youtube.com"], "outbound": "sel-S_YT_copy" }
+                ],
+                "final": "direct"
+            }
+        });
+
+        let (prepared, errs) =
+            CoreManager::quarantine_with_checker(&store, initial_cfg, BTreeMap::new(), |cfg| {
+                let obs = cfg["outbounds"].as_array().unwrap();
+                for (i, ob) in obs.iter().enumerate() {
+                    if ob["tag"].as_str() == Some("bad-node") {
+                        return Err(format!(
+                            "outbounds[{i}].transport.session_length: must be above 0"
+                        ));
+                    }
+                }
+                Ok(())
+            });
+
+        assert!(
+            errs.is_empty(),
+            "surviving section with valid sibling node must not emit bogus quarantine error: {errs:?}"
+        );
+        let obs = prepared["outbounds"].as_array().unwrap();
+        assert!(!obs.iter().any(|o| o["tag"] == "bad-node"));
+        assert!(obs.iter().any(|o| o["tag"] == "bal-S_YT_copy-Bl_VPN"));
+        assert!(obs.iter().any(|o| o["tag"] == "sel-S_YT_copy"));
+
+        // When the section has no surviving nodes, attribution must use the real section ID & current label.
+        let single_cfg = json!({
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "vless", "tag": "only-bad" },
+                { "type": "urltest", "tag": "bal-S_YT_copy-Bl_VPN", "outbounds": ["only-bad"] }
+            ],
+            "route": {
+                "rules": [{ "domain": ["youtube.com"], "outbound": "bal-S_YT_copy-Bl_VPN" }],
+                "final": "direct"
+            }
+        });
+        let (_, errs_dead) = CoreManager::quarantine_with_checker(
+            &store,
+            single_cfg,
+            BTreeMap::new(),
+            |cfg| {
+                let obs = cfg["outbounds"].as_array().unwrap();
+                for (i, ob) in obs.iter().enumerate() {
+                    if ob["tag"].as_str() == Some("only-bad") {
+                        return Err(format!(
+                            "initialize outbound[{i}] vless[only-bad]: unknown packet encoding: none"
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        );
+        assert!(
+            errs_dead.contains_key("S_YT_copy"),
+            "must attribute to section id S_YT_copy, not S_YT_copy-Bl_VPN: {errs_dead:?}"
+        );
+        assert!(
+            errs_dead["S_YT_copy"].contains("Секция 'YouTube'")
+                && !errs_dead["S_YT_copy"].contains("S_YT_copy-Bl_VPN"),
+            "must display renamed section label cleanly: {:?}",
+            errs_dead["S_YT_copy"]
+        );
     }
 
     #[test]

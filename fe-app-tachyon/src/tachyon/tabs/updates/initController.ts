@@ -1141,7 +1141,10 @@ async function handleComponentAction(
 
   const cardTitle = getComponentCardTitle(button.component);
   const currentVersion = getComponentCurrentVersion(button.component);
-  const targetVersion = getExpectedLatestVersionForAction(button);
+  const targetVersion =
+    button.action === 'reinstall'
+      ? button.targetVersion || currentVersion
+      : getExpectedLatestVersionForAction(button);
   const checkResult = getVisibleCheckResult(button.component);
   const pinnedTargetVersion = resolvePinnedTargetVersionForAction(
     button,
@@ -1149,7 +1152,10 @@ async function handleComponentAction(
     targetVersion,
   );
   const currentSha = checkResult?.current_sha;
-  const targetSha = checkResult?.latest_sha;
+  const targetSha =
+    button.action === 'reinstall' && !button.targetVersion
+      ? undefined
+      : checkResult?.latest_sha;
 
   const modalController = showUpdateProgressModal({
     component: button.component,
