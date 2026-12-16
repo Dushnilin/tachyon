@@ -1560,6 +1560,14 @@ mod tests {
     };
     use tokio::net::TcpListener;
 
+    /// Build a Noise_IKpsk2 / WireGuard 12-byte AEAD nonce (`0u32 || counter_le`).
+    /// Handshake messages use counter = 0 with freshly derived single-use KDF keys.
+    fn wireguard_handshake_nonce(counter: u64) -> [u8; 12] {
+        let mut nonce = [0u8; 12];
+        nonce[4..12].copy_from_slice(&counter.to_le_bytes());
+        nonce
+    }
+
     async fn spawn_mock_wg_udp_endpoint(
         responder_priv: [u8; 32],
         delay: Duration,
@@ -1596,7 +1604,8 @@ mod tests {
                 let es = resp_secret.diffie_hellman(&e_i_pub);
                 let (next_ck, k1) = wg_kdf2(&ck, es.as_bytes());
                 ck = next_ck;
-                let Some(s_i) = chacha20_poly1305_open(&k1, &[0u8; 12], &h, &body[40..88]) else {
+                let hs_nonce = wireguard_handshake_nonce(0);
+                let Some(s_i) = chacha20_poly1305_open(&k1, &hs_nonce, &h, &body[40..88]) else {
                     continue;
                 };
                 h = blake2s_hash_two(&h, &body[40..88]);
@@ -1605,7 +1614,7 @@ mod tests {
                 let ss = resp_secret.diffie_hellman(&s_i_pub);
                 let (next_ck, k2) = wg_kdf2(&ck, ss.as_bytes());
                 ck = next_ck;
-                if chacha20_poly1305_open(&k2, &[0u8; 12], &h, &body[88..116]).is_none() {
+                if chacha20_poly1305_open(&k2, &hs_nonce, &h, &body[88..116]).is_none() {
                     continue;
                 }
                 h = blake2s_hash_two(&h, &body[88..116]);
@@ -1620,7 +1629,7 @@ mod tests {
                 ck = wg_kdf1(&ck, re_secret.diffie_hellman(&s_i_pub).as_bytes());
                 let (_ck, tau, k3) = wg_kdf3(&ck, &[0u8; 32]);
                 h = blake2s_hash_two(&h, &tau);
-                let enc_nothing = chacha20_poly1305_seal(&k3, &[0u8; 12], &h, &[]);
+                let enc_nothing = chacha20_poly1305_seal(&k3, &hs_nonce, &h, &[]);
 
                 let mut resp = vec![0x33u8; s2_pad];
                 resp.extend_from_slice(&h2_type.to_le_bytes());
@@ -1864,7 +1873,8 @@ mod tests {
                 let es = resp_secret.diffie_hellman(&e_i_pub);
                 let (next_ck, k1) = wg_kdf2(&ck, es.as_bytes());
                 ck = next_ck;
-                let Some(s_i) = chacha20_poly1305_open(&k1, &[0u8; 12], &h, &body[40..88]) else {
+                let hs_nonce = wireguard_handshake_nonce(0);
+                let Some(s_i) = chacha20_poly1305_open(&k1, &hs_nonce, &h, &body[40..88]) else {
                     continue;
                 };
                 h = blake2s_hash_two(&h, &body[40..88]);
@@ -1873,7 +1883,7 @@ mod tests {
                 let ss = resp_secret.diffie_hellman(&s_i_pub);
                 let (next_ck, k2) = wg_kdf2(&ck, ss.as_bytes());
                 ck = next_ck;
-                if chacha20_poly1305_open(&k2, &[0u8; 12], &h, &body[88..116]).is_none() {
+                if chacha20_poly1305_open(&k2, &hs_nonce, &h, &body[88..116]).is_none() {
                     continue;
                 }
                 h = blake2s_hash_two(&h, &body[88..116]);
@@ -1888,7 +1898,7 @@ mod tests {
                 ck = wg_kdf1(&ck, re_secret.diffie_hellman(&s_i_pub).as_bytes());
                 let (_ck, tau, k3) = wg_kdf3(&ck, &[0u8; 32]);
                 h = blake2s_hash_two(&h, &tau);
-                let enc_nothing = chacha20_poly1305_seal(&k3, &[0u8; 12], &h, &[]);
+                let enc_nothing = chacha20_poly1305_seal(&k3, &hs_nonce, &h, &[]);
 
                 let mut resp = Vec::with_capacity(92);
                 resp.extend_from_slice(&2u32.to_le_bytes());
@@ -2126,7 +2136,8 @@ mod tests {
                 ck = wg_kdf1(&ck, &e_i);
                 let (next_ck, k1) = wg_kdf2(&ck, resp_secret.diffie_hellman(&e_i_pub).as_bytes());
                 ck = next_ck;
-                let Some(s_i) = chacha20_poly1305_open(&k1, &[0u8; 12], &h, &body[40..88]) else {
+                let hs_nonce = wireguard_handshake_nonce(0);
+                let Some(s_i) = chacha20_poly1305_open(&k1, &hs_nonce, &h, &body[40..88]) else {
                     continue;
                 };
                 h = blake2s_hash_two(&h, &body[40..88]);
@@ -2134,7 +2145,7 @@ mod tests {
                 let s_i_pub = PublicKey::from(s_i_arr);
                 let (next_ck, k2) = wg_kdf2(&ck, resp_secret.diffie_hellman(&s_i_pub).as_bytes());
                 ck = next_ck;
-                if chacha20_poly1305_open(&k2, &[0u8; 12], &h, &body[88..116]).is_none() {
+                if chacha20_poly1305_open(&k2, &hs_nonce, &h, &body[88..116]).is_none() {
                     continue;
                 }
                 h = blake2s_hash_two(&h, &body[88..116]);
@@ -2149,9 +2160,9 @@ mod tests {
                 ck = wg_kdf1(&ck, re_secret.diffie_hellman(&s_i_pub).as_bytes());
                 let (_ck, tau, k3) = wg_kdf3(&ck, &[0u8; 32]);
                 h = blake2s_hash_two(&h, &tau);
-                let enc_nothing = chacha20_poly1305_seal(&k3, &[0u8; 12], &h, &[]);
+                let enc_nothing = chacha20_poly1305_seal(&k3, &hs_nonce, &h, &[]);
 
-                // Send 16-byte stray datagram first (simulating TSPU/CF stray packet)
+                // Send 16-byte stray datagram first (simulating middlebox/CF stray packet)
                 let _ = sock.send_to(&[0xAAu8; 16], src).await;
                 let mut type2 = Vec::with_capacity(92);
                 // Stamp non-zero Cloudflare reserved[1..4] on Type-2 response
@@ -2226,7 +2237,8 @@ mod tests {
                 ck = wg_kdf1(&ck, &e_i);
                 let (next_ck, k1) = wg_kdf2(&ck, resp_secret.diffie_hellman(&e_i_pub).as_bytes());
                 ck = next_ck;
-                let Some(s_i) = chacha20_poly1305_open(&k1, &[0u8; 12], &h, &body[40..88]) else {
+                let hs_nonce = wireguard_handshake_nonce(0);
+                let Some(s_i) = chacha20_poly1305_open(&k1, &hs_nonce, &h, &body[40..88]) else {
                     continue;
                 };
                 h = blake2s_hash_two(&h, &body[40..88]);
@@ -2234,7 +2246,7 @@ mod tests {
                 let s_i_pub = PublicKey::from(s_i_arr);
                 let (next_ck, k2) = wg_kdf2(&ck, resp_secret.diffie_hellman(&s_i_pub).as_bytes());
                 ck = next_ck;
-                if chacha20_poly1305_open(&k2, &[0u8; 12], &h, &body[88..116]).is_none() {
+                if chacha20_poly1305_open(&k2, &hs_nonce, &h, &body[88..116]).is_none() {
                     continue;
                 }
                 h = blake2s_hash_two(&h, &body[88..116]);
@@ -2249,7 +2261,7 @@ mod tests {
                 ck = wg_kdf1(&ck, re_secret.diffie_hellman(&s_i_pub).as_bytes());
                 let (_ck, tau, k3) = wg_kdf3(&ck, &[0u8; 32]);
                 h = blake2s_hash_two(&h, &tau);
-                let enc_nothing = chacha20_poly1305_seal(&k3, &[0u8; 12], &h, &[]);
+                let enc_nothing = chacha20_poly1305_seal(&k3, &hs_nonce, &h, &[]);
 
                 let mut type2 = Vec::with_capacity(92);
                 type2.extend_from_slice(&2u32.to_le_bytes());

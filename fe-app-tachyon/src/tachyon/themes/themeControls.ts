@@ -82,6 +82,17 @@ function createEl(
   return node;
 }
 
+function createTextEl(
+  tag: string,
+  className: string,
+  text: string,
+): HTMLElement {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = String(text);
+  return node;
+}
+
 function downloadTextFile(filename: string, content: string): void {
   try {
     const blob = new Blob([content], {
@@ -429,17 +440,9 @@ export function openCustomThemeModal(
       ? createEl('div', { class: 'tachyon-theme-json-panel' }, [
           jsonArea,
           ...(importStatusErr
-            ? [
-                createEl('div', { class: 'tachyon-theme-json-err' }, [
-                  importStatusErr,
-                ]),
-              ]
+            ? [createTextEl('div', 'tachyon-theme-json-err', importStatusErr)]
             : importStatusText
-              ? [
-                  createEl('div', { class: 'tachyon-theme-json-ok' }, [
-                    importStatusText,
-                  ]),
-                ]
+              ? [createTextEl('div', 'tachyon-theme-json-ok', importStatusText)]
               : []),
           createEl('div', { class: 'tachyon-theme-json-actions' }, [
             fileInput,

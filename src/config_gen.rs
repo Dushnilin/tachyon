@@ -51305,14 +51305,26 @@ proxies:
 
         // 2. Share URI must contain encoded path, mode, host, and alpn.
         let uri_full = build_server_share_uri(&srv_full, None);
-        assert!(uri_full.contains("type=xhttp"), "uri={uri_full}");
+        assert!(
+            uri_full.contains("type=xhttp"),
+            "expected type=xhttp in share URI"
+        );
         assert!(
             uri_full.contains("path=%2Fapi%2Fxhttp%20path"),
-            "uri={uri_full}"
+            "expected encoded path in share URI"
         );
-        assert!(uri_full.contains("mode=auto"), "uri={uri_full}");
-        assert!(uri_full.contains("host=cdn.example.com"), "uri={uri_full}");
-        assert!(uri_full.contains("alpn=h2%2Chttp%2F1.1"), "uri={uri_full}");
+        assert!(
+            uri_full.contains("mode=auto"),
+            "expected mode=auto in share URI"
+        );
+        assert!(
+            uri_full.contains("host=cdn.example.com"),
+            "expected host=cdn.example.com in share URI"
+        );
+        assert!(
+            uri_full.contains("alpn=h2%2Chttp%2F1.1"),
+            "expected encoded alpn in share URI"
+        );
 
         let parsed = parse_proxy_uri(&uri_full, 0).expect("xhttp share URI must parse back");
         assert_eq!(parsed.outbound_json["transport"]["type"], json!("xhttp"));
@@ -51348,12 +51360,21 @@ proxies:
         assert_eq!(inbounds_empty[0]["transport"]["path"], json!("/"));
         assert!(inbounds_empty[0]["transport"].get("host").is_none());
         let uri_empty = build_server_share_uri(&srv_empty, None);
-        assert!(uri_empty.contains("type=xhttp"), "uri={uri_empty}");
-        assert!(uri_empty.contains("path=%2F"), "uri={uri_empty}");
-        assert!(uri_empty.contains("mode=auto"), "uri={uri_empty}");
+        assert!(
+            uri_empty.contains("type=xhttp"),
+            "expected type=xhttp in empty-host share URI"
+        );
+        assert!(
+            uri_empty.contains("path=%2F"),
+            "expected default path=%2F in share URI"
+        );
+        assert!(
+            uri_empty.contains("mode=auto"),
+            "expected mode=auto in empty-host share URI"
+        );
         assert!(
             !uri_empty.contains("&host="),
-            "empty host must be omitted: {uri_empty}"
+            "empty host must be omitted from share URI"
         );
 
         // 4. VLESS REALITY + XHTTP also includes path, mode, host.
@@ -51364,17 +51385,23 @@ proxies:
         let uri_reality = build_server_share_uri(&srv_full, None);
         assert!(
             uri_reality.contains("security=reality"),
-            "uri={uri_reality}"
+            "expected security=reality in share URI"
         );
-        assert!(uri_reality.contains("type=xhttp"), "uri={uri_reality}");
+        assert!(
+            uri_reality.contains("type=xhttp"),
+            "expected type=xhttp in reality share URI"
+        );
         assert!(
             uri_reality.contains("path=%2Fapi%2Fxhttp%20path"),
-            "uri={uri_reality}"
+            "expected encoded path in reality share URI"
         );
-        assert!(uri_reality.contains("mode=packet-up"), "uri={uri_reality}");
+        assert!(
+            uri_reality.contains("mode=packet-up"),
+            "expected mode=packet-up in reality share URI"
+        );
         assert!(
             uri_reality.contains("host=cdn.example.com"),
-            "uri={uri_reality}"
+            "expected host=cdn.example.com in reality share URI"
         );
 
         // 5. Router subscription payload carries the same XHTTP URI parameters.
@@ -51382,9 +51409,18 @@ proxies:
         store.servers = vec![srv_empty];
         let sub_b64 = build_router_subscription_payload(&store, Some("edge.example.com"), "base64");
         let decoded = String::from_utf8(B64_STD.decode(sub_b64.trim()).expect("b64")).unwrap();
-        assert!(decoded.contains("type=xhttp"), "sub={decoded}");
-        assert!(decoded.contains("path=%2F"), "sub={decoded}");
-        assert!(decoded.contains("mode=auto"), "sub={decoded}");
+        assert!(
+            decoded.contains("type=xhttp"),
+            "expected type=xhttp in decoded subscription"
+        );
+        assert!(
+            decoded.contains("path=%2F"),
+            "expected path=%2F in decoded subscription"
+        );
+        assert!(
+            decoded.contains("mode=auto"),
+            "expected mode=auto in decoded subscription"
+        );
     }
 
     #[test]

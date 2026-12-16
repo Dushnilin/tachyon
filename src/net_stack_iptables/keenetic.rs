@@ -1417,7 +1417,7 @@ mod tests {
                 v4.contains(&format!(
                     "-p {proto} --dport 53 -j REDIRECT --to-ports 1603"
                 )),
-                "{v4}"
+                "expected IPv4 DNS redirect rule for {proto}"
             );
         }
     }
