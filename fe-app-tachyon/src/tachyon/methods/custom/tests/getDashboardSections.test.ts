@@ -4575,4 +4575,65 @@ describe('getDashboardSections', () => {
       runtimeAvailable: true,
     });
   });
+
+  it('does not leak priority active_check_interval=15s into urltest balancer when urltest_active_check_interval is empty (#857)', async () => {
+    mocks.getConfigSections.mockResolvedValue([
+      proxySection({
+        urltests: undefined,
+        urltest_settings: undefined,
+        balancer_refs: ['bal_fast'],
+      }),
+      {
+        '.name': 'bal_fast',
+        '.type': 'balancer',
+        enabled: '1',
+        balancer_type: 'urltest',
+        mode: 'least_test',
+        name: 'Fast',
+        testing_url: 'https://www.gstatic.com/generate_204',
+        check_interval: '3m',
+        active_check_interval: '15s',
+        urltest_active_check_interval: '',
+      },
+    ]);
+    mocks.getClashApiProxies.mockResolvedValue({
+      success: true,
+      data: {
+        proxies: {
+          ...clashProxies,
+          'main-out': proxy('Selector', {
+            name: 'main-out',
+            now: 'bal-main-bal_fast',
+            all: ['bal-main-bal_fast'],
+          }),
+          'bal-main-bal_fast': proxy('URLTest', {
+            name: 'bal-main-bal_fast',
+            mode: 'least_test',
+            now: 'main-1-out',
+            all: ['main-1-out', 'main-2-out'],
+          }),
+        },
+      },
+    });
+    mocks.fsRead.mockResolvedValue(
+      JSON.stringify({
+        urltestGroups: {
+          'bal-main-bal_fast': {
+            displayName: 'Fast',
+            url: 'https://www.gstatic.com/generate_204',
+            interval: '3m',
+            active_check_interval: '',
+            outbounds: ['main-1-out', 'main-2-out'],
+          },
+        },
+      }),
+    );
+
+    const res = await getDashboardSections();
+    const utOb = res.data[0].outbounds.find(
+      (item) => item.code === 'bal-main-bal_fast',
+    );
+    expect(utOb?.urlTestInfo?.interval).toBe('3m');
+    expect(utOb?.urlTestInfo?.activeCheckInterval).toBeUndefined();
+  });
 });

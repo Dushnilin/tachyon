@@ -8519,10 +8519,10 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             if !src.flow.is_empty() && src.flow != "none" && proto == "vless" {
                 obj.insert("flow".into(), json!(src.flow));
             }
-            let eff_sni = if !src.tls_sni.is_empty() {
-                &src.tls_sni
+            let eff_sni = if !src.sni.trim().is_empty() {
+                src.sni.trim()
             } else {
-                &src.sni
+                src.tls_sni.trim()
             };
             if !eff_sni.is_empty()
                 || !src.reality_public_key.is_empty()
@@ -8713,10 +8713,10 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                 obj.insert("uuid".into(), json!(effective_uuid));
             }
 
-            let sni_or_server = if !src.tls_sni.trim().is_empty() {
-                src.tls_sni.trim()
-            } else if !src.sni.trim().is_empty() {
+            let sni_or_server = if !src.sni.trim().is_empty() {
                 src.sni.trim()
+            } else if !src.tls_sni.trim().is_empty() {
+                src.tls_sni.trim()
             } else {
                 srv_trimmed
             };
@@ -8962,10 +8962,10 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                     }
                     let explicit_sni = if !src.masque_sni.trim().is_empty() {
                         src.masque_sni.trim()
-                    } else if !src.tls_sni.trim().is_empty() {
-                        src.tls_sni.trim()
-                    } else {
+                    } else if !src.sni.trim().is_empty() {
                         src.sni.trim()
+                    } else {
+                        src.tls_sni.trim()
                     };
                     if !explicit_sni.is_empty() || src.tls_insecure {
                         let mut tls = json!({ "enabled": true });
@@ -9004,12 +9004,17 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                     );
                 }
                 _ => {
-                    if !src.tls_sni.is_empty() {
+                    let fallback_sni = if !src.sni.trim().is_empty() {
+                        src.sni.trim()
+                    } else {
+                        src.tls_sni.trim()
+                    };
+                    if !fallback_sni.is_empty() {
                         obj.insert(
                             "tls".into(),
                             json!({
                                 "enabled": true,
-                                "server_name": src.tls_sni,
+                                "server_name": fallback_sni,
                                 "insecure": src.tls_insecure
                             }),
                         );
@@ -17864,10 +17869,10 @@ fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)
             Some(Value::Object(m)) => m,
             _ => Map::new(),
         };
-        let sni = if !src.tls_sni.trim().is_empty() {
-            src.tls_sni.trim()
-        } else if !src.sni.trim().is_empty() {
+        let sni = if !src.sni.trim().is_empty() {
             src.sni.trim()
+        } else if !src.tls_sni.trim().is_empty() {
+            src.tls_sni.trim()
         } else {
             ""
         };
@@ -27967,9 +27972,14 @@ fn build_balancer_outbound(
             obj.insert("expected_status_by_url".into(), Value::Object(expected_obj));
         }
     }
+    let effective_interval_secs = if bal.check_interval == 0 {
+        180
+    } else {
+        bal.check_interval.max(15)
+    };
     obj.insert(
         "interval".into(),
-        json!(format!("{}s", bal.check_interval.max(15))),
+        json!(format!("{effective_interval_secs}s")),
     );
     obj.insert(
         "tolerance".into(),
@@ -28467,6 +28477,16 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                     if !fb.is_empty() && !outbounds_list.iter().any(|t| t == fb) {
                         outbounds_list.push(fb.to_string());
                     }
+                    let effective_interval_secs = if bal.check_interval == 0 {
+                        180
+                    } else {
+                        bal.check_interval.max(15)
+                    };
+                    let formatted_interval = if effective_interval_secs.is_multiple_of(60) {
+                        format!("{}m", effective_interval_secs / 60)
+                    } else {
+                        format!("{effective_interval_secs}s")
+                    };
                     urltest_groups.insert(
                         bal_tag,
                         json!({
@@ -28480,14 +28500,14 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                             "testing_urls": bal.testing_urls,
                             "expected_status_by_url": bal.expected_status_by_url,
                             "multi_url_strategy": bal.multi_url_strategy,
-                            "interval": format!("{}s", bal.check_interval.max(15)),
+                            "interval": formatted_interval,
                             "tolerance": bal.tolerance,
                             "idle_timeout": if bal.idle_timeout.trim().is_empty() {
                                 "5m"
                             } else {
                                 bal.idle_timeout.trim()
                             },
-                            "active_check_interval": bal.urltest_active_check_interval,
+                            "active_check_interval": bal.urltest_active_check_interval.trim(),
                             "interrupt_exist_connections": bal.interrupt_exist_connections,
                         }),
                     );
@@ -51365,5 +51385,69 @@ proxies:
         assert!(decoded.contains("type=xhttp"), "sub={decoded}");
         assert!(decoded.contains("path=%2F"), "sub={decoded}");
         assert!(decoded.contains("mode=auto"), "sub={decoded}");
+    }
+
+    #[test]
+    fn test_issues_857_858_sni_overrides_stale_tls_sni_and_urltest_zero_interval_defaults_to_3m() {
+        let mut store = RouterStoreData::empty_base();
+        store.outbound_sources.push(OutboundSource {
+            id: "src_naive".to_string(),
+            enabled: true,
+            source_type: "naive".to_string(),
+            server: "new.example.com".to_string(),
+            server_port: 443,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            sni: "new.example.com".to_string(),
+            tls_sni: "old.example.com".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "src_links".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#N1".to_string(),
+                "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#N2".to_string(),
+            ],
+            ..Default::default()
+        });
+        store.balancers.push(BalancerConfig {
+            id: "bal_ut".to_string(),
+            enabled: true,
+            name: "Fast".to_string(),
+            balancer_type: "urltest".to_string(),
+            check_interval: 0,
+            active_check_interval: "15s".to_string(),
+            urltest_active_check_interval: String::new(),
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            match_all: true,
+            outbound_source_refs: vec!["src_naive".to_string(), "src_links".to_string()],
+            balancer_refs: vec!["bal_ut".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile_core_config");
+        let outs = cfg["outbounds"].as_array().expect("outbounds array");
+        let naive = outs
+            .iter()
+            .find(|o| o["tag"] == "naive-src_naive")
+            .expect("naive outbound");
+        assert_eq!(naive["tls"]["server_name"], "new.example.com");
+
+        let ut = outs
+            .iter()
+            .find(|o| o["tag"] == "bal-Main-bal_ut")
+            .expect("urltest outbound");
+        assert_eq!(ut["interval"], "180s");
+
+        let (ut_cache, _) = build_section_balancer_cache(&store, "Main");
+        assert_eq!(ut_cache["bal-Main-bal_ut"]["interval"], "3m");
+        assert_eq!(ut_cache["bal-Main-bal_ut"]["active_check_interval"], "");
     }
 }

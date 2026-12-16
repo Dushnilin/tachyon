@@ -26,22 +26,39 @@ export PATH TACHYON_ROOT TACHYON_DATA_DIR
 _mount_is_tmpfs() {
     _target="$1"
     [ -r /proc/mounts ] || return 1
-    awk -v tgt="$_target" '
-        {
-            mp = $2
-            fs = $3
-            if (mp == "/" || mp == tgt || index(tgt, mp "/") == 1) {
-                if (length(mp) >= best_len) {
-                    best_len = length(mp)
-                    best_fs = fs
+    if command -v awk >/dev/null 2>&1; then
+        awk -v tgt="$_target" '
+            {
+                mp = $2
+                fs = $3
+                if (mp == "/" || mp == tgt || index(tgt, mp "/") == 1) {
+                    if (length(mp) >= best_len) {
+                        best_len = length(mp)
+                        best_fs = fs
+                    }
                 }
             }
-        }
-        END {
-            if (tolower(best_fs) == "tmpfs") exit 0
-            exit 1
-        }
-    ' /proc/mounts 2>/dev/null
+            END {
+                if (tolower(best_fs) == "tmpfs") exit 0
+                exit 1
+            }
+        ' /proc/mounts 2>/dev/null
+        return $?
+    fi
+    _best_len=0
+    _best_fs=""
+    while read -r _dev _mp _fs _rest; do
+        case "$_target" in
+            "$_mp"|"${_mp%/}"/*)
+                _len="${#_mp}"
+                if [ "$_len" -ge "$_best_len" ]; then
+                    _best_len="$_len"
+                    _best_fs="$_fs"
+                fi
+                ;;
+        esac
+    done < /proc/mounts
+    [ "$_best_fs" = "tmpfs" ] || [ "$_best_fs" = "TMPFS" ]
 }
 
 RUN_DIR="/tmp/tachyon-rs"
@@ -152,13 +169,16 @@ _pid_from_file() {
 
 _read_pid() {
     # The daemon writes daemon.pid itself, the launcher writes tachyon.pid.
-    _rpid="$(_pid_from_file "$PID_FILE" 2>/dev/null || true)"
-    if [ -z "$_rpid" ]; then
-        _rpid="$(_pid_from_file "$DAEMON_PID_FILE" 2>/dev/null || true)"
-    fi
-    [ -n "$_rpid" ] || return 1
-    printf '%s' "$_rpid"
-    return 0
+    # Check both tmpfs candidates so stop/status still find a daemon started
+    # before a RUN_DIR layout change.
+    for _cand in "$PID_FILE" "$DAEMON_PID_FILE" /var/run/tachyon/daemon.pid /var/run/tachyon/tachyon.pid /tmp/tachyon-rs/daemon.pid /tmp/tachyon-rs/tachyon.pid; do
+        _rpid="$(_pid_from_file "$_cand" 2>/dev/null || true)"
+        if [ -n "$_rpid" ]; then
+            printf '%s' "$_rpid"
+            return 0
+        fi
+    done
+    return 1
 }
 
 _pid_is_tachyon() {

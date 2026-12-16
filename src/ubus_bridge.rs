@@ -9333,15 +9333,26 @@ pub(crate) fn build_telemetry_tag_display_map(
             map.insert(format!("{pfx}{src_id}"), src_label.clone());
             map.insert(format!("{pfx}{src_id}-0"), src_label.clone());
         }
-        if src.source_type == "custom_json"
-            && let Ok(parsed) = serde_json::from_str::<Value>(&src.custom_json)
-            && let Some(custom_tag) = parsed
-                .get("tag")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-        {
-            map.insert(custom_tag.to_string(), src_label.clone());
+        if matches!(
+            src.source_type.trim().to_ascii_lowercase().as_str(),
+            "outbound_json" | "json" | "custom_json"
+        ) {
+            for raw in src
+                .outbound_jsons
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(src.custom_json.as_str()))
+            {
+                if let Ok(parsed) = serde_json::from_str::<Value>(raw)
+                    && let Some(custom_tag) = parsed
+                        .get("tag")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                {
+                    map.insert(custom_tag.to_string(), src_label.clone());
+                }
+            }
         }
         map.entry(src_id.to_string()).or_insert(src_label);
     }
@@ -14019,10 +14030,17 @@ async fn handle_core_lifecycle_with_disk_sync(
                 let d_now = state.data.read().await;
                 sync_from_store_to_json_and_cache(&d_now);
             }
+            let daemon_restart_scheduled =
+                if cold_restart && crate::updater::is_self_binary_replaced_on_disk() {
+                    crate::updater::schedule_tachyon_service_restart().is_ok()
+                } else {
+                    false
+                };
             let live = state.live.read().await;
             json!({
                 "success": true,
                 "reloaded_from_disk": reloaded_from_disk,
+                "daemon_restart_scheduled": daemon_restart_scheduled,
                 "config_drift": live.config_drift,
                 "desired_config_digest": live.desired_config_digest,
                 "applied_config_digest": live.applied_config_digest,
@@ -14922,7 +14940,21 @@ async fn execute_cli_part_components(
                     }
                     let socks_proxy = (d.settings.proxy_mode == "socks" && route_type != "direct")
                         .then(|| "socks5h://127.0.0.1:1080".to_string());
-                    let res = probe_service_target(section, route_type, domain, socks_proxy).await;
+                    let fakeip_ranges =
+                        (d.settings.fakeip_enabled && socks_proxy.is_none()).then(|| {
+                            (
+                                d.settings.fakeip_inet4_range.clone(),
+                                d.settings.fakeip_inet6_range.clone(),
+                            )
+                        });
+                    let res = probe_service_target(
+                        section,
+                        route_type,
+                        domain,
+                        socks_proxy,
+                        fakeip_ranges,
+                    )
+                    .await;
                     Value::Array(vec![res])
                 }
                 "check-batch" | "run" => {
@@ -14934,6 +14966,12 @@ async fn execute_cli_part_components(
                         is_all,
                     );
                     let is_socks_mode = d.settings.proxy_mode == "socks";
+                    let fakeip_cfg = d.settings.fakeip_enabled.then(|| {
+                        (
+                            d.settings.fakeip_inet4_range.clone(),
+                            d.settings.fakeip_inet6_range.clone(),
+                        )
+                    });
                     let mut results = vec![Value::Null; targets.len()];
                     let mut set = tokio::task::JoinSet::new();
                     let mut next_idx = 0usize;
@@ -14959,8 +14997,17 @@ async fn execute_cli_part_components(
                                 .to_string();
                             let socks_proxy = (is_socks_mode && rt != "direct")
                                 .then(|| "socks5h://127.0.0.1:1080".to_string());
+                            let fakeip_ranges = if socks_proxy.is_none() {
+                                fakeip_cfg.clone()
+                            } else {
+                                None
+                            };
                             set.spawn(async move {
-                                (idx, probe_service_target(sec, rt, dom, socks_proxy).await)
+                                (
+                                    idx,
+                                    probe_service_target(sec, rt, dom, socks_proxy, fakeip_ranges)
+                                        .await,
+                                )
                             });
                         }
                         if let Some(Ok((idx, val))) = set.join_next().await
@@ -19727,7 +19774,25 @@ fn build_service_health_targets(
     targets
 }
 
-/// Classify the completed HTTPS probe shown in the service availability modal.
+/// Known HTTPS probe endpoints and non-2xx status codes that confirm the
+/// target service itself is reachable (e.g. REST API auth challenge or WS gateway).
+fn known_service_probe_spec(host: &str) -> Option<(&'static str, &'static [u16])> {
+    match host {
+        "www.youtube.com"
+        | "cp.cloudflare.com"
+        | "www.gstatic.com"
+        | "connectivitycheck.gstatic.com"
+        | "i.ytimg.com"
+        | "storage.googleapis.com"
+        | "www.googleapis.com" => Some(("/generate_204", &[204])),
+        "api.openai.com" => Some(("/v1/models", &[401])),
+        "gateway.discord.gg" => Some(("/", &[400, 404])),
+        "registry-1.docker.io" => Some(("/v2/", &[401])),
+        _ => None,
+    }
+}
+
+/// Classify the completed HTTPS probe shown in the service availability modal (strict 2xx).
 fn service_http_outcome(http_code: u16, exit_code: i32) -> (bool, String) {
     if exit_code == 0 && (200..300).contains(&http_code) {
         return (true, format!("OK {http_code}"));
@@ -19744,6 +19809,93 @@ fn service_http_outcome(http_code: u16, exit_code: i32) -> (bool, String) {
         _ => "HTTP probe failed",
     };
     (false, reason.to_string())
+}
+
+/// Classify the HTTPS probe for a specific target host:
+/// - Known hosts in `known_service_probe_spec` require 2xx or one of their expected codes.
+/// - Custom/other hosts treat any complete post-TLS HTTP response (except 451) as reachable
+///   with a warning (`warning = true`) instead of a hard connectivity failure.
+/// - Transport, DNS, TLS, timeout, and incomplete-transfer errors always fail.
+fn service_http_outcome_for_host(
+    host: &str,
+    http_code: u16,
+    exit_code: i32,
+) -> (bool, bool, String) {
+    if exit_code == 0 && (200..300).contains(&http_code) {
+        return (true, false, format!("OK {http_code}"));
+    }
+    if let Some((_, expected_codes)) = known_service_probe_spec(host) {
+        if exit_code == 0 && expected_codes.contains(&http_code) {
+            return (true, false, format!("OK {http_code}"));
+        }
+        let (ok, label) = service_http_outcome(http_code, exit_code);
+        return (ok, false, label);
+    }
+    if exit_code == 0 && http_code != 0 && http_code != 451 {
+        return (true, true, format!("Reachable (HTTP {http_code})"));
+    }
+    let (ok, label) = service_http_outcome(http_code, exit_code);
+    (ok, false, label)
+}
+
+fn ip_in_cidr(ip: std::net::IpAddr, cidr: &str) -> bool {
+    let Some((net_str, prefix_str)) = cidr.trim().split_once('/') else {
+        return false;
+    };
+    let Ok(net_ip) = net_str.trim().parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix_str.trim().parse::<u32>() else {
+        return false;
+    };
+    match (ip, net_ip) {
+        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) if prefix <= 32 => {
+            let mask = if prefix == 0 {
+                0u32
+            } else {
+                !0u32 << (32 - prefix)
+            };
+            (u32::from(a) & mask) == (u32::from(b) & mask)
+        }
+        (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) if prefix <= 128 => {
+            let mask = if prefix == 0 {
+                0u128
+            } else {
+                !0u128 << (128 - prefix)
+            };
+            (u128::from(a) & mask) == (u128::from(b) & mask)
+        }
+        _ => false,
+    }
+}
+
+fn detect_fakeip_route_mismatch(
+    route_type: &str,
+    remote_ip: &str,
+    fakeip_v4: &str,
+    fakeip_v6: &str,
+) -> bool {
+    let rt = route_type.trim().to_ascii_lowercase();
+    if !matches!(rt.as_str(), "connection" | "proxy" | "outbound") {
+        return false;
+    }
+    let Ok(ip) = remote_ip.trim().parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    if ip.is_loopback() {
+        return false;
+    }
+    let cidr = match ip {
+        std::net::IpAddr::V4(_) => {
+            let r = fakeip_v4.trim();
+            if r.is_empty() { "198.18.0.0/15" } else { r }
+        }
+        std::net::IpAddr::V6(_) => {
+            let r = fakeip_v6.trim();
+            if r.is_empty() { "fc00::/18" } else { r }
+        }
+    };
+    !ip_in_cidr(ip, cidr)
 }
 
 #[cfg(test)]
@@ -19813,6 +19965,105 @@ mod service_http_outcome_tests {
         for code in [6, 7, 18, 28, 35, 51, 58, 60, 63] {
             assert!(!service_http_outcome(200, code).0, "{code}");
         }
+    }
+
+    #[test]
+    fn known_service_targets_use_service_paths_and_expected_status_codes() {
+        assert_eq!(
+            super::known_service_probe_spec("i.ytimg.com").map(|(p, _)| p),
+            Some("/generate_204")
+        );
+        assert_eq!(
+            super::known_service_probe_spec("storage.googleapis.com").map(|(p, _)| p),
+            Some("/generate_204")
+        );
+        assert_eq!(
+            super::known_service_probe_spec("api.openai.com").map(|(p, _)| p),
+            Some("/v1/models")
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("api.openai.com", 401, 0),
+            (true, false, "OK 401".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("gateway.discord.gg", 404, 0),
+            (true, false, "OK 404".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("gateway.discord.gg", 400, 0),
+            (true, false, "OK 400".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("i.ytimg.com", 204, 0),
+            (true, false, "OK 204".to_string())
+        );
+        // Known targets stay strict on unexpected HTTP error codes.
+        assert_eq!(
+            super::service_http_outcome_for_host("i.ytimg.com", 403, 0),
+            (false, false, "HTTP 403".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("api.openai.com", 429, 0),
+            (false, false, "HTTP 429".to_string())
+        );
+    }
+
+    #[test]
+    fn custom_domains_mark_complete_non_2xx_http_as_reachable_warning_while_keeping_errors_red() {
+        assert_eq!(
+            super::service_http_outcome_for_host("googleapis.com", 404, 0),
+            (true, true, "Reachable (HTTP 404)".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("custom.example.org", 403, 0),
+            (true, true, "Reachable (HTTP 403)".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("custom.example.org", 451, 0),
+            (false, false, "HTTP 451".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("custom.example.org", 0, 28),
+            (false, false, "Timeout".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("custom.example.org", 404, 35),
+            (false, false, "TLS Handshake Error".to_string())
+        );
+    }
+
+    #[test]
+    fn fakeip_route_mismatch_flags_real_ip_on_proxy_route_only() {
+        assert!(super::detect_fakeip_route_mismatch(
+            "connection",
+            "142.250.74.46",
+            "198.18.0.0/15",
+            "fc00::/18"
+        ));
+        assert!(!super::detect_fakeip_route_mismatch(
+            "connection",
+            "198.18.0.42",
+            "198.18.0.0/15",
+            "fc00::/18"
+        ));
+        assert!(!super::detect_fakeip_route_mismatch(
+            "direct",
+            "142.250.74.46",
+            "198.18.0.0/15",
+            "fc00::/18"
+        ));
+        assert!(!super::detect_fakeip_route_mismatch(
+            "desync",
+            "142.250.74.46",
+            "198.18.0.0/15",
+            "fc00::/18"
+        ));
+        assert!(!super::detect_fakeip_route_mismatch(
+            "connection",
+            "127.0.0.1",
+            "198.18.0.0/15",
+            "fc00::/18"
+        ));
     }
 }
 
@@ -20051,6 +20302,7 @@ async fn probe_service_target(
     route_type: String,
     raw_domain: String,
     socks_proxy: Option<String>,
+    fakeip_ranges: Option<(String, String)>,
 ) -> Value {
     let Some(clean_domain) = sanitize_probe_host(&raw_domain) else {
         return json!({
@@ -20064,16 +20316,14 @@ async fn probe_service_target(
             "http_ms": 0,
             "status_class": "Invalid Host",
             "success": false,
+            "warning": false,
+            "route_mismatch": false,
         });
     };
 
-    let path = match clean_domain.as_str() {
-        "www.youtube.com"
-        | "cp.cloudflare.com"
-        | "www.gstatic.com"
-        | "connectivitycheck.gstatic.com" => "/generate_204",
-        _ => "/",
-    };
+    let path = known_service_probe_spec(clean_domain.as_str())
+        .map(|(p, _)| p)
+        .unwrap_or("/");
     let url = format!("https://{clean_domain}{path}");
 
     let args = service_probe_curl_args(&url, socks_proxy.as_deref());
@@ -20163,7 +20413,15 @@ async fn probe_service_target(
             };
 
             let exit_code = out.status.code().unwrap_or(-1);
-            let (success, status_class) = service_http_outcome(http_code, exit_code);
+            let (success, warning, status_class) =
+                service_http_outcome_for_host(clean_domain.as_str(), http_code, exit_code);
+            let route_mismatch = if socks_proxy.is_none()
+                && let Some((ref f4, ref f6)) = fakeip_ranges
+            {
+                detect_fakeip_route_mismatch(&route_type, remote_ip, f4, f6)
+            } else {
+                false
+            };
 
             json!({
                 "section": section,
@@ -20176,6 +20434,8 @@ async fn probe_service_target(
                 "http_ms": http_ms,
                 "status_class": status_class,
                 "success": success,
+                "warning": warning,
+                "route_mismatch": route_mismatch,
             })
         }
         Ok(Err(_)) if socks_proxy.is_some() => json!({

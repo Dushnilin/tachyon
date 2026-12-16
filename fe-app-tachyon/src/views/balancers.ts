@@ -566,9 +566,7 @@ function summarizeBalancer(sectionId) {
   const interval = uci.get(UCI_PACKAGE, sectionId, 'check_interval') || '3m';
   const tol = uci.get(UCI_PACKAGE, sectionId, 'tolerance') || '50';
   const activeCheck =
-    uci.get(UCI_PACKAGE, sectionId, 'urltest_active_check_interval') ||
-    uci.get(UCI_PACKAGE, sectionId, 'active_check_interval') ||
-    '';
+    uci.get(UCI_PACKAGE, sectionId, 'urltest_active_check_interval') || '';
   const extraUrls = asArray(uci.get(UCI_PACKAGE, sectionId, 'testing_urls'));
   const activePart = activeCheck
     ? `, ${_('Active Check')}: ${activeCheck}`
@@ -1163,6 +1161,7 @@ function createBalancersContent(section) {
   o.modalonly = true;
   o.default = '3m';
   o.placeholder = '3m';
+  o.rmempty = false;
   o.depends('balancer_type', 'urltest');
 
   o = section.option(
@@ -1205,9 +1204,23 @@ function createBalancersContent(section) {
     } else {
       uci.unset(UCI_PACKAGE, sectionId, 'urltest_active_check_interval');
     }
+    if (
+      String(uci.get(UCI_PACKAGE, sectionId, 'balancer_type') || '')
+        .trim()
+        .toLowerCase() !== 'priority'
+    ) {
+      uci.unset(UCI_PACKAGE, sectionId, 'active_check_interval');
+    }
   };
   o.remove = function (sectionId) {
     uci.unset(UCI_PACKAGE, sectionId, 'urltest_active_check_interval');
+    if (
+      String(uci.get(UCI_PACKAGE, sectionId, 'balancer_type') || '')
+        .trim()
+        .toLowerCase() !== 'priority'
+    ) {
+      uci.unset(UCI_PACKAGE, sectionId, 'active_check_interval');
+    }
   };
 
   o = section.option(

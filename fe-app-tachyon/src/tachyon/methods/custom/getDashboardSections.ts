@@ -1215,7 +1215,13 @@ function hydrateConfigSections(configSections: Tachyon.ConfigSection[]) {
           urltest_testing_url: item.testing_url,
           testing_urls: item.testing_urls,
           multi_url_strategy: item.multi_url_strategy,
-          active_check_interval: item.active_check_interval,
+          urltest_active_check_interval: item.urltest_active_check_interval,
+          active_check_interval:
+            item.urltest_active_check_interval !== undefined
+              ? item.urltest_active_check_interval
+              : item['.type'] === 'urltest'
+                ? item.active_check_interval
+                : '',
           idle_timeout: item.idle_timeout,
           interrupt_exist_connections: item.interrupt_exist_connections,
           pin_dashboard: item.pin_dashboard,
@@ -3024,10 +3030,15 @@ function buildUrlTestInfo({
     groupCache?.multi_url_strategy ||
     itemSettingString(cfgSettings, 'multi_url_strategy', '') ||
     undefined;
-  const activeCheckInterval =
-    groupCache?.active_check_interval ||
-    itemSettingString(cfgSettings, 'active_check_interval', '') ||
-    undefined;
+  const hasCachedActiveCheck =
+    groupCache !== undefined &&
+    groupCache !== null &&
+    Object.prototype.hasOwnProperty.call(groupCache, 'active_check_interval');
+  const activeCheckInterval = hasCachedActiveCheck
+    ? String(groupCache?.active_check_interval || '').trim() || undefined
+    : itemSettingString(cfgSettings, 'urltest_active_check_interval', '') ||
+      itemSettingString(cfgSettings, 'active_check_interval', '') ||
+      undefined;
 
   return {
     code,

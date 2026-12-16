@@ -1727,9 +1727,19 @@ function summarizeOutboundSource(sectionId) {
       '';
     return `${_('Network Interface')}: ${iface || _('Not set')}${prefixTag}`;
   }
-  if (stype === 'outbound_json' || stype === 'json') {
+  if (
+    stype === 'outbound_json' ||
+    stype === 'json' ||
+    stype === 'custom_json'
+  ) {
     const jsons = asRawList(uci.get(UCI_PACKAGE, sectionId, 'outbound_jsons'));
-    return `${_('JSON Outbounds')}: ${jsons.length || 1}${prefixTag}`;
+    const legacyJson = String(
+      uci.get(UCI_PACKAGE, sectionId, 'custom_json') ||
+        uci.get(UCI_PACKAGE, sectionId, 'outbound_json') ||
+        '',
+    ).trim();
+    const count = jsons.length || (legacyJson ? 1 : 0);
+    return `${_('JSON Outbounds')}: ${count || 1}${prefixTag}`;
   }
   if (stype === 'desync') {
     const preset = uci.get(UCI_PACKAGE, sectionId, 'desync_preset') || 'auto';
@@ -1783,8 +1793,8 @@ function summarizeOutboundSource(sectionId) {
       '';
     const sni = String(
       uci.get(UCI_PACKAGE, sectionId, 'masque_sni') ||
-        uci.get(UCI_PACKAGE, sectionId, 'tls_sni') ||
         uci.get(UCI_PACKAGE, sectionId, 'sni') ||
+        uci.get(UCI_PACKAGE, sectionId, 'tls_sni') ||
         '',
     ).trim();
     const vhttp = String(
@@ -3609,9 +3619,14 @@ function configureOutboundsSection(sectionRef) {
           uci.unset(UCI_PACKAGE, sid, 'amnezia_conf_text');
         } else if (srcType === 'fptn') {
           uci.unset(UCI_PACKAGE, sid, 'access_token');
-        } else if (srcType === 'json') {
+        } else if (
+          srcType === 'json' ||
+          srcType === 'outbound_json' ||
+          srcType === 'custom_json'
+        ) {
           uci.unset(UCI_PACKAGE, sid, 'outbound_jsons');
           uci.unset(UCI_PACKAGE, sid, 'outbound_json');
+          uci.unset(UCI_PACKAGE, sid, 'custom_json');
         }
       }
     });
@@ -4074,13 +4089,30 @@ function createOutboundsContent(section) {
   o.value('tailscale', _('Tailscale Mesh VPN'));
   o.value('interface', _('Network Interface (WireGuard / OpenVPN / TUN)'));
   o.value('outbound_json', _('Tachyon Core Outbound JSON'));
+  const normalizeSourceTypeValue = (raw: unknown): string => {
+    const st = String(raw || '')
+      .trim()
+      .toLowerCase();
+    if (st === 'custom_json' || st === 'json') {
+      return 'outbound_json';
+    }
+    return st || 'subscription';
+  };
+  o.load = function (sectionId) {
+    return normalizeSourceTypeValue(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type'),
+    );
+  };
+  o.cfgvalue = function (sectionId) {
+    return normalizeSourceTypeValue(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type'),
+    );
+  };
   o.validate = function (sectionId, value) {
-    const prevSt = String(uci.get(UCI_PACKAGE, sectionId, 'source_type') || '')
-      .trim()
-      .toLowerCase();
-    const st = String(value || '')
-      .trim()
-      .toLowerCase();
+    const prevSt = normalizeSourceTypeValue(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type'),
+    );
+    const st = normalizeSourceTypeValue(value);
     if (!warpAutoSupported && st === 'warp_auto' && prevSt !== 'warp_auto') {
       return _tr(
         'Cloudflare WARP Auto доступен только в редакции Tachyon Full.',
@@ -4090,12 +4122,10 @@ function createOutboundsContent(section) {
     return true;
   };
   o.write = function (sectionId, value) {
-    const prevSt = String(uci.get(UCI_PACKAGE, sectionId, 'source_type') || '')
-      .trim()
-      .toLowerCase();
-    const st = String(value || 'subscription')
-      .trim()
-      .toLowerCase();
+    const prevSt = normalizeSourceTypeValue(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type'),
+    );
+    const st = normalizeSourceTypeValue(value);
     if (!warpAutoSupported && (prevSt === 'warp_auto' || st === 'warp_auto')) {
       return;
     }
@@ -4115,9 +4145,10 @@ function createOutboundsContent(section) {
       uci.unset(UCI_PACKAGE, sectionId, 'selector_amnezia_configs');
       uci.unset(UCI_PACKAGE, sectionId, 'amnezia_conf_text');
     }
-    if (st !== 'outbound_json' && st !== 'json') {
+    if (st !== 'outbound_json' && st !== 'json' && st !== 'custom_json') {
       uci.unset(UCI_PACKAGE, sectionId, 'outbound_jsons');
       uci.unset(UCI_PACKAGE, sectionId, 'outbound_json');
+      uci.unset(UCI_PACKAGE, sectionId, 'custom_json');
     }
     if (st !== 'masque') {
       uci.unset(UCI_PACKAGE, sectionId, 'masque_configs');
@@ -8491,6 +8522,34 @@ function createOutboundsContent(section) {
     _('TLS SNI (Server Name)'),
   );
   o.modalonly = true;
+  o.load = function (sectionId) {
+    return String(
+      uci.get(UCI_PACKAGE, sectionId, 'sni') ||
+        uci.get(UCI_PACKAGE, sectionId, 'tls_sni') ||
+        '',
+    ).trim();
+  };
+  o.cfgvalue = function (sectionId) {
+    return String(
+      uci.get(UCI_PACKAGE, sectionId, 'sni') ||
+        uci.get(UCI_PACKAGE, sectionId, 'tls_sni') ||
+        '',
+    ).trim();
+  };
+  o.write = function (sectionId, value) {
+    const trimmed = String(value || '').trim();
+    if (trimmed) {
+      uci.set(UCI_PACKAGE, sectionId, 'sni', trimmed);
+      uci.set(UCI_PACKAGE, sectionId, 'tls_sni', trimmed);
+    } else {
+      uci.unset(UCI_PACKAGE, sectionId, 'sni');
+      uci.unset(UCI_PACKAGE, sectionId, 'tls_sni');
+    }
+  };
+  o.remove = function (sectionId) {
+    uci.unset(UCI_PACKAGE, sectionId, 'sni');
+    uci.unset(UCI_PACKAGE, sectionId, 'tls_sni');
+  };
   [
     'fptn',
     'anytls',
@@ -10520,6 +10579,39 @@ function createOutboundsContent(section) {
   o.depends('source_type', 'outbound_json');
   o.depends('source_type', 'json');
   o.depends('source_type', 'custom_json');
+  const readOutboundJsons = (sectionId: string): string[] => {
+    const list = asRawList(uci.get(UCI_PACKAGE, sectionId, 'outbound_jsons'));
+    if (list.length > 0) return list;
+    const legacy = String(
+      uci.get(UCI_PACKAGE, sectionId, 'custom_json') ||
+        uci.get(UCI_PACKAGE, sectionId, 'outbound_json') ||
+        '',
+    ).trim();
+    return legacy ? [legacy] : [];
+  };
+  o.load = function (sectionId) {
+    return readOutboundJsons(sectionId);
+  };
+  o.cfgvalue = function (sectionId) {
+    return readOutboundJsons(sectionId);
+  };
+  o.write = function (sectionId, value) {
+    const items = asRawList(value)
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+    if (items.length > 0) {
+      uci.set(UCI_PACKAGE, sectionId, 'outbound_jsons', items);
+    } else {
+      uci.unset(UCI_PACKAGE, sectionId, 'outbound_jsons');
+    }
+    uci.unset(UCI_PACKAGE, sectionId, 'custom_json');
+    uci.unset(UCI_PACKAGE, sectionId, 'outbound_json');
+  };
+  o.remove = function (sectionId) {
+    uci.unset(UCI_PACKAGE, sectionId, 'outbound_jsons');
+    uci.unset(UCI_PACKAGE, sectionId, 'custom_json');
+    uci.unset(UCI_PACKAGE, sectionId, 'outbound_json');
+  };
 
   // ── 10. Native Desync Sources
   o = section.taboption(

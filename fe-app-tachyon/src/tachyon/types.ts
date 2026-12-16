@@ -740,6 +740,7 @@ export namespace Tachyon {
     name?: string;
     display_name?: string;
     check_interval?: string;
+    urltest_active_check_interval?: string;
     tolerance?: string;
     testing_url?: string;
     testing_urls?: string[] | string;

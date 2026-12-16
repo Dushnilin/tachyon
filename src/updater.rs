@@ -4773,6 +4773,7 @@ fn build_tachyon_service_restart_script() -> &'static str {
         "OLD_PID=\"$2\"; ",
         "PID_FILE=\"$3\"; ",
         "IS_OPENWRT=\"$4\"; ",
+        "SELF_BIN=\"$5\"; ",
         "trap '' HUP TERM INT; ",
         "[ -w /sys/fs/cgroup/cgroup.procs ] && { printf '0\\n' > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; printf '%s\\n' \"$$\" > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; }; ",
         "old_alive() { [ -n \"$OLD_PID\" ] && kill -0 \"$OLD_PID\" 2>/dev/null; }; ",
@@ -4793,7 +4794,10 @@ fn build_tachyon_service_restart_script() -> &'static str {
         "  return 0; ",
         "}; ",
         "sleep 3; ",
-        "\"$INIT\" stop >/dev/null 2>&1 || true; ",
+        "if [ -n \"$INIT\" ] && [ -f \"$INIT\" ]; then ",
+        "  if [ -x \"$INIT\" ]; then \"$INIT\" stop >/dev/null 2>&1 || sh \"$INIT\" stop >/dev/null 2>&1 || true; ",
+        "  else sh \"$INIT\" stop >/dev/null 2>&1 || true; fi; ",
+        "fi; ",
         "_i=0; ",
         "while [ \"$_i\" -lt 10 ]; do ",
         "  old_alive || break; ",
@@ -4813,7 +4817,13 @@ fn build_tachyon_service_restart_script() -> &'static str {
         "if [ \"$IS_OPENWRT\" = \"1\" ]; then sleep 1; fi; ",
         "_attempt=0; ",
         "while [ \"$_attempt\" -lt 3 ]; do ",
-        "  \"$INIT\" start >/dev/null 2>&1 || true; ",
+        "  if [ -n \"$INIT\" ] && [ -f \"$INIT\" ]; then ",
+        "    if [ -x \"$INIT\" ]; then \"$INIT\" start >/dev/null 2>&1 || sh \"$INIT\" start >/dev/null 2>&1 || true; ",
+        "    else sh \"$INIT\" start >/dev/null 2>&1 || true; fi; ",
+        "  elif [ -n \"$SELF_BIN\" ] && [ -x \"$SELF_BIN\" ]; then ",
+        "    if command -v setsid >/dev/null 2>&1; then setsid \"$SELF_BIN\" daemon >/dev/null 2>&1 </dev/null & ",
+        "    else \"$SELF_BIN\" daemon >/dev/null 2>&1 </dev/null & fi; ",
+        "  fi; ",
         "  _w=0; ",
         "  while [ \"$_w\" -lt 12 ]; do ",
         "    if daemon_ready; then exit 0; fi; ",
@@ -4823,13 +4833,35 @@ fn build_tachyon_service_restart_script() -> &'static str {
         "  if [ \"$IS_OPENWRT\" = \"1\" ] && command -v ubus >/dev/null 2>&1; then ",
         "    ubus call service delete '{\"name\":\"tachyon\"}' >/dev/null 2>&1 || true; ",
         "    sleep 1; ",
-        "  else ",
-        "    \"$INIT\" stop >/dev/null 2>&1 || true; ",
+        "  elif [ -n \"$INIT\" ] && [ -f \"$INIT\" ]; then ",
+        "    if [ -x \"$INIT\" ]; then \"$INIT\" stop >/dev/null 2>&1 || sh \"$INIT\" stop >/dev/null 2>&1 || true; ",
+        "    else sh \"$INIT\" stop >/dev/null 2>&1 || true; fi; ",
         "    sleep 1; ",
         "  fi; ",
         "  _attempt=$((_attempt + 1)); ",
-        "done"
+        "done; ",
+        "if ! daemon_ready && [ -n \"$SELF_BIN\" ] && [ -x \"$SELF_BIN\" ]; then ",
+        "  if command -v setsid >/dev/null 2>&1; then setsid \"$SELF_BIN\" daemon >/dev/null 2>&1 </dev/null & ",
+        "  else \"$SELF_BIN\" daemon >/dev/null 2>&1 </dev/null & fi; ",
+        "fi"
     )
+}
+
+#[cfg(unix)]
+fn select_detached_shell_bin_for(
+    is_entware: bool,
+    opt_sh_exists: bool,
+    bin_sh_exists: bool,
+) -> &'static str {
+    if is_entware && opt_sh_exists {
+        "/opt/bin/sh"
+    } else if bin_sh_exists {
+        "/bin/sh"
+    } else if opt_sh_exists {
+        "/opt/bin/sh"
+    } else {
+        "sh"
+    }
 }
 
 #[cfg(unix)]
@@ -4841,15 +4873,22 @@ fn spawn_detached_unix_shell(script: &str, args: &[&str]) -> std::io::Result<()>
     }
 
     let wrapped = format!("({script}) </dev/null >/dev/null 2>&1 &");
-    let sh_bin = if Path::new("/bin/sh").exists() {
-        "/bin/sh"
+    let sh_bin = select_detached_shell_bin_for(
+        crate::platform::is_entware(),
+        Path::new("/opt/bin/sh").exists(),
+        Path::new("/bin/sh").exists(),
+    );
+    let current_path = std::env::var("PATH").unwrap_or_default();
+    let merged_path = if current_path.is_empty() {
+        "/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string()
     } else {
-        "sh"
+        format!("/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin:{current_path}")
     };
     let extra_high_fds =
         crate::platform::collect_open_high_fds(crate::platform::PRE_EXEC_LOW_FD_MAX + 1);
     let mut cmd = std::process::Command::new(sh_bin);
-    cmd.arg("-c")
+    cmd.env("PATH", &merged_path)
+        .arg("-c")
         .arg(&wrapped)
         .arg("_")
         .args(args)
@@ -4872,14 +4911,44 @@ fn spawn_detached_unix_shell(script: &str, args: &[&str]) -> std::io::Result<()>
     Ok(())
 }
 
-fn schedule_tachyon_service_restart() {
+/// Detect whether the currently running `tachyon` binary has already been replaced on disk
+/// (for instance after a self-update whose background service restart did not take effect).
+pub(crate) fn is_self_binary_replaced_on_disk() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(target) = std::fs::read_link("/proc/self/exe") {
+            let s = target.to_string_lossy();
+            if s.ends_with(" (deleted)") {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+pub(crate) fn schedule_tachyon_service_restart() -> Result<(), String> {
     let init = crate::platform::paths().init_script.clone();
-    if !init.exists() {
-        return;
+    let self_bin = resolve_tachyon_self_bin_path();
+    let has_init = init.exists();
+    let has_self = self_bin.exists();
+    if !has_init && !has_self {
+        return Err(format!(
+            "Ни init-скрипт ({}), ни бинарник ({}) не найдены",
+            init.display(),
+            self_bin.display()
+        ));
     }
     #[cfg(unix)]
     {
-        let init_str = init.to_string_lossy().into_owned();
+        let init_str = if has_init {
+            init.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
         let old_pid = std::process::id().to_string();
         let pid_file_str = store::runtime_state_dir()
             .join("daemon.pid")
@@ -4890,14 +4959,27 @@ fn schedule_tachyon_service_restart() {
         } else {
             "1"
         };
-        let _ = spawn_detached_unix_shell(
+        let self_bin_str = if has_self {
+            self_bin.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        spawn_detached_unix_shell(
             build_tachyon_service_restart_script(),
-            &[&init_str, &old_pid, &pid_file_str, is_openwrt],
-        );
+            &[
+                &init_str,
+                &old_pid,
+                &pid_file_str,
+                is_openwrt,
+                &self_bin_str,
+            ],
+        )
+        .map_err(|e| format!("Не удалось запустить фоновый перезапуск службы: {e}"))
     }
     #[cfg(not(unix))]
     {
-        let _ = init;
+        let _ = (init, self_bin, has_init, has_self);
+        Ok(())
     }
 }
 
@@ -5082,7 +5164,7 @@ async fn install_tachyon_release(
     }
 
     let init_script = &p_layout.init_script;
-    let restart_scheduled = init_script.exists();
+    let restart_scheduled = init_script.exists() || self_bin_path.exists();
     if restart_scheduled {
         append_job_log_line_only(
             job_id,
@@ -5139,8 +5221,10 @@ async fn install_tachyon_release(
         ok["safe_update_confirm_mins"] = json!(pending.confirm_mins);
     }
     write_job_status(job_id, &ok);
-    if restart_scheduled {
-        schedule_tachyon_service_restart();
+    if restart_scheduled && let Err(e) = schedule_tachyon_service_restart() {
+        append_job_log_line_only(job_id, &format!("[WARN] {e}"));
+        ok["restart_scheduled"] = json!(false);
+        write_job_status(job_id, &ok);
     }
     ok
 }
@@ -8172,13 +8256,7 @@ pub async fn safe_update_rollback(state: &Arc<store::AppState>, core: &Arc<CoreM
         core.refresh_core_version().await;
         false
     } else {
-        let init_script = &crate::platform::paths().init_script;
-        if init_script.exists() {
-            schedule_tachyon_service_restart();
-            true
-        } else {
-            false
-        }
+        schedule_tachyon_service_restart().is_ok()
     };
 
     let msg = format!(
@@ -10804,7 +10882,23 @@ arch mipsel-3.4_kn 20
         assert!(script.contains("\"$INIT\" start"));
         assert!(script.contains("daemon_ready"));
         assert!(script.contains(" (deleted)"));
+        assert!(script.contains("SELF_BIN=\"$5\""));
+        assert!(script.contains("sh \"$INIT\" start"));
         assert!(script.contains("while [ \"$_w\" -lt 12 ]"));
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                select_detached_shell_bin_for(true, true, true),
+                "/opt/bin/sh"
+            );
+            assert_eq!(select_detached_shell_bin_for(true, false, true), "/bin/sh");
+            assert_eq!(select_detached_shell_bin_for(false, true, true), "/bin/sh");
+            assert_eq!(
+                select_detached_shell_bin_for(false, true, false),
+                "/opt/bin/sh"
+            );
+            assert_eq!(select_detached_shell_bin_for(true, false, false), "sh");
+        }
         assert!(script.contains("ubus call service delete '{\"name\":\"tachyon\"}'"));
         assert!(
             !script.contains("/proc/[0-9]*"),

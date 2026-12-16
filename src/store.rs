@@ -10954,7 +10954,11 @@ impl RouterStoreData {
                     .map(parse_bool)
                     .unwrap_or(default_interrupt),
                 health_urls: b.list("health_urls"),
-                active_check_interval: b.opt("active_check_interval").unwrap_or("15s").to_string(),
+                active_check_interval: if default_pick_fastest {
+                    b.opt("active_check_interval").unwrap_or("15s").to_string()
+                } else {
+                    b.opt("active_check_interval").unwrap_or("").to_string()
+                },
                 check_timeout: b.opt("check_timeout").unwrap_or("2s").to_string(),
                 recovery_check_interval: b
                     .opt("recovery_check_interval")
@@ -12360,6 +12364,22 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         {
             src_extra.push(("sni", json!(src.fptn_sni.trim())));
         }
+        if !src.sni.trim().is_empty() {
+            src_extra.push(("sni", json!(src.sni.trim())));
+            src_extra.push(("tls_sni", json!(src.sni.trim())));
+        } else if !src.tls_sni.trim().is_empty() {
+            src_extra.push(("sni", json!(src.tls_sni.trim())));
+            src_extra.push(("tls_sni", json!(src.tls_sni.trim())));
+        }
+        if matches!(
+            src.source_type.trim().to_ascii_lowercase().as_str(),
+            "custom_json" | "json"
+        ) {
+            src_extra.push(("source_type", json!("outbound_json")));
+            if src.outbound_jsons.is_empty() && !src.custom_json.trim().is_empty() {
+                src_extra.push(("outbound_jsons", json!([src.custom_json.trim()])));
+            }
+        }
         let is_awg_src = src.source_type.eq_ignore_ascii_case("awg")
             || src.source_type.eq_ignore_ascii_case("wireguard");
         let is_warp_src = src.source_type.eq_ignore_ascii_case("warp");
@@ -12577,6 +12597,30 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 &bal.detect_server_country_mode
             )),
         ));
+        let is_priority_bal = bal.balancer_type.eq_ignore_ascii_case("priority");
+        let bal_skip: &[&str] = if is_priority_bal {
+            &[
+                "check_interval",
+                "check_interval_jitter",
+                "detect_server_country",
+                "detect_server_country_mode",
+                "expected_status_by_url",
+            ]
+        } else {
+            &[
+                "check_interval",
+                "check_interval_jitter",
+                "detect_server_country",
+                "detect_server_country_mode",
+                "expected_status_by_url",
+                "active_check_interval",
+            ]
+        };
+        let bal_omit: &[&str] = if is_priority_bal {
+            &["section"]
+        } else {
+            &["section", "active_check_interval"]
+        };
         out.insert(
             bal.id.clone(),
             struct_to_json_section(
@@ -12585,14 +12629,8 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 idx,
                 bal,
                 &filter_rename_keys,
-                &[
-                    "check_interval",
-                    "check_interval_jitter",
-                    "detect_server_country",
-                    "detect_server_country_mode",
-                    "expected_status_by_url",
-                ],
-                &["section"],
+                bal_skip,
+                bal_omit,
                 existing_obj(&bal.id),
                 &bal_extra,
             ),
@@ -13430,10 +13468,12 @@ fn fill_outbound_source_from_uci_block(
             src.username.clear();
         }
     }
-    if src.tls_sni.is_empty() {
+    if !src.sni.trim().is_empty() {
+        src.tls_sni = src.sni.trim().to_string();
+    } else if src.tls_sni.is_empty() {
         let mut keys: Vec<&'static str> = Vec::new();
         if !from_section || allow_generic {
-            keys.extend_from_slice(&["tls_sni", "tls_server_name", "sni"]);
+            keys.extend_from_slice(&["sni", "tls_sni", "tls_server_name"]);
         }
         match st {
             "anytls" => keys.push("anytls_sni"),
@@ -13456,7 +13496,12 @@ fn fill_outbound_source_from_uci_block(
         }
         if let Some(v) = b.opt_any(&keys) {
             src.tls_sni = v.to_string();
+            if src.sni.is_empty() {
+                src.sni = v.to_string();
+            }
         }
+    } else if src.sni.is_empty() {
+        src.sni = src.tls_sni.trim().to_string();
     }
     if !src.tls_insecure {
         let mut keys: Vec<&'static str> = Vec::new();
@@ -23023,5 +23068,54 @@ config outbound_source 'awg_v6'
                 .is_empty()
         );
         assert!(data.outbound_sources[0].outbound_detour_section.is_empty());
+    }
+
+    #[test]
+    fn test_issues_857_858_sni_custom_json_and_urltest_active_check_sync() {
+        let mut data = RouterStoreData::default();
+        data.outbound_sources.push(OutboundSource {
+            id: "src_naive".to_string(),
+            enabled: true,
+            source_type: "naive".to_string(),
+            server: "new.example.com".to_string(),
+            sni: "new.example.com".to_string(),
+            tls_sni: "old.example.com".to_string(),
+            ..Default::default()
+        });
+        data.outbound_sources.push(OutboundSource {
+            id: "src_legacy_json".to_string(),
+            enabled: true,
+            source_type: "custom_json".to_string(),
+            custom_json:
+                r#"{"type":"socks","tag":"legacy-socks","server":"127.0.0.1","server_port":1080}"#
+                    .to_string(),
+            ..Default::default()
+        });
+        data.balancers.push(BalancerConfig {
+            id: "bal_ut".to_string(),
+            enabled: true,
+            name: "Fast".to_string(),
+            balancer_type: "urltest".to_string(),
+            check_interval: 180,
+            active_check_interval: "15s".to_string(),
+            urltest_active_check_interval: String::new(),
+            ..Default::default()
+        });
+
+        let synced = sync_store_to_json_sections(&data, None);
+        assert_eq!(synced["src_naive"]["sni"], "new.example.com");
+        assert_eq!(synced["src_naive"]["tls_sni"], "new.example.com");
+        assert_eq!(synced["src_legacy_json"]["source_type"], "outbound_json");
+        assert_eq!(
+            synced["src_legacy_json"]["outbound_jsons"],
+            json!([
+                r#"{"type":"socks","tag":"legacy-socks","server":"127.0.0.1","server_port":1080}"#
+            ])
+        );
+        assert!(
+            synced["bal_ut"].get("active_check_interval").is_none(),
+            "urltest balancer must not export priority active_check_interval=15s"
+        );
+        assert_eq!(synced["bal_ut"]["check_interval"], "3m");
     }
 }

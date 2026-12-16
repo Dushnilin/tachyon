@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-16 08:03+0300\n"
-"PO-Revision-Date: 2026-12-16 08:03+0300\n"
+"POT-Creation-Date: 2026-12-16 16:01+0300\n"
+"PO-Revision-Date: 2026-12-16 16:01+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -3376,6 +3376,9 @@ msgstr "DNS-апстрим"
 
 msgid "DNS · TPROXY · Nftables · FakeIP · Outbounds"
 msgstr "DNS · TPROXY · Nftables · FakeIP · Маршруты"
+
+msgid "DNS вернул реальный IP вне диапазона FakeIP — трафик, вероятно, идёт мимо прокси"
+msgstr ""
 
 msgid "DNS-only sections"
 msgstr "DNS-секции"
@@ -15187,6 +15190,9 @@ msgstr "● Нормальный отклик"
 
 msgid "● High latency"
 msgstr "● Высокий пинг"
+
+msgid "⚠ мимо прокси"
+msgstr ""
 
 msgid "✓ Background animation: On"
 msgstr "✓ Анимация фона: Вкл"

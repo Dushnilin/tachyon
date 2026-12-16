@@ -18,6 +18,8 @@ interface ServiceCheckResult extends ServiceCheckTarget {
   http_ms: number;
   status_class: string;
   success: boolean;
+  warning?: boolean;
+  route_mismatch?: boolean;
 }
 
 /**
@@ -88,6 +90,7 @@ function renderStatusBadge(
   statusClass: string,
   isTesting = false,
   isPending = false,
+  isWarning = false,
 ): HTMLElement {
   const monoFont =
     'font-family: var(--tachyon-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace); font-variant-numeric: tabular-nums;';
@@ -111,6 +114,21 @@ function renderStatusBadge(
   }
 
   const cleanStatus = statusClass || '';
+  const reachableMatch = cleanStatus.match(/^Reachable\s*\((HTTP\s+\d+)\)$/i);
+  if (isWarning || reachableMatch) {
+    const codeLabel = reachableMatch ? reachableMatch[1] : cleanStatus;
+    const label = codeLabel
+      ? `${_('Available')} (${codeLabel})`
+      : _('Available');
+    return E(
+      'span',
+      {
+        style: `display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 11px; line-height: 1.3; padding: 2px 8px; border-radius: 4px; background: rgba(245, 158, 11, 0.14); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.34); text-align: center; ${monoFont}`,
+      },
+      label,
+    );
+  }
+
   const isOk =
     cleanStatus.toUpperCase().includes('OK') ||
     cleanStatus === '200' ||
@@ -132,6 +150,21 @@ function renderStatusBadge(
       style: `display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 11px; line-height: 1.3; padding: 2px 8px; border-radius: 4px; background: rgba(239, 68, 68, 0.12); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.28); text-align: center; ${monoFont}`,
     },
     cleanStatus || _('Unavailable'),
+  );
+}
+
+function renderRouteMismatchBadge(): HTMLElement {
+  return E(
+    'div',
+    {
+      title: translate(
+        'DNS вернул реальный IP вне диапазона FakeIP — трафик, вероятно, идёт мимо прокси',
+        'DNS returned a real IP outside the FakeIP range — traffic may be bypassing the proxy',
+      ),
+      style:
+        'margin-top: 3px; font-size: 10px; font-weight: 600; color: #fbbf24; line-height: 1.2;',
+    },
+    translate('⚠ мимо прокси', '⚠ bypassed proxy'),
   );
 }
 
@@ -698,7 +731,12 @@ export function renderServiceCheckModal() {
 
                   if (cResults && cResults.length > 0) {
                     const cItem: ServiceCheckResult = cResults[0];
-                    const cBadge = renderStatusBadge(cItem.status_class);
+                    const cBadge = renderStatusBadge(
+                      cItem.status_class,
+                      false,
+                      false,
+                      Boolean(cItem.warning),
+                    );
 
                     const customTr = E('tr', { class: 'tr cbi-rowstyle-1' }, [
                       E(
@@ -732,6 +770,9 @@ export function renderServiceCheckModal() {
                             },
                             formatRouteType(cItem.route_type),
                           ),
+                          ...(cItem.route_mismatch
+                            ? [renderRouteMismatchBadge()]
+                            : []),
                         ],
                       ),
                       E(
@@ -883,7 +924,30 @@ export function renderServiceCheckModal() {
                         const cItem: ServiceCheckResult = cResults[0];
                         itemObj.result = cItem;
 
-                        const cBadge = renderStatusBadge(cItem.status_class);
+                        const cBadge = renderStatusBadge(
+                          cItem.status_class,
+                          false,
+                          false,
+                          Boolean(cItem.warning),
+                        );
+
+                        const routeCell = tr.childNodes[1] as HTMLElement;
+                        if (routeCell) {
+                          routeCell.innerHTML = '';
+                          routeCell.appendChild(
+                            E(
+                              'span',
+                              {
+                                class: 'badge cbi-value-title',
+                                style: 'font-size: 11px; padding: 2px 6px;',
+                              },
+                              formatRouteType(cItem.route_type),
+                            ),
+                          );
+                          if (cItem.route_mismatch) {
+                            routeCell.appendChild(renderRouteMismatchBadge());
+                          }
+                        }
 
                         (tr.childNodes[2] as HTMLElement).innerHTML = '';
                         (tr.childNodes[2] as HTMLElement).appendChild(
