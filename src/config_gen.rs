@@ -27997,38 +27997,43 @@ fn build_balancer_outbound(
     if is_priority && !tiers.is_empty() {
         balancer_opts.insert("tiers".into(), json!(tiers));
     }
-    let supports_balancer_block = is_priority
-        || matches!(
-            effective_mode,
-            "round_robin"
-                | "sticky"
-                | "stability"
-                | "least_load"
-                | "weighted"
-                | "passive"
-                | "priority"
-                | "hedged"
-                | "throughput"
-                | "quota"
-        );
+    let supports_full_balancer_block = matches!(
+        effective_mode,
+        "round_robin"
+            | "sticky"
+            | "stability"
+            | "least_load"
+            | "weighted"
+            | "passive"
+            | "priority"
+            | "hedged"
+            | "throughput"
+            | "quota"
+    );
+    let supports_balancer_block = is_priority || supports_full_balancer_block;
     if supports_balancer_block {
+        let target_map = if supports_full_balancer_block {
+            &mut balancer_opts
+        } else {
+            &mut obj
+        };
         let early_abort_active = bal.passive_check && bal.early_abort != Some(false);
         if !bal.passive_check {
-            balancer_opts.insert("passive_check".into(), json!(false));
+            target_map.insert("passive_check".into(), json!(false));
             if bal.early_abort.is_none() {
-                balancer_opts.insert("early_abort".into(), json!(false));
+                target_map.insert("early_abort".into(), json!(false));
             }
         }
         if let Some(ea) = bal.early_abort {
-            balancer_opts.insert("early_abort".into(), json!(ea));
+            target_map.insert("early_abort".into(), json!(ea));
         }
         if bal.early_abort_threshold > 0 {
-            balancer_opts.insert(
+            target_map.insert(
                 "early_abort_threshold".into(),
                 json!(bal.early_abort_threshold),
             );
         } else if early_abort_active {
-            balancer_opts.insert("early_abort_threshold".into(), json!(6));
+            target_map.insert("early_abort_threshold".into(), json!(6));
         }
         let ea_quarantine_raw = bal.early_abort_quarantine.trim();
         let normalized_ea_quarantine = if ea_quarantine_raw.is_empty() {
@@ -28046,7 +28051,7 @@ fn build_balancer_outbound(
         if let Some(dur) =
             normalized_ea_quarantine.or_else(|| early_abort_active.then(|| "300s".to_string()))
         {
-            balancer_opts.insert("early_abort_quarantine".into(), json!(dur));
+            target_map.insert("early_abort_quarantine".into(), json!(dur));
         }
     }
     if !balancer_opts.is_empty() {
@@ -44269,9 +44274,12 @@ proxies:
             .iter()
             .find(|o| o["tag"] == "bal-Main-bal_prio")
             .expect("balancer outbound");
-        assert!(bal.get("passive_check").is_none());
-        assert_eq!(bal["balancer"]["passive_check"], json!(false));
-        assert_eq!(bal["balancer"]["early_abort"], json!(false));
+        assert_eq!(bal["passive_check"], json!(false));
+        assert_eq!(bal["early_abort"], json!(false));
+        assert!(bal.get("early_abort_threshold").is_none());
+        assert!(bal.get("early_abort_quarantine").is_none());
+        assert!(bal["balancer"].get("passive_check").is_none());
+        assert!(bal["balancer"].get("early_abort").is_none());
         assert!(bal["balancer"].get("early_abort_threshold").is_none());
         assert!(bal["balancer"].get("early_abort_quarantine").is_none());
         assert!(bal.get("interval_jitter").is_none());
@@ -44290,10 +44298,12 @@ proxies:
             .iter()
             .find(|o| o["tag"] == "bal-Main-bal_prio")
             .expect("balancer outbound ea");
+        assert!(bal_ea.get("passive_check").is_none());
+        assert_eq!(bal_ea["early_abort"], json!(false));
+        assert_eq!(bal_ea["early_abort_threshold"], json!(4));
+        assert_eq!(bal_ea["early_abort_quarantine"], json!("45s"));
         assert!(bal_ea["balancer"].get("passive_check").is_none());
-        assert_eq!(bal_ea["balancer"]["early_abort"], json!(false));
-        assert_eq!(bal_ea["balancer"]["early_abort_threshold"], json!(4));
-        assert_eq!(bal_ea["balancer"]["early_abort_quarantine"], json!("45s"));
+        assert!(bal_ea["balancer"].get("early_abort").is_none());
 
         // Early-abort disabled explicitly with zero/empty overrides preserves omission.
         store.balancers[0].early_abort_threshold = 0;
@@ -44305,17 +44315,22 @@ proxies:
             .iter()
             .find(|o| o["tag"] == "bal-Main-bal_prio")
             .expect("balancer outbound ea off");
-        assert_eq!(bal_ea_off["balancer"]["early_abort"], json!(false));
-        assert!(
-            bal_ea_off["balancer"]
-                .get("early_abort_threshold")
-                .is_none()
+        assert_eq!(bal_ea_off["early_abort"], json!(false));
+        assert!(bal_ea_off.get("early_abort_threshold").is_none());
+        assert!(bal_ea_off.get("early_abort_quarantine").is_none());
+        assert!(bal_ea_off["balancer"].get("early_abort").is_none());
+
+        // Priority + pick_fastest with empty tiers must omit `balancer` altogether under least_test.
+        let bal_no_tiers = build_balancer_outbound(
+            "bal-Main-Priority",
+            &store.balancers[0],
+            vec!["Alpha".to_string(), "Beta".to_string()],
+            &[],
+            None,
         );
-        assert!(
-            bal_ea_off["balancer"]
-                .get("early_abort_quarantine")
-                .is_none()
-        );
+        assert_eq!(bal_no_tiers["mode"], "least_test");
+        assert!(bal_no_tiers.get("balancer").is_none());
+        assert_eq!(bal_no_tiers["early_abort"], json!(false));
     }
 
     #[test]
