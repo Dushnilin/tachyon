@@ -1563,9 +1563,10 @@ mod tests {
     /// Build a Noise_IKpsk2 / WireGuard 12-byte AEAD nonce (`0u32 || counter_le`).
     /// Handshake messages use counter = 0 with freshly derived single-use KDF keys.
     fn wireguard_handshake_nonce(counter: u64) -> [u8; 12] {
-        let mut nonce = [0u8; 12];
-        nonce[4..12].copy_from_slice(&counter.to_le_bytes());
-        nonce
+        let encoded = u128::from(counter) << 32;
+        encoded.to_le_bytes()[..12]
+            .try_into()
+            .expect("12-byte Noise nonce")
     }
 
     async fn spawn_mock_wg_udp_endpoint(

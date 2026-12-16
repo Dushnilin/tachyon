@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-16 16:10+0300\n"
-"PO-Revision-Date: 2026-12-16 16:10+0300\n"
+"POT-Creation-Date: 2026-12-16 16:27+0300\n"
+"PO-Revision-Date: 2026-12-16 16:27+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -61,7 +61,7 @@ msgstr ""
 msgid "+ Add priority"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:836
+#: src/tachyon/themes/themeControls.ts:840
 msgid "+ Create custom theme..."
 msgstr ""
 
@@ -69,7 +69,7 @@ msgstr ""
 msgid "+ Create new routing section"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:966
+#: src/tachyon/themes/themeControls.ts:970
 msgid "+ Custom Theme"
 msgstr ""
 
@@ -454,7 +454,7 @@ msgstr ""
 msgid "AWG Fake Packets / MTU"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:380
+#: src/tachyon/themes/themeControls.ts:384
 msgid "Accent"
 msgstr ""
 
@@ -548,7 +548,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:122
 #: src/tachyon/tabs/monitoring/initController.ts:1174
 #: src/tachyon/tabs/monitoring/render.ts:25
-#: src/tachyon/themes/themeControls.ts:1241
+#: src/tachyon/themes/themeControls.ts:1245
 #: src/views/parental.ts:520
 #: src/views/parental.ts:526
 #: src/views/server.ts:3969
@@ -677,9 +677,9 @@ msgstr ""
 msgid "Active sessions re-evaluated against routing rules"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:920
-#: src/tachyon/themes/themeControls.ts:922
-#: src/tachyon/themes/themeControls.ts:923
+#: src/tachyon/themes/themeControls.ts:924
+#: src/tachyon/themes/themeControls.ts:926
+#: src/tachyon/themes/themeControls.ts:927
 msgid "Active theme:"
 msgstr ""
 
@@ -1562,7 +1562,7 @@ msgstr ""
 msgid "Apply Fallback Strategy"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:484
+#: src/tachyon/themes/themeControls.ts:488
 msgid "Apply JSON"
 msgstr ""
 
@@ -2141,11 +2141,11 @@ msgstr ""
 msgid "Background animation: Enabled (click to disable)"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:947
+#: src/tachyon/themes/themeControls.ts:951
 msgid "Background animation: Off"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:946
+#: src/tachyon/themes/themeControls.ts:950
 msgid "Background animation: On"
 msgstr ""
 
@@ -2234,7 +2234,7 @@ msgstr ""
 msgid "Bandwidth throttling"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:574
+#: src/tachyon/themes/themeControls.ts:578
 msgid "Base preset"
 msgstr ""
 
@@ -2511,8 +2511,8 @@ msgstr ""
 msgid "Both UDP/443 and non-443 UDP (STUN/DNS) timed out; network likely drops UDP"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1044
-#: src/tachyon/themes/themeControls.ts:671
+#: src/tachyon/themes/themeControls.ts:1048
+#: src/tachyon/themes/themeControls.ts:675
 msgid "Browser"
 msgstr ""
 
@@ -2718,7 +2718,7 @@ msgstr ""
 #: src/tachyon/tabs/monitoring/initController.ts:2258
 #: src/tachyon/tabs/updates/editionCard.ts:259
 #: src/tachyon/tabs/updates/reinstallConfirm.ts:19
-#: src/tachyon/themes/themeControls.ts:621
+#: src/tachyon/themes/themeControls.ts:625
 #: src/views/dns_speed_test.ts:355
 #: src/views/outbounds.ts:2313
 #: src/views/section.ts:12656
@@ -3527,7 +3527,7 @@ msgstr ""
 #: src/tachyon/tabs/updates/initController.ts:1919
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:632
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:696
-#: src/tachyon/themes/themeControls.ts:548
+#: src/tachyon/themes/themeControls.ts:552
 #: src/views/dns_speed_test.ts:140
 #: src/views/section.ts:22543
 #: src/views/section.ts:6621
@@ -4096,7 +4096,7 @@ msgstr ""
 msgid "Continuously probe servers and route traffic through the lowest-latency alive node"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:580
+#: src/tachyon/themes/themeControls.ts:584
 msgid "Contrast scheme"
 msgstr ""
 
@@ -4158,7 +4158,7 @@ msgstr ""
 msgid "Copy Address"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:509
+#: src/tachyon/themes/themeControls.ts:513
 msgid "Copy JSON"
 msgstr ""
 
@@ -4498,13 +4498,13 @@ msgstr ""
 msgid "Custom Target URL(s)..."
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:134
-#: src/tachyon/themes/themeControls.ts:630
+#: src/tachyon/themes/themeControls.ts:138
+#: src/tachyon/themes/themeControls.ts:634
 msgid "Custom Theme"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:238
-#: src/tachyon/themes/themeControls.ts:541
+#: src/tachyon/themes/themeControls.ts:242
+#: src/tachyon/themes/themeControls.ts:545
 msgid "Custom Theme Builder"
 msgstr ""
 
@@ -4978,17 +4978,17 @@ msgid "Daily quota applies only when Target Scope is All Internet"
 msgstr ""
 
 #: src/helpers/formatOutboundType.ts:139
-#: src/tachyon/themes/themeControls.ts:1319
-#: src/tachyon/themes/themeControls.ts:991
+#: src/tachyon/themes/themeControls.ts:1323
+#: src/tachyon/themes/themeControls.ts:995
 #: src/views/outbounds.ts:3807
 msgid "Dark"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1087
+#: src/tachyon/themes/themeControls.ts:1091
 msgid "Dark (night) theme"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:300
+#: src/tachyon/themes/themeControls.ts:304
 msgid "Dark base"
 msgstr ""
 
@@ -5028,11 +5028,11 @@ msgstr ""
 msgid "Date"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1239
+#: src/tachyon/themes/themeControls.ts:1243
 msgid "Day"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1124
+#: src/tachyon/themes/themeControls.ts:1128
 msgid "Day theme start"
 msgstr ""
 
@@ -5170,8 +5170,8 @@ msgstr ""
 msgid "Delete the snapshot"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1343
-#: src/tachyon/themes/themeControls.ts:1344
+#: src/tachyon/themes/themeControls.ts:1347
+#: src/tachyon/themes/themeControls.ts:1348
 msgid "Delete theme"
 msgstr ""
 
@@ -5855,7 +5855,7 @@ msgstr ""
 msgid "Download .conf"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:530
+#: src/tachyon/themes/themeControls.ts:534
 msgid "Download .json"
 msgstr ""
 
@@ -6022,15 +6022,15 @@ msgid "Eco Mode: On"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:5436
-#: src/tachyon/themes/themeControls.ts:1336
+#: src/tachyon/themes/themeControls.ts:1340
 #: src/views/outbounds.ts:3167
 #: src/views/server.ts:4613
 #: src/views/tachyon.ts:233
 msgid "Edit"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:237
-#: src/tachyon/themes/themeControls.ts:540
+#: src/tachyon/themes/themeControls.ts:241
+#: src/tachyon/themes/themeControls.ts:544
 msgid "Edit Custom Theme"
 msgstr ""
 
@@ -6038,8 +6038,8 @@ msgstr ""
 msgid "Edit Outbound Group"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1329
-#: src/tachyon/themes/themeControls.ts:1330
+#: src/tachyon/themes/themeControls.ts:1333
+#: src/tachyon/themes/themeControls.ts:1334
 msgid "Edit theme"
 msgstr ""
 
@@ -6489,7 +6489,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4340
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:271
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:151
-#: src/tachyon/themes/themeControls.ts:389
+#: src/tachyon/themes/themeControls.ts:393
 #: src/views/section.ts:13349
 #: src/views/section.ts:13352
 #: src/views/section.ts:13364
@@ -7201,7 +7201,7 @@ msgstr ""
 msgid "Failed to import snapshot profile"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:908
+#: src/tachyon/themes/themeControls.ts:912
 msgid "Failed to import theme file"
 msgstr ""
 
@@ -7259,7 +7259,7 @@ msgstr ""
 msgid "Failed to load versions"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:476
+#: src/tachyon/themes/themeControls.ts:480
 msgid "Failed to parse JSON/JSONC"
 msgstr ""
 
@@ -7935,11 +7935,11 @@ msgstr ""
 msgid "Flush nftables rules"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:721
+#: src/tachyon/themes/themeControls.ts:725
 msgid "Follow browser"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1208
+#: src/tachyon/themes/themeControls.ts:1212
 msgid "Font size"
 msgstr ""
 
@@ -8539,7 +8539,7 @@ msgstr ""
 msgid "Hide Intermediate Detour Outbounds"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:600
+#: src/tachyon/themes/themeControls.ts:604
 msgid "Hide JSON Import / Export"
 msgstr ""
 
@@ -9071,7 +9071,7 @@ msgstr ""
 msgid "Import .ovpn File"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:604
+#: src/tachyon/themes/themeControls.ts:608
 msgid "Import / Export JSON / JSONC"
 msgstr ""
 
@@ -9084,7 +9084,7 @@ msgstr ""
 msgid "Import Hosts File"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:957
+#: src/tachyon/themes/themeControls.ts:961
 msgid "Import JSON"
 msgstr ""
 
@@ -9481,7 +9481,7 @@ msgstr ""
 msgid "Interface"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:928
+#: src/tachyon/themes/themeControls.ts:932
 msgid "Interface Color Theme"
 msgstr ""
 
@@ -9505,12 +9505,12 @@ msgstr ""
 msgid "Interface Subnet Match (iface=CIDR)"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:681
-#: src/tachyon/themes/themeControls.ts:682
+#: src/tachyon/themes/themeControls.ts:685
+#: src/tachyon/themes/themeControls.ts:686
 msgid "Interface Theme"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1180
+#: src/tachyon/themes/themeControls.ts:1184
 msgid "Interface font"
 msgstr ""
 
@@ -10051,7 +10051,7 @@ msgstr ""
 msgid "Invalid target domain or URL"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:429
+#: src/tachyon/themes/themeControls.ts:433
 msgid "Invalid theme JSON/JSONC"
 msgstr ""
 
@@ -10490,12 +10490,12 @@ msgstr ""
 msgid "Level name"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1318
-#: src/tachyon/themes/themeControls.ts:991
+#: src/tachyon/themes/themeControls.ts:1322
+#: src/tachyon/themes/themeControls.ts:995
 msgid "Light"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1072
+#: src/tachyon/themes/themeControls.ts:1076
 msgid "Light (day) theme"
 msgstr ""
 
@@ -10515,7 +10515,7 @@ msgstr ""
 msgid "Light Yellow"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:313
+#: src/tachyon/themes/themeControls.ts:317
 msgid "Light base"
 msgstr ""
 
@@ -10610,7 +10610,7 @@ msgstr ""
 msgid "Live filter preview"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:376
+#: src/tachyon/themes/themeControls.ts:380
 msgid "Live palette preview"
 msgstr ""
 
@@ -10645,7 +10645,7 @@ msgstr ""
 msgid "Load .conf file(s) from your computer into this source."
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:452
+#: src/tachyon/themes/themeControls.ts:456
 msgid "Load .json file"
 msgstr ""
 
@@ -10999,7 +10999,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3258
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3335
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2349
-#: src/tachyon/themes/themeControls.ts:1032
+#: src/tachyon/themes/themeControls.ts:1036
 msgid "Manual"
 msgstr ""
 
@@ -11336,11 +11336,11 @@ msgstr ""
 msgid "Mode"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:920
+#: src/tachyon/themes/themeControls.ts:924
 msgid "Mode: follow browser"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:922
+#: src/tachyon/themes/themeControls.ts:926
 msgid "Mode: schedule"
 msgstr ""
 
@@ -11372,7 +11372,7 @@ msgstr ""
 msgid "Monitors Tachyon Core reconnect frequency. Alerts if too many reconnects per hour."
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1196
+#: src/tachyon/themes/themeControls.ts:1200
 msgid "Monospace font"
 msgstr ""
 
@@ -11693,11 +11693,11 @@ msgstr ""
 msgid "Next →"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1240
+#: src/tachyon/themes/themeControls.ts:1244
 msgid "Night"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1109
+#: src/tachyon/themes/themeControls.ts:1113
 msgid "Night theme start"
 msgstr ""
 
@@ -12478,7 +12478,7 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1132
 #: src/tachyon/tabs/dashboard/initController.ts:8323
-#: src/tachyon/themes/themeControls.ts:383
+#: src/tachyon/themes/themeControls.ts:387
 msgid "Online"
 msgstr ""
 
@@ -12993,7 +12993,7 @@ msgstr ""
 msgid "Page"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:466
+#: src/tachyon/themes/themeControls.ts:470
 msgid "Palette applied to editor."
 msgstr ""
 
@@ -13150,7 +13150,7 @@ msgstr ""
 msgid "Paste subscription URL (https://...) or proxy links (vless://, hysteria2://, tuic://, trojan://, ss://, vpn://)"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:398
+#: src/tachyon/themes/themeControls.ts:402
 msgid "Paste theme JSON / JSONC (supports colors map, // comments and #hex)..."
 msgstr ""
 
@@ -15838,7 +15838,7 @@ msgid "Save"
 msgstr ""
 
 #: src/tachyon/appShell.ts:1365
-#: src/tachyon/themes/themeControls.ts:645
+#: src/tachyon/themes/themeControls.ts:649
 msgid "Save & Apply"
 msgstr ""
 
@@ -15910,9 +15910,9 @@ msgid "Scanning MTU..."
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:666
-#: src/tachyon/themes/themeControls.ts:1056
-#: src/tachyon/themes/themeControls.ts:673
-#: src/tachyon/themes/themeControls.ts:746
+#: src/tachyon/themes/themeControls.ts:1060
+#: src/tachyon/themes/themeControls.ts:677
+#: src/tachyon/themes/themeControls.ts:750
 #: src/views/conditions.ts:257
 #: src/views/parental.ts:947
 msgid "Schedule"
@@ -18068,7 +18068,7 @@ msgstr ""
 msgid "Switching interface language..."
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:1019
+#: src/tachyon/themes/themeControls.ts:1023
 msgid "Switching mode"
 msgstr ""
 
@@ -19048,15 +19048,15 @@ msgstr ""
 msgid "Theme"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:501
+#: src/tachyon/themes/themeControls.ts:505
 msgid "Theme JSON copied"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:563
+#: src/tachyon/themes/themeControls.ts:567
 msgid "Theme name"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:639
+#: src/tachyon/themes/themeControls.ts:643
 msgid "Theme saved:"
 msgstr ""
 
@@ -20863,7 +20863,7 @@ msgstr ""
 msgid "Waiting for router services to restart..."
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:386
+#: src/tachyon/themes/themeControls.ts:390
 msgid "Warning"
 msgstr ""
 
@@ -21309,7 +21309,7 @@ msgstr ""
 msgid "e.g. Main Subscription, YouTube Desync, EU AWG"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:279
+#: src/tachyon/themes/themeControls.ts:283
 msgid "e.g. Midnight Slate"
 msgstr ""
 
@@ -22194,7 +22194,7 @@ msgstr ""
 msgid "▲ Hide full catalog"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:819
+#: src/tachyon/themes/themeControls.ts:823
 msgid "○ Background animation: Off"
 msgstr ""
 
@@ -22214,7 +22214,7 @@ msgstr ""
 msgid "⚠ мимо прокси"
 msgstr ""
 
-#: src/tachyon/themes/themeControls.ts:818
+#: src/tachyon/themes/themeControls.ts:822
 msgid "✓ Background animation: On"
 msgstr ""
 
