@@ -4250,11 +4250,11 @@ async fn install_core_binary_release(
 ) -> Value {
     let canon = "sing_box";
     let disp = "Tachyon Core";
-    let (core_bin_cfg, core_cfg_str) = {
+    let (core_bin_cfg, core_config_path) = {
         let d = core.state.data.read().await;
         (
             d.settings.core_bin_path.clone(),
-            d.settings.core_config_path.clone(),
+            CoreManager::effective_core_config_path_for(&core.state, &d.settings),
         )
     };
     let p_layout = crate::platform::paths();
@@ -4262,11 +4262,6 @@ async fn install_core_binary_release(
         PathBuf::from(core_bin_cfg.trim())
     } else {
         p_layout.bin_dir.join("tachyon-core")
-    };
-    let core_config_path = if !core_cfg_str.trim().is_empty() {
-        PathBuf::from(core_cfg_str.trim())
-    } else {
-        p_layout.core_config_dir.join("config.json")
     };
 
     if matches!(
@@ -10639,6 +10634,30 @@ arch mipsel-3.4_kn 20
             build_conntrack_udp_delete_args("engage.cloudflareclient.com", 1701),
             vec!["-D", "-p", "udp", "--dport", "1701"]
         );
+
+        let yaml_cfg = crate::yaml_codec::parse_json_or_yaml(
+            "schema: tachyon/v1\nupstreams:\n  - id: awg-main\n    type: awg\n    peers:\n      - address: 162.159.193.1\n        port: 2408\n",
+        )
+        .expect("parse yaml");
+        let (yaml_tags, yaml_peers) = collect_wg_endpoints_from_config_json(&yaml_cfg);
+        assert_eq!(yaml_tags, vec!["awg-main"]);
+        assert_eq!(yaml_peers, vec![("162.159.193.1".to_string(), 2408)]);
+    }
+
+    #[test]
+    fn updater_uses_effective_yaml_path_over_stale_legacy_core_config_path() {
+        let tmp =
+            std::env::temp_dir().join(format!("tachyon_updater_eff_yaml_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let yaml_path = tmp.join("tachyon.yaml");
+        let state = crate::store::AppState::load_or_create(&yaml_path).expect("state");
+        let settings = crate::store::GlobalSettings {
+            core_config_path: "/etc/tachyon-core/config.json".to_string(),
+            ..Default::default()
+        };
+        let resolved = CoreManager::effective_core_config_path_for(&state, &settings);
+        assert_eq!(resolved, yaml_path);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -10982,7 +11001,7 @@ pub(crate) fn collect_wg_endpoints_from_config_json(
             }
         };
 
-    for section_key in ["endpoints", "outbounds"] {
+    for section_key in ["endpoints", "outbounds", "upstreams"] {
         let Some(arr) = cfg.get(section_key).and_then(Value::as_array) else {
             continue;
         };
@@ -10993,11 +11012,12 @@ pub(crate) fn collect_wg_endpoints_from_config_json(
                 .unwrap_or("")
                 .trim()
                 .to_ascii_lowercase();
-            if ty != "wireguard" {
+            if ty != "wireguard" && ty != "awg" {
                 continue;
             }
             if let Some(tag) = item
                 .get("tag")
+                .or_else(|| item.get("id"))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -11014,7 +11034,18 @@ pub(crate) fn collect_wg_endpoints_from_config_json(
             }
             let host = item.get("server").and_then(Value::as_str).unwrap_or("");
             let port = item.get("server_port").and_then(Value::as_u64).unwrap_or(0) as u16;
-            push_peer(host, port, &mut peers, &mut seen_peers);
+            if port > 0 {
+                push_peer(host, port, &mut peers, &mut seen_peers);
+            } else if let Some((h, p_str)) = host.rsplit_once(':')
+                && let Ok(p) = p_str.parse::<u16>()
+            {
+                push_peer(
+                    h.trim_matches(|c| c == '[' || c == ']'),
+                    p,
+                    &mut peers,
+                    &mut seen_peers,
+                );
+            }
         }
     }
 
@@ -11056,7 +11087,7 @@ fn flush_stale_wg_udp_conntrack(cfg_path: &Path) -> usize {
         let Ok(raw) = std::fs::read_to_string(cfg_path) else {
             return 0;
         };
-        let Ok(cfg) = serde_json::from_str::<Value>(&raw) else {
+        let Some(cfg) = crate::yaml_codec::parse_json_or_yaml(&raw) else {
             return 0;
         };
         let (_, peers) = collect_wg_endpoints_from_config_json(&cfg);
