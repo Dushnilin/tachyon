@@ -51654,6 +51654,7 @@ proxies:
             password: "dd00112233445566778899aabbccddeeff".to_string(),
             ..Default::default()
         });
+        #[cfg(feature = "server-inbounds")]
         store.servers.push(InboundServer {
             id: "tg_srv".to_string(),
             label: "TG WS Server".to_string(),
@@ -51705,21 +51706,24 @@ proxies:
         assert_eq!(ext["secret"], "00112233445566778899aabbccddeeff");
         assert_eq!(ext["transport"], "padded_intermediate");
 
-        let bridge = outs
-            .iter()
-            .find(|o| o["tag"] == "telegram-ws-bridge")
-            .expect("telegram-ws-bridge");
-        assert_eq!(bridge["mode"], "telegram-ws");
+        #[cfg(feature = "server-inbounds")]
+        {
+            let bridge = outs
+                .iter()
+                .find(|o| o["tag"] == "telegram-ws-bridge")
+                .expect("telegram-ws-bridge");
+            assert_eq!(bridge["mode"], "telegram-ws");
 
-        let rules = cfg["route"]["rules"].as_array().expect("rules");
-        assert!(
-            rules.iter().any(|r| {
-                r["outbound"] == "telegram-ws-bridge"
-                    && r["inbound"]
-                        .as_array()
-                        .is_some_and(|arr| arr.iter().any(|v| v == "srv-tg_srv"))
-            }),
-            "mtproto server with mtproto_telegram_ws=true must route via telegram-ws-bridge"
-        );
+            let rules = cfg["route"]["rules"].as_array().expect("rules");
+            assert!(
+                rules.iter().any(|r| {
+                    r["outbound"] == "telegram-ws-bridge"
+                        && r["inbound"]
+                            .as_array()
+                            .is_some_and(|arr| arr.iter().any(|v| v == "srv-tg_srv"))
+                }),
+                "mtproto server with mtproto_telegram_ws=true must route via telegram-ws-bridge"
+            );
+        }
     }
 }
