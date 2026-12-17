@@ -1672,6 +1672,13 @@ body.dark-theme .tachyon_proto-popover__desc {
         height: 32px !important;
         padding: 0 12px !important;
     }
+
+    .tachyon_dashboard-page__urltest-details__url-delays-trigger .tachyon_proto-popover {
+        left: 0;
+        right: auto;
+        min-width: 200px;
+        max-width: calc(100vw - 40px);
+    }
 }
 
 .tachyon-nodes-view-switch,

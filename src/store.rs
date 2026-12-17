@@ -3355,8 +3355,48 @@ fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
 fn is_false_bool(v: &bool) -> bool {
     !*v
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AmneziaPremiumLocation {
+    #[serde(default)]
+    pub country_code: String,
+    #[serde(default)]
+    pub country_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocols: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AmneziaPremiumMeta {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub api_endpoint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub service_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subscription_status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub end_date: String,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub expire_unix: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_device_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_device_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locations: Vec<AmneziaPremiumLocation>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_error: String,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub last_sync_unix: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3365,7 +3405,7 @@ pub struct OutboundSource {
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub name: String,
-    /// `subscription`, `proxy_links`, `amnezia_config`, `awg`, `wireguard`, `warp`, `warp_auto`, `fptn`,
+    /// `subscription`, `proxy_links`, `amnezia_config`, `amnezia_premium`, `awg`, `wireguard`, `warp`, `warp_auto`, `fptn`,
     /// `openvpn`, `anytls`, `naive`, `mieru`, `snell`, `masque`, `openconnect`,
     /// `shadowtls`, `trusttunnel`, `tewfai`, `desync`, `zapret2`, `zapret`, `byedpi`,
     /// `tor`, `tailscale`, `interface`, `custom_json`, `mtproto`
@@ -4181,6 +4221,24 @@ pub struct OutboundSource {
     pub last_updated_unix: i64,
     #[serde(default)]
     pub hidden: bool,
+
+    /// Amnezia Premium Gateway subscription parameters & device credentials.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_premium_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_premium_endpoint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_premium_public_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_premium_protocol: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_device_uuid: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_wg_privkey: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_xray_uuid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amnezia_premium_meta: Option<Box<AmneziaPremiumMeta>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -8818,6 +8876,26 @@ impl RouterStoreData {
                         bind_interface: b.opt("bind_interface").unwrap_or("").to_string(),
                         amnezia_configs: b.list("amnezia_configs"),
                         amnezia_conf_text: b.opt("amnezia_conf_text").unwrap_or("").to_string(),
+                        amnezia_premium_key: b.opt("amnezia_premium_key").unwrap_or("").to_string(),
+                        amnezia_premium_endpoint: b
+                            .opt("amnezia_premium_endpoint")
+                            .unwrap_or("")
+                            .to_string(),
+                        amnezia_premium_public_key: b
+                            .opt("amnezia_premium_public_key")
+                            .unwrap_or("")
+                            .to_string(),
+                        amnezia_premium_protocol: b
+                            .opt("amnezia_premium_protocol")
+                            .unwrap_or("")
+                            .to_string(),
+                        amnezia_device_uuid: b.opt("amnezia_device_uuid").unwrap_or("").to_string(),
+                        amnezia_wg_privkey: b.opt("amnezia_wg_privkey").unwrap_or("").to_string(),
+                        amnezia_xray_uuid: b.opt("amnezia_xray_uuid").unwrap_or("").to_string(),
+                        amnezia_premium_meta: b
+                            .opt("amnezia_premium_meta")
+                            .and_then(|raw| serde_json::from_str::<AmneziaPremiumMeta>(raw).ok())
+                            .map(Box::new),
                         awg_version: b.opt("awg_version").unwrap_or("").to_string(),
                         awg_keepalive: b.opt("awg_keepalive").unwrap_or("").to_string(),
                         awg_jc: b.opt("awg_jc").and_then(|s| s.parse().ok()).unwrap_or(0),
@@ -9429,6 +9507,34 @@ impl RouterStoreData {
                         if src.cached_nodes.is_empty() {
                             #[cfg(feature = "warp-auto")]
                             crate::warp_auto::hydrate_source_cached_nodes(&mut src, sub_cache_dir);
+                        }
+                    } else if stype == "amnezia_premium"
+                        && let Some(prev) = prev_sources.get(&src.id)
+                        && prev.source_type == "amnezia_premium"
+                    {
+                        if src.amnezia_device_uuid.trim().is_empty() {
+                            src.amnezia_device_uuid = prev.amnezia_device_uuid.clone();
+                        }
+                        if src.amnezia_wg_privkey.trim().is_empty() {
+                            src.amnezia_wg_privkey = prev.amnezia_wg_privkey.clone();
+                        }
+                        if src.amnezia_xray_uuid.trim().is_empty() {
+                            src.amnezia_xray_uuid = prev.amnezia_xray_uuid.clone();
+                        }
+                        if src.amnezia_premium_key.trim() == prev.amnezia_premium_key.trim()
+                            && src.amnezia_premium_protocol.trim()
+                                == prev.amnezia_premium_protocol.trim()
+                            && src.amnezia_premium_endpoint.trim()
+                                == prev.amnezia_premium_endpoint.trim()
+                        {
+                            src.cached_nodes = prev.cached_nodes.clone();
+                            src.last_updated_unix = prev.last_updated_unix;
+                            src.sub_last_error = prev.sub_last_error.clone();
+                            src.sub_expire_unix = prev.sub_expire_unix;
+                            src.sub_title = prev.sub_title.clone();
+                            if src.amnezia_premium_meta.is_none() {
+                                src.amnezia_premium_meta = prev.amnezia_premium_meta.clone();
+                            }
                         }
                     }
                     self.outbound_sources.push(src);
@@ -23129,5 +23235,85 @@ config outbound_source 'awg_v6'
             "urltest balancer must not export priority active_check_interval=15s"
         );
         assert_eq!(synced["bal_ut"]["check_interval"], "3m");
+    }
+
+    #[test]
+    fn test_amnezia_premium_source_serde_and_uci_roundtrip() {
+        let legacy_json = json!({
+            "id": "src_sub",
+            "name": "Legacy",
+            "source_type": "subscription"
+        });
+        let legacy: OutboundSource =
+            serde_json::from_value(legacy_json).expect("deserialize legacy source");
+        assert!(legacy.amnezia_premium_key.is_empty());
+        assert!(legacy.amnezia_premium_meta.is_none());
+        let serialized = serde_json::to_value(&legacy).expect("serialize legacy");
+        assert!(serialized.get("amnezia_premium_key").is_none());
+        assert!(serialized.get("amnezia_premium_meta").is_none());
+
+        let mut data = RouterStoreData::default();
+        data.outbound_sources.push(OutboundSource {
+            id: "amz_prem_1".to_string(),
+            enabled: true,
+            name: "Amnezia Premium".to_string(),
+            source_type: "amnezia_premium".to_string(),
+            amnezia_premium_key: "vpn://testkey".to_string(),
+            amnezia_premium_endpoint: "https://gw.example.invalid".to_string(),
+            amnezia_premium_public_key:
+                "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----".to_string(),
+            amnezia_premium_protocol: "all".to_string(),
+            amnezia_device_uuid: "11111111-1111-4111-8111-111111111111".to_string(),
+            amnezia_wg_privkey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+            amnezia_xray_uuid: "22222222-2222-4222-8222-222222222222".to_string(),
+            amnezia_premium_meta: Some(Box::new(AmneziaPremiumMeta {
+                description: "Premium Plan".to_string(),
+                api_endpoint: "https://gw.example.invalid".to_string(),
+                service_type: "amnezia-premium".to_string(),
+                subscription_status: "active".to_string(),
+                end_date: "2027-01-01T00:00:00Z".to_string(),
+                expire_unix: 1_798_761_600,
+                active_device_count: Some(1),
+                max_device_count: Some(5),
+                locations: vec![AmneziaPremiumLocation {
+                    country_code: "DE".to_string(),
+                    country_name: "Germany".to_string(),
+                    protocols: vec!["awg".to_string(), "xray".to_string()],
+                }],
+                last_error: String::new(),
+                last_sync_unix: 1_750_000_000,
+            })),
+            ..Default::default()
+        });
+
+        let synced = sync_store_to_json_sections(&data, None);
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(synced.as_object().expect("sections object"));
+        let got = reimported
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "amz_prem_1")
+            .expect("amz_prem_1");
+        assert_eq!(got.source_type, "amnezia_premium");
+        assert_eq!(got.amnezia_premium_key, "vpn://testkey");
+        assert_eq!(got.amnezia_premium_endpoint, "https://gw.example.invalid");
+        assert_eq!(got.amnezia_premium_protocol, "all");
+        assert_eq!(
+            got.amnezia_device_uuid,
+            "11111111-1111-4111-8111-111111111111"
+        );
+        assert_eq!(
+            got.amnezia_wg_privkey,
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        );
+        assert_eq!(
+            got.amnezia_xray_uuid,
+            "22222222-2222-4222-8222-222222222222"
+        );
+        let meta = got.amnezia_premium_meta.as_ref().expect("meta preserved");
+        assert_eq!(meta.subscription_status, "active");
+        assert_eq!(meta.locations.len(), 1);
+        assert_eq!(meta.locations[0].country_code, "DE");
+        assert_eq!(meta.locations[0].protocols, vec!["awg", "xray"]);
     }
 }

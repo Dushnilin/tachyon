@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-17 09:08+0300\n"
-"PO-Revision-Date: 2026-12-17 09:08+0300\n"
+"POT-Creation-Date: 2026-12-17 01:57+0300\n"
+"PO-Revision-Date: 2026-12-17 01:57+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -713,6 +713,9 @@ msgstr "Дополнительные настройки и параметры п
 msgid "Advanced Boolean Expression"
 msgstr "Расширенное булево выражение"
 
+msgid "Advanced Gateway Overrides (Optional)"
+msgstr "Дополнительные настройки шлюза (опционально)"
+
 msgid "Advanced Mode"
 msgstr "Расширенный режим"
 
@@ -781,6 +784,9 @@ msgstr "Все источники"
 
 msgid "All URLs must respond (worst latency)"
 msgstr "Все URL должны отвечать (по худшему пингу)"
+
+msgid "All available (AWG + VLESS)"
+msgstr "Все доступные (AWG + VLESS)"
 
 msgid "All checks passed — Telegram bot should work correctly"
 msgstr "Все проверки пройдены — бот должен работать корректно"
@@ -955,6 +961,30 @@ msgstr "Конфигурации Amnezia / AmneziaWG"
 
 msgid "Amnezia / AmneziaWG Multi-Config (vpn:// or .conf files)"
 msgstr "Amnezia / AmneziaWG (ссылки vpn:// или файлы .conf)"
+
+msgid "Amnezia Premium Protocol"
+msgstr "Протокол Amnezia Premium"
+
+msgid "Amnezia Premium Subscription Key (vpn://)"
+msgstr "Ключ подписки Amnezia Premium (vpn://)"
+
+msgid "Amnezia Premium api_endpoint must start with https:// or http://"
+msgstr ""
+
+msgid "Amnezia Premium key is empty"
+msgstr ""
+
+msgid "Amnezia Premium key is missing api_endpoint (provide an endpoint override)"
+msgstr ""
+
+msgid "Amnezia Premium key is missing api_key / cloud_api_key"
+msgstr ""
+
+msgid "Amnezia Premium key is valid"
+msgstr "Ключ Amnezia Premium валиден"
+
+msgid "Amnezia Premium key must start with vpn://"
+msgstr ""
 
 msgid "Amnezia configuration"
 msgstr "Конфиг Amnezia"
@@ -1240,6 +1270,9 @@ msgstr "Авто (первая рабочая из списка проверки
 
 msgid "Auto (follow LuCI)"
 msgstr "Авто (как в LuCI)"
+
+msgid "Auto (from key default)"
+msgstr "Авто (по умолчанию из ключа)"
 
 msgid "Auto (from server link)"
 msgstr "Авто (из ссылки сервера)"
@@ -2944,6 +2977,9 @@ msgstr "Не удалось выполнить команду анализа м�
 
 msgid "Could not probe servers. Make sure Tachyon service is running."
 msgstr "Не удалось опросить серверы. Убедитесь, что служба Tachyon запущена."
+
+msgid "Countries"
+msgstr "Локации"
 
 msgid "Country"
 msgstr "Страна"
@@ -4946,6 +4982,9 @@ msgstr "Не удалось импортировать пакет перенос
 msgid "Failed to inspect filtered connections"
 msgstr "Ошибка проверки фильтра"
 
+msgid "Failed to inspect key"
+msgstr "Не удалось проверить ключ"
+
 msgid "Failed to install version"
 msgstr "Не удалось установить версию"
 
@@ -5596,6 +5635,15 @@ msgstr "Исключение игровых античитов отключен�
 
 msgid "Gaming anti-cheat direct bypass enabled"
 msgstr "Добавлено правило Direct для игровых античитов"
+
+msgid "Gateway"
+msgstr "Шлюз"
+
+msgid "Gateway Endpoint Override"
+msgstr "URL шлюза API (override)"
+
+msgid "Gateway RSA Public Key (PEM Override)"
+msgstr "RSA публичный ключ шлюза (PEM, override)"
 
 msgid "General & Logic"
 msgstr "Основное и логика"
@@ -6497,6 +6545,12 @@ msgstr "Параллельные соединения (Insecure Concurrency)"
 msgid "Inspect"
 msgstr "Проверить"
 
+msgid "Inspect key"
+msgstr "Проверить ключ"
+
+msgid "Inspecting key..."
+msgstr "Проверка ключа..."
+
 msgid "Instagram / Meta (Web + CDN)"
 msgstr "Instagram / Meta (веб + CDN)"
 
@@ -6935,6 +6989,12 @@ msgstr "Некорректная строка-код"
 msgid "Invalid value"
 msgstr "Некорректное значение"
 
+msgid "Invalid vpn:// Amnezia Premium key payload"
+msgstr ""
+
+msgid "Invalid vpn:// key"
+msgstr ""
+
 msgid "Invalid vpn:// link; use a WG/AWG .conf or Amnezia export"
 msgstr "Некорректная ссылка vpn://: используйте WG/AWG .conf или экспорт Amnezia"
 
@@ -7084,6 +7144,9 @@ msgstr "Направление ключа (key-direction)"
 
 msgid "Key direction for tls-auth (0 = server, 1 = client, empty = bidirectional)"
 msgstr "Направление ключа для tls-auth (0 = сервер, 1 = клиент, пусто = двунаправленный)"
+
+msgid "Key inspection failed"
+msgstr "Ошибка проверки ключа"
 
 msgid "Key path"
 msgstr "Путь к ключу"
@@ -9254,6 +9317,9 @@ msgstr "Введите название."
 msgid "Please enter a target domain, URL, or IP address."
 msgstr "Пожалуйста, введите целевой домен, URL или IP-адрес."
 
+msgid "Please enter a valid Amnezia Premium key (vpn://)"
+msgstr "Укажите корректный ключ Amnezia Premium (vpn://)"
+
 msgid "Please enter a valid Group ID."
 msgstr "Укажите корректный ID группы."
 
@@ -9271,6 +9337,9 @@ msgstr "Вставьте токен доступа FPTN (fptn://)"
 
 msgid "Please paste a vpn:// link or upload a .conf file"
 msgstr "Вставьте ключ vpn:// или загрузите файл .conf"
+
+msgid "Please paste an Amnezia Premium key (vpn://...) first"
+msgstr "Сначала вставьте ключ Amnezia Premium (vpn://...)"
 
 msgid "Please paste at least one share link"
 msgstr "Вставьте хотя бы одну ссылку на сервер"
@@ -9703,6 +9772,9 @@ msgstr "Версия протокола: 2.0 (стандартные загол�
 
 msgid "Protocol version: 2.0 (standard integer headers) or 3.1 (header protection key, padding ranges, advanced timers)"
 msgstr "Версия протокола: 2.0 (стандартные целочисленные заголовки) или 3.1 (ключ защиты заголовка, диапазоны паддинга, расширенные таймеры)"
+
+msgid "Protocols"
+msgstr "Протоколы"
 
 msgid "Provider"
 msgstr "Провайдер"
@@ -13172,8 +13244,11 @@ msgstr "Панель открыта через внешний веб-серве�
 msgid "This speed test supports DoH, DoT, DoQ, and UDP DNS servers."
 msgstr "Этот тест скорости поддерживает DNS-серверы DoH, DoT, DoQ и UDP."
 
-msgid "This vpn:// key is an Amnezia Cloud API token without embedded WireGuard keys. Export a .conf file or full container config in the Amnezia app."
-msgstr "Этот ключ vpn:// является токеном Amnezia Cloud API без встроенных ключей WireGuard. Экспортируйте файл .conf или полную конфигурацию контейнера в приложении Amnezia."
+msgid "This vpn:// key is an Amnezia Cloud API / Amnezia Premium key without embedded WireGuard keys. Switch connection type to \"Amnezia Premium\" or export a .conf file."
+msgstr ""
+
+msgid "This vpn:// link is a static AmneziaWG config; use the Amnezia / AmneziaWG Multi-Config source type instead."
+msgstr ""
 
 msgid "This will erase all Tachyon settings and restore the factory defaults. The service will restart. This action cannot be undone."
 msgstr "Все настройки Tachyon будут удалены и восстановлены заводские значения. Сервис будет перезапущен. Это действие нельзя отменить."
@@ -14504,6 +14579,9 @@ msgstr "отсутствовало"
 msgid "active"
 msgstr "активен"
 
+msgid "active node"
+msgstr "активный узел"
+
 msgid "allocated dynamically on demand, not upfront"
 msgstr "выделяется динамически по мере запросов, а не сразу"
 
@@ -14737,6 +14815,9 @@ msgstr "fakedsplit (ложные пакеты + фрагментация + Deep 
 
 msgid "firstbyte (1B PSH=0 Pacing + TLS Minor)"
 msgstr "firstbyte (передача по 1 Б PSH=0 + TLS Minor)"
+
+msgid "full pool"
+msgstr "весь пул"
 
 msgid "gRPC service"
 msgstr "Сервис gRPC"
@@ -15274,6 +15355,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "This vpn:// key is an Amnezia Cloud API token without embedded WireGuard keys. Export a .conf file or full container config in the Amnezia app."
+msgstr "Этот ключ vpn:// является токеном Amnezia Cloud API без встроенных ключей WireGuard. Экспортируйте файл .conf или полную конфигурацию контейнера в приложении Amnezia."
 
 msgid "Keeps FakeIP cache persistent across reboots and pre-resolves popular blocked domains on startup so first-visit latency is 0 ms."
 msgstr "Сохраняет кэш FakeIP между перезагрузками и предварительно разрешает популярные заблокированные домены при запуске, чтобы задержка первого обращения была 0 мс."

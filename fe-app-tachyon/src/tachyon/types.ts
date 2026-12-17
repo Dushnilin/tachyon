@@ -666,6 +666,14 @@ export namespace Tachyon {
     urltest_proxy_links_text?: string;
     amnezia_configs?: string | string[];
     amnezia_conf_text?: string;
+    amnezia_premium_key?: string;
+    amnezia_premium_endpoint?: string;
+    amnezia_premium_public_key?: string;
+    amnezia_premium_protocol?: 'auto' | 'awg' | 'vless' | 'all' | string;
+    amnezia_device_uuid?: string;
+    amnezia_wg_privkey?: string;
+    amnezia_xray_uuid?: string;
+    amnezia_premium_meta?: string | AmneziaPremiumMeta;
     masque_configs?: string | string[];
     awg_private_key?: string;
     awg_endpoint?: string;
@@ -2275,6 +2283,72 @@ export namespace Tachyon {
     ipv6_effective_state?: string;
     ipv6_leak?: IPv6LeakResult;
     timestamp?: number;
+  }
+
+  export interface AmneziaPremiumLocation {
+    country_code?: string;
+    country_name?: string;
+    code?: string;
+    name?: string;
+    protocols?: string[];
+  }
+
+  export interface AmneziaPremiumMeta {
+    description?: string;
+    api_endpoint?: string;
+    service_type?: string;
+    subscription_status?: string;
+    end_date?: string;
+    expire_unix?: number;
+    expired?: boolean;
+    active_device_count?: number;
+    max_device_count?: number;
+    locations?: AmneziaPremiumLocation[];
+    available_countries?: AmneziaPremiumLocation[];
+    last_error?: string;
+    last_sync_unix?: number;
+  }
+
+  export interface AmneziaPremiumKeyInfo {
+    api_endpoint?: string;
+    has_api_key?: boolean;
+    has_gateway_public_key?: boolean;
+    service_type?: string;
+    user_country_code?: string;
+    default_protocol?: string;
+    description?: string;
+    available_countries?: AmneziaPremiumLocation[];
+    subscription_status?: string;
+    end_date?: string;
+    expire_unix?: number;
+    is_expired?: boolean;
+  }
+
+  export interface AmneziaPremiumInspectResponse {
+    ok: boolean;
+    error?: string;
+    info?: AmneziaPremiumKeyInfo;
+    meta?: AmneziaPremiumMeta;
+    available_protocols?: string[];
+    is_expired?: boolean;
+  }
+
+  export interface AmneziaPremiumSyncResponse {
+    ok: boolean;
+    error?: string;
+    source_id?: string;
+    node_count?: number;
+    locations?: AmneziaPremiumLocation[];
+    protocols?: string[];
+    account?: {
+      subscription_status?: string;
+      end_date?: string;
+      expire_unix?: number;
+      active_device_count?: number;
+      max_device_count?: number;
+    };
+    meta?: AmneziaPremiumMeta;
+    warnings?: string[];
   }
 
   export interface LeakCheckJobState {

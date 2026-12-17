@@ -31,7 +31,10 @@ import { store } from './services/store.service';
 import { applyUiStateToStore } from './services/uiState.service';
 import { renderStrategyFuzzerModal } from './tabs/diagnostic/partials/renderStrategyFuzzerModal';
 import {
+  compactVpnUri,
+  isAmneziaPremiumVpnKey,
   splitAmneziaTextEntries,
+  validateAmneziaPremiumVpnUrl,
   validateVpnUrl,
 } from '../validators/validateVpnUrl';
 import type { Tachyon } from './types';
@@ -61,6 +64,7 @@ interface OutboundMethodOption {
     | 'subscription'
     | 'proxy_links'
     | 'amnezia_config'
+    | 'amnezia_premium'
     | 'warp'
     | 'desync'
     | 'fptn'
@@ -129,6 +133,16 @@ const OUTBOUND_METHODS: OutboundMethodOption[] = [
     descRu: 'Подключение по токену fptn:// или fptnb:// с автовыбором узла',
     descEn: 'Connect using an fptn:// or fptnb:// access token',
     badge: 'FPTN',
+  },
+  {
+    id: 'amnezia_premium',
+    titleRu: 'Amnezia Premium (Ключ vpn://)',
+    titleEn: 'Amnezia Premium (vpn:// Key)',
+    descRu:
+      'Подписка Amnezia Premium: автоматическое получение локаций, профилей AWG / VLESS и статуса аккаунта по ключу vpn://',
+    descEn:
+      'Amnezia Premium subscription: automatically fetches locations, AWG / VLESS profiles, and account status from a vpn:// key',
+    badge: 'PREMIUM',
   },
   {
     id: 'custom_proto',
@@ -1257,7 +1271,11 @@ export function shouldAutoCreateWizardBalancer(
   outboundMethod: string,
   expectedNodeCount: number,
 ): boolean {
-  return outboundMethod === 'subscription' || expectedNodeCount >= 2;
+  return (
+    outboundMethod === 'subscription' ||
+    outboundMethod === 'amnezia_premium' ||
+    expectedNodeCount >= 2
+  );
 }
 
 export function detectQuickConnectionInput(
@@ -1289,6 +1307,16 @@ export function detectQuickConnectionInput(
       count: 1,
       summaryRu: '✓ Распознан токен доступа FPTN VPN',
       summaryEn: '✓ FPTN VPN access token detected',
+    };
+  }
+
+  if (/^vpn:\/\//i.test(firstLine) && isAmneziaPremiumVpnKey(trimmed)) {
+    return {
+      valid: true,
+      method: 'amnezia_premium',
+      count: 1,
+      summaryRu: 'Распознан ключ подписки Amnezia Premium (vpn://)',
+      summaryEn: 'Amnezia Premium subscription key (vpn://) detected',
     };
   }
 
@@ -1477,6 +1505,13 @@ export function openConnectionWizardModal(
   let subUrl = '';
   let proxyLinksText = '';
   let amneziaText = '';
+  let amneziaPremiumKey = '';
+  let amneziaPremiumProtocol: 'auto' | 'awg' | 'vless' | 'all' = 'auto';
+  let amneziaPremiumEndpoint = '';
+  let amneziaPremiumPublicKey = '';
+  let amneziaPremiumInspectLoading = false;
+  let amneziaPremiumInspectResult: Record<string, any> | null = null;
+  let amneziaPremiumInspectError = '';
 
   // WARP state
   let warpPrivateKey = '';
@@ -1878,6 +1913,13 @@ export function openConnectionWizardModal(
       amneziaText = trimmed;
       if (!connName.trim()) {
         connName = 'AmneziaWG';
+      }
+    } else if (detected.method === 'amnezia_premium') {
+      amneziaPremiumKey = compactVpnUri(trimmed);
+      amneziaPremiumInspectResult = null;
+      amneziaPremiumInspectError = '';
+      if (!connName.trim()) {
+        connName = 'Amnezia Premium';
       }
     } else if (detected.method === 'fptn') {
       fptnToken = trimmed.split(/\r?\n/)[0].trim();
@@ -2454,6 +2496,286 @@ export function openConnectionWizardModal(
             amneziaText,
           ),
         ]),
+      );
+    } else if (outboundMethod === 'amnezia_premium') {
+      const inspectKeyBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+          style: 'margin-top: 8px;',
+          disabled: amneziaPremiumInspectLoading ? true : undefined,
+          click: async () => {
+            const rawKey = compactVpnUri(amneziaPremiumKey);
+            if (!rawKey) {
+              amneziaPremiumInspectError = tr(
+                'Сначала вставьте ключ Amnezia Premium (vpn://...)',
+                'Please paste an Amnezia Premium key (vpn://...) first',
+              );
+              amneziaPremiumInspectResult = null;
+              rerender();
+              return;
+            }
+            amneziaPremiumInspectLoading = true;
+            amneziaPremiumInspectError = '';
+            rerender();
+            try {
+              const res = await fetch(
+                '/api/outbounds/amnezia-premium/inspect',
+                {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    key: rawKey,
+                    endpoint: amneziaPremiumEndpoint.trim() || undefined,
+                    public_key: amneziaPremiumPublicKey.trim() || undefined,
+                  }),
+                },
+              );
+              const json = await res.json().catch(() => null);
+              if (!res.ok || !json?.ok) {
+                throw new Error(
+                  json?.error ||
+                    tr('Не удалось проверить ключ', 'Failed to inspect key'),
+                );
+              }
+              amneziaPremiumInspectResult = json;
+              amneziaPremiumInspectError = '';
+            } catch (err: any) {
+              amneziaPremiumInspectResult = null;
+              amneziaPremiumInspectError =
+                err?.message ||
+                tr('Ошибка проверки ключа', 'Key inspection failed');
+            } finally {
+              amneziaPremiumInspectLoading = false;
+              rerender();
+            }
+          },
+        },
+        amneziaPremiumInspectLoading
+          ? tr('Проверка ключа...', 'Inspecting key...')
+          : tr('Проверить ключ', 'Inspect key'),
+      );
+
+      let inspectPreviewNode: any = '';
+      if (amneziaPremiumInspectError) {
+        inspectPreviewNode = E(
+          'div',
+          {
+            style:
+              'margin-top: 6px; padding: 8px 10px; border-radius: 6px; font-size: 12px; color: #dc2626; background: rgba(220,38,38,0.08);',
+          },
+          amneziaPremiumInspectError,
+        );
+      } else if (amneziaPremiumInspectResult) {
+        const info = amneziaPremiumInspectResult.info || {};
+        const protos = Array.isArray(
+          amneziaPremiumInspectResult.available_protocols,
+        )
+          ? amneziaPremiumInspectResult.available_protocols
+          : [];
+        const countries = Array.isArray(info.available_countries)
+          ? info.available_countries
+          : [];
+        const countrySummary = countries
+          .slice(0, 8)
+          .map((c: any) =>
+            String(c.country_code || c.code || c.country_name || c.name || '')
+              .trim()
+              .toUpperCase(),
+          )
+          .filter(Boolean)
+          .join(', ');
+        inspectPreviewNode = E(
+          'div',
+          {
+            style:
+              'margin-top: 6px; padding: 8px 10px; border-radius: 6px; font-size: 12px; background: rgba(22,163,74,0.08); border: 1px solid rgba(22,163,74,0.28);',
+          },
+          [
+            E(
+              'div',
+              {
+                style: 'font-weight: 600; color: #16a34a; margin-bottom: 3px;',
+              },
+              tr(
+                'Ключ Amnezia Premium валиден',
+                'Amnezia Premium key is valid',
+              ),
+            ),
+            E(
+              'div',
+              {},
+              `${tr('Сервис', 'Service')}: ${String(info.service_type || 'amnezia-premium')} | ${tr('Шлюз', 'Gateway')}: ${String(info.api_endpoint || '-')}`,
+            ),
+            E(
+              'div',
+              {},
+              `${tr('Протоколы', 'Protocols')}: ${protos.length ? protos.join(', ') : String(info.default_protocol || 'awg')}${countries.length ? ` | ${tr('Локации', 'Countries')}: ${countrySummary}${countries.length > 8 ? ` +${countries.length - 8}` : ''}` : ''}`,
+            ),
+          ],
+        );
+      }
+
+      formFields.push(
+        E('div', { class: 'tachyon-wizard__field' }, [
+          E(
+            'label',
+            { class: 'tachyon-wizard__label' },
+            tr(
+              'Ключ подписки Amnezia Premium (vpn://)',
+              'Amnezia Premium Subscription Key (vpn://)',
+            ),
+          ),
+          E(
+            'textarea',
+            {
+              class: 'cbi-input-textarea tachyon-wizard__textarea',
+              rows: 4,
+              placeholder: 'vpn://...',
+              input: (ev: Event) => {
+                amneziaPremiumKey = (ev.target as HTMLTextAreaElement).value;
+                amneziaPremiumInspectResult = null;
+                amneziaPremiumInspectError = '';
+              },
+            } as any,
+            amneziaPremiumKey,
+          ),
+          inspectKeyBtn,
+          inspectPreviewNode,
+        ]),
+        E('div', { class: 'tachyon-wizard__field' }, [
+          E(
+            'label',
+            { class: 'tachyon-wizard__label' },
+            tr('Протокол Amnezia Premium', 'Amnezia Premium Protocol'),
+          ),
+          E(
+            'select',
+            {
+              class: 'cbi-input-select tachyon-wizard__select',
+              value: amneziaPremiumProtocol,
+              change: (ev: Event) => {
+                amneziaPremiumProtocol = (ev.target as HTMLSelectElement)
+                  .value as 'auto' | 'awg' | 'vless' | 'all';
+              },
+            } as any,
+            [
+              E(
+                'option',
+                {
+                  value: 'auto',
+                  selected:
+                    amneziaPremiumProtocol === 'auto' ? true : undefined,
+                },
+                tr('Авто (по умолчанию из ключа)', 'Auto (from key default)'),
+              ),
+              E(
+                'option',
+                {
+                  value: 'awg',
+                  selected: amneziaPremiumProtocol === 'awg' ? true : undefined,
+                },
+                'AmneziaWG (AWG)',
+              ),
+              E(
+                'option',
+                {
+                  value: 'vless',
+                  selected:
+                    amneziaPremiumProtocol === 'vless' ? true : undefined,
+                },
+                'VLESS / Xray',
+              ),
+              E(
+                'option',
+                {
+                  value: 'all',
+                  selected: amneziaPremiumProtocol === 'all' ? true : undefined,
+                },
+                tr(
+                  'Все доступные (AWG + VLESS)',
+                  'All available (AWG + VLESS)',
+                ),
+              ),
+            ],
+          ),
+        ]),
+        E(
+          'details',
+          {
+            style: 'margin-top: 6px;',
+            open:
+              amneziaPremiumEndpoint.trim() || amneziaPremiumPublicKey.trim()
+                ? true
+                : undefined,
+          },
+          [
+            E(
+              'summary',
+              {
+                style:
+                  'cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text2, #64748b);',
+              },
+              tr(
+                'Дополнительные настройки шлюза (опционально)',
+                'Advanced Gateway Overrides (Optional)',
+              ),
+            ),
+            E(
+              'div',
+              {
+                style:
+                  'margin-top: 8px; display: flex; flex-direction: column; gap: 8px;',
+              },
+              [
+                E('div', { class: 'tachyon-wizard__field' }, [
+                  E(
+                    'label',
+                    { class: 'tachyon-wizard__label' },
+                    tr('URL шлюза API (override)', 'Gateway Endpoint Override'),
+                  ),
+                  E('input', {
+                    type: 'text',
+                    class: 'cbi-input-text tachyon-wizard__input',
+                    placeholder: 'https://gw.example.com',
+                    value: amneziaPremiumEndpoint,
+                    input: (ev: Event) => {
+                      amneziaPremiumEndpoint = (ev.target as HTMLInputElement)
+                        .value;
+                    },
+                  } as any),
+                ]),
+                E('div', { class: 'tachyon-wizard__field' }, [
+                  E(
+                    'label',
+                    { class: 'tachyon-wizard__label' },
+                    tr(
+                      'RSA публичный ключ шлюза (PEM, override)',
+                      'Gateway RSA Public Key (PEM Override)',
+                    ),
+                  ),
+                  E(
+                    'textarea',
+                    {
+                      class: 'cbi-input-textarea tachyon-wizard__textarea',
+                      rows: 3,
+                      placeholder:
+                        '-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----',
+                      input: (ev: Event) => {
+                        amneziaPremiumPublicKey = (
+                          ev.target as HTMLTextAreaElement
+                        ).value;
+                      },
+                    } as any,
+                    amneziaPremiumPublicKey,
+                  ),
+                ]),
+              ],
+            ),
+          ],
+        ),
       );
     } else if (outboundMethod === 'warp') {
       const genBtn = E(
@@ -5470,6 +5792,7 @@ export function openConnectionWizardModal(
   function renderStep3Outbound() {
     const canUseUrlTest =
       outboundMethod === 'subscription' ||
+      outboundMethod === 'amnezia_premium' ||
       outboundMethod === 'proxy_links' ||
       outboundMethod === 'amnezia_config';
 
@@ -6935,13 +7258,15 @@ export function openConnectionWizardModal(
           ? tr('Прокси-узлы', 'Proxy Nodes')
           : outboundMethod === 'amnezia_config'
             ? 'AmneziaWG'
-            : outboundMethod === 'warp'
-              ? 'Cloudflare WARP'
-              : outboundMethod === 'desync'
-                ? 'Tachyon Desync'
-                : outboundMethod === 'fptn'
-                  ? 'FPTN VPN'
-                  : customProto.toUpperCase());
+            : outboundMethod === 'amnezia_premium'
+              ? 'Amnezia Premium'
+              : outboundMethod === 'warp'
+                ? 'Cloudflare WARP'
+                : outboundMethod === 'desync'
+                  ? 'Tachyon Desync'
+                  : outboundMethod === 'fptn'
+                    ? 'FPTN VPN'
+                    : customProto.toUpperCase());
 
     if (outboundMethod === 'subscription' && !subUrl.trim()) {
       showToast(
@@ -6967,6 +7292,22 @@ export function openConnectionWizardModal(
         typeof finalName === 'string' ? finalName : undefined,
       );
       if (!parsedAmnezia) return;
+    }
+    if (outboundMethod === 'amnezia_premium') {
+      const vr = validateAmneziaPremiumVpnUrl(amneziaPremiumKey, {
+        hasEndpointOverride: Boolean(amneziaPremiumEndpoint.trim()),
+      });
+      if (!vr.valid) {
+        showToast(
+          vr.message ||
+            tr(
+              'Укажите корректный ключ Amnezia Premium (vpn://)',
+              'Please enter a valid Amnezia Premium key (vpn://)',
+            ),
+          'error',
+        );
+        return;
+      }
     }
 
     const srcId = sanitizeId(finalName, 'src');
@@ -7002,6 +7343,12 @@ export function openConnectionWizardModal(
       unsetUciOpt('amnezia_configs');
       unsetUciOpt('selector_amnezia_configs');
       unsetUciOpt('amnezia_conf_text');
+    }
+    if (actualSourceType !== 'amnezia_premium') {
+      unsetUciOpt('amnezia_premium_key');
+      unsetUciOpt('amnezia_premium_protocol');
+      unsetUciOpt('amnezia_premium_endpoint');
+      unsetUciOpt('amnezia_premium_public_key');
     }
     if (actualSourceType !== 'outbound_json' && actualSourceType !== 'json') {
       unsetUciOpt('outbound_jsons');
@@ -7051,6 +7398,39 @@ export function openConnectionWizardModal(
         } else {
           unsetUciOpt('amnezia_conf_text');
         }
+      }
+    } else if (outboundMethod === 'amnezia_premium') {
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srcId,
+        'amnezia_premium_key',
+        compactVpnUri(amneziaPremiumKey.trim()),
+      );
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srcId,
+        'amnezia_premium_protocol',
+        amneziaPremiumProtocol || 'auto',
+      );
+      if (amneziaPremiumEndpoint.trim()) {
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srcId,
+          'amnezia_premium_endpoint',
+          amneziaPremiumEndpoint.trim(),
+        );
+      } else {
+        unsetUciOpt('amnezia_premium_endpoint');
+      }
+      if (amneziaPremiumPublicKey.trim()) {
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srcId,
+          'amnezia_premium_public_key',
+          amneziaPremiumPublicKey.trim(),
+        );
+      } else {
+        unsetUciOpt('amnezia_premium_public_key');
       }
     } else if (outboundMethod === 'warp') {
       if (!warpPrivateKey.trim()) {
@@ -8400,7 +8780,7 @@ export function openConnectionWizardModal(
 
     // Create URLTest balancer only when subscription or 2+ nodes are configured
     const expectedNodeCount =
-      outboundMethod === 'subscription'
+      outboundMethod === 'subscription' || outboundMethod === 'amnezia_premium'
         ? 2
         : outboundMethod === 'proxy_links'
           ? proxyLinksText
@@ -9199,6 +9579,22 @@ export function openConnectionWizardModal(
                   )
                 ) {
                   return;
+                }
+                if (outboundMethod === 'amnezia_premium') {
+                  const vr = validateAmneziaPremiumVpnUrl(amneziaPremiumKey, {
+                    hasEndpointOverride: Boolean(amneziaPremiumEndpoint.trim()),
+                  });
+                  if (!vr.valid) {
+                    showToast(
+                      vr.message ||
+                        tr(
+                          'Укажите корректный ключ Amnezia Premium (vpn://)',
+                          'Please enter a valid Amnezia Premium key (vpn://)',
+                        ),
+                      'error',
+                    );
+                    return;
+                  }
                 }
                 if (outboundMethod === 'fptn' && !fptnToken.trim()) {
                   showToast(

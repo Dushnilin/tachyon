@@ -7506,8 +7506,12 @@ function getSourceTypeLabel(stype) {
     case 'awg':
     case 'amnezia_config':
       return 'AmneziaWG';
+    case 'amnezia_premium':
+      return 'Amnezia Premium';
     case 'warp':
       return 'WARP';
+    case 'warp_auto':
+      return 'WARP Auto';
     case 'anytls':
       return 'AnyTLS';
     case 'naive':
@@ -7584,12 +7588,11 @@ function getSectionConnectionTypeBadges(section_id) {
   if (!types.length) return null;
   return types
     .map(function (stype) {
-      return (
-        '<span style="display:inline-block;background:rgba(49,130,206,0.12);color:var(--blue-color,#3182ce);' +
-        'padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;border:1px solid rgba(49,130,206,0.3);margin:1px 2px 1px 0;">' +
-        getSourceTypeLabel(stype) +
-        '</span>'
-      );
+      const isPremium = stype === 'amnezia_premium';
+      const style = isPremium
+        ? 'display:inline-block;background:rgba(124,58,237,0.14);color:#7c3aed;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;border:1px solid rgba(124,58,237,0.34);margin:1px 2px 1px 0;'
+        : 'display:inline-block;background:rgba(49,130,206,0.12);color:var(--blue-color,#3182ce);padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;border:1px solid rgba(49,130,206,0.3);margin:1px 2px 1px 0;';
+      return `<span style="${style}">${getSourceTypeLabel(stype)}</span>`;
     })
     .join('');
 }

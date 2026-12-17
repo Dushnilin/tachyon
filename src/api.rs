@@ -2120,6 +2120,13 @@ async fn dispatch_api(
             let Ok(mut candidate) = serde_json::from_slice::<RouterStoreData>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid store schema"})).await;
             };
+            let prev_sources: std::collections::HashMap<String, OutboundSource> = {
+                let cur = state.data.read().await;
+                cur.outbound_sources
+                    .iter()
+                    .map(|s| (s.id.clone(), s.clone()))
+                    .collect()
+            };
             let mut subs_to_refresh = Vec::new();
             let mut inline_links_to_parse: Vec<(usize, Vec<String>)> = Vec::new();
             for (src_idx, src) in candidate.outbound_sources.iter_mut().enumerate() {
@@ -2133,6 +2140,23 @@ async fn dispatch_api(
                     }
                     if let Err(err) = crate::warp_auto::validate_warp_auto_overrides(src) {
                         return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    }
+                }
+                if src.source_type == "amnezia_premium" {
+                    let prev_opt = prev_sources.get(&src.id);
+                    preserve_redacted_amnezia_fields(src, prev_opt);
+                    crate::amnezia_premium::ensure_amnezia_credentials(src);
+                    let key_changed = prev_opt.is_some_and(|p| {
+                        p.amnezia_premium_key.trim() != src.amnezia_premium_key.trim()
+                            || p.amnezia_premium_protocol.trim()
+                                != src.amnezia_premium_protocol.trim()
+                            || p.amnezia_premium_endpoint.trim()
+                                != src.amnezia_premium_endpoint.trim()
+                    });
+                    if !src.amnezia_premium_key.trim().is_empty()
+                        && (src.cached_nodes.is_empty() || key_changed)
+                    {
+                        subs_to_refresh.push(src.id.clone());
                     }
                 }
                 if !src.proxy_links.is_empty() {
@@ -2539,21 +2563,43 @@ async fn dispatch_api(
             }
             let src_id = src.id.clone();
             let mut candidate = state.data.read().await.clone();
+            let mut amnezia_needs_sync = false;
             if let Some(existing) = candidate
                 .outbound_sources
                 .iter_mut()
                 .find(|s| s.id == src.id)
             {
+                if src.source_type == "amnezia_premium" {
+                    preserve_redacted_amnezia_fields(&mut src, Some(existing));
+                    crate::amnezia_premium::ensure_amnezia_credentials(&mut src);
+                    let cfg_changed = existing.amnezia_premium_key.trim()
+                        != src.amnezia_premium_key.trim()
+                        || existing.amnezia_premium_protocol.trim()
+                            != src.amnezia_premium_protocol.trim()
+                        || existing.amnezia_premium_endpoint.trim()
+                            != src.amnezia_premium_endpoint.trim();
+                    if src.amnezia_premium_meta.is_none() && !cfg_changed {
+                        src.amnezia_premium_meta = existing.amnezia_premium_meta.clone();
+                    }
+                    amnezia_needs_sync = !src.amnezia_premium_key.trim().is_empty()
+                        && (cfg_changed
+                            || (src.cached_nodes.is_empty() && existing.cached_nodes.is_empty()));
+                }
                 if src.cached_nodes.is_empty() && !existing.cached_nodes.is_empty() {
                     src.cached_nodes = existing.cached_nodes.clone();
                 }
                 *existing = src;
             } else {
+                if src.source_type == "amnezia_premium" {
+                    crate::amnezia_premium::ensure_amnezia_credentials(&mut src);
+                    amnezia_needs_sync =
+                        !src.amnezia_premium_key.trim().is_empty() && src.cached_nodes.is_empty();
+                }
                 candidate.outbound_sources.push(src);
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
-                    if is_sub {
+                    if is_sub || amnezia_needs_sync {
                         let _ = core.refresh_subscription_source(&src_id).await;
                     }
                     let _ = core.apply_or_reload().await;
@@ -2570,12 +2616,31 @@ async fn dispatch_api(
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
+            let deleted_amnezia: Vec<OutboundSource> = candidate
+                .outbound_sources
+                .iter()
+                .filter(|s| {
+                    s.id == id
+                        && s.source_type == "amnezia_premium"
+                        && !s.amnezia_premium_key.trim().is_empty()
+                        && !s.amnezia_device_uuid.trim().is_empty()
+                })
+                .cloned()
+                .collect();
             candidate.outbound_sources.retain(|s| s.id != id);
             for sec in &mut candidate.sections {
                 sec.outbound_source_refs.retain(|r| r != id);
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    if !deleted_amnezia.is_empty() {
+                        let core_clone = Arc::clone(core);
+                        tokio::spawn(async move {
+                            for ds in deleted_amnezia {
+                                let _ = core_clone.revoke_amnezia_premium_source(&ds).await;
+                            }
+                        });
+                    }
                     #[cfg(feature = "warp-auto")]
                     {
                         crate::warp_auto::cancel_warp_auto_scan(id);
@@ -2663,6 +2728,238 @@ async fn dispatch_api(
             }
             Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await,
         },
+        ("POST", "/api/outbounds/amnezia-premium/inspect") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            let raw_key = val
+                .get("key")
+                .or_else(|| val.get("amnezia_premium_key"))
+                .or_else(|| val.get("uri"))
+                .or_else(|| val.get("vpn_uri"))
+                .or_else(|| val.get("raw"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let endpoint_ov = val
+                .get("endpoint")
+                .or_else(|| val.get("amnezia_premium_endpoint"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let pubkey_ov = val
+                .get("public_key")
+                .or_else(|| val.get("amnezia_premium_public_key"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let fetch_account = val
+                .get("fetch_account")
+                .or_else(|| val.get("live"))
+                .or_else(|| val.get("query_account"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let insecure = val
+                .get("insecure")
+                .or_else(|| val.get("subscription_insecure"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let res = if fetch_account {
+                crate::amnezia_premium::fetch_live_account_preview(
+                    core,
+                    raw_key,
+                    endpoint_ov,
+                    pubkey_ov,
+                    None,
+                    None,
+                    insecure,
+                )
+                .await
+            } else {
+                crate::amnezia_premium::inspect_amnezia_premium_key(raw_key, endpoint_ov, pubkey_ov)
+            };
+            match res {
+                Ok(out) => send_json(stream, 200, &out).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/outbounds/amnezia-premium/sync") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let req_id = val
+                .get("id")
+                .or_else(|| val.get("source_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let rotate_device = val
+                .get("rotate_device")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            if req_id.is_empty() {
+                let target_ids: Vec<String> = {
+                    let d = state.data.read().await;
+                    d.outbound_sources
+                        .iter()
+                        .filter(|s| s.enabled && s.source_type == "amnezia_premium")
+                        .map(|s| s.id.clone())
+                        .collect()
+                };
+                if target_ids.is_empty() {
+                    return send_json(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": "no enabled amnezia_premium sources found"}),
+                    )
+                    .await;
+                }
+                let mut reports = Vec::new();
+                let mut errors = Vec::new();
+                for sid in target_ids {
+                    match core.sync_amnezia_premium_source_by_id(&sid).await {
+                        Ok(rep) => reports.push(rep),
+                        Err(e) => errors.push(json!({"source_id": sid, "error": e.to_string()})),
+                    }
+                }
+                let status = if reports.is_empty() { 400 } else { 200 };
+                return send_json(
+                    stream,
+                    status,
+                    &json!({
+                        "ok": !reports.is_empty(),
+                        "synced": reports,
+                        "errors": errors,
+                    }),
+                )
+                .await;
+            }
+
+            let old_for_revoke = {
+                let mut candidate = state.data.read().await.clone();
+                let Some(slot) = candidate
+                    .outbound_sources
+                    .iter_mut()
+                    .find(|s| s.id == req_id)
+                else {
+                    return send_json(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": format!("Source '{req_id}' not found")}),
+                    )
+                    .await;
+                };
+                if slot.source_type != "amnezia_premium" {
+                    return send_json(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": format!("Source '{req_id}' is not amnezia_premium")}),
+                    )
+                    .await;
+                }
+                let prev_clone = slot.clone();
+                let mut changed = false;
+                if let Some(k) = val
+                    .get("key")
+                    .or_else(|| val.get("amnezia_premium_key"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "[REDACTED]")
+                {
+                    slot.amnezia_premium_key = k.to_string();
+                    changed = true;
+                }
+                if let Some(p) = val
+                    .get("protocol")
+                    .or_else(|| val.get("amnezia_premium_protocol"))
+                    .and_then(Value::as_str)
+                {
+                    slot.amnezia_premium_protocol = p.trim().to_string();
+                    changed = true;
+                }
+                if let Some(ep) = val
+                    .get("endpoint")
+                    .or_else(|| val.get("amnezia_premium_endpoint"))
+                    .and_then(Value::as_str)
+                {
+                    slot.amnezia_premium_endpoint = ep.trim().to_string();
+                    changed = true;
+                }
+                if let Some(pk) = val
+                    .get("public_key")
+                    .or_else(|| val.get("amnezia_premium_public_key"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| *s != "[REDACTED]")
+                {
+                    slot.amnezia_premium_public_key = pk.to_string();
+                    changed = true;
+                }
+                if rotate_device {
+                    slot.amnezia_device_uuid.clear();
+                    slot.amnezia_wg_privkey.clear();
+                    slot.amnezia_xray_uuid.clear();
+                    changed = true;
+                }
+                if changed && let Err(e) = commit_and_sync(state, candidate).await {
+                    return send_json(stream, 400, &json!({"ok": false, "error": e.to_string()}))
+                        .await;
+                }
+                rotate_device.then_some(prev_clone)
+            };
+
+            if let Some(prev_src) = old_for_revoke
+                && !prev_src.amnezia_device_uuid.trim().is_empty()
+                && !prev_src.amnezia_premium_key.trim().is_empty()
+            {
+                let _ = core.revoke_amnezia_premium_source(&prev_src).await;
+            }
+
+            match core.sync_amnezia_premium_source_by_id(&req_id).await {
+                Ok(report) => {
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "source_id": report.source_id,
+                            "node_count": report.node_count,
+                            "locations": report.locations,
+                            "protocols": report.protocols,
+                            "account": {
+                                "subscription_status": report.meta.subscription_status,
+                                "end_date": report.meta.end_date,
+                                "expire_unix": report.meta.expire_unix,
+                                "active_device_count": report.meta.active_device_count,
+                                "max_device_count": report.meta.max_device_count,
+                            },
+                            "meta": report.meta,
+                            "warnings": report.warnings,
+                        }),
+                    )
+                    .await
+                }
+                Err(e) => {
+                    let meta = {
+                        let d = state.data.read().await;
+                        d.outbound_sources
+                            .iter()
+                            .find(|s| s.id == req_id)
+                            .and_then(|s| s.amnezia_premium_meta.clone())
+                    };
+                    send_json(
+                        stream,
+                        400,
+                        &json!({
+                            "ok": false,
+                            "error": e.to_string(),
+                            "meta": meta,
+                        }),
+                    )
+                    .await
+                }
+            }
+        }
         ("GET", "/api/warp-auto/status") => {
             #[cfg(not(feature = "warp-auto"))]
             {
@@ -4893,7 +5190,7 @@ async fn dispatch_api(
             if let Ok(prof) = serde_json::from_slice::<snapshots::TachyonProfileV1>(body)
                 && prof.format == snapshots::PROFILE_FORMAT
             {
-                let mut candidate = prof.store_data;
+                let mut candidate = *prof.store_data;
                 if !prof.config_sections.is_empty() {
                     candidate.import_from_json_sections(&prof.config_sections);
                     ubus_bridge::set_json_sections_snapshot(prof.config_sections);
@@ -7652,6 +7949,27 @@ fn validate_source_proxy_links(proxy_links: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn preserve_redacted_amnezia_fields(src: &mut OutboundSource, prev: Option<&OutboundSource>) {
+    let Some(old) = prev else {
+        return;
+    };
+    if src.amnezia_premium_key.trim() == "[REDACTED]" {
+        src.amnezia_premium_key = old.amnezia_premium_key.clone();
+    }
+    if src.amnezia_premium_public_key.trim() == "[REDACTED]" {
+        src.amnezia_premium_public_key = old.amnezia_premium_public_key.clone();
+    }
+    if src.amnezia_wg_privkey.trim().is_empty() || src.amnezia_wg_privkey.trim() == "[REDACTED]" {
+        src.amnezia_wg_privkey = old.amnezia_wg_privkey.clone();
+    }
+    if src.amnezia_xray_uuid.trim().is_empty() || src.amnezia_xray_uuid.trim() == "[REDACTED]" {
+        src.amnezia_xray_uuid = old.amnezia_xray_uuid.clone();
+    }
+    if src.amnezia_device_uuid.trim().is_empty() || src.amnezia_device_uuid.trim() == "[REDACTED]" {
+        src.amnezia_device_uuid = old.amnezia_device_uuid.clone();
+    }
+}
+
 #[inline(never)]
 fn sync_uci_snapshot_after_rollback(committed: &RouterStoreData) {
     let prev_sections = Value::Object(ubus_bridge::get_json_sections_snapshot());
@@ -7963,6 +8281,8 @@ fn is_sensitive_recovery_key(key: &str) -> bool {
         "apikey",
         "bot_token",
         "private_key",
+        "privkey",
+        "amnezia_premium_key",
         "psk",
         "uuid",
         "bearer_token",
@@ -10638,7 +10958,6 @@ mod tests {
         assert!(full.is_err());
     }
 
-    #[cfg(feature = "server-inbounds")]
     async fn call_test_dispatch_api(
         state: &Arc<AppState>,
         core: &Arc<CoreManager>,
@@ -10678,7 +10997,6 @@ mod tests {
         serde_json::from_slice(&raw[pos..]).expect("json response body")
     }
 
-    #[cfg(feature = "server-inbounds")]
     fn run_api_test_with_large_stack<F>(fut: F)
     where
         F: std::future::Future<Output = ()> + Send + 'static,
@@ -11016,6 +11334,103 @@ mod tests {
                 assert_eq!(d.servers[0].listen_port, 2012);
                 assert_eq!(d.servers[0].listen_port_range, "2012-2022");
             }
+
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn test_amnezia_premium_inspect_and_recovery_redaction() {
+        run_api_test_with_large_stack(async move {
+            use base64::Engine as _;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_api_amz_prem_{}",
+                crate::crypto_gen::generate_hex(4)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+            let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+            let initial_sources_len = state.data.read().await.outbound_sources.len();
+
+            let key_json = json!({
+                "api_endpoint": "https://gw.example.invalid",
+                "auth_data": { "api_key": "super-secret-amz-key" },
+                "service_type": "amnezia-premium",
+                "service_protocol": "awg",
+                "description": "Test Plan",
+                "subscription": {
+                    "status": "active",
+                    "end_date": "2030-01-01T00:00:00Z"
+                },
+                "available_countries": [{
+                    "server_country_code": "DE",
+                    "server_country_name": "Germany",
+                    "available_protocols": ["awg", "xray"]
+                }]
+            });
+            let uri = format!(
+                "vpn://{}",
+                base64::engine::general_purpose::STANDARD
+                    .encode(serde_json::to_vec(&key_json).unwrap())
+            );
+            let body = serde_json::to_vec(&json!({ "key": uri })).unwrap();
+            let resp = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/outbounds/amnezia-premium/inspect",
+                "",
+                &body,
+                None,
+            )
+            .await;
+            assert_eq!(resp["ok"], true, "inspect failed: {resp}");
+            assert_eq!(resp["info"]["api_endpoint"], "https://gw.example.invalid");
+            assert_eq!(resp["info"]["has_api_key"], true);
+            assert_eq!(resp["available_protocols"], json!(["awg", "xray"]));
+            assert!(
+                !resp.to_string().contains("super-secret-amz-key"),
+                "inspect must never leak api_key"
+            );
+            let after_sources = &state.data.read().await.outbound_sources;
+            assert_eq!(
+                after_sources.len(),
+                initial_sources_len,
+                "inspect must not persist any source"
+            );
+            assert!(
+                !after_sources
+                    .iter()
+                    .any(|s| s.source_type == "amnezia_premium"),
+                "inspect must not create an amnezia_premium source"
+            );
+
+            // Bad key returns error.
+            let bad_body = serde_json::to_vec(&json!({ "key": "vpn://!!!" })).unwrap();
+            let bad_resp = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/outbounds/amnezia-premium/inspect",
+                "",
+                &bad_body,
+                None,
+            )
+            .await;
+            assert_eq!(bad_resp["ok"], false);
+
+            // Recovery JSON redaction masks amnezia_premium_key and amnezia_wg_privkey.
+            let mut rec_val = json!({
+                "amnezia_premium_key": "vpn://secret",
+                "amnezia_wg_privkey": "wg-secret",
+                "amnezia_xray_uuid": "uuid-secret",
+                "amnezia_device_uuid": "dev-secret"
+            });
+            redact_recovery_json(&mut rec_val);
+            assert_eq!(rec_val["amnezia_premium_key"], "[REDACTED]");
+            assert_eq!(rec_val["amnezia_wg_privkey"], "[REDACTED]");
+            assert_eq!(rec_val["amnezia_xray_uuid"], "[REDACTED]");
+            assert_eq!(rec_val["amnezia_device_uuid"], "[REDACTED]");
 
             let _ = std::fs::remove_dir_all(&dir);
         });

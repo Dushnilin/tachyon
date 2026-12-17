@@ -677,6 +677,8 @@ function loadGlobalPoolChoices() {
         } else if (
           stype !== 'subscription' &&
           stype !== 'proxy_links' &&
+          stype !== 'amnezia_premium' &&
+          stype !== 'warp_auto' &&
           sname
         ) {
           upsertServer(sname, {
@@ -1610,6 +1612,187 @@ function updateGroupsRef(refKey, targetId, selectedIds) {
   updateEntityListRef('outbound_group', refKey, targetId, selectedIds);
 }
 
+const amneziaPremiumLiveMetaBySection = new Map<string, any>();
+
+function parseAmneziaPremiumMeta(raw: unknown): Record<string, any> | null {
+  if (!raw) return null;
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (_e) {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return null;
+  }
+  return obj as Record<string, any>;
+}
+
+function getAmneziaPremiumLocations(
+  meta: Record<string, any> | null,
+): Array<{ code: string; name: string; protocols: string[] }> {
+  if (!meta) return [];
+  const rawList = Array.isArray(meta.locations)
+    ? meta.locations
+    : Array.isArray(meta.available_countries)
+      ? meta.available_countries
+      : [];
+  const out: Array<{ code: string; name: string; protocols: string[] }> = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const code = String(item.country_code || item.code || '')
+      .trim()
+      .toUpperCase();
+    const name = String(item.country_name || item.name || code || '').trim();
+    const protocols = Array.isArray(item.protocols)
+      ? item.protocols
+          .map((p: unknown) => String(p || '').trim())
+          .filter(Boolean)
+      : [];
+    if (code || name) {
+      out.push({ code, name, protocols });
+    }
+  }
+  return out;
+}
+
+function getAmneziaPremiumProtocols(
+  meta: Record<string, any> | null,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const loc of getAmneziaPremiumLocations(meta)) {
+    for (const p of loc.protocols) {
+      const norm = p.toLowerCase();
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        out.push(p);
+      }
+    }
+  }
+  return out;
+}
+
+function formatAmneziaPremiumExpiry(meta: Record<string, any> | null): string {
+  if (!meta) return '';
+  const endDate = String(meta.end_date || '').trim();
+  if (endDate) {
+    const isoDay = endDate.match(/^(\d{4}-\d{2}-\d{2})/);
+    return isoDay ? isoDay[1] : endDate;
+  }
+  const expUnix = Number(meta.expire_unix || 0);
+  if (Number.isFinite(expUnix) && expUnix > 0) {
+    try {
+      return new Date(expUnix * 1000).toISOString().slice(0, 10);
+    } catch (_e) {
+      return '';
+    }
+  }
+  return '';
+}
+
+function isAmneziaPremiumExpired(meta: Record<string, any> | null): boolean {
+  if (!meta) return false;
+  if (meta.expired === true || meta.is_expired === true) return true;
+  const status = String(meta.subscription_status || '')
+    .trim()
+    .toLowerCase();
+  if (status === 'expired' || status === 'inactive') return true;
+  const expUnix = Number(meta.expire_unix || 0);
+  return Number.isFinite(expUnix) && expUnix > 0 && expUnix * 1000 < Date.now();
+}
+
+function formatAmneziaPremiumTimestamp(unixSec: unknown): string {
+  const n = Number(unixSec || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  try {
+    return new Date(n * 1000).toLocaleString();
+  } catch (_e) {
+    return '';
+  }
+}
+
+function getEffectiveAmneziaPremiumMeta(
+  sectionId: string,
+): Record<string, any> | null {
+  return (
+    amneziaPremiumLiveMetaBySection.get(sectionId) ||
+    parseAmneziaPremiumMeta(
+      uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_meta'),
+    )
+  );
+}
+
+function buildAmneziaPremiumSummaryBadgesHtml(sectionId: string): string {
+  const text = summarizeOutboundSource(sectionId);
+  const meta = getEffectiveAmneziaPremiumMeta(sectionId);
+  if (!meta) {
+    return `<span style="display:inline-block;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;" title="${escapeHtml(text)}">${escapeHtml(text)}</span>`;
+  }
+  const badges: string[] = [];
+  const status = String(meta.subscription_status || '').trim();
+  const expired = isAmneziaPremiumExpired(meta);
+  if (status || expired) {
+    const label = expired ? _tr('Истекла', 'Expired') : status;
+    const bg = expired ? 'rgba(220,38,38,0.12)' : 'rgba(22,163,74,0.12)';
+    const fg = expired ? '#dc2626' : '#16a34a';
+    const bd = expired ? 'rgba(220,38,38,0.32)' : 'rgba(22,163,74,0.32)';
+    badges.push(
+      `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;background:${bg};color:${fg};border:1px solid ${bd};">${escapeHtml(label)}</span>`,
+    );
+  }
+  const exp = formatAmneziaPremiumExpiry(meta);
+  if (exp) {
+    badges.push(
+      `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;background:rgba(100,116,139,0.12);border:1px solid rgba(100,116,139,0.28);">${escapeHtml(_tr('до', 'until') + ' ' + exp)}</span>`,
+    );
+  }
+  if (
+    typeof meta.active_device_count === 'number' &&
+    typeof meta.max_device_count === 'number'
+  ) {
+    badges.push(
+      `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;background:rgba(37,99,235,0.1);color:#2563eb;border:1px solid rgba(37,99,235,0.28);">${meta.active_device_count}/${meta.max_device_count} ${escapeHtml(_tr('устр.', 'devices'))}</span>`,
+    );
+  }
+  const locs = getAmneziaPremiumLocations(meta);
+  if (locs.length > 0) {
+    const locPreview = locs
+      .slice(0, 4)
+      .map((l) => {
+        const tag = l.code || l.name;
+        return l.protocols.length ? `${tag}(${l.protocols.join('/')})` : tag;
+      })
+      .join(', ');
+    const more = locs.length > 4 ? ` +${locs.length - 4}` : '';
+    const fullLocs = locs
+      .map((l) => {
+        const label =
+          l.code && l.name && l.code !== l.name
+            ? `${l.code} - ${l.name}`
+            : l.name || l.code;
+        return l.protocols.length
+          ? `${label} [${l.protocols.join(', ')}]`
+          : label;
+      })
+      .join('\n');
+    badges.push(
+      `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;background:rgba(124,58,237,0.12);color:#7c3aed;border:1px solid rgba(124,58,237,0.28);" title="${escapeHtml(fullLocs)}">${escapeHtml(locPreview + more)}</span>`,
+    );
+  }
+  const lastErr = String(meta.last_error || '').trim();
+  if (lastErr) {
+    badges.push(
+      `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;background:rgba(220,38,38,0.12);color:#dc2626;border:1px solid rgba(220,38,38,0.32);" title="${escapeHtml(lastErr)}">${escapeHtml(_tr('Ошибка', 'Error') + ': ' + shortenMiddle(lastErr, 30))}</span>`,
+    );
+  }
+  return `<div style="display:flex;flex-direction:column;gap:4px;"><span style="display:inline-block;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(text)}">${escapeHtml(text)}</span>${badges.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;">${badges.join('')}</div>` : ''}</div>`;
+}
+
 function shortenMiddle(str, maxLen) {
   const s = String(str || '').trim();
   if (s.length <= maxLen) return s;
@@ -1647,6 +1830,52 @@ function summarizeOutboundSource(sectionId) {
         uci.get(UCI_PACKAGE, sectionId, 'selector_amnezia_configs'),
     );
     return `Amnezia: ${cfgs.length || 1}${prefixTag}`;
+  }
+  if (stype === 'amnezia_premium') {
+    const proto =
+      String(
+        uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_protocol') || 'auto',
+      ).trim() || 'auto';
+    const meta = getEffectiveAmneziaPremiumMeta(sectionId);
+    const key = String(
+      uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_key') || '',
+    ).trim();
+    const parts: string[] = [proto];
+    if (meta) {
+      if (meta.subscription_status) {
+        parts.push(
+          isAmneziaPremiumExpired(meta)
+            ? _tr('истекла', 'expired')
+            : String(meta.subscription_status),
+        );
+      }
+      const exp = formatAmneziaPremiumExpiry(meta);
+      if (exp) {
+        parts.push(`${_tr('до', 'until')} ${exp}`);
+      }
+      if (
+        typeof meta.active_device_count === 'number' &&
+        typeof meta.max_device_count === 'number'
+      ) {
+        parts.push(
+          `${meta.active_device_count}/${meta.max_device_count} ${_tr('устр.', 'devices')}`,
+        );
+      }
+      const locs = getAmneziaPremiumLocations(meta);
+      if (locs.length > 0) {
+        parts.push(`${locs.length} ${_tr('лок.', 'loc.')}`);
+      }
+      if (meta.last_error) {
+        parts.push(
+          `${_tr('ошибка', 'error')}: ${shortenMiddle(String(meta.last_error), 28)}`,
+        );
+      }
+    } else if (!key) {
+      parts.push(_('Not set'));
+    } else {
+      parts.push(_tr('Ожидает синхронизации', 'Pending sync'));
+    }
+    return `Amnezia Premium (${parts.join(' · ')})${prefixTag}`;
   }
   if (stype === 'awg') {
     const srv =
@@ -3691,6 +3920,138 @@ function configureOutboundsSection(sectionRef) {
       : form.GridSection.prototype.remove.apply(this, arguments);
   };
 
+  const origRenderRowActions = sectionRef.renderRowActions;
+  sectionRef.renderRowActions = function (sectionId) {
+    const els = origRenderRowActions
+      ? origRenderRowActions.apply(this, arguments)
+      : form.GridSection.prototype.renderRowActions.apply(this, arguments);
+    const stype = String(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type') || '',
+    ).toLowerCase();
+    if (stype === 'amnezia_premium' && els && els.lastElementChild) {
+      const div = els.lastElementChild;
+      const syncBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+          title: _tr(
+            'Синхронизировать локации и статус Amnezia Premium',
+            'Sync Amnezia Premium locations and account status',
+          ),
+          style: 'margin-right:5px;',
+          click: async function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            syncBtn.disabled = true;
+            const prevLabel = syncBtn.textContent;
+            syncBtn.textContent = _tr('Синхр...', 'Syncing...');
+            try {
+              const res = await fetch('/api/outbounds/amnezia-premium/sync', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ source_id: sectionId }),
+              });
+              const json = await res.json().catch(() => null);
+              if (json?.meta && typeof json.meta === 'object') {
+                amneziaPremiumLiveMetaBySection.set(sectionId, json.meta);
+              }
+              if (!res.ok || !json?.ok) {
+                throw new Error(
+                  json?.error ||
+                    _tr(
+                      'Не удалось синхронизировать Amnezia Premium',
+                      'Failed to sync Amnezia Premium source',
+                    ),
+                );
+              }
+              const nextMeta =
+                json.meta ||
+                ({
+                  ...(json.account || {}),
+                  locations: Array.isArray(json.locations)
+                    ? json.locations
+                    : [],
+                  last_sync_unix: Math.floor(Date.now() / 1000),
+                } as Record<string, any>);
+              amneziaPremiumLiveMetaBySection.set(sectionId, nextMeta);
+              const rowEl = syncBtn.closest('tr');
+              if (rowEl) {
+                const summaryCell = rowEl.querySelector(
+                  `[data-name="_summary"], td[data-widget="_summary"]`,
+                );
+                if (summaryCell) {
+                  summaryCell.innerHTML =
+                    buildAmneziaPremiumSummaryBadgesHtml(sectionId);
+                }
+              }
+              const locCount = Array.isArray(json.locations)
+                ? json.locations.length
+                : getAmneziaPremiumLocations(nextMeta).length;
+              const nodeCount = Number(json.node_count || 0);
+              const protos = Array.isArray(json.protocols)
+                ? json.protocols.join(', ')
+                : getAmneziaPremiumProtocols(nextMeta).join(', ');
+              const devInfo =
+                typeof nextMeta.active_device_count === 'number' &&
+                typeof nextMeta.max_device_count === 'number'
+                  ? ` (${nextMeta.active_device_count}/${nextMeta.max_device_count} ${_tr('устр.', 'devices')})`
+                  : '';
+              ui.addNotification(
+                null,
+                E(
+                  'p',
+                  {},
+                  _tr(
+                    `Amnezia Premium синхронизирован: ${nodeCount} узлов, ${locCount} локаций${protos ? ` [${protos}]` : ''}${devInfo}.`,
+                    `Amnezia Premium synced: ${nodeCount} nodes, ${locCount} locations${protos ? ` [${protos}]` : ''}${devInfo}.`,
+                  ),
+                ),
+                'info',
+              );
+            } catch (err: any) {
+              const rowEl = syncBtn.closest('tr');
+              if (rowEl) {
+                const summaryCell = rowEl.querySelector(
+                  `[data-name="_summary"], td[data-widget="_summary"]`,
+                );
+                if (summaryCell) {
+                  summaryCell.innerHTML =
+                    buildAmneziaPremiumSummaryBadgesHtml(sectionId);
+                }
+              }
+              ui.addNotification(
+                null,
+                E(
+                  'p',
+                  {},
+                  err?.message ||
+                    _tr(
+                      'Ошибка синхронизации Amnezia Premium',
+                      'Amnezia Premium sync failed',
+                    ),
+                ),
+                'error',
+              );
+            } finally {
+              syncBtn.disabled = false;
+              syncBtn.textContent = prevLabel;
+            }
+          },
+        },
+        _tr('Синхр.', 'Sync'),
+      );
+      const editBtn = div.querySelector('.cbi-button-edit');
+      if (editBtn) {
+        div.insertBefore(syncBtn, editBtn);
+      } else {
+        div.appendChild(syncBtn);
+      }
+    }
+    return els;
+  };
+
   const origRender = sectionRef.render;
   sectionRef.render = function () {
     return origRender.apply(this, arguments).then((node) => {
@@ -4058,6 +4419,13 @@ function createOutboundsContent(section) {
     'amnezia_config',
     _('Amnezia / AmneziaWG Multi-Config (vpn:// or .conf files)'),
   );
+  o.value(
+    'amnezia_premium',
+    _tr(
+      'Amnezia Premium (Ключ подписки vpn://)',
+      'Amnezia Premium (vpn:// Subscription Key)',
+    ),
+  );
   o.value('awg', _('AmneziaWG / WireGuard (Tunnel Parameters)'));
   o.value('warp', 'Cloudflare WARP');
   if (warpAutoSupported || hasExistingWarpAuto) {
@@ -4145,6 +4513,18 @@ function createOutboundsContent(section) {
       uci.unset(UCI_PACKAGE, sectionId, 'amnezia_configs');
       uci.unset(UCI_PACKAGE, sectionId, 'selector_amnezia_configs');
       uci.unset(UCI_PACKAGE, sectionId, 'amnezia_conf_text');
+    }
+    if (st !== 'amnezia_premium') {
+      [
+        'amnezia_premium_key',
+        'amnezia_premium_protocol',
+        'amnezia_premium_endpoint',
+        'amnezia_premium_public_key',
+        'amnezia_device_uuid',
+        'amnezia_wg_privkey',
+        'amnezia_xray_uuid',
+        'amnezia_premium_meta',
+      ].forEach((k) => uci.unset(UCI_PACKAGE, sectionId, k));
     }
     if (st !== 'outbound_json' && st !== 'json' && st !== 'custom_json') {
       uci.unset(UCI_PACKAGE, sectionId, 'outbound_jsons');
@@ -4421,6 +4801,12 @@ function createOutboundsContent(section) {
   o.modalonly = false;
   o.rawhtml = true;
   o.cfgvalue = function (sectionId) {
+    const stype = String(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type') || 'subscription',
+    ).toLowerCase();
+    if (stype === 'amnezia_premium') {
+      return buildAmneziaPremiumSummaryBadgesHtml(sectionId);
+    }
     const text = summarizeOutboundSource(sectionId);
     const subUrls = asArray(
       uci.get(UCI_PACKAGE, sectionId, 'subscription_urls'),
@@ -4666,6 +5052,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '0';
   o.depends('source_type', 'subscription');
+  o.depends('source_type', 'amnezia_premium');
   o.cfgvalue = function (sectionId) {
     const explicit = uci.get(UCI_PACKAGE, sectionId, 'prefix_nodes');
     if (explicit !== undefined && explicit !== null && explicit !== '')
@@ -4685,6 +5072,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = _('e.g. Unlim');
   o.depends({ source_type: 'subscription', prefix_nodes: '1' });
+  o.depends({ source_type: 'amnezia_premium', prefix_nodes: '1' });
 
   o = section.taboption(
     'general',
@@ -4698,6 +5086,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = '#dbeafe';
   o.depends({ source_type: 'subscription', prefix_nodes: '1' });
+  o.depends({ source_type: 'amnezia_premium', prefix_nodes: '1' });
 
   o = section.taboption(
     'general',
@@ -4711,6 +5100,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = '#1e40af';
   o.depends({ source_type: 'subscription', prefix_nodes: '1' });
+  o.depends({ source_type: 'amnezia_premium', prefix_nodes: '1' });
 
   o = section.taboption(
     'general',
@@ -4723,6 +5113,7 @@ function createOutboundsContent(section) {
   );
   o.modalonly = true;
   o.depends({ source_type: 'subscription', prefix_nodes: '1' });
+  o.depends({ source_type: 'amnezia_premium', prefix_nodes: '1' });
   o.cfgvalue = function (sectionId) {
     const wrap = E('div', {
       style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;',
@@ -4765,6 +5156,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '1';
   o.depends('source_type', 'subscription');
+  o.depends('source_type', 'amnezia_premium');
 
   o = section.taboption(
     'general',
@@ -4778,6 +5170,10 @@ function createOutboundsContent(section) {
   o.placeholder = '1h';
   o.depends({
     source_type: 'subscription',
+    subscription_update_enabled: '1',
+  });
+  o.depends({
+    source_type: 'amnezia_premium',
     subscription_update_enabled: '1',
   });
 
@@ -4801,6 +5197,10 @@ function createOutboundsContent(section) {
     source_type: 'subscription',
     subscription_update_enabled: '1',
   });
+  o.depends({
+    source_type: 'amnezia_premium',
+    subscription_update_enabled: '1',
+  });
 
   o = section.taboption(
     'general',
@@ -4812,6 +5212,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '0';
   o.depends('source_type', 'subscription');
+  o.depends('source_type', 'amnezia_premium');
 
   o = section.taboption(
     'general',
@@ -4823,6 +5224,10 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.depends({
     source_type: 'subscription',
+    download_via_proxy_enabled: '1',
+  });
+  o.depends({
+    source_type: 'amnezia_premium',
     download_via_proxy_enabled: '1',
   });
   o.load = function (sectionId) {
@@ -5525,6 +5930,694 @@ function createOutboundsContent(section) {
     uci.unset(UCI_PACKAGE, sectionId, 'amnezia_conf_text');
     const rerender = amneziaRendererBySection.get(sectionId);
     if (rerender) rerender();
+  };
+
+  // -- 3b. Amnezia Premium (vpn:// Subscription Key) --
+  const readModalOptValue = (sectionId: string, optName: string): string => {
+    try {
+      const optObj =
+        section &&
+        Array.isArray(section.children) &&
+        section.children.find((c: any) => c.option === optName);
+      if (optObj && typeof optObj.formvalue === 'function') {
+        const fv = optObj.formvalue(sectionId);
+        if (fv !== undefined && fv !== null) return String(fv).trim();
+      }
+    } catch (_e) {}
+    return String(uci.get(UCI_PACKAGE, sectionId, optName) || '').trim();
+  };
+
+  o = section.taboption(
+    'general',
+    form.TextValue,
+    'amnezia_premium_key',
+    _tr(
+      'Ключ подписки Amnezia Premium (vpn://)',
+      'Amnezia Premium Key (vpn://)',
+    ),
+    _tr(
+      'Вставьте ключ подписки Amnezia Premium (формат vpn://...). Ключ шифрования и локации будут загружены автоматически.',
+      'Paste your Amnezia Premium subscription key (vpn://...). Gateway parameters and server locations will be synced automatically.',
+    ),
+  );
+  o.modalonly = true;
+  o.rows = 4;
+  o.rmempty = true;
+  o.placeholder = 'vpn://...';
+  o.depends('source_type', 'amnezia_premium');
+  o.cfgvalue = function (sectionId: string) {
+    return String(uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_key') || '');
+  };
+  o.validate = function (sectionId: string, value: string) {
+    if (getOutboundOptionSourceType(this, sectionId) !== 'amnezia_premium') {
+      return true;
+    }
+    const trimmed = String(value || '').trim();
+    if (!trimmed) {
+      return _tr(
+        'Укажите ключ подписки Amnezia Premium (vpn://...)',
+        'Please enter the Amnezia Premium key (vpn://...)',
+      );
+    }
+    if (trimmed === '[REDACTED]') {
+      return true;
+    }
+    const epOverride = readModalOptValue(sectionId, 'amnezia_premium_endpoint');
+    if (typeof main.validateAmneziaPremiumVpnUrl === 'function') {
+      const vr = main.validateAmneziaPremiumVpnUrl(trimmed, {
+        hasEndpointOverride: Boolean(epOverride),
+      });
+      return vr.valid ? true : vr.message || _('Invalid vpn:// key');
+    }
+    return /^vpn:\/\//i.test(trimmed)
+      ? true
+      : _tr(
+          'Ключ Amnezia Premium должен начинаться с vpn://',
+          'Amnezia Premium key must start with vpn://',
+        );
+  };
+  o.write = function (sectionId: string, value: string) {
+    const trimmed = String(value || '').trim();
+    if (trimmed === '[REDACTED]') {
+      return;
+    }
+    if (trimmed) {
+      const compacted =
+        typeof main.compactVpnUri === 'function'
+          ? main.compactVpnUri(trimmed)
+          : trimmed;
+      uci.set(UCI_PACKAGE, sectionId, 'amnezia_premium_key', compacted);
+    } else {
+      uci.unset(UCI_PACKAGE, sectionId, 'amnezia_premium_key');
+    }
+  };
+  o.remove = function (sectionId: string) {
+    uci.unset(UCI_PACKAGE, sectionId, 'amnezia_premium_key');
+  };
+  {
+    const keyOpt = o;
+    const origKeyRender = keyOpt.renderWidget;
+    keyOpt.renderWidget = function (sectionId, optionIndex, cfgvalue) {
+      const node = origKeyRender.call(this, sectionId, optionIndex, cfgvalue);
+      const previewBox = E('div', {
+        style:
+          'margin-top:6px;font-size:12px;line-height:1.45;color:var(--text2,#64748b);',
+      });
+      const inspectBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+          style: 'margin-top:6px;',
+          click: async () => {
+            const rawKey = readModalOptValue(sectionId, 'amnezia_premium_key');
+            const endpointOv = readModalOptValue(
+              sectionId,
+              'amnezia_premium_endpoint',
+            );
+            const pubkeyOv = readModalOptValue(
+              sectionId,
+              'amnezia_premium_public_key',
+            );
+            if (!rawKey) {
+              previewBox.replaceChildren(
+                E(
+                  'div',
+                  { style: 'color:#dc2626;' },
+                  _tr(
+                    'Сначала вставьте ключ vpn://.',
+                    'Please paste a vpn:// key first.',
+                  ),
+                ),
+              );
+              return;
+            }
+            if (rawKey === '[REDACTED]') {
+              previewBox.replaceChildren(
+                E(
+                  'div',
+                  { style: 'color:var(--text2,#64748b);' },
+                  _tr(
+                    'Ключ уже сохранён на сервере. Используйте кнопку «Синхронизировать» ниже или вставьте новый ключ для проверки.',
+                    'Key is already saved on the server. Use Sync below or paste a new key to inspect it.',
+                  ),
+                ),
+              );
+              return;
+            }
+            inspectBtn.disabled = true;
+            const prevText = inspectBtn.textContent;
+            inspectBtn.textContent = _tr('Проверка...', 'Inspecting...');
+            previewBox.replaceChildren(
+              E(
+                'div',
+                {},
+                _tr('Разбор метаданных ключа...', 'Inspecting key metadata...'),
+              ),
+            );
+            try {
+              const res = await fetch(
+                '/api/outbounds/amnezia-premium/inspect',
+                {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    key:
+                      typeof main.compactVpnUri === 'function'
+                        ? main.compactVpnUri(rawKey)
+                        : rawKey,
+                    endpoint: endpointOv || undefined,
+                    public_key: pubkeyOv || undefined,
+                  }),
+                },
+              );
+              const json = await res.json().catch(() => null);
+              if (!res.ok || !json?.ok) {
+                throw new Error(
+                  json?.error ||
+                    _tr('Не удалось проверить ключ', 'Failed to inspect key'),
+                );
+              }
+              const info = json.info || {};
+              const protos = Array.isArray(json.available_protocols)
+                ? json.available_protocols
+                : [];
+              const countries = Array.isArray(info.available_countries)
+                ? info.available_countries
+                : [];
+              const items: any[] = [
+                E(
+                  'div',
+                  {
+                    style: 'color:#16a34a;font-weight:600;margin-bottom:4px;',
+                  },
+                  _tr(
+                    'Ключ Amnezia Premium валиден',
+                    'Amnezia Premium key is valid',
+                  ),
+                ),
+                E(
+                  'div',
+                  {},
+                  `${_tr('Сервис', 'Service')}: ${String(info.service_type || 'amnezia-premium')} | ${_tr('Шлюз', 'Gateway')}: ${String(info.api_endpoint || '-')}`,
+                ),
+              ];
+              if (protos.length || info.default_protocol) {
+                items.push(
+                  E(
+                    'div',
+                    {},
+                    `${_tr('Протоколы', 'Protocols')}: ${protos.length ? protos.join(', ') : String(info.default_protocol || 'awg')}`,
+                  ),
+                );
+              }
+              if (countries.length > 0) {
+                const countryNames = countries
+                  .slice(0, 10)
+                  .map((c: any) => {
+                    const cc = String(
+                      c.country_code || c.code || '',
+                    ).toUpperCase();
+                    const nm = String(c.country_name || c.name || cc);
+                    return cc && nm !== cc ? `${cc} (${nm})` : nm || cc;
+                  })
+                  .filter(Boolean);
+                const extra =
+                  countries.length > 10 ? ` +${countries.length - 10}` : '';
+                items.push(
+                  E(
+                    'div',
+                    {},
+                    `${_tr('Локации в ключе', 'Countries in key')} (${countries.length}): ${countryNames.join(', ')}${extra}`,
+                  ),
+                );
+              }
+              previewBox.replaceChildren(...items);
+            } catch (err: any) {
+              previewBox.replaceChildren(
+                E(
+                  'div',
+                  { style: 'color:#dc2626;' },
+                  err?.message ||
+                    _tr('Ошибка проверки ключа', 'Key inspection failed'),
+                ),
+              );
+            } finally {
+              inspectBtn.disabled = false;
+              inspectBtn.textContent = prevText;
+            }
+          },
+        },
+        _tr('Проверить ключ', 'Inspect key'),
+      );
+
+      const extraWrap = E('div', { style: 'width:100%;' }, [
+        inspectBtn,
+        previewBox,
+      ]);
+      if (
+        node.nodeName === 'INPUT' ||
+        node.nodeName === 'TEXTAREA' ||
+        node.nodeName === 'SELECT' ||
+        typeof node.appendChild !== 'function'
+      ) {
+        return E('div', { style: 'width:100%;' }, [node, extraWrap]);
+      }
+      node.appendChild(extraWrap);
+      return node;
+    };
+  }
+
+  o = section.taboption(
+    'general',
+    form.ListValue,
+    'amnezia_premium_protocol',
+    _tr('Протокол Amnezia Premium', 'Amnezia Premium Protocol'),
+    _tr(
+      'Выберите предпочитаемый протокол или «Все доступные», чтобы загрузить узлы AWG и VLESS.',
+      'Select preferred transport protocol or "All available" to import both AWG and VLESS profiles.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = 'auto';
+  o.value(
+    'auto',
+    _tr('Авто (по умолчанию из ключа)', 'Auto (from key default)'),
+  );
+  o.value('awg', 'AmneziaWG (AWG)');
+  o.value('vless', 'VLESS / Xray');
+  o.value(
+    'all',
+    _tr('Все доступные (AWG + VLESS)', 'All available (AWG + VLESS)'),
+  );
+  o.depends('source_type', 'amnezia_premium');
+
+  o = section.taboption(
+    'general',
+    form.Flag,
+    '_amnezia_premium_overrides',
+    _tr(
+      'Переопределить адрес шлюза / публичный ключ (опционально)',
+      'Advanced Gateway Overrides (Optional)',
+    ),
+    _tr(
+      'Раскройте, чтобы указать собственный URL шлюза или RSA PEM ключ (например, для устаревших ключей v1).',
+      'Expand to override the gateway API endpoint or RSA public key PEM (for example with legacy v1 keys).',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'amnezia_premium');
+  o.cfgvalue = function (sectionId: string) {
+    const hasEp = Boolean(
+      String(
+        uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_endpoint') || '',
+      ).trim(),
+    );
+    const hasPk = Boolean(
+      String(
+        uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_public_key') || '',
+      ).trim(),
+    );
+    return hasEp || hasPk ? '1' : '0';
+  };
+  o.write = function () {};
+  o.remove = function () {};
+
+  o = section.taboption(
+    'general',
+    form.Value,
+    'amnezia_premium_endpoint',
+    _tr('URL шлюза API (override)', 'Gateway API Endpoint Override'),
+    _tr(
+      'Необязательно: переопределяет api_endpoint из ключа vpn://.',
+      'Optional: overrides api_endpoint embedded in the vpn:// key.',
+    ),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.placeholder = 'https://gw.example.com';
+  o.depends({
+    source_type: 'amnezia_premium',
+    _amnezia_premium_overrides: '1',
+  });
+  o.validate = function (sectionId: string, value: string) {
+    if (getOutboundOptionSourceType(this, sectionId) !== 'amnezia_premium') {
+      return true;
+    }
+    const raw = String(value || '').trim();
+    if (!raw) return true;
+    return /^https?:\/\/\S+/i.test(raw)
+      ? true
+      : _tr(
+          'URL шлюза должен начинаться с https:// или http://',
+          'Gateway endpoint must start with https:// or http://',
+        );
+  };
+
+  o = section.taboption(
+    'general',
+    form.TextValue,
+    'amnezia_premium_public_key',
+    _tr(
+      'RSA публичный ключ шлюза (PEM, override)',
+      'Gateway RSA Public Key (PEM Override)',
+    ),
+    _tr(
+      'Необязательно: PEM-блок -----BEGIN PUBLIC KEY----- для шифрования запросов к шлюзу.',
+      'Optional: RSA public key PEM block used to encrypt gateway API envelopes.',
+    ),
+  );
+  o.modalonly = true;
+  o.rows = 3;
+  o.rmempty = true;
+  o.placeholder = '-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----';
+  o.depends({
+    source_type: 'amnezia_premium',
+    _amnezia_premium_overrides: '1',
+  });
+  o.write = function (sectionId: string, value: string) {
+    const trimmed = String(value || '').trim();
+    if (trimmed === '[REDACTED]') return;
+    if (trimmed) {
+      uci.set(UCI_PACKAGE, sectionId, 'amnezia_premium_public_key', trimmed);
+    } else {
+      uci.unset(UCI_PACKAGE, sectionId, 'amnezia_premium_public_key');
+    }
+  };
+
+  o = section.taboption(
+    'general',
+    form.DummyValue,
+    '_amnezia_premium_status',
+    _tr('Статус аккаунта и локации', 'Account & Locations Status'),
+  );
+  o.modalonly = true;
+  o.depends('source_type', 'amnezia_premium');
+  o.cfgvalue = function () {
+    return '';
+  };
+  o.renderWidget = function (sectionId: string) {
+    const card = E('div', {
+      style:
+        'border:1px solid var(--border-color,rgba(148,163,184,0.3));border-radius:8px;padding:10px 12px;background:var(--card-bg,rgba(148,163,184,0.06));display:flex;flex-direction:column;gap:8px;width:100%;',
+    });
+
+    const renderCard = () => {
+      const meta = getEffectiveAmneziaPremiumMeta(sectionId);
+      const locs = getAmneziaPremiumLocations(meta);
+      const protos = getAmneziaPremiumProtocols(meta);
+      const exp = formatAmneziaPremiumExpiry(meta);
+      const expired = isAmneziaPremiumExpired(meta);
+      const lastSync = formatAmneziaPremiumTimestamp(meta?.last_sync_unix);
+      const isSavedSection = Boolean(
+        uci.get(UCI_PACKAGE, sectionId, 'source_type'),
+      );
+
+      const headerActions = E(
+        'div',
+        { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;' },
+        [
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button cbi-button-action',
+              disabled: !isSavedSection ? true : undefined,
+              click: async (ev: Event) => {
+                const btn = ev.currentTarget as HTMLButtonElement;
+                btn.disabled = true;
+                const orig = btn.textContent;
+                btn.textContent = _tr('Синхронизация...', 'Syncing...');
+                try {
+                  const res = await fetch(
+                    '/api/outbounds/amnezia-premium/sync',
+                    {
+                      method: 'POST',
+                      credentials: 'same-origin',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ source_id: sectionId }),
+                    },
+                  );
+                  const json = await res.json().catch(() => null);
+                  if (json?.meta && typeof json.meta === 'object') {
+                    amneziaPremiumLiveMetaBySection.set(sectionId, json.meta);
+                  }
+                  if (!res.ok || !json?.ok) {
+                    throw new Error(
+                      json?.error ||
+                        _tr(
+                          'Ошибка синхронизации Amnezia Premium',
+                          'Amnezia Premium sync failed',
+                        ),
+                    );
+                  }
+                  renderCard();
+                  ui.addNotification(
+                    null,
+                    E(
+                      'p',
+                      {},
+                      _tr(
+                        `Синхронизировано узлов: ${Number(json.node_count || 0)}`,
+                        `Synced nodes: ${Number(json.node_count || 0)}`,
+                      ),
+                    ),
+                    'info',
+                  );
+                } catch (err: any) {
+                  renderCard();
+                  ui.addNotification(
+                    null,
+                    E(
+                      'p',
+                      {},
+                      err?.message ||
+                        _tr(
+                          'Ошибка синхронизации Amnezia Premium',
+                          'Amnezia Premium sync failed',
+                        ),
+                    ),
+                    'error',
+                  );
+                } finally {
+                  btn.disabled = false;
+                  btn.textContent = orig;
+                }
+              },
+            },
+            _tr('Синхронизировать сейчас', 'Sync Now'),
+          ),
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button',
+              disabled: !isSavedSection ? true : undefined,
+              click: async (ev: Event) => {
+                const btn = ev.currentTarget as HTMLButtonElement;
+                btn.disabled = true;
+                const orig = btn.textContent;
+                btn.textContent = _tr('Обновление...', 'Rotating...');
+                try {
+                  const res = await fetch(
+                    '/api/outbounds/amnezia-premium/sync',
+                    {
+                      method: 'POST',
+                      credentials: 'same-origin',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        source_id: sectionId,
+                        rotate_device: true,
+                      }),
+                    },
+                  );
+                  const json = await res.json().catch(() => null);
+                  if (json?.meta && typeof json.meta === 'object') {
+                    amneziaPremiumLiveMetaBySection.set(sectionId, json.meta);
+                  }
+                  if (!res.ok || !json?.ok) {
+                    throw new Error(
+                      json?.error ||
+                        _tr(
+                          'Не удалось перевыпустить устройство',
+                          'Failed to rotate device',
+                        ),
+                    );
+                  }
+                  renderCard();
+                  ui.addNotification(
+                    null,
+                    E(
+                      'p',
+                      {},
+                      _tr(
+                        'Учётные данные устройства перевыпущены и синхронизированы.',
+                        'Device credentials rotated and synced.',
+                      ),
+                    ),
+                    'info',
+                  );
+                } catch (err: any) {
+                  renderCard();
+                  ui.addNotification(
+                    null,
+                    E(
+                      'p',
+                      {},
+                      err?.message ||
+                        _tr(
+                          'Ошибка перевыпуска устройства',
+                          'Device rotation failed',
+                        ),
+                    ),
+                    'error',
+                  );
+                } finally {
+                  btn.disabled = false;
+                  btn.textContent = orig;
+                }
+              },
+            },
+            _tr('Сменить устройство', 'Rotate Device'),
+          ),
+        ],
+      );
+
+      const children: any[] = [headerActions];
+
+      if (!meta) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-size:12px;color:var(--text2,#64748b);' },
+            isSavedSection
+              ? _tr(
+                  'Метаданные ещё не загружены. Нажмите «Синхронизировать сейчас».',
+                  'No account metadata synced yet. Click "Sync Now".',
+                )
+              : _tr(
+                  'Сохраните источник, чтобы выполнить синхронизацию с Amnezia Premium Gateway.',
+                  'Save this source first to sync with the Amnezia Premium Gateway.',
+                ),
+          ),
+        );
+        card.replaceChildren(...children);
+        return;
+      }
+
+      const pills: any[] = [];
+      if (meta.subscription_status || expired) {
+        pills.push(
+          E(
+            'span',
+            {
+              style: `display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:${expired ? 'rgba(220,38,38,0.12)' : 'rgba(22,163,74,0.12)'};color:${expired ? '#dc2626' : '#16a34a'};`,
+            },
+            `${_tr('Статус', 'Status')}: ${expired ? _tr('Истекла', 'Expired') : String(meta.subscription_status)}`,
+          ),
+        );
+      }
+      if (exp) {
+        pills.push(
+          E(
+            'span',
+            {
+              style:
+                'display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;background:rgba(100,116,139,0.12);',
+            },
+            `${_tr('Действует до', 'Expires')}: ${exp}`,
+          ),
+        );
+      }
+      if (
+        typeof meta.active_device_count === 'number' &&
+        typeof meta.max_device_count === 'number'
+      ) {
+        pills.push(
+          E(
+            'span',
+            {
+              style:
+                'display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;background:rgba(37,99,235,0.1);color:#2563eb;',
+            },
+            `${_tr('Устройства', 'Devices')}: ${meta.active_device_count}/${meta.max_device_count}`,
+          ),
+        );
+      }
+      if (protos.length > 0) {
+        pills.push(
+          E(
+            'span',
+            {
+              style:
+                'display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;background:rgba(124,58,237,0.12);color:#7c3aed;',
+            },
+            `${_tr('Протоколы', 'Protocols')}: ${protos.join(', ')}`,
+          ),
+        );
+      }
+      if (pills.length > 0) {
+        children.push(
+          E('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;' }, pills),
+        );
+      }
+
+      if (meta.last_error) {
+        children.push(
+          E(
+            'div',
+            {
+              style:
+                'font-size:12px;color:#dc2626;background:rgba(220,38,38,0.08);padding:6px 8px;border-radius:6px;',
+            },
+            `${_tr('Последняя ошибка', 'Last error')}: ${String(meta.last_error)}`,
+          ),
+        );
+      }
+
+      if (locs.length > 0) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-size:12px;font-weight:600;' },
+            `${_tr('Доступные локации', 'Discovered Locations')} (${locs.length}):`,
+          ),
+        );
+        children.push(
+          E(
+            'div',
+            { style: 'display:flex;flex-wrap:wrap;gap:4px;' },
+            locs.map((loc) =>
+              E(
+                'span',
+                {
+                  style:
+                    'display:inline-block;padding:2px 6px;border-radius:4px;font-size:11px;border:1px solid rgba(148,163,184,0.35);',
+                },
+                `${loc.code || loc.name}${loc.name && loc.code && loc.name !== loc.code ? ` (${loc.name})` : ''}${loc.protocols.length ? `: ${loc.protocols.join('/')}` : ''}`,
+              ),
+            ),
+          ),
+        );
+      }
+
+      if (lastSync) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-size:11px;color:var(--text2,#64748b);' },
+            `${_tr('Последняя синхронизация', 'Last synced')}: ${lastSync}`,
+          ),
+        );
+      }
+
+      card.replaceChildren(...children);
+    };
+
+    renderCard();
+    return card;
   };
 
   // ── 4. AmneziaWG / WireGuard (Tunnel Parameters) ──────────────────────────
@@ -11352,6 +12445,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '0';
   o.depends('source_type', 'subscription');
+  o.depends('source_type', 'amnezia_premium');
 
   o = section.taboption(
     'advanced',

@@ -208,6 +208,8 @@ pub fn is_sensitive_key(key: &str) -> bool {
         || k.contains("inbound_json")
         || k.contains("amnezia_config")
         || k.contains("amnezia_conf")
+        || k == "amnezia_premium_key"
+        || k == "amnezia_wg_privkey"
         || k.contains("openvpn_key")
         || k.contains("openvpn_tls_auth")
         || k.contains("openvpn_tls_crypt")
@@ -313,6 +315,7 @@ fn is_private_host_or_identity_key(key: &str) -> bool {
             | "tailscale_exit_node"
             | "tailscale_hostname"
             | "dns_mtls_endpoint"
+            | "amnezia_premium_endpoint"
             | "exit_ip"
             | "router_ip"
             | "fakeip_exit_ip"
@@ -2121,5 +2124,37 @@ mod tests {
             out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
         }
         out
+    }
+
+    #[test]
+    fn redacts_amnezia_premium_secrets_in_json_and_stars() {
+        use serde_json::json;
+        let input = json!({
+            "outbound_sources": [{
+                "id": "amz1",
+                "source_type": "amnezia_premium",
+                "amnezia_premium_key": "vpn://secret-payload",
+                "amnezia_premium_endpoint": "https://gw.private.example",
+                "amnezia_premium_public_key": "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----",
+                "amnezia_wg_privkey": "wg-secret-privkey-value",
+                "amnezia_xray_uuid": "11111111-1111-4111-8111-111111111111",
+                "amnezia_device_uuid": "22222222-2222-4222-8222-222222222222"
+            }]
+        });
+        let redacted = redact_json_value(&input);
+        let s = &redacted["outbound_sources"][0];
+        assert_eq!(s["amnezia_premium_key"], "[REDACTED]");
+        assert_eq!(s["amnezia_premium_public_key"], "[REDACTED]");
+        assert_eq!(s["amnezia_wg_privkey"], "[REDACTED]");
+        assert_eq!(s["amnezia_xray_uuid"], "[REDACTED]");
+        assert_eq!(s["amnezia_device_uuid"], "[REDACTED]");
+
+        let starred = redact_json_value_stars(&input);
+        let ss = &starred["outbound_sources"][0];
+        assert_eq!(ss["amnezia_premium_key"], "***");
+        assert_eq!(ss["amnezia_premium_endpoint"], "***");
+        assert_eq!(ss["amnezia_wg_privkey"], "***");
+        assert_eq!(ss["amnezia_xray_uuid"], "***");
+        assert_eq!(ss["amnezia_device_uuid"], "***");
     }
 }

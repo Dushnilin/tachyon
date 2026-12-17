@@ -64,6 +64,20 @@ describe('connectionWizard Quick Start Presets', () => {
     expect(awg.valid).toBe(true);
     expect(awg.method).toBe('amnezia_config');
 
+    const premiumPayload = btoa(
+      JSON.stringify({
+        api_config: { api_endpoint: 'https://gw.example.invalid' },
+        auth_data: { api_key: 'prem-123' },
+        service_type: 'amnezia-premium',
+      }),
+    )
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const premium = detectQuickConnectionInput(`vpn://${premiumPayload}`);
+    expect(premium.valid).toBe(true);
+    expect(premium.method).toBe('amnezia_premium');
+
     const wgConf = detectQuickConnectionInput(
       '[Interface]\nPrivateKey = abc\n[Peer]\nPublicKey = def',
     );
@@ -85,5 +99,6 @@ describe('connectionWizard Quick Start Presets', () => {
     expect(shouldAutoCreateWizardBalancer('proxy_links', 3)).toBe(true);
     expect(shouldAutoCreateWizardBalancer('subscription', 1)).toBe(true);
     expect(shouldAutoCreateWizardBalancer('subscription', 0)).toBe(true);
+    expect(shouldAutoCreateWizardBalancer('amnezia_premium', 0)).toBe(true);
   });
 });

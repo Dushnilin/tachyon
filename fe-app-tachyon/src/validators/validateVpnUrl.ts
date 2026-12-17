@@ -9,12 +9,13 @@ export function supportsVpnUrl() {
 
 export function compactVpnUri(raw: string): string {
   const trimmed = String(raw || '').trim();
-  if (!trimmed.startsWith('vpn://')) {
+  if (!/^vpn:\/\//i.test(trimmed)) {
     return trimmed;
   }
-  const hashIdx = trimmed.indexOf('#');
-  const head = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
-  const frag = hashIdx >= 0 ? trimmed.slice(hashIdx + 1).trim() : '';
+  const normalized = 'vpn://' + trimmed.slice(6);
+  const hashIdx = normalized.indexOf('#');
+  const head = hashIdx >= 0 ? normalized.slice(0, hashIdx) : normalized;
+  const frag = hashIdx >= 0 ? normalized.slice(hashIdx + 1).trim() : '';
   const compactHead = head.replace(/[\r\n\t ]+/g, '');
   return frag ? `${compactHead}#${frag}` : compactHead;
 }
@@ -493,6 +494,195 @@ function finalizeConfText(
   return out;
 }
 
+function lookupNonEmptyString(
+  obj: Record<string, unknown> | null | undefined,
+  keys: string[],
+): string {
+  if (!obj || typeof obj !== 'object') return '';
+  for (const k of keys) {
+    const val = obj[k];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+function isStaticAmneziaPayloadObj(data: Record<string, unknown>): boolean {
+  if (Array.isArray(data.containers)) return true;
+  if (
+    typeof data.config === 'string' &&
+    data.config.toLowerCase().includes('[interface]')
+  ) {
+    return true;
+  }
+  if (
+    (data.client_priv_key || data.private_key) &&
+    (data.server_pub_key || data.public_key)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isAmneziaPremiumPayloadObj(data: Record<string, unknown>): boolean {
+  if (isStaticAmneziaPayloadObj(data)) return false;
+  if (data.api_config != null || data.auth_data != null) return true;
+  if (
+    lookupNonEmptyString(data, [
+      'api_key',
+      'cloud_api_key',
+      'apiKey',
+      'api_endpoint',
+      'apiEndpoint',
+    ]) !== ''
+  ) {
+    return true;
+  }
+  const proto = lookupNonEmptyString(data, ['protocol']).toLowerCase();
+  const svcType = lookupNonEmptyString(data, [
+    'service_type',
+    'serviceType',
+  ]).toLowerCase();
+  return proto === 'cloud' || svcType.includes('amnezia-premium');
+}
+
+function unwrapAmneziaPremiumJson(
+  rawUrl: string,
+): Record<string, unknown> | null {
+  let current = compactVpnUri(rawUrl);
+  for (let depth = 0; depth < 4; depth++) {
+    if (!current.startsWith('vpn://')) return null;
+    const text = decompressVpnUri(current);
+    if (text == null || text.length > MAX_AMNEZIA_SIZE || text.includes('\0')) {
+      return null;
+    }
+    const trimmed = text.trim();
+    if (trimmed.startsWith('vpn://')) {
+      current = compactVpnUri(trimmed);
+      continue;
+    }
+    if (!trimmed.startsWith('{')) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+      }
+      return parsed as Record<string, unknown>;
+    } catch (_e) {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function isAmneziaPremiumVpnKey(raw: string): boolean {
+  const obj = unwrapAmneziaPremiumJson(raw);
+  return obj != null && isAmneziaPremiumPayloadObj(obj);
+}
+
+export function validateAmneziaPremiumVpnUrl(
+  raw: string,
+  options?: { hasEndpointOverride?: boolean },
+): ValidationResult {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    return { valid: false, message: _('Amnezia Premium key is empty') };
+  }
+  const compacted = compactVpnUri(trimmed);
+  if (!compacted.startsWith('vpn://')) {
+    return {
+      valid: false,
+      message: _('Amnezia Premium key must start with vpn://'),
+    };
+  }
+  const data = unwrapAmneziaPremiumJson(compacted);
+  if (!data) {
+    return {
+      valid: false,
+      message: _('Invalid vpn:// Amnezia Premium key payload'),
+    };
+  }
+  if (isStaticAmneziaPayloadObj(data)) {
+    return {
+      valid: false,
+      message: _(
+        'This vpn:// link is a static AmneziaWG config; use the Amnezia / AmneziaWG Multi-Config source type instead.',
+      ),
+    };
+  }
+
+  const authData = data.auth_data;
+  const authApiKey =
+    typeof authData === 'string'
+      ? authData.trim()
+      : authData && typeof authData === 'object' && !Array.isArray(authData)
+        ? lookupNonEmptyString(authData as Record<string, unknown>, [
+            'api_key',
+            'apiKey',
+            'token',
+          ])
+        : '';
+  const rootApiKey = lookupNonEmptyString(data, [
+    'api_key',
+    'cloud_api_key',
+    'apiKey',
+    'access_token',
+    'token',
+  ]);
+  if (!authApiKey && !rootApiKey) {
+    return {
+      valid: false,
+      message: _('Amnezia Premium key is missing api_key / cloud_api_key'),
+    };
+  }
+
+  const apiConfigObj =
+    data.api_config &&
+    typeof data.api_config === 'object' &&
+    !Array.isArray(data.api_config)
+      ? (data.api_config as Record<string, unknown>)
+      : null;
+  const apiConfigStr =
+    typeof data.api_config === 'string' ? data.api_config.trim() : '';
+  const endpoint =
+    lookupNonEmptyString(data, [
+      'api_endpoint',
+      'apiEndpoint',
+      'endpoint',
+      'api_url',
+      'url',
+    ]) ||
+    lookupNonEmptyString(apiConfigObj, [
+      'api_endpoint',
+      'apiEndpoint',
+      'endpoint',
+      'api_url',
+      'url',
+    ]) ||
+    (/^(https?:\/\/)/i.test(apiConfigStr) ? apiConfigStr : '');
+
+  if (!endpoint) {
+    if (!options?.hasEndpointOverride) {
+      return {
+        valid: false,
+        message: _(
+          'Amnezia Premium key is missing api_endpoint (provide an endpoint override)',
+        ),
+      };
+    }
+  } else if (!/^https?:\/\/\S+/i.test(endpoint)) {
+    return {
+      valid: false,
+      message: _(
+        'Amnezia Premium api_endpoint must start with https:// or http://',
+      ),
+    };
+  }
+
+  return { valid: true, message: _('Valid') };
+}
+
 export function validateVpnUrl(url: string): ValidationResult {
   const invalid = () => ({
     valid: false,
@@ -546,18 +736,11 @@ export function validateVpnUrl(url: string): ValidationResult {
       if (!isPhobosUri && text.trim().startsWith('{')) {
         let data = JSON.parse(text) as Record<string, unknown>;
         if (!Array.isArray(data.containers)) {
-          if (
-            (data.api_config != null ||
-              data.auth_data != null ||
-              data.api_key != null) &&
-            !data.config &&
-            !data.client_priv_key &&
-            !data.private_key
-          ) {
+          if (isAmneziaPremiumPayloadObj(data)) {
             return {
               valid: false,
               message: _(
-                'This vpn:// key is an Amnezia Cloud API token without embedded WireGuard keys. Export a .conf file or full container config in the Amnezia app.',
+                'This vpn:// key is an Amnezia Cloud API / Amnezia Premium key without embedded WireGuard keys. Switch connection type to "Amnezia Premium" or export a .conf file.',
               ),
             };
           }

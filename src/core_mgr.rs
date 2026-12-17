@@ -5429,6 +5429,212 @@ impl CoreManager {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn curl_post_json_detailed(
+        &self,
+        url: &str,
+        body_bytes: &[u8],
+        timeout_secs: u64,
+        proxy_url: Option<&str>,
+        fallback_proxy_url: Option<&str>,
+        user_agent: Option<&str>,
+        extra_headers: &[(String, String)],
+        insecure: bool,
+    ) -> Result<CurlPostResult, CurlFetchError> {
+        let trimmed_url = url.trim();
+        if trimmed_url.is_empty()
+            || trimmed_url.starts_with('-')
+            || trimmed_url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(CurlFetchError {
+                exit_code: None,
+                message: "invalid URL for POST request".to_string(),
+            });
+        }
+        let max_t = timeout_secs.max(4).to_string();
+        let cmd_timeout = Duration::from_secs(timeout_secs.max(4).saturating_add(4));
+        let ua = user_agent
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("tachyon-core/2.0");
+
+        let is_ip_or_local = parse_http_url_host_port(trimmed_url).is_some_and(|(host, _)| {
+            host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok()
+        });
+
+        let build_args = |use_compressed: bool| -> Vec<String> {
+            let mut a = Vec::with_capacity(20 + extra_headers.len() * 2);
+            a.extend([
+                "-i".to_string(),
+                "-sS".to_string(),
+                "--max-filesize".to_string(),
+                "16777216".to_string(),
+                "--connect-timeout".to_string(),
+                "8".to_string(),
+                "--max-time".to_string(),
+                max_t.clone(),
+                "-X".to_string(),
+                "POST".to_string(),
+                "-A".to_string(),
+                ua.to_string(),
+                "--data-binary".to_string(),
+                "@-".to_string(),
+            ]);
+            if use_compressed {
+                a.push("--compressed".to_string());
+            }
+            if insecure {
+                a.push("-k".to_string());
+            }
+            for (k, v) in extra_headers {
+                a.push("-H".to_string());
+                a.push(format!("{k}: {v}"));
+            }
+            a
+        };
+
+        let run_post_once = |args_comp: Vec<String>, args_plain: Vec<String>| async move {
+            let mut cmd = Command::new("curl");
+            cmd.args(&args_comp);
+            let out = Self::run_command_stdin_output_with_timeout(
+                &mut cmd,
+                Some(body_bytes),
+                cmd_timeout,
+            )
+            .await;
+            if let Ok(ref res) = out
+                && res.status.code() == Some(2)
+            {
+                let mut cmd2 = Command::new("curl");
+                cmd2.args(&args_plain);
+                return Self::run_command_stdin_output_with_timeout(
+                    &mut cmd2,
+                    Some(body_bytes),
+                    cmd_timeout,
+                )
+                .await;
+            }
+            out
+        };
+
+        let mut last_exit_code: Option<i32> = None;
+        let eval_out = |out: std::process::Output, last_exit_code: &mut Option<i32>| {
+            if let Some(code) = out.status.code()
+                && code != 0
+            {
+                *last_exit_code = Some(code);
+            }
+            if out.status.success() && !out.stdout.is_empty() {
+                let (_, body_slice, http_code) = split_http_response_bytes(&out.stdout);
+                if http_code > 0 {
+                    return Some(CurlPostResult {
+                        status_code: http_code,
+                        body: body_slice.to_vec(),
+                    });
+                }
+            }
+            None
+        };
+
+        if let Some(px) = proxy_url.filter(|s| !s.trim().is_empty()) {
+            let mut ac = build_args(true);
+            let mut ap = build_args(false);
+            for a in [&mut ac, &mut ap] {
+                a.push("-x".to_string());
+                a.push(px.trim().to_string());
+                a.push("--".to_string());
+                a.push(trimmed_url.to_string());
+            }
+            if let Ok(out) = run_post_once(ac, ap).await
+                && let Some(res) = eval_out(out, &mut last_exit_code)
+            {
+                return Ok(res);
+            }
+        }
+
+        let resolve_spec_opt = if is_ip_or_local {
+            None
+        } else {
+            self.resolve_url_host_via_bootstrap_dns(trimmed_url).await
+        };
+        let mut dc = build_args(true);
+        let mut dp = build_args(false);
+        for a in [&mut dc, &mut dp] {
+            if let Some(ref spec) = resolve_spec_opt {
+                a.push("--resolve".to_string());
+                a.push(spec.clone());
+            }
+            a.push("--".to_string());
+            a.push(trimmed_url.to_string());
+        }
+        if let Ok(out) = run_post_once(dc, dp).await
+            && let Some(res) = eval_out(out, &mut last_exit_code)
+        {
+            return Ok(res);
+        }
+
+        if !is_ip_or_local {
+            for (doh, pin) in [
+                ("https://1.1.1.1/dns-query", None),
+                ("https://8.8.8.8/dns-query", None),
+                (
+                    "https://dns.google/dns-query",
+                    Some("dns.google:443:8.8.8.8"),
+                ),
+                (
+                    "https://common.dot.dns.yandex.net/dns-query",
+                    Some("common.dot.dns.yandex.net:443:77.88.8.8"),
+                ),
+            ] {
+                let mut ac = build_args(true);
+                let mut ap = build_args(false);
+                for a in [&mut ac, &mut ap] {
+                    if let Some(p) = pin {
+                        a.push("--resolve".to_string());
+                        a.push(p.to_string());
+                    }
+                    a.push("--doh-url".to_string());
+                    a.push(doh.to_string());
+                    a.push("--".to_string());
+                    a.push(trimmed_url.to_string());
+                }
+                if let Ok(out) = run_post_once(ac, ap).await
+                    && let Some(res) = eval_out(out, &mut last_exit_code)
+                {
+                    return Ok(res);
+                }
+            }
+        }
+
+        if proxy_url.is_none()
+            && let Some(fb_px) = fallback_proxy_url.filter(|s| !s.trim().is_empty())
+        {
+            let mut ac = build_args(true);
+            let mut ap = build_args(false);
+            for a in [&mut ac, &mut ap] {
+                a.push("-x".to_string());
+                a.push(fb_px.trim().to_string());
+                a.push("--".to_string());
+                a.push(trimmed_url.to_string());
+            }
+            if let Ok(out) = run_post_once(ac, ap).await
+                && let Some(res) = eval_out(out, &mut last_exit_code)
+            {
+                return Ok(res);
+            }
+        }
+
+        let exit_desc = last_exit_code
+            .map(|c| format!(" (curl exit {c})"))
+            .unwrap_or_default();
+        Err(CurlFetchError {
+            exit_code: last_exit_code,
+            message: format!("curl POST failed{exit_desc} for {trimmed_url}"),
+        })
+    }
+
     pub async fn has_spawned_child(&self) -> bool {
         self.proc.lock().await.is_some()
     }
@@ -7813,34 +8019,36 @@ impl CoreManager {
         let mut fetched_results: Vec<SubFetchResult> = Vec::new();
         for orig_src in &snapshot.sources {
             let mut src = Box::new(orig_src.as_ref().clone());
-            let enc_src_id = crate::store::url_encode_component(&src.id);
-            let put_path = format!("/providers/proxies/{enc_src_id}");
-            let put_ok = boxed_fut(|| self.clash_request("PUT", &put_path, None))
-                .await
-                .is_ok();
-            let fresh_providers = if put_ok {
-                boxed_fut(|| self.clash_request("GET", "/providers/proxies", None))
+            if src.source_type != "amnezia_premium" {
+                let enc_src_id = crate::store::url_encode_component(&src.id);
+                let put_path = format!("/providers/proxies/{enc_src_id}");
+                let put_ok = boxed_fut(|| self.clash_request("PUT", &put_path, None))
                     .await
-                    .ok()
-            } else {
-                None
-            };
+                    .is_ok();
+                let fresh_providers = if put_ok {
+                    boxed_fut(|| self.clash_request("GET", "/providers/proxies", None))
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
 
-            // Check if `tachyon-core` `/providers/proxies` has `subscriptionInfo` for this source
-            if let Some(pmap) = fresh_providers.as_ref().or(providers_map.as_ref())
-                && let Some(sub_info) = subscription_info_for_source(pmap, &src.id)
-            {
-                if let Some(u) = sub_info.get("Upload").and_then(Value::as_u64) {
-                    src.sub_upload_bytes = u;
-                }
-                if let Some(d) = sub_info.get("Download").and_then(Value::as_u64) {
-                    src.sub_download_bytes = d;
-                }
-                if let Some(t) = sub_info.get("Total").and_then(Value::as_u64) {
-                    src.sub_total_bytes = t;
-                }
-                if let Some(e) = sub_info.get("Expire").and_then(Value::as_i64) {
-                    src.sub_expire_unix = e;
+                // Check if `tachyon-core` `/providers/proxies` has `subscriptionInfo` for this source
+                if let Some(pmap) = fresh_providers.as_ref().or(providers_map.as_ref())
+                    && let Some(sub_info) = subscription_info_for_source(pmap, &src.id)
+                {
+                    if let Some(u) = sub_info.get("Upload").and_then(Value::as_u64) {
+                        src.sub_upload_bytes = u;
+                    }
+                    if let Some(d) = sub_info.get("Download").and_then(Value::as_u64) {
+                        src.sub_download_bytes = d;
+                    }
+                    if let Some(t) = sub_info.get("Total").and_then(Value::as_u64) {
+                        src.sub_total_bytes = t;
+                    }
+                    if let Some(e) = sub_info.get("Expire").and_then(Value::as_i64) {
+                        src.sub_expire_unix = e;
+                    }
                 }
             }
 
@@ -7861,6 +8069,41 @@ impl CoreManager {
             } else {
                 None
             };
+
+            if src.source_type == "amnezia_premium" {
+                let mut final_src = Box::new(src.as_ref().clone());
+                let mut nodes = Vec::new();
+                let mut last_fetch_err = None;
+                let mut failed_entries = 0usize;
+                match boxed_fut(|| {
+                    crate::amnezia_premium::sync_amnezia_premium_source(
+                        self,
+                        &mut final_src,
+                        explicit_proxy_opt.as_deref(),
+                        auto_fallback_proxy_opt.as_deref(),
+                    )
+                })
+                .await
+                {
+                    Ok(_) => {
+                        nodes = std::mem::take(&mut final_src.cached_nodes);
+                    }
+                    Err(err) => {
+                        failed_entries = 1;
+                        last_fetch_err = Some(format!("{err:#}"));
+                    }
+                }
+                fetched_results.push(SubFetchResult {
+                    id: final_src.id.clone(),
+                    nodes,
+                    skipped_count: 0,
+                    parse_issues: 0,
+                    failed_entries,
+                    last_fetch_err,
+                    updated_src: final_src,
+                });
+                continue;
+            }
 
             let custom_headers = Self::build_core_subscription_custom_headers(&src);
             let entries: Vec<String> = src
@@ -8194,6 +8437,200 @@ impl CoreManager {
         self.refresh_subscription_source("").await
     }
 
+    pub(crate) fn resolve_source_proxy_urls(
+        store: &crate::store::RouterStoreData,
+        eff_core_cfg: &Path,
+        src: &crate::store::OutboundSource,
+    ) -> (Option<String>, Option<String>) {
+        let eff_core_cfg_str = eff_core_cfg.to_string_lossy();
+        let lists_mixed_port =
+            read_inbound_port_from_config(&eff_core_cfg_str, "download-lists-mixed-in");
+        let service_mixed_port = read_service_mixed_port_from_config(&eff_core_cfg_str);
+        let section_proxy_ports: HashMap<String, u16> = store
+            .sections
+            .iter()
+            .filter(|section| {
+                section.enabled && section.mixed_proxy_enabled && section.mixed_proxy_port > 0
+            })
+            .map(|section| (section.id.clone(), section.mixed_proxy_port))
+            .collect();
+        let global_sub_proxy = if store.settings.download_lists_via_proxy {
+            lists_mixed_port
+                .or_else(|| {
+                    section_proxy_ports
+                        .get(&store.settings.download_lists_via_proxy_section)
+                        .copied()
+                })
+                .or(service_mixed_port)
+        } else {
+            None
+        };
+        let explicit_proxy_opt = if src.download_via_proxy_enabled {
+            section_proxy_ports
+                .get(&src.download_via_proxy_section)
+                .copied()
+                .or(global_sub_proxy)
+                .or(service_mixed_port)
+        } else {
+            global_sub_proxy
+        }
+        .map(|p| format!("http://127.0.0.1:{p}"));
+        let auto_fallback_proxy_opt = if explicit_proxy_opt.is_none() {
+            service_mixed_port
+                .or_else(|| section_proxy_ports.values().copied().min())
+                .map(|p| format!("http://127.0.0.1:{p}"))
+        } else {
+            None
+        };
+        (explicit_proxy_opt, auto_fallback_proxy_opt)
+    }
+
+    pub async fn sync_amnezia_premium_source_by_id(
+        &self,
+        source_id: &str,
+    ) -> anyhow::Result<crate::amnezia_premium::AmneziaPremiumSyncReport> {
+        let _guard = self.sub_refresh_lock.lock().await;
+        let (orig_src, explicit_proxy_opt, auto_fallback_proxy_opt) = {
+            let d = self.state.data.read().await;
+            let eff_core_cfg = Self::effective_core_config_path_for(&self.state, &d.settings);
+            let src = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == source_id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("Source '{source_id}' not found"))?;
+            if src.source_type != "amnezia_premium" {
+                anyhow::bail!("Source '{source_id}' is not an amnezia_premium source");
+            }
+            let (ep, fp) = Self::resolve_source_proxy_urls(&d, &eff_core_cfg, &src);
+            (src, ep, fp)
+        };
+
+        let mut working = orig_src.clone();
+        let sync_res = crate::amnezia_premium::sync_amnezia_premium_source(
+            self,
+            &mut working,
+            explicit_proxy_opt.as_deref(),
+            auto_fallback_proxy_opt.as_deref(),
+        )
+        .await;
+
+        let now = unix_now_secs();
+        let mut core_reload_needed = false;
+        let mut persist_needed = false;
+
+        let mut candidate = {
+            let d = self.state.data.read().await;
+            d.clone()
+        };
+        if let Some(slot) = candidate
+            .outbound_sources
+            .iter_mut()
+            .find(|s| s.id == source_id && s.source_type == "amnezia_premium")
+        {
+            if slot.amnezia_device_uuid != working.amnezia_device_uuid
+                || slot.amnezia_wg_privkey != working.amnezia_wg_privkey
+                || slot.amnezia_xray_uuid != working.amnezia_xray_uuid
+            {
+                slot.amnezia_device_uuid = working.amnezia_device_uuid.clone();
+                slot.amnezia_wg_privkey = working.amnezia_wg_privkey.clone();
+                slot.amnezia_xray_uuid = working.amnezia_xray_uuid.clone();
+                persist_needed = true;
+            }
+            if amnezia_meta_material_changed(
+                slot.amnezia_premium_meta.as_deref(),
+                working.amnezia_premium_meta.as_deref(),
+            ) {
+                slot.amnezia_premium_meta = working.amnezia_premium_meta.clone();
+                persist_needed = true;
+            } else if working.amnezia_premium_meta.is_some() {
+                slot.amnezia_premium_meta = working.amnezia_premium_meta.clone();
+            }
+            match &sync_res {
+                Ok(_) => {
+                    let nodes_changed =
+                        !nodes_materially_equal(&slot.cached_nodes, &working.cached_nodes);
+                    if nodes_changed {
+                        slot.cached_nodes = working.cached_nodes.clone();
+                        core_reload_needed = true;
+                        persist_needed = true;
+                    }
+                    if slot.sub_expire_unix != working.sub_expire_unix
+                        || slot.sub_title != working.sub_title
+                        || !slot.sub_last_error.is_empty()
+                    {
+                        slot.sub_expire_unix = working.sub_expire_unix;
+                        slot.sub_title = working.sub_title.clone();
+                        slot.sub_last_error.clear();
+                        persist_needed = true;
+                    }
+                    slot.last_updated_unix = working.last_updated_unix.max(now);
+                    slot.sub_guard_status.clear();
+                    slot.sub_guard_reason.clear();
+                    slot.sub_impacted_sections.clear();
+                }
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    if slot.sub_last_error != msg {
+                        slot.sub_last_error = msg;
+                        persist_needed = true;
+                    }
+                    if working.sub_expire_unix > 0
+                        && slot.sub_expire_unix != working.sub_expire_unix
+                    {
+                        slot.sub_expire_unix = working.sub_expire_unix;
+                        persist_needed = true;
+                    }
+                }
+            }
+        }
+        if persist_needed {
+            transaction::commit_transaction(&self.state, candidate).await?;
+            let cur = self.state.data.read().await;
+            crate::ubus_bridge::sync_from_store_to_json_and_cache(&cur);
+        } else {
+            let mut d = self.state.data.write().await;
+            if let Some(slot) = d
+                .outbound_sources
+                .iter_mut()
+                .find(|s| s.id == source_id && s.source_type == "amnezia_premium")
+            {
+                slot.last_updated_unix = working.last_updated_unix.max(now);
+                slot.amnezia_premium_meta = working.amnezia_premium_meta.clone();
+            }
+            self.state.bump_generation();
+            crate::ubus_bridge::sync_from_store_to_json_and_cache(&d);
+        }
+        self.sub_last_attempt
+            .lock()
+            .await
+            .insert(source_id.to_string(), now);
+
+        if core_reload_needed && !self.is_manually_stopped() {
+            let _ = boxed_fut(|| self.apply_or_reload()).await;
+        }
+
+        sync_res
+    }
+
+    pub async fn revoke_amnezia_premium_source(
+        &self,
+        src: &crate::store::OutboundSource,
+    ) -> anyhow::Result<Value> {
+        let (explicit_proxy_opt, auto_fallback_proxy_opt) = {
+            let d = self.state.data.read().await;
+            let eff_core_cfg = Self::effective_core_config_path_for(&self.state, &d.settings);
+            Self::resolve_source_proxy_urls(&d, &eff_core_cfg, src)
+        };
+        crate::amnezia_premium::revoke_amnezia_premium_config(
+            self,
+            src,
+            explicit_proxy_opt.as_deref(),
+            auto_fallback_proxy_opt.as_deref(),
+        )
+        .await
+    }
+
     pub async fn refresh_due_subscriptions(&self, target: Option<&str>) -> anyhow::Result<usize> {
         let candidate = self.state.data.read().await;
         let mut last_attempts = self.sub_last_attempt.lock().await;
@@ -8201,7 +8638,9 @@ impl CoreManager {
             let active_ids: HashSet<&str> = candidate
                 .outbound_sources
                 .iter()
-                .filter(|src| src.source_type == "subscription")
+                .filter(|src| {
+                    matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
+                })
                 .map(|src| src.id.as_str())
                 .collect();
             // Disabled subscriptions retain their retry timing. Deleted or converted
@@ -11893,6 +12332,11 @@ pub(crate) struct CurlFetchResult {
     pub raw: Vec<u8>,
 }
 
+pub(crate) struct CurlPostResult {
+    pub status_code: u16,
+    pub body: Vec<u8>,
+}
+
 pub(crate) struct CurlFetchError {
     #[allow(dead_code)]
     pub exit_code: Option<i32>,
@@ -12150,6 +12594,14 @@ fn snapshot_subscription_source_for_refresh(
         sub_download_bytes: src.sub_download_bytes,
         sub_total_bytes: src.sub_total_bytes,
         sub_expire_unix: src.sub_expire_unix,
+        amnezia_premium_key: src.amnezia_premium_key.clone(),
+        amnezia_premium_endpoint: src.amnezia_premium_endpoint.clone(),
+        amnezia_premium_public_key: src.amnezia_premium_public_key.clone(),
+        amnezia_premium_protocol: src.amnezia_premium_protocol.clone(),
+        amnezia_device_uuid: src.amnezia_device_uuid.clone(),
+        amnezia_wg_privkey: src.amnezia_wg_privkey.clone(),
+        amnezia_xray_uuid: src.amnezia_xray_uuid.clone(),
+        amnezia_premium_meta: src.amnezia_premium_meta.clone(),
         ..Default::default()
     })
 }
@@ -12168,7 +12620,7 @@ fn build_subscription_refresh_snapshot(
         .outbound_sources
         .iter()
         .filter(|src| {
-            src.source_type == "subscription"
+            matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
                 && target_ids.as_ref().is_none_or(|ids| ids.contains(&src.id))
         })
         .map(snapshot_subscription_source_for_refresh)
@@ -12253,6 +12705,13 @@ fn subscription_request_unchanged(
         && original.device_locale == current.device_locale
         && original.app_version == current.app_version
         && original.accept_language == current.accept_language
+        && original.amnezia_premium_key == current.amnezia_premium_key
+        && original.amnezia_premium_endpoint == current.amnezia_premium_endpoint
+        && original.amnezia_premium_public_key == current.amnezia_premium_public_key
+        && original.amnezia_premium_protocol == current.amnezia_premium_protocol
+        && original.amnezia_device_uuid == current.amnezia_device_uuid
+        && original.amnezia_wg_privkey == current.amnezia_wg_privkey
+        && original.amnezia_xray_uuid == current.amnezia_xray_uuid
 }
 
 /// Strip volatile `tls.reality.short_id` rotation and dynamic traffic/expiry telemetry
@@ -12332,6 +12791,28 @@ enum SubResultDisposition {
     RecordEmptyNoLkg,
 }
 
+fn amnezia_meta_material_changed(
+    prev: Option<&crate::store::AmneziaPremiumMeta>,
+    next: Option<&crate::store::AmneziaPremiumMeta>,
+) -> bool {
+    match (prev, next) {
+        (None, None) => false,
+        (Some(_), None) | (None, Some(_)) => true,
+        (Some(a), Some(b)) => {
+            a.description != b.description
+                || a.api_endpoint != b.api_endpoint
+                || a.service_type != b.service_type
+                || a.subscription_status != b.subscription_status
+                || a.end_date != b.end_date
+                || a.expire_unix != b.expire_unix
+                || a.active_device_count != b.active_device_count
+                || a.max_device_count != b.max_device_count
+                || a.locations != b.locations
+                || a.last_error != b.last_error
+        }
+    }
+}
+
 fn static_sub_metadata_changed(
     src: &crate::store::OutboundSource,
     updated: &crate::store::OutboundSource,
@@ -12345,6 +12826,13 @@ fn static_sub_metadata_changed(
         || src.sub_preferred_user_agent != updated.sub_preferred_user_agent
         || (src.subscription_update_interval.trim().is_empty()
             && !updated.subscription_update_interval.trim().is_empty())
+        || src.amnezia_device_uuid != updated.amnezia_device_uuid
+        || src.amnezia_wg_privkey != updated.amnezia_wg_privkey
+        || src.amnezia_xray_uuid != updated.amnezia_xray_uuid
+        || amnezia_meta_material_changed(
+            src.amnezia_premium_meta.as_deref(),
+            updated.amnezia_premium_meta.as_deref(),
+        )
 }
 
 fn evaluate_sub_result_disposition(
@@ -12383,11 +12871,9 @@ fn sub_results_need_persist(
     fetched_results: &[SubFetchResult],
 ) -> bool {
     for res in fetched_results {
-        let Some(src) = store
-            .outbound_sources
-            .iter()
-            .find(|s| s.id == res.id && s.source_type == "subscription")
-        else {
+        let Some(src) = store.outbound_sources.iter().find(|s| {
+            s.id == res.id && matches!(s.source_type.as_str(), "subscription" | "amnezia_premium")
+        }) else {
             continue;
         };
         if !snapshot
@@ -12404,6 +12890,11 @@ fn sub_results_need_persist(
                 ..
             }
         ) {
+            return true;
+        }
+        if src.source_type == "amnezia_premium"
+            && static_sub_metadata_changed(src, &res.updated_src)
+        {
             return true;
         }
     }
@@ -12429,11 +12920,10 @@ fn apply_fetched_sub_results(
 
     for res in fetched_results {
         let disposition = {
-            let Some(src) = candidate
-                .outbound_sources
-                .iter()
-                .find(|s| s.id == res.id && s.source_type == "subscription")
-            else {
+            let Some(src) = candidate.outbound_sources.iter().find(|s| {
+                s.id == res.id
+                    && matches!(s.source_type.as_str(), "subscription" | "amnezia_premium")
+            }) else {
                 continue;
             };
             if !snapshot
@@ -12458,13 +12948,35 @@ fn apply_fetched_sub_results(
         #[cfg(not(feature = "monitoring-full"))]
         let impacted_sections = Vec::new();
 
-        let Some(src) = candidate
-            .outbound_sources
-            .iter_mut()
-            .find(|s| s.id == res.id && s.source_type == "subscription")
-        else {
+        let Some(src) = candidate.outbound_sources.iter_mut().find(|s| {
+            s.id == res.id && matches!(s.source_type.as_str(), "subscription" | "amnezia_premium")
+        }) else {
             continue;
         };
+
+        if src.source_type == "amnezia_premium" {
+            if src.amnezia_device_uuid.trim().is_empty()
+                && !res.updated_src.amnezia_device_uuid.trim().is_empty()
+            {
+                src.amnezia_device_uuid = res.updated_src.amnezia_device_uuid.clone();
+            }
+            if src.amnezia_wg_privkey.trim().is_empty()
+                && !res.updated_src.amnezia_wg_privkey.trim().is_empty()
+            {
+                src.amnezia_wg_privkey = res.updated_src.amnezia_wg_privkey.clone();
+            }
+            if src.amnezia_xray_uuid.trim().is_empty()
+                && !res.updated_src.amnezia_xray_uuid.trim().is_empty()
+            {
+                src.amnezia_xray_uuid = res.updated_src.amnezia_xray_uuid.clone();
+            }
+            if res.updated_src.amnezia_premium_meta.is_some() {
+                src.amnezia_premium_meta = res.updated_src.amnezia_premium_meta.clone();
+            }
+            if res.updated_src.sub_expire_unix > 0 {
+                src.sub_expire_unix = res.updated_src.sub_expire_unix;
+            }
+        }
 
         let prev_count = src.cached_nodes.len();
         let new_count = res.nodes.len();
@@ -12770,8 +13282,11 @@ fn subscription_source_is_due(
     now: i64,
 ) -> bool {
     if !src.enabled
-        || src.source_type != "subscription"
-        || (src.subscription_urls.is_empty() && src.merged_subscription_ids.is_empty())
+        || !matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
+        || (src.source_type == "subscription"
+            && src.subscription_urls.is_empty()
+            && src.merged_subscription_ids.is_empty())
+        || (src.source_type == "amnezia_premium" && src.amnezia_premium_key.trim().is_empty())
         || !src.subscription_update_enabled
     {
         return false;

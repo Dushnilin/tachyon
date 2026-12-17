@@ -12,6 +12,7 @@ mod adaptive_probes;
 mod adguard_hosts;
 #[cfg(feature = "ai-doctor")]
 mod ai_doctor;
+mod amnezia_premium;
 mod api;
 mod config_gen;
 #[cfg(feature = "config-history")]

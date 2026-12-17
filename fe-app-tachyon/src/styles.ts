@@ -1928,6 +1928,7 @@ input.cbi-button-action:hover:not(:disabled),
     top: calc(100% + 6px);
     right: 0;
     min-width: 210px;
+    max-width: calc(100vw - 24px);
     padding: 6px;
     border-radius: 10px;
     border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
@@ -7092,6 +7093,12 @@ body[data-tachyon-ui-mode="simple"] [data-name="_prefix_color_presets"] {
     .tachyon-topbar__right {
         flex-wrap: wrap !important;
         max-width: 100% !important;
+    }
+    .tachyon-sidebar.is-mobile-open .tachyon-lang-menu,
+    .tachyon-sidebar.is-mobile-open .tachyon-theme-menu {
+        left: 0;
+        right: auto;
+        max-width: calc(100vw - 24px);
     }
     .tachyon-topbar--subnav .tachyon-global-subtabs.cbi-tabmenu,
     .tachyon-clients-subtabs.cbi-tabmenu,
@@ -12745,6 +12752,24 @@ select.tachyon-theme-input {
     .tachyon-topbar__right,
     .tachyon-topbar__controls {
         gap: 6px;
+    }
+
+    .tachyon-lang-menu,
+    .tachyon-theme-menu {
+        left: 0;
+        right: auto;
+        min-width: min(200px, calc(100vw - 24px));
+        max-width: calc(100vw - 24px);
+    }
+
+    .tachyon-topbar.is-collapsed .tachyon-lang-menu,
+    .tachyon-topbar.is-collapsed .tachyon-theme-menu,
+    .tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-lang-menu,
+    .tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-theme-menu,
+    #cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-lang-menu,
+    #cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-theme-menu {
+        left: auto;
+        right: 0;
     }
 }
 

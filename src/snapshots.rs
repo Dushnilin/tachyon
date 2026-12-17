@@ -78,7 +78,7 @@ pub struct TachyonProfileV1 {
     #[serde(default)]
     pub components: Vec<SnapshotComponent>,
     #[serde(default)]
-    pub store_data: RouterStoreData,
+    pub store_data: Box<RouterStoreData>,
     #[serde(default)]
     pub config_sections: Map<String, Value>,
     #[serde(default)]
@@ -460,6 +460,11 @@ fn is_template_secret_key(key: &str) -> bool {
             | "masque_configs"
             | "amnezia_configs"
             | "amnezia_conf_text"
+            | "amnezia_premium_key"
+            | "amnezia_premium_public_key"
+            | "amnezia_wg_privkey"
+            | "amnezia_xray_uuid"
+            | "amnezia_device_uuid"
             | "proxy_links"
             | "outbound_jsons"
             | "custom_json"
@@ -855,7 +860,7 @@ pub async fn build_active_profile(
         counts,
         section_names,
         components,
-        store_data,
+        store_data: Box::new(store_data),
         config_sections: sec_map,
         certs,
     };
@@ -959,7 +964,7 @@ fn parse_profile_value(
                 counts,
                 section_names,
                 components: Vec::new(),
-                store_data,
+                store_data: Box::new(store_data),
                 config_sections: sections,
                 certs: BTreeMap::new(),
             });
@@ -991,7 +996,7 @@ fn parse_profile_value(
             counts,
             section_names,
             components: Vec::new(),
-            store_data,
+            store_data: Box::new(store_data),
             config_sections: sections_map,
             certs: BTreeMap::new(),
         });
@@ -1013,7 +1018,7 @@ fn parse_profile_value(
             counts,
             section_names,
             components: Vec::new(),
-            store_data,
+            store_data: Box::new(store_data),
             config_sections: Map::new(),
             certs: BTreeMap::new(),
         });
@@ -1472,7 +1477,7 @@ pub async fn snapshot_restore(
         );
         (store, secs)
     } else {
-        (prof.store_data.clone(), prof.config_sections.clone())
+        ((*prof.store_data).clone(), prof.config_sections.clone())
     };
     if !prof.certs.is_empty() {
         restore_certs(state, &prof.certs);
@@ -2211,7 +2216,7 @@ fn apply_profile_to_state_data_with_options(
     let is_full = incoming.scope == "full" || is_template;
 
     let (mut next_store, mut next_sections) = if !is_merge && is_full {
-        let mut next_store = incoming.store_data.clone();
+        let mut next_store = (*incoming.store_data).clone();
         if next_store.sections.is_empty() && !incoming.config_sections.is_empty() {
             next_store.import_from_json_sections(&incoming.config_sections);
         }
@@ -2262,7 +2267,7 @@ fn apply_profile_to_state_data_with_options(
     } else {
         // Merge mode
         let mut next_store = if is_full {
-            let mut base = incoming.store_data.clone();
+            let mut base = (*incoming.store_data).clone();
             base.sections = current_store.sections.clone();
             base.outbound_sources = current_store.outbound_sources.clone();
             base.outbound_groups = current_store.outbound_groups.clone();
@@ -2645,7 +2650,7 @@ async fn snapshot_import_with_options_inner(
         .unwrap_or(prof.template || prof.scope == "template");
 
     let sections_needing_proxy = if effective_preserve {
-        let current_store = state.data.read().await.clone();
+        let current_store = Box::new(state.data.read().await.clone());
         let (merged_store, merged_sections, needing) = apply_profile_to_state_data_with_options(
             &current_store,
             current_sections,
@@ -2653,7 +2658,7 @@ async fn snapshot_import_with_options_inner(
             "replace",
             true,
         );
-        prof.store_data = merged_store;
+        prof.store_data = Box::new(merged_store);
         prof.config_sections = merged_sections;
         if prof.certs.is_empty() {
             prof.certs = collect_certs(state);

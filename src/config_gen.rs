@@ -1724,7 +1724,7 @@ pub(crate) fn url_decode_percent(s: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn decode_b64_flex(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_b64_flex(s: &str) -> Option<Vec<u8>> {
     let clean: String = s
         .trim()
         .trim_end_matches('/')
@@ -3773,7 +3773,7 @@ fn sanitize_amnezia_label(raw: &str) -> String {
     trimmed.chars().filter(|&c| !c.is_control()).collect()
 }
 
-fn decode_vpn_uri_payload(uri: &str) -> Result<(String, String), &'static str> {
+pub(crate) fn decode_vpn_uri_payload(uri: &str) -> Result<(String, String), &'static str> {
     let compact = compact_vpn_uri(uri);
     let Some(rest) = compact.strip_prefix("vpn://") else {
         return Err("not_vpn_uri");
@@ -4368,7 +4368,7 @@ fn extract_amnezia_container_nodes(
     Err("unsupported_container")
 }
 
-fn extract_amnezia_vpn_nodes_inner(
+pub(crate) fn extract_amnezia_vpn_nodes_inner(
     raw_input: &str,
     idx: usize,
     default_tag_prefix: &str,
@@ -4460,6 +4460,18 @@ fn extract_amnezia_vpn_nodes_inner(
         }
 
         if root_obj.contains_key("cloud_api_key") || root_obj.contains_key("api_key") {
+            return Err("cloud_api_key");
+        }
+        if root_obj
+            .get("auth_data")
+            .and_then(|v| v.get("api_key").or_else(|| v.get("apiKey")))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+            || (root_obj.contains_key("api_endpoint")
+                && !root_obj.contains_key("containers")
+                && !root_obj.contains_key("container")
+                && !root_obj.contains_key("outbounds"))
+        {
             return Err("cloud_api_key");
         }
         if let Some(proto) = root_obj.get("protocol").and_then(Value::as_str)
@@ -9188,6 +9200,9 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                     }
                 }
             }
+        }
+        "amnezia_premium" => {
+            return build_filtered_source_nodes(src);
         }
         _ => {
             return build_filtered_source_nodes(src);
@@ -27020,7 +27035,7 @@ fn filter_section_subscription_keywords<O: std::borrow::Borrow<Value>>(
     }
     let mut sub_tags: HashSet<&str> = HashSet::new();
     for src in sources {
-        if src.source_type == "subscription"
+        if matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
             && let Some(tags) = source_tag_map.get(&src.id)
         {
             for t in tags {
@@ -27950,6 +27965,63 @@ pub(crate) fn find_matching_outbound_tag(candidates: &[String], wanted: &str) ->
     None
 }
 
+fn parse_duration_str_ms(raw: &str) -> Option<(u64, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with(['+', '-'])
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        let secs = trimmed.parse::<u64>().ok()?;
+        let ms = secs.checked_mul(1_000)?;
+        return Some((ms, format!("{secs}s")));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    let mut total_ms: u64 = 0;
+    let mut consumed = false;
+    while !rest.is_empty() {
+        let num_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if num_len == 0 {
+            return None;
+        }
+        let val = rest[..num_len].parse::<u64>().ok()?;
+        let after_num = &rest[num_len..];
+        let unit_len = after_num
+            .bytes()
+            .take_while(|b| b.is_ascii_alphabetic())
+            .count();
+        if unit_len == 0 {
+            return None;
+        }
+        let unit = &after_num[..unit_len];
+        let mult: u64 = match unit {
+            "ms" => 1,
+            "s" => 1_000,
+            "m" => 60_000,
+            "h" => 3_600_000,
+            "d" => 86_400_000,
+            _ => return None,
+        };
+        let term = val.checked_mul(mult)?;
+        total_ms = total_ms.checked_add(term)?;
+        rest = &after_num[unit_len..];
+        consumed = true;
+    }
+    consumed.then_some((total_ms, lower))
+}
+
+fn format_urltest_active_check_interval(raw: &str, interval_secs: u32) -> Option<String> {
+    let (active_ms, formatted) = parse_duration_str_ms(raw)?;
+    let interval_ms = u64::from(interval_secs).saturating_mul(1_000);
+    if active_ms == 0 || active_ms >= interval_ms {
+        return None;
+    }
+    Some(formatted)
+}
+
 fn build_balancer_outbound(
     bal_tag: &str,
     bal: &BalancerConfig,
@@ -28106,6 +28178,12 @@ fn build_balancer_outbound(
         "interval".into(),
         json!(format!("{effective_interval_secs}s")),
     );
+    if let Some(formatted_active) = format_urltest_active_check_interval(
+        &bal.urltest_active_check_interval,
+        effective_interval_secs,
+    ) {
+        obj.insert("active_check_interval".into(), json!(formatted_active));
+    }
     obj.insert(
         "tolerance".into(),
         json!(effective_tolerance.min(u16::MAX as u32)),
@@ -51725,5 +51803,189 @@ proxies:
                 "mtproto server with mtproto_telegram_ws=true must route via telegram-ws-bridge"
             );
         }
+    }
+
+    #[test]
+    fn test_balancer_urltest_active_check_interval_emission() {
+        let make_bal = |check_interval: u32, active: &str| BalancerConfig {
+            id: "bal_active".to_string(),
+            enabled: true,
+            name: "ActiveProbe".to_string(),
+            balancer_type: "urltest".to_string(),
+            check_interval,
+            urltest_active_check_interval: active.to_string(),
+            ..Default::default()
+        };
+
+        // 10m (600s) interval + 3m active_check_interval emits both and cache matches 10m/3m.
+        let store = RouterStoreData {
+            outbound_sources: vec![OutboundSource {
+                id: "src_nodes".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#N1".to_string(),
+                    "vless://22222222-2222-2222-2222-222222222222@198.51.100.2:443#N2".to_string(),
+                ],
+                ..Default::default()
+            }],
+            balancers: vec![make_bal(600, "3m")],
+            sections: vec![RoutingSection {
+                id: "Main".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                match_all: true,
+                outbound_source_refs: vec!["src_nodes".to_string()],
+                balancer_refs: vec!["bal_active".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cfg = compile_core_config(&store).expect("compile_core_config");
+        let ut = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "bal-Main-bal_active")
+            .expect("urltest outbound");
+        assert_eq!(ut["interval"], "600s");
+        assert_eq!(ut["active_check_interval"], "3m");
+        let (ut_cache, _) = build_section_balancer_cache(&store, "Main");
+        assert_eq!(ut_cache["bal-Main-bal_active"]["interval"], "10m");
+        assert_eq!(
+            ut_cache["bal-Main-bal_active"]["active_check_interval"],
+            "3m"
+        );
+
+        // Bare digits format as seconds.
+        let bal_bare = build_balancer_outbound(
+            "bal-bare",
+            &make_bal(600, "90"),
+            vec!["N1".to_string(), "N2".to_string()],
+            &[],
+            None,
+        );
+        assert_eq!(bal_bare["interval"], "600s");
+        assert_eq!(bal_bare["active_check_interval"], "90s");
+
+        // Omitted when empty, zero, invalid, equal to interval, or greater than interval.
+        for bad in [
+            "", "   ", "0", "0s", "bogus", "-5s", "10m", "600s", "15m", "900",
+        ] {
+            let ob = build_balancer_outbound(
+                "bal-omit",
+                &make_bal(600, bad),
+                vec!["N1".to_string(), "N2".to_string()],
+                &[],
+                None,
+            );
+            assert_eq!(ob["interval"], "600s");
+            assert!(
+                ob.get("active_check_interval").is_none(),
+                "expected active_check_interval omitted for {bad:?}, got {ob:?}"
+            );
+        }
+
+        // Default check_interval=0 resolves to 180s; 3m (180s) >= 180s is omitted, 1m is kept.
+        let ob_eq_default = build_balancer_outbound(
+            "bal-eq-def",
+            &make_bal(0, "3m"),
+            vec!["N1".to_string(), "N2".to_string()],
+            &[],
+            None,
+        );
+        assert_eq!(ob_eq_default["interval"], "180s");
+        assert!(ob_eq_default.get("active_check_interval").is_none());
+
+        let ob_lt_default = build_balancer_outbound(
+            "bal-lt-def",
+            &make_bal(0, "1m"),
+            vec!["N1".to_string(), "N2".to_string()],
+            &[],
+            None,
+        );
+        assert_eq!(ob_lt_default["interval"], "180s");
+        assert_eq!(ob_lt_default["active_check_interval"], "1m");
+    }
+
+    #[test]
+    fn test_amnezia_premium_source_compiles_multi_location_nodes() {
+        let store = RouterStoreData {
+            outbound_sources: vec![OutboundSource {
+                id: "amz_prem".to_string(),
+                enabled: true,
+                name: "Amnezia Premium".to_string(),
+                source_type: "amnezia_premium".to_string(),
+                amnezia_premium_key: "vpn://dummy".to_string(),
+                cached_nodes: vec![
+                    ParsedProxyNode {
+                        tag: "Germany (DE) [AWG]".to_string(),
+                        protocol: "wireguard".to_string(),
+                        server: "198.51.100.10".to_string(),
+                        server_port: 51820,
+                        country: "DE".to_string(),
+                        raw_uri: String::new(),
+                        outbound_json: json!({
+                            "type": "wireguard",
+                            "tag": "Germany (DE) [AWG]",
+                            "server": "198.51.100.10",
+                            "server_port": 51820,
+                            "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                            "peer_public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                            "local_address": ["10.8.0.2/32"],
+                            "jc": 4,
+                            "jmin": 40,
+                            "jmax": 70
+                        }),
+                    },
+                    ParsedProxyNode {
+                        tag: "Netherlands (NL) [VLESS]".to_string(),
+                        protocol: "vless".to_string(),
+                        server: "198.51.100.20".to_string(),
+                        server_port: 443,
+                        country: "NL".to_string(),
+                        raw_uri: String::new(),
+                        outbound_json: json!({
+                            "type": "vless",
+                            "tag": "Netherlands (NL) [VLESS]",
+                            "server": "198.51.100.20",
+                            "server_port": 443,
+                            "uuid": "11111111-1111-4111-8111-111111111111"
+                        }),
+                    },
+                ],
+                ..Default::default()
+            }],
+            sections: vec![RoutingSection {
+                id: "Main".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                match_all: true,
+                outbound_source_refs: vec!["amz_prem".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let cfg = compile_core_config(&store).expect("compile amnezia_premium source");
+        let eps = cfg["endpoints"].as_array().expect("endpoints");
+        assert!(
+            eps.iter()
+                .any(|e| e["tag"] == "Germany (DE) [AWG]" && e["type"] == "wireguard"),
+            "expected AWG wireguard endpoint in compiled config"
+        );
+        let outs = cfg["outbounds"].as_array().expect("outbounds");
+        assert!(
+            outs.iter()
+                .any(|o| o["tag"] == "Netherlands (NL) [VLESS]" && o["type"] == "vless"),
+            "expected VLESS outbound in compiled config"
+        );
+        let sel = outs
+            .iter()
+            .find(|o| o["tag"] == "sel-Main")
+            .expect("sel-Main selector");
+        let sel_members = sel["outbounds"].as_array().expect("selector outbounds");
+        assert!(sel_members.iter().any(|m| m == "Germany (DE) [AWG]"));
+        assert!(sel_members.iter().any(|m| m == "Netherlands (NL) [VLESS]"));
     }
 }

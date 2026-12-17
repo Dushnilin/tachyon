@@ -48,8 +48,10 @@ export { validateOutboundJson } from './validators/validateOutboundJson';
 export { validateProxyUrl } from './validators/validateProxyUrl';
 export {
   compactVpnUri,
+  isAmneziaPremiumVpnKey,
   splitAmneziaTextEntries,
   supportsVpnUrl,
+  validateAmneziaPremiumVpnUrl,
   validateVpnUrl,
 } from './validators/validateVpnUrl';
 export {

@@ -18004,8 +18004,9 @@ pub async fn handle_uci_http_action(
                 let d_now = state.data.read().await;
                 d_now.outbound_sources.iter().any(|s| {
                     s.enabled
-                        && s.source_type == "subscription"
-                        && !s.subscription_urls.is_empty()
+                        && ((s.source_type == "subscription" && !s.subscription_urls.is_empty())
+                            || (s.source_type == "amnezia_premium"
+                                && !s.amnezia_premium_key.trim().is_empty()))
                         && s.cached_nodes.is_empty()
                 })
             };
@@ -18278,6 +18279,11 @@ pub(crate) fn format_show_config_value(
             for key in [
                 "hwid",
                 "amnezia_conf_text",
+                "amnezia_premium_key",
+                "amnezia_premium_public_key",
+                "amnezia_wg_privkey",
+                "amnezia_xray_uuid",
+                "amnezia_device_uuid",
                 "proxy_links_text",
                 "outbound_json",
                 "masque_private_key",
@@ -18473,8 +18479,10 @@ async fn sync_uci_to_rust_store_inner(
                 {
                     let has_empty_sub = candidate.outbound_sources.iter().any(|s| {
                         s.enabled
-                            && s.source_type == "subscription"
-                            && !s.subscription_urls.is_empty()
+                            && ((s.source_type == "subscription"
+                                && !s.subscription_urls.is_empty())
+                                || (s.source_type == "amnezia_premium"
+                                    && !s.amnezia_premium_key.trim().is_empty()))
                             && s.cached_nodes.is_empty()
                     });
                     let core_clone = Arc::clone(core);
@@ -18501,8 +18509,9 @@ async fn sync_uci_to_rust_store_inner(
             let tg_changed = false;
             let has_empty_sub = candidate.outbound_sources.iter().any(|s| {
                 s.enabled
-                    && s.source_type == "subscription"
-                    && !s.subscription_urls.is_empty()
+                    && ((s.source_type == "subscription" && !s.subscription_urls.is_empty())
+                        || (s.source_type == "amnezia_premium"
+                            && !s.amnezia_premium_key.trim().is_empty()))
                     && s.cached_nodes.is_empty()
             });
             if let Err(e) = transaction::commit_transaction(state, candidate.clone()).await {

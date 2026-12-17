@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { GlobalStyles } from '../../styles';
+import { styles as DashboardStyles } from '../tabs/dashboard/styles';
 import { styles as UpdatesStyles } from '../tabs/updates/styles';
 
 describe('select and dropdown responsive styles', () => {
@@ -38,5 +39,21 @@ describe('select and dropdown responsive styles', () => {
     expect(UpdatesStyles).toContain('height: auto !important;');
     expect(UpdatesStyles).toContain('padding: 5px 30px 5px 10px !important;');
     expect(UpdatesStyles).toContain('padding: 8px 36px 8px 12px !important;');
+  });
+
+  it('keeps mobile dropdowns, popovers, and safe-update controls within the viewport', () => {
+    expect(UpdatesStyles).toContain('.tachyon_updates-safe-settings__row');
+    expect(UpdatesStyles).toContain('.tachyon_updates-safe-banner__actions');
+    expect(UpdatesStyles).toContain('max-width: calc(100vw - 32px);');
+    expect(UpdatesStyles).toContain('white-space: normal;');
+
+    expect(GlobalStyles).toContain('.tachyon-lang-menu');
+    expect(GlobalStyles).toContain('.tachyon-theme-menu');
+    expect(GlobalStyles).toContain('max-width: calc(100vw - 24px);');
+
+    expect(DashboardStyles).toContain(
+      '.tachyon_dashboard-page__urltest-details__url-delays-trigger .tachyon_proto-popover',
+    );
+    expect(DashboardStyles).toContain('max-width: calc(100vw - 40px);');
   });
 });

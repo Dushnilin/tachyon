@@ -3016,7 +3016,68 @@ function formatCountdownSeconds(sec: number) {
   return `↻ ${clamped}s`;
 }
 
-function renderLiveCheckField(intervalRaw?: string, updatedAtSec?: number) {
+export interface ModalLiveCheckSchedule {
+  mode: 'active-only' | 'full-pool';
+  timerIntervalRaw: string;
+  timerIntervalSec: number;
+  fullIntervalRaw?: string;
+  fullIntervalSec: number | null;
+}
+
+export function resolveModalActiveMember<
+  T extends Tachyon.UrlTestMember,
+>(info: { selectedCode?: string; outbounds?: T[] }): T | undefined {
+  const members = info.outbounds || [];
+  if (info.selectedCode) {
+    const byCode = members.find((member) => member.code === info.selectedCode);
+    if (byCode) return byCode;
+  }
+  return members.find((member) => member.selected);
+}
+
+export function resolveModalLiveCheckSchedule(options: {
+  activeCheckInterval?: string;
+  fullInterval?: string;
+  hasActiveTarget: boolean;
+}): ModalLiveCheckSchedule {
+  const activeRaw = `${options.activeCheckInterval || ''}`.trim();
+  const fullRaw = `${options.fullInterval || ''}`.trim();
+  const activeSec = activeRaw ? parseIntervalToSeconds(activeRaw, 0) : 0;
+  const fullSec = fullRaw ? parseIntervalToSeconds(fullRaw, 0) : 0;
+
+  if (
+    activeSec > 0 &&
+    options.hasActiveTarget &&
+    (!fullSec || activeSec !== fullSec)
+  ) {
+    return {
+      mode: 'active-only',
+      timerIntervalRaw: activeRaw,
+      timerIntervalSec: activeSec,
+      fullIntervalRaw: fullSec > 0 ? fullRaw : undefined,
+      fullIntervalSec: fullSec > 0 ? fullSec : null,
+    };
+  }
+
+  const fallbackRaw = activeRaw || fullRaw || '3m';
+  const fallbackSec = parseIntervalToSeconds(fallbackRaw, 180);
+  return {
+    mode: 'full-pool',
+    timerIntervalRaw: fallbackRaw,
+    timerIntervalSec: fallbackSec,
+    fullIntervalRaw: fullSec > 0 ? fullRaw : fallbackRaw,
+    fullIntervalSec: fullSec > 0 ? fullSec : fallbackSec,
+  };
+}
+
+function renderLiveCheckField(
+  intervalRaw?: string,
+  updatedAtSec?: number,
+  options?: {
+    activeOnly?: boolean;
+    fullIntervalRaw?: string;
+  },
+) {
   const labelText = `${intervalRaw || '3m'}`.trim() || '3m';
   const intervalSec = parseIntervalToSeconds(labelText, 180);
   const nowSec = Math.floor(Date.now() / 1000);
@@ -3025,12 +3086,21 @@ function renderLiveCheckField(intervalRaw?: string, updatedAtSec?: number) {
       ? (nowSec - updatedAtSec) % intervalSec
       : 0;
   const remaining = Math.max(1, intervalSec - elapsed);
+  const fullText = `${options?.fullIntervalRaw || ''}`.trim();
+  const scopeLabel = options?.activeOnly
+    ? fullText
+      ? tr(
+          `активный узел; полный пул каждые ${fullText}`,
+          `active node; full pool every ${fullText}`,
+        )
+      : tr('активный узел', 'active node')
+    : tr('весь пул', 'full pool');
 
   return E(
     'div',
     { class: 'tachyon_dashboard-page__urltest-details__live-check' },
     [
-      E('span', {}, `${_('Every')} ${labelText}`),
+      E('span', {}, `${_('Every')} ${labelText} (${scopeLabel})`),
       E(
         'span',
         {
@@ -3767,6 +3837,11 @@ function renderUrlTestInfoModal(
     return E('div', {}, _('URLTest details are unavailable'));
   }
 
+  const liveSchedule = resolveModalLiveCheckSchedule({
+    activeCheckInterval: info.activeCheckInterval,
+    fullInterval: info.interval,
+    hasActiveTarget: Boolean(resolveModalActiveMember(info)),
+  });
   const effectiveUrls = normalizeDetailsUrlList(info.url, info.urls);
   const fields: Array<{
     label: string;
@@ -3795,10 +3870,15 @@ function renderUrlTestInfoModal(
     {
       label: _('Live check'),
       children: [
-        renderLiveCheckField(
-          info.activeCheckInterval || info.interval,
-          info.updatedAt,
-        ),
+        renderLiveCheckField(liveSchedule.timerIntervalRaw, info.updatedAt, {
+          activeOnly: liveSchedule.mode === 'active-only',
+          fullIntervalRaw:
+            liveSchedule.mode === 'active-only' &&
+            liveSchedule.fullIntervalSec &&
+            liveSchedule.fullIntervalSec > liveSchedule.timerIntervalSec
+              ? liveSchedule.fullIntervalRaw
+              : undefined,
+        }),
       ],
     },
     { label: _('Interval'), value: info.interval },
@@ -4143,7 +4223,89 @@ function syncUrlTestMembersWithLatencies(
   });
 }
 
-function handleShowUrlTestInfo(
+async function runModalScheduledLiveProbe(options: {
+  info: {
+    code?: string;
+    selectedCode?: string;
+    activeCheckInterval?: string;
+    interval?: string;
+    multiUrlStrategy?: string;
+    outbounds: Tachyon.UrlTestMember[];
+  };
+  probeUrls: string[];
+  groupTag?: string;
+  lastFullProbeAtMs: number;
+  isConnected: () => boolean;
+  onFullProbeStarted: (startedAtMs: number) => void;
+  onApplyPerUrlMap: (
+    perUrlMap: Map<string, Record<string, number>>,
+    urls: string[],
+  ) => void;
+}): Promise<void> {
+  const { info, probeUrls, groupTag, isConnected } = options;
+  if (probeUrls.length === 0 || !isConnected()) return;
+
+  const activeMember = resolveModalActiveMember(info);
+  const schedule = resolveModalLiveCheckSchedule({
+    activeCheckInterval: info.activeCheckInterval,
+    fullInterval: info.interval,
+    hasActiveTarget: Boolean(activeMember),
+  });
+
+  const nowMs = Date.now();
+  const shouldRunFullRefresh =
+    schedule.mode === 'full-pool' ||
+    (schedule.fullIntervalSec !== null &&
+      schedule.fullIntervalSec > schedule.timerIntervalSec &&
+      nowMs - options.lastFullProbeAtMs >= schedule.fullIntervalSec * 1000);
+
+  if (shouldRunFullRefresh || !activeMember) {
+    options.onFullProbeStarted(nowMs);
+    const perUrlMap = await probeModalMultiUrlLatencies(
+      info.outbounds || [],
+      probeUrls,
+      groupTag,
+      groupTag
+        ? (partial) => options.onApplyPerUrlMap(partial, probeUrls)
+        : undefined,
+    );
+    options.onApplyPerUrlMap(perUrlMap, probeUrls);
+    return;
+  }
+
+  // Probe only the active node during live-check ticks; fall back to a full-pool
+  // probe only if the active node fails or reports dead.
+  const activeMap = await probeModalMultiUrlLatencies(
+    [activeMember],
+    probeUrls,
+  );
+  if (!isConnected()) return;
+  options.onApplyPerUrlMap(activeMap, probeUrls);
+
+  const activeDelays = activeMap.get(activeMember.code);
+  const activeLatency = activeDelays
+    ? computeMultiUrlSummaryLatency(
+        activeDelays,
+        probeUrls,
+        info.multiUrlStrategy,
+        -1,
+      )
+    : -1;
+  if (activeMap.size === 0 || activeLatency <= 0) {
+    options.onFullProbeStarted(Date.now());
+    const fullMap = await probeModalMultiUrlLatencies(
+      info.outbounds || [],
+      probeUrls,
+      groupTag,
+      groupTag
+        ? (partial) => options.onApplyPerUrlMap(partial, probeUrls)
+        : undefined,
+    );
+    options.onApplyPerUrlMap(fullMap, probeUrls);
+  }
+}
+
+export function handleShowUrlTestInfo(
   section: Tachyon.OutboundGroup,
   outbound: Tachyon.Outbound,
 ) {
@@ -4207,11 +4369,13 @@ function handleShowUrlTestInfo(
     repaintModal();
   };
 
-  const runLiveMultiUrlProbe = async () => {
+  let lastFullProbeAtMs = Date.now();
+  const runFullPoolProbe = async () => {
     const urls = normalizeDetailsUrlList(info.url, info.urls);
     const probeUrls =
       urls.length > 0 ? urls : ['https://www.gstatic.com/generate_204'];
     if (!body.isConnected) return;
+    lastFullProbeAtMs = Date.now();
     const perUrlMap = await probeModalMultiUrlLatencies(
       info.outbounds || [],
       probeUrls,
@@ -4257,7 +4421,7 @@ function handleShowUrlTestInfo(
           (m) => !m.latency || m.latency === 0,
         );
         if (hasMissingUrlDelays || hasMissingLatencies) {
-          void runLiveMultiUrlProbe();
+          void runFullPoolProbe();
         }
       });
   } else {
@@ -4266,15 +4430,32 @@ function handleShowUrlTestInfo(
       (m) => !m.latency || m.latency === 0,
     );
     if (urls.length > 1 || hasMissingLatencies) {
-      void runLiveMultiUrlProbe();
+      void runFullPoolProbe();
     }
   }
 
-  attachModalLiveCheckTimer(
-    body,
-    info.activeCheckInterval || info.interval,
-    runLiveMultiUrlProbe,
-  );
+  const liveSchedule = resolveModalLiveCheckSchedule({
+    activeCheckInterval: info.activeCheckInterval,
+    fullInterval: info.interval,
+    hasActiveTarget: Boolean(resolveModalActiveMember(info)),
+  });
+
+  attachModalLiveCheckTimer(body, liveSchedule.timerIntervalRaw, async () => {
+    const urls = normalizeDetailsUrlList(info.url, info.urls);
+    const probeUrls =
+      urls.length > 0 ? urls : ['https://www.gstatic.com/generate_204'];
+    await runModalScheduledLiveProbe({
+      info,
+      probeUrls,
+      groupTag: info.code,
+      lastFullProbeAtMs,
+      isConnected: () => body.isConnected,
+      onFullProbeStarted: (startedAtMs) => {
+        lastFullProbeAtMs = startedAtMs;
+      },
+      onApplyPerUrlMap: applyPerUrlMapToInfo,
+    });
+  });
 }
 
 function renderPrioritySelectedValue(info: Tachyon.PriorityInfo) {
@@ -4438,6 +4619,10 @@ function renderPriorityInfoModal(
     return E('div', {}, _('Priority details are unavailable'));
   }
 
+  const liveSchedule = resolveModalLiveCheckSchedule({
+    activeCheckInterval: info.activeCheckInterval,
+    hasActiveTarget: Boolean(resolveModalActiveMember(info)),
+  });
   const effectiveUrls = normalizeDetailsUrlList(
     info.healthUrl,
     info.healthUrls,
@@ -4466,7 +4651,9 @@ function renderPriorityInfoModal(
     {
       label: _('Live check'),
       children: [
-        renderLiveCheckField(info.activeCheckInterval, info.updatedAt),
+        renderLiveCheckField(liveSchedule.timerIntervalRaw, info.updatedAt, {
+          activeOnly: liveSchedule.mode === 'active-only',
+        }),
       ],
     },
     {
@@ -4510,7 +4697,7 @@ function renderPriorityInfoModal(
   );
 }
 
-function handleShowPriorityInfo(
+export function handleShowPriorityInfo(
   section: Tachyon.OutboundGroup,
   outbound: Tachyon.Outbound,
 ) {
@@ -4601,13 +4788,10 @@ function handleShowPriorityInfo(
     repaintModal();
   });
 
-  attachModalLiveCheckTimer(body, info.activeCheckInterval, async () => {
-    const urls = normalizeDetailsUrlList(info.healthUrl, info.healthUrls);
-    if (urls.length === 0 || !body.isConnected) return;
-    const perUrlMap = await probeModalMultiUrlLatencies(
-      info.outbounds || [],
-      urls,
-    );
+  const applyPriorityPerUrlMapToInfo = (
+    perUrlMap: Map<string, Record<string, number>>,
+    urls: string[],
+  ) => {
     if (!body.isConnected || perUrlMap.size === 0) return;
     info.updatedAt = Math.floor(Date.now() / 1000);
     info.outbounds = (info.outbounds || []).map((member) => {
@@ -4631,6 +4815,27 @@ function handleShowPriorityInfo(
     });
     capMapSize(customProxyLatencies);
     repaintModal();
+  };
+
+  let lastFullProbeAtMs = Date.now();
+  const liveSchedule = resolveModalLiveCheckSchedule({
+    activeCheckInterval: info.activeCheckInterval,
+    hasActiveTarget: Boolean(resolveModalActiveMember(info)),
+  });
+
+  attachModalLiveCheckTimer(body, liveSchedule.timerIntervalRaw, async () => {
+    const urls = normalizeDetailsUrlList(info.healthUrl, info.healthUrls);
+    if (urls.length === 0 || !body.isConnected) return;
+    await runModalScheduledLiveProbe({
+      info,
+      probeUrls: urls,
+      lastFullProbeAtMs,
+      isConnected: () => body.isConnected,
+      onFullProbeStarted: (startedAtMs) => {
+        lastFullProbeAtMs = startedAtMs;
+      },
+      onApplyPerUrlMap: applyPriorityPerUrlMapToInfo,
+    });
   });
 }
 
