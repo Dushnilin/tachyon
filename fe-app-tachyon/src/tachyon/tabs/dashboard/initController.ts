@@ -146,6 +146,7 @@ import {
   renderInboundServersDashboardWidget,
   stopServerTabLifecycle,
 } from './inboundServers';
+import { renderAdblockDashboardWidget } from './adblockWidget';
 
 const COLLAPSED_SOURCE_GROUPS_KEY = 'tachyon_collapsed_source_groups_v1';
 
@@ -7109,7 +7110,11 @@ export function formatDashboardTrafficModeLabel(sysData?: {
         : 'TUN'
       : mode === 'socks'
         ? 'SOCKS/HTTP'
-        : 'TProxy';
+        : mode === 'ebpf'
+          ? 'eBPF TC'
+          : mode === 'redirect'
+            ? 'Redirect'
+            : 'TProxy';
   const fakeIpEnabled =
     sysData?.fakeip_enabled == null ? true : Boolean(sysData.fakeip_enabled);
   return fakeIpEnabled ? `${baseLabel} + Fake-IP` : baseLabel;
@@ -8681,6 +8686,7 @@ export async function onPageMount() {
         rawConnections: lastRawConnections,
         hostnames: cachedHostnames,
       });
+      void renderAdblockDashboardWidget();
     });
   }
   store.subscribe(onStoreUpdate);
@@ -8696,6 +8702,7 @@ export async function onPageMount() {
     rawConnections: lastRawConnections,
     hostnames: cachedHostnames,
   });
+  void renderAdblockDashboardWidget();
   syncDashboardServiceAvailability();
   if (hasEnabledNativeTailscaleServer()) {
     void fetchTailscalePeers();

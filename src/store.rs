@@ -4022,6 +4022,14 @@ pub struct OutboundSource {
     /// MTProto `telegram-ws` / `kws` mode.
     #[serde(default)]
     pub mtproto_telegram_ws: bool,
+    #[serde(default)]
+    pub mtproto_ws_path: String,
+    #[serde(default)]
+    pub mtproto_ws_fallback: String,
+    #[serde(default)]
+    pub mtproto_ws_dc_ips: String,
+    #[serde(default)]
+    pub mtproto_transport: String,
 
     /// Tailscale native or embedded outbound config.
     #[serde(default)]
@@ -9184,6 +9192,10 @@ impl RouterStoreData {
                             .unwrap_or(if stype == "tor" { 9050 } else { 0 }),
                         tor_bridges: b.list("tor_bridges"),
                         mtproto_telegram_ws: b.opt("mtproto_telegram_ws").is_some_and(parse_bool),
+                        mtproto_ws_path: b.opt_str("mtproto_ws_path"),
+                        mtproto_ws_fallback: b.opt_str("mtproto_ws_fallback"),
+                        mtproto_ws_dc_ips: b.opt_str("mtproto_ws_dc_ips"),
+                        mtproto_transport: b.opt_str("mtproto_transport"),
                         tailscale_mode: b.opt("tailscale_mode").unwrap_or("").to_string(),
                         tailscale_auth_key: b.opt("tailscale_auth_key").unwrap_or("").to_string(),
                         tailscale_control_url: b

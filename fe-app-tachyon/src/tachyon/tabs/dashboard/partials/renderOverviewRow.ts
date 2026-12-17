@@ -188,7 +188,15 @@ function buildKpiCardsData(metrics: KpiRowMetrics): KpiCardDescriptor[] {
               .trim()
               .toLowerCase();
             const label =
-              mode === 'tun' ? 'TUN' : mode === 'socks' ? 'SOCKS' : 'TProxy';
+              mode === 'tun'
+                ? 'TUN'
+                : mode === 'socks'
+                  ? 'SOCKS'
+                  : mode === 'ebpf'
+                    ? 'eBPF'
+                    : mode === 'redirect'
+                      ? 'Redirect'
+                      : 'TProxy';
             return tr(`— стабильно (${label})`, `— stable (${label})`);
           })(),
       color: '#0a84ff',

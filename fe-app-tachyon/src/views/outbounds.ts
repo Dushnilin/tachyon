@@ -4085,6 +4085,7 @@ function createOutboundsContent(section) {
   o.value('csqtt', 'CSQTT / WDTT v3');
   o.value('desync', _('Desync (Built-in TCP/UDP Fragmentation)'));
   o.value('wdtt', _('WDTT (tachyon-core native)'));
+  o.value('mtproto', _('Telegram WS Proxy / MTProto'));
   o.value('tor', _('Tor Network (SOCKS5)'));
   o.value('tailscale', _('Tailscale Mesh VPN'));
   o.value('interface', _('Network Interface (WireGuard / OpenVPN / TUN)'));
@@ -8354,6 +8355,8 @@ function createOutboundsContent(section) {
   directProtoTypes.forEach((t) => o.depends('source_type', t));
   // Tor SOCKS5 may live on another host (issue #577); empty keeps 127.0.0.1.
   o.depends('source_type', 'tor');
+  // MTProto / Telegram WS Proxy: optional custom WS relay (empty = kws*.web.telegram.org) or MTProto server host.
+  o.depends('source_type', 'mtproto');
   o.load = function (sectionId) {
     if (getOutboundOptionSourceType(this, sectionId) === 'csqtt') {
       return String(
@@ -8394,6 +8397,7 @@ function createOutboundsContent(section) {
   o.default = '443';
   o.placeholder = '443, 2000-2010';
   directProtoTypes.forEach((t) => o.depends('source_type', t));
+  o.depends('source_type', 'mtproto');
   o.load = function (sectionId) {
     if (getOutboundOptionSourceType(this, sectionId) === 'csqtt') {
       return String(
@@ -8480,6 +8484,7 @@ function createOutboundsContent(section) {
   o.password = true;
   directProtoTypes.forEach((t) => o.depends('source_type', t));
   o.depends('source_type', 'wdtt');
+  o.depends({ source_type: 'mtproto', mtproto_telegram_ws: '0' });
   o.load = function (sectionId) {
     if (getOutboundOptionSourceType(this, sectionId) === 'csqtt') {
       return String(
@@ -10250,6 +10255,90 @@ function createOutboundsContent(section) {
   o.default = '9050';
   o.placeholder = '9050';
   o.depends('source_type', 'tor');
+
+  // ── Telegram WS Proxy / MTProto ───────────────────────────────────────────
+  o = section.taboption(
+    'general',
+    form.Flag,
+    'mtproto_telegram_ws',
+    _tr(
+      'Telegram WS Proxy (WebSocket /apiws)',
+      'Telegram WS Proxy (WebSocket /apiws)',
+    ),
+    _tr(
+      'Нативный мост MTProto поверх TLS WebSocket (wss://kws{dc}.web.telegram.org/apiws). Оставьте поле «Сервер» пустым для прямых шлюзов Telegram или укажите свой WS-релей.',
+      'Native MTProto over TLS WebSocket bridge (wss://kws{dc}.web.telegram.org/apiws). Leave Server empty for official Telegram WS gateways or set a custom WS relay.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '1';
+  o.rmempty = false;
+  o.depends('source_type', 'mtproto');
+
+  o = section.taboption(
+    'general',
+    form.ListValue,
+    'mtproto_ws_fallback',
+    _tr('Поведение при сбое WebSocket', 'WebSocket Fallback'),
+    _tr(
+      'Выберите действие, если WS-соединение к DC Telegram недоступно: откат на прямой TCP или немедленный отказ без подвисания.',
+      'Choose behavior if Telegram DC WebSocket is unreachable: fall back to direct TCP or fail fast.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = 'direct';
+  o.value(
+    'direct',
+    _tr(
+      'Откат на прямой TCP (по умолчанию)',
+      'Fallback to Direct TCP (Default)',
+    ),
+  );
+  o.value(
+    'reject',
+    _tr('Только WebSocket (без прямого TCP)', 'WebSocket Only (No Direct TCP)'),
+  );
+  o.depends({ source_type: 'mtproto', mtproto_telegram_ws: '1' });
+
+  o = section.taboption(
+    'general',
+    form.Value,
+    'mtproto_ws_path',
+    _tr('Путь WebSocket (опционально)', 'WebSocket Path (Optional)'),
+  );
+  o.modalonly = true;
+  o.placeholder = '/apiws';
+  o.rmempty = true;
+  o.depends({ source_type: 'mtproto', mtproto_telegram_ws: '1' });
+
+  o = section.taboption(
+    'general',
+    form.Value,
+    'mtproto_ws_dc_ips',
+    _tr('Привязка IP по DC (опционально)', 'Pinned DC IPs (Optional)'),
+    _tr(
+      'Прямые IP-адреса шлюзов Telegram при нестабильном DNS, например: 2=149.154.167.220, 4=149.154.167.91',
+      'Direct Telegram gateway IPs when DNS is unreliable, e.g. 2=149.154.167.220, 4=149.154.167.91',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = '2=149.154.167.220, 4=149.154.167.91';
+  o.rmempty = true;
+  o.depends({ source_type: 'mtproto', mtproto_telegram_ws: '1' });
+
+  o = section.taboption(
+    'general',
+    form.ListValue,
+    'mtproto_transport',
+    _tr('Транспорт MTProto', 'MTProto Transport'),
+  );
+  o.modalonly = true;
+  o.default = 'intermediate';
+  o.value('intermediate', 'Intermediate');
+  o.value('padded_intermediate', 'Padded Intermediate (dd)');
+  o.value('abridged', 'Abridged');
+  o.value('full', 'Full');
+  o.depends({ source_type: 'mtproto', mtproto_telegram_ws: '0' });
 
   const INTERFACE_PRESETS = [
     ['wg0', 'wg0 (WireGuard)'],

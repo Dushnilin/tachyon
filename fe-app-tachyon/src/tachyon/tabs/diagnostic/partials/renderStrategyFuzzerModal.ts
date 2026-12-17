@@ -4158,6 +4158,7 @@ export function renderStrategyFuzzerModal(
         tls12_not_supported_by_server: _('TLS 1.2 Unsupported by Server'),
         tls13_not_supported_by_server: _('TLS 1.3 Unsupported by Server'),
         ip_level_loss: _('IP-Level Loss'),
+        tcp_syn_ok_tls_filtered: _('TCP SYN OK · TLS Filtered'),
         post_handshake_cap: _('Post-Handshake Cap (16-32 KB)'),
         adaptive_repeat_failed: _('Adaptive Repeat Restriction'),
         tls13_only_snifilter: _('TLS 1.3 Only SNI Filtering'),
@@ -4178,6 +4179,12 @@ export function renderStrategyFuzzerModal(
       const probeParts: string[] = [];
       if (probes) {
         const msSuffix = (ms?: number) => (ms && ms > 0 ? ` (${ms} ms)` : '');
+        if (probes.host) {
+          const hostLabel = probes.resolved_ip
+            ? `${probes.host} (${probes.resolved_ip})`
+            : String(probes.host);
+          probeParts.push(`${_('Target')}: ${hostLabel}`);
+        }
         probeParts.push(
           `Phase 0 (${probes.control_sni || 'control'}): ${probes.phase0_ok ? 'OK' : 'FAIL'}${probes.phase0_ok ? msSuffix(probes.phase0_ms) : ''}`,
         );

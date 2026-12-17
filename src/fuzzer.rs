@@ -1694,12 +1694,13 @@ fn resolve_target_endpoints_for_profile(
                     Some("tls_http"),
                     false,
                 );
-                push_unique_endpoint(
+                push_endpoint_with_opts(
                     &mut endpoints,
                     "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
                     Some("i.ytimg.com"),
                     Some("tls_http"),
                     false,
+                    true,
                 );
                 push_unique_endpoint(
                     &mut endpoints,
@@ -3877,6 +3878,33 @@ fn classify_filter_diagnosis_detailed(
     }
 
     if !input.control_ok && !input.tls13_ok && !input.tls12_ok {
+        let probe_tcp_ok = |key: &str| {
+            probes_snapshot
+                .get(key)
+                .and_then(|p| p.get("tcp_ms"))
+                .and_then(Value::as_u64)
+                .is_some_and(|ms| ms > 0)
+        };
+        let any_tcp_connected = probe_tcp_ok("control_probe")
+            || probe_tcp_ok("target_tls13")
+            || probe_tcp_ok("target_tls12")
+            || input.main_handshake_ms > 0;
+        if any_tcp_connected {
+            traits.push("tcp_syn_ok_tls_filtered".into());
+            return FilterDiagnosisReport {
+                transport_class: "sni".into(),
+                filter_class: "sni".into(),
+                class_label: "Фильтрация на этапе TLS (TCP-соединение установлено)".into(),
+                summary: "TCP SYN-ACK прошёл, но рукопожатие TLS было прервано (включая контрольный SNI, который часть серверов сбрасывает сама). Десинхронизация пакетов применима.".into(),
+                traits,
+                probes: probes_snapshot,
+                minimal_recommended_strategy:
+                    "preset=auto mode=fake_split split_pos=midsld fooling=autottl auto_tune=true"
+                        .into(),
+                recommended_strategy_name: "Adaptive Auto-Tune + FakeSplit".into(),
+                recommendation_reason: "IP-адрес доступен по TCP; подберите профиль сегментации ClientHello, чтобы предотвратить разрыв TLS-рукопожатия.".into(),
+            };
+        }
         traits.push("ip_level_loss".into());
         return FilterDiagnosisReport {
             transport_class: "ipdrop".into(),
@@ -4363,16 +4391,28 @@ async fn detect_wan_filtering_with_cache(
     let probes = probe_endpoints_with_port(sb.port, &probe_list, dns_cache, true).await;
     let (url, dtype, conf, details) = classify_wan_probe_list(&probe_list, &probes);
 
-    // Choose an HTTPS/TCP endpoint for TLS 1.2 + TLS 1.3 + Control-SNI analysis (never QUIC/UDP)
+    // Choose a required failing HTTPS/TCP endpoint first so an optional IP-limited CDN
+    // endpoint (e.g. i.ytimg.com) does not poison Phase 0 diagnosis for the main service.
     let primary_ep = probes
         .iter()
-        .find(|m| !m.success && m.url.starts_with("https://"))
+        .find(|m| !m.success && !m.optional && m.url.starts_with("https://"))
+        .or_else(|| {
+            probes
+                .iter()
+                .find(|m| !m.optional && m.url.starts_with("https://"))
+        })
+        .or_else(|| {
+            probes
+                .iter()
+                .find(|m| !m.success && m.url.starts_with("https://"))
+        })
         .or_else(|| probes.iter().find(|m| m.url.starts_with("https://")))
         .map(|m| m.url.as_str())
         .or_else(|| {
             probe_list
                 .iter()
-                .find(|e| e.url.starts_with("https://"))
+                .find(|e| !e.optional && e.url.starts_with("https://"))
+                .or_else(|| probe_list.iter().find(|e| e.url.starts_with("https://")))
                 .map(|e| e.url.as_str())
         })
         .unwrap_or("https://www.youtube.com");
@@ -6929,9 +6969,15 @@ nameserver 213.180.193.3
         assert_eq!(url_none, "https://www.youtube.com");
 
         let (url_fail, dtype_fail, _, _) =
-            classify_wan_probe_list(&eps, &[ok_web, ok_img, stall_stream]);
+            classify_wan_probe_list(&eps, &[ok_web.clone(), ok_img, stall_stream]);
         assert_eq!(dtype_fail, "throttle");
         assert_eq!(url_fail, "https://googlevideo.com/videoplayback");
+
+        // An IP-blocked thumbnail CDN (i.ytimg.com) must not mark a working YouTube suite as failed.
+        let blocked_img = classify_curl_output(&eps[1], 28, "000|0.00|0.00|0.00|3.00|0|0");
+        let ok_stream2 = classify_curl_output(&eps[2], 0, "404|0.01|0.04|0.05|0.05|0|0");
+        let (ok_strat, ..) = score_strategy_metrics(&[ok_web, blocked_img, ok_stream2], 3);
+        assert!(ok_strat);
     }
 
     #[tokio::test]
@@ -7760,6 +7806,35 @@ nameserver 213.180.193.3
             &diag_ipdrop,
         );
         assert_eq!(dtype_ip, "ip_block");
+
+        // When TCP SYN-ACK succeeds (tcp_ms > 0) but foreign control SNI + target TLS both fail
+        // with EOF/RST, diagnosis must NOT falsely declare IPDROP.
+        let diag_tcp_ok_tls_eof = classify_filter_diagnosis_detailed(
+            &FilterDiagnosisInput {
+                control_ok: false,
+                tls13_ok: false,
+                tls12_ok: false,
+                tls13_unsupported: false,
+                tls12_unsupported: false,
+                repeat_ok: false,
+                main_verdict: "timeout",
+                main_handshake_ms: 0,
+                main_exit_code: 28,
+            },
+            json!({
+                "host": "www.youtube.com",
+                "control_probe": { "ok": false, "tcp_ms": 18, "tls_ms": 20, "error": "tls_eof" },
+                "target_tls13": { "ok": false, "tcp_ms": 19, "tls_ms": 2800, "error": "tls_timeout" },
+                "target_tls12": { "ok": false, "tcp_ms": 19, "tls_ms": 2800, "error": "tls_timeout" }
+            }),
+        );
+        assert_eq!(diag_tcp_ok_tls_eof.transport_class, "sni");
+        assert!(
+            diag_tcp_ok_tls_eof
+                .traits
+                .iter()
+                .any(|t| t == "tcp_syn_ok_tls_filtered")
+        );
 
         let diag_pass = classify_filter_diagnosis_detailed(
             &FilterDiagnosisInput {

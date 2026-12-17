@@ -10691,6 +10691,8 @@ var DOMAIN_LIST_HINTS = {
   porn: '[Маршрут: В Прокси / VPN или Desync] Крупнейшие сайты и видео-CDN 18+: Pornhub, XVideos, xHamster, OnlyFans, Fansly, Chaturbate',
   ads_hagezi_pro:
     '[Маршрут: Блокировать (Block)] Комплексная фильтрация рекламных сетей, аналитики, трекеров и фишинга Hagezi Multi PRO',
+  ads_hagezi_ultimate:
+    '[Маршрут: Блокировать (Block)] Максимально строгая фильтрация рекламы, трекеров, телеметрии, фишинга и вредоносных доменов (Hagezi Multi ULTIMATE). Рекомендуется ≥256 МБ RAM на роутере',
   ads_hagezi_light:
     '[Маршрут: Блокировать (Block)] Облегчённый список фильтрации рекламных сетей и счётчиков аналитики (Hagezi Multi Light) с минимальным потреблением памяти для слабых роутеров',
   oisd_big:

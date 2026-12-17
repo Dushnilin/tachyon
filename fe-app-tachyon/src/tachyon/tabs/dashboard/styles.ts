@@ -3541,4 +3541,296 @@ html[data-tachyon-theme-scheme="light"] body #maincontent .tachyon-temp-override
     font-variant-numeric: tabular-nums;
 }
 
+/* ── Laconic Adblock Dashboard Widget ──────────────────────────────────── */
+.tachyon-adblock-slot {
+    min-width: 0;
+}
+
+.tachyon-adblock-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    border-radius: var(--radius-lg, 14px);
+    background: var(--card-bg, rgba(255, 255, 255, 0.03));
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.tachyon-adblock-card.is-minimal {
+    gap: 6px;
+    padding: 10px 14px;
+}
+
+.tachyon-adblock-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.tachyon-adblock-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.tachyon-adblock-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: rgba(148, 163, 184, 0.14);
+    color: var(--text-muted, #94a3b8);
+    flex-shrink: 0;
+}
+
+.tachyon-adblock-icon.is-active {
+    background: rgba(239, 68, 68, 0.14);
+    color: #ef4444;
+}
+
+.tachyon-adblock-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary, inherit);
+    white-space: nowrap;
+}
+
+.tachyon-adblock-badge {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.14);
+    color: var(--text-muted, #94a3b8);
+}
+
+.tachyon-adblock-badge.is-active {
+    background: rgba(34, 197, 94, 0.14);
+    color: #22c55e;
+}
+
+.tachyon-adblock-pill-total {
+    font-size: 16px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: #ef4444;
+}
+
+.tachyon-adblock-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.tachyon-adblock-periods {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 8px;
+    background: rgba(148, 163, 184, 0.1);
+    gap: 2px;
+}
+
+.tachyon-adblock-period-btn {
+    border: none !important;
+    background: transparent !important;
+    color: var(--text-muted, #94a3b8) !important;
+    font-size: 11px !important;
+    font-weight: 500 !important;
+    padding: 2px 7px !important;
+    border-radius: 6px !important;
+    cursor: pointer;
+    min-height: 0 !important;
+    height: auto !important;
+    line-height: 1.3 !important;
+}
+
+.tachyon-adblock-period-btn.is-active {
+    background: var(--card-bg, rgba(255, 255, 255, 0.12)) !important;
+    color: var(--text-primary, #f8fafc) !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+.tachyon-adblock-icon-btn,
+.tachyon-adblock-link-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.1)) !important;
+    background: transparent !important;
+    color: var(--text-muted, #94a3b8) !important;
+    border-radius: 7px !important;
+    padding: 3px 7px !important;
+    font-size: 11px !important;
+    font-weight: 500 !important;
+    min-height: 0 !important;
+    height: auto !important;
+    line-height: 1.3 !important;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.tachyon-adblock-icon-btn:hover,
+.tachyon-adblock-link-btn:hover {
+    color: var(--text-primary, inherit) !important;
+    border-color: var(--accent, #3b82f6) !important;
+}
+
+.tachyon-adblock-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.tachyon-adblock-metric {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: rgba(148, 163, 184, 0.06);
+    border: 1px solid rgba(148, 163, 184, 0.08);
+    min-width: 0;
+}
+
+.tachyon-adblock-metric__val {
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary, inherit);
+}
+
+.tachyon-adblock-metric__val.is-accent {
+    color: #ef4444;
+}
+
+.tachyon-adblock-metric__lbl {
+    font-size: 11px;
+    color: var(--text-muted, #94a3b8);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.tachyon-adblock-foot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-muted, #94a3b8);
+    padding-top: 2px;
+    min-width: 0;
+}
+
+.tachyon-adblock-foot__dom {
+    font-family: var(--mono, monospace);
+    color: var(--text-primary, inherit);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.tachyon-adblock-foot__cnt {
+    font-variant-numeric: tabular-nums;
+    color: #ef4444;
+    flex-shrink: 0;
+}
+
+.tachyon-adblock-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.tachyon-adblock-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.tachyon-adblock-row__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    min-width: 0;
+}
+
+.tachyon-adblock-row__name {
+    font-family: var(--mono, monospace);
+    color: var(--text-primary, inherit);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.tachyon-adblock-row__meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.tachyon-adblock-row__src {
+    font-size: 10px;
+    color: var(--text-muted, #94a3b8);
+    max-width: 110px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.tachyon-adblock-row__cnt {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary, inherit);
+}
+
+.tachyon-adblock-bar {
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.14);
+    overflow: hidden;
+}
+
+.tachyon-adblock-bar__fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #ef4444, #f97316);
+}
+
+.tachyon-adblock-empty {
+    font-size: 12px;
+    color: var(--text-muted, #94a3b8);
+    padding: 4px 0;
+}
+
+.tachyon-adblock-minimal-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 11px;
+    color: var(--text-muted, #94a3b8);
+    min-width: 0;
+}
+
+.tachyon-adblock-minimal-top {
+    font-family: var(--mono, monospace);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
 `;

@@ -59,6 +59,7 @@ const COMMUNITY_LIST_CATALOG: &[&str] = &[
     "ru_blocked_all",
     "geoblock",
     "ads_hagezi_pro",
+    "ads_hagezi_ultimate",
 ];
 
 const SECTION_MODES: &[&str] = &[

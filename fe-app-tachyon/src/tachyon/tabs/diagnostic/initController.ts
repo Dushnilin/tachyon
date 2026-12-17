@@ -2114,7 +2114,15 @@ function renderDiagnosticSystemInfoWidget() {
       .trim()
       .toLowerCase();
     const modeTag =
-      rawMode === 'tun' ? 'TUN' : rawMode === 'socks' ? 'SOCKS' : 'TPROXY';
+      rawMode === 'tun'
+        ? 'TUN'
+        : rawMode === 'socks'
+          ? 'SOCKS'
+          : rawMode === 'ebpf'
+            ? 'eBPF'
+            : rawMode === 'redirect'
+              ? 'REDIRECT'
+              : 'TPROXY';
     subtitleEl.textContent = isIptablesFirewall(platformInfo)
       ? tr(
           `DNS · ${modeTag} · iptables · FakeIP · Маршруты`,
@@ -2303,7 +2311,9 @@ function renderDiagnosticSystemInfoWidget() {
     const inboundMode =
       rawInbound === 'tun' && diagnosticsSystemInfo.tun_stack
         ? `TUN (${String(diagnosticsSystemInfo.tun_stack).trim().toUpperCase()})`
-        : rawInbound.toUpperCase();
+        : rawInbound === 'ebpf'
+          ? 'eBPF TC'
+          : rawInbound.toUpperCase();
     const interceptEndpoint =
       rawInbound === 'tun'
         ? diagnosticsSystemInfo.tun_interface || 'tun0'

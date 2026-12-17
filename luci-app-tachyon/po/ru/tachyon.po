@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-16 19:27+0300\n"
-"PO-Revision-Date: 2026-12-16 19:27+0300\n"
+"POT-Creation-Date: 2026-12-17 09:08+0300\n"
+"PO-Revision-Date: 2026-12-17 09:08+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -523,6 +523,9 @@ msgstr "Адаптивный умный перебор (Genetic / Prior Seeds)"
 
 msgid "Adaptive TLS padding mitigates length-based traffic fingerprints on TCP/443"
 msgstr "Адаптивный TLS-паддинг скрывает характерные размеры пакетов на TCP/443"
+
+msgid "Adblock"
+msgstr "Блокировка рекламы"
 
 msgid "Add"
 msgstr "Добавить"
@@ -1754,6 +1757,9 @@ msgstr "И QUIC/443, и обычный UDP проходят свободно с 
 msgid "Both UDP/443 and non-443 UDP (STUN/DNS) timed out; network likely drops UDP"
 msgstr "UDP/443 и сторонний UDP (STUN/DNS) не ответили; вероятно, сеть отбрасывает UDP"
 
+msgid "Bridge incoming Telegram client connections through native TLS WebSocket (wss://kws*.web.telegram.org/apiws) directly from the router without an external VPN."
+msgstr "Направляет входящие подключения клиентов Telegram через встроенный TLS WebSocket (wss://kws*.web.telegram.org/apiws) напрямую с роутера без внешнего VPN."
+
 msgid "Browser"
 msgstr "Как в браузере"
 
@@ -2209,6 +2215,9 @@ msgstr "Чисто"
 
 msgid "Clean Comments"
 msgstr "Очистить комментарии"
+
+msgid "Clean — no blocked requests in this period"
+msgstr "Чисто — блокировок за выбранный период нет"
 
 msgid "Clear"
 msgstr "Очистить"
@@ -3679,6 +3688,9 @@ msgstr "Ошибка трассировки"
 
 msgid "Device updated"
 msgstr "Режим устройства обновлен"
+
+msgid "Devices"
+msgstr "Устройства"
 
 msgid "Devices (MAC / IP)"
 msgstr "Устройства (MAC / IP)"
@@ -7466,6 +7478,9 @@ msgstr "Уровень логирования"
 msgid "Logs are unavailable"
 msgstr "Журналы недоступны"
 
+msgid "Logs →"
+msgstr "Журнал →"
+
 msgid "Logs, Config & Reports"
 msgstr "Логи, конфигурация и отчёты"
 
@@ -8150,11 +8165,20 @@ msgstr "История бенчмарков пуста. Запустите бе�
 msgid "No benchmark results yet. Configure options and click \"Start Benchmark\"."
 msgstr "Результаты тестирования пока отсутствуют. Настройте параметры и нажмите \"Запустить тест\"."
 
+msgid "No blocked DNS requests in this period"
+msgstr "За выбранный период блокировок DNS не зафиксировано"
+
+msgid "No blocked devices in this period"
+msgstr "За выбранный период блокировок по устройствам нет"
+
 msgid "No blocked requests match the current filter."
 msgstr "По заданному фильтру заблокированных обращений не найдено."
 
 msgid "No blocked requests recorded for the selected period."
 msgstr "За выбранный период срабатываний правил блокировки не зафиксировано."
+
+msgid "No blocks in period"
+msgstr "Нет блокировок за период"
 
 msgid "No cached servers found for this section yet."
 msgstr "Для этой секции пока не найдено серверов в кэше."
@@ -8629,6 +8653,9 @@ msgstr "Открыть страницу проекта"
 
 msgid "Open Updates"
 msgstr "Открыть обновления"
+
+msgid "Open detailed block statistics in Monitoring"
+msgstr "Открыть подробную статистику блокировок в Мониторинге"
 
 msgid "Open firewall port"
 msgstr "Открыть порт в брандмауэре"
@@ -10108,6 +10135,9 @@ msgstr "Обновить отчёт"
 
 msgid "Refresh preview"
 msgstr "Обновить предпросмотр"
+
+msgid "Refresh stats"
+msgstr "Обновить статистику"
 
 msgid "Regex"
 msgstr "Регулярное выражение"
@@ -12518,6 +12548,9 @@ msgstr "TCP RST / разрыв"
 msgid "TCP Reset on Transit Node"
 msgstr "Сброс TCP-сессии (RST) на транзитном узле"
 
+msgid "TCP SYN OK · TLS Filtered"
+msgstr "TCP SYN OK · Ограничение TLS"
+
 msgid "TCP Segment Fragmentation (tcp_fragment)"
 msgstr "Фрагментация TCP-сегментов (tcp_fragment)"
 
@@ -12950,6 +12983,12 @@ msgstr "Токен Telegram-бота"
 msgid "Telegram Channel"
 msgstr "Telegram канал"
 
+msgid "Telegram WS Proxy (WebSocket /apiws)"
+msgstr "Telegram WS Proxy (WebSocket /apiws)"
+
+msgid "Telegram WS Proxy / MTProto"
+msgstr "Telegram WS Proxy / MTProto"
+
 msgid "Temporary routing override reverted"
 msgstr "Временное переключение маршрута отменено"
 
@@ -13232,11 +13271,17 @@ msgstr "Допуск"
 msgid "Tolerance (ms)"
 msgstr "Допуск задержки (мс)"
 
+msgid "Top"
+msgstr "Топ"
+
 msgid "Top bar"
 msgstr "Верхнее"
 
 msgid "Top blocked domains / IPs"
 msgstr "Топ заблокированных доменов / IP"
+
+msgid "Top blocked:"
+msgstr "Чаще всего:"
 
 msgid "Top domain / IP"
 msgstr "Частый домен / IP"
@@ -14270,6 +14315,9 @@ msgstr "WEIGHTED • ВЗВЕШЕННЫЙ 1/RTT²"
 msgid "WG Port / Local Port"
 msgstr "Порт WireGuard / Локальный порт"
 
+msgid "Waiting"
+msgstr "Ожидание"
+
 msgid "Waiting for router services to restart..."
 msgstr "Ожидание перезапуска служб роутера..."
 
@@ -14530,6 +14578,9 @@ msgstr "disoob (изменение порядка + TCP Urgent OOB)"
 
 msgid "disorder (Out-of-order TCP Split)"
 msgstr "disorder (нарезка TCP в обратном порядке)"
+
+msgid "dom."
+msgstr "дом."
 
 msgid "domains"
 msgstr "доменов"

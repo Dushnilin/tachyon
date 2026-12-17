@@ -1352,6 +1352,7 @@ function ensureProtocolDefaults(sectionId, protocol, forceProtocolDefaults) {
   if (protocol === 'mtproto') {
     setDefault(sectionId, 'mtproto_secret', generateMtprotoSecret());
     setDefault(sectionId, 'mtproto_faketls', 'google.com');
+    setDefault(sectionId, 'mtproto_telegram_ws', '1');
     setDefault(sectionId, 'mtproto_padding', '1');
     setDefault(sectionId, 'mtproto_domain_fronting_port', '443');
     setDefault(sectionId, 'mtproto_prefer_ip', 'prefer-ipv4');
@@ -7931,6 +7932,19 @@ function createServerContent(section, options = {}) {
     uci.set(UCI_PACKAGE, sectionId, 'mtproto_faketls', faketls);
     return faketls;
   };
+  addMtprotoDepends(o);
+
+  o = section.option(
+    form.Flag,
+    'mtproto_telegram_ws',
+    _('Telegram WS Proxy (WebSocket /apiws)'),
+    _(
+      'Bridge incoming Telegram client connections through native TLS WebSocket (wss://kws*.web.telegram.org/apiws) directly from the router without an external VPN.',
+    ),
+  );
+  o.default = '1';
+  o.modalonly = true;
+  o.rmempty = false;
   addMtprotoDepends(o);
 
   o = section.option(form.Flag, 'mtproto_padding', _('Padding'));

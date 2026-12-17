@@ -251,9 +251,9 @@ describe('Dashboard Widgets, Presets, Transport Badges & Studio Deck', () => {
     delete uciState.settings.dashboard_layout_json;
   });
 
-  it('defines 5 distinct dashboard presets and 7 widgets with 4-5 views each', () => {
+  it('defines 5 distinct dashboard presets and 8 widgets with 4-5 views each', () => {
     expect(dashboardLayoutMod.DASHBOARD_PRESETS).toHaveLength(5);
-    expect(dashboardLayoutMod.DASHBOARD_WIDGET_CATALOG).toHaveLength(7);
+    expect(dashboardLayoutMod.DASHBOARD_WIDGET_CATALOG).toHaveLength(8);
     for (const widget of dashboardLayoutMod.DASHBOARD_WIDGET_CATALOG) {
       expect(widget.views.length).toBeGreaterThanOrEqual(4);
     }
@@ -265,6 +265,7 @@ describe('Dashboard Widgets, Presets, Transport Badges & Studio Deck', () => {
       'system_status',
       'router_services',
       'inbounds',
+      'adblock',
       'active_clients',
       'routing_sections',
     ]);

@@ -390,6 +390,7 @@ export const COMMUNITY_LIST_CATEGORIES: CommunityListCategory[] = [
       'tor',
       'porn',
       'ads_hagezi_pro',
+      'ads_hagezi_ultimate',
       'ads_hagezi_light',
       'oisd_big',
       'android_ads_block',

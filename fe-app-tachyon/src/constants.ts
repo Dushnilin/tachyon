@@ -186,6 +186,7 @@ export const DOMAIN_LIST_OPTIONS = {
   tor: 'Tor и анонимайзеры',
   porn: 'Сайты 18+ (Adult)',
   ads_hagezi_pro: 'Реклама и трекеры (Block)',
+  ads_hagezi_ultimate: 'Реклама и трекеры — Hagezi Multi ULTIMATE (Block)',
   ads_hagezi_light: 'Реклама и трекеры — Hagezi Light (Block)',
   oisd_big: 'Реклама и трекеры — OISD Big (Block)',
   android_ads_block: 'Реклама в играх и приложениях Android (Block)',
@@ -485,6 +486,8 @@ export const DOMAIN_LIST_HINTS: Record<string, string> = {
   porn: '[Маршрут: В Прокси / VPN или Desync] Крупнейшие сайты и видео-CDN 18+: Pornhub, XVideos, xHamster, OnlyFans, Fansly, Chaturbate',
   ads_hagezi_pro:
     '[Маршрут: Блокировать (Block)] Комплексная фильтрация рекламных сетей, аналитики, трекеров и фишинга Hagezi Multi PRO',
+  ads_hagezi_ultimate:
+    '[Маршрут: Блокировать (Block)] Максимально строгая фильтрация рекламы, трекеров, телеметрии, фишинга и вредоносных доменов (Hagezi Multi ULTIMATE). Повышенное потребление памяти — рекомендуется ≥256 МБ RAM на роутере',
   ads_hagezi_light:
     '[Маршрут: Блокировать (Block)] Облегчённый список фильтрации рекламных сетей и счётчиков аналитики (Hagezi Multi Light) с минимальным потреблением памяти для слабых роутеров',
   oisd_big:

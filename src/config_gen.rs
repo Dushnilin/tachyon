@@ -1632,7 +1632,17 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .map(normalize_ovpn_cipher)
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("data_ciphers".into(), json!([c]));
+                let mut ciphers: Vec<Value> = ["AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305"]
+                    .into_iter()
+                    .map(|d| Value::String(d.to_string()))
+                    .collect();
+                if !ciphers
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(&c)))
+                {
+                    ciphers.push(Value::String(c.clone()));
+                }
+                obj.insert("data_ciphers".into(), Value::Array(ciphers));
                 obj.insert("data_ciphers_fallback".into(), json!(c));
             }
             if let Some(a) = params
@@ -8470,14 +8480,81 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
         }
         "mtproto" => {
             let tag = format!("mtproto-{}", src.id);
-            out.push((
-                tag.clone(),
-                json!({
-                    "type": "mtproto",
-                    "tag": tag,
-                    "mode": if src.mtproto_telegram_ws { "telegram-ws" } else { "mtproto" }
-                }),
-            ));
+            let mut obj = Map::new();
+            obj.insert("type".into(), json!("mtproto"));
+            obj.insert("tag".into(), json!(tag.clone()));
+            if src.mtproto_telegram_ws {
+                obj.insert("mode".into(), json!("telegram-ws"));
+                if !src.server.trim().is_empty() {
+                    obj.insert("server".into(), json!(src.server.trim()));
+                }
+                if src.server_port > 0 {
+                    obj.insert("server_port".into(), json!(src.server_port));
+                }
+                let ws_path = src.mtproto_ws_path.trim();
+                if !ws_path.is_empty() {
+                    obj.insert("ws_path".into(), json!(ws_path));
+                }
+                let ws_fb = src.mtproto_ws_fallback.trim().to_ascii_lowercase();
+                if matches!(ws_fb.as_str(), "direct" | "reject" | "none") {
+                    obj.insert("ws_fallback".into(), json!(ws_fb));
+                }
+                if !src.mtproto_ws_dc_ips.trim().is_empty() {
+                    let mut dc_map = Map::new();
+                    for part in src.mtproto_ws_dc_ips.split([',', ';', '\n']) {
+                        let trimmed = part.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Some((dc_raw, ip_raw)) =
+                            trimmed.split_once('=').or_else(|| trimmed.split_once(':'))
+                        {
+                            let dc_clean = dc_raw.trim().trim_start_matches(|c: char| {
+                                c.eq_ignore_ascii_case(&'d') || c.eq_ignore_ascii_case(&'c')
+                            });
+                            let ip_clean = ip_raw.trim();
+                            if let Ok(dc_num) = dc_clean.parse::<u16>()
+                                && (1..=5).contains(&dc_num)
+                                && !ip_clean.is_empty()
+                            {
+                                dc_map.insert(dc_num.to_string(), json!(ip_clean));
+                            }
+                        }
+                    }
+                    if !dc_map.is_empty() {
+                        obj.insert("dc_ips".into(), Value::Object(dc_map));
+                    }
+                }
+            } else {
+                obj.insert("mode".into(), json!("mtproto"));
+                if !src.server.trim().is_empty() {
+                    obj.insert("server".into(), json!(src.server.trim()));
+                    obj.insert(
+                        "server_port".into(),
+                        json!(if src.server_port > 0 {
+                            src.server_port
+                        } else {
+                            443
+                        }),
+                    );
+                }
+                let raw_secret = if !src.password.trim().is_empty() {
+                    src.password.trim()
+                } else {
+                    src.uuid.trim()
+                };
+                if !raw_secret.is_empty() {
+                    obj.insert("secret".into(), json!(raw_secret));
+                }
+                if !src.mtproto_transport.trim().is_empty() {
+                    obj.insert("transport".into(), json!(src.mtproto_transport.trim()));
+                }
+                if !src.sni.trim().is_empty() {
+                    obj.insert("faketls_domain".into(), json!(src.sni.trim()));
+                }
+                let _ = sanitize_mtproto_outbound_obj(&mut obj);
+            }
+            out.push((tag, Value::Object(obj)));
         }
         "vless" | "vmess" | "trojan" | "shadowsocks" | "ss" | "hysteria2" | "tuic" | "socks"
         | "http" | "direct"
@@ -17509,7 +17586,15 @@ fn parse_ovpn_config_to_endpoint(raw: &str, tag: &str) -> Option<Map<String, Val
         }
         if let Some(c) = raw_cipher.as_ref() {
             if data_ciphers.is_empty() {
-                data_ciphers.push(Value::String(c.clone()));
+                for default_cipher in ["AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305"] {
+                    data_ciphers.push(Value::String(default_cipher.to_string()));
+                }
+                if !data_ciphers
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(c)))
+                {
+                    data_ciphers.push(Value::String(c.clone()));
+                }
             }
             if data_ciphers_fallback.is_none() {
                 data_ciphers_fallback = Some(c.clone());
@@ -17836,23 +17921,31 @@ fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)
         if !src.password.is_empty() && !obj.contains_key("password") {
             obj.insert("password".to_string(), json!(src.password));
         }
-        if !obj.contains_key("data_ciphers")
-            && !obj.contains_key("data_ciphers_fallback")
-            && !src.openvpn_cipher.trim().is_empty()
-        {
+        if !src.openvpn_cipher.trim().is_empty() {
             let items: Vec<String> = src
                 .openvpn_cipher
                 .split([':', ','])
                 .map(normalize_ovpn_cipher)
                 .filter(|s| !s.is_empty())
                 .collect();
-            if !items.is_empty() {
+            if items.len() > 1 {
                 obj.insert(
                     "data_ciphers".to_string(),
                     Value::Array(items.iter().cloned().map(Value::String).collect()),
                 );
-                if items.len() == 1 {
-                    obj.insert("data_ciphers_fallback".to_string(), json!(items[0]));
+            } else if let Some(single) = items.first() {
+                if !obj.contains_key("data_ciphers") {
+                    obj.insert("data_ciphers".to_string(), json!([single]));
+                    if !obj.contains_key("data_ciphers_fallback") {
+                        obj.insert("data_ciphers_fallback".to_string(), json!(single));
+                    }
+                } else if let Some(Value::Array(existing)) = obj.get_mut("data_ciphers")
+                    && !existing
+                        .iter()
+                        .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(single)))
+                {
+                    existing.insert(0, Value::String(single.clone()));
+                    obj.insert("data_ciphers_fallback".to_string(), json!(single));
                 }
             }
         }
@@ -18909,6 +19002,23 @@ fn compile_core_config_with_rt_dir(
             "type": "desync",
             "tag": "adaptive-desync-default",
             "preset": "auto"
+        }));
+    }
+
+    // Ensure a shared `telegram-ws-bridge` outbound exists when any enabled MTProto server bridges over Telegram WebSocket
+    #[cfg(feature = "server-inbounds")]
+    if store.servers.iter().any(|srv| {
+        srv.enabled
+            && srv.protocol == "mtproto"
+            && (srv.mtproto_telegram_ws
+                || srv.routing_mode.trim().eq_ignore_ascii_case("telegram_ws"))
+    }) && !seen_outbound_tags.contains_key("telegram-ws-bridge")
+    {
+        seen_outbound_tags.insert("telegram-ws-bridge".to_string(), true);
+        outbounds.push(json!({
+            "type": "mtproto",
+            "tag": "telegram-ws-bridge",
+            "mode": "telegram-ws"
         }));
     }
 
@@ -20869,7 +20979,22 @@ fn compile_core_config_with_rt_dir(
                         }));
                     }
                 }
-                _ => {}
+                "telegram_ws" => {
+                    if srv.protocol == "mtproto" {
+                        server_mode_rules.push(json!({
+                            "inbound": active_tags,
+                            "outbound": "telegram-ws-bridge"
+                        }));
+                    }
+                }
+                _ => {
+                    if srv.protocol == "mtproto" && srv.mtproto_telegram_ws {
+                        server_mode_rules.push(json!({
+                            "inbound": active_tags,
+                            "outbound": "telegram-ws-bridge"
+                        }));
+                    }
+                }
             }
         }
 
@@ -51485,5 +51610,116 @@ proxies:
         let (ut_cache, _) = build_section_balancer_cache(&store, "Main");
         assert_eq!(ut_cache["bal-Main-bal_ut"]["interval"], "3m");
         assert_eq!(ut_cache["bal-Main-bal_ut"]["active_check_interval"], "");
+    }
+
+    #[test]
+    fn test_openvpn_legacy_cipher_preserves_default_aead_and_mtproto_tg_ws_bridge() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources.push(OutboundSource {
+            id: "ovpn_legacy".to_string(),
+            name: "Legacy OVPN".to_string(),
+            source_type: "openvpn".to_string(),
+            enabled: true,
+            openvpn_config: concat!(
+                "client\n",
+                "dev tun\n",
+                "proto udp\n",
+                "remote ovpn.example.com 1194\n",
+                "cipher AES-128-CBC\n",
+                "<ca>\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n</ca>\n"
+            )
+            .to_string(),
+            openvpn_cipher: "AES-128-CBC".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "tgws1".to_string(),
+            name: "TG WS".to_string(),
+            source_type: "mtproto".to_string(),
+            enabled: true,
+            mtproto_telegram_ws: true,
+            mtproto_ws_path: "/apiws".to_string(),
+            mtproto_ws_fallback: "reject".to_string(),
+            mtproto_ws_dc_ips: "2=149.154.167.220, dc4:149.154.167.91".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "mtp_ext".to_string(),
+            name: "External MTProto".to_string(),
+            source_type: "mtproto".to_string(),
+            enabled: true,
+            mtproto_telegram_ws: false,
+            server: "mt.example.com".to_string(),
+            server_port: 443,
+            password: "dd00112233445566778899aabbccddeeff".to_string(),
+            ..Default::default()
+        });
+        store.servers.push(InboundServer {
+            id: "tg_srv".to_string(),
+            label: "TG WS Server".to_string(),
+            enabled: true,
+            protocol: "mtproto".to_string(),
+            listen: "0.0.0.0".to_string(),
+            listen_port: 8443,
+            mtproto_secret: "00112233445566778899aabbccddeeff".to_string(),
+            mtproto_faketls: "google.com".to_string(),
+            mtproto_telegram_ws: true,
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile_core_config");
+        let eps = cfg["endpoints"].as_array().expect("endpoints");
+        let ovpn = eps
+            .iter()
+            .find(|e| e["tag"] == "openvpn-ovpn_legacy")
+            .expect("openvpn endpoint");
+        assert_eq!(
+            ovpn["data_ciphers"],
+            json!([
+                "AES-256-GCM",
+                "AES-128-GCM",
+                "CHACHA20-POLY1305",
+                "AES-128-CBC"
+            ])
+        );
+        assert_eq!(ovpn["data_ciphers_fallback"], "AES-128-CBC");
+
+        let outs = cfg["outbounds"].as_array().expect("outbounds");
+        let tgws = outs
+            .iter()
+            .find(|o| o["tag"] == "mtproto-tgws1")
+            .expect("mtproto-tgws1");
+        assert_eq!(tgws["mode"], "telegram-ws");
+        assert_eq!(tgws["ws_path"], "/apiws");
+        assert_eq!(tgws["ws_fallback"], "reject");
+        assert_eq!(tgws["dc_ips"]["2"], "149.154.167.220");
+        assert_eq!(tgws["dc_ips"]["4"], "149.154.167.91");
+
+        let ext = outs
+            .iter()
+            .find(|o| o["tag"] == "mtproto-mtp_ext")
+            .expect("mtproto-mtp_ext");
+        assert_eq!(ext["mode"], "mtproto");
+        assert_eq!(ext["server"], "mt.example.com");
+        assert_eq!(ext["server_port"], 443);
+        assert_eq!(ext["secret"], "00112233445566778899aabbccddeeff");
+        assert_eq!(ext["transport"], "padded_intermediate");
+
+        let bridge = outs
+            .iter()
+            .find(|o| o["tag"] == "telegram-ws-bridge")
+            .expect("telegram-ws-bridge");
+        assert_eq!(bridge["mode"], "telegram-ws");
+
+        let rules = cfg["route"]["rules"].as_array().expect("rules");
+        assert!(
+            rules.iter().any(|r| {
+                r["outbound"] == "telegram-ws-bridge"
+                    && r["inbound"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|v| v == "srv-tg_srv"))
+            }),
+            "mtproto server with mtproto_telegram_ws=true must route via telegram-ws-bridge"
+        );
     }
 }

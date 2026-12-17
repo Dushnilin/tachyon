@@ -124,6 +124,17 @@ export function render() {
             [],
           ),
 
+          // Widget 6: Adblock & DNS Filter (Laconic Summary / Top Domains / By Devices / Minimal Strip)
+          E(
+            'div',
+            getSlotProps(
+              'adblock',
+              'dashboard-widget-adblock',
+              'tachyon-adblock-slot',
+            ),
+            [],
+          ),
+
           // Widget 6: Active Clients & Top Domains (Collapsible / Expanded / Domains Focus / Client Cards)
           E(
             'div',

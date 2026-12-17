@@ -46,7 +46,8 @@ export type DashboardWidgetId =
   | 'system_status'
   | 'router_services'
   | 'active_clients'
-  | 'inbounds';
+  | 'inbounds'
+  | 'adblock';
 
 export type DashboardWidgetWidth = 'full' | 'half';
 
@@ -133,6 +134,8 @@ export function getWidgetIconEl(
       return renderUsersIcon(size);
     case 'inbounds':
       return renderShieldIcon(size);
+    case 'adblock':
+      return renderBanIcon(size);
     default:
       return renderLayersIcon(size);
   }
@@ -463,6 +466,48 @@ export const DASHBOARD_WIDGET_CATALOG: DashboardWidgetCatalogEntry[] = [
       },
     ],
   },
+  {
+    id: 'adblock',
+    slotId: 'dashboard-widget-adblock',
+    icon: '',
+    titleRu: 'Блокировка рекламы (Adblock)',
+    titleEn: 'Adblock & DNS Filter',
+    descRu: 'Счётчик заблокированных DNS-запросов, топ доменов и устройств',
+    descEn: 'Blocked DNS counter, top blocked domains and devices',
+    defaultView: 'compact_bar',
+    defaultWidth: 'half',
+    views: [
+      {
+        id: 'compact_bar',
+        labelRu: 'Лаконичная сводка',
+        labelEn: 'Laconic Summary',
+        descRu: 'Счётчики за период и самый частый заблокированный домен',
+        descEn: 'Period counters with top blocked domain highlight',
+      },
+      {
+        id: 'top_domains',
+        labelRu: 'Топ доменов',
+        labelEn: 'Top Domains',
+        descRu:
+          'Сводка и список самых частых заблокированных доменов со шкалами',
+        descEn: 'Counters and top blocked domains with share bars',
+      },
+      {
+        id: 'clients_focus',
+        labelRu: 'По устройствам',
+        labelEn: 'By Devices',
+        descRu: 'Сводка и топ устройств домашней сети по числу блокировок',
+        descEn: 'Counters and top LAN devices by blocked requests',
+      },
+      {
+        id: 'minimal_pill',
+        labelRu: 'Минималистичная плашка',
+        labelEn: 'Minimal Strip',
+        descRu: 'Узкая однострочная карточка с главным счётчиком и периодом',
+        descEn: 'Slim single-row strip with primary counter and period toggle',
+      },
+    ],
+  },
 ];
 
 export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
@@ -483,6 +528,7 @@ export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
       { id: 'system_status', enabled: true, view: 'card', width: 'half' },
       { id: 'router_services', enabled: true, view: 'strip', width: 'full' },
       { id: 'inbounds', enabled: true, view: 'collapsible', width: 'full' },
+      { id: 'adblock', enabled: true, view: 'compact_bar', width: 'full' },
       {
         id: 'active_clients',
         enabled: true,
@@ -509,7 +555,8 @@ export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
       { id: 'traffic_chart', enabled: true, view: 'gauges', width: 'half' },
       { id: 'system_status', enabled: true, view: 'tiles', width: 'half' },
       { id: 'router_services', enabled: true, view: 'minimal', width: 'full' },
-      { id: 'inbounds', enabled: true, view: 'compact_chips', width: 'full' },
+      { id: 'adblock', enabled: true, view: 'compact_bar', width: 'half' },
+      { id: 'inbounds', enabled: true, view: 'compact_chips', width: 'half' },
       {
         id: 'active_clients',
         enabled: true,
@@ -554,8 +601,9 @@ export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
         id: 'system_status',
         enabled: true,
         view: 'cockpit_hud',
-        width: 'full',
+        width: 'half',
       },
+      { id: 'adblock', enabled: true, view: 'top_domains', width: 'half' },
       { id: 'inbounds', enabled: true, view: 'port_matrix', width: 'full' },
     ],
   },
@@ -586,13 +634,14 @@ export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
       },
       { id: 'system_status', enabled: true, view: 'tiles', width: 'half' },
       { id: 'router_services', enabled: true, view: 'cards', width: 'half' },
+      { id: 'adblock', enabled: true, view: 'top_domains', width: 'half' },
       {
         id: 'active_clients',
         enabled: true,
         view: 'domains_focus',
         width: 'half',
       },
-      { id: 'inbounds', enabled: true, view: 'expanded_cards', width: 'full' },
+      { id: 'inbounds', enabled: true, view: 'expanded_cards', width: 'half' },
     ],
   },
   {
@@ -616,6 +665,7 @@ export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
       },
       { id: 'system_status', enabled: true, view: 'banner', width: 'half' },
       { id: 'router_services', enabled: true, view: 'minimal', width: 'half' },
+      { id: 'adblock', enabled: true, view: 'minimal_pill', width: 'full' },
       { id: 'traffic_chart', enabled: false, view: 'gauges', width: 'half' },
       {
         id: 'active_clients',

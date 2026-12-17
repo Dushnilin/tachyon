@@ -108,6 +108,20 @@ describe('dashboard initController', () => {
       }),
     ).toBe('SOCKS/HTTP');
 
+    expect(
+      formatDashboardTrafficModeLabel({
+        inbound_mode: 'ebpf',
+        fakeip_enabled: 1,
+      }),
+    ).toBe('eBPF TC + Fake-IP');
+
+    expect(
+      formatDashboardTrafficModeLabel({
+        proxy_mode: 'ebpf',
+        fakeip_enabled: 0,
+      }),
+    ).toBe('eBPF TC');
+
     expect(formatDashboardTrafficModeLabel(undefined)).toBe('TProxy + Fake-IP');
   });
 

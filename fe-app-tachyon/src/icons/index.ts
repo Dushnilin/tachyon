@@ -1131,6 +1131,7 @@ export function renderCommunityListServiceIcon(
   if (
     [
       'ads_hagezi_pro',
+      'ads_hagezi_ultimate',
       'ads_hagezi_light',
       'oisd_big',
       'android_ads_block',

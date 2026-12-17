@@ -712,6 +712,7 @@ const TACHYON_LIST_CATEGORIES: Array<{
       'tor',
       'porn',
       'ads_hagezi_pro',
+      'ads_hagezi_ultimate',
       'ads_hagezi_light',
       'oisd_big',
       'android_ads_block',
@@ -8999,6 +9000,7 @@ export function openConnectionWizardModal(
         generateRandomHex(16),
       );
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'mtproto_faketls', 'google.com');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'mtproto_telegram_ws', '1');
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'mtproto_padding', '1');
       uciObj.set(
         TACHYON_UCI_PACKAGE,
