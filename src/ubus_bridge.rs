@@ -35,7 +35,88 @@ static LAST_SYNCED_STORE_GEN: PortableAtomicU64 = PortableAtomicU64::new(0);
 static DAEMON_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PENDING_CORE_RELOAD: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static PENDING_SUB_REFRESH_IDS: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    OnceLock::new();
 static JOB_SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
+
+fn pending_sub_refresh_ids() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    PENDING_SUB_REFRESH_IDS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn queue_pending_sub_refresh_ids(ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = pending_sub_refresh_ids().lock() {
+        for id in ids {
+            guard.insert(id.clone());
+        }
+    }
+}
+
+fn drain_pending_sub_refresh_ids() -> Vec<String> {
+    if let Ok(mut guard) = pending_sub_refresh_ids().lock() {
+        guard.drain().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+fn clear_pending_sub_refresh_ids() {
+    if let Ok(mut guard) = pending_sub_refresh_ids().lock() {
+        guard.clear();
+    }
+}
+
+fn collect_changed_subscription_ids(
+    prev_subs: &std::collections::HashMap<String, crate::store::OutboundSource>,
+    candidate: &crate::store::RouterStoreData,
+) -> Vec<String> {
+    candidate
+        .outbound_sources
+        .iter()
+        .filter(|cur| {
+            cur.enabled
+                && cur.source_type == "subscription"
+                && !cur.subscription_urls.is_empty()
+                && prev_subs.get(&cur.id).is_some_and(|prev| {
+                    crate::store::subscription_fetch_settings_changed(prev, cur)
+                })
+        })
+        .map(|cur| cur.id.clone())
+        .collect()
+}
+
+fn collect_subscription_refresh_ids(
+    store: &crate::store::RouterStoreData,
+    extra_ids: Vec<String>,
+) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for src in &store.outbound_sources {
+        let is_empty_due = src.enabled
+            && ((src.source_type == "subscription" && !src.subscription_urls.is_empty())
+                || (src.source_type == "amnezia_premium"
+                    && !src.amnezia_premium_key.trim().is_empty()))
+            && src.cached_nodes.is_empty();
+        if is_empty_due && seen.insert(src.id.clone()) {
+            ids.push(src.id.clone());
+        }
+    }
+    for id in extra_ids {
+        let valid = store.outbound_sources.iter().any(|s| {
+            s.id == id
+                && s.enabled
+                && ((s.source_type == "subscription" && !s.subscription_urls.is_empty())
+                    || (s.source_type == "amnezia_premium"
+                        && !s.amnezia_premium_key.trim().is_empty()))
+        });
+        if valid && seen.insert(id.clone()) {
+            ids.push(id);
+        }
+    }
+    ids
+}
 
 pub fn mark_daemon_mode() {
     DAEMON_MODE.store(true, std::sync::atomic::Ordering::Release);
@@ -7370,13 +7451,17 @@ fn read_pure_rust_subscription_metadata_with_prepared(
             owned_built.as_slice()
         };
         let visible_count = built.iter().filter(|(_, _, vis)| *vis).count();
-        let effective_node_count =
+        let (effective_node_count, hidden_count, total_count) =
             if !src.enabled && built.is_empty() && !src.cached_nodes.is_empty() {
-                src.cached_nodes.len()
+                let total = src.cached_nodes.len();
+                (total, 0, total)
             } else {
-                visible_count
+                let total = built.len();
+                (visible_count, total.saturating_sub(visible_count), total)
             };
         obj.insert("nodeCount".into(), json!(effective_node_count));
+        obj.insert("hiddenCount".into(), json!(hidden_count));
+        obj.insert("totalCount".into(), json!(total_count));
         if src.last_updated_unix > 0 {
             obj.insert("updatedAt".into(), json!(src.last_updated_unix));
         }
@@ -7537,7 +7622,8 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
                     .or_insert_with(|| trimmed.to_string());
             }
         }
-        for (tag, ob_val, visible) in all_built.get(&src.id).map(Vec::as_slice).unwrap_or(&[]) {
+        let built_slice = all_built.get(&src.id).map(Vec::as_slice).unwrap_or(&[]);
+        for (tag, ob_val, visible) in built_slice {
             if !*visible {
                 continue;
             }
@@ -7619,7 +7705,17 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
             meta_obj.insert("url".into(), json!(u));
         }
         meta_obj.insert("urls".into(), json!(src.subscription_urls));
-        meta_obj.insert("nodeCount".into(), json!(outbounds_arr.len()));
+        let visible_count = outbounds_arr.len();
+        let (total_count, hidden_count) =
+            if !src.enabled && built_slice.is_empty() && !src.cached_nodes.is_empty() {
+                (visible_count, 0)
+            } else {
+                let total = built_slice.len().max(visible_count);
+                (total, total.saturating_sub(visible_count))
+            };
+        meta_obj.insert("nodeCount".into(), json!(visible_count));
+        meta_obj.insert("hiddenCount".into(), json!(hidden_count));
+        meta_obj.insert("totalCount".into(), json!(total_count));
         if src.last_updated_unix > 0 {
             meta_obj.insert("updatedAt".into(), json!(src.last_updated_unix));
         }
@@ -17962,6 +18058,7 @@ fn clear_uci_rollback_baseline() {
 }
 
 async fn revert_uci_rollback_baseline(state: &Arc<AppState>, core: &Arc<CoreManager>) -> bool {
+    clear_pending_sub_refresh_ids();
     let saved = uci_rollback_slot().lock().ok().and_then(|mut g| g.take());
     if let Some((_token, pre_sections, pre_store)) = saved {
         set_json_sections_snapshot(pre_sections);
@@ -18000,15 +18097,9 @@ pub async fn handle_uci_http_action(
             if let Err(err) = sync_uci_to_rust_store_with_reload(state, core, false).await {
                 return (400, Some(json!({ "success": false, "error": err })));
             }
-            let has_empty_sub = {
+            let refresh_sub_ids = {
                 let d_now = state.data.read().await;
-                d_now.outbound_sources.iter().any(|s| {
-                    s.enabled
-                        && ((s.source_type == "subscription" && !s.subscription_urls.is_empty())
-                            || (s.source_type == "amnezia_premium"
-                                && !s.amnezia_premium_key.trim().is_empty()))
-                        && s.cached_nodes.is_empty()
-                })
+                collect_subscription_refresh_ids(&d_now, drain_pending_sub_refresh_ids())
             };
             drop(guard);
             PENDING_CORE_RELOAD.store(false, std::sync::atomic::Ordering::Release);
@@ -18022,11 +18113,13 @@ pub async fn handle_uci_http_action(
                     Ok(Ok(())) => {
                         let d_now = state.data.read().await.clone();
                         sync_section_cache(&d_now);
-                        if has_empty_sub {
+                        if !refresh_sub_ids.is_empty() {
                             let core_clone = Arc::clone(core);
                             tokio::spawn(async move {
                                 if !core_clone.is_manually_stopped() {
-                                    let _ = core_clone.refresh_all_subscriptions().await;
+                                    for sid in refresh_sub_ids {
+                                        let _ = core_clone.refresh_subscription_source(&sid).await;
+                                    }
                                 }
                             });
                         }
@@ -18462,11 +18555,18 @@ async fn sync_uci_to_rust_store_inner(
         );
         let prev_update_channel =
             crate::updater::normalize_update_channel(&candidate.settings.component_update_channel);
+        let prev_subs: std::collections::HashMap<String, crate::store::OutboundSource> = candidate
+            .outbound_sources
+            .iter()
+            .filter(|s| s.source_type == "subscription")
+            .map(|s| (s.id.clone(), s.clone()))
+            .collect();
         let imported = candidate.import_from_json_sections(&snapshot);
         apply_entware_dns_from_json_sections(&snapshot, &mut candidate);
         drop(snapshot);
         crate::keenetic_policy::apply_cached(&mut candidate, &state.path);
         if imported > 0 {
+            let changed_sub_ids = collect_changed_subscription_ids(&prev_subs, &candidate);
             let unchanged = current_val
                 .as_ref()
                 .zip(serde_json::to_value(&candidate).ok())
@@ -18477,14 +18577,9 @@ async fn sync_uci_to_rust_store_inner(
                     && PENDING_CORE_RELOAD.swap(false, std::sync::atomic::Ordering::AcqRel)
                     && !core.is_manually_stopped()
                 {
-                    let has_empty_sub = candidate.outbound_sources.iter().any(|s| {
-                        s.enabled
-                            && ((s.source_type == "subscription"
-                                && !s.subscription_urls.is_empty())
-                                || (s.source_type == "amnezia_premium"
-                                    && !s.amnezia_premium_key.trim().is_empty()))
-                            && s.cached_nodes.is_empty()
-                    });
+                    let mut extra = drain_pending_sub_refresh_ids();
+                    extra.extend(changed_sub_ids);
+                    let refresh_sub_ids = collect_subscription_refresh_ids(&candidate, extra);
                     let core_clone = Arc::clone(core);
                     tokio::spawn(async move {
                         if !core_clone.is_manually_stopped()
@@ -18492,8 +18587,10 @@ async fn sync_uci_to_rust_store_inner(
                         {
                             eprintln!("[tachyon] apply_or_reload after uci sync failed: {e:#}");
                         }
-                        if has_empty_sub && !core_clone.is_manually_stopped() {
-                            let _ = core_clone.refresh_all_subscriptions().await;
+                        if !refresh_sub_ids.is_empty() && !core_clone.is_manually_stopped() {
+                            for sid in refresh_sub_ids {
+                                let _ = core_clone.refresh_subscription_source(&sid).await;
+                            }
                         }
                     });
                 }
@@ -18507,13 +18604,6 @@ async fn sync_uci_to_rust_store_inner(
             };
             #[cfg(not(feature = "tg-bot"))]
             let tg_changed = false;
-            let has_empty_sub = candidate.outbound_sources.iter().any(|s| {
-                s.enabled
-                    && ((s.source_type == "subscription" && !s.subscription_urls.is_empty())
-                        || (s.source_type == "amnezia_premium"
-                            && !s.amnezia_premium_key.trim().is_empty()))
-                    && s.cached_nodes.is_empty()
-            });
             if let Err(e) = transaction::commit_transaction(state, candidate.clone()).await {
                 let msg = format!("{e:#}");
                 if log_on_err {
@@ -18600,6 +18690,9 @@ async fn sync_uci_to_rust_store_inner(
             let _ = tg_changed;
             if trigger_reload {
                 PENDING_CORE_RELOAD.store(false, std::sync::atomic::Ordering::Release);
+                let mut extra = drain_pending_sub_refresh_ids();
+                extra.extend(changed_sub_ids);
+                let refresh_sub_ids = collect_subscription_refresh_ids(&candidate, extra);
                 if !core.is_manually_stopped() {
                     let core_clone = Arc::clone(core);
                     tokio::spawn(async move {
@@ -18608,12 +18701,15 @@ async fn sync_uci_to_rust_store_inner(
                         {
                             eprintln!("[tachyon] apply_or_reload after uci sync failed: {e:#}");
                         }
-                        if has_empty_sub && !core_clone.is_manually_stopped() {
-                            let _ = core_clone.refresh_all_subscriptions().await;
+                        if !refresh_sub_ids.is_empty() && !core_clone.is_manually_stopped() {
+                            for sid in refresh_sub_ids {
+                                let _ = core_clone.refresh_subscription_source(&sid).await;
+                            }
                         }
                     });
                 }
             } else {
+                queue_pending_sub_refresh_ids(&changed_sub_ids);
                 PENDING_CORE_RELOAD.store(true, std::sync::atomic::Ordering::Release);
             }
         }
@@ -27889,6 +27985,124 @@ config service 'home_ddns'
             Some("85.140.10.20".to_string())
         );
         assert_eq!(parse_cloudflare_trace_ip("ip=10.121.160.41\n"), None);
+    }
+
+    #[test]
+    fn test_subscription_metadata_reports_hidden_and_total_counts_for_urltest_groups() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            outbound_source_refs: vec!["sub_ut".to_string()],
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "sub_ut".to_string(),
+            enabled: true,
+            name: "GroupSub".to_string(),
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.com/sub".to_string()],
+            include_urltest_groups: true,
+            hide_urltest_group_outbounds: true,
+            cached_nodes: vec![
+                crate::store::ParsedProxyNode {
+                    tag: "Auto".to_string(),
+                    protocol: "urltest".to_string(),
+                    raw_uri: "json:urltest".to_string(),
+                    outbound_json: json!({
+                        "type": "urltest",
+                        "tag": "Auto",
+                        "outbounds": ["DE-1", "NL-2"]
+                    }),
+                    ..Default::default()
+                },
+                crate::store::ParsedProxyNode {
+                    tag: "DE-1".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "de1.example.com".to_string(),
+                    server_port: 443,
+                    raw_uri: "json:hidden".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "DE-1",
+                        "server": "de1.example.com",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-4111-8111-111111111111"
+                    }),
+                    ..Default::default()
+                },
+                crate::store::ParsedProxyNode {
+                    tag: "NL-2".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "nl2.example.com".to_string(),
+                    server_port: 443,
+                    raw_uri: "json:hidden".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "NL-2",
+                        "server": "nl2.example.com",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-4111-8111-111111111112"
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+
+        let meta_hidden = read_pure_rust_subscription_metadata(&store, "Main");
+        let arr_hidden = meta_hidden.as_array().expect("metadata array");
+        assert_eq!(arr_hidden[0]["nodeCount"], json!(1));
+        assert_eq!(arr_hidden[0]["hiddenCount"], json!(2));
+        assert_eq!(arr_hidden[0]["totalCount"], json!(3));
+
+        store
+            .outbound_sources
+            .iter_mut()
+            .find(|s| s.id == "sub_ut")
+            .expect("sub_ut source")
+            .hide_urltest_group_outbounds = false;
+        let meta_shown = read_pure_rust_subscription_metadata(&store, "Main");
+        let arr_shown = meta_shown.as_array().expect("metadata array");
+        assert_eq!(arr_shown[0]["nodeCount"], json!(3));
+        assert_eq!(arr_shown[0]["hiddenCount"], json!(0));
+        assert_eq!(arr_shown[0]["totalCount"], json!(3));
+    }
+
+    #[test]
+    fn test_collect_changed_subscription_ids_queues_non_empty_cached_sub_on_ua_change() {
+        let prev_src = crate::store::OutboundSource {
+            id: "sub_cached".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.com/sub".to_string()],
+            auto_user_agent: true,
+            sub_preferred_user_agent: "Happ/4.6.2".to_string(),
+            cached_nodes: vec![crate::store::ParsedProxyNode {
+                tag: "node-1".to_string(),
+                protocol: "vless".to_string(),
+                server: "1.example.com".to_string(),
+                server_port: 443,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut prev_subs = std::collections::HashMap::new();
+        prev_subs.insert(prev_src.id.clone(), prev_src.clone());
+
+        let mut next_src = prev_src;
+        next_src.auto_user_agent = false;
+        next_src.user_agent = "tachyon-core/2.0".to_string();
+        next_src.sub_preferred_user_agent.clear();
+
+        let mut candidate = crate::store::RouterStoreData::default();
+        candidate.outbound_sources.push(next_src);
+
+        let changed = collect_changed_subscription_ids(&prev_subs, &candidate);
+        assert_eq!(changed, vec!["sub_cached".to_string()]);
+        let refresh_ids = collect_subscription_refresh_ids(&candidate, changed);
+        assert_eq!(refresh_ids, vec!["sub_cached".to_string()]);
     }
 }
 

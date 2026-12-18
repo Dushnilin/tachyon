@@ -5101,16 +5101,26 @@ impl CoreManager {
         .any(|prefix| lower.starts_with(prefix))
     }
 
+    pub(crate) const SUBSCRIPTION_UA_COMPAT_SINGBOX: &str =
+        "tachyon-core/2.0 (compatible; sing-box 1.14.3)";
+
     pub(crate) fn normalize_subscription_user_agent(raw: &str) -> String {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
             return String::new();
         }
         match trimmed.to_ascii_lowercase().as_str() {
-            "tachyon-core" | "tachyon" | "sing-box" | "singbox" => "tachyon-core/2.0".to_string(),
+            "tachyon-core" | "tachyon" | "tachyon-core/2.0" | "sing-box" | "singbox" => {
+                Self::SUBSCRIPTION_UA_COMPAT_SINGBOX.to_string()
+            }
             "happ" => "Happ/4.6.2".to_string(),
             "v2rayng" => "v2rayNG/2.3.15".to_string(),
             "v2rayn" => "v2rayN/7.12".to_string(),
+            "v2raytun" => "v2RayTun/5.18.0".to_string(),
+            "incy" => "Incy/1.4.0".to_string(),
+            "nekobox" => "NekoBox/1.3.9".to_string(),
+            "karing" => "Karing/1.2.0".to_string(),
+            "husi" => "Husi/1.0.0".to_string(),
             "mihomo" | "clash" | "clash-meta" | "clash.meta" => "Mihomo/1.19.16".to_string(),
             "flclash" => "FlClash/v0.8.72".to_string(),
             "hiddify" | "hiddifynext" => "HiddifyNext/2.5.7".to_string(),
@@ -5235,7 +5245,7 @@ impl CoreManager {
         let ua = user_agent
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("tachyon-core/2.0");
+            .unwrap_or(Self::SUBSCRIPTION_UA_COMPAT_SINGBOX);
         let build_base_args = |inc_hdr: bool, use_compressed: bool| -> Vec<String> {
             let mut a = Vec::with_capacity(18 + extra_headers.len() * 2);
             if inc_hdr {
@@ -5458,7 +5468,7 @@ impl CoreManager {
         let ua = user_agent
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("tachyon-core/2.0");
+            .unwrap_or(Self::SUBSCRIPTION_UA_COMPAT_SINGBOX);
 
         let is_ip_or_local = parse_http_url_host_port(trimmed_url).is_some_and(|(host, _)| {
             host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok()
@@ -8192,10 +8202,14 @@ impl CoreManager {
                             parse_issues = parse_issues.saturating_add(stubs);
                             had_successful_entry = true;
                             merge_sub_source_metadata(&mut fresh_meta, &core_meta);
-                            if !ua_used.is_empty() && ua_used != "inline" {
-                                final_src.sub_preferred_user_agent = ua_used;
-                            } else if let Some(ref explicit) = ua_opt {
-                                final_src.sub_preferred_user_agent = explicit.clone();
+                            if src.auto_user_agent {
+                                if !ua_used.is_empty() && ua_used != "inline" {
+                                    final_src.sub_preferred_user_agent = ua_used;
+                                } else if let Some(ref explicit) = ua_opt {
+                                    final_src.sub_preferred_user_agent = explicit.clone();
+                                }
+                            } else {
+                                final_src.sub_preferred_user_agent.clear();
                             }
                             skipped_count += stubs;
                             skipped_count += Self::append_deduped_subscription_nodes_with_stats(
@@ -18594,12 +18608,52 @@ mod core_mgr_tests {
 
         assert_eq!(CoreManager::normalize_subscription_user_agent("auto"), "");
         assert_eq!(
+            CoreManager::normalize_subscription_user_agent("tachyon-core"),
+            CoreManager::SUBSCRIPTION_UA_COMPAT_SINGBOX
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("tachyon-core/2.0"),
+            CoreManager::SUBSCRIPTION_UA_COMPAT_SINGBOX
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("sing-box"),
+            CoreManager::SUBSCRIPTION_UA_COMPAT_SINGBOX
+        );
+        assert_eq!(
             CoreManager::normalize_subscription_user_agent("happ"),
             "Happ/4.6.2"
         );
         assert_eq!(
             CoreManager::normalize_subscription_user_agent("v2rayng"),
             "v2rayNG/2.3.15"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("v2raytun"),
+            "v2RayTun/5.18.0"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("incy"),
+            "Incy/1.4.0"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("nekobox"),
+            "NekoBox/1.3.9"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("karing"),
+            "Karing/1.2.0"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("husi"),
+            "Husi/1.0.0"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("v2RayTun/4.1.0"),
+            "v2RayTun/4.1.0"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("NekoBox/1.2.3"),
+            "NekoBox/1.2.3"
         );
         assert!(CoreManager::is_remote_or_wrapper_sub_entry(
             "happ://add/https://example.com/sub"
@@ -20628,6 +20682,17 @@ mod core_mgr_tests {
         assert_eq!(
             CoreManager::resolve_subscription_user_agent(&auto_fresh),
             None
+        );
+
+        let explicit_compat = crate::store::OutboundSource {
+            auto_user_agent: false,
+            user_agent: "tachyon-core/2.0".to_string(),
+            sub_preferred_user_agent: "Happ/4.6.2".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_user_agent(&explicit_compat).as_deref(),
+            Some(CoreManager::SUBSCRIPTION_UA_COMPAT_SINGBOX)
         );
     }
 

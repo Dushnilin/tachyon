@@ -531,6 +531,9 @@ export namespace Tachyon {
     sourceIndex?: number;
     sourceSection?: string;
     sourceId?: string;
+    nodeCount?: number;
+    hiddenCount?: number;
+    totalCount?: number;
     hidden?: boolean;
     guardStatus?: string;
     guardReason?: string;

@@ -12447,6 +12447,21 @@ fn compact_dedup_json(val: Option<&Value>) -> String {
     }
 }
 
+fn canonical_dedup_headers(val: Option<&Value>) -> String {
+    let Some(Value::Object(map)) = val else {
+        return compact_dedup_json(val);
+    };
+    if map.is_empty() {
+        return String::new();
+    }
+    let mut pairs: Vec<(String, String)> = map
+        .iter()
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), compact_dedup_json(Some(v))))
+        .collect();
+    pairs.sort();
+    serde_json::to_string(&pairs).unwrap_or_default()
+}
+
 fn canonical_wireguard_outbound_dedup_key(node: &ParsedProxyNode) -> String {
     let mut normalized = node.outbound_json.clone();
     if let Some(map) = normalized.as_object_mut() {
@@ -12509,6 +12524,23 @@ fn outbound_dedup_key(node: &ParsedProxyNode) -> String {
         .and_then(|r| r.get("support_x25519mlkem768"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let spider_x = tls
+        .and_then(|t| t.get("reality"))
+        .and_then(|r| r.get("spider_x"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let ech = tls.and_then(|t| t.get("ech"));
+    let ech_enabled = ech
+        .and_then(|e| e.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let ech_config = compact_dedup_json(ech.and_then(|e| e.get("config")));
+    let ech_config_path = ech
+        .and_then(|e| e.get("config_path"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let alpn = compact_dedup_json(tls.and_then(|t| t.get("alpn")));
     let utls_fp = tls
         .and_then(|t| t.get("utls"))
@@ -12569,6 +12601,32 @@ fn outbound_dedup_key(node: &ParsedProxyNode) -> String {
     let tr_uhm = compact_dedup_json(tr.and_then(|t| t.get("uplink_http_method")));
     let tr_post = compact_dedup_json(tr.and_then(|t| t.get("sc_max_each_post_bytes")));
     let tr_extra = compact_dedup_json(tr.and_then(|t| t.get("extra")));
+    let tr_headers = canonical_dedup_headers(tr.and_then(|t| t.get("headers")));
+
+    let mux = ob.get("multiplex");
+    let mux_enabled = mux
+        .and_then(|m| m.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mux_proto = mux
+        .and_then(|m| m.get("protocol"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let mux_max_conn = compact_dedup_json(mux.and_then(|m| m.get("max_connections")));
+    let mux_min_streams = compact_dedup_json(mux.and_then(|m| m.get("min_streams")));
+    let mux_max_streams = compact_dedup_json(mux.and_then(|m| m.get("max_streams")));
+    let mux_padding = mux
+        .and_then(|m| m.get("padding"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let packet_encoding = ob
+        .get("packet_encoding")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
 
     let flow = ob
         .get("flow")
@@ -12662,7 +12720,7 @@ fn outbound_dedup_key(node: &ParsedProxyNode) -> String {
     .join(",");
 
     format!(
-        "{}|{}|{}|{detour}|{enc}|{tls_enabled}|{sni}|{pbk}|{sid}|{pq_reality}|{alpn}|{utls_fp}|{tls_insecure}|{cert_sha}|{tls_frag}|{tr_type}|{tr_path}|{tr_host}|{tr_mode}|{tr_svc}|{tr_xpad}|{tr_spl}|{tr_uhm}|{tr_post}|{tr_extra}|{flow}|{user}|{cred}|{method}|{plugin}|{plugin_opts}|{sec}|{aid}|{cc}|{urm}|{ver}|{srv_ports}|{obfs}|{finalmask}|{frag}|{wg_priv}|{wg_pub}|{wg_psk}|{wg_addr}|{wg_peers}|{awg_params}",
+        "{}|{}|{}|{detour}|{enc}|{tls_enabled}|{sni}|{pbk}|{sid}|{pq_reality}|{spider_x}|{ech_enabled}|{ech_config}|{ech_config_path}|{alpn}|{utls_fp}|{tls_insecure}|{cert_sha}|{tls_frag}|{tr_type}|{tr_path}|{tr_host}|{tr_mode}|{tr_svc}|{tr_xpad}|{tr_spl}|{tr_uhm}|{tr_post}|{tr_extra}|{tr_headers}|{mux_enabled}|{mux_proto}|{mux_max_conn}|{mux_min_streams}|{mux_max_streams}|{mux_padding}|{packet_encoding}|{flow}|{user}|{cred}|{method}|{plugin}|{plugin_opts}|{sec}|{aid}|{cc}|{urm}|{ver}|{srv_ports}|{obfs}|{finalmask}|{frag}|{wg_priv}|{wg_pub}|{wg_psk}|{wg_addr}|{wg_peers}|{awg_params}",
         node.protocol.to_ascii_lowercase(),
         host,
         node.server_port
@@ -46756,6 +46814,158 @@ proxies:
             relay_a.outbound_json.clone(),
         );
         assert_eq!(outbound_dedup_key(&relay_a), outbound_dedup_key(&exact_dup));
+    }
+
+    #[test]
+    fn test_outbound_dedup_key_distinguishes_spider_x_headers_multiplex_packet_encoding_and_ech() {
+        let mk_node = |tag: &str, ob: Value| ParsedProxyNode {
+            tag: tag.to_string(),
+            protocol: "vless".to_string(),
+            server: "edge.example.net".to_string(),
+            server_port: 443,
+            outbound_json: ob,
+            ..Default::default()
+        };
+
+        // 1) tls.reality.spider_x
+        let sp_a = mk_node(
+            "sp-a",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "sni.example.com", "reality": { "enabled": true, "public_key": "pk", "short_id": "01", "spider_x": "/a" } }
+            }),
+        );
+        let sp_b = mk_node(
+            "sp-b",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "sni.example.com", "reality": { "enabled": true, "public_key": "pk", "short_id": "01", "spider_x": "/b" } }
+            }),
+        );
+        assert_ne!(outbound_dedup_key(&sp_a), outbound_dedup_key(&sp_b));
+
+        // 2) transport.headers (distinct values diverge, reordered keys match)
+        let hdr_a = mk_node(
+            "hdr-a",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "transport": { "type": "xhttp", "path": "/x", "headers": { "X-Alpha": "1", "X-Beta": "2" } }
+            }),
+        );
+        let hdr_a_reordered = mk_node(
+            "hdr-a2",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "transport": { "type": "xhttp", "path": "/x", "headers": { "x-beta": "2", "x-alpha": "1" } }
+            }),
+        );
+        let hdr_b = mk_node(
+            "hdr-b",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "transport": { "type": "xhttp", "path": "/x", "headers": { "X-Alpha": "1", "X-Beta": "3" } }
+            }),
+        );
+        assert_eq!(
+            outbound_dedup_key(&hdr_a),
+            outbound_dedup_key(&hdr_a_reordered)
+        );
+        assert_ne!(outbound_dedup_key(&hdr_a), outbound_dedup_key(&hdr_b));
+
+        // 3) multiplex (enabled, protocol, max_connections, min_streams, max_streams, padding)
+        let mux_a = mk_node(
+            "mux-a",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "multiplex": { "enabled": true, "protocol": "h2mux", "max_connections": 4, "min_streams": 4, "max_streams": 0, "padding": true }
+            }),
+        );
+        let mux_b = mk_node(
+            "mux-b",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "multiplex": { "enabled": true, "protocol": "smux", "max_connections": 4, "min_streams": 4, "max_streams": 0, "padding": true }
+            }),
+        );
+        let mux_c = mk_node(
+            "mux-c",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "multiplex": { "enabled": true, "protocol": "h2mux", "max_connections": 8, "min_streams": 2, "max_streams": 16, "padding": false }
+            }),
+        );
+        assert_ne!(outbound_dedup_key(&mux_a), outbound_dedup_key(&mux_b));
+        assert_ne!(outbound_dedup_key(&mux_a), outbound_dedup_key(&mux_c));
+
+        // 4) packet_encoding
+        let pkt_a = mk_node(
+            "pkt-a",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "packet_encoding": "xudp"
+            }),
+        );
+        let pkt_b = mk_node(
+            "pkt-b",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "packet_encoding": "packetaddr"
+            }),
+        );
+        assert_ne!(outbound_dedup_key(&pkt_a), outbound_dedup_key(&pkt_b));
+
+        // 5) tls.ech (enabled, config, config_path)
+        let ech_a = mk_node(
+            "ech-a",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "ech": { "enabled": true, "config": ["cfg1"], "config_path": "" } }
+            }),
+        );
+        let ech_b = mk_node(
+            "ech-b",
+            json!({
+                "type": "vless",
+                "server": "edge.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "ech": { "enabled": true, "config": ["cfg2"], "config_path": "/etc/ech.pem" } }
+            }),
+        );
+        assert_ne!(outbound_dedup_key(&ech_a), outbound_dedup_key(&ech_b));
     }
 }
 

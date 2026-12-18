@@ -1105,6 +1105,21 @@ function renderSubscriptionMetadata(
                       `${options.groupCount}`,
                     )
                   : '',
+                typeof metadata?.hiddenCount === 'number' &&
+                metadata.hiddenCount > 0
+                  ? E(
+                      'span',
+                      {
+                        class: 'tachyon_dashboard-page__source-group__count',
+                        title: isRu
+                          ? `Скрыто узлов в urltest-группах: ${metadata.hiddenCount} (всего: ${metadata.totalCount ?? (options?.groupCount ?? 0) + metadata.hiddenCount})`
+                          : `Hidden nodes inside URLTest groups: ${metadata.hiddenCount} (total: ${metadata.totalCount ?? (options?.groupCount ?? 0) + metadata.hiddenCount})`,
+                      },
+                      isRu
+                        ? `+${metadata.hiddenCount} скрыто`
+                        : `+${metadata.hiddenCount} hidden`,
+                    )
+                  : '',
                 isGroupCollapsed && options?.selectedOutbound
                   ? E(
                       'span',

@@ -2295,4 +2295,52 @@ describe('renderSections', () => {
         .filter((b: any) => b['data-action'] === 'temp-override'),
     ).toHaveLength(0);
   });
+
+  it('shows hiddenCount badge on subscription header when urltest member nodes are hidden', () => {
+    const el = renderSections({
+      loading: false,
+      failed: false,
+      section: {
+        code: 'Main',
+        sectionName: 'Main',
+        displayName: 'Main',
+        withTagSelect: true,
+        subscriptionSourceCount: 1,
+        subscriptionMetadata: [
+          {
+            title: 'Grouped Sub',
+            sourceIndex: 1,
+            sourceSection: 'Main-subscription-1',
+            sourceId: 'sub_ut',
+            nodeCount: 1,
+            hiddenCount: 4,
+            totalCount: 5,
+          },
+        ],
+        outbounds: [
+          {
+            code: 'Auto',
+            displayName: 'Auto',
+            type: 'urltest',
+            sourceGroup: 'sub:1',
+            sourceId: 'sub_ut',
+          },
+        ],
+      } as any,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+    });
+
+    const header = el.querySelector(
+      '.tachyon_dashboard-page__subscription-meta',
+    ) as HTMLElement | null;
+    expect(header).not.toBeNull();
+    expect(header?.textContent).toContain('+4 hidden');
+  });
 });

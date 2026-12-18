@@ -2168,11 +2168,20 @@ async fn dispatch_api(
                     if src.cached_nodes.is_empty() {
                         inline_links_to_parse.push((src_idx, src.proxy_links.clone()));
                     }
-                } else if src.source_type == "subscription"
-                    && !src.subscription_urls.is_empty()
-                    && src.cached_nodes.is_empty()
-                {
-                    subs_to_refresh.push(src.id.clone());
+                } else if src.source_type == "subscription" {
+                    let prev_opt = prev_sources.get(&src.id);
+                    let fetch_changed = prev_opt.is_some_and(|prev| {
+                        crate::store::subscription_fetch_settings_changed(prev, src)
+                    });
+                    if !src.auto_user_agent || fetch_changed {
+                        src.sub_preferred_user_agent.clear();
+                    }
+                    if src.enabled
+                        && !src.subscription_urls.is_empty()
+                        && (src.cached_nodes.is_empty() || fetch_changed)
+                    {
+                        subs_to_refresh.push(src.id.clone());
+                    }
                 }
             }
             for (src_idx, links) in inline_links_to_parse {
@@ -2559,10 +2568,13 @@ async fn dispatch_api(
                     }
                 }
             }
-            let is_sub = src.source_type == "subscription" && src.cached_nodes.is_empty();
-            if !is_sub {
-                src.last_updated_unix = unix_now_secs();
+            if src.source_type == "subscription" && !src.auto_user_agent {
+                src.sub_preferred_user_agent.clear();
             }
+            let mut sub_needs_refresh = src.enabled
+                && src.source_type == "subscription"
+                && !src.subscription_urls.is_empty()
+                && src.cached_nodes.is_empty();
             let src_id = src.id.clone();
             let mut candidate = state.data.read().await.clone();
             let mut amnezia_needs_sync = false;
@@ -2586,9 +2598,21 @@ async fn dispatch_api(
                     amnezia_needs_sync = !src.amnezia_premium_key.trim().is_empty()
                         && (cfg_changed
                             || (src.cached_nodes.is_empty() && existing.cached_nodes.is_empty()));
+                } else if src.source_type == "subscription" {
+                    let fetch_changed =
+                        crate::store::subscription_fetch_settings_changed(existing, &src);
+                    if fetch_changed || !src.auto_user_agent {
+                        src.sub_preferred_user_agent.clear();
+                    }
+                    if src.enabled && !src.subscription_urls.is_empty() && fetch_changed {
+                        sub_needs_refresh = true;
+                    }
                 }
                 if src.cached_nodes.is_empty() && !existing.cached_nodes.is_empty() {
                     src.cached_nodes = existing.cached_nodes.clone();
+                }
+                if !sub_needs_refresh && !amnezia_needs_sync {
+                    src.last_updated_unix = unix_now_secs();
                 }
                 *existing = src;
             } else {
@@ -2597,11 +2621,14 @@ async fn dispatch_api(
                     amnezia_needs_sync =
                         !src.amnezia_premium_key.trim().is_empty() && src.cached_nodes.is_empty();
                 }
+                if !sub_needs_refresh && !amnezia_needs_sync {
+                    src.last_updated_unix = unix_now_secs();
+                }
                 candidate.outbound_sources.push(src);
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
-                    if is_sub || amnezia_needs_sync {
+                    if sub_needs_refresh || amnezia_needs_sync {
                         let _ = core.refresh_subscription_source(&src_id).await;
                     }
                     let _ = core.apply_or_reload().await;

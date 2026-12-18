@@ -4241,6 +4241,33 @@ pub struct OutboundSource {
     pub amnezia_premium_meta: Option<Box<AmneziaPremiumMeta>>,
 }
 
+pub(crate) fn subscription_fetch_settings_changed(
+    prev: &OutboundSource,
+    cur: &OutboundSource,
+) -> bool {
+    fn norm_urls(src: &OutboundSource) -> impl Iterator<Item = &str> {
+        src.subscription_urls
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    }
+    norm_urls(prev).ne(norm_urls(cur))
+        || prev.subscription_insecure != cur.subscription_insecure
+        || prev.download_via_proxy_enabled != cur.download_via_proxy_enabled
+        || prev.download_via_proxy_section.trim() != cur.download_via_proxy_section.trim()
+        || prev.auto_user_agent != cur.auto_user_agent
+        || prev.user_agent.trim() != cur.user_agent.trim()
+        || prev.auto_hwid != cur.auto_hwid
+        || prev.hwid.trim() != cur.hwid.trim()
+        || prev.custom_device_headers != cur.custom_device_headers
+        || prev.device_os.trim() != cur.device_os.trim()
+        || prev.ver_os.trim() != cur.ver_os.trim()
+        || prev.device_model.trim() != cur.device_model.trim()
+        || prev.device_locale.trim() != cur.device_locale.trim()
+        || prev.app_version.trim() != cur.app_version.trim()
+        || prev.accept_language.trim() != cur.accept_language.trim()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PriorityLevelConfig {
     #[serde(default)]
@@ -9472,6 +9499,7 @@ impl RouterStoreData {
                                 .collect();
                             prev_urls.sort_unstable();
                             cur_urls.sort_unstable();
+                            let fetch_changed = subscription_fetch_settings_changed(prev, &src);
                             if prev_urls == cur_urls {
                                 src.cached_nodes = prev.cached_nodes.clone();
                                 src.sub_title = decode_sub_header_value(&prev.sub_title);
@@ -9487,11 +9515,18 @@ impl RouterStoreData {
                                 src.sub_guard_reason = prev.sub_guard_reason.clone();
                                 src.sub_impacted_sections = prev.sub_impacted_sections.clone();
                                 src.last_updated_unix = prev.last_updated_unix;
-                                if src.sub_preferred_user_agent.is_empty() {
+                                if fetch_changed || !src.auto_user_agent {
+                                    src.sub_preferred_user_agent.clear();
+                                } else if src.sub_preferred_user_agent.is_empty() {
                                     src.sub_preferred_user_agent =
                                         prev.sub_preferred_user_agent.clone();
                                 }
+                            } else if fetch_changed || !src.auto_user_agent {
+                                src.sub_preferred_user_agent.clear();
                             }
+                        }
+                        if !src.auto_user_agent {
+                            src.sub_preferred_user_agent.clear();
                         }
                         if src.cached_nodes.is_empty() {
                             load_cached_subscription_nodes_from(&mut src, sub_cache_dir);
@@ -23315,5 +23350,90 @@ config outbound_source 'awg_v6'
         assert_eq!(meta.locations.len(), 1);
         assert_eq!(meta.locations[0].country_code, "DE");
         assert_eq!(meta.locations[0].protocols, vec!["awg", "xray"]);
+    }
+
+    #[test]
+    fn test_subscription_fetch_settings_change_clears_preferred_user_agent_and_keeps_cache() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources.push(OutboundSource {
+            id: "sub_1".to_string(),
+            enabled: true,
+            name: "Sub 1".to_string(),
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.com/sub".to_string()],
+            auto_user_agent: true,
+            user_agent: String::new(),
+            auto_hwid: true,
+            hwid: String::new(),
+            sub_preferred_user_agent: "Happ/4.6.2".to_string(),
+            cached_nodes: vec![ParsedProxyNode {
+                tag: "node-1".to_string(),
+                protocol: "vless".to_string(),
+                server: "1.example.com".to_string(),
+                server_port: 443,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        // 1. Unchanged fetch settings preserve cached_nodes AND sub_preferred_user_agent.
+        let same_sections = sync_store_to_json_sections(&store, None);
+        store.import_from_json_sections(same_sections.as_object().unwrap());
+        let after_same = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_1")
+            .unwrap();
+        assert_eq!(after_same.cached_nodes.len(), 1);
+        assert_eq!(after_same.sub_preferred_user_agent, "Happ/4.6.2");
+
+        // 2. Switching to manual user_agent clears sub_preferred_user_agent while keeping cached_nodes.
+        let mut manual_sections = same_sections.clone();
+        manual_sections["sub_1"]["auto_user_agent"] = json!("0");
+        manual_sections["sub_1"]["user_agent"] = json!("v2rayNG/2.3.15");
+        store.import_from_json_sections(manual_sections.as_object().unwrap());
+        let after_manual = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_1")
+            .unwrap();
+        assert_eq!(after_manual.cached_nodes.len(), 1);
+        assert!(after_manual.sub_preferred_user_agent.is_empty());
+
+        // 3. Switching back to auto_user_agent=true even if a stale preferred UA remained clears it.
+        store.outbound_sources[0].sub_preferred_user_agent = "StaleManual/1.0".to_string();
+        let mut auto_sections = manual_sections.clone();
+        auto_sections["sub_1"]["auto_user_agent"] = json!("1");
+        store.import_from_json_sections(auto_sections.as_object().unwrap());
+        let after_auto = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_1")
+            .unwrap();
+        assert_eq!(after_auto.cached_nodes.len(), 1);
+        assert!(after_auto.sub_preferred_user_agent.is_empty());
+
+        // 4. Changing HWID / device headers / accept_language clears sub_preferred_user_agent.
+        store.outbound_sources[0].sub_preferred_user_agent = "Happ/4.6.2".to_string();
+        let mut hdr_sections = auto_sections.clone();
+        hdr_sections["sub_1"]["accept_language"] = json!("ru-RU");
+        store.import_from_json_sections(hdr_sections.as_object().unwrap());
+        let after_hdr = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_1")
+            .unwrap();
+        assert!(after_hdr.sub_preferred_user_agent.is_empty());
+
+        let base = OutboundSource {
+            subscription_urls: vec!["https://example.com/sub".to_string()],
+            auto_user_agent: true,
+            auto_hwid: true,
+            ..Default::default()
+        };
+        let mut changed = base.clone();
+        changed.device_os = "Android".to_string();
+        assert!(subscription_fetch_settings_changed(&base, &changed));
+        assert!(!subscription_fetch_settings_changed(&base, &base));
     }
 }
