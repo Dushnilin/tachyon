@@ -2116,7 +2116,18 @@ impl From<&crate::store::LiveTelemetry> for DoctorLiveSnapshot {
         group_flaps.truncate(16);
         #[cfg(feature = "monitoring-full")]
         let proxy_fault_present = live.outbound_health.iter().any(|o| {
-            if o.last_err_class == "dns_fail" {
+            let tag = o.tag.trim();
+            if o.last_err_class == "dns_fail"
+                || tag.is_empty()
+                || is_builtin_non_proxy_outbound(tag)
+                || tag.eq_ignore_ascii_case("direct")
+                || tag.eq_ignore_ascii_case("direct-out")
+                || tag.eq_ignore_ascii_case("lo-direct-out")
+                || tag.eq_ignore_ascii_case("lan-direct-out")
+                || o.last_err_detail
+                    .trim()
+                    .eq_ignore_ascii_case("blocked by outbound")
+            {
                 return false;
             }
             let cum_fault = o.dial_fail >= 3 && o.dial_fail > o.dial_ok;
@@ -17932,6 +17943,78 @@ IP address       HW type     Flags       HW address            Mask     Device
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn proxy_fault_present_ignores_non_proxy_outbounds_and_intentional_blocks() {
+        let now = unix_now_secs();
+        let make_entry = |tag: &str, kind: &str, dial_ok: u64, dial_fail: u64, detail: &str| {
+            crate::store::OutboundHealthEntry {
+                tag: tag.to_string(),
+                kind: kind.to_string(),
+                dial_ok,
+                dial_fail,
+                last_err_class: "io_other".to_string(),
+                last_err_detail: detail.to_string(),
+                ..Default::default()
+            }
+        };
+        let make_delta = |fail_delta: u64| crate::store::OutboundDialDelta {
+            prev_ok: 0,
+            prev_fail: fail_delta,
+            dial_ok_delta: 0,
+            dial_fail_delta: fail_delta,
+            updated_at: now - 5,
+        };
+
+        let mut live = crate::store::LiveTelemetry {
+            core_running: true,
+            wan_healthy: true,
+            dns_healthy: true,
+            outbound_health: vec![
+                make_entry("block", "block", 0, 1392, "blocked by outbound"),
+                make_entry("block-out", "block", 0, 42, ""),
+                make_entry("reject", "block", 0, 15, ""),
+                make_entry("dns", "dns", 0, 12, ""),
+                make_entry("dns-out", "dns", 0, 9, ""),
+                make_entry("direct", "direct", 0, 20, ""),
+                make_entry("direct-out", "direct", 0, 18, ""),
+                make_entry("custom-rule-out", "vless", 0, 25, "blocked by outbound"),
+            ],
+            ..Default::default()
+        };
+        for tag in [
+            "block",
+            "block-out",
+            "reject",
+            "dns",
+            "dns-out",
+            "direct",
+            "direct-out",
+            "custom-rule-out",
+        ] {
+            live.outbound_deltas.insert(tag.to_string(), make_delta(10));
+        }
+
+        let snap = DoctorLiveSnapshot::from(&live);
+        assert!(
+            !snap.proxy_fault_present,
+            "service/direct outbounds and intentional blocks must not trigger proxy_fault_present"
+        );
+
+        live.outbound_health.push(make_entry(
+            "vless-main",
+            "vless",
+            0,
+            5,
+            "connection refused",
+        ));
+        let snap_with_proxy_fault = DoctorLiveSnapshot::from(&live);
+        assert!(
+            snap_with_proxy_fault.proxy_fault_present,
+            "real proxy outbound failure must still trigger proxy_fault_present"
+        );
     }
 
     #[test]

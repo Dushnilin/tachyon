@@ -3067,6 +3067,29 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
         ],
       );
     }
+    if (protocol === 'tailscale') {
+      return E(
+        'div',
+        {
+          class: 'alert-message notice',
+          style: 'margin: 1rem 0; text-align: left;',
+        },
+        [
+          E(
+            'strong',
+            {},
+            _('Client URI and QR export are not used for Tailscale'),
+          ),
+          E(
+            'div',
+            { style: 'margin-top: 0.5rem;' },
+            _(
+              'Tailscale devices connect through the Tailscale app by signing in to the same account (tailnet), so a share link or QR code is not needed.',
+            ),
+          ),
+        ],
+      );
+    }
     return E(
       'div',
       {

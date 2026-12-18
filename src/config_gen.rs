@@ -19136,9 +19136,7 @@ fn compile_core_config_with_rt_dir(
     };
 
     // Protocol sniff + DNS hijack rule first
-    rules.push(json!({
-        "action": "sniff"
-    }));
+    rules.push(build_sniff_route_rule(&store.settings));
     let mut dns_hijack_inbounds: Vec<&'static str> = vec!["dns-in"];
     if has_source_dns {
         dns_hijack_inbounds.push("source-dns-in");
@@ -20788,6 +20786,7 @@ fn compile_core_config_with_rt_dir(
         Vec<String>,
         Vec<String>,
         Option<String>,
+        usize,
     ) {
         let (lan_iface, lan_cidrs) = match lan_override {
             Some((iface, cidrs)) => (iface.to_string(), cidrs.to_vec()),
@@ -21148,6 +21147,7 @@ fn compile_core_config_with_rt_dir(
             }));
         }
         combined_server_pre_rules.extend(server_mode_rules);
+        let pre_splice_len = combined_server_pre_rules.len();
         if !combined_server_pre_rules.is_empty() {
             rules.splice(
                 eff_ts_route_insert_idx..eff_ts_route_insert_idx,
@@ -21184,6 +21184,7 @@ fn compile_core_config_with_rt_dir(
                             .cloned()
                     })
             });
+        let has_diag_proxy = diag_proxy_outbound.is_some();
         if let Some(diag_out) = diag_proxy_outbound {
             let diag_proxy_port = allocate_loopback_port(4536, used_ports);
             inbounds.push(json!({
@@ -21203,6 +21204,7 @@ fn compile_core_config_with_rt_dir(
         let lists_proxy_outbound =
             resolve_lists_download_outbound_tag(store, section_outbound_tags, section_order_ids)
                 .map(str::to_string);
+        let has_lists_proxy = lists_proxy_outbound.is_some();
         if let Some(ref detour_tag) = lists_proxy_outbound {
             let lists_proxy_port = allocate_loopback_port(4535, used_ports);
             inbounds.push(json!({
@@ -21219,6 +21221,10 @@ fn compile_core_config_with_rt_dir(
                 }),
             );
         }
+        let vpn_resolve_insert_idx = eff_ts_route_insert_idx
+            + pre_splice_len
+            + usize::from(has_diag_proxy)
+            + usize::from(has_lists_proxy);
 
         if effective_routing_strategy(store).eq_ignore_ascii_case("full_tunnel") {
             let def_sec_owned = effective_default_tunnel_section(store);
@@ -21342,6 +21348,7 @@ fn compile_core_config_with_rt_dir(
             isolated_server_inbounds,
             lan_accessible_inbounds,
             lists_proxy_outbound,
+            vpn_resolve_insert_idx,
         )
     }
 
@@ -21352,6 +21359,7 @@ fn compile_core_config_with_rt_dir(
         isolated_server_inbounds,
         lan_accessible_inbounds,
         lists_proxy_outbound,
+        vpn_resolve_insert_idx,
     ) = build_server_isolation_and_pre_rules(
         store,
         lan_override,
@@ -21396,6 +21404,7 @@ fn compile_core_config_with_rt_dir(
         seen_rule_sets: &mut HashMap<String, bool>,
         source_tag_map: &HashMap<String, Vec<String>>,
         ts_dns_metas: &[TailscaleEndpointDnsMeta],
+        vpn_resolve_rules: &mut Vec<Value>,
     ) -> Value {
         #[cfg(not(feature = "server-inbounds"))]
         let _ = emitted_server_tags;
@@ -22465,8 +22474,10 @@ fn compile_core_config_with_rt_dir(
                 outbounds,
                 source_tag_map,
                 section_outbound_tags,
+                ipv6_active,
                 &mut dns_servers_vec,
                 &mut dns_rules_vec,
+                vpn_resolve_rules,
             );
         }
         if store.settings.dns_response_guard
@@ -22614,7 +22625,10 @@ fn compile_core_config_with_rt_dir(
         dns_map.insert("rules".into(), Value::Array(dns_rules_vec));
         dns_map.insert("final".into(), json!("dns-remote"));
         dns_map.insert("strategy".into(), json!(eff_dns_strategy));
-        dns_map.insert("reverse_mapping".into(), json!(true));
+        dns_map.insert(
+            "reverse_mapping".into(),
+            json!(store.settings.dns_reverse_mapping),
+        );
         if store.settings.dns_fastest_ip {
             let tms = store.settings.dns_fastest_ip_timeout_ms.clamp(50, 5000);
             dns_map.insert(
@@ -22653,6 +22667,7 @@ fn compile_core_config_with_rt_dir(
         Value::Object(dns_map)
     }
 
+    let mut vpn_resolve_rules: Vec<Value> = Vec::new();
     let dns_block = build_core_dns_block(
         store,
         adguard_rt_dir_override,
@@ -22676,7 +22691,12 @@ fn compile_core_config_with_rt_dir(
         &mut seen_rule_sets,
         &source_tag_map,
         &ts_dns_metas,
+        &mut vpn_resolve_rules,
     );
+    if !vpn_resolve_rules.is_empty() {
+        let idx = vpn_resolve_insert_idx.min(rules.len());
+        rules.splice(idx..idx, vpn_resolve_rules);
+    }
 
     let clash_api_obj = build_clash_api_object(store, ipv6_active);
 
@@ -23307,7 +23327,7 @@ pub fn compile_safe_minimal_core_config_with_wan6(
             "rules": dns_rules_vec,
             "final": "dns-remote",
             "strategy": if ipv6_active { "prefer_ipv4" } else { "ipv4_only" },
-            "reverse_mapping": true
+            "reverse_mapping": store.settings.dns_reverse_mapping
         },
         "endpoints": [],
         "inbounds": safe_inbounds,
@@ -23317,7 +23337,7 @@ pub fn compile_safe_minimal_core_config_with_wan6(
         ],
         "route": {
             "rules": [
-                { "action": "sniff" },
+                build_sniff_route_rule(&store.settings),
                 { "inbound": safe_hijack_inbounds, "action": "hijack-dns" }
             ],
             "rule_set": [],
@@ -24454,16 +24474,45 @@ fn resolve_section_dns_servers_ex(
     (result, wan_set, has_explicit)
 }
 
+fn collect_unique_trimmed(items: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn build_sniff_route_rule(settings: &crate::store::GlobalSettings) -> Value {
+    let mut rule = Map::new();
+    rule.insert("action".into(), json!("sniff"));
+    let ips_excluded = collect_unique_trimmed(&settings.sniff_ips_excluded);
+    if !ips_excluded.is_empty() {
+        rule.insert("ips_excluded".into(), json!(ips_excluded));
+    }
+    let domains_excluded = collect_unique_trimmed(&settings.sniff_domains_excluded);
+    if !domains_excluded.is_empty() {
+        rule.insert("domains_excluded".into(), json!(domains_excluded));
+    }
+    Value::Object(rule)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_tunnel_vpn_dns_servers_and_rules(
     store: &RouterStoreData,
     endpoints: &[Value],
     outbounds: &[Value],
     source_tag_map: &HashMap<String, Vec<String>>,
     section_outbound_tags: &HashMap<String, String>,
+    ipv6_active: bool,
     dns_servers_vec: &mut Vec<Value>,
     dns_rules_vec: &mut Vec<Value>,
+    route_rules: &mut Vec<Value>,
 ) {
     let mut tag_domains: HashMap<String, Vec<String>> = HashMap::new();
+    let mut tag_fakeip_domains: HashMap<String, HashSet<String>> = HashMap::new();
     let mut tag_accept_default: HashMap<String, bool> = HashMap::new();
 
     for src in &store.outbound_sources {
@@ -24472,10 +24521,14 @@ fn emit_tunnel_vpn_dns_servers_and_rules(
         };
         for tag in tags {
             let entry = tag_domains.entry(tag.clone()).or_default();
+            let fakeip_entry = tag_fakeip_domains.entry(tag.clone()).or_default();
             for dom in &src.vpn_dns_domains {
                 let clean = dom.trim().trim_start_matches('.').to_ascii_lowercase();
-                if !clean.is_empty() && !entry.iter().any(|d| d == &clean) {
-                    entry.push(clean);
+                if !clean.is_empty() {
+                    if !entry.iter().any(|d| d == &clean) {
+                        entry.push(clean.clone());
+                    }
+                    fakeip_entry.insert(clean);
                 }
             }
             tag_accept_default
@@ -24503,11 +24556,17 @@ fn emit_tunnel_vpn_dns_servers_and_rules(
             }
         }
         for tag in target_tags {
-            let entry = tag_domains.entry(tag).or_default();
+            let entry = tag_domains.entry(tag.clone()).or_default();
+            let fakeip_entry = tag_fakeip_domains.entry(tag).or_default();
             for dom in &sec.dns_domains {
                 let clean = dom.trim().trim_start_matches('.').to_ascii_lowercase();
-                if !clean.is_empty() && !entry.iter().any(|d| d == &clean) {
-                    entry.push(clean);
+                if !clean.is_empty() {
+                    if !entry.iter().any(|d| d == &clean) {
+                        entry.push(clean.clone());
+                    }
+                    if !sec.disable_fakeip {
+                        fakeip_entry.insert(clean);
+                    }
                 }
             }
         }
@@ -24531,6 +24590,32 @@ fn emit_tunnel_vpn_dns_servers_and_rules(
                 "endpoint": ep_tag,
                 "accept_default_resolvers": accept_default
             }));
+        }
+        if store.settings.fakeip_enabled {
+            let fakeip_set = tag_fakeip_domains.get(ep_tag);
+            let fakeip_doms: Vec<String> = doms
+                .iter()
+                .filter(|d| fakeip_set.is_some_and(|set| set.contains(*d)))
+                .cloned()
+                .collect();
+            if !fakeip_doms.is_empty() {
+                dns_rules_vec.push(json!({
+                    "action": "route",
+                    "domain_suffix": fakeip_doms,
+                    "query_type": if ipv6_active {
+                        json!(["A", "AAAA"])
+                    } else {
+                        json!(["A"])
+                    },
+                    "server": "dns-fakeip",
+                    "rewrite_ttl": store.settings.dns_rewrite_ttl
+                }));
+                route_rules.push(json!({
+                    "action": "resolve",
+                    "domain_suffix": fakeip_doms,
+                    "server": dns_tag
+                }));
+            }
         }
         dns_rules_vec.push(json!({
             "action": "route",
@@ -48467,6 +48552,195 @@ Endpoint = 198.51.100.10:51820
                     .as_str()
                     .is_some_and(|s| s.starts_with("dns-ovpn-"))
         }));
+    }
+
+    #[test]
+    fn test_openvpn_internal_domains_fakeip_dns_and_route_resolve_order() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.fakeip_enabled = true;
+        store.outbound_sources.push(OutboundSource {
+            id: "out_ovpn".to_string(),
+            enabled: true,
+            name: "CorpOVPN".to_string(),
+            source_type: "openvpn".to_string(),
+            server: "ovpn.corp.example".to_string(),
+            server_port: 1194,
+            vpn_dns_domains: vec!["corp.example".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "sec_corp".to_string(),
+            enabled: true,
+            label: "Corp".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["out_ovpn".to_string()],
+            user_domains: vec!["corp.example".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile openvpn fakeip");
+        let dns_servers = cfg["dns"]["servers"].as_array().unwrap();
+        let ovpn_dns_tag = dns_servers
+            .iter()
+            .find(|s| s["type"] == "openvpn")
+            .and_then(|s| s["tag"].as_str())
+            .expect("openvpn dns server must be registered")
+            .to_string();
+        assert!(ovpn_dns_tag.starts_with("dns-ovpn-"));
+
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        let idx_fakeip = dns_rules
+            .iter()
+            .position(|r| {
+                r["domain_suffix"] == json!(["corp.example"])
+                    && r["query_type"] == json!(["A"])
+                    && r["server"] == "dns-fakeip"
+            })
+            .expect("dns.rules must route corp.example A queries to dns-fakeip");
+        let idx_ovpn_dns = dns_rules
+            .iter()
+            .position(|r| {
+                r["domain_suffix"] == json!(["corp.example"]) && r["server"] == ovpn_dns_tag
+            })
+            .expect("dns.rules must keep fallback route for corp.example to dns-ovpn-*");
+        assert!(idx_fakeip < idx_ovpn_dns);
+
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        let idx_hijack = route_rules
+            .iter()
+            .position(|r| r["action"] == "hijack-dns")
+            .expect("hijack-dns rule");
+        let idx_resolve = route_rules
+            .iter()
+            .position(|r| {
+                r["action"] == "resolve"
+                    && r["domain_suffix"] == json!(["corp.example"])
+                    && r["server"] == ovpn_dns_tag
+            })
+            .expect("route.rules must emit resolve rule for corp.example via dns-ovpn-*");
+        let idx_sec_outbound = route_rules
+            .iter()
+            .position(|r| {
+                r["domain_suffix"] == json!(["corp.example"])
+                    && r.get("outbound").and_then(Value::as_str).is_some()
+            })
+            .expect("section outbound rule");
+        assert!(idx_hijack < idx_resolve);
+        assert!(idx_resolve < idx_sec_outbound);
+
+        // When FakeIP is disabled, no dns-fakeip or resolve rule is emitted for corp.example.
+        let mut store_nofake = store.clone();
+        store_nofake.settings.fakeip_enabled = false;
+        let cfg_nofake =
+            compile_core_config_with_wan6(&store_nofake, false).expect("compile no-fakeip");
+        let dns_rules_nofake = cfg_nofake["dns"]["rules"].as_array().unwrap();
+        assert!(!dns_rules_nofake.iter().any(|r| r["server"] == "dns-fakeip"));
+        assert!(dns_rules_nofake.iter().any(|r| {
+            r["domain_suffix"] == json!(["corp.example"]) && r["server"] == ovpn_dns_tag
+        }));
+        let route_rules_nofake = cfg_nofake["route"]["rules"].as_array().unwrap();
+        assert!(!route_rules_nofake.iter().any(|r| {
+            r["action"] == "resolve"
+                && (r["domain_suffix"] == json!(["corp.example"]) || r["server"] == ovpn_dns_tag)
+        }));
+
+        // When a domain comes exclusively from a section with disable_fakeip=true,
+        // do not force dns-fakeip or action=resolve for it.
+        let mut store_sec_nofake = RouterStoreData::factory_defaults();
+        store_sec_nofake.settings.fakeip_enabled = true;
+        store_sec_nofake.outbound_sources.push(OutboundSource {
+            id: "out_ovpn".to_string(),
+            enabled: true,
+            name: "CorpOVPN".to_string(),
+            source_type: "openvpn".to_string(),
+            server: "ovpn.corp.example".to_string(),
+            server_port: 1194,
+            ..Default::default()
+        });
+        store_sec_nofake.sections.push(RoutingSection {
+            id: "sec_corp".to_string(),
+            enabled: true,
+            label: "Corp".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["out_ovpn".to_string()],
+            dns_domains: vec!["only-real.example".to_string()],
+            disable_fakeip: true,
+            ..Default::default()
+        });
+        let cfg_sec_nofake = compile_core_config_with_wan6(&store_sec_nofake, false)
+            .expect("compile disable_fakeip");
+        assert!(
+            !cfg_sec_nofake["dns"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["domain_suffix"] == json!(["only-real.example"])
+                    && r["server"] == "dns-fakeip")
+        );
+        assert!(
+            !cfg_sec_nofake["route"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["action"] == "resolve"
+                    && r["domain_suffix"] == json!(["only-real.example"]))
+        );
+    }
+
+    #[test]
+    fn test_dns_reverse_mapping_and_sniff_exclusions_config_gen() {
+        let mut store = RouterStoreData::factory_defaults();
+        let cfg_default =
+            compile_core_config_with_wan6(&store, false).expect("compile default settings");
+        assert_eq!(cfg_default["dns"]["reverse_mapping"], json!(true));
+        assert_eq!(
+            cfg_default["route"]["rules"][0],
+            json!({ "action": "sniff" })
+        );
+
+        let safe_default = compile_safe_minimal_core_config(&store);
+        assert_eq!(safe_default["dns"]["reverse_mapping"], json!(true));
+        assert_eq!(
+            safe_default["route"]["rules"][0],
+            json!({ "action": "sniff" })
+        );
+
+        store.settings.dns_reverse_mapping = false;
+        store.settings.sniff_ips_excluded = vec![
+            " 203.0.113.10/32 ".to_string(),
+            "".to_string(),
+            "203.0.113.10/32".to_string(),
+        ];
+        store.settings.sniff_domains_excluded = vec![
+            " corp.example ".to_string(),
+            "   ".to_string(),
+            "corp.example".to_string(),
+        ];
+
+        let cfg_custom =
+            compile_core_config_with_wan6(&store, false).expect("compile custom sniff settings");
+        assert_eq!(cfg_custom["dns"]["reverse_mapping"], json!(false));
+        assert_eq!(
+            cfg_custom["route"]["rules"][0],
+            json!({
+                "action": "sniff",
+                "ips_excluded": ["203.0.113.10/32"],
+                "domains_excluded": ["corp.example"]
+            })
+        );
+
+        let safe_custom = compile_safe_minimal_core_config(&store);
+        assert_eq!(safe_custom["dns"]["reverse_mapping"], json!(false));
+        assert_eq!(
+            safe_custom["route"]["rules"][0],
+            json!({
+                "action": "sniff",
+                "ips_excluded": ["203.0.113.10/32"],
+                "domains_excluded": ["corp.example"]
+            })
+        );
     }
 
     #[test]

@@ -1305,6 +1305,13 @@ fn default_auto_upd_mode() -> String {
     "immediate".to_string()
 }
 
+pub fn normalize_component_auto_update_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "schedule" | "scheduled" => "schedule".to_string(),
+        _ => "immediate".to_string(),
+    }
+}
+
 fn default_auto_upd_time() -> String {
     "04:00".to_string()
 }
@@ -2275,6 +2282,12 @@ pub struct GlobalSettings {
     pub dns_fastest_ip: bool,
     #[serde(default = "default_dns_fastest_ip_timeout_ms")]
     pub dns_fastest_ip_timeout_ms: u64,
+    #[serde(default = "default_true")]
+    pub dns_reverse_mapping: bool,
+    #[serde(default)]
+    pub sniff_ips_excluded: Vec<String>,
+    #[serde(default)]
+    pub sniff_domains_excluded: Vec<String>,
     #[serde(default)]
     pub desync_addr_health: bool,
     #[serde(default = "default_desync_addr_fail_threshold")]
@@ -2564,8 +2577,8 @@ impl Default for GlobalSettings {
             component_auto_update_enabled: false,
             component_auto_update_mode: "immediate".to_string(),
             component_auto_update_time: "04:00".to_string(),
-            component_auto_update_window_start: "02:00".to_string(),
-            component_auto_update_window_end: "06:00".to_string(),
+            component_auto_update_window_start: String::new(),
+            component_auto_update_window_end: String::new(),
             component_auto_update_max_connections: 0,
             component_auto_update_max_clients: 0,
             component_auto_update_targets: Vec::new(),
@@ -2633,6 +2646,9 @@ impl Default for GlobalSettings {
             ai_doctor_timeout: 30,
             dns_fastest_ip: false,
             dns_fastest_ip_timeout_ms: 200,
+            dns_reverse_mapping: true,
+            sniff_ips_excluded: Vec::new(),
+            sniff_domains_excluded: Vec::new(),
             desync_addr_health: false,
             desync_addr_fail_threshold: 3,
             desync_addr_quarantine_secs: 600,
@@ -8134,16 +8150,21 @@ impl RouterStoreData {
                         self.settings.component_auto_update_enabled = parse_bool(v);
                     }
                     if let Some(v) = b.opt("component_auto_update_mode") {
-                        self.settings.component_auto_update_mode = v.to_string();
+                        self.settings.component_auto_update_mode =
+                            normalize_component_auto_update_mode(v);
                     }
                     if let Some(v) = b.opt("component_auto_update_time") {
-                        self.settings.component_auto_update_time = v.to_string();
+                        self.settings.component_auto_update_time = v.trim().to_string();
                     }
                     if let Some(v) = b.opt("component_auto_update_window_start") {
-                        self.settings.component_auto_update_window_start = v.to_string();
+                        self.settings.component_auto_update_window_start = v.trim().to_string();
+                    } else if reset_omitted_fields {
+                        self.settings.component_auto_update_window_start.clear();
                     }
                     if let Some(v) = b.opt("component_auto_update_window_end") {
-                        self.settings.component_auto_update_window_end = v.to_string();
+                        self.settings.component_auto_update_window_end = v.trim().to_string();
+                    } else if reset_omitted_fields {
+                        self.settings.component_auto_update_window_end.clear();
                     }
                     if let Some(v) = b.opt("component_auto_update_max_connections")
                         && let Ok(n) = v.trim().parse::<u32>()
@@ -8230,6 +8251,21 @@ impl RouterStoreData {
                         .and_then(|s| s.parse::<u64>().ok())
                     {
                         self.settings.dns_fastest_ip_timeout_ms = v.clamp(50, 5000);
+                    }
+                    if let Some(v) = b.opt("dns_reverse_mapping") {
+                        self.settings.dns_reverse_mapping = parse_bool(v);
+                    }
+                    let sniff_ips_excluded = b.clean_tokens(&["sniff_ips_excluded"]);
+                    if !sniff_ips_excluded.is_empty()
+                        || (reset_omitted_fields && has_key("sniff_ips_excluded"))
+                    {
+                        self.settings.sniff_ips_excluded = sniff_ips_excluded;
+                    }
+                    let sniff_domains_excluded = b.clean_tokens(&["sniff_domains_excluded"]);
+                    if !sniff_domains_excluded.is_empty()
+                        || (reset_omitted_fields && has_key("sniff_domains_excluded"))
+                    {
+                        self.settings.sniff_domains_excluded = sniff_domains_excluded;
                     }
                     if let Some(v) = b.opt("desync_addr_health") {
                         self.settings.desync_addr_health = parse_bool(v);

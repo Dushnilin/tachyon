@@ -5596,6 +5596,54 @@ function createSettingsContent(section, capabilities) {
   o = section.taboption(
     'dns',
     form.Flag,
+    'dns_reverse_mapping',
+    _tr(
+      'Обратное сопоставление DNS (dns.reverse_mapping)',
+      'DNS Reverse Mapping (dns.reverse_mapping)',
+    ),
+    _tr(
+      'Сохраняет соответствие между возвращёнными IP-адресами и исходными доменными именами для точной маршрутизации по доменам.',
+      'Keeps a mapping between resolved IP addresses and original domain names for accurate domain-based routing.',
+    ),
+  );
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.DynamicList,
+    'sniff_ips_excluded',
+    _tr(
+      'Исключённые IP для сниффера (sniff.ips_excluded)',
+      'Sniffer Excluded IPs (sniff.ips_excluded)',
+    ),
+    _tr(
+      'IP-адреса или подсети CIDR (например 203.0.113.10/32), для которых пропускается анализ заголовков TLS/HTTP.',
+      'IP addresses or CIDRs (e.g. 203.0.113.10/32) excluded from TLS/HTTP protocol sniffing.',
+    ),
+  );
+  o.rmempty = true;
+  o.placeholder = '203.0.113.10/32';
+
+  o = section.taboption(
+    'dns',
+    form.DynamicList,
+    'sniff_domains_excluded',
+    _tr(
+      'Исключённые домены для сниффера (sniff.domains_excluded)',
+      'Sniffer Excluded Domains (sniff.domains_excluded)',
+    ),
+    _tr(
+      'Домены (например corp.example), для которых не выполняется подмена адреса по результатам сниффинга.',
+      'Domains (e.g. corp.example) excluded from protocol sniffing domain overrides.',
+    ),
+  );
+  o.rmempty = true;
+  o.placeholder = 'corp.example';
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
     'dns_strip_svcb_hints',
     _('Strip HTTPS/SVCB DNS hints'),
     _(

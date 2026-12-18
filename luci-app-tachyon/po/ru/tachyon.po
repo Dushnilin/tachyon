@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-18 19:14+0300\n"
-"PO-Revision-Date: 2026-12-18 19:14+0300\n"
+"POT-Creation-Date: 2026-12-18 23:07+0300\n"
+"PO-Revision-Date: 2026-12-18 23:07+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -2410,6 +2410,9 @@ msgstr "Туннельный IPv4 / CIDR клиента"
 
 msgid "Client Tunnel IPv6 / CIDR"
 msgstr "Туннельный IPv6 / CIDR клиента"
+
+msgid "Client URI and QR export are not used for Tailscale"
+msgstr "Клиентский URI и QR-код не используются для Tailscale"
 
 msgid "Client VPN IP address (e.g. 10.0.0.2/32)"
 msgstr "VPN IP-адрес клиента (например, 10.0.0.2/32)"
@@ -13081,6 +13084,9 @@ msgstr "Ключ авторизации Tailscale (необязательно)"
 
 msgid "Tailscale control URL"
 msgstr "Control URL Tailscale"
+
+msgid "Tailscale devices connect through the Tailscale app by signing in to the same account (tailnet), so a share link or QR code is not needed."
+msgstr "Устройства Tailscale подключаются через приложение Tailscale с входом в тот же аккаунт (tailnet), поэтому ссылка подключения или QR-код не требуются."
 
 msgid "Tailscale does not require public WAN"
 msgstr "Tailscale не требует публичного WAN"

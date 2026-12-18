@@ -1358,6 +1358,49 @@ pub fn is_within_update_window(now_hhmm: &str, start_hhmm: &str, end_hhmm: &str)
     }
 }
 
+pub fn is_auto_update_mode_scheduled(mode: &str) -> bool {
+    matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "schedule" | "scheduled"
+    )
+}
+
+fn format_minutes_hhmm(minutes: u16) -> String {
+    let m = minutes % (24 * 60);
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+pub fn resolve_auto_update_window(
+    scheduled_hhmm: &str,
+    win_start_hhmm: &str,
+    win_end_hhmm: &str,
+) -> Option<(String, String)> {
+    let start_m = parse_hhmm_minutes(win_start_hhmm).or_else(|| parse_hhmm_minutes(scheduled_hhmm));
+    let end_m = match parse_hhmm_minutes(win_end_hhmm) {
+        Some(e) if Some(e) != start_m => Some(e),
+        _ => start_m.map(|s| (s + 60) % (24 * 60)),
+    };
+    match (start_m, end_m) {
+        (Some(s), Some(e)) => Some((format_minutes_hhmm(s), format_minutes_hhmm(e))),
+        (None, Some(e)) => Some(("00:00".to_string(), format_minutes_hhmm(e))),
+        _ => None,
+    }
+}
+
+pub fn is_auto_update_schedule_due(
+    now_hhmm: &str,
+    scheduled_hhmm: &str,
+    win_start_hhmm: &str,
+    win_end_hhmm: &str,
+) -> bool {
+    let Some((start, end)) =
+        resolve_auto_update_window(scheduled_hhmm, win_start_hhmm, win_end_hhmm)
+    else {
+        return true;
+    };
+    is_within_update_window(now_hhmm, &start, &end)
+}
+
 pub fn read_conntrack_load() -> (u32, u32) {
     let Ok(raw) = std::fs::read_to_string("/proc/net/nf_conntrack") else {
         return (0, 0);
@@ -7427,6 +7470,7 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
         check_interval,
         auto_enabled,
         auto_mode,
+        auto_time,
         win_start,
         win_end,
         max_conns,
@@ -7440,6 +7484,7 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
             d.settings.component_update_check_interval.clone(),
             d.settings.component_auto_update_enabled,
             d.settings.component_auto_update_mode.clone(),
+            d.settings.component_auto_update_time.clone(),
             d.settings.component_auto_update_window_start.clone(),
             d.settings.component_auto_update_window_end.clone(),
             d.settings.component_auto_update_max_connections,
@@ -7560,9 +7605,9 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
         return;
     }
 
-    if auto_mode.eq_ignore_ascii_case("scheduled") {
+    if is_auto_update_mode_scheduled(&auto_mode) {
         let hhmm = local_hhmm_now();
-        if !is_within_update_window(&hhmm, &win_start, &win_end) {
+        if !is_auto_update_schedule_due(&hhmm, &auto_time, &win_start, &win_end) {
             return;
         }
     }
@@ -8562,6 +8607,52 @@ CPU implementer\t: 0x41
         assert!(is_within_update_window("23:45", "23:00", "05:00"));
         assert!(is_within_update_window("04:15", "23:00", "05:00"));
         assert!(!is_within_update_window("18:00", "23:00", "05:00"));
+    }
+
+    #[test]
+    fn test_scheduled_auto_update_mode_and_time_window() {
+        assert!(is_auto_update_mode_scheduled("schedule"));
+        assert!(is_auto_update_mode_scheduled("scheduled"));
+        assert!(is_auto_update_mode_scheduled(" Schedule "));
+        assert!(is_auto_update_mode_scheduled("SCHEDULED"));
+        assert!(!is_auto_update_mode_scheduled("immediate"));
+        assert!(!is_auto_update_mode_scheduled(""));
+
+        // Explicit distinct window overrides scheduled time.
+        assert!(is_auto_update_schedule_due(
+            "03:30", "04:00", "02:00", "06:00"
+        ));
+        assert!(!is_auto_update_schedule_due(
+            "12:00", "04:00", "02:00", "06:00"
+        ));
+
+        // Empty window falls back to scheduled_time .. scheduled_time + 1h.
+        assert!(!is_auto_update_schedule_due("03:59", "04:00", "", ""));
+        assert!(is_auto_update_schedule_due("04:00", "04:00", "", ""));
+        assert!(is_auto_update_schedule_due("04:30", "04:00", "", ""));
+        assert!(is_auto_update_schedule_due("05:00", "04:00", "", ""));
+        assert!(!is_auto_update_schedule_due("05:01", "04:00", "", ""));
+        assert!(!is_auto_update_schedule_due("14:00", "04:00", "", ""));
+
+        // Equal window_start and window_end does not bypass schedule all day.
+        assert!(is_auto_update_schedule_due(
+            "04:30", "04:00", "04:00", "04:00"
+        ));
+        assert!(!is_auto_update_schedule_due(
+            "14:00", "04:00", "04:00", "04:00"
+        ));
+
+        // Midnight wrap when scheduled_time is 23:30 and window fields are empty.
+        assert!(is_auto_update_schedule_due("23:45", "23:30", "", ""));
+        assert!(is_auto_update_schedule_due("00:15", "23:30", "", ""));
+        assert!(!is_auto_update_schedule_due("01:00", "23:30", "", ""));
+
+        // Empty start uses scheduled_time; empty end uses start + 1h.
+        assert!(!is_auto_update_schedule_due("03:59", "04:00", "", "06:00"));
+        assert!(is_auto_update_schedule_due("05:45", "04:00", "", "06:00"));
+        assert!(!is_auto_update_schedule_due("06:01", "04:00", "", "06:00"));
+        assert!(is_auto_update_schedule_due("22:30", "04:00", "22:00", ""));
+        assert!(!is_auto_update_schedule_due("23:01", "04:00", "22:00", ""));
     }
 
     #[test]

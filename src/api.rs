@@ -7725,6 +7725,7 @@ fn apply_settings_save_payload(
                     | "priority_desync_degradation_failover"
                     | "stream_enabled"
                     | "torrserver_direct_enabled"
+                    | "dns_reverse_mapping"
             ) && v.is_string()
             {
                 let parsed = matches!(

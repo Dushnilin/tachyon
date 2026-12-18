@@ -1290,12 +1290,25 @@ _kill_legacy_v1_processes() {
 }
 
 migrate_from_v1() {
+    _bin_is_script=0
+    if [ -x /usr/bin/tachyon ] && head -c 2 /usr/bin/tachyon 2>/dev/null | grep -q '^#!'; then
+        _bin_is_script=1
+    fi
+
+    if [ "$_bin_is_script" -eq 0 ]; then
+        if [ -s /etc/tachyon/tachyon.yaml ] || [ -s /etc/tachyon/tachyon.json ]; then
+            return 0
+        fi
+        if [ -s /etc/config/tachyon ] && grep -q -E "(config_version[[:space:]]+['\"]?2\.|legacy_uci_imported_v1)" /etc/config/tachyon 2>/dev/null; then
+            return 0
+        fi
+    fi
+
     _is_v1=0
     for _marker in \
         /usr/lib/tachyon \
         /usr/libexec/rpcd/tachyon \
         /usr/bin/tachyon-read \
-        /etc/hotplug.d/iface/99-tachyon-wan-monitor \
         /etc/init.d/tachyon-torrserver-direct
     do
         if [ -e "$_marker" ]; then
@@ -1303,7 +1316,7 @@ migrate_from_v1() {
             break
         fi
     done
-    if [ "$_is_v1" -eq 0 ] && [ -x /usr/bin/tachyon ] && head -c 2 /usr/bin/tachyon 2>/dev/null | grep -q '^#!'; then
+    if [ "$_is_v1" -eq 0 ] && [ "$_bin_is_script" -eq 1 ]; then
         _is_v1=1
     fi
 
@@ -1479,11 +1492,9 @@ migrate_from_v1() {
     rm -f \
         /usr/libexec/rpcd/tachyon \
         /usr/bin/tachyon-read \
-        /etc/hotplug.d/iface/99-tachyon-wan-monitor \
         /etc/init.d/tachyon-torrserver-direct \
         /etc/rc.d/*tachyon-torrserver-direct* \
         /www/cgi-bin/tachyon-agent \
-        /www/cgi-bin/tachyon-sub \
         /usr/lib/cgi-bin/tachyon-agent \
         /etc/uci-defaults/50_luci-tachyon \
         /usr/share/luci/menu.d/luci-app-tachyon.json \

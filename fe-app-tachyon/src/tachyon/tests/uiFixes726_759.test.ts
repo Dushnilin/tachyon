@@ -449,6 +449,11 @@ describe('issues #759 and #726 UI regression fixes', () => {
         public_host: 'proxy.example.com',
         listen_port: '8443',
       },
+      srv_tailscale: {
+        '.name': 'srv_tailscale',
+        protocol: 'tailscale',
+        label: 'Home Tailnet',
+      },
     };
     const copiedTexts: string[] = [];
     let registeredController: Record<string, any> | null = null;
@@ -643,5 +648,28 @@ describe('issues #759 and #726 UI regression fixes', () => {
     expect(copiedTexts).toContain(
       `data:application/x-ns-proxy-autoconfig;charset=utf-8,${encodeURIComponent(expectedPac)}`,
     );
+
+    // 4) Tailscale inbound info modal renders an informative notice instead of incomplete-config warning (#871).
+    lastModalNodes = [];
+    registeredController!.showServerInfoModal('srv_tailscale');
+    await new Promise((r) => setTimeout(r, 20));
+
+    const collectText = (node: any): string => {
+      if (typeof node === 'string') return node;
+      if (!node || typeof node !== 'object') return '';
+      return (node.children || []).map(collectText).join(' ');
+    };
+    const modalRoot = lastModalNodes[0];
+    const alertBox = modalRoot?.children?.[0];
+    expect(String(alertBox?.attributes?.class || '')).toContain(
+      'alert-message notice',
+    );
+    expect(String(alertBox?.attributes?.class || '')).not.toContain('warning');
+    const modalText = collectText(alertBox);
+    expect(modalText).toContain(
+      'Client URI and QR export are not used for Tailscale',
+    );
+    expect(modalText).toContain('tailnet');
+    expect(modalText).not.toContain('Client link is not available yet');
   });
 });
