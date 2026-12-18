@@ -496,6 +496,34 @@ pub(crate) fn expand_ipv6_range_to_cidrs(
     out
 }
 
+/// Expand a single CIDR, bare IP, or inclusive `start-end` IPv4/IPv6 range token into exact
+/// CIDR/IP tokens accepted by eBPF policy lists (e.g. `104.16.0.0-104.27.255.255` -> `/13`, `/14`).
+fn expand_cidr_or_range_token(token: &str) -> Vec<String> {
+    let trimmed = token.trim();
+    if let Some((a_s, b_s)) = trimmed.split_once('-') {
+        let a_s = a_s.trim();
+        let b_s = b_s.trim();
+        if let (Ok(a), Ok(b)) = (
+            a_s.parse::<std::net::Ipv4Addr>(),
+            b_s.parse::<std::net::Ipv4Addr>(),
+        ) {
+            return expand_ipv4_range_to_cidrs(a, b);
+        }
+        if let (Ok(a), Ok(b)) = (
+            a_s.parse::<std::net::Ipv6Addr>(),
+            b_s.parse::<std::net::Ipv6Addr>(),
+        ) {
+            return expand_ipv6_range_to_cidrs(a, b);
+        }
+        return Vec::new();
+    }
+    if trimmed.is_empty() {
+        Vec::new()
+    } else {
+        vec![trimmed.to_string()]
+    }
+}
+
 /// Extract IPv4 and optional IPv6 CIDR literals from a JSON source rule-set.
 pub(crate) fn extract_json_ruleset_cidrs(
     bytes: &[u8],
@@ -1188,11 +1216,13 @@ pub(crate) fn collect_direct_bypass_dst_cidrs(
                 break;
             }
             for tok in collect_unscoped_section_cidrs(sec, &cond_map) {
-                if let Some(norm) = crate::config_gen::parse_valid_cidr_token(tok) {
-                    if norm.contains(':') {
-                        earlier_proxy_v6.insert(norm);
-                    } else {
-                        earlier_proxy_v4.insert(norm);
+                for expanded in expand_cidr_or_range_token(tok) {
+                    if let Some(norm) = crate::config_gen::parse_valid_cidr_token(&expanded) {
+                        if norm.contains(':') {
+                            earlier_proxy_v6.insert(norm);
+                        } else {
+                            earlier_proxy_v4.insert(norm);
+                        }
                     }
                 }
             }
@@ -1204,21 +1234,29 @@ pub(crate) fn collect_direct_bypass_dst_cidrs(
         }
 
         for tok in collect_unscoped_section_cidrs(sec, &cond_map) {
+            for expanded in expand_cidr_or_range_token(tok) {
+                if out_v4.len() + out_v6.len() >= MAX_DIRECT_BYPASS_CIDRS {
+                    break;
+                }
+                let Some(norm) = crate::config_gen::parse_valid_cidr_token(&expanded) else {
+                    continue;
+                };
+                if norm.eq_ignore_ascii_case(fakeip_v4) || norm.eq_ignore_ascii_case(fakeip_v6) {
+                    continue;
+                }
+                if norm.contains(':') {
+                    if include_v6
+                        && !earlier_proxy_v6.contains(&norm)
+                        && seen_v6.insert(norm.clone())
+                    {
+                        out_v6.push(norm);
+                    }
+                } else if !earlier_proxy_v4.contains(&norm) && seen_v4.insert(norm.clone()) {
+                    out_v4.push(norm);
+                }
+            }
             if out_v4.len() + out_v6.len() >= MAX_DIRECT_BYPASS_CIDRS {
                 break;
-            }
-            let Some(norm) = crate::config_gen::parse_valid_cidr_token(tok) else {
-                continue;
-            };
-            if norm.eq_ignore_ascii_case(fakeip_v4) || norm.eq_ignore_ascii_case(fakeip_v6) {
-                continue;
-            }
-            if norm.contains(':') {
-                if include_v6 && !earlier_proxy_v6.contains(&norm) && seen_v6.insert(norm.clone()) {
-                    out_v6.push(norm);
-                }
-            } else if !earlier_proxy_v4.contains(&norm) && seen_v4.insert(norm.clone()) {
-                out_v4.push(norm);
             }
         }
         if out_v4.len() + out_v6.len() >= MAX_DIRECT_BYPASS_CIDRS {
@@ -11713,9 +11751,11 @@ pub(crate) fn build_ebpf_policy_json_with_tables(
                 }
             }
         }
-        for cidr in dst_v4.into_iter().chain(dst_v6) {
-            if !cidr.contains('-') && seen_proxy_cidrs.insert(cidr.clone()) {
-                proxy_cidrs.push(cidr);
+        for raw in dst_v4.into_iter().chain(dst_v6) {
+            for cidr in expand_cidr_or_range_token(&raw) {
+                if seen_proxy_cidrs.insert(cidr.clone()) {
+                    proxy_cidrs.push(cidr);
+                }
             }
         }
     }
@@ -11743,15 +11783,16 @@ pub(crate) fn build_ebpf_policy_json_with_tables(
         }
     }
     for ip in src_v4.iter().chain(src_v6.iter()) {
-        if !ip.contains('-')
-            && let Some(norm) = crate::config_gen::parse_valid_cidr_token(ip)
-            && (ipv6_active || !norm.contains(':'))
-            && seen_clients.insert(norm.clone())
-        {
-            clients.push(serde_json::json!({
-                "cidr": norm,
-                "action": "proxy"
-            }));
+        for expanded in expand_cidr_or_range_token(ip) {
+            if let Some(norm) = crate::config_gen::parse_valid_cidr_token(&expanded)
+                && (ipv6_active || !norm.contains(':'))
+                && seen_clients.insert(norm.clone())
+            {
+                clients.push(serde_json::json!({
+                    "cidr": norm,
+                    "action": "proxy"
+                }));
+            }
         }
     }
     if !src_macs.is_empty() {
@@ -11771,9 +11812,11 @@ pub(crate) fn build_ebpf_policy_json_with_tables(
     let (direct_dst_v4, direct_dst_v6) = collect_direct_bypass_dst_cidrs(store, ipv6_active);
     let mut direct_cidrs = Vec::new();
     let mut seen_direct_cidrs = std::collections::HashSet::new();
-    for cidr in direct_dst_v4.into_iter().chain(direct_dst_v6) {
-        if !cidr.contains('-') && seen_direct_cidrs.insert(cidr.clone()) {
-            direct_cidrs.push(cidr);
+    for raw in direct_dst_v4.into_iter().chain(direct_dst_v6) {
+        for cidr in expand_cidr_or_range_token(&raw) {
+            if seen_direct_cidrs.insert(cidr.clone()) {
+                direct_cidrs.push(cidr);
+            }
         }
     }
 
@@ -15356,6 +15399,32 @@ table inet TachyonTable {
             vec!["::/0"]
         );
         assert!(expand_ipv6_range_to_cidrs(v6("2001:db8::5"), v6("2001:db8::1")).is_empty());
+
+        let cf_token = format_ipv4_interval_or_cidr(
+            u32::from(v4("104.16.0.0")),
+            u32::from(v4("104.27.255.255")),
+        );
+        assert_eq!(cf_token, "104.16.0.0-104.27.255.255");
+        assert_eq!(
+            expand_cidr_or_range_token(&cf_token),
+            vec!["104.16.0.0/13", "104.24.0.0/14"]
+        );
+        let v6_token = format_ipv6_interval_or_cidr(
+            u128::from(v6("2001:db8::")),
+            u128::from(v6("2001:db8::2")),
+        );
+        assert_eq!(
+            expand_cidr_or_range_token(&v6_token),
+            vec!["2001:db8::/127", "2001:db8::2/128"]
+        );
+        assert_eq!(
+            expand_cidr_or_range_token("172.64.0.0/13"),
+            vec!["172.64.0.0/13"]
+        );
+        assert_eq!(expand_cidr_or_range_token("1.1.1.1"), vec!["1.1.1.1"]);
+        assert!(expand_cidr_or_range_token("").is_empty());
+        assert!(expand_cidr_or_range_token("not-an-ip-range").is_empty());
+        assert!(expand_cidr_or_range_token("104.27.255.255-104.16.0.0").is_empty());
     }
 
     #[test]
@@ -17016,6 +17085,81 @@ fc000000000000000000000000000001 05 40 00 80   br-lan
         assert_eq!(count_for("10.200.1.88/32")[0]["action"], "proxy");
         assert_eq!(count_for("10.200.1.99/32").len(), 1);
         assert_eq!(count_for("10.200.1.99/32")[0]["action"], "proxy");
+    }
+
+    #[test]
+    fn test_ebpf_policy_expands_non_cidr_ranges_issue_864() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "ebpf".into();
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+
+        store.sections.push(crate::store::RoutingSection {
+            id: "cf_proxy".into(),
+            label: "CF Proxy".into(),
+            enabled: true,
+            action: "proxy".into(),
+            user_subnets: vec![
+                "104.16.0.0-104.27.255.255".into(),
+                "172.64.0.0/13".into(),
+                "2001:db8::-2001:db8::2".into(),
+            ],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "cf_direct".into(),
+            label: "CF Direct".into(),
+            enabled: true,
+            action: "direct".into(),
+            user_subnets: vec!["192.168.50.0-192.168.52.255".into()],
+            ..Default::default()
+        });
+
+        let pol = build_ebpf_policy_json(&store, true);
+        assert_eq!(pol["mode"], "selective");
+        let proxy_cidrs = pol["proxy_cidrs"].as_array().expect("proxy_cidrs array");
+        assert!(
+            proxy_cidrs
+                .iter()
+                .all(|v| !v.as_str().unwrap_or("").contains('-')),
+            "proxy_cidrs must not contain raw start-end ranges: {proxy_cidrs:?}"
+        );
+        assert!(
+            proxy_cidrs.iter().any(|v| v == "104.16.0.0/13"),
+            "{proxy_cidrs:?}"
+        );
+        assert!(
+            proxy_cidrs.iter().any(|v| v == "104.24.0.0/14"),
+            "{proxy_cidrs:?}"
+        );
+        assert!(
+            proxy_cidrs.iter().any(|v| v == "172.64.0.0/13"),
+            "{proxy_cidrs:?}"
+        );
+        assert!(
+            proxy_cidrs.iter().any(|v| v == "2001:db8::/127"),
+            "{proxy_cidrs:?}"
+        );
+        assert!(
+            proxy_cidrs.iter().any(|v| v == "2001:db8::2/128"),
+            "{proxy_cidrs:?}"
+        );
+
+        let direct_cidrs = pol["direct_cidrs"].as_array().expect("direct_cidrs array");
+        assert!(
+            direct_cidrs
+                .iter()
+                .all(|v| !v.as_str().unwrap_or("").contains('-')),
+            "direct_cidrs must not contain raw start-end ranges: {direct_cidrs:?}"
+        );
+        assert!(
+            direct_cidrs.iter().any(|v| v == "192.168.50.0/23"),
+            "{direct_cidrs:?}"
+        );
+        assert!(
+            direct_cidrs.iter().any(|v| v == "192.168.52.0/24"),
+            "{direct_cidrs:?}"
+        );
     }
 
     #[test]
