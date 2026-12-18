@@ -583,7 +583,7 @@ export function isAmneziaPremiumVpnKey(raw: string): boolean {
 
 export function validateAmneziaPremiumVpnUrl(
   raw: string,
-  options?: { hasEndpointOverride?: boolean },
+  _options?: { hasEndpointOverride?: boolean },
 ): ValidationResult {
   const trimmed = String(raw || '').trim();
   if (!trimmed) {
@@ -662,16 +662,7 @@ export function validateAmneziaPremiumVpnUrl(
     ]) ||
     (/^(https?:\/\/)/i.test(apiConfigStr) ? apiConfigStr : '');
 
-  if (!endpoint) {
-    if (!options?.hasEndpointOverride) {
-      return {
-        valid: false,
-        message: _(
-          'Amnezia Premium key is missing api_endpoint (provide an endpoint override)',
-        ),
-      };
-    }
-  } else if (!/^https?:\/\/\S+/i.test(endpoint)) {
+  if (endpoint && !/^https?:\/\/\S+/i.test(endpoint)) {
     return {
       valid: false,
       message: _(

@@ -6253,8 +6253,8 @@ function createOutboundsContent(section) {
       'Advanced Gateway Overrides (Optional)',
     ),
     _tr(
-      'Раскройте, чтобы указать собственный URL шлюза или RSA PEM ключ (например, для устаревших ключей v1).',
-      'Expand to override the gateway API endpoint or RSA public key PEM (for example with legacy v1 keys).',
+      'Необязательно: официальный шлюз Amnezia Premium и резервные S3-релеи подключаются автоматически. Раскройте, чтобы указать собственный URL шлюза или RSA PEM ключ.',
+      'Optional: the official Amnezia Premium gateway and S3 relay failover are used automatically. Expand only to override the gateway API endpoint or RSA public key PEM.',
     ),
   );
   o.modalonly = true;

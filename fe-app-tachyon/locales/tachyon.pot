@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-18 15:08+0300\n"
-"PO-Revision-Date: 2026-12-18 15:08+0300\n"
+"POT-Creation-Date: 2026-12-18 16:14+0300\n"
+"PO-Revision-Date: 2026-12-18 16:14+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -1388,16 +1388,12 @@ msgstr ""
 msgid "Amnezia Premium Subscription Key (vpn://)"
 msgstr ""
 
-#: src/validators/validateVpnUrl.ts:677
+#: src/validators/validateVpnUrl.ts:668
 msgid "Amnezia Premium api_endpoint must start with https:// or http://"
 msgstr ""
 
 #: src/validators/validateVpnUrl.ts:590
 msgid "Amnezia Premium key is empty"
-msgstr ""
-
-#: src/validators/validateVpnUrl.ts:669
-msgid "Amnezia Premium key is missing api_endpoint (provide an endpoint override)"
 msgstr ""
 
 #: src/validators/validateVpnUrl.ts:636
@@ -10260,7 +10256,7 @@ msgstr ""
 msgid "Invalid vpn:// key"
 msgstr ""
 
-#: src/validators/validateVpnUrl.ts:689
+#: src/validators/validateVpnUrl.ts:680
 #: src/views/outbounds.ts:5511
 msgid "Invalid vpn:// link; use a WG/AWG .conf or Amnezia export"
 msgstr ""
@@ -19438,7 +19434,7 @@ msgstr ""
 msgid "This speed test supports DoH, DoT, DoQ, and UDP DNS servers."
 msgstr ""
 
-#: src/validators/validateVpnUrl.ts:742
+#: src/validators/validateVpnUrl.ts:733
 msgid "This vpn:// key is an Amnezia Cloud API / Amnezia Premium key without embedded WireGuard keys. Switch connection type to \"Amnezia Premium\" or export a .conf file."
 msgstr ""
 
@@ -20904,11 +20900,11 @@ msgstr ""
 #: src/validators/validateUrl.ts:32
 #: src/validators/validateVlessUrl.ts:117
 #: src/validators/validateVmessUrl.ts:66
-#: src/validators/validateVpnUrl.ts:1052
-#: src/validators/validateVpnUrl.ts:683
-#: src/validators/validateVpnUrl.ts:771
-#: src/validators/validateVpnUrl.ts:923
-#: src/validators/validateVpnUrl.ts:940
+#: src/validators/validateVpnUrl.ts:1043
+#: src/validators/validateVpnUrl.ts:674
+#: src/validators/validateVpnUrl.ts:762
+#: src/validators/validateVpnUrl.ts:914
+#: src/validators/validateVpnUrl.ts:931
 #: src/views/conditions.ts:1117
 #: src/views/conditions.ts:1130
 #: src/views/section.ts:9727

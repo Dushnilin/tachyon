@@ -263,7 +263,7 @@ describe('vpn:// import', () => {
     expect(isAmneziaPremiumVpnKey(wrapped)).toBe(true);
     expect(validateAmneziaPremiumVpnUrl(wrapped).valid).toBe(true);
 
-    // Legacy v1 cloud_api_key requires endpoint override if api_endpoint is absent
+    // Keys without embedded api_endpoint fall back to the built-in Amnezia gateway
     const v1Key = encode(
       JSON.stringify({
         cloud_api_key: 'legacy-cloud-key',
@@ -272,7 +272,7 @@ describe('vpn:// import', () => {
       }),
     );
     expect(isAmneziaPremiumVpnKey(v1Key)).toBe(true);
-    expect(validateAmneziaPremiumVpnUrl(v1Key).valid).toBe(false);
+    expect(validateAmneziaPremiumVpnUrl(v1Key).valid).toBe(true);
     expect(
       validateAmneziaPremiumVpnUrl(v1Key, { hasEndpointOverride: true }).valid,
     ).toBe(true);

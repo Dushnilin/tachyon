@@ -7,6 +7,7 @@
 //! - `vpn://` Premium key parser, device credential persistence, and multi-location sync
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
@@ -14,6 +15,8 @@ use num_bigint::BigUint;
 use rand::RngCore;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha512};
+use tokio::sync::Mutex;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::config_gen::{
@@ -27,11 +30,45 @@ use crate::store::{
     AmneziaPremiumLocation, AmneziaPremiumMeta, OutboundSource, ParsedProxyNode, unix_now_secs,
 };
 
-const AMNEZIA_APP_VERSION: &str = "4.8.11.5";
+const AMNEZIA_APP_VERSION: &str = "5.1.1.10";
 const AMNEZIA_CLI_NAME: &str = "amnezia";
-const AMNEZIA_CLI_VERSION: &str = "4.8.11.5";
+const AMNEZIA_CLI_VERSION: &str = "5.1.1.10";
 const AMNEZIA_OS_VERSION: &str = "linux";
 const MAX_VPN_UNWRAP_DEPTH: usize = 4;
+
+const DEFAULT_AMNEZIA_GATEWAY_ENDPOINT: &str = "http://gw.amnezia.org:80";
+const DEFAULT_AMNEZIA_GATEWAY_USER_AGENT: &str = "AmneziaVPN/5.1.1.10";
+const DEFAULT_AMNEZIA_GATEWAY_PUBLIC_KEY_PEM: &str = "\
+-----BEGIN PUBLIC KEY-----\n\
+MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAj5mxl/4DL3Sk89ntxs5G\n\
+X3JawGQWIoq6rvNkOzNGuNgedNS2+pi6hZl3Izl1Io9om4KiUlMT6mgLO1hTr9q+\n\
+s7CYhlvroFA7ErucF+9L+7FCt0Igi0kIK/R2/vxd/2HaUrorn/aSvvutkYwbfxqW\n\
+SwtzE+RuBeDWGvEt937OW0oqYONPYv9E4T56Dz/EZ6v2t8ejAnKLbGD/GocMmipK\n\
+7etFSiSMAB2RmaztqTq4NleBepfO80XpYlW9pCSXuHcE8wxHczkzxsbyMAMsG/K3\n\
+vUQY6qPtohqqzSSBwa/8u2ptNHBeor7l7DdYXeR/Nqcc4z92VUkZ5lOVR4evkS5V\n\
+/wQqp5tnOJEj3NjUhEhXFoNEapbZd1bh6iQoUk7jC1TdvKJ/nPKGZAsHRpr0rNKz\n\
+fx/N/Oo6lr2yh/+ps6VxTkbPmB6E85WOO3UvjImZUY0XQdBjWle/4iJLdEC77Nr0\n\
+jXhdgeypucy6jkB6iBHMeVMlrNMEV7UxoBR/cCNx55zu/8sml5ByiDvCDT7sRomN\n\
+NgVt5S/FaVjYuzFUifJ12ToChXFgESKFmuso7WluEaWvMIGREdrMrKQKHfYLOzWF\n\
+2B5ZJDqw4o03fU4J/6rw61M1b+rjVpXMjPnzc2A+RgcjTvXv955gfZkwe4lt5wk/\n\
+3j8zMVo3+zLrMTAaEeIUM0UCAwEAAQ==\n\
+-----END PUBLIC KEY-----";
+
+const DEFAULT_AMNEZIA_S3_ENDPOINTS: &[&str] = &[
+    "https://s3.cloudruserapi.net/lambda-list/endpoints.json",
+    "https://storage.googleapis.com/lambda-list/endpoints.json",
+    "https://amnzstrg01.blob.core.windows.net/lambda-list/endpoints.json",
+    "https://objectstorage.eu-zurich-1.oraclecloud.com/n/zrhfyaq6qxvh/b/lambda-list/o/endpoints.json",
+    "https://s3.eu-north-1.amazonaws.com/amnezia/endpoints.json",
+    "https://storage.mwsapis.ru/lambda-list/endpoints.json",
+    "https://188.225.57.22/lambda-list/endpoints.json",
+];
+
+static WORKING_GATEWAY_RELAY: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn working_gateway_relay_lock() -> &'static Mutex<Option<String>> {
+    WORKING_GATEWAY_RELAY.get_or_init(|| Mutex::new(None))
+}
 
 // --- FIPS-197 AES-256 + CBC + PKCS#7 ---
 
@@ -965,11 +1002,7 @@ pub fn parse_amnezia_premium_key(
                 )
             })
         })
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Amnezia Premium key is missing api_endpoint (provide endpoint override)"
-            )
-        })?
+        .unwrap_or_else(|| DEFAULT_AMNEZIA_GATEWAY_ENDPOINT.to_string())
     };
     let api_endpoint = validate_gateway_endpoint_url(&endpoint_raw)?;
 
@@ -1024,7 +1057,13 @@ pub fn parse_amnezia_premium_key(
             })
         })
         .map(|s| s.replace("\\n", "\n"))
-        .unwrap_or_default()
+        .unwrap_or_else(|| {
+            if api_endpoint.to_ascii_lowercase().contains("gw.amnezia.org") {
+                DEFAULT_AMNEZIA_GATEWAY_PUBLIC_KEY_PEM.to_string()
+            } else {
+                String::new()
+            }
+        })
     };
     if !gateway_public_key.is_empty() {
         parse_rsa_public_key_pem(&gateway_public_key)?;
@@ -1472,11 +1511,69 @@ fn is_terminal_gateway_error(status: u16, msg: &str) -> bool {
         || lc.contains("subscription")
 }
 
+pub fn decode_s3_proxy_list(raw_text: &str, gateway_pub_pem: &str) -> anyhow::Result<Vec<String>> {
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("empty S3 proxy list");
+    }
+    let cipher = B64_STD
+        .decode(trimmed)
+        .map_err(|e| anyhow::anyhow!("invalid base64 in S3 proxy list: {e}"))?;
+    let mut hasher = Sha512::new();
+    hasher.update(gateway_pub_pem.as_bytes());
+    let digest = hasher.finalize();
+    let key: [u8; 32] = digest[..32].try_into()?;
+    let iv: [u8; 16] = digest[32..48].try_into()?;
+    let plain = aes256_cbc_decrypt(&key, &iv, &cipher)?;
+    let arr: Vec<String> = serde_json::from_slice(&plain)
+        .map_err(|e| anyhow::anyhow!("invalid JSON in S3 proxy list: {e}"))?;
+    let mut out = Vec::new();
+    for item in arr {
+        if let Ok(valid) = validate_gateway_endpoint_url(&item)
+            && !out.iter().any(|existing| existing == &valid)
+        {
+            out.push(valid);
+        }
+    }
+    if out.is_empty() {
+        anyhow::bail!("S3 proxy list contained no valid endpoints");
+    }
+    Ok(out)
+}
+
+async fn resolve_s3_proxy_relays(
+    core: &CoreManager,
+    gateway_pub_pem: &str,
+    proxy_url: Option<&str>,
+) -> Vec<String> {
+    for mirror in DEFAULT_AMNEZIA_S3_ENDPOINTS {
+        let Ok(raw) = core
+            .curl_fetch_with_options(
+                mirror,
+                false,
+                6,
+                proxy_url,
+                Some(DEFAULT_AMNEZIA_GATEWAY_USER_AGENT),
+            )
+            .await
+        else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&raw);
+        if let Ok(relays) = decode_s3_proxy_list(&text, gateway_pub_pem) {
+            return relays;
+        }
+    }
+    Vec::new()
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn gateway_post_json(
     core: &CoreManager,
     url: &str,
     payload: &Value,
     gateway_pub_pem: &str,
+    timeout_secs: u64,
     proxy_url: Option<&str>,
     fallback_proxy_url: Option<&str>,
     insecure: bool,
@@ -1495,10 +1592,10 @@ async fn gateway_post_json(
         .curl_post_json_detailed(
             url,
             &body_bytes,
-            20,
+            timeout_secs,
             proxy_url,
             fallback_proxy_url,
-            Some("AmneziaVPN/4.8.11.5"),
+            Some(DEFAULT_AMNEZIA_GATEWAY_USER_AGENT),
             &headers,
             insecure,
         )
@@ -1507,6 +1604,101 @@ async fn gateway_post_json(
 
     let decoded = unwrap_gateway_response(&res.body, &session)?;
     Ok((res.status_code, decoded))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn gateway_post_action_with_failover(
+    core: &CoreManager,
+    base_endpoint: &str,
+    action: &str,
+    payload: &Value,
+    gateway_pub_pem: &str,
+    proxy_url: Option<&str>,
+    fallback_proxy_url: Option<&str>,
+    insecure: bool,
+) -> anyhow::Result<(u16, Value)> {
+    let is_default_gw = base_endpoint
+        .to_ascii_lowercase()
+        .contains("gw.amnezia.org");
+    if !is_default_gw {
+        let url = build_gateway_action_url(base_endpoint, action)?;
+        return gateway_post_json(
+            core,
+            &url,
+            payload,
+            gateway_pub_pem,
+            20,
+            proxy_url,
+            fallback_proxy_url,
+            insecure,
+        )
+        .await;
+    }
+
+    let cached_relay = working_gateway_relay_lock().lock().await.clone();
+    if let Some(ref relay) = cached_relay
+        && let Ok(url) = build_gateway_action_url(relay, action)
+        && let Ok(res) = gateway_post_json(
+            core,
+            &url,
+            payload,
+            gateway_pub_pem,
+            15,
+            proxy_url,
+            fallback_proxy_url,
+            insecure,
+        )
+        .await
+    {
+        return Ok(res);
+    }
+
+    let direct_url = build_gateway_action_url(base_endpoint, action)?;
+    let direct_err = match gateway_post_json(
+        core,
+        &direct_url,
+        payload,
+        gateway_pub_pem,
+        6,
+        proxy_url,
+        fallback_proxy_url,
+        insecure,
+    )
+    .await
+    {
+        Ok(res) => return Ok(res),
+        Err(e) => e,
+    };
+
+    let relays = resolve_s3_proxy_relays(core, gateway_pub_pem, proxy_url).await;
+    let mut last_err = direct_err;
+    for relay in relays.into_iter().take(6) {
+        if cached_relay.as_deref() == Some(relay.as_str()) {
+            continue;
+        }
+        let Ok(url) = build_gateway_action_url(&relay, action) else {
+            continue;
+        };
+        match gateway_post_json(
+            core,
+            &url,
+            payload,
+            gateway_pub_pem,
+            10,
+            proxy_url,
+            fallback_proxy_url,
+            insecure,
+        )
+        .await
+        {
+            Ok(res) => {
+                *working_gateway_relay_lock().lock().await = Some(relay);
+                return Ok(res);
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
 }
 
 async fn fetch_account_info(
@@ -1520,10 +1712,10 @@ async fn fetch_account_info(
     let base_payload = Value::Object(build_gateway_base_payload(key_info, device_uuid));
     let mut last_err: Option<anyhow::Error> = None;
     for action in ["v1/account_info", "v1/get_info"] {
-        let url = build_gateway_action_url(&key_info.api_endpoint, action)?;
-        match gateway_post_json(
+        match gateway_post_action_with_failover(
             core,
-            &url,
+            &key_info.api_endpoint,
+            action,
             &base_payload,
             &key_info.gateway_public_key,
             proxy_url,
@@ -1722,7 +1914,6 @@ pub async fn sync_amnezia_premium_source(
         anyhow::bail!("{msg}");
     }
 
-    let cfg_url = build_gateway_action_url(&key_info.api_endpoint, "v1/config")?;
     let mut nodes: Vec<ParsedProxyNode> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut used_protocols: Vec<String> = Vec::new();
@@ -1756,9 +1947,10 @@ pub async fn sync_amnezia_premium_source(
             };
             payload.insert("public_key".into(), json!(pub_key_field));
 
-            match gateway_post_json(
+            match gateway_post_action_with_failover(
                 core,
-                &cfg_url,
+                &key_info.api_endpoint,
+                "v1/config",
                 &Value::Object(payload),
                 &key_info.gateway_public_key,
                 proxy_url,
@@ -1876,14 +2068,14 @@ pub async fn revoke_amnezia_premium_config(
         &src.amnezia_premium_endpoint,
         &src.amnezia_premium_public_key,
     )?;
-    let url = build_gateway_action_url(&key_info.api_endpoint, "v1/revoke_config")?;
     let mut payload = build_gateway_base_payload(&key_info, src.amnezia_device_uuid.trim());
     if let Ok(wg_pub) = derive_wg_public_key_b64(&src.amnezia_wg_privkey) {
         payload.insert("public_key".into(), json!(wg_pub));
     }
-    let (status, val) = gateway_post_json(
+    let (status, val) = gateway_post_action_with_failover(
         core,
-        &url,
+        &key_info.api_endpoint,
+        "v1/revoke_config",
         &Value::Object(payload),
         &key_info.gateway_public_key,
         proxy_url,
@@ -2216,6 +2408,49 @@ mod tests {
         assert!(!dump.contains("key-v2-abc"));
         assert!(!dump.contains("BEGIN PUBLIC KEY"));
         assert_eq!(inspected["info"]["has_api_key"], true);
+
+        // Key without api_endpoint / gateway_public_key defaults to official Amnezia gateway + RSA key.
+        let official_like = json!({
+            "auth_data": { "api_key": "official-key-123" },
+            "api_config": { "service_type": "amnezia-premium" }
+        });
+        let uri_official = format!(
+            "vpn://{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&official_like).unwrap())
+        );
+        let parsed_official =
+            parse_amnezia_premium_key(&uri_official, "", "").expect("parse official key");
+        assert_eq!(
+            parsed_official.api_endpoint,
+            DEFAULT_AMNEZIA_GATEWAY_ENDPOINT
+        );
+        assert!(parsed_official.has_gateway_public_key);
+        let env = build_gateway_envelope(&json!({"ping": 1}), &parsed_official.gateway_public_key)
+            .expect("encrypt with default 4096-bit RSA key");
+        assert!(env.encrypted);
+    }
+
+    #[test]
+    fn test_decode_s3_proxy_list_aes_sha512() {
+        let (_, _, _, pem) = test_rsa_keypair();
+        let mut hasher = Sha512::new();
+        hasher.update(pem.as_bytes());
+        let digest = hasher.finalize();
+        let key: [u8; 32] = digest[..32].try_into().unwrap();
+        let iv: [u8; 16] = digest[32..48].try_into().unwrap();
+        let relays_json =
+            br#"["https://relay-a.example.com/","https://relay-b.example.com","invalid"]"#;
+        let cipher = aes256_cbc_encrypt(&key, &iv, relays_json);
+        let b64 = B64_STD.encode(&cipher);
+        let decoded = decode_s3_proxy_list(&b64, &pem).expect("decode proxy list");
+        assert_eq!(
+            decoded,
+            vec![
+                "https://relay-a.example.com".to_string(),
+                "https://relay-b.example.com".to_string(),
+            ]
+        );
     }
 
     #[test]

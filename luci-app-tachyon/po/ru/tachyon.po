@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-18 18:08+0300\n"
-"PO-Revision-Date: 2026-12-18 18:08+0300\n"
+"POT-Creation-Date: 2026-12-18 19:14+0300\n"
+"PO-Revision-Date: 2026-12-18 19:14+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -973,9 +973,6 @@ msgstr "URL шлюза Amnezia Premium (api_endpoint) должен начина�
 
 msgid "Amnezia Premium key is empty"
 msgstr "Ключ Amnezia Premium не указан"
-
-msgid "Amnezia Premium key is missing api_endpoint (provide an endpoint override)"
-msgstr "В ключе Amnezia Premium не указан api_endpoint. Ключи из письма не содержат адрес шлюза — раскройте «Переопределить адрес шлюза / публичный ключ» и укажите URL шлюза и RSA-ключ, либо экспортируйте статический конфиг AWG/VLESS из приложения Amnezia в источник «Amnezia / AmneziaWG»"
 
 msgid "Amnezia Premium key is missing api_key / cloud_api_key"
 msgstr "В ключе Amnezia Premium отсутствует api_key / cloud_api_key"
@@ -15490,6 +15487,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Amnezia Premium key is missing api_endpoint (provide an endpoint override)"
+msgstr "В ключе Amnezia Premium не указан api_endpoint. Ключи из письма не содержат адрес шлюза — раскройте «Переопределить адрес шлюза / публичный ключ» и укажите URL шлюза и RSA-ключ, либо экспортируйте статический конфиг AWG/VLESS из приложения Amnezia в источник «Amnezia / AmneziaWG»"
 
 msgid "This vpn:// key is an Amnezia Cloud API token without embedded WireGuard keys. Export a .conf file or full container config in the Amnezia app."
 msgstr "Этот ключ vpn:// является токеном Amnezia Cloud API без встроенных ключей WireGuard. Экспортируйте файл .conf или полную конфигурацию контейнера в приложении Amnezia."
