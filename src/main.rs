@@ -19,6 +19,7 @@ mod config_gen;
 mod config_history;
 mod core_mgr;
 mod crypto_gen;
+mod device_enroll;
 mod diagnostics;
 #[cfg(feature = "monitoring-full")]
 mod dns_doctor;

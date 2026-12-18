@@ -17,6 +17,7 @@ use crate::config_gen;
 use crate::config_history;
 use crate::core_mgr::CoreManager;
 use crate::crypto_gen;
+use crate::device_enroll;
 use crate::diagnostics;
 #[cfg(feature = "mcp")]
 use crate::mcp;
@@ -760,6 +761,7 @@ async fn handle_conn(
                 "fakeip_inet6_range": fakeip_inet6_range,
                 "lan_ip": lan_ip,
                 "listen_port": listen_port,
+                "ticket_endpoint": "/api/ticket/export",
             }),
         )
         .await;
@@ -5373,6 +5375,50 @@ async fn dispatch_api(
                 }
             }
         }
+        ("GET", "/api/device-enroll/status") => {
+            let auth_path = device_enroll::resolve_device_auth_path(state);
+            let enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+            let resp = device_enroll::build_status_json(&enroll_state, unix_now_secs());
+            send_json(stream, 200, &resp).await
+        }
+        ("POST", "/api/device-enroll/start") => {
+            let (status, resp) = device_enroll_start_boxed(state, core, body).await;
+            send_json(stream, status, &resp).await
+        }
+        ("POST", "/api/device-enroll/poll") => {
+            let (status, resp) = device_enroll_poll_boxed(state, core).await;
+            send_json(stream, status, &resp).await
+        }
+        ("POST", "/api/device-enroll/sync") => {
+            let (status, resp) = device_enroll_sync_boxed(state, core).await;
+            send_json(stream, status, &resp).await
+        }
+        ("POST", "/api/device-enroll/offline-request") => {
+            let (status, resp) = device_enroll_offline_request_boxed(state, body).await;
+            send_json(stream, status, &resp).await
+        }
+        ("POST", "/api/device-enroll/import-bundle") => {
+            let (status, resp) = device_enroll_import_bundle_boxed(state, core, body).await;
+            send_json(stream, status, &resp).await
+        }
+        ("DELETE", "/api/device-enroll") => {
+            let auth_path = device_enroll::resolve_device_auth_path(state);
+            if auth_path.exists() {
+                let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+                enroll_state.clear_enrollment_session();
+                if let Err(e) =
+                    device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
+                {
+                    return send_json(
+                        stream,
+                        500,
+                        &json!({"ok": false, "error": e.to_string()}),
+                    )
+                    .await;
+                }
+            }
+            send_json(stream, 200, &json!({"ok": true, "unlinked": true})).await
+        }
         ("GET", "/api/config/history") => {
             #[cfg(feature = "config-history")]
             let revisions = config_history::list_revisions();
@@ -8151,6 +8197,600 @@ fn rollback_config_history_boxed<'a>(
                     "error": "Откат сохранён, но применение конфигурации ядром завершилось с ошибкой",
                 }),
             )
+        }
+    })
+}
+
+#[inline(never)]
+fn device_enroll_default_name<'a>(
+    state: &'a Arc<AppState>,
+    requested: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 'a>> {
+    Box::pin(async move {
+        let trimmed = requested.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+        let custom = {
+            let d = state.data.read().await;
+            discovery_router_name(&d)
+        };
+        custom.unwrap_or_else(sys_info::read_router_model)
+    })
+}
+
+#[inline(never)]
+fn apply_and_reload_device_profile_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    profile: &'a Value,
+    source_label: Option<&'a str>,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<device_enroll::AppliedProfileSummary>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        let mut candidate = Box::new(state.data.read().await.clone());
+        let summary =
+            device_enroll::apply_router_device_profile(&mut candidate, profile, source_label)?;
+        let _plan = transaction::commit_transaction_with_source(state, *candidate, "device_enroll")
+            .await?;
+        {
+            let committed = state.data.read().await.clone();
+            ubus_bridge::sync_from_store_to_json_and_cache(&committed);
+        }
+        if !core.is_manually_stopped() {
+            core.apply_or_reload().await?;
+        }
+        Ok(summary)
+    })
+}
+
+#[inline(never)]
+fn device_enroll_start_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    body: &'a [u8],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+        let raw_invite = val
+            .get("invite_uri")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let raw_panel = val
+            .get("panel_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let raw_name = val
+            .get("device_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let device_name = device_enroll_default_name(state, raw_name).await;
+
+        let (panel_url, invite_token, pinned_pub, pinned_fp, pinned_bot) =
+            if !raw_invite.is_empty() {
+                if raw_invite.starts_with("tachyon://invite/")
+                    || raw_invite.starts_with("tachyon://invite?")
+                    || raw_invite.starts_with("tachyon://enroll/")
+                    || raw_invite.starts_with("tachyon://enroll?")
+                {
+                    match device_enroll::parse_enrollment_uri(raw_invite) {
+                        Ok(parsed) => (
+                            parsed.panel_url,
+                            (!parsed.token.is_empty()).then_some(parsed.token),
+                            (!parsed.panel_pub_key.is_empty()).then_some(parsed.panel_pub_key),
+                            (!parsed.panel_fp.is_empty()).then_some(parsed.panel_fp),
+                            (!parsed.bot_username.is_empty()).then_some(parsed.bot_username),
+                        ),
+                        Err(e) => {
+                            return (400, json!({"ok": false, "error": e.to_string()}));
+                        }
+                    }
+                } else if raw_invite.starts_with("https://") || raw_invite.starts_with("http://") {
+                    (raw_invite.to_string(), None, None, None, None)
+                } else {
+                    return (
+                        400,
+                        json!({
+                            "ok": false,
+                            "error": "Ожидается ссылка tachyon://invite/..., tachyon://enroll/... или URL панели"
+                        }),
+                    );
+                }
+            } else if !raw_panel.is_empty() {
+                (raw_panel.to_string(), None, None, None, None)
+            } else {
+                return (
+                    400,
+                    json!({"ok": false, "error": "Укажите panel_url или invite_uri"}),
+                );
+            };
+
+        let auth_path = device_enroll::resolve_device_auth_path(state);
+        let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+        match device_enroll::start_online_enrollment(
+            core,
+            &mut enroll_state,
+            &panel_url,
+            invite_token.as_deref(),
+            pinned_pub.as_deref(),
+            pinned_fp.as_deref(),
+            pinned_bot.as_deref(),
+            &device_name,
+        )
+        .await
+        {
+            Ok(started) => {
+                if let Err(e) =
+                    device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
+                {
+                    return (500, json!({"ok": false, "error": e.to_string()}));
+                }
+                (
+                    200,
+                    json!({
+                        "ok": true,
+                        "request_id": started.request_id,
+                        "user_code": device_enroll::format_user_code(&started.user_code),
+                        "deep_link_tg": started.tg_deep_link,
+                        "panel_fp": enroll_state.panel_fp,
+                        "panel_pub_key": enroll_state.panel_pub_key,
+                        "bot_username": enroll_state.bot_username,
+                        "expires_at": started.expires_at,
+                    }),
+                )
+            }
+            Err(e) => (400, json!({"ok": false, "error": e.to_string()})),
+        }
+    })
+}
+
+#[inline(never)]
+fn device_enroll_poll_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let auth_path = device_enroll::resolve_device_auth_path(state);
+        let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+        let prev_snapshot = serde_json::to_vec(&enroll_state).unwrap_or_default();
+
+        let poll_res = device_enroll::poll_online_enrollment(core, &mut enroll_state).await;
+        match poll_res {
+            Ok(device_enroll::EnrollPollOutcome::Pending { status }) => {
+                (200, json!({"ok": true, "status": status, "enrolled": false}))
+            }
+            Ok(device_enroll::EnrollPollOutcome::Completed {
+                device_id,
+                sub_id,
+                delivery_mode,
+                panel_fp,
+                ..
+            }) => {
+                if let Err(e) =
+                    device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
+                {
+                    return (500, json!({"ok": false, "error": e.to_string()}));
+                }
+                let now = unix_now_secs();
+                let mut applied_summary: Option<device_enroll::AppliedProfileSummary> = None;
+                match device_enroll::fetch_device_profile(core, &enroll_state, now).await {
+                    Ok(device_enroll::DeviceProfileFetchOutcome::Updated { bundle, opened }) => {
+                        let remark = (!bundle.header.sub_remark.trim().is_empty())
+                            .then_some(bundle.header.sub_remark.as_str());
+                        match apply_and_reload_device_profile_boxed(
+                            state,
+                            core,
+                            &opened.payload,
+                            remark,
+                        )
+                        .await
+                        {
+                            Ok(summary) => {
+                                enroll_state.installed_version = opened.header.profile_version;
+                                enroll_state.last_sync_at = now;
+                                enroll_state.last_sync_channel = "https".to_string();
+                                enroll_state.last_error.clear();
+                                let _ = device_enroll::save_device_auth_state_if_changed(
+                                    &auth_path,
+                                    &enroll_state,
+                                );
+                                let _ = device_enroll::send_device_ack(
+                                    core,
+                                    &enroll_state,
+                                    enroll_state.installed_version,
+                                    "https",
+                                    unix_now_secs(),
+                                )
+                                .await;
+                                applied_summary = Some(summary);
+                            }
+                            Err(e) => {
+                                enroll_state.last_error = e.to_string();
+                                let _ = device_enroll::save_device_auth_state_if_changed(
+                                    &auth_path,
+                                    &enroll_state,
+                                );
+                                return (500, json!({"ok": false, "error": e.to_string()}));
+                            }
+                        }
+                    }
+                    Ok(device_enroll::DeviceProfileFetchOutcome::UpToDate) => {}
+                    Err(e) => {
+                        enroll_state.last_error = e.to_string();
+                        let _ =
+                            device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state);
+                        return (502, json!({"ok": false, "error": e.to_string()}));
+                    }
+                }
+                (
+                    200,
+                    json!({
+                        "ok": true,
+                        "status": "completed",
+                        "enrolled": true,
+                        "device_id": device_id,
+                        "sub_id": sub_id,
+                        "delivery_mode": delivery_mode,
+                        "panel_fp": panel_fp,
+                        "installed_version": enroll_state.installed_version,
+                        "applied": applied_summary,
+                    }),
+                )
+            }
+            Err(e) => {
+                let next_snapshot = serde_json::to_vec(&enroll_state).unwrap_or_default();
+                if next_snapshot != prev_snapshot {
+                    let _ =
+                        device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state);
+                }
+                (400, json!({"ok": false, "error": e.to_string()}))
+            }
+        }
+    })
+}
+
+#[inline(never)]
+fn device_enroll_sync_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let auth_path = device_enroll::resolve_device_auth_path(state);
+        let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+        if !enroll_state.is_enrolled() {
+            return (
+                400,
+                json!({"ok": false, "error": "Устройство ещё не привязано"}),
+            );
+        }
+        let now = unix_now_secs();
+        match device_enroll::fetch_device_profile(core, &enroll_state, now).await {
+            Ok(device_enroll::DeviceProfileFetchOutcome::UpToDate) => (
+                200,
+                json!({
+                    "ok": true,
+                    "up_to_date": true,
+                    "installed_version": enroll_state.installed_version,
+                }),
+            ),
+            Ok(device_enroll::DeviceProfileFetchOutcome::Updated { bundle, opened }) => {
+                let remark = (!bundle.header.sub_remark.trim().is_empty())
+                    .then_some(bundle.header.sub_remark.as_str());
+                match apply_and_reload_device_profile_boxed(state, core, &opened.payload, remark)
+                    .await
+                {
+                    Ok(summary) => {
+                        enroll_state.installed_version = opened.header.profile_version;
+                        enroll_state.last_sync_at = now;
+                        enroll_state.last_sync_channel = "https".to_string();
+                        enroll_state.last_error.clear();
+                        if let Err(e) = device_enroll::save_device_auth_state_if_changed(
+                            &auth_path,
+                            &enroll_state,
+                        ) {
+                            return (500, json!({"ok": false, "error": e.to_string()}));
+                        }
+                        let ack_ok = device_enroll::send_device_ack(
+                            core,
+                            &enroll_state,
+                            enroll_state.installed_version,
+                            "https",
+                            unix_now_secs(),
+                        )
+                        .await
+                        .is_ok();
+                        (
+                            200,
+                            json!({
+                                "ok": true,
+                                "up_to_date": false,
+                                "installed_version": enroll_state.installed_version,
+                                "ack_sent": ack_ok,
+                                "applied": summary,
+                            }),
+                        )
+                    }
+                    Err(e) => {
+                        enroll_state.last_error = e.to_string();
+                        let _ =
+                            device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state);
+                        (500, json!({"ok": false, "error": e.to_string()}))
+                    }
+                }
+            }
+            Err(e) => {
+                enroll_state.last_error = e.to_string();
+                let _ = device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state);
+                (502, json!({"ok": false, "error": e.to_string()}))
+            }
+        }
+    })
+}
+
+#[inline(never)]
+fn device_enroll_offline_request_boxed<'a>(
+    state: &'a Arc<AppState>,
+    body: &'a [u8],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+        let raw_name = val
+            .get("device_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let device_name = device_enroll_default_name(state, raw_name).await;
+
+        let auth_path = device_enroll::resolve_device_auth_path(state);
+        let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+        let raw_invite = val
+            .get("invite_uri")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !raw_invite.is_empty() {
+            match device_enroll::parse_enrollment_uri(raw_invite) {
+                Ok(parsed) => {
+                    if !parsed.panel_pub_key.is_empty() && !parsed.panel_fp.is_empty() {
+                        enroll_state.panel_pub_key = parsed.panel_pub_key;
+                        enroll_state.panel_fp = parsed.panel_fp;
+                    }
+                    if !parsed.panel_url.is_empty() {
+                        enroll_state.panel_url = parsed.panel_url;
+                    }
+                    if !parsed.bot_username.is_empty() {
+                        enroll_state.bot_username = parsed.bot_username;
+                    }
+                }
+                Err(e) => {
+                    return (400, json!({"ok": false, "error": e.to_string()}));
+                }
+            }
+        }
+
+        let now = unix_now_secs();
+        match device_enroll::build_offline_enroll_request(&mut enroll_state, &device_name, now) {
+            Ok(artifact) => {
+                if let Err(e) =
+                    device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
+                {
+                    return (500, json!({"ok": false, "error": e.to_string()}));
+                }
+                (
+                    200,
+                    json!({
+                        "ok": true,
+                        "request_id": artifact.request_id,
+                        "user_code": artifact.user_code,
+                        "request_uri": artifact.request_uri,
+                        "request_json": artifact.request_json,
+                        "sign_pub_b64": artifact.sign_pub_b64,
+                        "enc_pub_b64": artifact.enc_pub_b64,
+                        "expires_at": artifact.expires_at,
+                    }),
+                )
+            }
+            Err(e) => (500, json!({"ok": false, "error": e.to_string()})),
+        }
+    })
+}
+
+#[inline(never)]
+fn device_enroll_import_bundle_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    body: &'a [u8],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let val = match serde_json::from_slice::<Value>(body) {
+            Ok(v) => v,
+            Err(e) => return (400, json!({"ok": false, "error": format!("invalid json: {e}")})),
+        };
+        let bundle_val = match val.get("bundle") {
+            Some(Value::String(s)) => match serde_json::from_str::<Value>(s.trim()) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    return (
+                        400,
+                        json!({"ok": false, "error": format!("invalid bundle JSON string: {e}")}),
+                    );
+                }
+            },
+            Some(other) => other.clone(),
+            None => {
+                return (
+                    400,
+                    json!({"ok": false, "error": "missing bundle payload"}),
+                );
+            }
+        };
+        let bundle: device_enroll::TachyonEncryptedBundle = match serde_json::from_value(bundle_val) {
+            Ok(b) => b,
+            Err(e) => {
+                return (
+                    400,
+                    json!({"ok": false, "error": format!("malformed bundle structure: {e}"), "reason": "invalid_format"}),
+                );
+            }
+        };
+
+        let auth_path = device_enroll::resolve_device_auth_path(state);
+        let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+
+        let req_fp = val
+            .get("expected_panel_fp")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let expected_fp = match req_fp {
+            Some(fp) => {
+                if !enroll_state.panel_fp.trim().is_empty()
+                    && !crypto_gen::constant_time_eq(&enroll_state.panel_fp, &fp)
+                {
+                    return (
+                        400,
+                        json!({
+                            "ok": false,
+                            "error": "Отпечаток панели не совпадает с ранее закреплённым ключом",
+                            "reason": "untrusted_panel_fingerprint"
+                        }),
+                    );
+                }
+                fp
+            }
+            None if !enroll_state.panel_fp.trim().is_empty() => enroll_state.panel_fp.clone(),
+            None => {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": "Укажите ожидаемый отпечаток панели (expected_panel_fp)",
+                        "reason": "untrusted_panel_fingerprint"
+                    }),
+                );
+            }
+        };
+
+        let trusted_pub = val
+            .get("trusted_panel_pub_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| enroll_state.panel_pub_key.clone());
+
+        let x_priv_bytes = match device_enroll::decode_b64_url_or_std(&enroll_state.x25519_private_b64)
+            .ok()
+            .and_then(|v| <[u8; 32]>::try_from(v).ok())
+        {
+            Some(b) if b.iter().any(|&x| x != 0) => b,
+            _ => {
+                return (
+                    400,
+                    json!({"ok": false, "error": "Локальные ключи устройства не инициализированы: сначала создайте офлайн-запрос"}),
+                );
+            }
+        };
+
+        let expected_nonce = if bundle.header.kind == "offline_enroll_response"
+            && !enroll_state.pending_nonce_b64.trim().is_empty()
+        {
+            Some(enroll_state.pending_nonce_b64.as_str())
+        } else {
+            None
+        };
+
+        let now = unix_now_secs();
+        let opened = match device_enroll::open_encrypted_bundle(
+            &bundle,
+            &x_priv_bytes,
+            &enroll_state.sign_pub_b64,
+            &trusted_pub,
+            &expected_fp,
+            enroll_state.installed_version,
+            expected_nonce,
+            now,
+        ) {
+            Ok(ok) => ok,
+            Err(reason) => {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": format!("Проверка пакета отклонена: {}", reason.as_str()),
+                        "reason": reason.as_str(),
+                    }),
+                );
+            }
+        };
+
+        let remark = (!opened.header.sub_remark.trim().is_empty())
+            .then_some(opened.header.sub_remark.as_str());
+        let summary = match apply_and_reload_device_profile_boxed(
+            state,
+            core,
+            &opened.payload,
+            remark,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": format!("Не удалось применить профиль (рабочая конфигурация сохранена): {e}"),
+                    }),
+                );
+            }
+        };
+
+        enroll_state.device_id = opened.header.device_id.clone();
+        enroll_state.sub_id = opened.header.sub_id.clone();
+        if !opened.header.device_name.trim().is_empty() {
+            enroll_state.device_name = opened.header.device_name.clone();
+        }
+        enroll_state.delivery_mode = opened.header.delivery_mode.clone();
+        enroll_state.panel_pub_key = trusted_pub;
+        enroll_state.panel_fp = expected_fp;
+        enroll_state.installed_version = opened.header.profile_version;
+        enroll_state.last_sync_at = now;
+        enroll_state.last_sync_channel = "offline_file".to_string();
+        enroll_state.last_error.clear();
+        if opened.header.kind == "offline_enroll_response" {
+            enroll_state.clear_pending();
+        }
+
+        if let Err(e) = device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state) {
+            return (500, json!({"ok": false, "error": e.to_string()}));
+        }
+
+        let ack_res = device_enroll::build_offline_version_ack(
+            &enroll_state,
+            &opened.header.device_id,
+            opened.header.profile_version,
+            &opened.header.bundle_id,
+            now,
+        );
+        match ack_res {
+            Ok(ack) => (
+                200,
+                json!({
+                    "ok": true,
+                    "device_id": enroll_state.device_id,
+                    "sub_id": enroll_state.sub_id,
+                    "installed_version": enroll_state.installed_version,
+                    "bundle_id": opened.header.bundle_id,
+                    "ack_uri": ack.ack_uri,
+                    "ack_json": ack.ack_json,
+                    "applied": summary,
+                }),
+            ),
+            Err(e) => (500, json!({"ok": false, "error": e.to_string()})),
         }
     })
 }

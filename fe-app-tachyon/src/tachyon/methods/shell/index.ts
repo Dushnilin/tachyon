@@ -2477,6 +2477,209 @@ export const TachyonShellMethods = {
     return { success: true, data: parsed };
   },
 
+  getDeviceEnrollStatus: async () => {
+    try {
+      const res = await fetch('/api/device-enroll/status', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  startDeviceEnroll: async (params: {
+    panel_url?: string;
+    invite_uri?: string;
+    device_name?: string;
+  }) => {
+    try {
+      const res = await fetch('/api/device-enroll/start', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  pollDeviceEnroll: async () => {
+    try {
+      const res = await fetch('/api/device-enroll/poll', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  syncDeviceEnroll: async () => {
+    try {
+      const res = await fetch('/api/device-enroll/sync', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  createOfflineEnrollRequest: async (params: {
+    device_name?: string;
+    invite_uri?: string;
+  }) => {
+    try {
+      const res = await fetch('/api/device-enroll/offline-request', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  importDeviceEnrollBundle: async (params: {
+    bundle: unknown;
+    expected_panel_fp: string;
+    trusted_panel_pub_key?: string;
+  }) => {
+    try {
+      const res = await fetch('/api/device-enroll/import-bundle', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  unlinkDeviceEnroll: async () => {
+    try {
+      const res = await fetch('/api/device-enroll', {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
   editionPreflight: async (
     targetEdition: Tachyon.EditionName,
     withCore: boolean,

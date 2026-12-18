@@ -4216,6 +4216,765 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
             E('span', {}, tr('Билет переноса (QR / URI)', 'Transfer Ticket')),
           ],
         ),
+        E(
+          'button',
+          {
+            type: 'button',
+            class: 'tachyon-studio-btn tachyon-studio-btn--ghost',
+            click: async () => {
+              let pollTimer: ReturnType<typeof setInterval> | null = null;
+              const stopPolling = () => {
+                if (pollTimer !== null) {
+                  clearInterval(pollTimer);
+                  pollTimer = null;
+                }
+              };
+              const closeModal = () => {
+                stopPolling();
+                ui.hideModal();
+              };
+
+              const statusBox = E('div', {
+                style:
+                  'padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); font-size: 12px; line-height: 1.5;',
+              });
+              const inviteInput = E('input', {
+                type: 'text',
+                placeholder: tr(
+                  'tachyon://invite/... или https://panel.example.com',
+                  'tachyon://invite/... or https://panel.example.com',
+                ),
+                style:
+                  'width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box; font-family: monospace; font-size: 12px;',
+              }) as HTMLInputElement;
+              const nameInput = E('input', {
+                type: 'text',
+                placeholder: tr('Имя роутера (необязательно)', 'Router name (optional)'),
+                style:
+                  'width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box; font-size: 12px;',
+              }) as HTMLInputElement;
+
+              const pendingBox = E('div', {
+                style:
+                  'display: none; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); font-size: 12px; gap: 8px; flex-direction: column;',
+              });
+              const offlineReqBox = E('div', {
+                style:
+                  'display: none; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); font-size: 12px; gap: 8px; flex-direction: column;',
+              });
+
+              const fpInput = E('input', {
+                type: 'text',
+                placeholder: 'TP-XXXX-XXXX-XXXX-XXXX',
+                style:
+                  'width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box; font-family: monospace; font-size: 12px;',
+              }) as HTMLInputElement;
+              const pubKeyInput = E('input', {
+                type: 'text',
+                placeholder: tr(
+                  'Публичный ключ панели (base64url, если не закреплён)',
+                  'Panel public key (base64url, if not pinned)',
+                ),
+                style:
+                  'width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box; font-family: monospace; font-size: 11px;',
+              }) as HTMLInputElement;
+              const bundleTextarea = E('textarea', {
+                rows: 3,
+                placeholder: tr(
+                  'Содержимое файла .tachyon-bundle (JSON)',
+                  'Contents of .tachyon-bundle file (JSON)',
+                ),
+                style:
+                  'width: 100%; font-family: monospace; font-size: 11px; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box;',
+              }) as HTMLTextAreaElement;
+              const bundleFileInput = E('input', {
+                type: 'file',
+                accept: '.tachyon-bundle,.json,application/json',
+                style: 'font-size: 12px;',
+              }) as HTMLInputElement;
+              bundleFileInput.addEventListener('change', async () => {
+                const file = bundleFileInput.files?.[0];
+                if (!file) return;
+                try {
+                  bundleTextarea.value = await file.text();
+                } catch {
+                  showToast(
+                    tr('Не удалось прочитать файл', 'Failed to read file'),
+                    'error',
+                  );
+                }
+              });
+
+              const ackBox = E('div', {
+                style:
+                  'display: none; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); font-size: 12px; gap: 8px; flex-direction: column;',
+              });
+
+              const downloadTextFile = (filename: string, content: string) => {
+                const blob = new Blob([content], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              };
+
+              const renderPendingState = (info: {
+                user_code?: string;
+                deep_link_tg?: string;
+                panel_fp?: string;
+                request_id?: string;
+              }) => {
+                const code = String(info.user_code || '');
+                const tgUrl = String(info.deep_link_tg || '');
+                const fp = String(info.panel_fp || '');
+                if (!code) {
+                  pendingBox.style.display = 'none';
+                  return;
+                }
+                pendingBox.style.display = 'flex';
+                const children: HTMLElement[] = [
+                  E(
+                    'div',
+                    { style: 'font-weight: 600;' },
+                    tr(
+                      'Ожидание подтверждения в Telegram',
+                      'Waiting for Telegram confirmation',
+                    ),
+                  ),
+                  E(
+                    'div',
+                    {
+                      style:
+                        'font-family: monospace; font-size: 18px; font-weight: 700; letter-spacing: 2px;',
+                    },
+                    code,
+                  ),
+                ];
+                if (fp) {
+                  children.push(
+                    E(
+                      'div',
+                      { style: 'font-family: monospace; opacity: 0.85;' },
+                      `${tr('Отпечаток панели:', 'Panel fingerprint:')} ${fp}`,
+                    ),
+                  );
+                }
+                const actionsRow = E('div', {
+                  style: 'display: flex; gap: 8px; flex-wrap: wrap;',
+                });
+                if (tgUrl) {
+                  actionsRow.appendChild(
+                    E(
+                      'a',
+                      {
+                        href: tgUrl,
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                        class: 'btn cbi-button cbi-button-action',
+                      },
+                      tr('Открыть Telegram', 'Open Telegram'),
+                    ),
+                  );
+                }
+                actionsRow.appendChild(
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn cbi-button cbi-button-positive',
+                      click: () => void runPollOnce(false),
+                    },
+                    tr('Проверить подтверждение', 'Check Confirmation'),
+                  ),
+                );
+                children.push(actionsRow);
+                pendingBox.replaceChildren(...children);
+              };
+
+              const refreshStatus = async () => {
+                statusBox.textContent = tr(
+                  'Загрузка статуса привязки...',
+                  'Loading enrollment status...',
+                );
+                const res = await TachyonShellMethods.getDeviceEnrollStatus();
+                if (!res.success || !res.data) {
+                  statusBox.textContent =
+                    res.error ||
+                    tr('Не удалось получить статус', 'Failed to load status');
+                  return;
+                }
+                const d = res.data;
+                if (d.panel_fp && !fpInput.value) {
+                  fpInput.value = String(d.panel_fp);
+                }
+                if (d.panel_pub_key && !pubKeyInput.value) {
+                  pubKeyInput.value = String(d.panel_pub_key);
+                }
+                if (d.device_name && !nameInput.value) {
+                  nameInput.value = String(d.device_name);
+                }
+                if (d.enrolled) {
+                  stopPolling();
+                  pendingBox.style.display = 'none';
+                  const ver = Number(d.installed_version || 0);
+                  const mode = String(d.delivery_mode || 'https_tg_fallback');
+                  const syncTs = Number(d.last_sync_at || 0);
+                  const syncStr = syncTs
+                    ? new Date(syncTs * 1000).toLocaleString()
+                    : tr('ещё не выполнялась', 'never');
+                  statusBox.replaceChildren(
+                    E(
+                      'div',
+                      { style: 'font-weight: 600; margin-bottom: 4px;' },
+                      tr(
+                        `Устройство подключено: v${ver} (${mode})`,
+                        `Device enrolled: v${ver} (${mode})`,
+                      ),
+                    ),
+                    E(
+                      'div',
+                      { style: 'font-family: monospace; font-size: 11px;' },
+                      `device_id: ${String(d.device_id || '')} | sub_id: ${String(d.sub_id || '')}`,
+                    ),
+                    E(
+                      'div',
+                      { style: 'font-family: monospace; font-size: 11px;' },
+                      `${tr('Отпечаток:', 'Fingerprint:')} ${String(d.panel_fp || '')}`,
+                    ),
+                    E(
+                      'div',
+                      { style: 'font-size: 11px; opacity: 0.8; margin-bottom: 8px;' },
+                      `${tr('Последняя синхронизация:', 'Last sync:')} ${syncStr} (${String(d.last_sync_channel || '-')})`,
+                    ),
+                    E(
+                      'div',
+                      { style: 'display: flex; gap: 8px; flex-wrap: wrap;' },
+                      [
+                        E(
+                          'button',
+                          {
+                            type: 'button',
+                            class: 'btn cbi-button cbi-button-action',
+                            click: async () => {
+                              const sRes =
+                                await TachyonShellMethods.syncDeviceEnroll();
+                              if (!sRes.success || !sRes.data) {
+                                showToast(
+                                  sRes.error ||
+                                    tr('Ошибка обновления профиля', 'Sync failed'),
+                                  'error',
+                                );
+                                return;
+                              }
+                              if (sRes.data.up_to_date) {
+                                showToast(
+                                  tr(
+                                    `Профиль актуален (v${Number(sRes.data.installed_version || ver)})`,
+                                    `Profile up to date (v${Number(sRes.data.installed_version || ver)})`,
+                                  ),
+                                );
+                              } else {
+                                showToast(
+                                  tr(
+                                    `Профиль обновлён до v${Number(sRes.data.installed_version || 0)}`,
+                                    `Profile updated to v${Number(sRes.data.installed_version || 0)}`,
+                                  ),
+                                );
+                                closeModal();
+                                window.location.reload();
+                              }
+                            },
+                          },
+                          tr('Обновить профиль', 'Sync Profile'),
+                        ),
+                        E(
+                          'button',
+                          {
+                            type: 'button',
+                            class: 'btn cbi-button cbi-button-negative',
+                            click: async () => {
+                              const uRes =
+                                await TachyonShellMethods.unlinkDeviceEnroll();
+                              if (!uRes.success) {
+                                showToast(
+                                  uRes.error ||
+                                    tr('Не удалось отвязать устройство', 'Unlink failed'),
+                                  'error',
+                                );
+                                return;
+                              }
+                              showToast(
+                                tr('Устройство отвязано', 'Device unlinked'),
+                              );
+                              await refreshStatus();
+                            },
+                          },
+                          tr('Отвязать', 'Unlink'),
+                        ),
+                      ],
+                    ),
+                  );
+                } else {
+                  statusBox.textContent = tr(
+                    'Роутер ещё не привязан к подписке. Используйте онлайн-привязку или офлайн-обмен файлами ниже.',
+                    'Router is not enrolled yet. Use online pairing or offline file exchange below.',
+                  );
+                  if (d.pending && d.pending_user_code) {
+                    renderPendingState({
+                      user_code: String(d.pending_user_code || ''),
+                      deep_link_tg: String(d.pending_deep_link_tg || ''),
+                      panel_fp: String(d.panel_fp || ''),
+                      request_id: String(d.pending_request_id || ''),
+                    });
+                  }
+                }
+              };
+
+              const runPollOnce = async (silent: boolean) => {
+                const pRes = await TachyonShellMethods.pollDeviceEnroll();
+                if (!pRes.success || !pRes.data) {
+                  if (!silent) {
+                    showToast(
+                      pRes.error ||
+                        tr('Ошибка проверки статуса', 'Poll failed'),
+                      'error',
+                    );
+                  }
+                  return;
+                }
+                if (pRes.data.enrolled) {
+                  stopPolling();
+                  showToast(
+                    tr(
+                      'Роутер успешно подключён и профиль применён',
+                      'Router enrolled and profile applied',
+                    ),
+                  );
+                  closeModal();
+                  window.location.reload();
+                } else if (!silent) {
+                  showToast(
+                    tr(
+                      `Статус: ${String(pRes.data.status || 'pending')}`,
+                      `Status: ${String(pRes.data.status || 'pending')}`,
+                    ),
+                  );
+                }
+              };
+
+              const startAutoPolling = () => {
+                stopPolling();
+                pollTimer = setInterval(() => {
+                  void runPollOnce(true);
+                }, 2500);
+              };
+
+              ui.showModal(
+                tr(
+                  'Подключить через Telegram',
+                  'Connect via Telegram',
+                ),
+                [
+                  E('div', { class: 'tachyon-studio-create' }, [
+                    statusBox,
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr(
+                          'Онлайн-привязка (ссылка приглашения или URL панели)',
+                          'Online Pairing (invite URI or panel URL)',
+                        ),
+                      ),
+                      inviteInput,
+                    ]),
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr('Имя устройства', 'Device Name'),
+                      ),
+                      nameInput,
+                    ]),
+                    E(
+                      'div',
+                      { style: 'display: flex; gap: 8px; flex-wrap: wrap;' },
+                      [
+                        E(
+                          'button',
+                          {
+                            type: 'button',
+                            class: 'btn cbi-button cbi-button-positive',
+                            click: async () => {
+                              const raw = inviteInput.value.trim();
+                              if (!raw) {
+                                showToast(
+                                  tr(
+                                    'Введите ссылку приглашения или URL панели',
+                                    'Enter invite URI or panel URL',
+                                  ),
+                                  'error',
+                                );
+                                return;
+                              }
+                              const payload = raw.startsWith('tachyon://')
+                                ? {
+                                    invite_uri: raw,
+                                    device_name: nameInput.value.trim() || undefined,
+                                  }
+                                : {
+                                    panel_url: raw,
+                                    device_name: nameInput.value.trim() || undefined,
+                                  };
+                              const stRes =
+                                await TachyonShellMethods.startDeviceEnroll(
+                                  payload,
+                                );
+                              if (!stRes.success || !stRes.data) {
+                                showToast(
+                                  stRes.error ||
+                                    tr('Не удалось начать привязку', 'Failed to start pairing'),
+                                  'error',
+                                );
+                                return;
+                              }
+                              if (stRes.data.panel_fp) {
+                                fpInput.value = String(stRes.data.panel_fp);
+                              }
+                              if (stRes.data.panel_pub_key) {
+                                pubKeyInput.value = String(
+                                  stRes.data.panel_pub_key,
+                                );
+                              }
+                              renderPendingState({
+                                user_code: String(stRes.data.user_code || ''),
+                                deep_link_tg: String(
+                                  stRes.data.deep_link_tg || '',
+                                ),
+                                panel_fp: String(stRes.data.panel_fp || ''),
+                                request_id: String(stRes.data.request_id || ''),
+                              });
+                              startAutoPolling();
+                            },
+                          },
+                          tr('Начать привязку', 'Start Pairing'),
+                        ),
+                        E(
+                          'button',
+                          {
+                            type: 'button',
+                            class: 'btn cbi-button cbi-button-action',
+                            click: async () => {
+                              const raw = inviteInput.value.trim();
+                              const offRes =
+                                await TachyonShellMethods.createOfflineEnrollRequest(
+                                  {
+                                    device_name:
+                                      nameInput.value.trim() || undefined,
+                                    invite_uri: raw.startsWith('tachyon://')
+                                      ? raw
+                                      : undefined,
+                                  },
+                                );
+                              if (!offRes.success || !offRes.data) {
+                                showToast(
+                                  offRes.error ||
+                                    tr(
+                                      'Не удалось создать офлайн-запрос',
+                                      'Failed to create offline request',
+                                    ),
+                                  'error',
+                                );
+                                return;
+                              }
+                              const reqUri = String(
+                                offRes.data.request_uri || '',
+                              );
+                              const reqJson = String(
+                                offRes.data.request_json || '',
+                              );
+                              const reqCode = String(
+                                offRes.data.user_code || '',
+                              );
+                              offlineReqBox.style.display = 'flex';
+                              const qrHolder = E('div', {
+                                style:
+                                  'display: flex; justify-content: center; padding: 6px 0;',
+                              });
+                              try {
+                                qrHolder.replaceChildren(
+                                  E('img', {
+                                    src: qrSvgDataUri(reqUri),
+                                    alt: 'QR',
+                                    width: 196,
+                                    height: 196,
+                                    style:
+                                      'background: #ffffff; padding: 8px; border-radius: 8px;',
+                                  }),
+                                );
+                              } catch {
+                                qrHolder.textContent = tr(
+                                  'QR недоступен: используйте текстовый URI ниже.',
+                                  'QR unavailable: use text URI below.',
+                                );
+                              }
+                              const reqUriBox = E('textarea', {
+                                readOnly: true,
+                                rows: 3,
+                                style:
+                                  'width: 100%; font-family: monospace; font-size: 11px; padding: 6px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box;',
+                              }) as HTMLTextAreaElement;
+                              reqUriBox.value = reqUri;
+                              offlineReqBox.replaceChildren(
+                                E(
+                                  'div',
+                                  { style: 'font-weight: 600;' },
+                                  `${tr('Офлайн-запрос создан. Код:', 'Offline request created. Code:')} ${reqCode}`,
+                                ),
+                                qrHolder,
+                                reqUriBox,
+                                E(
+                                  'div',
+                                  {
+                                    style:
+                                      'display: flex; gap: 8px; flex-wrap: wrap;',
+                                  },
+                                  [
+                                    E(
+                                      'button',
+                                      {
+                                        type: 'button',
+                                        class: 'btn cbi-button cbi-button-action',
+                                        click: () => {
+                                          void navigator.clipboard?.writeText(
+                                            reqUri,
+                                          );
+                                          showToast(
+                                            tr(
+                                              'URI запроса скопирован',
+                                              'Request URI copied',
+                                            ),
+                                          );
+                                        },
+                                      },
+                                      tr('Копировать URI', 'Copy URI'),
+                                    ),
+                                    E(
+                                      'button',
+                                      {
+                                        type: 'button',
+                                        class: 'btn cbi-button',
+                                        click: () => {
+                                          downloadTextFile(
+                                            'router-enroll.tachyon-req',
+                                            reqJson,
+                                          );
+                                        },
+                                      },
+                                      tr(
+                                        'Скачать .tachyon-req',
+                                        'Download .tachyon-req',
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          },
+                          tr('Создать офлайн-запрос', 'Create Offline Request'),
+                        ),
+                      ],
+                    ),
+                    pendingBox,
+                    offlineReqBox,
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr(
+                          'Офлайн-импорт файла .tachyon-bundle с телефона',
+                          'Offline Import of .tachyon-bundle File',
+                        ),
+                      ),
+                      bundleFileInput,
+                      bundleTextarea,
+                    ]),
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr(
+                          'Ожидаемый отпечаток панели (TP-XXXX-...)',
+                          'Expected Panel Fingerprint (TP-XXXX-...)',
+                        ),
+                      ),
+                      fpInput,
+                    ]),
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr(
+                          'Публичный ключ панели (если не закреплён заранее)',
+                          'Trusted Panel Public Key (if not pinned)',
+                        ),
+                      ),
+                      pubKeyInput,
+                    ]),
+                    ackBox,
+                    E('div', { class: 'tachyon-studio-create__footer' }, [
+                      E(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'btn cbi-button cbi-button-positive',
+                          click: async () => {
+                            const rawBundle = bundleTextarea.value.trim();
+                            const fp = fpInput.value.trim();
+                            if (!rawBundle) {
+                              showToast(
+                                tr(
+                                  'Выберите файл .tachyon-bundle или вставьте JSON',
+                                  'Select .tachyon-bundle file or paste JSON',
+                                ),
+                                'error',
+                              );
+                              return;
+                            }
+                            if (!fp) {
+                              showToast(
+                                tr(
+                                  'Укажите ожидаемый отпечаток панели',
+                                  'Enter expected panel fingerprint',
+                                ),
+                                'error',
+                              );
+                              return;
+                            }
+                            const impRes =
+                              await TachyonShellMethods.importDeviceEnrollBundle(
+                                {
+                                  bundle: rawBundle,
+                                  expected_panel_fp: fp,
+                                  trusted_panel_pub_key:
+                                    pubKeyInput.value.trim() || undefined,
+                                },
+                              );
+                            if (!impRes.success || !impRes.data) {
+                              showToast(
+                                impRes.error ||
+                                  tr('Ошибка импорта пакета', 'Bundle import failed'),
+                                'error',
+                              );
+                              return;
+                            }
+                            const ackUri = String(impRes.data.ack_uri || '');
+                            const ackJson = String(impRes.data.ack_json || '');
+                            ackBox.style.display = 'flex';
+                            const ackArea = E('textarea', {
+                              readOnly: true,
+                              rows: 3,
+                              style:
+                                'width: 100%; font-family: monospace; font-size: 11px; padding: 6px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box;',
+                            }) as HTMLTextAreaElement;
+                            ackArea.value = ackUri;
+                            ackBox.replaceChildren(
+                              E(
+                                'div',
+                                { style: 'font-weight: 600;' },
+                                tr(
+                                  `Профиль v${Number(impRes.data.installed_version || 1)} применён. Подтверждение (receipt) для бота:`,
+                                  `Profile v${Number(impRes.data.installed_version || 1)} applied. Signed receipt for bot:`,
+                                ),
+                              ),
+                              ackArea,
+                              E(
+                                'div',
+                                {
+                                  style:
+                                    'display: flex; gap: 8px; flex-wrap: wrap;',
+                                },
+                                [
+                                  E(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      class: 'btn cbi-button cbi-button-action',
+                                      click: () => {
+                                        void navigator.clipboard?.writeText(
+                                          ackUri,
+                                        );
+                                        showToast(
+                                          tr(
+                                            'Квитанция tachyon://ack скопирована',
+                                            'Receipt URI copied',
+                                          ),
+                                        );
+                                      },
+                                    },
+                                    tr('Копировать tachyon://ack', 'Copy tachyon://ack'),
+                                  ),
+                                  E(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      class: 'btn cbi-button',
+                                      click: () => {
+                                        downloadTextFile(
+                                          'router-ack.tachyon-ack',
+                                          ackJson,
+                                        );
+                                      },
+                                    },
+                                    tr(
+                                      'Скачать .tachyon-ack',
+                                      'Download .tachyon-ack',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                            showToast(
+                              tr(
+                                'Пакет применён. Отправьте квитанцию в Telegram-бот.',
+                                'Bundle applied. Send receipt to Telegram bot.',
+                              ),
+                            );
+                            await refreshStatus();
+                          },
+                        },
+                        tr('Импортировать пакет', 'Import Bundle'),
+                      ),
+                      E(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'btn cbi-button',
+                          click: closeModal,
+                        },
+                        tr('Закрыть', 'Close'),
+                      ),
+                    ]),
+                  ]),
+                ],
+              );
+
+              await refreshStatus();
+            },
+          },
+          [
+            renderLinkIcon(14),
+            E(
+              'span',
+              {},
+              tr('Подключить через Telegram', 'Connect via Telegram'),
+            ),
+          ],
+        ),
       );
     }
 
