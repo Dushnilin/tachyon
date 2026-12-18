@@ -573,7 +573,7 @@ pub fn unwrap_gateway_response(
             && let Some(enc_b64) = obj.get("api_payload").and_then(Value::as_str)
             && !obj.contains_key("error")
             && !obj.contains_key("message")
-            && let Some(cipher) = decode_b64_flex(enc_b64)
+            && let Some(cipher) = decode_gateway_b64(enc_b64)
             && let Ok(plain) = aes256_cbc_decrypt(&session.aes_key, &session.iv16, &cipher)
             && let Ok(inner_json) = serde_json::from_slice::<Value>(&plain)
         {
@@ -585,7 +585,7 @@ pub fn unwrap_gateway_response(
     if session.encrypted {
         if let Ok(text) = std::str::from_utf8(trimmed_bytes) {
             let unquoted = text.trim().trim_matches('"');
-            if let Some(cipher) = decode_b64_flex(unquoted)
+            if let Some(cipher) = decode_gateway_b64(unquoted)
                 && let Ok(plain) = aes256_cbc_decrypt(&session.aes_key, &session.iv16, &cipher)
                 && let Ok(val) = serde_json::from_slice::<Value>(&plain)
             {
@@ -604,6 +604,17 @@ pub fn unwrap_gateway_response(
         &trimmed_bytes[..trimmed_bytes.len().min(180)],
     ));
     anyhow::bail!("failed to parse Amnezia Premium gateway response: {preview}")
+}
+
+fn decode_gateway_b64(s: &str) -> Option<Vec<u8>> {
+    let clean: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if clean.is_empty() {
+        return None;
+    }
+    B64_STD
+        .decode(&clean)
+        .ok()
+        .or_else(|| decode_b64_flex(&clean))
 }
 
 fn trim_ascii_bytes(mut bytes: &[u8]) -> &[u8] {
@@ -986,76 +997,56 @@ pub fn parse_amnezia_premium_key(
         .ok_or_else(|| anyhow::anyhow!("Amnezia Premium key JSON must be an object"))?;
 
     let api_config_obj = root.get("api_config").and_then(Value::as_object);
+    let lookup_root_or_api = |keys: &[&str]| -> Option<String> {
+        lookup_str_in_obj(root, keys)
+            .or_else(|| api_config_obj.and_then(|c| lookup_str_in_obj(c, keys)))
+    };
 
     let endpoint_raw = if !endpoint_override.trim().is_empty() {
         endpoint_override.trim().to_string()
     } else {
-        lookup_str_in_obj(
-            root,
-            &["api_endpoint", "apiEndpoint", "endpoint", "api_url", "url"],
-        )
-        .or_else(|| {
-            api_config_obj.and_then(|c| {
-                lookup_str_in_obj(
-                    c,
-                    &["api_endpoint", "apiEndpoint", "endpoint", "api_url", "url"],
-                )
-            })
-        })
-        .unwrap_or_else(|| DEFAULT_AMNEZIA_GATEWAY_ENDPOINT.to_string())
+        lookup_root_or_api(&["api_endpoint", "apiEndpoint", "endpoint", "api_url", "url"])
+            .unwrap_or_else(|| DEFAULT_AMNEZIA_GATEWAY_ENDPOINT.to_string())
     };
     let api_endpoint = validate_gateway_endpoint_url(&endpoint_raw)?;
 
-    let api_key = root
-        .get("auth_data")
-        .and_then(|a| match a {
-            Value::Object(m) => lookup_str_in_obj(m, &["api_key", "apiKey", "token"]),
-            Value::String(s) => {
-                let t = s.trim();
-                (!t.is_empty()).then(|| t.to_string())
-            }
-            _ => None,
-        })
-        .or_else(|| {
-            lookup_str_in_obj(
-                root,
-                &[
-                    "api_key",
-                    "cloud_api_key",
-                    "apiKey",
-                    "access_token",
-                    "token",
-                ],
-            )
-        })
+    let extract_api_key_in_obj = |obj: &Map<String, Value>| -> Option<String> {
+        obj.get("auth_data")
+            .and_then(|a| match a {
+                Value::Object(m) => lookup_str_in_obj(m, &["api_key", "apiKey", "token"]),
+                Value::String(s) => {
+                    let t = s.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                lookup_str_in_obj(
+                    obj,
+                    &[
+                        "api_key",
+                        "cloud_api_key",
+                        "apiKey",
+                        "access_token",
+                        "token",
+                    ],
+                )
+            })
+    };
+    let api_key = extract_api_key_in_obj(root)
+        .or_else(|| api_config_obj.and_then(extract_api_key_in_obj))
         .ok_or_else(|| anyhow::anyhow!("Amnezia Premium key is missing auth_data.api_key"))?;
 
     let gateway_public_key = if !public_key_override.trim().is_empty() {
         public_key_override.trim().replace("\\n", "\n")
     } else {
-        lookup_str_in_obj(
-            root,
-            &[
-                "gateway_public_key",
-                "public_key",
-                "rsa_public_key",
-                "api_public_key",
-                "publicKey",
-            ],
-        )
-        .or_else(|| {
-            api_config_obj.and_then(|c| {
-                lookup_str_in_obj(
-                    c,
-                    &[
-                        "gateway_public_key",
-                        "public_key",
-                        "rsa_public_key",
-                        "api_public_key",
-                    ],
-                )
-            })
-        })
+        lookup_root_or_api(&[
+            "gateway_public_key",
+            "public_key",
+            "rsa_public_key",
+            "api_public_key",
+            "publicKey",
+        ])
         .map(|s| s.replace("\\n", "\n"))
         .unwrap_or_else(|| {
             if api_endpoint.to_ascii_lowercase().contains("gw.amnezia.org") {
@@ -1069,23 +1060,18 @@ pub fn parse_amnezia_premium_key(
         parse_rsa_public_key_pem(&gateway_public_key)?;
     }
 
-    let service_type = lookup_str_in_obj(root, &["service_type", "serviceType"])
+    let service_type = lookup_root_or_api(&["service_type", "serviceType"])
         .unwrap_or_else(|| "amnezia-premium".to_string());
-    let user_country_code = lookup_str_in_obj(
-        root,
-        &["user_country_code", "userCountryCode", "country_code"],
-    )
-    .unwrap_or_default();
+    let user_country_code =
+        lookup_root_or_api(&["user_country_code", "userCountryCode", "country_code"])
+            .unwrap_or_default();
 
-    let raw_proto = lookup_str_in_obj(
-        root,
-        &[
-            "service_protocol",
-            "serviceProtocol",
-            "default_protocol",
-            "protocol",
-        ],
-    )
+    let raw_proto = lookup_root_or_api(&[
+        "service_protocol",
+        "serviceProtocol",
+        "default_protocol",
+        "protocol",
+    ])
     .unwrap_or_default();
     let default_protocol = if raw_proto.is_empty()
         || raw_proto.eq_ignore_ascii_case("cloud")
@@ -1096,7 +1082,7 @@ pub fn parse_amnezia_premium_key(
         raw_proto
     };
 
-    let description = lookup_str_in_obj(root, &["description", "name", "title"])
+    let description = lookup_root_or_api(&["description", "name", "title"])
         .map(|s| sanitize_label_text(&s))
         .filter(|s| !s.is_empty())
         .unwrap_or(frag_label);
@@ -1104,7 +1090,14 @@ pub fn parse_amnezia_premium_key(
     let available_countries = parse_countries_array(
         root.get("available_countries")
             .or_else(|| root.get("availableCountries"))
-            .or_else(|| root.get("countries")),
+            .or_else(|| root.get("countries"))
+            .or_else(|| {
+                api_config_obj.and_then(|c| {
+                    c.get("available_countries")
+                        .or_else(|| c.get("availableCountries"))
+                        .or_else(|| c.get("countries"))
+                })
+            }),
     );
 
     let (subscription_status, end_date, expire_unix, is_expired, _, _) =
@@ -1398,6 +1391,20 @@ fn format_location_node_tag(
     base
 }
 
+fn is_placeholder_server_addr(raw: &str) -> bool {
+    let host = raw.trim().trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() || host.contains('$') || host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+        };
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn decode_gateway_config_to_nodes(
     raw_config: &str,
@@ -1420,6 +1427,24 @@ pub fn decode_gateway_config_to_nodes(
 
     let mut nodes = extract_amnezia_vpn_nodes_inner(&substituted, idx, &base_prefix, 0)
         .map_err(|code| anyhow::anyhow!("failed to decode gateway config ({code})"))?;
+
+    let mut skipped_placeholder: Option<String> = None;
+    nodes.retain(|node| {
+        if is_placeholder_server_addr(&node.server) {
+            if skipped_placeholder.is_none() {
+                skipped_placeholder = Some(node.server.clone());
+            }
+            false
+        } else {
+            true
+        }
+    });
+    if nodes.is_empty() {
+        if let Some(bad) = skipped_placeholder {
+            anyhow::bail!("gateway returned placeholder server address '{bad}'");
+        }
+        return Ok(nodes);
+    }
 
     let total = nodes.len();
     let loc_cc = loc.country_code.trim().to_ascii_uppercase();
@@ -1499,7 +1524,7 @@ fn extract_gateway_error_message(status: u16, val: &Value) -> String {
 }
 
 fn is_terminal_gateway_error(status: u16, msg: &str) -> bool {
-    if matches!(status, 401 | 402 | 403 | 429) {
+    if matches!(status, 401..=403) {
         return true;
     }
     let lc = msg.to_ascii_lowercase();
@@ -1509,6 +1534,21 @@ fn is_terminal_gateway_error(status: u16, msg: &str) -> bool {
         || lc.contains("unauthorized")
         || lc.contains("invalid api key")
         || lc.contains("subscription")
+}
+
+fn is_loopback_endpoint(endpoint: &str) -> bool {
+    let rest = endpoint
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| endpoint.trim().strip_prefix("https://"))
+        .unwrap_or(endpoint.trim());
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    is_placeholder_server_addr(host)
 }
 
 pub fn decode_s3_proxy_list(raw_text: &str, gateway_pub_pem: &str) -> anyhow::Result<Vec<String>> {
@@ -1923,8 +1963,16 @@ pub async fn sync_amnezia_premium_source(
         .amnezia_premium_protocol
         .trim()
         .eq_ignore_ascii_case("all");
+    let loopback_gw = is_loopback_endpoint(&key_info.api_endpoint);
+    let pacing_delay = if loopback_gw {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_millis(250)
+    };
+    let mut made_config_req = false;
+    let mut consecutive_429 = 0u32;
 
-    for loc in &meta.locations {
+    'sync_locs: for loc in &meta.locations {
         let protos = select_protocols_for_location(
             &src.amnezia_premium_protocol,
             &key_info.default_protocol,
@@ -1935,6 +1983,11 @@ pub async fn sync_amnezia_premium_source(
         }
         let include_badge = multi_proto_requested || protos.len() > 1;
         for proto in protos {
+            if made_config_req && !pacing_delay.is_zero() {
+                tokio::time::sleep(pacing_delay).await;
+            }
+            made_config_req = true;
+
             let mut payload = build_gateway_base_payload(&key_info, &device_uuid);
             payload.insert(
                 "server_country_code".into(),
@@ -1946,20 +1999,37 @@ pub async fn sync_amnezia_premium_source(
                 AmneziaProtoKind::Vless | AmneziaProtoKind::Other => xray_uuid.as_str(),
             };
             payload.insert("public_key".into(), json!(pub_key_field));
+            let payload_val = Value::Object(payload);
 
-            match gateway_post_action_with_failover(
-                core,
-                &key_info.api_endpoint,
-                "v1/config",
-                &Value::Object(payload),
-                &key_info.gateway_public_key,
-                proxy_url,
-                fallback_proxy_url,
-                insecure,
-            )
-            .await
-            {
+            let mut attempt = 0u32;
+            let req_res = loop {
+                let res = gateway_post_action_with_failover(
+                    core,
+                    &key_info.api_endpoint,
+                    "v1/config",
+                    &payload_val,
+                    &key_info.gateway_public_key,
+                    proxy_url,
+                    fallback_proxy_url,
+                    insecure,
+                )
+                .await;
+                if matches!(&res, Ok((429, _))) && attempt < 2 {
+                    attempt += 1;
+                    let backoff_ms = if loopback_gw {
+                        10 * u64::from(attempt)
+                    } else {
+                        1500 * u64::from(attempt)
+                    };
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                    continue;
+                }
+                break res;
+            };
+
+            match req_res {
                 Ok((status, resp_val)) if (200..300).contains(&status) => {
+                    consecutive_429 = 0;
                     let Some(raw_cfg) = resp_val
                         .get("config")
                         .or_else(|| resp_val.get("vpn_uri"))
@@ -2009,8 +2079,21 @@ pub async fn sync_amnezia_premium_source(
                         anyhow::bail!("{err_msg}");
                     }
                     warnings.push(format!("{} ({proto}): {err_msg}", loc.country_code));
+                    if status == 429 {
+                        consecutive_429 += 1;
+                        if consecutive_429 >= 3 {
+                            warnings.push(
+                                "gateway rate limit (HTTP 429): stopped fetching remaining locations; select a single protocol or retry later"
+                                    .to_string(),
+                            );
+                            break 'sync_locs;
+                        }
+                    } else {
+                        consecutive_429 = 0;
+                    }
                 }
                 Err(e) => {
+                    consecutive_429 = 0;
                     warnings.push(format!("{} ({proto}): {e:#}", loc.country_code));
                 }
             }
@@ -2341,6 +2424,28 @@ mod tests {
         let err_plain = br#"{"error":"invalid token"}"#;
         let unwrapped_err = unwrap_gateway_response(err_plain, &session).unwrap();
         assert_eq!(unwrapped_err["error"], "invalid token");
+
+        // Regression: valid unpadded base64 ciphertext ending with '/' must not be truncated.
+        let mut found_trailing_slash = false;
+        for pad_n in 0..4096usize {
+            let candidate = json!({"status": "ok", "pad": "0123456789ab", "n": pad_n});
+            let cipher = aes256_cbc_encrypt(
+                &server_aes_key,
+                &server_iv16,
+                &serde_json::to_vec(&candidate).unwrap(),
+            );
+            let b64 = B64_STD.encode(&cipher);
+            if b64.ends_with('/') {
+                let unwrapped_slash = unwrap_gateway_response(b64.as_bytes(), &session).unwrap();
+                assert_eq!(unwrapped_slash, candidate);
+                found_trailing_slash = true;
+                break;
+            }
+        }
+        assert!(
+            found_trailing_slash,
+            "expected a ciphertext base64 ending in '/'"
+        );
     }
 
     #[test]
@@ -2409,10 +2514,16 @@ mod tests {
         assert!(!dump.contains("BEGIN PUBLIC KEY"));
         assert_eq!(inspected["info"]["has_api_key"], true);
 
-        // Key without api_endpoint / gateway_public_key defaults to official Amnezia gateway + RSA key.
+        // Key without api_endpoint / gateway_public_key defaults to official Amnezia gateway + RSA key,
+        // and config_version 2 fields nested inside `api_config` are honored.
         let official_like = json!({
+            "config_version": 2,
             "auth_data": { "api_key": "official-key-123" },
-            "api_config": { "service_type": "amnezia-premium" }
+            "api_config": {
+                "service_type": "amnezia-awg",
+                "user_country_code": "ru",
+                "service_protocol": "xray"
+            }
         });
         let uri_official = format!(
             "vpn://{}",
@@ -2425,10 +2536,69 @@ mod tests {
             parsed_official.api_endpoint,
             DEFAULT_AMNEZIA_GATEWAY_ENDPOINT
         );
+        assert_eq!(parsed_official.service_type, "amnezia-awg");
+        assert_eq!(parsed_official.user_country_code, "ru");
+        assert_eq!(parsed_official.default_protocol, "xray");
         assert!(parsed_official.has_gateway_public_key);
         let env = build_gateway_envelope(&json!({"ping": 1}), &parsed_official.gateway_public_key)
             .expect("encrypt with default 4096-bit RSA key");
         assert!(env.encrypted);
+    }
+
+    #[test]
+    fn test_decode_gateway_config_filters_placeholder_loopback_nodes() {
+        let mut src = OutboundSource {
+            id: "amz_ph".to_string(),
+            source_type: "amnezia_premium".to_string(),
+            ..Default::default()
+        };
+        ensure_amnezia_credentials(&mut src);
+        let wg_pub = derive_wg_public_key_b64(&src.amnezia_wg_privkey).expect("derive wg pub");
+        let loc_us = AmneziaPremiumLocation {
+            country_code: "US".to_string(),
+            country_name: "United States".to_string(),
+            protocols: vec!["awg".to_string()],
+        };
+        for bad_ip in ["127.0.0.1", "127.0.0.42", "0.0.0.0"] {
+            let awg_container = json!({
+                "hostName": bad_ip,
+                "containers": [{
+                    "container": "amnezia-awg",
+                    "awg": {
+                        "port": "51820",
+                        "server_pub_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                        "last_config": format!(
+                            "[Interface]\nPrivateKey = $WIREGUARD_CLIENT_PRIVATE_KEY\nAddress = 10.8.0.2/32\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = {bad_ip}:51820\nAllowedIPs = 0.0.0.0/0\n"
+                        )
+                    }
+                }]
+            });
+            let uri = format!(
+                "vpn://{}",
+                B64_STD.encode(serde_json::to_vec(&awg_container).unwrap())
+            );
+            let err = decode_gateway_config_to_nodes(
+                &uri,
+                &loc_us,
+                "awg",
+                false,
+                0,
+                &src.amnezia_wg_privkey,
+                &wg_pub,
+                &src.amnezia_xray_uuid,
+            )
+            .expect_err("placeholder loopback address must be rejected");
+            assert!(
+                err.to_string().contains("placeholder server address"),
+                "unexpected error for {bad_ip}: {err}"
+            );
+        }
+        assert!(is_placeholder_server_addr("127.0.0.1"));
+        assert!(is_placeholder_server_addr("127.0.1.9"));
+        assert!(is_placeholder_server_addr("::1"));
+        assert!(is_placeholder_server_addr("localhost"));
+        assert!(is_placeholder_server_addr("$REMOTE_HOST"));
+        assert!(!is_placeholder_server_addr("198.51.100.20"));
     }
 
     #[test]
@@ -2601,14 +2771,16 @@ mod tests {
         let n_clone = n.clone();
 
         let server = tokio::spawn(async move {
-            // Serve 6 requests:
+            // Serve 7 requests:
             // 1. v1/account_info -> 404 (triggers v1/get_info fallback)
             // 2. v1/get_info -> encrypted DE(awg, xray) + NL(awg)
-            // 3. v1/config DE awg
-            // 4. v1/config DE xray
-            // 5. v1/config NL awg
-            // 6. v1/revoke_config
-            for _ in 0..6usize {
+            // 3. v1/config DE awg -> 429 (tests retry backoff)
+            // 4. v1/config DE awg -> 200
+            // 5. v1/config DE xray -> 200
+            // 6. v1/config NL awg -> 200
+            // 7. v1/revoke_config -> 200
+            let mut de_awg_429_sent = false;
+            for _ in 0..7usize {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     break;
                 };
@@ -2702,55 +2874,60 @@ mod tests {
                 } else if path == "/v1/config" {
                     let cc = req_json["server_country_code"].as_str().unwrap_or("");
                     let proto = req_json["service_protocol"].as_str().unwrap_or("");
-                    let cfg_json = if proto == "xray" {
-                        json!({
-                            "hostName": "203.0.113.10",
-                            "containers": [{
-                                "container": "amnezia-xray",
-                                "xray": {
-                                    "last_config": json!({
-                                        "outbounds": [{
-                                            "protocol": "vless",
-                                            "settings": {
-                                                "vnext": [{
-                                                    "address": "$REMOTE_HOST",
-                                                    "port": 443,
-                                                    "users": [{
-                                                        "id": "$XRAY_CLIENT_UUID"
-                                                    }]
-                                                }]
-                                            }
-                                        }]
-                                    }).to_string()
-                                }
-                            }]
-                        })
+                    if cc == "DE" && proto == "awg" && !de_awg_429_sent {
+                        de_awg_429_sent = true;
+                        ("429 Too Many Requests", json!({ "message": "rate limited" }))
                     } else {
-                        let ip = if cc == "NL" {
-                            "198.51.100.20"
+                        let cfg_json = if proto == "xray" {
+                            json!({
+                                "hostName": "203.0.113.10",
+                                "containers": [{
+                                    "container": "amnezia-xray",
+                                    "xray": {
+                                        "last_config": json!({
+                                            "outbounds": [{
+                                                "protocol": "vless",
+                                                "settings": {
+                                                    "vnext": [{
+                                                        "address": "$REMOTE_HOST",
+                                                        "port": 443,
+                                                        "users": [{
+                                                            "id": "$XRAY_CLIENT_UUID"
+                                                        }]
+                                                    }]
+                                                }
+                                            }]
+                                        }).to_string()
+                                    }
+                                }]
+                            })
                         } else {
-                            "198.51.100.10"
+                            let ip = if cc == "NL" {
+                                "198.51.100.20"
+                            } else {
+                                "198.51.100.10"
+                            };
+                            json!({
+                                "hostName": ip,
+                                "containers": [{
+                                    "container": "amnezia-awg",
+                                    "awg": {
+                                        "port": "51820",
+                                        "server_pub_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                                        "Jc": "5",
+                                        "Jmin": "40",
+                                        "Jmax": "70",
+                                        "last_config": "[Interface]\nPrivateKey = $WIREGUARD_CLIENT_PRIVATE_KEY\nAddress = 10.8.0.2/32\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = $REMOTE_HOST:51820\nAllowedIPs = 0.0.0.0/0\n"
+                                    }
+                                }]
+                            })
                         };
-                        json!({
-                            "hostName": ip,
-                            "containers": [{
-                                "container": "amnezia-awg",
-                                "awg": {
-                                    "port": "51820",
-                                    "server_pub_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
-                                    "Jc": "5",
-                                    "Jmin": "40",
-                                    "Jmax": "70",
-                                    "last_config": "[Interface]\nPrivateKey = $WIREGUARD_CLIENT_PRIVATE_KEY\nAddress = 10.8.0.2/32\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = $REMOTE_HOST:51820\nAllowedIPs = 0.0.0.0/0\n"
-                                }
-                            }]
-                        })
-                    };
-                    let vpn_uri = format!(
-                        "vpn://{}",
-                        B64_STD.encode(serde_json::to_vec(&cfg_json).unwrap())
-                    );
-                    ("200 OK", json!({ "config": vpn_uri }))
+                        let vpn_uri = format!(
+                            "vpn://{}",
+                            B64_STD.encode(serde_json::to_vec(&cfg_json).unwrap())
+                        );
+                        ("200 OK", json!({ "config": vpn_uri }))
+                    }
                 } else {
                     ("200 OK", json!({ "revoked": true }))
                 };
@@ -2763,14 +2940,20 @@ mod tests {
                     resp_b64.len()
                 );
                 let _ = stream.write_all(http_resp.as_bytes()).await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
             }
         });
 
         let key_json = json!({
+            "config_version": 2,
             "api_endpoint": format!("http://{addr}"),
             "auth_data": { "api_key": "mock-secret-key" },
             "gateway_public_key": pem,
-            "service_type": "amnezia-premium",
+            "api_config": {
+                "service_type": "amnezia-premium",
+                "user_country_code": "ru"
+            },
             "description": "Mock Premium"
         });
         let vpn_key = format!(
@@ -2816,14 +2999,15 @@ mod tests {
 
         let _ = server.await;
         let reqs = captured_requests.lock().unwrap();
-        assert_eq!(reqs.len(), 6);
+        assert_eq!(reqs.len(), 7);
+        assert_eq!(reqs[0].1["user_country_code"], "ru");
         assert_eq!(
-            reqs[2].1["public_key"],
+            reqs[3].1["public_key"],
             derive_wg_public_key_b64(&src.amnezia_wg_privkey).unwrap()
         );
-        assert_eq!(reqs[3].1["public_key"], src.amnezia_xray_uuid);
-        assert_eq!(reqs[5].0, "/v1/revoke_config");
-        assert_eq!(reqs[5].1["installation_uuid"], src.amnezia_device_uuid);
+        assert_eq!(reqs[4].1["public_key"], src.amnezia_xray_uuid);
+        assert_eq!(reqs[6].0, "/v1/revoke_config");
+        assert_eq!(reqs[6].1["installation_uuid"], src.amnezia_device_uuid);
 
         let _ = std::fs::remove_dir_all(&dir);
                 });
