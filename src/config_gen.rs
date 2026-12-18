@@ -14811,8 +14811,24 @@ fn passes_source_filters(src: &OutboundSource, tag: &str, country: &str) -> bool
 
 pub(crate) const DISCORD_VOICE_PORT_RANGES: &[&str] =
     &["5000:5020", "3478:3478", "19294:19344", "50000:65535"];
-pub(crate) const DEFAULT_DISCORD_VOICE_SUBNETS_V4: &[&str] =
-    &["104.16.0.0/12", "162.158.0.0/15", "172.64.0.0/13"];
+pub(crate) const DEFAULT_DISCORD_VOICE_SUBNETS_V4: &[&str] = &[
+    // Cloudflare edge voice/media pools
+    "104.16.0.0/12",
+    "162.158.0.0/15",
+    "172.64.0.0/13",
+    // Google Cloud 34.x/35.x voice pools (UDP voice ports only; excludes AWS 34.192.0.0/10)
+    "34.0.0.0/9",
+    "34.128.0.0/11",
+    "34.160.0.0/12",
+    "34.176.0.0/13",
+    "34.184.0.0/14",
+    "35.184.0.0/13",
+    "35.192.0.0/12",
+    "35.208.0.0/12",
+    "35.224.0.0/12",
+    "35.240.0.0/13",
+    "35.252.0.0/14",
+];
 pub(crate) const DISCORD_VOICE_SUBNET_V6: &str = "2606:4700::/32";
 pub(crate) const DISCORD_DEDICATED_SUBNETS: &[&str] = &["162.159.128.0/20"];
 pub(crate) const DEFAULT_TELEGRAM_SUBNETS: &[&str] = &[
@@ -35340,15 +35356,10 @@ config timeserver 'ntp'
                     .and_then(Value::as_array)
                     .is_some_and(|cidrs| {
                         cidrs.iter().any(|c| {
-                            matches!(
-                                c.as_str(),
-                                Some(
-                                    "104.16.0.0/12"
-                                        | "162.158.0.0/15"
-                                        | "172.64.0.0/13"
-                                        | "2606:4700::/32"
-                                )
-                            )
+                            c.as_str().is_some_and(|s| {
+                                DEFAULT_DISCORD_VOICE_SUBNETS_V4.contains(&s)
+                                    || s == DISCORD_VOICE_SUBNET_V6
+                            })
                         })
                     })
         }));
@@ -35430,20 +35441,15 @@ config timeserver 'ntp'
         }));
         assert!(!DISCORD_VOICE_PORT_RANGES.contains(&"443:443"));
 
-        let has_shared_cf_cidr = |r: &Value| {
+        let has_shared_voice_cidr = |r: &Value| {
             r.get("ip_cidr")
                 .and_then(Value::as_array)
                 .is_some_and(|cidrs| {
                     cidrs.iter().any(|c| {
-                        matches!(
-                            c.as_str(),
-                            Some(
-                                "104.16.0.0/12"
-                                    | "162.158.0.0/15"
-                                    | "172.64.0.0/13"
-                                    | "2606:4700::/32"
-                            )
-                        )
+                        c.as_str().is_some_and(|s| {
+                            DEFAULT_DISCORD_VOICE_SUBNETS_V4.contains(&s)
+                                || s == DISCORD_VOICE_SUBNET_V6
+                        })
                     })
                 })
         };
@@ -35451,10 +35457,10 @@ config timeserver 'ntp'
         assert!(!rules.iter().any(|r| {
             r.get("outbound").and_then(Value::as_str) == Some("desync-discord_desync")
                 && r.get("network").and_then(Value::as_str) == Some("tcp")
-                && has_shared_cf_cidr(r)
+                && has_shared_voice_cidr(r)
         }));
         assert!(!rules.iter().any(|r| {
-            has_shared_cf_cidr(r)
+            has_shared_voice_cidr(r)
                 && r.get("port_range")
                     .and_then(Value::as_array)
                     .is_some_and(|ports| ports.iter().any(|p| p == "443:443"))

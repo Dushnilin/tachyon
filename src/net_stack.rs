@@ -14660,15 +14660,12 @@ dhcp.cfg01411c.tachyon_prev_server='1.1.1.1 8.8.8.8'
         assert!(nft.contains("162.159.128.0/20"));
         assert!(nft.contains("198.51.100.0/24"));
         assert!(nft.contains("ip daddr @selective_dst_v4 meta l4proto { tcp, udp } tproxy"));
-        assert!(nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 5000-5020, 3478, 19294-19344, 50000-65535 } tproxy"));
-        assert!(
-            !nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } tcp dport")
-        );
-        assert!(
-            !nft.contains(
-                "ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 443"
-            )
-        );
+        let voice_v4_lit = crate::config_gen::DEFAULT_DISCORD_VOICE_SUBNETS_V4.join(", ");
+        assert!(nft.contains(&format!(
+            "ip daddr {{ {voice_v4_lit} }} udp dport {{ 5000-5020, 3478, 19294-19344, 50000-65535 }} tproxy"
+        )));
+        assert!(!nft.contains(&format!("ip daddr {{ {voice_v4_lit} }} tcp dport")));
+        assert!(!nft.contains(&format!("ip daddr {{ {voice_v4_lit} }} udp dport {{ 443")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -17343,8 +17340,11 @@ firewall.cfg03.network='wan'
             guard.contains("meta mark & 0x20000000 == 0x20000000 return"),
             "already eBPF-marked packets must bypass scoped prerouting:\n{guard}"
         );
+        let voice_v4_lit = crate::config_gen::DEFAULT_DISCORD_VOICE_SUBNETS_V4.join(", ");
         assert!(
-            guard.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 5000-5020, 3478, 19294-19344, 50000-65535 } tproxy ip to 127.0.0.1:1602"),
+            guard.contains(&format!(
+                "ip daddr {{ {voice_v4_lit} }} udp dport {{ 5000-5020, 3478, 19294-19344, 50000-65535 }} tproxy ip to 127.0.0.1:1602"
+            )),
             "Discord voice UDP rule must be emitted in ebpf selective mode:\n{guard}"
         );
         assert!(
@@ -17375,8 +17375,19 @@ firewall.cfg03.network='wan'
             nft.contains("chain console_discord_voice_tproxy {"),
             "expected dedicated console Discord voice chain:\n{nft}"
         );
+        let mut expected_console_v4: Vec<&str> =
+            crate::config_gen::DEFAULT_DISCORD_VOICE_SUBNETS_V4
+                .iter()
+                .chain(crate::config_gen::DISCORD_DEDICATED_SUBNETS.iter())
+                .copied()
+                .collect();
+        expected_console_v4.sort();
+        expected_console_v4.dedup();
+        let expected_console_lit = expected_console_v4.join(", ");
         assert!(
-            nft.contains("ip saddr { 192.168.1.55 } ip daddr { 104.16.0.0/12, 162.158.0.0/15, 162.159.128.0/20, 172.64.0.0/13 } udp dport { 5000-5020, 3478, 19294-19344, 50000-65535 } tproxy ip to 127.0.0.1:1602"),
+            nft.contains(&format!(
+                "ip saddr {{ 192.168.1.55 }} ip daddr {{ {expected_console_lit} }} udp dport {{ 5000-5020, 3478, 19294-19344, 50000-65535 }} tproxy ip to 127.0.0.1:1602"
+            )),
             "expected console-scoped Discord voice tproxy rule:\n{nft}"
         );
         let pre_start = nft.find("chain prerouting {").expect("prerouting");
