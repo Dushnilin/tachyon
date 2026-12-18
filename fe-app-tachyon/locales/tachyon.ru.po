@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-17 01:57+0300\n"
-"PO-Revision-Date: 2026-12-17 01:57+0300\n"
+"POT-Creation-Date: 2026-12-18 09:05+0300\n"
+"PO-Revision-Date: 2026-12-18 09:05+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -1838,6 +1838,12 @@ msgstr "Фоновая передача (Bulk)"
 msgid "Bulk Paste Share Links (Multiline)"
 msgstr "Массовая вставка ссылок (по одной на строку)"
 
+msgid "Bundle applied. Send receipt to Telegram bot."
+msgstr "Пакет применён. Отправьте квитанцию в Telegram-бот."
+
+msgid "Bundle import failed"
+msgstr "Ошибка импорта пакета"
+
 msgid "By default this section inherits shared Priority Tiers from the balancer. Enable only if this section needs a custom tier order."
 msgstr "По умолчанию эта секция наследует общие уровни приоритета от балансировщика. Включайте только если для секции нужен отдельный порядок уровней."
 
@@ -2038,6 +2044,9 @@ msgstr "ChatGPT / OpenAI (полный пакет)"
 
 msgid "Check"
 msgstr "Проверка"
+
+msgid "Check Confirmation"
+msgstr "Проверить подтверждение"
 
 msgid "Check Connection"
 msgstr "Проверить подключение"
@@ -2759,6 +2768,9 @@ msgstr "Подключить и запустить в 1 клик"
 msgid "Connect through"
 msgstr "Подключаться через"
 
+msgid "Connect via Telegram"
+msgstr "Подключить через Telegram"
+
 msgid "Connected"
 msgstr "Подключено"
 
@@ -2845,6 +2857,9 @@ msgstr "Дополнительный паддинг контента"
 
 msgid "ContentPaddingAddition"
 msgstr "Дополнительный паддинг содержимого (ContentPaddingAddition)"
+
+msgid "Contents of .tachyon-bundle file (JSON)"
+msgstr "Содержимое файла .tachyon-bundle (JSON)"
 
 msgid "Continuously probe servers and route traffic through the lowest-latency alive node"
 msgstr "Регулярное измерение пинга и автоматическое переключение на самый быстрый сервер"
@@ -2933,6 +2948,9 @@ msgstr "Скопировать отчёт"
 msgid "Copy system information for bug report"
 msgstr "Скопировать системную информацию для багрепорта"
 
+msgid "Copy tachyon://ack"
+msgstr "Копировать tachyon://ack"
+
 msgid "Copy to Clipboard"
 msgstr "Скопировать в буфер"
 
@@ -3019,6 +3037,9 @@ msgstr "Новый входящий сервер (Inbound)"
 
 msgid "Create Item"
 msgstr "Создание записи"
+
+msgid "Create Offline Request"
+msgstr "Создать офлайн-запрос"
 
 msgid "Create Routing Section"
 msgstr "Новая секция маршрутизации"
@@ -3689,6 +3710,9 @@ msgstr "Локаль устройства (x-device-locale)"
 msgid "Device Model (x-device-model)"
 msgstr "Модель устройства (x-device-model)"
 
+msgid "Device Name"
+msgstr "Имя устройства"
+
 msgid "Device OS (x-device-os)"
 msgstr "ОС устройства (x-device-os)"
 
@@ -3721,6 +3745,9 @@ msgstr "Трассировка и QoS устройства"
 
 msgid "Device trace failed"
 msgstr "Ошибка трассировки"
+
+msgid "Device unlinked"
+msgstr "Устройство отвязано"
 
 msgid "Device updated"
 msgstr "Режим устройства обновлен"
@@ -4057,6 +4084,12 @@ msgstr "Скачать .conf"
 
 msgid "Download .json"
 msgstr "Скачать .json"
+
+msgid "Download .tachyon-ack"
+msgstr "Скачать .tachyon-ack"
+
+msgid "Download .tachyon-req"
+msgstr "Скачать .tachyon-req"
 
 msgid "Download File (.json)"
 msgstr "Скачать файл (.json)"
@@ -4454,6 +4487,12 @@ msgstr "Введите целое число минут от 0 до 1440"
 msgid "Enter an hour from 0 to 23"
 msgstr "Введите час от 0 до 23"
 
+msgid "Enter expected panel fingerprint"
+msgstr "Укажите ожидаемый отпечаток панели"
+
+msgid "Enter invite URI or panel URL"
+msgstr "Введите ссылку приглашения или URL панели"
+
 msgid "Enter or select a local device IP address."
 msgstr "Введите или выберите локальный IP-адрес устройства."
 
@@ -4651,6 +4690,9 @@ msgstr "Ожидаемые HTTP-коды ответа по URL"
 
 msgid "Expected HTTP status code(s) for probe success (e.g. 200, 204). Leave empty for any completed request."
 msgstr "Ожидаемые HTTP-коды ответа для успешной проверки (например, 200, 204). Оставьте пустым для любого завершённого запроса."
+
+msgid "Expected Panel Fingerprint (TP-XXXX-...)"
+msgstr "Ожидаемый отпечаток панели (TP-XXXX-...)"
 
 msgid "Expected a byte count or range (e.g. 20-60)"
 msgstr "Ожидается размер в байтах или диапазон (например, 20-60)"
@@ -4904,6 +4946,9 @@ msgstr "Не удалось скопировать отчет в буфер об
 msgid "Failed to copy!"
 msgstr "Не удалось скопировать!"
 
+msgid "Failed to create offline request"
+msgstr "Не удалось создать офлайн-запрос"
+
 msgid "Failed to delete snapshot"
 msgstr "Не удалось удалить снапшот"
 
@@ -5012,6 +5057,9 @@ msgstr "Не удалось загрузить описание релиза."
 msgid "Failed to load snapshots"
 msgstr "Не удалось загрузить снапшоты"
 
+msgid "Failed to load status"
+msgstr "Не удалось получить статус"
+
 msgid "Failed to load users"
 msgstr "Не удалось загрузить пользователей"
 
@@ -5038,6 +5086,9 @@ msgstr "Не удалось разобрать config.json от usque"
 
 msgid "Failed to query core API"
 msgstr "Не удалось получить данные от ядра"
+
+msgid "Failed to read file"
+msgstr "Не удалось прочитать файл"
 
 msgid "Failed to read operation log"
 msgstr "Не удалось прочитать лог операции"
@@ -5128,6 +5179,9 @@ msgstr "Не удалось запустить переключение реда
 
 msgid "Failed to start fuzzer"
 msgstr "Не удалось запустить фаззер"
+
+msgid "Failed to start pairing"
+msgstr "Не удалось начать привязку"
 
 msgid "Failed to start path inspector"
 msgstr "Не удалось запустить инспектор маршрута"
@@ -5410,6 +5464,9 @@ msgstr "Группы серверов из пула (опционально)"
 
 msgid "Filtered close request failed"
 msgstr "Ошибка запроса фильтрации соединений"
+
+msgid "Fingerprint:"
+msgstr "Отпечаток:"
 
 msgid "Finished with code"
 msgstr "Завершено с кодом"
@@ -6298,6 +6355,9 @@ msgstr "Импорт / экспорт JSON / JSONC"
 
 msgid "Import AmneziaWG settings from .conf file"
 msgstr "Импортировать настройки AmneziaWG из файла .conf"
+
+msgid "Import Bundle"
+msgstr "Импортировать пакет"
 
 msgid "Import Hosts File"
 msgstr "Импортировать файл Hosts"
@@ -7217,6 +7277,9 @@ msgstr "Язык обновлён. Перезагрузка страницы..."
 msgid "Laptop / PC"
 msgstr "Ноутбук / ПК"
 
+msgid "Last sync:"
+msgstr "Последняя синхронизация:"
+
 msgid "Latency"
 msgstr "Задержка"
 
@@ -7459,6 +7522,9 @@ msgstr "Загрузка подключений"
 
 msgid "Loading device diagnostics..."
 msgstr "Загрузка диагностики устройства..."
+
+msgid "Loading enrollment status..."
+msgstr "Загрузка статуса привязки..."
 
 msgid "Loading release description..."
 msgstr "Загрузка описания релиза..."
@@ -8639,6 +8705,12 @@ msgstr "Сейчас выключено: отказоустойчивый реж
 msgid "Offline"
 msgstr "Не отвечает"
 
+msgid "Offline Import of .tachyon-bundle File"
+msgstr "Офлайн-импорт файла .tachyon-bundle с телефона"
+
+msgid "Offline request created. Code:"
+msgstr "Офлайн-запрос создан. Код:"
+
 msgid "Ollama (Local PC / Server)"
 msgstr "Ollama (локальный ПК / сервер)"
 
@@ -8674,6 +8746,9 @@ msgstr "Переключение сценария маршрутизации в 
 
 msgid "Online"
 msgstr "Онлайн"
+
+msgid "Online Pairing (invite URI or panel URL)"
+msgstr "Онлайн-привязка (ссылка приглашения или URL панели)"
 
 msgid "Only for proxy"
 msgstr "Только для прокси"
@@ -8713,6 +8788,9 @@ msgstr "Открыть условие"
 
 msgid "Open Project Page"
 msgstr "Открыть страницу проекта"
+
+msgid "Open Telegram"
+msgstr "Открыть Telegram"
 
 msgid "Open Updates"
 msgstr "Открыть обновления"
@@ -9056,6 +9134,12 @@ msgstr "Авторизация и пароль панели"
 msgid "Panel Login & Password Settings"
 msgstr "Логин и пароль входа в панель"
 
+msgid "Panel fingerprint:"
+msgstr "Отпечаток панели:"
+
+msgid "Panel public key (base64url, if not pinned)"
+msgstr "Публичный ключ панели (base64url, если не закреплён)"
+
 msgid "Panel username"
 msgstr "Логин панели"
 
@@ -9382,6 +9466,9 @@ msgstr "Описание политики"
 
 msgid "Policy parameters"
 msgstr "Параметры политики"
+
+msgid "Poll failed"
+msgstr "Ошибка проверки статуса"
 
 msgid "Polling Interval (seconds)"
 msgstr "Интервал опроса (секунды)"
@@ -9887,6 +9974,9 @@ msgstr "QR-код (нажмите для увеличения)"
 msgid "QR code is too large"
 msgstr "QR-код слишком большой"
 
+msgid "QR unavailable: use text URI below."
+msgstr "QR недоступен: используйте текстовый URI ниже."
+
 msgid "QR: Link"
 msgstr "QR: Ссылка"
 
@@ -10127,6 +10217,9 @@ msgstr "Пересобрать правила firewall"
 msgid "Rebuilt release"
 msgstr "Пересобранный релиз"
 
+msgid "Receipt URI copied"
+msgstr "Квитанция tachyon://ack скопирована"
+
 msgid "Recent"
 msgstr "Недавно"
 
@@ -10327,6 +10420,9 @@ msgstr "Повторите новый пароль"
 
 msgid "Replace current routes"
 msgstr "Заменить текущие маршруты"
+
+msgid "Request URI copied"
+msgstr "URI запроса скопирован"
 
 msgid "Require a username and password for the local mixed proxy"
 msgstr "Требовать имя пользователя и пароль для локального смешанного прокси"
@@ -10756,6 +10852,15 @@ msgstr "Адрес роутера"
 
 msgid "Router automatically measures latency and switches to the fastest available server without dropping connections"
 msgstr "Роутер сам измеряет задержку и автоматически переключает маршрут на самый быстрый живой узел без разрыва связи"
+
+msgid "Router enrolled and profile applied"
+msgstr "Роутер успешно подключён и профиль применён"
+
+msgid "Router is not enrolled yet. Use online pairing or offline file exchange below."
+msgstr "Роутер ещё не привязан к подписке. Используйте онлайн-привязку или офлайн-обмен файлами ниже."
+
+msgid "Router name (optional)"
+msgstr "Имя роутера (необязательно)"
 
 msgid "Router network interface"
 msgstr "Сетевой интерфейс роутера"
@@ -11230,6 +11335,9 @@ msgstr "Сегментация нестабильна (повтор не про�
 
 msgid "Select"
 msgstr "Выбрать"
+
+msgid "Select .tachyon-bundle file or paste JSON"
+msgstr "Выберите файл .tachyon-bundle или вставьте JSON"
 
 msgid "Select AI LLM provider for diagnostics"
 msgstr "Выберите провайдер ИИ LLM для диагностики"
@@ -12164,6 +12272,9 @@ msgstr "Старт"
 msgid "Start Benchmark"
 msgstr "Начать тест"
 
+msgid "Start Pairing"
+msgstr "Начать привязку"
+
 msgid "Start Tachyon"
 msgstr "Запустить Tachyon"
 
@@ -12518,8 +12629,14 @@ msgstr "Переключение языка интерфейса..."
 msgid "Switching mode"
 msgstr "Режим переключения"
 
+msgid "Sync Profile"
+msgstr "Обновить профиль"
+
 msgid "Sync System Time (NTP)"
 msgstr "Синхронизировать время (NTP)"
+
+msgid "Sync failed"
+msgstr "Ошибка обновления профиля"
 
 msgid "Sync flow offloading guard"
 msgstr "Синхронизировать защиту от Flow Offloading"
@@ -13553,6 +13670,9 @@ msgstr "HTTP/2 и HTTP/3 транспорт TrustTunnel"
 msgid "Trusted Master Devices (MAC / IP)"
 msgstr "Доверенные основные устройства (MAC / IP)"
 
+msgid "Trusted Panel Public Key (if not pinned)"
+msgstr "Публичный ключ панели (если не закреплён заранее)"
+
 msgid "Try clearing the filter or click the create button above to add a new entry."
 msgstr "Сбросьте фильтр или нажмите кнопку создания в правом верхнем углу."
 
@@ -13825,6 +13945,12 @@ msgstr "Безлимит (∞)"
 
 msgid "Unlimited — Wait for all tests"
 msgstr "Без ограничения — ждать все тесты"
+
+msgid "Unlink"
+msgstr "Отвязать"
+
+msgid "Unlink failed"
+msgstr "Не удалось отвязать устройство"
 
 msgid "Unreachable"
 msgstr "Недоступен"
@@ -14393,6 +14519,9 @@ msgstr "Порт WireGuard / Локальный порт"
 msgid "Waiting"
 msgstr "Ожидание"
 
+msgid "Waiting for Telegram confirmation"
+msgstr "Ожидание подтверждения в Telegram"
+
 msgid "Waiting for router services to restart..."
 msgstr "Ожидание перезапуска служб роутера..."
 
@@ -14942,6 +15071,9 @@ msgstr "негативная опережающая проверка (?!...)"
 msgid "negative lookbehind (?<!...)"
 msgstr "негативная ретроспективная проверка (?<!...)"
 
+msgid "never"
+msgstr "ещё не выполнялась"
+
 msgid "new build"
 msgstr "новая сборка"
 
@@ -15106,6 +15238,9 @@ msgstr "Кэши памяти и неактивные буферы tachyon-core 
 
 msgid "tachyon-core memory usage, DNS tables state and outbound activity"
 msgstr "Потребление памяти tachyon-core, состояние таблиц DNS и активность выходов"
+
+msgid "tachyon://invite/... or https://panel.example.com"
+msgstr "tachyon://invite/... или https://panel.example.com"
 
 msgid "tier"
 msgstr "уровень"

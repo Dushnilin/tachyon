@@ -3323,10 +3323,7 @@ pub async fn import_client_transfer_ticket(
         .trs_lists
         .iter()
         .filter_map(|raw| {
-            let clean = raw
-                .trim()
-                .trim_end_matches(".trs")
-                .trim_end_matches(".srs");
+            let clean = raw.trim().trim_end_matches(".trs").trim_end_matches(".srs");
             let name = clean.rsplit('/').next().unwrap_or(clean).trim();
             if name.is_empty() {
                 None
@@ -3804,10 +3801,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_client_transfer_ticket_imports_trs_lists_domains_and_fakeip() {
-        let tmp = std::env::temp_dir().join(format!(
-            "tachyon_ticket_parity_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("tachyon_ticket_parity_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let state = make_test_state(&tmp);
         {

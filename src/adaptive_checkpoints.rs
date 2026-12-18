@@ -147,7 +147,7 @@ pub(crate) fn validate_external_checkpoint_dir_with_mounts(
         return Err("Каталог внешнего накопителя не задан".to_string());
     }
     let path = Path::new(trimmed);
-    if !path.is_absolute() {
+    if !trimmed.starts_with('/') && !path.is_absolute() {
         return Err("Путь для снимков должен быть абсолютным".to_string());
     }
     for comp in path.components() {

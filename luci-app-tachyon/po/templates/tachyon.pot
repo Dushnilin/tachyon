@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-17 22:57+0300\n"
-"PO-Revision-Date: 2026-12-17 22:57+0300\n"
+"POT-Creation-Date: 2026-12-18 06:05+0300\n"
+"PO-Revision-Date: 2026-12-18 06:05+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -433,7 +433,7 @@ msgstr ""
 msgid "API Key for OpenAI (sk-...), Anthropic, DeepSeek, OpenRouter, or Gemini (optional for Ollama / LM Studio)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6629
+#: src/tachyon/studioDeck.ts:7409
 msgid "ATOMIC"
 msgstr ""
 
@@ -1159,7 +1159,7 @@ msgstr ""
 msgid "All groups"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4489
+#: src/tachyon/studioDeck.ts:5269
 msgid "All matching entries are currently disabled and collapsed in the drawer below."
 msgstr ""
 
@@ -1546,7 +1546,7 @@ msgstr ""
 msgid "Animation"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6021
+#: src/tachyon/studioDeck.ts:6801
 msgid "Announcement:"
 msgstr ""
 
@@ -1981,7 +1981,7 @@ msgstr ""
 msgid "Auto-update mode"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5437
+#: src/tachyon/studioDeck.ts:6217
 msgid "Auto-update: Off"
 msgstr ""
 
@@ -2358,7 +2358,7 @@ msgstr ""
 msgid "Benchmarking..."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4242
+#: src/tachyon/studioDeck.ts:5022
 msgid "Bento Cards View"
 msgstr ""
 
@@ -2413,7 +2413,7 @@ msgid "Block"
 msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:5034
-#: src/tachyon/studioDeck.ts:4943
+#: src/tachyon/studioDeck.ts:5723
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3012
 msgid "Block (Reject)"
 msgstr ""
@@ -2617,7 +2617,7 @@ msgstr ""
 msgid "Built-in interface theme"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4961
+#: src/tachyon/studioDeck.ts:5741
 msgid "Built-in output"
 msgstr ""
 
@@ -2636,6 +2636,14 @@ msgstr ""
 msgid "Bulk Paste Share Links (Multiline)"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4963
+msgid "Bundle applied. Send receipt to Telegram bot."
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4885
+msgid "Bundle import failed"
+msgstr ""
+
 #: src/views/section.ts:16656
 msgid "By default this section inherits shared Priority Tiers from the balancer. Enable only if this section needs a custom tier order."
 msgstr ""
@@ -2649,7 +2657,7 @@ msgstr ""
 msgid "By schedule"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6139
+#: src/tachyon/studioDeck.ts:6919
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2707
 msgid "Bypass"
 msgstr ""
@@ -2687,7 +2695,7 @@ msgstr ""
 msgid "CIDR must be between 0 and 32 for IPv4 or 0 and 128 for IPv6"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6628
+#: src/tachyon/studioDeck.ts:7408
 msgid "COMPOSITE"
 msgstr ""
 
@@ -2754,7 +2762,7 @@ msgstr ""
 msgid "Cache file path cannot be empty"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6083
+#: src/tachyon/studioDeck.ts:6863
 msgid "Cached nodes not loaded yet — click \"Update\" on the subscription card"
 msgstr ""
 
@@ -2840,7 +2848,7 @@ msgstr ""
 msgid "Capture diagnostics blackbox"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4249
+#: src/tachyon/studioDeck.ts:5029
 msgid "Cards"
 msgstr ""
 
@@ -2936,6 +2944,10 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:390
 #: src/views/balancers.ts:561
 msgid "Check"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4394
+msgid "Check Confirmation"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:4226
@@ -3288,7 +3300,7 @@ msgstr ""
 msgid "Click \"Save login settings\" below to apply — the general router save button does not apply panel login settings."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6588
+#: src/tachyon/studioDeck.ts:7368
 msgid "Click Configure to add services or domains"
 msgstr ""
 
@@ -3324,7 +3336,7 @@ msgstr ""
 msgid "Click to change section icon and badge"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5039
+#: src/tachyon/studioDeck.ts:5819
 msgid "Click to choose section icon"
 msgstr ""
 
@@ -3542,8 +3554,8 @@ msgstr ""
 msgid "Clients in Pool"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5146
-#: src/tachyon/studioDeck.ts:6420
+#: src/tachyon/studioDeck.ts:5926
+#: src/tachyon/studioDeck.ts:7200
 #: src/views/outbounds.ts:3330
 #: src/views/outbounds.ts:3375
 #: src/views/tachyon.ts:1339
@@ -3551,11 +3563,11 @@ msgstr ""
 msgid "Clone"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5133
+#: src/tachyon/studioDeck.ts:5913
 msgid "Clone Section"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6376
+#: src/tachyon/studioDeck.ts:7156
 msgid "Clone Source"
 msgstr ""
 
@@ -3563,6 +3575,7 @@ msgstr ""
 #: src/tachyon/appShell.ts:906
 #: src/tachyon/appShell.ts:907
 #: src/tachyon/studioDeck.ts:4173
+#: src/tachyon/studioDeck.ts:4980
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1269
 #: src/tachyon/tabs/dashboard/initController.ts:1852
 #: src/tachyon/tabs/dashboard/initController.ts:3824
@@ -3751,7 +3764,7 @@ msgstr ""
 msgid "Community Service Lists"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4228
+#: src/tachyon/studioDeck.ts:5008
 msgid "Compact Pipeline View"
 msgstr ""
 
@@ -3843,7 +3856,7 @@ msgstr ""
 msgid "Conditional DNS query routing"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5100
+#: src/tachyon/studioDeck.ts:5880
 #: src/views/section.ts:11276
 #: src/views/settings.ts:2152
 #: src/views/tachyon.ts:3141
@@ -3913,11 +3926,11 @@ msgstr ""
 msgid "Configuration rolled back on disk, but service reload failed"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5158
-#: src/tachyon/studioDeck.ts:6432
-#: src/tachyon/studioDeck.ts:6734
-#: src/tachyon/studioDeck.ts:7304
-#: src/tachyon/studioDeck.ts:7367
+#: src/tachyon/studioDeck.ts:5938
+#: src/tachyon/studioDeck.ts:7212
+#: src/tachyon/studioDeck.ts:7514
+#: src/tachyon/studioDeck.ts:8084
+#: src/tachyon/studioDeck.ts:8147
 msgid "Configure"
 msgstr ""
 
@@ -3925,7 +3938,7 @@ msgstr ""
 msgid "Configure Bot Token and Admin Chat IDs first"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7046
+#: src/tachyon/studioDeck.ts:7826
 msgid "Configure Policy"
 msgstr ""
 
@@ -4027,6 +4040,11 @@ msgstr ""
 msgid "Connect through"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4589
+#: src/tachyon/studioDeck.ts:4995
+msgid "Connect via Telegram"
+msgstr ""
+
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2196
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2242
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:3846
@@ -4053,7 +4071,7 @@ msgstr ""
 msgid "Connection"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5109
+#: src/tachyon/studioDeck.ts:5889
 msgid "Connection & Balancer"
 msgstr ""
 
@@ -4154,6 +4172,10 @@ msgstr ""
 msgid "ContentPaddingAddition"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4286
+msgid "Contents of .tachyon-bundle file (JSON)"
+msgstr ""
+
 #: src/tachyon/studioDeck.ts:1437
 msgid "Continuously probe servers and route traffic through the lowest-latency alive node"
 msgstr ""
@@ -4194,7 +4216,7 @@ msgstr ""
 msgid "Copied"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5706
+#: src/tachyon/studioDeck.ts:6486
 #: src/tachyon/tabs/diagnostic/partials/renderSupportModal.ts:332
 msgid "Copied!"
 msgstr ""
@@ -4258,6 +4280,7 @@ msgid "Copy Transfer Code"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:4121
+#: src/tachyon/studioDeck.ts:4779
 #: src/views/server.ts:4150
 msgid "Copy URI"
 msgstr ""
@@ -4266,7 +4289,7 @@ msgstr ""
 msgid "Copy a compact transfer code to move routes or the entire configuration to another router."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5854
+#: src/tachyon/studioDeck.ts:6634
 #: src/views/outbounds.ts:3129
 msgid "Copy link"
 msgstr ""
@@ -4275,7 +4298,7 @@ msgstr ""
 msgid "Copy log"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5839
+#: src/tachyon/studioDeck.ts:6619
 #: src/tachyon/tabs/dashboard/initController.ts:3675
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2523
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2524
@@ -4291,6 +4314,10 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderSystemInfo.ts:30
 msgid "Copy system information for bug report"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4937
+msgid "Copy tachyon://ack"
 msgstr ""
 
 #: src/views/settings.ts:2471
@@ -4408,6 +4435,10 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:2679
 msgid "Create Item"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4803
+msgid "Create Offline Request"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:2666
@@ -5213,12 +5244,12 @@ msgstr ""
 msgid "Delay value cannot be empty"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5167
-#: src/tachyon/studioDeck.ts:6441
-#: src/tachyon/studioDeck.ts:6743
-#: src/tachyon/studioDeck.ts:7055
-#: src/tachyon/studioDeck.ts:7313
-#: src/tachyon/studioDeck.ts:7376
+#: src/tachyon/studioDeck.ts:5947
+#: src/tachyon/studioDeck.ts:7221
+#: src/tachyon/studioDeck.ts:7523
+#: src/tachyon/studioDeck.ts:7835
+#: src/tachyon/studioDeck.ts:8093
+#: src/tachyon/studioDeck.ts:8156
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1684
 #: src/views/outbounds.ts:3405
 #: src/views/server.ts:4335
@@ -5374,6 +5405,10 @@ msgstr ""
 msgid "Device Model (x-device-model)"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4608
+msgid "Device Name"
+msgstr ""
+
 #: src/views/outbounds.ts:12348
 msgid "Device OS (x-device-os)"
 msgstr ""
@@ -5416,6 +5451,10 @@ msgstr ""
 
 #: src/tachyon/tabs/monitoring/initController.ts:2578
 msgid "Device trace failed"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4523
+msgid "Device unlinked"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:581
@@ -5492,7 +5531,7 @@ msgid "Direct (Default)"
 msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:5064
-#: src/tachyon/studioDeck.ts:4948
+#: src/tachyon/studioDeck.ts:5728
 #: src/tachyon/tabs/dashboard/inboundServers.ts:408
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3019
 msgid "Direct (WAN)"
@@ -5930,6 +5969,14 @@ msgstr ""
 msgid "Download .json"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4954
+msgid "Download .tachyon-ack"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4793
+msgid "Download .tachyon-req"
+msgstr ""
+
 #: src/views/settings.ts:2433
 msgid "Download File (.json)"
 msgstr ""
@@ -6014,7 +6061,7 @@ msgstr ""
 msgid "Drag to reorder"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4617
+#: src/tachyon/studioDeck.ts:5397
 msgid "Drag to reorder priority"
 msgstr ""
 
@@ -6030,7 +6077,7 @@ msgstr ""
 msgid "Drop subscription nodes whose name contains any of these keywords. Case-insensitive, emoji supported."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6506
+#: src/tachyon/studioDeck.ts:7286
 #: src/views/conditions.ts:1777
 msgid "Duplicate IPs"
 msgstr ""
@@ -6043,7 +6090,7 @@ msgstr ""
 msgid "Duplicate auto-domains"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6502
+#: src/tachyon/studioDeck.ts:7282
 #: src/views/conditions.ts:1745
 msgid "Duplicate domains"
 msgstr ""
@@ -6498,6 +6545,14 @@ msgstr ""
 msgid "Enter an hour from 0 to 23"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4865
+msgid "Enter expected panel fingerprint"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4625
+msgid "Enter invite URI or panel URL"
+msgstr ""
+
 #: src/tachyon/tabs/monitoring/initController.ts:2489
 msgid "Enter or select a local device IP address."
 msgstr ""
@@ -6809,6 +6864,10 @@ msgstr ""
 msgid "Expected HTTP status code(s) for probe success (e.g. 200, 204). Leave empty for any completed request."
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4825
+msgid "Expected Panel Fingerprint (TP-XXXX-...)"
+msgstr ""
+
 #: src/views/outbounds.ts:12521
 msgid "Expected a byte count or range (e.g. 20-60)"
 msgstr ""
@@ -7104,7 +7163,7 @@ msgstr ""
 msgid "Failed to change language"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2505
+#: src/tachyon/methods/shell/index.ts:2708
 #: src/tachyon/tabs/updates/editionCard.ts:310
 msgid "Failed to check edition switch readiness"
 msgstr ""
@@ -7146,7 +7205,7 @@ msgstr ""
 msgid "Failed to compare snapshot"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2585
+#: src/tachyon/methods/shell/index.ts:2788
 #: src/tachyon/tabs/updates/safeUpdateBanner.ts:237
 msgid "Failed to confirm update"
 msgstr ""
@@ -7166,6 +7225,10 @@ msgstr ""
 #: src/helpers/copyToClipboard.ts:12
 #: src/views/server.ts:2954
 msgid "Failed to copy!"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4700
+msgid "Failed to create offline request"
 msgstr ""
 
 #: src/views/settings.ts:1604
@@ -7218,7 +7281,7 @@ msgstr ""
 msgid "Failed to fetch releases"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2561
+#: src/tachyon/methods/shell/index.ts:2764
 msgid "Failed to fetch safe update status"
 msgstr ""
 
@@ -7326,6 +7389,10 @@ msgstr ""
 msgid "Failed to load snapshots"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4410
+msgid "Failed to load status"
+msgstr ""
+
 #: src/views/server.ts:4512
 msgid "Failed to load users"
 msgstr ""
@@ -7360,6 +7427,10 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:262
 msgid "Failed to query core API"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4305
+msgid "Failed to read file"
 msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:1008
@@ -7414,7 +7485,7 @@ msgstr ""
 msgid "Failed to rollback config"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2609
+#: src/tachyon/methods/shell/index.ts:2812
 #: src/tachyon/tabs/updates/safeUpdateBanner.ts:267
 msgid "Failed to rollback update"
 msgstr ""
@@ -7485,13 +7556,17 @@ msgstr ""
 msgid "Failed to start bot"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2537
+#: src/tachyon/methods/shell/index.ts:2740
 #: src/tachyon/tabs/updates/editionCard.ts:107
 msgid "Failed to start edition switch"
 msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:1560
 msgid "Failed to start fuzzer"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4651
+msgid "Failed to start pairing"
 msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:1628
@@ -7899,6 +7974,10 @@ msgstr ""
 
 #: src/tachyon/tabs/monitoring/initController.ts:2326
 msgid "Filtered close request failed"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4449
+msgid "Fingerprint:"
 msgstr ""
 
 #: src/views/section.ts:13134
@@ -8338,7 +8417,7 @@ msgstr ""
 msgid "GitHub API Token (optional)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4957
+#: src/tachyon/studioDeck.ts:5737
 msgid "Global DNS"
 msgstr ""
 
@@ -8611,7 +8690,7 @@ msgid "Hidden widgets (click \"+\" to restore to dashboard)"
 msgstr ""
 
 #: src/tachyon/panelAuthCard.ts:257
-#: src/tachyon/studioDeck.ts:6038
+#: src/tachyon/studioDeck.ts:6818
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1285
 #: src/views/settings.ts:11705
 #: src/views/settings.ts:11851
@@ -9167,6 +9246,10 @@ msgstr ""
 msgid "Import AmneziaWG settings from .conf file"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4971
+msgid "Import Bundle"
+msgstr ""
+
 #: src/views/section.ts:12600
 #: src/views/section.ts:12861
 msgid "Import Hosts File"
@@ -9225,15 +9308,15 @@ msgstr ""
 msgid "Imported usque config.json"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5695
+#: src/tachyon/studioDeck.ts:6475
 msgid "In Outbound Group"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6356
+#: src/tachyon/studioDeck.ts:7136
 msgid "In groups:"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5686
+#: src/tachyon/studioDeck.ts:6466
 msgid "In pool"
 msgstr ""
 
@@ -9633,7 +9716,7 @@ msgstr ""
 msgid "Interrupt existing connections when group URLTest switches the active server"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6809
+#: src/tachyon/studioDeck.ts:7589
 #: src/tachyon/tabs/dashboard/initController.ts:3884
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:5394
 #: src/views/balancers.ts:578
@@ -10335,7 +10418,7 @@ msgid "Kazakhstan (kz)"
 msgstr ""
 
 #: src/helpers/keeneticPolicyChoices.ts:284
-#: src/tachyon/studioDeck.ts:4827
+#: src/tachyon/studioDeck.ts:5607
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4389
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:4323
 msgid "Keenetic policies require proxy_mode=tproxy (current: %s). Device filtering is disabled."
@@ -10458,7 +10541,7 @@ msgstr ""
 msgid "LEAST LOAD • ACTIVE × RTT"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5496
+#: src/tachyon/studioDeck.ts:6276
 msgid "LINKS"
 msgstr ""
 
@@ -10489,6 +10572,10 @@ msgstr ""
 
 #: src/views/parental.ts:19
 msgid "Laptop / PC"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4457
+msgid "Last sync:"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:3762
@@ -10659,7 +10746,7 @@ msgstr ""
 msgid "Listen port"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7238
+#: src/tachyon/studioDeck.ts:8018
 msgid "Listening"
 msgstr ""
 
@@ -10836,6 +10923,10 @@ msgstr ""
 
 #: src/tachyon/tabs/monitoring/initController.ts:2501
 msgid "Loading device diagnostics..."
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4402
+msgid "Loading enrollment status..."
 msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:1893
@@ -11039,7 +11130,7 @@ msgstr ""
 msgid "MASQUE URI Template"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6200
+#: src/tachyon/studioDeck.ts:6980
 msgid "MASQUE nodes in source"
 msgstr ""
 
@@ -11086,11 +11177,11 @@ msgstr ""
 msgid "Main internet interface (e.g. wan). Used by default when reachable."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7271
+#: src/tachyon/studioDeck.ts:8051
 msgid "Manage peers & client configs"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7275
+#: src/tachyon/studioDeck.ts:8055
 msgid "Manage server users"
 msgstr ""
 
@@ -11206,7 +11297,7 @@ msgstr ""
 msgid "Matched Sections"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6677
+#: src/tachyon/studioDeck.ts:7457
 msgid "Matched Services, Domains & Subnets"
 msgstr ""
 
@@ -11507,7 +11598,7 @@ msgstr ""
 msgid "Move Down"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4650
+#: src/tachyon/studioDeck.ts:5430
 msgid "Move Down (Lower Priority)"
 msgstr ""
 
@@ -11515,7 +11606,7 @@ msgstr ""
 msgid "Move Up"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4630
+#: src/tachyon/studioDeck.ts:5410
 msgid "Move Up (Higher Priority)"
 msgstr ""
 
@@ -11642,7 +11733,7 @@ msgstr ""
 msgid "My Strategies"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6638
+#: src/tachyon/studioDeck.ts:7418
 msgid "NOT (INVERTED)"
 msgstr ""
 
@@ -11849,7 +11940,7 @@ msgstr ""
 msgid "No Outbound Groups defined yet. Create reusable filtered groups (by prefix, country flag, regex, protocol) to use in Sections and Priority Balancers."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5612
+#: src/tachyon/studioDeck.ts:6392
 msgid "No URL configured"
 msgstr ""
 
@@ -11891,7 +11982,7 @@ msgstr ""
 msgid "No active core connections matched the filter."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4484
+#: src/tachyon/studioDeck.ts:5264
 msgid "No active entries"
 msgstr ""
 
@@ -12059,7 +12150,7 @@ msgstr ""
 msgid "No matching domains"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4450
+#: src/tachyon/studioDeck.ts:5230
 msgid "No matching entries found"
 msgstr ""
 
@@ -12211,11 +12302,11 @@ msgstr ""
 msgid "Node list is empty"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5416
-#: src/tachyon/studioDeck.ts:5552
-#: src/tachyon/studioDeck.ts:5580
-#: src/tachyon/studioDeck.ts:5623
-#: src/tachyon/studioDeck.ts:5627
+#: src/tachyon/studioDeck.ts:6196
+#: src/tachyon/studioDeck.ts:6332
+#: src/tachyon/studioDeck.ts:6360
+#: src/tachyon/studioDeck.ts:6403
+#: src/tachyon/studioDeck.ts:6407
 #: src/tachyon/tabs/dashboard/initController.ts:3752
 #: src/views/settings.ts:2144
 msgid "Nodes"
@@ -12279,7 +12370,7 @@ msgstr ""
 msgid "Not applicable for current engine"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6661
+#: src/tachyon/studioDeck.ts:7441
 msgid "Not attached to any section yet"
 msgstr ""
 
@@ -12556,6 +12647,14 @@ msgstr ""
 msgid "Offline"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4813
+msgid "Offline Import of .tachyon-bundle File"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4750
+msgid "Offline request created. Code:"
+msgstr ""
+
 #: src/views/settings.ts:11057
 msgid "Ollama (Local PC / Server)"
 msgstr ""
@@ -12605,6 +12704,10 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/initController.ts:8533
 #: src/tachyon/themes/themeControls.ts:387
 msgid "Online"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4597
+msgid "Online Pairing (invite URI or panel URL)"
 msgstr ""
 
 #: src/views/settings.ts:7826
@@ -12659,6 +12762,10 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderWikiDisclaimer.ts:52
 msgid "Open Project Page"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4382
+msgid "Open Telegram"
 msgstr ""
 
 #: src/tachyon/appShell.ts:3702
@@ -13134,6 +13241,14 @@ msgstr ""
 msgid "Panel Login & Password Settings"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4365
+msgid "Panel fingerprint:"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4277
+msgid "Panel public key (base64url, if not pinned)"
+msgstr ""
+
 #: src/tachyon/panelAuthCard.ts:500
 msgid "Panel username"
 msgstr ""
@@ -13379,7 +13494,7 @@ msgstr ""
 msgid "Peer name (e.g. Phone)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7287
+#: src/tachyon/studioDeck.ts:8067
 #: src/views/server.ts:4519
 #: src/views/server.ts:4657
 msgid "Peers"
@@ -13482,7 +13597,7 @@ msgstr ""
 msgid "Pinning"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4235
+#: src/tachyon/studioDeck.ts:5015
 msgid "Pipeline"
 msgstr ""
 
@@ -13606,6 +13721,10 @@ msgstr ""
 msgid "Policy parameters"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4555
+msgid "Poll failed"
+msgstr ""
+
 #: src/views/settings.ts:12341
 msgid "Polling Interval (seconds)"
 msgstr ""
@@ -13614,7 +13733,7 @@ msgstr ""
 msgid "Polling interval must be at least 1 second"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6842
+#: src/tachyon/studioDeck.ts:7622
 #: src/views/outbounds.ts:1355
 msgid "Pool"
 msgstr ""
@@ -13633,7 +13752,7 @@ msgstr ""
 #: src/tachyon/connectionWizard.ts:4394
 #: src/tachyon/connectionWizard.ts:4901
 #: src/tachyon/connectionWizard.ts:5114
-#: src/tachyon/studioDeck.ts:7238
+#: src/tachyon/studioDeck.ts:8018
 #: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:745
 #: src/views/section.ts:4088
 #: src/views/server.ts:8925
@@ -13758,7 +13877,7 @@ msgstr ""
 msgid "Prefer IPv6"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6144
+#: src/tachyon/studioDeck.ts:6924
 msgid "Preferred"
 msgstr ""
 
@@ -14150,7 +14269,7 @@ msgid "Proto"
 msgstr ""
 
 #: src/helpers/formatOutboundType.ts:399
-#: src/tachyon/studioDeck.ts:5893
+#: src/tachyon/studioDeck.ts:6673
 #: src/tachyon/tabs/dashboard/initController.ts:3761
 #: src/tachyon/tabs/dashboard/initController.ts:7201
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3025
@@ -14234,7 +14353,7 @@ msgstr ""
 msgid "Proxy IPv6:"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5897
+#: src/tachyon/studioDeck.ts:6677
 #: src/views/outbounds.ts:3176
 msgid "Proxy Link"
 msgstr ""
@@ -14329,7 +14448,7 @@ msgstr ""
 msgid "QR"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7260
+#: src/tachyon/studioDeck.ts:8040
 msgid "QR / Client Link"
 msgstr ""
 
@@ -14344,6 +14463,10 @@ msgstr ""
 #: src/views/server.ts:3135
 #: src/views/server.ts:4247
 msgid "QR code is too large"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4734
+msgid "QR unavailable: use text URI below."
 msgstr ""
 
 #: src/views/server.ts:3230
@@ -14458,7 +14581,7 @@ msgstr ""
 msgid "Quiet Hours Start"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6863
+#: src/tachyon/studioDeck.ts:7643
 msgid "Quota"
 msgstr ""
 
@@ -14676,6 +14799,10 @@ msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:2286
 msgid "Rebuilt release"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4930
+msgid "Receipt URI copied"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1141
@@ -14969,6 +15096,10 @@ msgstr ""
 msgid "Replace current routes"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4772
+msgid "Request URI copied"
+msgstr ""
+
 #: src/views/section.ts:18194
 msgid "Require a username and password for the local mixed proxy"
 msgstr ""
@@ -15015,8 +15146,8 @@ msgstr ""
 msgid "Reset Traffic"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6872
-#: src/tachyon/studioDeck.ts:6907
+#: src/tachyon/studioDeck.ts:7652
+#: src/tachyon/studioDeck.ts:7687
 msgid "Reset active sessions"
 msgstr ""
 
@@ -15481,11 +15612,11 @@ msgstr ""
 msgid "Route via Proxy"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7131
+#: src/tachyon/studioDeck.ts:7911
 msgid "Route: By router rules"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7136
+#: src/tachyon/studioDeck.ts:7916
 msgid "Route: Direct (WAN)"
 msgstr ""
 
@@ -15572,6 +15703,18 @@ msgstr ""
 
 #: src/tachyon/connectionWizard.ts:5977
 msgid "Router automatically measures latency and switches to the fastest available server without dropping connections"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4564
+msgid "Router enrolled and profile applied"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4534
+msgid "Router is not enrolled yet. Use online pairing or offline file exchange below."
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4252
+msgid "Router name (optional)"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2871
@@ -15716,7 +15859,7 @@ msgstr ""
 msgid "Rule-sets that also extract IP/CIDR subnets into nftables."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5126
+#: src/tachyon/studioDeck.ts:5906
 #: src/views/server.ts:7029
 #: src/views/tachyon.ts:1324
 #: src/views/tachyon.ts:1331
@@ -15932,7 +16075,7 @@ msgstr ""
 msgid "STUN (P2P Calls)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5408
+#: src/tachyon/studioDeck.ts:6188
 msgid "SUBSCRIPTION"
 msgstr ""
 
@@ -16226,7 +16369,7 @@ msgstr ""
 msgid "Section quarantined due to error (other sections continue working):"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4891
+#: src/tachyon/studioDeck.ts:5671
 msgid "Section rules"
 msgstr ""
 
@@ -16242,7 +16385,7 @@ msgstr ""
 msgid "Section used for Cloudflare WARP API registration. If your ISP blocks Cloudflare API on WAN, select a proxy section (with Mixed proxy enabled) or a tunnel interface section (WireGuard / AmneziaWG / VPN). Leave empty to use direct WAN / default mixed proxy."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6976
+#: src/tachyon/studioDeck.ts:7756
 #: src/views/settings.ts:2143
 #: src/views/tachyon.ts:3140
 #: src/views/tachyon.ts:3384
@@ -16284,6 +16427,10 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/initController.ts:3656
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:5349
 msgid "Select"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4855
+msgid "Select .tachyon-bundle file or paste JSON"
 msgstr ""
 
 #: src/views/settings.ts:11049
@@ -16541,7 +16688,7 @@ msgstr ""
 msgid "Selected: specified devices become guests. Inverted: all devices on the network become guests EXCEPT the trusted ones (Zero-Trust)."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6989
+#: src/tachyon/studioDeck.ts:7769
 msgid "Selection & Filter Parameters"
 msgstr ""
 
@@ -16655,7 +16802,7 @@ msgstr ""
 
 #: src/helpers/priorityTiersEditor.ts:446
 #: src/tachyon/configHistoryModal.ts:662
-#: src/tachyon/studioDeck.ts:5892
+#: src/tachyon/studioDeck.ts:6672
 #: src/tachyon/tabs/dashboard/initController.ts:3760
 #: src/tachyon/tabs/dashboard/initController.ts:7172
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2973
@@ -16853,16 +17000,16 @@ msgstr ""
 msgid "Servers"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6118
+#: src/tachyon/studioDeck.ts:6898
 msgid "Servers in source"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6063
-#: src/tachyon/studioDeck.ts:6175
+#: src/tachyon/studioDeck.ts:6843
+#: src/tachyon/studioDeck.ts:6955
 msgid "Servers in subscription"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6075
+#: src/tachyon/studioDeck.ts:6855
 msgid "Servers in subscription:"
 msgstr ""
 
@@ -16876,7 +17023,7 @@ msgstr ""
 
 #: src/tachyon/commandPalette.ts:289
 #: src/tachyon/connectionWizard.ts:2610
-#: src/tachyon/studioDeck.ts:6129
+#: src/tachyon/studioDeck.ts:6909
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:621
 msgid "Service"
 msgstr ""
@@ -17058,7 +17205,7 @@ msgstr ""
 msgid "Show"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7252
+#: src/tachyon/studioDeck.ts:8032
 msgid "Show QR code & client share links"
 msgstr ""
 
@@ -17104,8 +17251,8 @@ msgid "Show metadata on dashboard"
 msgstr ""
 
 #: src/helpers/searchableCheckboxMultiSelect.ts:1154
-#: src/tachyon/studioDeck.ts:6013
-#: src/tachyon/studioDeck.ts:6039
+#: src/tachyon/studioDeck.ts:6793
+#: src/tachyon/studioDeck.ts:6819
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1267
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1286
 msgid "Show more"
@@ -17420,7 +17567,7 @@ msgstr ""
 msgid "Source Settings"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5681
+#: src/tachyon/studioDeck.ts:6461
 msgid "Source is in the global pool and not attached directly to a specific section"
 msgstr ""
 
@@ -17673,6 +17820,10 @@ msgstr ""
 msgid "Start Benchmark"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4678
+msgid "Start Pairing"
+msgstr ""
+
 #: src/tachyon/tabs/diagnostic/partials/renderAvailableActions.ts:126
 msgid "Start Tachyon"
 msgstr ""
@@ -17836,7 +17987,7 @@ msgstr ""
 #: src/tachyon/appShell.ts:3853
 #: src/tachyon/methods/custom/getDashboardSections.ts:4492
 #: src/tachyon/methods/custom/getDashboardSections.ts:4998
-#: src/tachyon/studioDeck.ts:7238
+#: src/tachyon/studioDeck.ts:8018
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1494
 #: src/tachyon/tabs/dashboard/initController.ts:7770
 #: src/tachyon/tabs/dashboard/initController.ts:7873
@@ -17986,7 +18137,7 @@ msgstr ""
 msgid "Subscription"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5974
+#: src/tachyon/studioDeck.ts:6754
 msgid "Subscription Info:"
 msgstr ""
 
@@ -18019,7 +18170,7 @@ msgstr ""
 msgid "Subscription auto update"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5484
+#: src/tachyon/studioDeck.ts:6264
 msgid "Subscription cache last updated"
 msgstr ""
 
@@ -18219,8 +18370,16 @@ msgstr ""
 msgid "Switching mode"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4501
+msgid "Sync Profile"
+msgstr ""
+
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:104
 msgid "Sync System Time (NTP)"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4474
+msgid "Sync failed"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:99
@@ -19232,7 +19391,7 @@ msgstr ""
 msgid "Thinking..."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5088
+#: src/tachyon/studioDeck.ts:5868
 msgid "This UDP section is placed below a VPN/proxy section — move it higher in the pipeline so game traffic avoids the tunnel."
 msgstr ""
 
@@ -19395,7 +19554,7 @@ msgstr ""
 msgid "Timeout in milliseconds for each probe request through this section."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5939
+#: src/tachyon/studioDeck.ts:6719
 msgid "Title"
 msgstr ""
 
@@ -19411,7 +19570,7 @@ msgstr ""
 msgid "Toggle detailed form parameters"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6223
+#: src/tachyon/studioDeck.ts:7003
 msgid "Toggle details & servers"
 msgstr ""
 
@@ -19419,7 +19578,7 @@ msgstr ""
 msgid "Token is required when the bot is enabled"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6821
+#: src/tachyon/studioDeck.ts:7601
 #: src/tachyon/tabs/dashboard/initController.ts:3886
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:5404
 #: src/views/balancers.ts:578
@@ -19546,7 +19705,7 @@ msgstr ""
 msgid "Tracks causal section and root-cause telemetry (WAN vs DNS vs firewall vs node leaf) without interfering with manual pins or Kill Switch. Assist mode additionally clears stalled flows when a healthy backup exists."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5947
+#: src/tachyon/studioDeck.ts:6727
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1232
 #: src/tachyon/tabs/dashboard/initController.ts:3495
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4757
@@ -19733,7 +19892,11 @@ msgstr ""
 msgid "Trusted Master Devices (MAC / IP)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4455
+#: src/tachyon/studioDeck.ts:4836
+msgid "Trusted Panel Public Key (if not pinned)"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:5235
 msgid "Try clearing the filter or click the create button above to add a new entry."
 msgstr ""
 
@@ -20135,12 +20298,20 @@ msgstr ""
 msgid "Unlimited"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5943
+#: src/tachyon/studioDeck.ts:6723
 msgid "Unlimited (∞)"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:754
 msgid "Unlimited — Wait for all tests"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4528
+msgid "Unlink"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4514
+msgid "Unlink failed"
 msgstr ""
 
 #: src/views/outbounds.ts:3670
@@ -20191,7 +20362,7 @@ msgstr ""
 msgid "Up to date"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6312
+#: src/tachyon/studioDeck.ts:7092
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:996
 #: src/tachyon/tabs/updates/cardDefinitions.ts:108
 #: src/tachyon/tabs/updates/cardDefinitions.ts:118
@@ -20278,7 +20449,7 @@ msgstr ""
 msgid "Update this subscription automatically"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6295
+#: src/tachyon/studioDeck.ts:7075
 msgid "Update this subscription now"
 msgstr ""
 
@@ -20290,9 +20461,9 @@ msgstr ""
 msgid "Update window start"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5486
-#: src/tachyon/studioDeck.ts:5619
-#: src/tachyon/studioDeck.ts:5965
+#: src/tachyon/studioDeck.ts:6266
+#: src/tachyon/studioDeck.ts:6399
+#: src/tachyon/studioDeck.ts:6745
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:930
 msgid "Updated"
 msgstr ""
@@ -20325,7 +20496,7 @@ msgstr ""
 msgid "Updating subscriptions..."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6311
+#: src/tachyon/studioDeck.ts:7091
 #: src/tachyon/tabs/dashboard/initController.ts:5077
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:967
 msgid "Updating..."
@@ -20539,7 +20710,7 @@ msgstr ""
 msgid "Used by"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6660
+#: src/tachyon/studioDeck.ts:7440
 msgid "Used in"
 msgstr ""
 
@@ -20555,8 +20726,8 @@ msgstr ""
 msgid "Used in Section"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6691
-#: src/tachyon/studioDeck.ts:7003
+#: src/tachyon/studioDeck.ts:7471
+#: src/tachyon/studioDeck.ts:7783
 #: src/views/balancers.ts:902
 #: src/views/balancers.ts:917
 #: src/views/conditions.ts:1836
@@ -20571,7 +20742,7 @@ msgstr ""
 msgid "Used in sections"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6134
+#: src/tachyon/studioDeck.ts:6914
 msgid "User"
 msgstr ""
 
@@ -20630,7 +20801,7 @@ msgstr ""
 msgid "Username for auth-user-pass authentication"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7288
+#: src/tachyon/studioDeck.ts:8068
 #: src/views/server.ts:4519
 #: src/views/server.ts:4657
 msgid "Users"
@@ -20818,7 +20989,7 @@ msgstr ""
 msgid "Versions"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5456
+#: src/tachyon/studioDeck.ts:6236
 msgid "Via"
 msgstr ""
 
@@ -20835,7 +21006,7 @@ msgstr ""
 msgid "Via proxy"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:7144
+#: src/tachyon/studioDeck.ts:7924
 msgid "Via section"
 msgstr ""
 
@@ -21034,6 +21205,10 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/adblockWidget.ts:141
 msgid "Waiting"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4346
+msgid "Waiting for Telegram confirmation"
 msgstr ""
 
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:473
@@ -21293,7 +21468,7 @@ msgstr ""
 msgid "absent"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4285
+#: src/tachyon/studioDeck.ts:5065
 #: src/tachyon/tabs/dashboard/inboundServers.ts:975
 #: src/tachyon/tabs/diagnostic/initController.ts:2145
 #: src/tachyon/tabs/diagnostic/initController.ts:2156
@@ -21427,7 +21602,7 @@ msgstr ""
 msgid "dom."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6542
+#: src/tachyon/studioDeck.ts:7322
 msgid "domains"
 msgstr ""
 
@@ -21576,7 +21751,7 @@ msgid "elapsed"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:2105
-#: src/tachyon/studioDeck.ts:5949
+#: src/tachyon/studioDeck.ts:6729
 msgid "en"
 msgstr ""
 
@@ -21843,6 +22018,10 @@ msgstr ""
 msgid "negative lookbehind (?<!...)"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:4431
+msgid "never"
+msgstr ""
+
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:81
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:83
 msgid "new build"
@@ -22007,7 +22186,7 @@ msgstr ""
 msgid "server_port must be a number from 1 to 65535"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6935
+#: src/tachyon/studioDeck.ts:7715
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:829
 #: src/tachyon/tabs/updates/editionCard.ts:32
 msgid "servers"
@@ -22071,7 +22250,7 @@ msgstr ""
 msgid "strategy to section configured for"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6560
+#: src/tachyon/studioDeck.ts:7340
 msgid "subnets"
 msgstr ""
 
@@ -22093,6 +22272,10 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderCoreTelemetry.ts:532
 msgid "tachyon-core memory usage, DNS tables state and outbound activity"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:4243
+msgid "tachyon://invite/... or https://panel.example.com"
 msgstr ""
 
 #: src/tachyon/switchHistory.ts:198

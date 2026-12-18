@@ -4249,7 +4249,10 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
               }) as HTMLInputElement;
               const nameInput = E('input', {
                 type: 'text',
-                placeholder: tr('Имя роутера (необязательно)', 'Router name (optional)'),
+                placeholder: tr(
+                  'Имя роутера (необязательно)',
+                  'Router name (optional)',
+                ),
                 style:
                   'width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box; font-size: 12px;',
               }) as HTMLInputElement;
@@ -4447,7 +4450,10 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                     ),
                     E(
                       'div',
-                      { style: 'font-size: 11px; opacity: 0.8; margin-bottom: 8px;' },
+                      {
+                        style:
+                          'font-size: 11px; opacity: 0.8; margin-bottom: 8px;',
+                      },
                       `${tr('Последняя синхронизация:', 'Last sync:')} ${syncStr} (${String(d.last_sync_channel || '-')})`,
                     ),
                     E(
@@ -4465,7 +4471,10 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                               if (!sRes.success || !sRes.data) {
                                 showToast(
                                   sRes.error ||
-                                    tr('Ошибка обновления профиля', 'Sync failed'),
+                                    tr(
+                                      'Ошибка обновления профиля',
+                                      'Sync failed',
+                                    ),
                                   'error',
                                 );
                                 return;
@@ -4502,7 +4511,10 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                               if (!uRes.success) {
                                 showToast(
                                   uRes.error ||
-                                    tr('Не удалось отвязать устройство', 'Unlink failed'),
+                                    tr(
+                                      'Не удалось отвязать устройство',
+                                      'Unlink failed',
+                                    ),
                                   'error',
                                 );
                                 return;
@@ -4574,10 +4586,7 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
               };
 
               ui.showModal(
-                tr(
-                  'Подключить через Telegram',
-                  'Connect via Telegram',
-                ),
+                tr('Подключить через Telegram', 'Connect via Telegram'),
                 [
                   E('div', { class: 'tachyon-studio-create' }, [
                     statusBox,
@@ -4624,11 +4633,13 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                               const payload = raw.startsWith('tachyon://')
                                 ? {
                                     invite_uri: raw,
-                                    device_name: nameInput.value.trim() || undefined,
+                                    device_name:
+                                      nameInput.value.trim() || undefined,
                                   }
                                 : {
                                     panel_url: raw,
-                                    device_name: nameInput.value.trim() || undefined,
+                                    device_name:
+                                      nameInput.value.trim() || undefined,
                                   };
                               const stRes =
                                 await TachyonShellMethods.startDeviceEnroll(
@@ -4637,7 +4648,10 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                               if (!stRes.success || !stRes.data) {
                                 showToast(
                                   stRes.error ||
-                                    tr('Не удалось начать привязку', 'Failed to start pairing'),
+                                    tr(
+                                      'Не удалось начать привязку',
+                                      'Failed to start pairing',
+                                    ),
                                   'error',
                                 );
                                 return;
@@ -4748,7 +4762,8 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                                       'button',
                                       {
                                         type: 'button',
-                                        class: 'btn cbi-button cbi-button-action',
+                                        class:
+                                          'btn cbi-button cbi-button-action',
                                         click: () => {
                                           void navigator.clipboard?.writeText(
                                             reqUri,
@@ -4867,7 +4882,10 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                             if (!impRes.success || !impRes.data) {
                               showToast(
                                 impRes.error ||
-                                  tr('Ошибка импорта пакета', 'Bundle import failed'),
+                                  tr(
+                                    'Ошибка импорта пакета',
+                                    'Bundle import failed',
+                                  ),
                                 'error',
                               );
                               return;
@@ -4916,7 +4934,10 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                                         );
                                       },
                                     },
-                                    tr('Копировать tachyon://ack', 'Copy tachyon://ack'),
+                                    tr(
+                                      'Копировать tachyon://ack',
+                                      'Copy tachyon://ack',
+                                    ),
                                   ),
                                   E(
                                     'button',

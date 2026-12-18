@@ -5409,12 +5409,8 @@ async fn dispatch_api(
                 if let Err(e) =
                     device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
                 {
-                    return send_json(
-                        stream,
-                        500,
-                        &json!({"ok": false, "error": e.to_string()}),
-                    )
-                    .await;
+                    return send_json(stream, 500, &json!({"ok": false, "error": e.to_string()}))
+                        .await;
                 }
             }
             send_json(stream, 200, &json!({"ok": true, "unlinked": true})).await
@@ -8226,14 +8222,18 @@ fn apply_and_reload_device_profile_boxed<'a>(
     profile: &'a Value,
     source_label: Option<&'a str>,
 ) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = anyhow::Result<device_enroll::AppliedProfileSummary>> + Send + 'a>,
+    Box<
+        dyn std::future::Future<Output = anyhow::Result<device_enroll::AppliedProfileSummary>>
+            + Send
+            + 'a,
+    >,
 > {
     Box::pin(async move {
         let mut candidate = Box::new(state.data.read().await.clone());
         let summary =
             device_enroll::apply_router_device_profile(&mut candidate, profile, source_label)?;
-        let _plan = transaction::commit_transaction_with_source(state, *candidate, "device_enroll")
-            .await?;
+        let _plan =
+            transaction::commit_transaction_with_source(state, *candidate, "device_enroll").await?;
         {
             let committed = state.data.read().await.clone();
             ubus_bridge::sync_from_store_to_json_and_cache(&committed);
@@ -8263,50 +8263,47 @@ fn device_enroll_start_boxed<'a>(
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        let raw_name = val
-            .get("device_name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let raw_name = val.get("device_name").and_then(Value::as_str).unwrap_or("");
         let device_name = device_enroll_default_name(state, raw_name).await;
 
-        let (panel_url, invite_token, pinned_pub, pinned_fp, pinned_bot) =
-            if !raw_invite.is_empty() {
-                if raw_invite.starts_with("tachyon://invite/")
-                    || raw_invite.starts_with("tachyon://invite?")
-                    || raw_invite.starts_with("tachyon://enroll/")
-                    || raw_invite.starts_with("tachyon://enroll?")
-                {
-                    match device_enroll::parse_enrollment_uri(raw_invite) {
-                        Ok(parsed) => (
-                            parsed.panel_url,
-                            (!parsed.token.is_empty()).then_some(parsed.token),
-                            (!parsed.panel_pub_key.is_empty()).then_some(parsed.panel_pub_key),
-                            (!parsed.panel_fp.is_empty()).then_some(parsed.panel_fp),
-                            (!parsed.bot_username.is_empty()).then_some(parsed.bot_username),
-                        ),
-                        Err(e) => {
-                            return (400, json!({"ok": false, "error": e.to_string()}));
-                        }
+        let (panel_url, invite_token, pinned_pub, pinned_fp, pinned_bot) = if !raw_invite.is_empty()
+        {
+            if raw_invite.starts_with("tachyon://invite/")
+                || raw_invite.starts_with("tachyon://invite?")
+                || raw_invite.starts_with("tachyon://enroll/")
+                || raw_invite.starts_with("tachyon://enroll?")
+            {
+                match device_enroll::parse_enrollment_uri(raw_invite) {
+                    Ok(parsed) => (
+                        parsed.panel_url,
+                        (!parsed.token.is_empty()).then_some(parsed.token),
+                        (!parsed.panel_pub_key.is_empty()).then_some(parsed.panel_pub_key),
+                        (!parsed.panel_fp.is_empty()).then_some(parsed.panel_fp),
+                        (!parsed.bot_username.is_empty()).then_some(parsed.bot_username),
+                    ),
+                    Err(e) => {
+                        return (400, json!({"ok": false, "error": e.to_string()}));
                     }
-                } else if raw_invite.starts_with("https://") || raw_invite.starts_with("http://") {
-                    (raw_invite.to_string(), None, None, None, None)
-                } else {
-                    return (
-                        400,
-                        json!({
-                            "ok": false,
-                            "error": "Ожидается ссылка tachyon://invite/..., tachyon://enroll/... или URL панели"
-                        }),
-                    );
                 }
-            } else if !raw_panel.is_empty() {
-                (raw_panel.to_string(), None, None, None, None)
+            } else if raw_invite.starts_with("https://") || raw_invite.starts_with("http://") {
+                (raw_invite.to_string(), None, None, None, None)
             } else {
                 return (
                     400,
-                    json!({"ok": false, "error": "Укажите panel_url или invite_uri"}),
+                    json!({
+                        "ok": false,
+                        "error": "Ожидается ссылка tachyon://invite/..., tachyon://enroll/... или URL панели"
+                    }),
                 );
-            };
+            }
+        } else if !raw_panel.is_empty() {
+            (raw_panel.to_string(), None, None, None, None)
+        } else {
+            return (
+                400,
+                json!({"ok": false, "error": "Укажите panel_url или invite_uri"}),
+            );
+        };
 
         let auth_path = device_enroll::resolve_device_auth_path(state);
         let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
@@ -8359,9 +8356,10 @@ fn device_enroll_poll_boxed<'a>(
 
         let poll_res = device_enroll::poll_online_enrollment(core, &mut enroll_state).await;
         match poll_res {
-            Ok(device_enroll::EnrollPollOutcome::Pending { status }) => {
-                (200, json!({"ok": true, "status": status, "enrolled": false}))
-            }
+            Ok(device_enroll::EnrollPollOutcome::Pending { status }) => (
+                200,
+                json!({"ok": true, "status": status, "enrolled": false}),
+            ),
             Ok(device_enroll::EnrollPollOutcome::Completed {
                 device_id,
                 sub_id,
@@ -8420,8 +8418,10 @@ fn device_enroll_poll_boxed<'a>(
                     Ok(device_enroll::DeviceProfileFetchOutcome::UpToDate) => {}
                     Err(e) => {
                         enroll_state.last_error = e.to_string();
-                        let _ =
-                            device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state);
+                        let _ = device_enroll::save_device_auth_state_if_changed(
+                            &auth_path,
+                            &enroll_state,
+                        );
                         return (502, json!({"ok": false, "error": e.to_string()}));
                     }
                 }
@@ -8515,8 +8515,10 @@ fn device_enroll_sync_boxed<'a>(
                     }
                     Err(e) => {
                         enroll_state.last_error = e.to_string();
-                        let _ =
-                            device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state);
+                        let _ = device_enroll::save_device_auth_state_if_changed(
+                            &auth_path,
+                            &enroll_state,
+                        );
                         (500, json!({"ok": false, "error": e.to_string()}))
                     }
                 }
@@ -8537,10 +8539,7 @@ fn device_enroll_offline_request_boxed<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
     Box::pin(async move {
         let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-        let raw_name = val
-            .get("device_name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let raw_name = val.get("device_name").and_then(Value::as_str).unwrap_or("");
         let device_name = device_enroll_default_name(state, raw_name).await;
 
         let auth_path = device_enroll::resolve_device_auth_path(state);
@@ -8606,7 +8605,12 @@ fn device_enroll_import_bundle_boxed<'a>(
     Box::pin(async move {
         let val = match serde_json::from_slice::<Value>(body) {
             Ok(v) => v,
-            Err(e) => return (400, json!({"ok": false, "error": format!("invalid json: {e}")})),
+            Err(e) => {
+                return (
+                    400,
+                    json!({"ok": false, "error": format!("invalid json: {e}")}),
+                );
+            }
         };
         let bundle_val = match val.get("bundle") {
             Some(Value::String(s)) => match serde_json::from_str::<Value>(s.trim()) {
@@ -8620,13 +8624,11 @@ fn device_enroll_import_bundle_boxed<'a>(
             },
             Some(other) => other.clone(),
             None => {
-                return (
-                    400,
-                    json!({"ok": false, "error": "missing bundle payload"}),
-                );
+                return (400, json!({"ok": false, "error": "missing bundle payload"}));
             }
         };
-        let bundle: device_enroll::TachyonEncryptedBundle = match serde_json::from_value(bundle_val) {
+        let bundle: device_enroll::TachyonEncryptedBundle = match serde_json::from_value(bundle_val)
+        {
             Ok(b) => b,
             Err(e) => {
                 return (
@@ -8682,9 +8684,11 @@ fn device_enroll_import_bundle_boxed<'a>(
             .map(String::from)
             .unwrap_or_else(|| enroll_state.panel_pub_key.clone());
 
-        let x_priv_bytes = match device_enroll::decode_b64_url_or_std(&enroll_state.x25519_private_b64)
-            .ok()
-            .and_then(|v| <[u8; 32]>::try_from(v).ok())
+        let x_priv_bytes = match device_enroll::decode_b64_url_or_std(
+            &enroll_state.x25519_private_b64,
+        )
+        .ok()
+        .and_then(|v| <[u8; 32]>::try_from(v).ok())
         {
             Some(b) if b.iter().any(|&x| x != 0) => b,
             _ => {
@@ -8765,7 +8769,8 @@ fn device_enroll_import_bundle_boxed<'a>(
             enroll_state.clear_pending();
         }
 
-        if let Err(e) = device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state) {
+        if let Err(e) = device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
+        {
             return (500, json!({"ok": false, "error": e.to_string()}));
         }
 

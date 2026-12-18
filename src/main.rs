@@ -366,6 +366,7 @@ fn daemon_pid_looks_alive() -> bool {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn cmdline_bytes_is_tachyon_daemon(cmdline: &[u8]) -> bool {
     let mut args = cmdline.split(|b| *b == 0).filter(|part| !part.is_empty());
     let Some(arg0) = args.next() else {
@@ -382,6 +383,7 @@ fn cmdline_bytes_is_tachyon_daemon(cmdline: &[u8]) -> bool {
     args.any(|arg| matches!(arg, b"daemon" | b"serve" | b"--daemon"))
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn proc_stat_str_is_zombie(stat: &str) -> bool {
     let Some(close_paren) = stat.rfind(')') else {
         return false;
@@ -405,6 +407,7 @@ fn proc_stat_is_zombie_for_pid(_pid: u32) -> bool {
     false
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(clippy::needless_bool))]
 fn daemon_process_looks_alive() -> bool {
     if daemon_pid_looks_alive() {
         #[cfg(target_os = "linux")]

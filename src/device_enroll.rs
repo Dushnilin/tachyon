@@ -18,7 +18,9 @@ use p256::elliptic_curve::ff::{Field as _, PrimeField as _};
 use p256::elliptic_curve::group::Group as _;
 use p256::elliptic_curve::ops::{LinearCombination as _, MulByGenerator as _, Reduce};
 use p256::elliptic_curve::point::AffineCoordinates as _;
-use p256::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, LineEnding};
+use p256::pkcs8::{
+    DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, LineEnding,
+};
 use p256::{FieldBytes, NistP256, ProjectivePoint, PublicKey, Scalar, SecretKey};
 use rand::RngCore as _;
 use serde::{Deserialize, Serialize};
@@ -654,8 +656,7 @@ fn decode_huffman_block(
             if lidx >= LEN_BASE.len() {
                 anyhow::bail!("invalid deflate length symbol {sym}");
             }
-            let len =
-                usize::from(LEN_BASE[lidx]) + (reader.read_bits(LEN_EXTRA[lidx])? as usize);
+            let len = usize::from(LEN_BASE[lidx]) + (reader.read_bits(LEN_EXTRA[lidx])? as usize);
             let dsym = dist_tree.decode(reader)? as usize;
             if dsym >= DIST_BASE.len() {
                 anyhow::bail!("invalid deflate distance symbol {dsym}");
@@ -1294,9 +1295,8 @@ pub fn ensure_device_keys(enroll_state: &mut RouterDeviceEnrollState) -> anyhow:
 
     let enc_ok = parse_x25519_private_b64(&enroll_state.x25519_private_b64)
         .map(|priv_bytes| {
-            let expected_pub = B64_URL.encode(
-                X25519PublicKey::from(&X25519StaticSecret::from(priv_bytes)).as_bytes(),
-            );
+            let expected_pub = B64_URL
+                .encode(X25519PublicKey::from(&X25519StaticSecret::from(priv_bytes)).as_bytes());
             crypto_gen::constant_time_eq(&expected_pub, &enroll_state.x25519_pub_b64)
         })
         .unwrap_or(false);
@@ -1596,7 +1596,10 @@ pub async fn fetch_panel_info(
         http_code
     };
     if code != 200 {
-        anyhow::bail!("panel /api/device/info error: {}", extract_http_error(body, code));
+        anyhow::bail!(
+            "panel /api/device/info error: {}",
+            extract_http_error(body, code)
+        );
     }
     let info: PanelInfoResponse = serde_json::from_slice(body)?;
     if info.protocol_version != PROTOCOL_VERSION {
@@ -1628,7 +1631,9 @@ pub async fn start_online_enrollment(
     ensure_device_keys(enroll_state)?;
 
     let (eff_pub_key, eff_fp, eff_bot) = match (
-        pinned_panel_pub_key.map(str::trim).filter(|s| !s.is_empty()),
+        pinned_panel_pub_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
         pinned_panel_fp.map(str::trim).filter(|s| !s.is_empty()),
     ) {
         (Some(pk), Some(fp)) => {
@@ -1681,7 +1686,10 @@ pub async fn start_online_enrollment(
         json!(crate::store::TACHYON_VERSION),
     );
     req_body.insert("sign_pub_b64".to_string(), json!(enroll_state.sign_pub_b64));
-    req_body.insert("enc_pub_b64".to_string(), json!(enroll_state.x25519_pub_b64));
+    req_body.insert(
+        "enc_pub_b64".to_string(),
+        json!(enroll_state.x25519_pub_b64),
+    );
     req_body.insert("nonce_b64".to_string(), json!(nonce_b64));
     req_body.insert("pop_sig_b64".to_string(), json!(pop_sig_b64));
     if let Some(tok) = invite_token.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2258,7 +2266,10 @@ pub fn apply_router_device_profile(
 
     let mut extracted_nodes: Vec<ParsedProxyNode> = Vec::new();
     let mut used_config_outbounds = false;
-    if let Some(obs) = profile.pointer("/config/outbounds").and_then(Value::as_array) {
+    if let Some(obs) = profile
+        .pointer("/config/outbounds")
+        .and_then(Value::as_array)
+    {
         let parsed = config_gen::normalize_singbox_json_outbounds(obs);
         if !parsed.is_empty() {
             extracted_nodes = parsed;
@@ -2440,14 +2451,11 @@ mod tests {
     #[test]
     fn rfc8439_chacha20_poly1305_aead_vector() {
         // RFC 8439 Section 2.8.2 test vector
-        let key: [u8; 32] = hex_to_bytes(
-            "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
-        )
-        .try_into()
-        .unwrap();
-        let nonce: [u8; 12] = hex_to_bytes("070000004041424344454647")
-            .try_into()
-            .unwrap();
+        let key: [u8; 32] =
+            hex_to_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+                .try_into()
+                .unwrap();
+        let nonce: [u8; 12] = hex_to_bytes("070000004041424344454647").try_into().unwrap();
         let aad = hex_to_bytes("50515253c0c1c2c3c4c5c6c7");
         let plaintext = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
         let expected_ct = hex_to_bytes(
@@ -2476,9 +2484,8 @@ mod tests {
         let ikm = hex_to_bytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
         let salt = hex_to_bytes("000102030405060708090a0b0c");
         let info = hex_to_bytes("f0f1f2f3f4f5f6f7f8f9");
-        let expected_prk = hex_to_bytes(
-            "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5",
-        );
+        let expected_prk =
+            hex_to_bytes("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5");
         let expected_okm = hex_to_bytes(
             "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf\
              34007208d5b887185865",
@@ -2497,7 +2504,8 @@ mod tests {
         // 1. Stored block roundtrip
         let sample = b"{\"schema_version\":2,\"sub_id\":\"sub_home\",\"uris\":[\"vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#DE\"]}";
         let gz_stored = gzip_compress_stored(sample);
-        let out_stored = gunzip_decompressed_capped(&gz_stored, MAX_BUNDLE_DECOMPRESSED_BYTES).unwrap();
+        let out_stored =
+            gunzip_decompressed_capped(&gz_stored, MAX_BUNDLE_DECOMPRESSED_BYTES).unwrap();
         assert_eq!(out_stored.as_slice(), sample);
 
         // 2. Fixed Huffman block (RFC 1951 BTYPE=01): "Hello" -> bytes [0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]
@@ -2508,7 +2516,8 @@ mod tests {
             0x82, 0x89, 0xd1, 0xf7, // CRC32 LE
             0x05, 0x00, 0x00, 0x00, // ISIZE = 5
         ];
-        let out_fixed = gunzip_decompressed_capped(&gz_fixed, MAX_BUNDLE_DECOMPRESSED_BYTES).unwrap();
+        let out_fixed =
+            gunzip_decompressed_capped(&gz_fixed, MAX_BUNDLE_DECOMPRESSED_BYTES).unwrap();
         assert_eq!(out_fixed, b"Hello");
 
         // 3. Real zlib-generated fixed Huffman (BTYPE=01) and dynamic Huffman (BTYPE=10) gzip payloads
@@ -2531,7 +2540,10 @@ mod tests {
             gunzip_decompressed_capped(&gz_zlib_dynamic, MAX_BUNDLE_DECOMPRESSED_BYTES).unwrap();
         let parsed_dyn: Value = serde_json::from_slice(&out_zlib_dyn).unwrap();
         assert_eq!(parsed_dyn["schema_version"], 2);
-        assert_eq!(parsed_dyn["config"]["outbounds"].as_array().unwrap().len(), 7);
+        assert_eq!(
+            parsed_dyn["config"]["outbounds"].as_array().unwrap().len(),
+            7
+        );
 
         // Explicit dynamic Huffman block fixture (BTYPE=10, bit0=1, bits1..2=10 => first byte & 0x07 == 0x05):
         // Decompressed payload: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" (64 * 'A') + "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" (32 * 'B')
@@ -2539,7 +2551,8 @@ mod tests {
         let dynamic_plain = b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
         let gz_dyn_real = build_dynamic_huffman_gzip_for_test(dynamic_plain);
         assert_eq!(gz_dyn_real[10] & 0x07, 0x05); // BFINAL=1, BTYPE=10 (dynamic)
-        let out_dyn = gunzip_decompressed_capped(&gz_dyn_real, MAX_BUNDLE_DECOMPRESSED_BYTES).unwrap();
+        let out_dyn =
+            gunzip_decompressed_capped(&gz_dyn_real, MAX_BUNDLE_DECOMPRESSED_BYTES).unwrap();
         assert_eq!(out_dyn, dynamic_plain);
 
         // Enforce 8 MiB / custom decompression cap
@@ -2739,7 +2752,8 @@ mod tests {
         ensure_device_keys(&mut stranger).unwrap();
         let stranger_priv = parse_x25519_private_b64(&stranger.x25519_private_b64).unwrap();
 
-        let req_art = build_offline_enroll_request(&mut router, "MainRouter", 1_700_000_000).unwrap();
+        let req_art =
+            build_offline_enroll_request(&mut router, "MainRouter", 1_700_000_000).unwrap();
         assert!(req_art.request_uri.starts_with("tachyon://enroll-req/"));
 
         let profile = json!({
@@ -2891,7 +2905,8 @@ mod tests {
         let mut store = RouterStoreData::empty_base();
         store.settings.listen_port = 8888;
         store.settings.clash_api_secret = "local-router-secret".to_string();
-        let summary = apply_router_device_profile(&mut store, &opened.payload, Some("Home")).unwrap();
+        let summary =
+            apply_router_device_profile(&mut store, &opened.payload, Some("Home")).unwrap();
         assert_eq!(summary.source_id, "tachyon_enrolled_sub_home");
         assert_eq!(summary.node_count, 1);
         assert_eq!(summary.balancer_count, 1);
@@ -2901,7 +2916,9 @@ mod tests {
 
         // Invalid profile leaves LKG store untouched
         let prev_sources_len = store.outbound_sources.len();
-        assert!(apply_router_device_profile(&mut store, &json!({"schema_version": 99}), None).is_err());
+        assert!(
+            apply_router_device_profile(&mut store, &json!({"schema_version": 99}), None).is_err()
+        );
         assert_eq!(store.outbound_sources.len(), prev_sources_len);
 
         // Offline ACK generation
