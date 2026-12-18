@@ -5935,6 +5935,28 @@ function createOutboundsContent(section) {
   // -- 3b. Amnezia Premium (vpn:// Subscription Key) --
   const readModalOptValue = (sectionId: string, optName: string): string => {
     try {
+      const mapNode = document.querySelector('.cbi-modal') || document.body;
+      const fieldId = `cbid.${UCI_PACKAGE}.${sectionId}.${optName}`;
+      const directEl =
+        (mapNode.querySelector(`[id="widget.${fieldId}"]`) as
+          | HTMLInputElement
+          | HTMLTextAreaElement
+          | HTMLSelectElement
+          | null) ||
+        (mapNode.querySelector(
+          `[data-field="${fieldId}"] textarea, [data-field="${fieldId}"] input, [data-field="${fieldId}"] select, [id="${fieldId}"] textarea, [id="${fieldId}"] input, [id="${fieldId}"] select`,
+        ) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null);
+      if (directEl && typeof directEl.value === 'string') {
+        return directEl.value.trim();
+      }
+    } catch (_e) {}
+    try {
+      if (typeof section?.formvalue === 'function') {
+        const fv = section.formvalue(sectionId, optName);
+        if (fv !== undefined && fv !== null) return String(fv).trim();
+      }
+    } catch (_e) {}
+    try {
       const optObj =
         section &&
         Array.isArray(section.children) &&
@@ -6030,7 +6052,16 @@ function createOutboundsContent(section) {
           class: 'btn cbi-button cbi-button-action',
           style: 'margin-top:6px;',
           click: async () => {
-            const rawKey = readModalOptValue(sectionId, 'amnezia_premium_key');
+            const widgetTa =
+              node?.nodeName === 'TEXTAREA'
+                ? (node as HTMLTextAreaElement)
+                : (node?.querySelector?.(
+                    'textarea',
+                  ) as HTMLTextAreaElement | null);
+            const rawKey =
+              (widgetTa && typeof widgetTa.value === 'string'
+                ? widgetTa.value.trim()
+                : '') || readModalOptValue(sectionId, 'amnezia_premium_key');
             const endpointOv = readModalOptValue(
               sectionId,
               'amnezia_premium_endpoint',

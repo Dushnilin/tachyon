@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-18 11:22+0300\n"
-"PO-Revision-Date: 2026-12-18 11:22+0300\n"
+"POT-Creation-Date: 2026-12-18 18:08+0300\n"
+"PO-Revision-Date: 2026-12-18 18:08+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -969,22 +969,22 @@ msgid "Amnezia Premium Subscription Key (vpn://)"
 msgstr "Ключ подписки Amnezia Premium (vpn://)"
 
 msgid "Amnezia Premium api_endpoint must start with https:// or http://"
-msgstr ""
+msgstr "URL шлюза Amnezia Premium (api_endpoint) должен начинаться с https:// или http://"
 
 msgid "Amnezia Premium key is empty"
-msgstr ""
+msgstr "Ключ Amnezia Premium не указан"
 
 msgid "Amnezia Premium key is missing api_endpoint (provide an endpoint override)"
-msgstr ""
+msgstr "В ключе Amnezia Premium не указан api_endpoint. Ключи из письма не содержат адрес шлюза — раскройте «Переопределить адрес шлюза / публичный ключ» и укажите URL шлюза и RSA-ключ, либо экспортируйте статический конфиг AWG/VLESS из приложения Amnezia в источник «Amnezia / AmneziaWG»"
 
 msgid "Amnezia Premium key is missing api_key / cloud_api_key"
-msgstr ""
+msgstr "В ключе Amnezia Premium отсутствует api_key / cloud_api_key"
 
 msgid "Amnezia Premium key is valid"
 msgstr "Ключ Amnezia Premium валиден"
 
 msgid "Amnezia Premium key must start with vpn://"
-msgstr ""
+msgstr "Ключ Amnezia Premium должен начинаться с vpn://"
 
 msgid "Amnezia configuration"
 msgstr "Конфиг Amnezia"

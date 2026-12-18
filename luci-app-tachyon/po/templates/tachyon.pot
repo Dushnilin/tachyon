@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-18 08:22+0300\n"
-"PO-Revision-Date: 2026-12-18 08:22+0300\n"
+"POT-Creation-Date: 2026-12-18 15:08+0300\n"
+"PO-Revision-Date: 2026-12-18 15:08+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -132,7 +132,7 @@ msgstr ""
 msgid "-- Select rule section for manual apply --"
 msgstr ""
 
-#: src/views/outbounds.ts:13319
+#: src/views/outbounds.ts:13350
 msgid "-- Select section --"
 msgstr ""
 
@@ -156,7 +156,7 @@ msgstr ""
 msgid "0 servers cached"
 msgstr ""
 
-#: src/views/outbounds.ts:11953
+#: src/views/outbounds.ts:11984
 #: src/views/section.ts:14587
 msgid "1 (Byte 1 after header)"
 msgstr ""
@@ -165,17 +165,17 @@ msgstr ""
 msgid "1 (client)"
 msgstr ""
 
-#: src/views/outbounds.ts:11945
+#: src/views/outbounds.ts:11976
 #: src/views/section.ts:14579
 msgid "1,midsld (Byte 1 + MidSLD)"
 msgstr ""
 
-#: src/views/outbounds.ts:11949
+#: src/views/outbounds.ts:11980
 #: src/views/section.ts:14583
 msgid "1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1 (7-point deep split)"
 msgstr ""
 
-#: src/views/outbounds.ts:11946
+#: src/views/outbounds.ts:11977
 #: src/views/section.ts:14580
 msgid "1,sniext+1,midsld (3-way compound split)"
 msgstr ""
@@ -229,7 +229,7 @@ msgstr ""
 msgid "1h"
 msgstr ""
 
-#: src/views/outbounds.ts:11954
+#: src/views/outbounds.ts:11985
 #: src/views/section.ts:14588
 msgid "2 (Byte 2)"
 msgstr ""
@@ -263,16 +263,16 @@ msgstr ""
 msgid "24h"
 msgstr ""
 
-#: src/views/outbounds.ts:11955
+#: src/views/outbounds.ts:11986
 #: src/views/section.ts:14589
 msgid "3 (Byte 3)"
 msgstr ""
 
-#: src/views/outbounds.ts:7563
+#: src/views/outbounds.ts:7594
 msgid "3 comma-separated integers or Base64 client_id."
 msgstr ""
 
-#: src/views/outbounds.ts:7173
+#: src/views/outbounds.ts:7204
 msgid "3-byte client identifier for Cloudflare WARP over AmneziaWG (e.g. 12,34,56 or base64)."
 msgstr ""
 
@@ -437,7 +437,7 @@ msgstr ""
 msgid "ATOMIC"
 msgstr ""
 
-#: src/views/outbounds.ts:7213
+#: src/views/outbounds.ts:7244
 msgid "AWG 1.0 / 1.5 / 2.0 (Standard)"
 msgstr ""
 
@@ -445,11 +445,11 @@ msgstr ""
 msgid "AWG 2.0 mode for legacy desktop and mobile AmneziaWG clients"
 msgstr ""
 
-#: src/views/outbounds.ts:7214
+#: src/views/outbounds.ts:7245
 msgid "AWG 3.0 (Header Protection & Timers)"
 msgstr ""
 
-#: src/views/outbounds.ts:7215
+#: src/views/outbounds.ts:7246
 msgid "AWG 3.1 (Random Trailers & Cookie Control)"
 msgstr ""
 
@@ -462,7 +462,7 @@ msgid "Accent"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:5300
-#: src/views/outbounds.ts:11562
+#: src/views/outbounds.ts:11593
 #: src/views/server.ts:8133
 msgid "Accept Tailscale DNS (MagicDNS)"
 msgstr ""
@@ -479,7 +479,7 @@ msgstr ""
 msgid "Accept fallback DNS resolvers distributed by the tailnet when Tailscale DNS is enabled."
 msgstr ""
 
-#: src/views/outbounds.ts:11550
+#: src/views/outbounds.ts:11581
 #: src/views/server.ts:8111
 msgid "Accept routes"
 msgstr ""
@@ -488,11 +488,11 @@ msgstr ""
 msgid "Accept subnet routes"
 msgstr ""
 
-#: src/views/outbounds.ts:11551
+#: src/views/outbounds.ts:11582
 msgid "Accept subnet routes advertised by other tailnet nodes."
 msgstr ""
 
-#: src/views/outbounds.ts:12353
+#: src/views/outbounds.ts:12384
 msgid "Accept-Language Header"
 msgstr ""
 
@@ -716,12 +716,12 @@ msgstr ""
 msgid "Adaptive"
 msgstr ""
 
-#: src/views/outbounds.ts:11813
+#: src/views/outbounds.ts:11844
 #: src/views/section.ts:14449
 msgid "Adaptive 2.0 (Auto-learning: ClientHello clone + RAW inject + cache.db) — Recommended"
 msgstr ""
 
-#: src/views/outbounds.ts:11909
+#: src/views/outbounds.ts:11940
 #: src/views/section.ts:14542
 msgid "Adaptive 3.0 Auto-Learning (auto_tune)"
 msgstr ""
@@ -1245,7 +1245,7 @@ msgstr ""
 msgid "Allow Insecure TLS"
 msgstr ""
 
-#: src/views/outbounds.ts:11588
+#: src/views/outbounds.ts:11619
 #: src/views/server.ts:8174
 msgid "Allow LAN access when using exit node"
 msgstr ""
@@ -1259,7 +1259,7 @@ msgstr ""
 msgid "Allow always"
 msgstr ""
 
-#: src/views/outbounds.ts:11589
+#: src/views/outbounds.ts:11620
 #: src/views/server.ts:8175
 msgid "Allow direct access to local LAN subnets while forwarding outbound traffic through an exit node."
 msgstr ""
@@ -1509,7 +1509,7 @@ msgstr ""
 msgid "AmneziaWG Generator"
 msgstr ""
 
-#: src/views/outbounds.ts:7209
+#: src/views/outbounds.ts:7240
 msgid "AmneziaWG Protocol Version"
 msgstr ""
 
@@ -1522,7 +1522,7 @@ msgstr ""
 msgid "AmneziaWG config loaded successfully!"
 msgstr ""
 
-#: src/views/outbounds.ts:7035
+#: src/views/outbounds.ts:7066
 msgid "AmneziaWG configuration loaded from %s."
 msgstr ""
 
@@ -1584,7 +1584,7 @@ msgstr ""
 msgid "Anycast IP Overrides (domain=IP)"
 msgstr ""
 
-#: src/views/outbounds.ts:12352
+#: src/views/outbounds.ts:12383
 msgid "App Version"
 msgstr ""
 
@@ -1734,7 +1734,7 @@ msgstr ""
 msgid "Attach initial payload to TCP SYN packet when supported by kernel"
 msgstr ""
 
-#: src/views/outbounds.ts:12076
+#: src/views/outbounds.ts:12107
 msgid "Attach initial payload to TCP SYN packet when supported by kernel."
 msgstr ""
 
@@ -1750,12 +1750,12 @@ msgstr ""
 msgid "Auth"
 msgstr ""
 
-#: src/views/outbounds.ts:9349
+#: src/views/outbounds.ts:9380
 #: src/views/section.ts:16218
 msgid "Auth Digest"
 msgstr ""
 
-#: src/views/outbounds.ts:10925
+#: src/views/outbounds.ts:10956
 msgid "Auth Group"
 msgstr ""
 
@@ -1781,17 +1781,17 @@ msgstr ""
 msgid "Auto"
 msgstr ""
 
-#: src/views/outbounds.ts:11993
+#: src/views/outbounds.ts:12024
 #: src/views/section.ts:14635
 msgid "Auto (Clone target SNI / Whitelist pool)"
 msgstr ""
 
-#: src/views/outbounds.ts:11062
+#: src/views/outbounds.ts:11093
 #: src/views/section.ts:15344
 msgid "Auto (Default)"
 msgstr ""
 
-#: src/views/outbounds.ts:10818
+#: src/views/outbounds.ts:10849
 msgid "Auto (HTTP/3 → HTTP/2 fallback)"
 msgstr ""
 
@@ -1842,19 +1842,19 @@ msgid "Auto (when Tailscale is active)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4349
-#: src/views/outbounds.ts:11075
+#: src/views/outbounds.ts:11106
 #: src/views/section.ts:15358
 #: src/views/server.ts:7564
 msgid "Auto / Adaptive Transformer"
 msgstr ""
 
-#: src/views/outbounds.ts:11074
+#: src/views/outbounds.ts:11105
 #: src/views/section.ts:15357
 msgid "Auto / Adaptive Transformer (Default)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4546
-#: src/views/outbounds.ts:11173
+#: src/views/outbounds.ts:11204
 #: src/views/section.ts:15562
 msgid "Auto / None"
 msgstr ""
@@ -1875,7 +1875,7 @@ msgstr ""
 msgid "Auto — adaptive strategy selection (recommended)"
 msgstr ""
 
-#: src/views/outbounds.ts:9173
+#: src/views/outbounds.ts:9204
 msgid "Auto-SNI"
 msgstr ""
 
@@ -1883,7 +1883,7 @@ msgstr ""
 msgid "Auto-Select"
 msgstr ""
 
-#: src/views/outbounds.ts:11883
+#: src/views/outbounds.ts:11914
 #: src/views/section.ts:14516
 msgid "Auto-TTL (Calculated from kernel RTT hops)"
 msgstr ""
@@ -1997,16 +1997,16 @@ msgstr ""
 msgid "Automatic (Priority Failover when mixing connections / DPI + VPN)"
 msgstr ""
 
-#: src/views/outbounds.ts:13362
-#: src/views/outbounds.ts:13366
+#: src/views/outbounds.ts:13393
+#: src/views/outbounds.ts:13397
 msgid "Automatic (default)"
 msgstr ""
 
-#: src/views/outbounds.ts:12292
+#: src/views/outbounds.ts:12323
 msgid "Automatic HWID Header (x-hwid)"
 msgstr ""
 
-#: src/views/outbounds.ts:12255
+#: src/views/outbounds.ts:12286
 msgid "Automatic User-Agent"
 msgstr ""
 
@@ -2087,11 +2087,11 @@ msgstr ""
 msgid "Automatically quarantines nodes that drop live connections early (< 64 KiB in < 3 s)"
 msgstr ""
 
-#: src/views/outbounds.ts:6629
+#: src/views/outbounds.ts:6660
 msgid "Automatically register a free Cloudflare WARP account and fill AmneziaWG parameters."
 msgstr ""
 
-#: src/views/outbounds.ts:7299
+#: src/views/outbounds.ts:7330
 msgid "Automatically register a free Cloudflare WARP account and fill all fields below."
 msgstr ""
 
@@ -2099,7 +2099,7 @@ msgstr ""
 msgid "Automatically resolve domains in this section via the upstream DNS servers received on the WAN interface."
 msgstr ""
 
-#: src/views/outbounds.ts:11910
+#: src/views/outbounds.ts:11941
 #: src/views/section.ts:14543
 msgid "Automatically rotate strategies on RST/cutoff/throttling (<45 KiB/s) and persist working profile per SNI in cache.db."
 msgstr ""
@@ -2387,7 +2387,7 @@ msgstr ""
 msgid "Bind Strategy to LAN Devices"
 msgstr ""
 
-#: src/views/outbounds.ts:13402
+#: src/views/outbounds.ts:13433
 msgid "Bind individual servers inside this subscription or share-link pool to specific network interfaces (format: ServerName=interface, e.g. NL-1=eth1 or DE=wg0). Overrides the default connection interface for matching nodes."
 msgstr ""
 
@@ -2587,7 +2587,7 @@ msgstr ""
 msgid "Browser is using FakeIP correctly"
 msgstr ""
 
-#: src/views/outbounds.ts:11076
+#: src/views/outbounds.ts:11107
 #: src/views/section.ts:15359
 #: src/views/server.ts:7565
 msgid "Browsing"
@@ -2626,7 +2626,7 @@ msgstr ""
 msgid "Built-in rule sets"
 msgstr ""
 
-#: src/views/outbounds.ts:11079
+#: src/views/outbounds.ts:11110
 #: src/views/section.ts:15362
 #: src/views/server.ts:7568
 msgid "Bulk"
@@ -2687,7 +2687,7 @@ msgstr ""
 msgid "CA Certificate"
 msgstr ""
 
-#: src/views/outbounds.ts:9364
+#: src/views/outbounds.ts:9395
 msgid "CA Certificate (<ca>)"
 msgstr ""
 
@@ -2728,7 +2728,7 @@ msgstr ""
 msgid "CSQTT / WDTT Server Host"
 msgstr ""
 
-#: src/views/outbounds.ts:11320
+#: src/views/outbounds.ts:11351
 #: src/views/section.ts:15718
 msgid "CSQTT / WDTT URI (optional override)"
 msgstr ""
@@ -2738,7 +2738,7 @@ msgid "CSQTT / WDTT v3 transport with server pools"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4417
-#: src/views/outbounds.ts:11097
+#: src/views/outbounds.ts:11128
 msgid "CSQTT Mode"
 msgstr ""
 
@@ -2806,7 +2806,7 @@ msgstr ""
 msgid "Cannot apply"
 msgstr ""
 
-#: src/views/outbounds.ts:13343
+#: src/views/outbounds.ts:13374
 msgid "Cannot chain an outbound through a section that uses this outbound (detour cycle)."
 msgstr ""
 
@@ -2876,7 +2876,7 @@ msgstr ""
 msgid "Certificate pin is unavailable. Apply or restart the server to generate the default certificate, then open this dialog again."
 msgstr ""
 
-#: src/views/outbounds.ts:13274
+#: src/views/outbounds.ts:13305
 msgid "Chain via Another Section (Detour)"
 msgstr ""
 
@@ -3193,12 +3193,12 @@ msgstr ""
 msgid "Choose which servers from the connections added to this section participate in this balancer."
 msgstr ""
 
-#: src/views/outbounds.ts:12476
+#: src/views/outbounds.ts:12507
 msgid "Chrome (Recommended for REALITY + ML-KEM)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4821
-#: src/views/outbounds.ts:11272
+#: src/views/outbounds.ts:11303
 #: src/views/section.ts:15666
 msgid "Chunk1 Framing (chunk1)"
 msgstr ""
@@ -3215,7 +3215,7 @@ msgstr ""
 msgid "Clamp TCP receive window (SO_RCVBUF) during handshake to segment ServerHello (0 = disabled)"
 msgstr ""
 
-#: src/views/outbounds.ts:12087
+#: src/views/outbounds.ts:12118
 msgid "Clamp TCP receive window (SO_RCVBUF) during handshake to segment ServerHello (0 = disabled)."
 msgstr ""
 
@@ -3416,7 +3416,7 @@ msgstr ""
 msgid "Client Certificate"
 msgstr ""
 
-#: src/views/outbounds.ts:9374
+#: src/views/outbounds.ts:9405
 msgid "Client Certificate (<cert>)"
 msgstr ""
 
@@ -3452,16 +3452,16 @@ msgstr ""
 msgid "Client LAN IP (source_ip)"
 msgstr ""
 
-#: src/views/outbounds.ts:7106
+#: src/views/outbounds.ts:7137
 #: src/views/server.ts:8292
 msgid "Client Private Key"
 msgstr ""
 
-#: src/views/outbounds.ts:9384
+#: src/views/outbounds.ts:9415
 msgid "Client Private Key (<key>)"
 msgstr ""
 
-#: src/views/outbounds.ts:10846
+#: src/views/outbounds.ts:10877
 msgid "Client Private Key (Base64 DER / PEM)"
 msgstr ""
 
@@ -3477,16 +3477,16 @@ msgstr ""
 msgid "Client Traffic Routing"
 msgstr ""
 
-#: src/views/outbounds.ts:7050
-#: src/views/outbounds.ts:7453
+#: src/views/outbounds.ts:7081
+#: src/views/outbounds.ts:7484
 msgid "Client Tunnel IP / CIDR"
 msgstr ""
 
-#: src/views/outbounds.ts:10866
+#: src/views/outbounds.ts:10897
 msgid "Client Tunnel IPv4 / CIDR"
 msgstr ""
 
-#: src/views/outbounds.ts:10876
+#: src/views/outbounds.ts:10907
 msgid "Client Tunnel IPv6 / CIDR"
 msgstr ""
 
@@ -3533,7 +3533,7 @@ msgstr ""
 msgid "Client:"
 msgstr ""
 
-#: src/views/outbounds.ts:12491
+#: src/views/outbounds.ts:12522
 msgid "ClientHello / TCP Fragmentation"
 msgstr ""
 
@@ -3671,8 +3671,8 @@ msgstr ""
 msgid "Cloudflare WARP API access token"
 msgstr ""
 
-#: src/views/outbounds.ts:6628
-#: src/views/outbounds.ts:7298
+#: src/views/outbounds.ts:6659
+#: src/views/outbounds.ts:7329
 msgid "Cloudflare WARP Generator"
 msgstr ""
 
@@ -3814,7 +3814,7 @@ msgstr ""
 msgid "Composite score combining EWMA RTT, RFC 3550 jitter, and packet loss penalty"
 msgstr ""
 
-#: src/views/outbounds.ts:11889
+#: src/views/outbounds.ts:11920
 #: src/views/section.ts:14522
 msgid "Compound BadSeq + BadAck + TS-Up + BadSum"
 msgstr ""
@@ -4096,7 +4096,7 @@ msgstr ""
 msgid "Connection Setup Wizard"
 msgstr ""
 
-#: src/views/outbounds.ts:11332
+#: src/views/outbounds.ts:11363
 msgid "Connection URI (wdtt://..., csqtt://..., or qwdtt://...)."
 msgstr ""
 
@@ -4168,7 +4168,7 @@ msgstr ""
 msgid "Content Padding Addition"
 msgstr ""
 
-#: src/views/outbounds.ts:7251
+#: src/views/outbounds.ts:7282
 msgid "ContentPaddingAddition"
 msgstr ""
 
@@ -4192,7 +4192,7 @@ msgstr ""
 msgid "Control SNI OK"
 msgstr ""
 
-#: src/views/outbounds.ts:11530
+#: src/views/outbounds.ts:11561
 msgid "Control URL must start with http:// or https://"
 msgstr ""
 
@@ -4545,11 +4545,11 @@ msgstr ""
 msgid "Custom DNS Route"
 msgstr ""
 
-#: src/views/outbounds.ts:12338
+#: src/views/outbounds.ts:12369
 msgid "Custom Device Metadata Headers"
 msgstr ""
 
-#: src/views/outbounds.ts:11723
+#: src/views/outbounds.ts:11754
 msgid "Custom Domain Resolver for Interface"
 msgstr ""
 
@@ -4566,7 +4566,7 @@ msgstr ""
 msgid "Custom HTTP or HTTPS URL used when opening Tachyon from LuCI (Services -> Tachyon). Leave empty to use http://<router-host>:1680 automatically."
 msgstr ""
 
-#: src/views/outbounds.ts:12303
+#: src/views/outbounds.ts:12334
 msgid "Custom HWID (x-hwid)"
 msgstr ""
 
@@ -4582,7 +4582,7 @@ msgstr ""
 msgid "Custom OpenAI-compatible API endpoint or base URL (e.g. http://192.168.1.100:1234 or http://192.168.1.100:11434/v1/chat/completions). Leave empty to use official provider URL."
 msgstr ""
 
-#: src/views/outbounds.ts:11836
+#: src/views/outbounds.ts:11867
 #: src/views/section.ts:14468
 msgid "Custom Parameters"
 msgstr ""
@@ -4605,12 +4605,12 @@ msgstr ""
 msgid "Custom Theme Builder"
 msgstr ""
 
-#: src/views/outbounds.ts:12168
+#: src/views/outbounds.ts:12199
 #: src/views/section.ts:14860
 msgid "Custom UDP fake payload. Requires tachyon-core 0.5.9 or newer."
 msgstr ""
 
-#: src/views/outbounds.ts:12268
+#: src/views/outbounds.ts:12299
 msgid "Custom User-Agent / Client Profile"
 msgstr ""
 
@@ -4618,7 +4618,7 @@ msgstr ""
 msgid "Custom byte length for UDP fake packets (0 = default)"
 msgstr ""
 
-#: src/views/outbounds.ts:12112
+#: src/views/outbounds.ts:12143
 msgid "Custom byte length for UDP fake packets (0 = default)."
 msgstr ""
 
@@ -5109,7 +5109,7 @@ msgstr ""
 msgid "Dashboard view:"
 msgstr ""
 
-#: src/views/outbounds.ts:9339
+#: src/views/outbounds.ts:9370
 msgid "Data Cipher"
 msgstr ""
 
@@ -5141,7 +5141,7 @@ msgstr ""
 msgid "Decision & Details"
 msgstr ""
 
-#: src/views/outbounds.ts:11987
+#: src/views/outbounds.ts:12018
 #: src/views/section.ts:14628
 msgid "Decoy hostname injected into fake ClientHello (choose a Russian whitelist domain or enter your own)"
 msgstr ""
@@ -5156,18 +5156,18 @@ msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4358
 #: src/tachyon/connectionWizard.ts:4662
-#: src/views/outbounds.ts:11230
-#: src/views/outbounds.ts:12208
+#: src/views/outbounds.ts:11261
+#: src/views/outbounds.ts:12239
 #: src/views/outbounds.ts:4160
-#: src/views/outbounds.ts:9779
-#: src/views/outbounds.ts:9793
+#: src/views/outbounds.ts:9810
+#: src/views/outbounds.ts:9824
 #: src/views/section.ts:12051
 #: src/views/section.ts:14892
 #: src/views/section.ts:15622
 msgid "Default"
 msgstr ""
 
-#: src/views/outbounds.ts:9816
+#: src/views/outbounds.ts:9847
 msgid "Default (BBR)"
 msgstr ""
 
@@ -5176,7 +5176,7 @@ msgstr ""
 msgid "Default (Direct WAN / Default mixed proxy)"
 msgstr ""
 
-#: src/views/outbounds.ts:11878
+#: src/views/outbounds.ts:11909
 #: src/views/section.ts:14511
 msgid "Default (TCP MD5 / Auto)"
 msgstr ""
@@ -5190,7 +5190,7 @@ msgstr ""
 msgid "Default (upstream)"
 msgstr ""
 
-#: src/views/outbounds.ts:9417
+#: src/views/outbounds.ts:9448
 msgid "Default / Bi-directional"
 msgstr ""
 
@@ -5236,7 +5236,7 @@ msgstr ""
 msgid "Delay in milliseconds before reloading Tachyon after interface UP"
 msgstr ""
 
-#: src/views/outbounds.ts:12537
+#: src/views/outbounds.ts:12568
 msgid "Delay or range between TCP segments (e.g. 0-2ms)."
 msgstr ""
 
@@ -5318,7 +5318,7 @@ msgid "Desync (Built-in TCP/UDP Fragmentation)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:3126
-#: src/views/outbounds.ts:11844
+#: src/views/outbounds.ts:11875
 #: src/views/section.ts:14476
 msgid "Desync Mode"
 msgstr ""
@@ -5328,7 +5328,7 @@ msgid "Desync Modes (--mode)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:3094
-#: src/views/outbounds.ts:11803
+#: src/views/outbounds.ts:11834
 #: src/views/section.ts:14440
 msgid "Desync Preset"
 msgstr ""
@@ -5345,7 +5345,7 @@ msgstr ""
 msgid "Desync Strategy Fuzzer"
 msgstr ""
 
-#: src/views/outbounds.ts:12245
+#: src/views/outbounds.ts:12276
 #: src/views/section.ts:14931
 msgid "Desync Strategy String (Fuzzer / CLI)"
 msgstr ""
@@ -5378,7 +5378,7 @@ msgstr ""
 msgid "Detects and drops STUN/TURN packets in nftables to prevent real IP leaks via WebRTC."
 msgstr ""
 
-#: src/views/outbounds.ts:13308
+#: src/views/outbounds.ts:13339
 msgid "Detour Target Section"
 msgstr ""
 
@@ -5392,16 +5392,16 @@ msgid "Device / Host"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4602
-#: src/views/outbounds.ts:11282
+#: src/views/outbounds.ts:11313
 #: src/views/section.ts:15676
 msgid "Device ID (optional)"
 msgstr ""
 
-#: src/views/outbounds.ts:12351
+#: src/views/outbounds.ts:12382
 msgid "Device Locale (x-device-locale)"
 msgstr ""
 
-#: src/views/outbounds.ts:12350
+#: src/views/outbounds.ts:12381
 msgid "Device Model (x-device-model)"
 msgstr ""
 
@@ -5409,7 +5409,7 @@ msgstr ""
 msgid "Device Name"
 msgstr ""
 
-#: src/views/outbounds.ts:12348
+#: src/views/outbounds.ts:12379
 msgid "Device OS (x-device-os)"
 msgstr ""
 
@@ -5433,7 +5433,7 @@ msgstr ""
 msgid "Device filter"
 msgstr ""
 
-#: src/views/outbounds.ts:11539
+#: src/views/outbounds.ts:11570
 msgid "Device hostname visible inside your tailnet (optional)."
 msgstr ""
 
@@ -5651,7 +5651,7 @@ msgstr ""
 msgid "Disable Cookies"
 msgstr ""
 
-#: src/views/outbounds.ts:10943
+#: src/views/outbounds.ts:10974
 msgid "Disable DTLS (TCP/TLS Only)"
 msgstr ""
 
@@ -5663,7 +5663,7 @@ msgstr ""
 msgid "Disable QUIC"
 msgstr ""
 
-#: src/views/outbounds.ts:12455
+#: src/views/outbounds.ts:12486
 msgid "Disable TLS certificate validation when connecting to proxy nodes imported from this source (only enable if a server uses a self-signed or mismatched certificate)."
 msgstr ""
 
@@ -5683,14 +5683,14 @@ msgstr ""
 msgid "Disable flow offloading"
 msgstr ""
 
-#: src/views/outbounds.ts:7287
+#: src/views/outbounds.ts:7318
 msgid "DisableCookies (AWG 3.1)"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1493
 #: src/tachyon/tabs/diagnostic/initController.ts:2154
 #: src/tachyon/tabs/diagnostic/partials/renderCoreTelemetry.ts:871
-#: src/views/outbounds.ts:12210
+#: src/views/outbounds.ts:12241
 #: src/views/parental.ts:1093
 #: src/views/parental.ts:1126
 #: src/views/parental.ts:513
@@ -5743,7 +5743,7 @@ msgstr ""
 msgid "Dismiss notice"
 msgstr ""
 
-#: src/views/outbounds.ts:11828
+#: src/views/outbounds.ts:11859
 #: src/views/section.ts:14464
 msgid "Disorder (Out-of-order TCP Split)"
 msgstr ""
@@ -6018,7 +6018,7 @@ msgstr ""
 msgid "Download subscriptions via the selected section"
 msgstr ""
 
-#: src/views/outbounds.ts:12441
+#: src/views/outbounds.ts:12472
 #: src/views/section.ts:5345
 msgid "Download this subscription without TLS certificate verification (for panels with self-signed or mismatched certificates)"
 msgstr ""
@@ -6257,7 +6257,7 @@ msgstr ""
 msgid "Enable Guest Mode"
 msgstr ""
 
-#: src/views/outbounds.ts:11028
+#: src/views/outbounds.ts:11059
 msgid "Enable Health Check"
 msgstr ""
 
@@ -6367,7 +6367,7 @@ msgid "Enable when an external reverse proxy (Nginx, HAProxy, etc. with SNI rout
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/dashboardLayout.ts:2023
-#: src/views/outbounds.ts:12209
+#: src/views/outbounds.ts:12240
 #: src/views/section.ts:14893
 #: src/views/section.ts:2449
 #: src/views/section.ts:4845
@@ -6569,7 +6569,7 @@ msgstr ""
 msgid "Enter the API token obtained from @BotFather."
 msgstr ""
 
-#: src/views/outbounds.ts:12304
+#: src/views/outbounds.ts:12335
 #: src/views/section.ts:4962
 msgid "Enter the HWID sent with subscription requests"
 msgstr ""
@@ -6600,7 +6600,7 @@ msgstr ""
 msgid "Environment"
 msgstr ""
 
-#: src/views/outbounds.ts:11602
+#: src/views/outbounds.ts:11633
 #: src/views/server.ts:8120
 msgid "Ephemeral node"
 msgstr ""
@@ -6693,7 +6693,7 @@ msgstr ""
 msgid "Exclude Security Types"
 msgstr ""
 
-#: src/views/outbounds.ts:12575
+#: src/views/outbounds.ts:12606
 msgid "Exclude Server Keywords"
 msgstr ""
 
@@ -6823,7 +6823,7 @@ msgstr ""
 msgid "Exit Node (optional)"
 msgstr ""
 
-#: src/views/outbounds.ts:11574
+#: src/views/outbounds.ts:11605
 #: src/views/server.ts:8160
 msgid "Exit node"
 msgstr ""
@@ -6868,11 +6868,11 @@ msgstr ""
 msgid "Expected Panel Fingerprint (TP-XXXX-...)"
 msgstr ""
 
-#: src/views/outbounds.ts:12521
+#: src/views/outbounds.ts:12552
 msgid "Expected a byte count or range (e.g. 20-60)"
 msgstr ""
 
-#: src/views/outbounds.ts:12549
+#: src/views/outbounds.ts:12580
 msgid "Expected a duration or range (e.g. 0-2ms)"
 msgstr ""
 
@@ -6982,7 +6982,7 @@ msgstr ""
 msgid "Extra CLI Strategy String (optional)"
 msgstr ""
 
-#: src/views/outbounds.ts:9847
+#: src/views/outbounds.ts:9878
 msgid "Extra HTTP Headers"
 msgstr ""
 
@@ -7010,7 +7010,7 @@ msgstr ""
 msgid "FILTER GROUP"
 msgstr ""
 
-#: src/views/outbounds.ts:9154
+#: src/views/outbounds.ts:9185
 #: src/views/section.ts:12160
 msgid "FPTN Access Token"
 msgstr ""
@@ -7031,7 +7031,7 @@ msgstr ""
 msgid "FPTN SNI"
 msgstr ""
 
-#: src/views/outbounds.ts:9166
+#: src/views/outbounds.ts:9197
 msgid "FPTN Traffic Masking Method"
 msgstr ""
 
@@ -7294,8 +7294,8 @@ msgstr ""
 msgid "Failed to generate WARP config:"
 msgstr ""
 
-#: src/views/outbounds.ts:6652
-#: src/views/outbounds.ts:7322
+#: src/views/outbounds.ts:6683
+#: src/views/outbounds.ts:7353
 msgid "Failed to generate WARP configuration"
 msgstr ""
 
@@ -7421,7 +7421,7 @@ msgstr ""
 msgid "Failed to parse target list."
 msgstr ""
 
-#: src/views/outbounds.ts:10104
+#: src/views/outbounds.ts:10135
 msgid "Failed to parse usque config.json"
 msgstr ""
 
@@ -7715,7 +7715,7 @@ msgstr ""
 msgid "Failure reason"
 msgstr ""
 
-#: src/views/outbounds.ts:11820
+#: src/views/outbounds.ts:11851
 #: src/views/section.ts:14456
 msgid "Fake + Disorder (RAW Fake + Out-of-order MidSLD)"
 msgstr ""
@@ -7724,7 +7724,7 @@ msgstr ""
 msgid "Fake + Disorder (fake + out-of-order TCP segments)"
 msgstr ""
 
-#: src/views/outbounds.ts:11817
+#: src/views/outbounds.ts:11848
 #: src/views/section.ts:14453
 msgid "Fake + Split (RAW Fake + MidSLD Split)"
 msgstr ""
@@ -7737,39 +7737,39 @@ msgstr ""
 msgid "Fake ClientHello with low TTL / Fooling"
 msgstr ""
 
-#: src/views/outbounds.ts:11871
+#: src/views/outbounds.ts:11902
 #: src/views/section.ts:14503
 msgid "Fake Packet Fooling"
 msgstr ""
 
-#: src/views/outbounds.ts:11830
+#: src/views/outbounds.ts:11861
 #: src/views/section.ts:14466
 msgid "Fake Packet Injection Only (RAW/TTL)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:3264
-#: src/views/outbounds.ts:11969
+#: src/views/outbounds.ts:12000
 #: src/views/section.ts:14603
 msgid "Fake Packet TTL"
 msgstr ""
 
-#: src/views/outbounds.ts:7578
+#: src/views/outbounds.ts:7609
 msgid "Fake Packets Count Range"
 msgstr ""
 
-#: src/views/outbounds.ts:7598
+#: src/views/outbounds.ts:7629
 msgid "Fake Packets Delay Range (ms)"
 msgstr ""
 
-#: src/views/outbounds.ts:7608
+#: src/views/outbounds.ts:7639
 msgid "Fake Packets Mode"
 msgstr ""
 
-#: src/views/outbounds.ts:7588
+#: src/views/outbounds.ts:7619
 msgid "Fake Packets Size Range"
 msgstr ""
 
-#: src/views/outbounds.ts:12023
+#: src/views/outbounds.ts:12054
 #: src/views/section.ts:14665
 msgid "Fake Repeats"
 msgstr ""
@@ -8147,7 +8147,7 @@ msgstr ""
 msgid "Fragment TLS ClientHello at the record layer before applying TCP split or fake injection"
 msgstr ""
 
-#: src/views/outbounds.ts:12049
+#: src/views/outbounds.ts:12080
 msgid "Fragment TLS ClientHello at the record layer before applying TCP split or fake injection."
 msgstr ""
 
@@ -8155,12 +8155,12 @@ msgstr ""
 msgid "Fragment fake/split packets at IPv4/IPv6 network layer"
 msgstr ""
 
-#: src/views/outbounds.ts:12101
+#: src/views/outbounds.ts:12132
 msgid "Fragment fake/split packets at IPv4/IPv6 network layer."
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4450
-#: src/views/outbounds.ts:11111
+#: src/views/outbounds.ts:11142
 #: src/views/section.ts:15496
 #: src/views/server.ts:7635
 msgid "Framing Profile (obfs)"
@@ -8240,19 +8240,19 @@ msgstr ""
 msgid "GOOD"
 msgstr ""
 
-#: src/views/outbounds.ts:11832
+#: src/views/outbounds.ts:11863
 msgid "GT1 — UDP Gaming: Min Ping (1 fake, packets 1-2)"
 msgstr ""
 
-#: src/views/outbounds.ts:11833
+#: src/views/outbounds.ts:11864
 msgid "GT2 — UDP Gaming: Fast Connect (5 fakes, packets 1-2)"
 msgstr ""
 
-#: src/views/outbounds.ts:11834
+#: src/views/outbounds.ts:11865
 msgid "GT3 — UDP Gaming: Extended Range (5 fakes, packets 1-3)"
 msgstr ""
 
-#: src/views/outbounds.ts:11835
+#: src/views/outbounds.ts:11866
 msgid "GT4 — UDP Gaming: Max Redundancy (10 fakes, packets 1-4)"
 msgstr ""
 
@@ -8313,30 +8313,30 @@ msgstr ""
 msgid "General UDP (STUN/DNS) failed; UDP-only WireGuard extensions cannot pass"
 msgstr ""
 
-#: src/views/outbounds.ts:12318
+#: src/views/outbounds.ts:12349
 #: src/views/section.ts:4976
 #: src/views/section.ts:4981
 msgid "Generate HWID"
 msgstr ""
 
-#: src/views/outbounds.ts:12293
+#: src/views/outbounds.ts:12324
 #: src/views/section.ts:4953
 msgid "Generate HWID from router hardware information for this subscription"
 msgstr ""
 
-#: src/views/outbounds.ts:12314
+#: src/views/outbounds.ts:12345
 msgid "Generate Random HWID"
 msgstr ""
 
-#: src/views/outbounds.ts:6634
-#: src/views/outbounds.ts:7304
+#: src/views/outbounds.ts:6665
+#: src/views/outbounds.ts:7335
 #: src/views/section.ts:13251
 #: src/views/section.ts:13290
 #: src/views/section.ts:13312
 msgid "Generate WARP Config"
 msgstr ""
 
-#: src/views/outbounds.ts:12315
+#: src/views/outbounds.ts:12346
 #: src/views/section.ts:4977
 msgid "Generate a random 16-character hexadecimal HWID"
 msgstr ""
@@ -8353,7 +8353,7 @@ msgstr ""
 msgid "Generate for 2.0"
 msgstr ""
 
-#: src/views/outbounds.ts:11507
+#: src/views/outbounds.ts:11538
 #: src/views/server.ts:8057
 msgid "Generate in Tailscale Admin Console"
 msgstr ""
@@ -8509,19 +8509,19 @@ msgstr ""
 msgid "Guest mode isolates guest devices from local LAN and router administration, while allowing internet access with daily quotas and schedules."
 msgstr ""
 
-#: src/views/outbounds.ts:7229
+#: src/views/outbounds.ts:7260
 msgid "H1 (Init Header)"
 msgstr ""
 
-#: src/views/outbounds.ts:7230
+#: src/views/outbounds.ts:7261
 msgid "H2 (Response Header)"
 msgstr ""
 
-#: src/views/outbounds.ts:7231
+#: src/views/outbounds.ts:7262
 msgid "H3 (Cookie Header)"
 msgstr ""
 
-#: src/views/outbounds.ts:7232
+#: src/views/outbounds.ts:7263
 msgid "H4 (Transport Header)"
 msgstr ""
 
@@ -8535,7 +8535,7 @@ msgstr ""
 msgid "HTTP"
 msgstr ""
 
-#: src/views/outbounds.ts:10814
+#: src/views/outbounds.ts:10845
 msgid "HTTP Carrier (vHTTP)"
 msgstr ""
 
@@ -8599,7 +8599,7 @@ msgstr ""
 msgid "Half width (50% — pairs side-by-side with adjacent 50% widget)"
 msgstr ""
 
-#: src/views/outbounds.ts:9790
+#: src/views/outbounds.ts:9821
 msgid "Handshake Mode"
 msgstr ""
 
@@ -8629,7 +8629,7 @@ msgstr ""
 msgid "Header Protection Key"
 msgstr ""
 
-#: src/views/outbounds.ts:7250
+#: src/views/outbounds.ts:7281
 msgid "HeaderProtectionKey (Base64)"
 msgstr ""
 
@@ -8697,11 +8697,11 @@ msgstr ""
 msgid "Hide"
 msgstr ""
 
-#: src/views/outbounds.ts:12395
+#: src/views/outbounds.ts:12426
 msgid "Hide Individual Servers Inside Imported Groups"
 msgstr ""
 
-#: src/views/outbounds.ts:12428
+#: src/views/outbounds.ts:12459
 msgid "Hide Intermediate Detour Outbounds"
 msgstr ""
 
@@ -8734,12 +8734,12 @@ msgstr ""
 msgid "Hide hidden sections, subscriptions, and servers"
 msgstr ""
 
-#: src/views/outbounds.ts:12396
+#: src/views/outbounds.ts:12427
 #: src/views/section.ts:5308
 msgid "Hide individual nodes that are already included in imported subscription URLTest groups"
 msgstr ""
 
-#: src/views/outbounds.ts:12429
+#: src/views/outbounds.ts:12460
 #: src/views/section.ts:5336
 msgid "Hide intermediate nodes used as detours by other subscription nodes"
 msgstr ""
@@ -8816,7 +8816,7 @@ msgstr ""
 msgid "Hide widget from dashboard"
 msgstr ""
 
-#: src/views/outbounds.ts:9783
+#: src/views/outbounds.ts:9814
 msgid "High"
 msgstr ""
 
@@ -8943,23 +8943,23 @@ msgstr ""
 msgid "Human-readable name of this reusable condition."
 msgstr ""
 
-#: src/views/outbounds.ts:7233
+#: src/views/outbounds.ts:7264
 msgid "I1 (Signature Packet 1)"
 msgstr ""
 
-#: src/views/outbounds.ts:7234
+#: src/views/outbounds.ts:7265
 msgid "I2 (Signature Packet 2)"
 msgstr ""
 
-#: src/views/outbounds.ts:7235
+#: src/views/outbounds.ts:7266
 msgid "I3 (Signature Packet 3)"
 msgstr ""
 
-#: src/views/outbounds.ts:7236
+#: src/views/outbounds.ts:7267
 msgid "I4 (Signature Packet 4)"
 msgstr ""
 
-#: src/views/outbounds.ts:7237
+#: src/views/outbounds.ts:7268
 msgid "I5 (Signature Packet 5)"
 msgstr ""
 
@@ -9089,12 +9089,12 @@ msgstr ""
 msgid "IPv6 DNS only (AAAA)"
 msgstr ""
 
-#: src/views/outbounds.ts:11895
+#: src/views/outbounds.ts:11926
 #: src/views/section.ts:14528
 msgid "IPv6 Destination Options Header (ip6destopt)"
 msgstr ""
 
-#: src/views/outbounds.ts:11897
+#: src/views/outbounds.ts:11928
 #: src/views/section.ts:14530
 msgid "IPv6 Dual Hop-by-Hop Extension (hopbyhop2)"
 msgstr ""
@@ -9127,7 +9127,7 @@ msgstr ""
 msgid "IPv6 Route"
 msgstr ""
 
-#: src/views/outbounds.ts:11894
+#: src/views/outbounds.ts:11925
 #: src/views/section.ts:14527
 msgid "IPv6 Routing Extension Header (ip6routing)"
 msgstr ""
@@ -9170,11 +9170,11 @@ msgstr ""
 msgid "Idle"
 msgstr ""
 
-#: src/views/outbounds.ts:9688
+#: src/views/outbounds.ts:9719
 msgid "Idle Session Check Interval"
 msgstr ""
 
-#: src/views/outbounds.ts:9698
+#: src/views/outbounds.ts:9729
 msgid "Idle Session Timeout"
 msgstr ""
 
@@ -9226,7 +9226,7 @@ msgstr ""
 msgid "Import (%d records)"
 msgstr ""
 
-#: src/views/outbounds.ts:6795
+#: src/views/outbounds.ts:6826
 msgid "Import .conf File"
 msgstr ""
 
@@ -9234,7 +9234,7 @@ msgstr ""
 msgid "Import .conf files for AmneziaWG 2.0, 3.0 and 3.1."
 msgstr ""
 
-#: src/views/outbounds.ts:9192
+#: src/views/outbounds.ts:9223
 msgid "Import .ovpn File"
 msgstr ""
 
@@ -9275,11 +9275,11 @@ msgstr ""
 msgid "Import Transfer Ticket"
 msgstr ""
 
-#: src/views/outbounds.ts:12383
+#: src/views/outbounds.ts:12414
 msgid "Import URLTest / Selector Groups from Subscription"
 msgstr ""
 
-#: src/views/outbounds.ts:12384
+#: src/views/outbounds.ts:12415
 #: src/views/section.ts:5299
 msgid "Import URLTest groups returned by this subscription provider"
 msgstr ""
@@ -9296,15 +9296,15 @@ msgstr ""
 msgid "Import subscription URLTest groups"
 msgstr ""
 
-#: src/views/outbounds.ts:10036
+#: src/views/outbounds.ts:10067
 msgid "Import usque JSON"
 msgstr ""
 
-#: src/views/outbounds.ts:12412
+#: src/views/outbounds.ts:12443
 msgid "Imported URLTest Idle Timeout"
 msgstr ""
 
-#: src/views/outbounds.ts:10173
+#: src/views/outbounds.ts:10204
 msgid "Imported usque config.json"
 msgstr ""
 
@@ -9396,7 +9396,7 @@ msgstr ""
 msgid "Include Security Types"
 msgstr ""
 
-#: src/views/outbounds.ts:12563
+#: src/views/outbounds.ts:12594
 msgid "Include Server Keywords"
 msgstr ""
 
@@ -9485,7 +9485,7 @@ msgstr ""
 msgid "Independent DoH/TLS probe"
 msgstr ""
 
-#: src/views/outbounds.ts:10254
+#: src/views/outbounds.ts:10285
 msgid "Independent MASQUE nodes imported from multiple Cloudflare WARP / usque JSON files. When present, these nodes override the single-node fields below."
 msgstr ""
 
@@ -9577,7 +9577,7 @@ msgstr ""
 msgid "Inline tls-crypt key (mutually exclusive with tls-auth)"
 msgstr ""
 
-#: src/views/outbounds.ts:11059
+#: src/views/outbounds.ts:11090
 #: src/views/section.ts:15340
 msgid "Inner Cipher"
 msgstr ""
@@ -9590,7 +9590,7 @@ msgstr ""
 msgid "Inner cipher"
 msgstr ""
 
-#: src/views/outbounds.ts:9827
+#: src/views/outbounds.ts:9858
 msgid "Insecure Concurrency"
 msgstr ""
 
@@ -9664,7 +9664,7 @@ msgstr ""
 msgid "Interface Color Theme"
 msgstr ""
 
-#: src/views/outbounds.ts:7051
+#: src/views/outbounds.ts:7082
 msgid "Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32 and 2606:4700:110::1/128)."
 msgstr ""
 
@@ -9939,7 +9939,7 @@ msgstr ""
 msgid "Invalid MAC address format (expected AA:BB:CC:DD:EE:FF)"
 msgstr ""
 
-#: src/views/outbounds.ts:10753
+#: src/views/outbounds.ts:10784
 msgid "Invalid MASQUE node configuration entry."
 msgstr ""
 
@@ -10023,7 +10023,7 @@ msgstr ""
 msgid "Invalid Shadowsocks URL: must start with ss://"
 msgstr ""
 
-#: src/views/outbounds.ts:11886
+#: src/views/outbounds.ts:11917
 #: src/views/section.ts:14519
 msgid "Invalid TCP Checksum (badsum)"
 msgstr ""
@@ -10256,7 +10256,7 @@ msgstr ""
 msgid "Invalid vpn:// Amnezia Premium key payload"
 msgstr ""
 
-#: src/views/outbounds.ts:5990
+#: src/views/outbounds.ts:6012
 msgid "Invalid vpn:// key"
 msgstr ""
 
@@ -10298,19 +10298,19 @@ msgstr ""
 msgid "Issues detected. Review the diagnosis above."
 msgstr ""
 
-#: src/views/outbounds.ts:7241
+#: src/views/outbounds.ts:7272
 msgid "Itime (Signature Timeout)"
 msgstr ""
 
-#: src/views/outbounds.ts:7238
+#: src/views/outbounds.ts:7269
 msgid "J1 (Custom Junk 1)"
 msgstr ""
 
-#: src/views/outbounds.ts:7239
+#: src/views/outbounds.ts:7270
 msgid "J2 (Custom Junk 2)"
 msgstr ""
 
-#: src/views/outbounds.ts:7240
+#: src/views/outbounds.ts:7271
 msgid "J3 (Custom Junk 3)"
 msgstr ""
 
@@ -10351,7 +10351,7 @@ msgstr ""
 msgid "Japan (jp)"
 msgstr ""
 
-#: src/views/outbounds.ts:7222
+#: src/views/outbounds.ts:7253
 msgid "Jc (Junk Packet Count)"
 msgstr ""
 
@@ -10360,11 +10360,11 @@ msgstr ""
 msgid "Jitter"
 msgstr ""
 
-#: src/views/outbounds.ts:7224
+#: src/views/outbounds.ts:7255
 msgid "Jmax (Junk Max Size)"
 msgstr ""
 
-#: src/views/outbounds.ts:7223
+#: src/views/outbounds.ts:7254
 msgid "Jmin (Junk Min Size)"
 msgstr ""
 
@@ -10428,8 +10428,8 @@ msgstr ""
 msgid "Keep (default behavior)"
 msgstr ""
 
-#: src/views/outbounds.ts:12475
-#: src/views/outbounds.ts:12498
+#: src/views/outbounds.ts:12506
+#: src/views/outbounds.ts:12529
 msgid "Keep Provider Default"
 msgstr ""
 
@@ -10437,7 +10437,7 @@ msgstr ""
 msgid "Keep QUIC enabled"
 msgstr ""
 
-#: src/views/outbounds.ts:12201
+#: src/views/outbounds.ts:12232
 #: src/views/section.ts:14885
 msgid "Keep UDP Socket"
 msgstr ""
@@ -10459,7 +10459,7 @@ msgstr ""
 msgid "Keepalive Timeout"
 msgstr ""
 
-#: src/views/outbounds.ts:7264
+#: src/views/outbounds.ts:7295
 msgid "KeepaliveTimeout (s)"
 msgstr ""
 
@@ -10467,7 +10467,7 @@ msgstr ""
 msgid "Keeps FakeIP cache persistent across reboots and pre-resolves popular blocked domains on startup so first-visit latency is 0 ms."
 msgstr ""
 
-#: src/views/outbounds.ts:9414
+#: src/views/outbounds.ts:9445
 msgid "Key Direction"
 msgstr ""
 
@@ -10496,7 +10496,7 @@ msgstr ""
 msgid "KiB/s"
 msgstr ""
 
-#: src/views/outbounds.ts:12100
+#: src/views/outbounds.ts:12131
 #: src/views/section.ts:14788
 msgid "L3 IP Fragmentation (ipfrag)"
 msgstr ""
@@ -10676,7 +10676,7 @@ msgstr ""
 msgid "Leave blank to keep current"
 msgstr ""
 
-#: src/views/outbounds.ts:12360
+#: src/views/outbounds.ts:12391
 #: src/views/section.ts:5033
 msgid "Leave empty to omit this header"
 msgstr ""
@@ -10821,7 +10821,7 @@ msgstr ""
 msgid "Load & Uptime"
 msgstr ""
 
-#: src/views/outbounds.ts:6801
+#: src/views/outbounds.ts:6832
 #: src/views/section.ts:13597
 #: src/views/section.ts:13612
 #: src/views/section.ts:17503
@@ -10844,7 +10844,7 @@ msgstr ""
 msgid "Load .json file"
 msgstr ""
 
-#: src/views/outbounds.ts:9198
+#: src/views/outbounds.ts:9229
 #: src/views/section.ts:15995
 #: src/views/section.ts:16010
 msgid "Load .ovpn"
@@ -10858,11 +10858,11 @@ msgstr ""
 msgid "Load Current Records"
 msgstr ""
 
-#: src/views/outbounds.ts:10042
+#: src/views/outbounds.ts:10073
 msgid "Load JSON file(s)"
 msgstr ""
 
-#: src/views/outbounds.ts:6796
+#: src/views/outbounds.ts:6827
 msgid "Load an AmneziaWG or WireGuard .conf file to auto-fill all tunnel and obfuscation parameters."
 msgstr ""
 
@@ -10870,7 +10870,7 @@ msgstr ""
 msgid "Load from File (.json)"
 msgstr ""
 
-#: src/views/outbounds.ts:10037
+#: src/views/outbounds.ts:10068
 msgid "Load one or multiple Cloudflare WARP / usque JSON files. A single file auto-fills the form; multiple files create independent MASQUE nodes in this source."
 msgstr ""
 
@@ -11001,7 +11001,7 @@ msgstr ""
 msgid "Local Tor Daemon SOCKS5 Port (127.0.0.1)"
 msgstr ""
 
-#: src/views/outbounds.ts:11344
+#: src/views/outbounds.ts:11375
 msgid "Local Tor SOCKS5 port on router (default: 9050)."
 msgstr ""
 
@@ -11017,7 +11017,7 @@ msgstr ""
 msgid "Local Tunnel IPv4 CIDR / MTU"
 msgstr ""
 
-#: src/views/outbounds.ts:11145
+#: src/views/outbounds.ts:11176
 #: src/views/section.ts:15532
 msgid "Local UDP Port (optional)"
 msgstr ""
@@ -11058,7 +11058,7 @@ msgstr ""
 msgid "Loss"
 msgstr ""
 
-#: src/views/outbounds.ts:9781
+#: src/views/outbounds.ts:9812
 msgid "Low"
 msgstr ""
 
@@ -11066,11 +11066,11 @@ msgstr ""
 msgid "Low-latency multiplexed QUIC server with BBR and 0-RTT"
 msgstr ""
 
-#: src/views/outbounds.ts:12554
+#: src/views/outbounds.ts:12585
 msgid "Lower bound must be <= upper bound"
 msgstr ""
 
-#: src/views/outbounds.ts:12527
+#: src/views/outbounds.ts:12558
 msgid "Lower bound must be >= 1 and <= upper bound"
 msgstr ""
 
@@ -11098,11 +11098,11 @@ msgstr ""
 msgid "MASQUE IP tunnel over HTTP/3 QUIC (RFC 9484)"
 msgstr ""
 
-#: src/views/outbounds.ts:10887
+#: src/views/outbounds.ts:10918
 msgid "MASQUE MTU"
 msgstr ""
 
-#: src/views/outbounds.ts:10253
+#: src/views/outbounds.ts:10284
 msgid "MASQUE Nodes"
 msgstr ""
 
@@ -11110,7 +11110,7 @@ msgstr ""
 msgid "MASQUE Private Key"
 msgstr ""
 
-#: src/views/outbounds.ts:10802
+#: src/views/outbounds.ts:10833
 msgid "MASQUE Profile"
 msgstr ""
 
@@ -11118,11 +11118,11 @@ msgstr ""
 msgid "MASQUE Server Public Key (Base64)"
 msgstr ""
 
-#: src/views/outbounds.ts:10896
+#: src/views/outbounds.ts:10927
 msgid "MASQUE TLS SNI"
 msgstr ""
 
-#: src/views/outbounds.ts:10881
+#: src/views/outbounds.ts:10912
 msgid "MASQUE URI"
 msgstr ""
 
@@ -11138,8 +11138,8 @@ msgstr ""
 msgid "MB"
 msgstr ""
 
-#: src/views/outbounds.ts:11262
-#: src/views/outbounds.ts:7569
+#: src/views/outbounds.ts:11293
+#: src/views/outbounds.ts:7600
 #: src/views/section.ts:13922
 #: src/views/section.ts:15441
 #: src/views/section.ts:15655
@@ -11348,7 +11348,7 @@ msgstr ""
 msgid "Max reconnects per hour before alert (default 5)."
 msgstr ""
 
-#: src/views/outbounds.ts:7265
+#: src/views/outbounds.ts:7296
 msgid "MaxHandshakeAttempts"
 msgstr ""
 
@@ -11429,7 +11429,7 @@ msgstr ""
 msgid "Method"
 msgstr ""
 
-#: src/views/outbounds.ts:11872
+#: src/views/outbounds.ts:11903
 #: src/views/section.ts:14504
 msgid "Method used to ensure injected fake ClientHello is inspected by DPI but dropped by the destination server."
 msgstr ""
@@ -11443,7 +11443,7 @@ msgstr ""
 msgid "MiB"
 msgstr ""
 
-#: src/views/outbounds.ts:9782
+#: src/views/outbounds.ts:9813
 msgid "Middle"
 msgstr ""
 
@@ -11451,7 +11451,7 @@ msgstr ""
 msgid "Mieru Server Address"
 msgstr ""
 
-#: src/views/outbounds.ts:9764
+#: src/views/outbounds.ts:9795
 #: src/views/server.ts:7498
 msgid "Mieru Transport"
 msgstr ""
@@ -11476,7 +11476,7 @@ msgstr ""
 msgid "Minimum"
 msgstr ""
 
-#: src/views/outbounds.ts:9708
+#: src/views/outbounds.ts:9739
 msgid "Minimum Idle Sessions"
 msgstr ""
 
@@ -11588,7 +11588,7 @@ msgstr ""
 msgid "More details"
 msgstr ""
 
-#: src/views/outbounds.ts:11071
+#: src/views/outbounds.ts:11102
 #: src/views/section.ts:15353
 #: src/views/server.ts:7562
 msgid "Morph Profile"
@@ -11661,7 +11661,7 @@ msgstr ""
 msgid "Multi-Connection Selection Mode"
 msgstr ""
 
-#: src/views/outbounds.ts:11824
+#: src/views/outbounds.ts:11855
 #: src/views/section.ts:14460
 msgid "Multi-Disorder (TLSRec + Fake + 3-way Out-of-order Split)"
 msgstr ""
@@ -11670,7 +11670,7 @@ msgstr ""
 msgid "Multi-Disorder (multi-cut reverse TCP segments)"
 msgstr ""
 
-#: src/views/outbounds.ts:11826
+#: src/views/outbounds.ts:11857
 #: src/views/section.ts:14462
 msgid "Multi-Split (3-way TLS Record + SNI + MidSLD)"
 msgstr ""
@@ -11708,7 +11708,7 @@ msgstr ""
 msgid "Multiplexing & Handshake Mode"
 msgstr ""
 
-#: src/views/outbounds.ts:9776
+#: src/views/outbounds.ts:9807
 msgid "Multiplexing Level"
 msgstr ""
 
@@ -11836,7 +11836,7 @@ msgstr ""
 msgid "Network Interface (WireGuard / OpenVPN / TUN)"
 msgstr ""
 
-#: src/views/outbounds.ts:11616
+#: src/views/outbounds.ts:11647
 msgid "Network Interface Name"
 msgstr ""
 
@@ -11844,7 +11844,7 @@ msgstr ""
 msgid "Network Interface Name (wg0, awg0, tun0)"
 msgstr ""
 
-#: src/views/outbounds.ts:11634
+#: src/views/outbounds.ts:11665
 msgid "Network Interface Name is required"
 msgstr ""
 
@@ -11944,7 +11944,7 @@ msgstr ""
 msgid "No URL configured"
 msgstr ""
 
-#: src/views/outbounds.ts:9795
+#: src/views/outbounds.ts:9826
 msgid "No Wait (0-RTT)"
 msgstr ""
 
@@ -12342,8 +12342,8 @@ msgstr ""
 #: src/views/balancers.ts:108
 #: src/views/conditions.ts:477
 #: src/views/conditions.ts:487
-#: src/views/outbounds.ts:11064
-#: src/views/outbounds.ts:9735
+#: src/views/outbounds.ts:11095
+#: src/views/outbounds.ts:9766
 #: src/views/parental.ts:1023
 #: src/views/parental.ts:1039
 #: src/views/parental.ts:1076
@@ -12572,7 +12572,7 @@ msgstr ""
 msgid "OS"
 msgstr ""
 
-#: src/views/outbounds.ts:12349
+#: src/views/outbounds.ts:12380
 msgid "OS Version (x-ver-os)"
 msgstr ""
 
@@ -12588,12 +12588,12 @@ msgstr ""
 msgid "Obfuscation"
 msgstr ""
 
-#: src/views/outbounds.ts:9744
+#: src/views/outbounds.ts:9775
 msgid "Obfuscation Host"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:3966
-#: src/views/outbounds.ts:9732
+#: src/views/outbounds.ts:9763
 msgid "Obfuscation Mode"
 msgstr ""
 
@@ -12615,7 +12615,7 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:7469
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:122
-#: src/views/outbounds.ts:9780
+#: src/views/outbounds.ts:9811
 #: src/views/server.ts:7613
 #: src/views/settings.ts:10504
 #: src/views/settings.ts:7867
@@ -12684,7 +12684,7 @@ msgstr ""
 msgid "One domain per line. These settings are saved in this browser and do not change DNS routing."
 msgstr ""
 
-#: src/views/outbounds.ts:9848
+#: src/views/outbounds.ts:9879
 msgid "One header per line (Header: Value)."
 msgstr ""
 
@@ -12718,7 +12718,7 @@ msgstr ""
 msgid "Only from the specified countries."
 msgstr ""
 
-#: src/views/outbounds.ts:12564
+#: src/views/outbounds.ts:12595
 msgid "Only import subscription servers whose name matches at least one keyword."
 msgstr ""
 
@@ -12814,7 +12814,7 @@ msgstr ""
 msgid "OpenVPN Credentials Required"
 msgstr ""
 
-#: src/views/outbounds.ts:9308
+#: src/views/outbounds.ts:9339
 msgid "OpenVPN Protocol"
 msgstr ""
 
@@ -12822,11 +12822,11 @@ msgstr ""
 msgid "OpenVPN Remote Server"
 msgstr ""
 
-#: src/views/outbounds.ts:9288
+#: src/views/outbounds.ts:9319
 msgid "OpenVPN Server Host / IP"
 msgstr ""
 
-#: src/views/outbounds.ts:9297
+#: src/views/outbounds.ts:9328
 msgid "OpenVPN Server Port"
 msgstr ""
 
@@ -12834,7 +12834,7 @@ msgstr ""
 msgid "OpenVPN config loaded. Please enter your username and password below."
 msgstr ""
 
-#: src/views/outbounds.ts:9274
+#: src/views/outbounds.ts:9305
 msgid "OpenVPN configuration loaded from %s."
 msgstr ""
 
@@ -12957,7 +12957,7 @@ msgstr ""
 msgid "Optional per-rule UDP association inactivity timeout (e.g. 30s, 5m)."
 msgstr ""
 
-#: src/views/outbounds.ts:11503
+#: src/views/outbounds.ts:11534
 #: src/views/server.ts:8053
 msgid "Optional reusable or ephemeral pre-authentication key to join your Tailnet (e.g. tskey-auth-...). If omitted, an interactive login URL is printed in the service logs."
 msgstr ""
@@ -12970,7 +12970,7 @@ msgstr ""
 msgid "Optional schedule when this condition is active (tachyon-core), e.g. 09:00-18:00 or Mon-Fri 22:00-07:00."
 msgstr ""
 
-#: src/views/outbounds.ts:9182
+#: src/views/outbounds.ts:9213
 msgid "Optional server name or IP from the token to prefer."
 msgstr ""
 
@@ -12982,7 +12982,7 @@ msgstr ""
 msgid "Optional tailnet peer hostname or Tailscale IP to route outbound endpoint traffic through."
 msgstr ""
 
-#: src/views/outbounds.ts:11575
+#: src/views/outbounds.ts:11606
 msgid "Optional tailnet peer hostname or Tailscale IP to route outbound traffic through."
 msgstr ""
 
@@ -12994,7 +12994,7 @@ msgstr ""
 msgid "Optional when WAN DNS is enabled"
 msgstr ""
 
-#: src/views/outbounds.ts:13356
+#: src/views/outbounds.ts:13387
 msgid "Optional: bind this connection to a specific network interface (e.g. eth1, wan2, wg0). Leave empty for automatic routing."
 msgstr ""
 
@@ -13072,21 +13072,21 @@ msgstr ""
 msgid "Other peers"
 msgstr ""
 
-#: src/views/outbounds.ts:11881
+#: src/views/outbounds.ts:11912
 #: src/views/section.ts:14514
 msgid "Out-of-window TCP ACK + TS-Up (badack)"
 msgstr ""
 
-#: src/views/outbounds.ts:11885
+#: src/views/outbounds.ts:11916
 #: src/views/section.ts:14518
 msgid "Out-of-window TCP Sequence (badseq)"
 msgstr ""
 
-#: src/views/outbounds.ts:13355
+#: src/views/outbounds.ts:13386
 msgid "Outbound Interface (bind_interface)"
 msgstr ""
 
-#: src/views/outbounds.ts:11757
+#: src/views/outbounds.ts:11788
 msgid "Outbound JSON Objects"
 msgstr ""
 
@@ -13119,7 +13119,7 @@ msgstr ""
 msgid "Override the default OpenWrt device headers for this subscription"
 msgstr ""
 
-#: src/views/outbounds.ts:12469
+#: src/views/outbounds.ts:12500
 msgid "Override the provider's uTLS fingerprint (fp) on imported TLS/REALITY nodes (for example, switching to Chrome if another fingerprint fails verification with REALITY + ML-KEM)."
 msgstr ""
 
@@ -13313,7 +13313,7 @@ msgstr ""
 msgid "Password"
 msgstr ""
 
-#: src/views/outbounds.ts:9329
+#: src/views/outbounds.ts:9360
 msgid "Password (Optional)"
 msgstr ""
 
@@ -13330,7 +13330,7 @@ msgstr ""
 msgid "Password / Key"
 msgstr ""
 
-#: src/views/outbounds.ts:9574
+#: src/views/outbounds.ts:9605
 msgid "Password / Key / PSK"
 msgstr ""
 
@@ -13350,7 +13350,7 @@ msgstr ""
 msgid "Password must be at least 4 characters."
 msgstr ""
 
-#: src/views/outbounds.ts:11891
+#: src/views/outbounds.ts:11922
 #: src/views/section.ts:14524
 msgid "Past Sequence Offset (pastseq)"
 msgstr ""
@@ -13374,7 +13374,7 @@ msgstr ""
 msgid "Paste content or upload a file to preview imported DNS records."
 msgstr ""
 
-#: src/views/outbounds.ts:9155
+#: src/views/outbounds.ts:9186
 msgid "Paste fptn://, fptn:..., or fptnb:... access token."
 msgstr ""
 
@@ -13481,7 +13481,7 @@ msgstr ""
 msgid "Peer Hashes (comma-separated)"
 msgstr ""
 
-#: src/views/outbounds.ts:11155
+#: src/views/outbounds.ts:11186
 #: src/views/section.ts:15543
 msgid "Peer Hashes / Keys"
 msgstr ""
@@ -13518,7 +13518,7 @@ msgstr ""
 msgid "Per-Rule UDP Timeout"
 msgstr ""
 
-#: src/views/outbounds.ts:13401
+#: src/views/outbounds.ts:13432
 msgid "Per-Server Outbound Interface Overrides"
 msgstr ""
 
@@ -13544,7 +13544,7 @@ msgstr ""
 msgid "Persistent Keepalive"
 msgstr ""
 
-#: src/views/outbounds.ts:7162
+#: src/views/outbounds.ts:7193
 msgid "Persistent Keepalive (s)"
 msgstr ""
 
@@ -13605,7 +13605,7 @@ msgstr ""
 msgid "Plain Domain/IP Lists (.lst / .txt)"
 msgstr ""
 
-#: src/views/outbounds.ts:9172
+#: src/views/outbounds.ts:9203
 msgid "Plain TLS"
 msgstr ""
 
@@ -13644,11 +13644,11 @@ msgstr ""
 msgid "Please enter at least one domain or URL"
 msgstr ""
 
-#: src/views/outbounds.ts:10084
+#: src/views/outbounds.ts:10115
 msgid "Please fix invalid MASQUE node fields before importing."
 msgstr ""
 
-#: src/views/outbounds.ts:10747
+#: src/views/outbounds.ts:10778
 msgid "Please fix invalid MASQUE node fields before saving."
 msgstr ""
 
@@ -13780,7 +13780,7 @@ msgid "Port must be an integer between 1 and 65535"
 msgstr ""
 
 #: src/views/conditions.ts:2122
-#: src/views/outbounds.ts:9542
+#: src/views/outbounds.ts:9573
 #: src/views/section.ts:14288
 #: src/views/section.ts:9901
 #: src/views/server.ts:4717
@@ -13852,7 +13852,7 @@ msgstr ""
 msgid "Pre-download all preset lists"
 msgstr ""
 
-#: src/views/outbounds.ts:11893
+#: src/views/outbounds.ts:11924
 #: src/views/section.ts:14526
 msgid "Pre-flight TCB Teardown (RST + FIN|ACK)"
 msgstr ""
@@ -13881,7 +13881,7 @@ msgstr ""
 msgid "Preferred"
 msgstr ""
 
-#: src/views/outbounds.ts:9181
+#: src/views/outbounds.ts:9212
 msgid "Preferred FPTN Server (Optional)"
 msgstr ""
 
@@ -13963,7 +13963,7 @@ msgstr ""
 msgid "Prepend N decoy bytes via TCP sequence overlap (0 = disabled)"
 msgstr ""
 
-#: src/views/outbounds.ts:12064
+#: src/views/outbounds.ts:12095
 msgid "Prepend N decoy bytes via TCP sequence overlap (0 = disabled)."
 msgstr ""
 
@@ -13979,7 +13979,7 @@ msgstr ""
 msgid "Preshared Key"
 msgstr ""
 
-#: src/views/outbounds.ts:7125
+#: src/views/outbounds.ts:7156
 msgid "Preshared Key (Optional)"
 msgstr ""
 
@@ -14487,7 +14487,7 @@ msgstr ""
 msgid "QUIC / HTTP/3 (UDP 443)"
 msgstr ""
 
-#: src/views/outbounds.ts:9813
+#: src/views/outbounds.ts:9844
 msgid "QUIC Congestion Control"
 msgstr ""
 
@@ -14636,7 +14636,7 @@ msgstr ""
 msgid "RDP"
 msgstr ""
 
-#: src/views/outbounds.ts:9174
+#: src/views/outbounds.ts:9205
 msgid "REALITY Handshake"
 msgstr ""
 
@@ -14652,11 +14652,11 @@ msgstr ""
 msgid "RULE SIMULATION & SEARCH"
 msgstr ""
 
-#: src/views/outbounds.ts:12482
+#: src/views/outbounds.ts:12513
 msgid "Random"
 msgstr ""
 
-#: src/views/outbounds.ts:11892
+#: src/views/outbounds.ts:11923
 #: src/views/section.ts:14525
 msgid "Random Sequence Offset (randseq)"
 msgstr ""
@@ -14669,7 +14669,7 @@ msgstr ""
 msgid "Random packet trailers (RandomTrailers)"
 msgstr ""
 
-#: src/views/outbounds.ts:7277
+#: src/views/outbounds.ts:7308
 msgid "RandomTrailers (AWG 3.1)"
 msgstr ""
 
@@ -14677,7 +14677,7 @@ msgstr ""
 msgid "Randomize the URLTest interval across groups and reboots (e.g. 15%, 25%, or 30s) to avoid synchronized periodic probe bursts."
 msgstr ""
 
-#: src/views/outbounds.ts:12483
+#: src/views/outbounds.ts:12514
 msgid "Randomized"
 msgstr ""
 
@@ -14697,7 +14697,7 @@ msgstr ""
 msgid "Raw IPv4 Pool (optional)"
 msgstr ""
 
-#: src/views/outbounds.ts:9426
+#: src/views/outbounds.ts:9457
 msgid "Raw OpenVPN Configuration (.ovpn)"
 msgstr ""
 
@@ -14705,11 +14705,11 @@ msgstr ""
 msgid "Raw Outbound JSON Object (Tachyon Core)"
 msgstr ""
 
-#: src/views/outbounds.ts:11758
+#: src/views/outbounds.ts:11789
 msgid "Raw Tachyon Core outbound JSON objects."
 msgstr ""
 
-#: src/views/outbounds.ts:11124
+#: src/views/outbounds.ts:11155
 #: src/views/section.ts:15509
 #: src/views/server.ts:7643
 msgid "Raw UDP Port (optional)"
@@ -14929,7 +14929,7 @@ msgstr ""
 msgid "Regex"
 msgstr ""
 
-#: src/views/outbounds.ts:11603
+#: src/views/outbounds.ts:11634
 #: src/views/server.ts:8121
 msgid "Register as an ephemeral node that is automatically removed from the tailnet when the service stops."
 msgstr ""
@@ -14975,7 +14975,7 @@ msgstr ""
 msgid "Reject traffic"
 msgstr ""
 
-#: src/views/outbounds.ts:7263
+#: src/views/outbounds.ts:7294
 msgid "RejectAfterTime (s)"
 msgstr ""
 
@@ -14993,11 +14993,11 @@ msgstr ""
 msgid "Rekey Timeout"
 msgstr ""
 
-#: src/views/outbounds.ts:7261
+#: src/views/outbounds.ts:7292
 msgid "RekeyAfterTime (s)"
 msgstr ""
 
-#: src/views/outbounds.ts:7262
+#: src/views/outbounds.ts:7293
 msgid "RekeyTimeout (s)"
 msgstr ""
 
@@ -15112,7 +15112,7 @@ msgstr ""
 msgid "Requires other AND operands"
 msgstr ""
 
-#: src/views/outbounds.ts:7172
+#: src/views/outbounds.ts:7203
 msgid "Reserved Bytes (Optional)"
 msgstr ""
 
@@ -15219,7 +15219,7 @@ msgstr ""
 msgid "Resolved on remote proxy"
 msgstr ""
 
-#: src/views/outbounds.ts:11747
+#: src/views/outbounds.ts:11778
 msgid "Resolver DNS Server"
 msgstr ""
 
@@ -15227,7 +15227,7 @@ msgstr ""
 msgid "Resolver IP"
 msgstr ""
 
-#: src/views/outbounds.ts:11733
+#: src/views/outbounds.ts:11764
 msgid "Resolver Protocol"
 msgstr ""
 
@@ -15382,7 +15382,7 @@ msgstr ""
 msgid "Resume updates"
 msgstr ""
 
-#: src/views/outbounds.ts:12202
+#: src/views/outbounds.ts:12233
 #: src/views/section.ts:14886
 msgid "Retain the outbound socket if replies are delayed. Requires tachyon-core 0.5.9 or newer."
 msgstr ""
@@ -15596,7 +15596,7 @@ msgstr ""
 msgid "Route specific domains or sites through an individual server of this section (bypassing the general balancer/selector). Format: ServerName=domain1.com, domain2.com"
 msgstr ""
 
-#: src/views/outbounds.ts:13275
+#: src/views/outbounds.ts:13306
 msgid "Route this connection's upstream traffic through another routing Section."
 msgstr ""
 
@@ -15979,19 +15979,19 @@ msgstr ""
 msgid "Russia (ru)"
 msgstr ""
 
-#: src/views/outbounds.ts:7225
+#: src/views/outbounds.ts:7256
 msgid "S1 (Init Padding)"
 msgstr ""
 
-#: src/views/outbounds.ts:7226
+#: src/views/outbounds.ts:7257
 msgid "S2 (Response Padding)"
 msgstr ""
 
-#: src/views/outbounds.ts:7227
+#: src/views/outbounds.ts:7258
 msgid "S3 (Cookie Padding)"
 msgstr ""
 
-#: src/views/outbounds.ts:7228
+#: src/views/outbounds.ts:7259
 msgid "S4 (Transport Padding)"
 msgstr ""
 
@@ -16416,7 +16416,7 @@ msgstr ""
 msgid "Security"
 msgstr ""
 
-#: src/views/outbounds.ts:12510
+#: src/views/outbounds.ts:12541
 msgid "Segment length or range in bytes for TCP fragmentation (e.g. 20-60)."
 msgstr ""
 
@@ -16453,7 +16453,7 @@ msgstr ""
 msgid "Select Sections"
 msgstr ""
 
-#: src/views/outbounds.ts:12269
+#: src/views/outbounds.ts:12300
 #: src/views/section.ts:4933
 msgid "Select a common client profile or enter a custom User-Agent"
 msgstr ""
@@ -16529,7 +16529,7 @@ msgstr ""
 msgid "Select any connections from the Connections Pool (Desync, CSQTT/WDTT, Subscriptions, AmneziaWG, FPTN, OpenVPN, WARP, etc.). Order matters: the 2nd item is used as failover when the 1st fails. Routing sections are evaluated top-to-bottom (first-match-wins): if a standalone CSQTT/WDTT section is enabled above Main_Route with overlapping conditions, it will intercept traffic before Main_Route."
 msgstr ""
 
-#: src/views/outbounds.ts:11617
+#: src/views/outbounds.ts:11648
 msgid "Select any existing router interface or preset (e.g. wg0, awg0, tun0, wan, eth0, br-lan)."
 msgstr ""
 
@@ -16628,7 +16628,7 @@ msgstr ""
 msgid "Select the protocol for your router inbound server. Encryption keys, UUIDs, and certificates will be generated automatically."
 msgstr ""
 
-#: src/views/outbounds.ts:13309
+#: src/views/outbounds.ts:13340
 msgid "Select the routing Section through which this connection will establish its upstream tunnel."
 msgstr ""
 
@@ -16723,7 +16723,7 @@ msgstr ""
 msgid "Send Telegram notification when a guest device hits its daily time or traffic quota."
 msgstr ""
 
-#: src/views/outbounds.ts:12184
+#: src/views/outbounds.ts:12215
 #: src/views/section.ts:14872
 msgid "Send UDP fakes before the first N packets or within an inclusive range. Requires tachyon-core 0.5.9 or newer."
 msgstr ""
@@ -16764,7 +16764,7 @@ msgstr ""
 msgid "Send a daily summary of system health and proxy status to Telegram."
 msgstr ""
 
-#: src/views/outbounds.ts:12339
+#: src/views/outbounds.ts:12370
 msgid "Send custom x-device-os, x-ver-os, x-device-model, and x-device-locale headers."
 msgstr ""
 
@@ -16842,7 +16842,7 @@ msgstr ""
 msgid "Server Certificate Fingerprint (pin-sha256:..., optional)"
 msgstr ""
 
-#: src/views/outbounds.ts:10934
+#: src/views/outbounds.ts:10965
 msgid "Server Certificate PIN (pin-sha256:...)"
 msgstr ""
 
@@ -16850,11 +16850,11 @@ msgstr ""
 msgid "Server Certificate Pin (SHA-256)"
 msgstr ""
 
-#: src/views/outbounds.ts:7135
+#: src/views/outbounds.ts:7166
 msgid "Server Endpoint Host / IP"
 msgstr ""
 
-#: src/views/outbounds.ts:7145
+#: src/views/outbounds.ts:7176
 msgid "Server Endpoint Port"
 msgstr ""
 
@@ -16862,7 +16862,7 @@ msgstr ""
 msgid "Server Fleet & Rankings"
 msgstr ""
 
-#: src/views/outbounds.ts:9445
+#: src/views/outbounds.ts:9476
 msgid "Server Host / IP"
 msgstr ""
 
@@ -16882,7 +16882,7 @@ msgstr ""
 msgid "Server Name Prefix"
 msgstr ""
 
-#: src/views/outbounds.ts:9488
+#: src/views/outbounds.ts:9519
 #: src/views/section.ts:13904
 #: src/views/section.ts:14160
 #: src/views/section.ts:14218
@@ -16905,12 +16905,12 @@ msgstr ""
 msgid "Server Protocol"
 msgstr ""
 
-#: src/views/outbounds.ts:7116
+#: src/views/outbounds.ts:7147
 #: src/views/server.ts:8283
 msgid "Server Public Key"
 msgstr ""
 
-#: src/views/outbounds.ts:10856
+#: src/views/outbounds.ts:10887
 msgid "Server Public Key (Base64 / PEM)"
 msgstr ""
 
@@ -17161,7 +17161,7 @@ msgid "ShadowTLS Password"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4850
-#: src/views/outbounds.ts:11004
+#: src/views/outbounds.ts:11035
 #: src/views/section.ts:15161
 msgid "ShadowTLS Version"
 msgstr ""
@@ -17209,7 +17209,7 @@ msgstr ""
 msgid "Show QR code & client share links"
 msgstr ""
 
-#: src/views/outbounds.ts:12371
+#: src/views/outbounds.ts:12402
 msgid "Show Subscription Quota on Dashboard"
 msgstr ""
 
@@ -17299,7 +17299,7 @@ msgstr ""
 msgid "Show servers whose names match the expression."
 msgstr ""
 
-#: src/views/outbounds.ts:12372
+#: src/views/outbounds.ts:12403
 #: src/views/section.ts:5044
 msgid "Show subscription metadata for this source on the dashboard"
 msgstr ""
@@ -17368,15 +17368,15 @@ msgstr ""
 msgid "Size"
 msgstr ""
 
-#: src/views/outbounds.ts:9665
+#: src/views/outbounds.ts:9696
 msgid "Skip TLS Certificate Verification (Insecure)"
 msgstr ""
 
-#: src/views/outbounds.ts:12454
+#: src/views/outbounds.ts:12485
 msgid "Skip TLS Verification for Proxy Nodes (insecure)"
 msgstr ""
 
-#: src/views/outbounds.ts:12440
+#: src/views/outbounds.ts:12471
 #: src/views/section.ts:5344
 msgid "Skip TLS Verification when Downloading Subscription"
 msgstr ""
@@ -17401,7 +17401,7 @@ msgstr ""
 msgid "Skip scheduled updates while the core has more active connections than this. 0 disables the limit."
 msgstr ""
 
-#: src/views/outbounds.ts:12576
+#: src/views/outbounds.ts:12607
 msgid "Skip subscription servers whose name matches any of these keywords."
 msgstr ""
 
@@ -17454,7 +17454,7 @@ msgid "Snell PSK"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:3934
-#: src/views/outbounds.ts:9719
+#: src/views/outbounds.ts:9750
 msgid "Snell Protocol Version"
 msgstr ""
 
@@ -17588,7 +17588,7 @@ msgstr ""
 msgid "Specify a file path"
 msgstr ""
 
-#: src/views/outbounds.ts:9554
+#: src/views/outbounds.ts:9585
 #: src/views/section.ts:14300
 #: src/views/server.ts:4747
 msgid "Specify a port (1-65535) or port range (e.g. 2000-2010)"
@@ -17624,7 +17624,7 @@ msgstr ""
 msgid "Speedtest status failed"
 msgstr ""
 
-#: src/views/outbounds.ts:12037
+#: src/views/outbounds.ts:12068
 #: src/views/section.ts:14686
 msgid "Split Delay (ms)"
 msgstr ""
@@ -17634,7 +17634,7 @@ msgid "Split Delays ms (--split-delay)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:3162
-#: src/views/outbounds.ts:11926
+#: src/views/outbounds.ts:11957
 #: src/views/section.ts:14559
 msgid "Split Position"
 msgstr ""
@@ -17643,7 +17643,7 @@ msgstr ""
 msgid "Split Positions (--split-pos)"
 msgstr ""
 
-#: src/views/outbounds.ts:12492
+#: src/views/outbounds.ts:12523
 msgid "Split TLS records or TCP segments during handshake on imported TLS/TCP nodes."
 msgstr ""
 
@@ -17773,7 +17773,7 @@ msgstr ""
 msgid "Standalone service is active alongside Tachyon; policy or port conflicts are possible"
 msgstr ""
 
-#: src/views/outbounds.ts:9794
+#: src/views/outbounds.ts:9825
 #: src/views/parental.ts:483
 #: src/views/parental.ts:500
 msgid "Standard"
@@ -17973,7 +17973,7 @@ msgstr ""
 msgid "Stop bot"
 msgstr ""
 
-#: src/views/outbounds.ts:12413
+#: src/views/outbounds.ts:12444
 #: src/views/section.ts:4999
 #: src/views/section.ts:5320
 msgid "Stop checking imported URLTest groups when not used (e.g. 30m, 12h, 1d). Leave empty to use provider or default value."
@@ -18467,22 +18467,22 @@ msgstr ""
 msgid "TCP (multi_disorder) for discord with Anycast IP overrides for media domains and higher-priority UDP (gt3) for voice and streams"
 msgstr ""
 
-#: src/views/outbounds.ts:11882
+#: src/views/outbounds.ts:11913
 #: src/views/section.ts:14515
 msgid "TCP Data Without ACK Flag + MD5 (datanoack)"
 msgstr ""
 
-#: src/views/outbounds.ts:11086
+#: src/views/outbounds.ts:11117
 #: src/views/section.ts:15435
 msgid "TCP Desync (First-Flight ClientHello Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:11896
+#: src/views/outbounds.ts:11927
 #: src/views/section.ts:14529
 msgid "TCP FIN|RST Decoy Invalidator (finrst)"
 msgstr ""
 
-#: src/views/outbounds.ts:12075
+#: src/views/outbounds.ts:12106
 #: src/views/section.ts:14762
 msgid "TCP Fast Open SYN Data (syndata)"
 msgstr ""
@@ -18491,24 +18491,24 @@ msgstr ""
 msgid "TCP First-Flight Desync (ClientHello Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:12536
+#: src/views/outbounds.ts:12567
 msgid "TCP Fragment Delay"
 msgstr ""
 
-#: src/views/outbounds.ts:12509
+#: src/views/outbounds.ts:12540
 msgid "TCP Fragment Length (bytes)"
 msgstr ""
 
-#: src/views/outbounds.ts:9171
+#: src/views/outbounds.ts:9202
 msgid "TCP Fragmentation (Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:11880
+#: src/views/outbounds.ts:11911
 #: src/views/section.ts:14513
 msgid "TCP MD5 + BadAck + TS-Up (Valid Checksum Combo)"
 msgstr ""
 
-#: src/views/outbounds.ts:11879
+#: src/views/outbounds.ts:11910
 #: src/views/section.ts:14512
 msgid "TCP MD5 Signature (Option 19 via TCP_REPAIR)"
 msgstr ""
@@ -18529,16 +18529,16 @@ msgstr ""
 msgid "TCP SYN OK · TLS Filtered"
 msgstr ""
 
-#: src/views/outbounds.ts:12501
+#: src/views/outbounds.ts:12532
 msgid "TCP Segment Fragmentation (tcp_fragment)"
 msgstr ""
 
-#: src/views/outbounds.ts:12063
+#: src/views/outbounds.ts:12094
 #: src/views/section.ts:14715
 msgid "TCP Sequence Overlap Bytes (seqovl)"
 msgstr ""
 
-#: src/views/outbounds.ts:11829
+#: src/views/outbounds.ts:11860
 #: src/views/section.ts:14465
 msgid "TCP Split Only (midsld)"
 msgstr ""
@@ -18547,17 +18547,17 @@ msgstr ""
 msgid "TCP Split at SNI (pure segmentation without fake)"
 msgstr ""
 
-#: src/views/outbounds.ts:11884
+#: src/views/outbounds.ts:11915
 #: src/views/section.ts:14517
 msgid "TCP Timestamp PAWS (Backdated TSval)"
 msgstr ""
 
-#: src/views/outbounds.ts:11831
+#: src/views/outbounds.ts:11862
 #: src/views/section.ts:14467
 msgid "TCP Urgent OOB Desync (midsld)"
 msgstr ""
 
-#: src/views/outbounds.ts:12086
+#: src/views/outbounds.ts:12117
 #: src/views/section.ts:14773
 msgid "TCP Window Clamp Bytes (wsize)"
 msgstr ""
@@ -18666,7 +18666,7 @@ msgstr ""
 msgid "TLS 1.3 unsupported"
 msgstr ""
 
-#: src/views/outbounds.ts:9678
+#: src/views/outbounds.ts:9709
 msgid "TLS ALPN"
 msgstr ""
 
@@ -18682,7 +18682,7 @@ msgstr ""
 msgid "TLS Crypt Key"
 msgstr ""
 
-#: src/views/outbounds.ts:12468
+#: src/views/outbounds.ts:12499
 msgid "TLS Fingerprint Override (uTLS)"
 msgstr ""
 
@@ -18690,7 +18690,7 @@ msgstr ""
 msgid "TLS Handshake Camouflage Domain (SNI)"
 msgstr ""
 
-#: src/views/outbounds.ts:12500
+#: src/views/outbounds.ts:12531
 msgid "TLS Handshake Fragmentation (tls.fragment)"
 msgstr ""
 
@@ -18698,15 +18698,15 @@ msgstr ""
 msgid "TLS Handshake SNI"
 msgstr ""
 
-#: src/views/outbounds.ts:9170
+#: src/views/outbounds.ts:9201
 msgid "TLS Obfuscation (Default)"
 msgstr ""
 
-#: src/views/outbounds.ts:12499
+#: src/views/outbounds.ts:12530
 msgid "TLS Record Fragmentation (tls.record_fragment)"
 msgstr ""
 
-#: src/views/outbounds.ts:11827
+#: src/views/outbounds.ts:11858
 #: src/views/section.ts:14463
 msgid "TLS Record Fragmentation (tlsrec, midsld)"
 msgstr ""
@@ -18715,7 +18715,7 @@ msgstr ""
 msgid "TLS Record Split"
 msgstr ""
 
-#: src/views/outbounds.ts:12048
+#: src/views/outbounds.ts:12079
 #: src/views/section.ts:14700
 msgid "TLS Record Split Before TCP Desync (tlsrec_first)"
 msgstr ""
@@ -18731,7 +18731,7 @@ msgstr ""
 msgid "TLS SNI"
 msgstr ""
 
-#: src/views/outbounds.ts:9620
+#: src/views/outbounds.ts:9651
 msgid "TLS SNI (Server Name)"
 msgstr ""
 
@@ -18779,11 +18779,11 @@ msgstr ""
 msgid "TLS verification is disabled in the router DNS configuration. The independent probe does not change this setting."
 msgstr ""
 
-#: src/views/outbounds.ts:9394
+#: src/views/outbounds.ts:9425
 msgid "TLS-Auth Key (<tls-auth>)"
 msgstr ""
 
-#: src/views/outbounds.ts:9404
+#: src/views/outbounds.ts:9435
 msgid "TLS-Crypt Key (<tls-crypt>)"
 msgstr ""
 
@@ -18812,19 +18812,19 @@ msgid "TUN"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4634
-#: src/views/outbounds.ts:11214
+#: src/views/outbounds.ts:11245
 #: src/views/section.ts:15605
 msgid "TURN Password (optional)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4568
-#: src/views/outbounds.ts:11185
+#: src/views/outbounds.ts:11216
 #: src/views/section.ts:15574
 msgid "TURN Server (optional)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4535
-#: src/views/outbounds.ts:11170
+#: src/views/outbounds.ts:11201
 #: src/views/section.ts:15559
 msgid "TURN Transport"
 msgstr ""
@@ -18833,13 +18833,13 @@ msgstr ""
 msgid "TURN URLs (comma-separated)"
 msgstr ""
 
-#: src/views/outbounds.ts:11195
+#: src/views/outbounds.ts:11226
 #: src/views/section.ts:15585
 msgid "TURN URLs (optional)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4619
-#: src/views/outbounds.ts:11205
+#: src/views/outbounds.ts:11236
 #: src/views/section.ts:15595
 msgid "TURN Username (optional)"
 msgstr ""
@@ -19019,12 +19019,12 @@ msgstr ""
 msgid "Tailscale Web UI Access (:1680)"
 msgstr ""
 
-#: src/views/outbounds.ts:11502
+#: src/views/outbounds.ts:11533
 #: src/views/server.ts:8052
 msgid "Tailscale auth key (optional)"
 msgstr ""
 
-#: src/views/outbounds.ts:11519
+#: src/views/outbounds.ts:11550
 #: src/views/server.ts:8068
 msgid "Tailscale control URL"
 msgstr ""
@@ -19037,7 +19037,7 @@ msgstr ""
 msgid "Tailscale endpoint"
 msgstr ""
 
-#: src/views/outbounds.ts:11538
+#: src/views/outbounds.ts:11569
 #: src/views/server.ts:8076
 msgid "Tailscale hostname"
 msgstr ""
@@ -19620,7 +19620,7 @@ msgstr ""
 msgid "Tor Network (SOCKS5)"
 msgstr ""
 
-#: src/views/outbounds.ts:11343
+#: src/views/outbounds.ts:11374
 msgid "Tor SOCKS5 Port"
 msgstr ""
 
@@ -19835,7 +19835,7 @@ msgstr ""
 msgid "Transport Protocol"
 msgstr ""
 
-#: src/views/outbounds.ts:11039
+#: src/views/outbounds.ts:11070
 #: src/views/section.ts:15315
 msgid "Transport Race List"
 msgstr ""
@@ -19864,7 +19864,7 @@ msgstr ""
 msgid "Transports to race (e.g. tcp, quic)"
 msgstr ""
 
-#: src/views/outbounds.ts:11040
+#: src/views/outbounds.ts:11071
 msgid "Transports to race (e.g. tcp, quic, h3_datagram, h2, ws)"
 msgstr ""
 
@@ -19900,7 +19900,7 @@ msgstr ""
 msgid "Try clearing the filter or click the create button above to add a new entry."
 msgstr ""
 
-#: src/views/outbounds.ts:12256
+#: src/views/outbounds.ts:12287
 #: src/views/section.ts:4922
 msgid "Try compatible User-Agent profiles automatically when downloading this subscription"
 msgstr ""
@@ -19917,8 +19917,8 @@ msgstr ""
 msgid "Tunnel"
 msgstr ""
 
-#: src/views/outbounds.ts:7153
-#: src/views/outbounds.ts:9355
+#: src/views/outbounds.ts:7184
+#: src/views/outbounds.ts:9386
 #: src/views/section.ts:16306
 msgid "Tunnel MTU"
 msgstr ""
@@ -19983,37 +19983,37 @@ msgstr ""
 msgid "UDP / QUIC protocols"
 msgstr ""
 
-#: src/views/outbounds.ts:12127
+#: src/views/outbounds.ts:12158
 #: src/views/section.ts:14816
 msgid "UDP Fake (QUIC / Voice)"
 msgstr ""
 
-#: src/views/outbounds.ts:12183
+#: src/views/outbounds.ts:12214
 #: src/views/section.ts:14871
 msgid "UDP Fake Packet Range"
 msgstr ""
 
-#: src/views/outbounds.ts:12167
+#: src/views/outbounds.ts:12198
 #: src/views/section.ts:14859
 msgid "UDP Fake Payload (HEX)"
 msgstr ""
 
-#: src/views/outbounds.ts:12111
+#: src/views/outbounds.ts:12142
 #: src/views/section.ts:14799
 msgid "UDP Fake Payload Size (udplen)"
 msgstr ""
 
-#: src/views/outbounds.ts:12139
+#: src/views/outbounds.ts:12170
 #: src/views/section.ts:14829
 msgid "UDP Fake Repeats"
 msgstr ""
 
-#: src/views/outbounds.ts:12217
+#: src/views/outbounds.ts:12248
 #: src/views/section.ts:14901
 msgid "UDP Fake TTL"
 msgstr ""
 
-#: src/views/outbounds.ts:9837
+#: src/views/outbounds.ts:9868
 msgid "UDP over TCP"
 msgstr ""
 
@@ -20021,7 +20021,7 @@ msgstr ""
 msgid "UDP over TCP (Packet Encoding)"
 msgstr ""
 
-#: src/views/outbounds.ts:9753
+#: src/views/outbounds.ts:9784
 msgid "UDP over TCP (UoT)"
 msgstr ""
 
@@ -20532,7 +20532,7 @@ msgstr ""
 msgid "Upload WireGuard / AmneziaWG .conf Files"
 msgstr ""
 
-#: src/views/outbounds.ts:9193
+#: src/views/outbounds.ts:9224
 msgid "Upload an OpenVPN .ovpn file from your computer to populate all settings and certificates."
 msgstr ""
 
@@ -20577,7 +20577,7 @@ msgstr ""
 msgid "Use Compact Layout (1360px)"
 msgstr ""
 
-#: src/views/outbounds.ts:11563
+#: src/views/outbounds.ts:11594
 #: src/views/server.ts:8134
 msgid "Use DNS configuration advertised by the tailnet (MagicDNS)."
 msgstr ""
@@ -20614,8 +20614,8 @@ msgstr ""
 msgid "Use ISP DNS servers from WAN port"
 msgstr ""
 
-#: src/views/outbounds.ts:11018
-#: src/views/outbounds.ts:9803
+#: src/views/outbounds.ts:11049
+#: src/views/outbounds.ts:9834
 #: src/views/section.ts:15242
 #: src/views/server.ts:7505
 msgid "Use QUIC (HTTP/3)"
@@ -20785,11 +20785,11 @@ msgstr ""
 msgid "Username & Password (optional)"
 msgstr ""
 
-#: src/views/outbounds.ts:9320
+#: src/views/outbounds.ts:9351
 msgid "Username (Optional)"
 msgstr ""
 
-#: src/views/outbounds.ts:9563
+#: src/views/outbounds.ts:9594
 msgid "Username / UUID"
 msgstr ""
 
@@ -20820,7 +20820,7 @@ msgid "Uses router system credentials (verified via OpenWrt ubus session). Chang
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4651
-#: src/views/outbounds.ts:11224
+#: src/views/outbounds.ts:11255
 #: src/views/section.ts:15616
 msgid "VK Auth Mode"
 msgstr ""
@@ -20829,7 +20829,7 @@ msgstr ""
 msgid "VK Client IDs (comma-separated)"
 msgstr ""
 
-#: src/views/outbounds.ts:11257
+#: src/views/outbounds.ts:11288
 #: src/views/section.ts:15650
 msgid "VK Client IDs (optional)"
 msgstr ""
@@ -20838,17 +20838,17 @@ msgstr ""
 msgid "VK Cookie (cookie mode)"
 msgstr ""
 
-#: src/views/outbounds.ts:11244
+#: src/views/outbounds.ts:11275
 #: src/views/section.ts:15636
 msgid "VK Cookie (for cookie auth mode)"
 msgstr ""
 
-#: src/views/outbounds.ts:11225
+#: src/views/outbounds.ts:11256
 #: src/views/section.ts:15617
 msgid "VK anonymous token endpoints may require captcha or cookies under rate-limiting. For higher reliability, supply VK Cookie in cookie mode, configure a custom TURN server/URLs, or use wg / raw direct UDP mode."
 msgstr ""
 
-#: src/views/outbounds.ts:11245
+#: src/views/outbounds.ts:11276
 #: src/views/section.ts:15637
 msgid "VK session Cookie header value used when VK Auth Mode is cookie (or auto-detected when non-empty)."
 msgstr ""
@@ -20865,7 +20865,7 @@ msgstr ""
 msgid "VPN Gateway Host / IP"
 msgstr ""
 
-#: src/views/outbounds.ts:10907
+#: src/views/outbounds.ts:10938
 msgid "VPN Protocol"
 msgstr ""
 
@@ -21010,7 +21010,7 @@ msgstr ""
 msgid "Via section"
 msgstr ""
 
-#: src/views/outbounds.ts:11077
+#: src/views/outbounds.ts:11108
 #: src/views/section.ts:15360
 #: src/views/server.ts:7566
 msgid "Video"
@@ -21091,11 +21091,11 @@ msgstr ""
 msgid "WARP Endpoint Host"
 msgstr ""
 
-#: src/views/outbounds.ts:7552
+#: src/views/outbounds.ts:7583
 msgid "WARP Endpoint Port"
 msgstr ""
 
-#: src/views/outbounds.ts:7542
+#: src/views/outbounds.ts:7573
 msgid "WARP Endpoint Server"
 msgstr ""
 
@@ -21108,26 +21108,26 @@ msgstr ""
 msgid "WARP Generator Proxy Section"
 msgstr ""
 
-#: src/views/outbounds.ts:7532
+#: src/views/outbounds.ts:7563
 msgid "WARP Peer Public Key"
 msgstr ""
 
-#: src/views/outbounds.ts:7522
+#: src/views/outbounds.ts:7553
 #: src/views/section.ts:14095
 msgid "WARP Private Key"
 msgstr ""
 
-#: src/views/outbounds.ts:7562
+#: src/views/outbounds.ts:7593
 msgid "WARP Reserved Bytes"
 msgstr ""
 
-#: src/views/outbounds.ts:6775
-#: src/views/outbounds.ts:7433
+#: src/views/outbounds.ts:6806
+#: src/views/outbounds.ts:7464
 msgid "WARP configuration generated and filled."
 msgstr ""
 
-#: src/views/outbounds.ts:6782
-#: src/views/outbounds.ts:7440
+#: src/views/outbounds.ts:6813
+#: src/views/outbounds.ts:7471
 msgid "WARP generation failed: %s"
 msgstr ""
 
@@ -21135,7 +21135,7 @@ msgstr ""
 msgid "WDTT (tachyon-core native)"
 msgstr ""
 
-#: src/views/outbounds.ts:11331
+#: src/views/outbounds.ts:11362
 msgid "WDTT / CSQTT URI"
 msgstr ""
 
@@ -21344,12 +21344,12 @@ msgstr ""
 msgid "WireGuard Peer Public Key (wg mode)"
 msgstr ""
 
-#: src/views/outbounds.ts:11301
+#: src/views/outbounds.ts:11332
 #: src/views/section.ts:15697
 msgid "WireGuard Peer Public Key (wg mode, optional)"
 msgstr ""
 
-#: src/views/outbounds.ts:11134
+#: src/views/outbounds.ts:11165
 #: src/views/section.ts:15520
 msgid "WireGuard Port (wg mode, optional)"
 msgstr ""
@@ -21358,7 +21358,7 @@ msgstr ""
 msgid "WireGuard Private Key (wg mode)"
 msgstr ""
 
-#: src/views/outbounds.ts:11291
+#: src/views/outbounds.ts:11322
 #: src/views/section.ts:15686
 msgid "WireGuard Private Key (wg mode, optional)"
 msgstr ""
@@ -21367,7 +21367,7 @@ msgstr ""
 msgid "WireGuard Tunnel Address (wg mode)"
 msgstr ""
 
-#: src/views/outbounds.ts:11310
+#: src/views/outbounds.ts:11341
 #: src/views/section.ts:15707
 msgid "WireGuard Tunnel Address (wg mode, optional)"
 msgstr ""
@@ -21397,7 +21397,7 @@ msgid "Wizard"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:4501
-#: src/views/outbounds.ts:11160
+#: src/views/outbounds.ts:11191
 #: src/views/section.ts:15548
 msgid "Workers"
 msgstr ""
@@ -21588,12 +21588,12 @@ msgstr ""
 msgid "disabled"
 msgstr ""
 
-#: src/views/outbounds.ts:11863
+#: src/views/outbounds.ts:11894
 #: src/views/section.ts:14495
 msgid "disoob (Disorder + TCP Urgent OOB)"
 msgstr ""
 
-#: src/views/outbounds.ts:11859
+#: src/views/outbounds.ts:11890
 #: src/views/section.ts:14491
 msgid "disorder (Out-of-order TCP Split)"
 msgstr ""
@@ -21759,7 +21759,7 @@ msgstr ""
 msgid "enable obfuscation: salamander and port hopping (e.g. 20000-50000), avoid bare 443"
 msgstr ""
 
-#: src/views/outbounds.ts:11939
+#: src/views/outbounds.ts:11970
 #: src/views/section.ts:14573
 msgid "endhost-1 (1 byte before end of hostname)"
 msgstr ""
@@ -21776,7 +21776,7 @@ msgstr ""
 msgid "external port"
 msgstr ""
 
-#: src/views/outbounds.ts:11940
+#: src/views/outbounds.ts:11971
 #: src/views/section.ts:14574
 msgid "extlen (TLS extensions length field)"
 msgstr ""
@@ -21790,32 +21790,32 @@ msgstr ""
 msgid "fails"
 msgstr ""
 
-#: src/views/outbounds.ts:11861
+#: src/views/outbounds.ts:11892
 #: src/views/section.ts:14493
 msgid "fake (Fake Packet Only)"
 msgstr ""
 
-#: src/views/outbounds.ts:11849
+#: src/views/outbounds.ts:11880
 #: src/views/section.ts:14481
 msgid "fake_disorder (Fake + Out-of-order Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:11848
+#: src/views/outbounds.ts:11879
 #: src/views/section.ts:14480
 msgid "fake_split (Fake + Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:11851
+#: src/views/outbounds.ts:11882
 #: src/views/section.ts:14483
 msgid "fakeddisorder (Fake + Disorder + Deep SeqOvl)"
 msgstr ""
 
-#: src/views/outbounds.ts:11850
+#: src/views/outbounds.ts:11881
 #: src/views/section.ts:14482
 msgid "fakedsplit (Fake + Split + Deep SeqOvl)"
 msgstr ""
 
-#: src/views/outbounds.ts:11852
+#: src/views/outbounds.ts:11883
 #: src/views/section.ts:14484
 msgid "firstbyte (1B PSH=0 Pacing + TLS Minor)"
 msgstr ""
@@ -21841,7 +21841,7 @@ msgstr ""
 msgid "h"
 msgstr ""
 
-#: src/views/outbounds.ts:11936
+#: src/views/outbounds.ts:11967
 #: src/views/section.ts:14570
 msgid "host+1 (1 byte into hostname)"
 msgstr ""
@@ -21930,22 +21930,22 @@ msgstr ""
 msgid "masked Alt+P"
 msgstr ""
 
-#: src/views/outbounds.ts:11933
+#: src/views/outbounds.ts:11964
 #: src/views/section.ts:14567
 msgid "midsld (Middle of SLD domain)"
 msgstr ""
 
-#: src/views/outbounds.ts:11938
+#: src/views/outbounds.ts:11969
 #: src/views/section.ts:14572
 msgid "midsld+2 (2 bytes after MidSLD)"
 msgstr ""
 
-#: src/views/outbounds.ts:11927
+#: src/views/outbounds.ts:11958
 #: src/views/section.ts:14560
 msgid "midsld, sni, sniext+1, host+1, endhost-1, extlen, byte offset (1..1400), or comma-separated list (e.g. 1,sniext+1,midsld)"
 msgstr ""
 
-#: src/views/outbounds.ts:11937
+#: src/views/outbounds.ts:11968
 #: src/views/section.ts:14571
 msgid "midsld-2 (2 bytes before MidSLD)"
 msgstr ""
@@ -21996,12 +21996,12 @@ msgstr ""
 msgid "ms"
 msgstr ""
 
-#: src/views/outbounds.ts:11855
+#: src/views/outbounds.ts:11886
 #: src/views/section.ts:14487
 msgid "multi_disorder (TLSRec + Fake + 3-way Out-of-order Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:11857
+#: src/views/outbounds.ts:11888
 #: src/views/section.ts:14489
 msgid "multi_split (3-way TLS Record + SNI + MidSLD)"
 msgstr ""
@@ -22035,7 +22035,7 @@ msgstr ""
 msgid "no prefix"
 msgstr ""
 
-#: src/views/outbounds.ts:11864
+#: src/views/outbounds.ts:11895
 msgid "none (UDP Desync Only, TCP Unchanged)"
 msgstr ""
 
@@ -22069,7 +22069,7 @@ msgstr ""
 msgid "online"
 msgstr ""
 
-#: src/views/outbounds.ts:11862
+#: src/views/outbounds.ts:11893
 #: src/views/section.ts:14494
 msgid "oob (TCP Urgent OOB)"
 msgstr ""
@@ -22078,7 +22078,7 @@ msgstr ""
 msgid "outbounds must be a non-empty array of strings"
 msgstr ""
 
-#: src/views/outbounds.ts:11994
+#: src/views/outbounds.ts:12025
 #: src/views/section.ts:14636
 msgid "padencap (max.ru + TLS Padding 1:1 exact length)"
 msgstr ""
@@ -22144,7 +22144,7 @@ msgstr ""
 msgid "req."
 msgstr ""
 
-#: src/views/outbounds.ts:11995
+#: src/views/outbounds.ts:12026
 #: src/views/section.ts:14637
 msgid "rndsni (Random same-length ASCII SNI)"
 msgstr ""
@@ -22200,22 +22200,22 @@ msgstr ""
 msgid "sites"
 msgstr ""
 
-#: src/views/outbounds.ts:11934
+#: src/views/outbounds.ts:11965
 #: src/views/section.ts:14568
 msgid "sni (Start of SNI extension)"
 msgstr ""
 
-#: src/views/outbounds.ts:11943
+#: src/views/outbounds.ts:11974
 #: src/views/section.ts:14577
 msgid "sni,endhost-1 (HostFakeSplit: hostname boundaries)"
 msgstr ""
 
-#: src/views/outbounds.ts:11935
+#: src/views/outbounds.ts:11966
 #: src/views/section.ts:14569
 msgid "sniext+1 (1 byte into SNI extension)"
 msgstr ""
 
-#: src/views/outbounds.ts:11860
+#: src/views/outbounds.ts:11891
 #: src/views/section.ts:14492
 msgid "split (TCP Segment Split)"
 msgstr ""
@@ -22286,7 +22286,7 @@ msgstr ""
 msgid "timeout"
 msgstr ""
 
-#: src/views/outbounds.ts:11858
+#: src/views/outbounds.ts:11889
 #: src/views/section.ts:14490
 msgid "tlsrec (TLS Record Fragmentation)"
 msgstr ""
