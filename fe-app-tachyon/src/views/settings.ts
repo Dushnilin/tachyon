@@ -1085,7 +1085,24 @@ function createWatchdogStatusWidget() {
     style: 'font-size:12px;color:var(--text-color-medium,#888);',
   });
 
-  function applyWdStatus(running) {
+  const metaEl = E('div', {
+    style:
+      'width:100%;font-size:12px;color:var(--text-color-medium,#888);margin-top:2px;',
+  });
+
+  const bypassBanner = E('div', {
+    style:
+      'width:100%;font-size:12px;padding:6px 8px;border-radius:4px;border:1px solid #d97706;display:none;',
+  });
+
+  const btnResetBackoff = E('button', {
+    class: 'btn cbi-button cbi-button-neutral',
+    type: 'button',
+    style: 'display:none;',
+  });
+  btnResetBackoff.textContent = _('Reset backoff');
+
+  function applyWdStatus(running, payload) {
     if (running) {
       dot.style.background = 'var(--success, #4caf50)';
       statusText.textContent = _('Running');
@@ -1098,6 +1115,39 @@ function createWatchdogStatusWidget() {
       btnStart.style.display = '';
       btnStart.disabled = false;
       btnStop.style.display = 'none';
+    }
+    if (payload && typeof payload === 'object') {
+      const mode = payload.self_heal_mode || 'safe_auto';
+      const lastAction = payload.last_action || '-';
+      const restarts = Number(payload.restarts_10m || 0);
+      const backoffs = Array.isArray(payload.active_backoffs)
+        ? payload.active_backoffs.length
+        : 0;
+      metaEl.textContent =
+        _('Mode') +
+        ': ' +
+        mode +
+        ' | ' +
+        _('Last action') +
+        ': ' +
+        lastAction +
+        ' | ' +
+        _('Restarts (10m)') +
+        ': ' +
+        restarts +
+        (backoffs > 0 ? ' | ' + _('Backoffs') + ': ' + backoffs : '');
+      btnResetBackoff.style.display = backoffs > 0 ? '' : 'none';
+      btnResetBackoff.disabled = false;
+      if (payload.emergency_bypass_active) {
+        bypassBanner.style.display = '';
+        bypassBanner.textContent =
+          _('Emergency direct bypass active') +
+          (payload.emergency_bypass_reason
+            ? ': ' + payload.emergency_bypass_reason
+            : '');
+      } else {
+        bypassBanner.style.display = 'none';
+      }
     }
   }
 
@@ -1119,9 +1169,9 @@ function createWatchdogStatusWidget() {
         const out = ((res && res.stdout) || '').trim();
         try {
           const data = JSON.parse(out);
-          applyWdStatus(Boolean(data.running));
+          applyWdStatus(Boolean(data.running), data);
         } catch (e) {
-          applyWdStatus(out.indexOf('running') === 0);
+          applyWdStatus(out.indexOf('running') === 0, null);
         }
       })
       .catch(function () {
@@ -1161,10 +1211,27 @@ function createWatchdogStatusWidget() {
       });
   });
 
+  btnResetBackoff.addEventListener('click', function () {
+    btnResetBackoff.disabled = true;
+    msgEl.textContent = _('Resetting\u2026');
+    fs.exec('/usr/bin/tachyon', ['watchdog', 'reset_backoff'])
+      .then(function () {
+        msgEl.textContent = '';
+        return refreshWdStatus(true);
+      })
+      .catch(function () {
+        msgEl.textContent = _('Failed to reset backoff');
+        btnResetBackoff.disabled = false;
+      });
+  });
+
   wrapper.appendChild(indicator);
   wrapper.appendChild(btnStart);
   wrapper.appendChild(btnStop);
+  wrapper.appendChild(btnResetBackoff);
   wrapper.appendChild(msgEl);
+  wrapper.appendChild(metaEl);
+  wrapper.appendChild(bypassBanner);
 
   let wdVisibilityObserver = null;
   if (typeof IntersectionObserver !== 'undefined') {
@@ -11047,6 +11114,22 @@ function createSettingsContent(section, capabilities) {
   o.default = '1';
   o.rmempty = false;
 
+  o = section.taboption(
+    'ai',
+    form.ListValue,
+    'self_heal_mode',
+    _('Self-Healing Mode'),
+    _(
+      'Controls which recovery actions Watchdog may execute automatically without manual confirmation.',
+    ),
+  );
+  o.depends('enable_watchdog', '1');
+  o.value('observe', _('Observe only (no auto-fixes)'));
+  o.value('safe_auto', _('Safe auto-repair (recommended)'));
+  o.value('full_auto', _('Full auto-repair (including DNS/config fallbacks)'));
+  o.default = 'safe_auto';
+  o.rmempty = false;
+
   const hasAiDoctorFeature =
     typeof main === 'undefined' ||
     typeof main.hasEditionFeature !== 'function' ||
@@ -11490,10 +11573,10 @@ function createSettingsContent(section, capabilities) {
     // Default is the upstream 1.4.4 detector; Plus is explicitly opt-in.
     const smartDetectDescriptions = {
       default: _(
-        'Default: uses Tachyon Core error logs and HTTPS HEAD probes. Adds the detected hostname after repeated Direct failures confirmed at least 120 seconds apart and a successful shared proxy probe.',
+        'Default: uses Tachyon Core anomaly counters (2+ failures) and failed /tachyon/flight records, then verifies direct vs proxy reachability via HTTPS HEAD batch probes with a short recheck. Root-domain expansion via Public Suffix List is controlled by the option below.',
       ),
       plus: _(
-        'Plus: also watches stalled LAN HTTP/HTTPS connections and checks full GET responses. Two failed Direct GET probes and a successful shared proxy GET are required. Saves the main domain with its subdomains using the Public Suffix List. DNS resolution and local certificate errors defer detection.',
+        'Plus: lowers the anomaly threshold to 1 failure and additionally inspects repeated short completed direct TProxy/eBPF/TUN sessions in /tachyon/flight (up to 256 recent records) for HTTPS HEAD batch probing with a short recheck. Root-domain expansion via Public Suffix List is controlled by the option below.',
       ),
     };
     o = section.taboption(

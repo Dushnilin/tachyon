@@ -135,10 +135,17 @@ export class StoreService<T extends Record<string, any>> {
   }
 }
 
+export interface IDiagnosticsQuickFix {
+  id: string;
+  label?: string;
+  riskTier?: string;
+}
+
 export interface IDiagnosticsChecksItem {
   state: 'error' | 'warning' | 'success' | 'info';
   key: string;
   value: string;
+  quickFix?: IDiagnosticsQuickFix;
 }
 
 export interface IDiagnosticsChecksStoreItem {
@@ -148,6 +155,7 @@ export interface IDiagnosticsChecksStoreItem {
   description: string;
   state: 'loading' | 'warning' | 'success' | 'error' | 'skipped';
   items: Array<IDiagnosticsChecksItem>;
+  quickFix?: IDiagnosticsQuickFix;
 }
 
 export interface StoreType {

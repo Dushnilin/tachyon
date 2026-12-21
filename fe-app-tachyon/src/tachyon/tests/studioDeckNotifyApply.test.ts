@@ -167,4 +167,64 @@ describe('issue #626: studioDeck auto-applies UCI changes', () => {
       events.lastIndexOf('save#3'),
     );
   });
+
+  it('retries once on a transient XHR abort during uci.save and succeeds silently', async () => {
+    const saveMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('XHR request aborted by browser'))
+      .mockResolvedValueOnce(null);
+    g.uci = {
+      state: {},
+      sections: () => [],
+      save: saveMock,
+    };
+    g.ui = {
+      addNotification: vi.fn(),
+      changes: {
+        init: vi.fn(async () => null),
+        apply: vi.fn(async () => null),
+      },
+    };
+
+    const sync = createStudioUciSync(350);
+    const savePromise = sync.notifyChanged();
+    await vi.advanceTimersByTimeAsync(400);
+    await savePromise;
+    await vi.advanceTimersByTimeAsync(350);
+    await flushPromises();
+    await sync.flushForTests();
+
+    expect(saveMock).toHaveBeenCalledTimes(2);
+    expect(g.ui.changes.apply).toHaveBeenCalledTimes(1);
+    expect(g.ui.addNotification).not.toHaveBeenCalled();
+  });
+
+  it('shows one error notification when two consecutive XHR aborts happen during uci.save', async () => {
+    const saveMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('XHR request aborted by browser'))
+      .mockRejectedValueOnce(new Error('XHR request aborted by browser'));
+    g.uci = {
+      state: {},
+      sections: () => [],
+      save: saveMock,
+    };
+    g.ui = {
+      addNotification: vi.fn(),
+      changes: {
+        init: vi.fn(async () => null),
+        apply: vi.fn(async () => null),
+      },
+    };
+
+    const sync = createStudioUciSync(350);
+    const savePromise = sync.notifyChanged();
+    await vi.advanceTimersByTimeAsync(400);
+    await savePromise;
+    await flushPromises();
+
+    expect(saveMock).toHaveBeenCalledTimes(2);
+    expect(g.ui.changes.apply).not.toHaveBeenCalled();
+    expect(g.ui.addNotification).toHaveBeenCalledTimes(1);
+  });
 });

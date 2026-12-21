@@ -90,6 +90,19 @@ pub struct WatchdogState {
     pub cached_desired_digest: String,
     pub last_ebpf_mac_policy_hash: String,
     pub section_fail_policies: HashMap<String, SectionFailPolicyState>,
+    pub self_heal: crate::self_heal::SelfHealBudget,
+    pub core_unresponsive_streak: u32,
+    pub proxy_health_fail_streak: u32,
+    #[cfg_attr(not(feature = "monitoring-full"), allow(dead_code))]
+    pub last_proxy_health_ts: i64,
+    pub last_dns_continuous_ts: i64,
+    pub prev_wan_healthy: bool,
+    pub last_firewall_reload_ts: i64,
+    pub reconnect_timestamps_1h: Vec<i64>,
+    pub emergency_bypass_active: bool,
+    pub emergency_bypass_since: i64,
+    pub emergency_bypass_reason: String,
+    pub last_self_heal_tick: i64,
     #[cfg(feature = "monitoring-full")]
     pub monitoring: Box<WatchdogMonitoringState>,
 }
@@ -159,6 +172,18 @@ impl Default for WatchdogState {
             cached_desired_digest: String::new(),
             last_ebpf_mac_policy_hash: String::new(),
             section_fail_policies: HashMap::new(),
+            self_heal: crate::self_heal::SelfHealBudget::default(),
+            core_unresponsive_streak: 0,
+            proxy_health_fail_streak: 0,
+            last_proxy_health_ts: 0,
+            last_dns_continuous_ts: 0,
+            prev_wan_healthy: true,
+            last_firewall_reload_ts: 0,
+            reconnect_timestamps_1h: Vec::new(),
+            emergency_bypass_active: false,
+            emergency_bypass_since: 0,
+            emergency_bypass_reason: String::new(),
+            last_self_heal_tick: 0,
             #[cfg(feature = "monitoring-full")]
             monitoring: Box::default(),
         }
@@ -207,14 +232,34 @@ impl WatchdogState {
         self.restart_timestamps.len() as u32
     }
 
+    pub fn cooldown_remaining_secs(&self, action: &str, now: i64, cooldown_secs: i64) -> i64 {
+        if let Some(&last) = self.action_cooldowns.get(action) {
+            let elapsed = now.saturating_sub(last);
+            if elapsed < cooldown_secs {
+                return cooldown_secs.saturating_sub(elapsed);
+            }
+        }
+        0
+    }
+
     pub fn cooldown_ready(&mut self, action: &str, now: i64, cooldown_secs: i64) -> bool {
-        if let Some(&last) = self.action_cooldowns.get(action)
-            && now.saturating_sub(last) < cooldown_secs
-        {
+        if self.cooldown_remaining_secs(action, now, cooldown_secs) > 0 {
             return false;
         }
         self.action_cooldowns.insert(action.to_string(), now);
         true
+    }
+
+    pub fn record_reconnect(&mut self, now: i64) {
+        self.reconnect_timestamps_1h
+            .retain(|&ts| now.saturating_sub(ts) <= 3600);
+        self.reconnect_timestamps_1h.push(now);
+    }
+
+    pub fn reconnects_in_1h(&mut self, now: i64) -> u32 {
+        self.reconnect_timestamps_1h
+            .retain(|&ts| now.saturating_sub(ts) <= 3600);
+        self.reconnect_timestamps_1h.len() as u32
     }
 }
 
@@ -802,11 +847,11 @@ fn boxed_rollback_lkg<'a>(
 }
 
 #[inline(never)]
-pub fn run_watchdog_tick_boxed(
-    core: &CoreManager,
+pub fn run_watchdog_tick_boxed<'a>(
+    core: &'a Arc<CoreManager>,
     core_alive: bool,
     tick_count: u64,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
     Box::pin(run_watchdog_tick(core, core_alive, tick_count))
 }
 
@@ -1099,7 +1144,7 @@ pub(crate) fn watchdog_dns_probe_target_for(
 
 /// Evaluate live probes + `/tachyon/health` + `/tachyon/anomalies` + Flight Recorder failures
 /// and execute deterministic L0-L5 self-healing actions under hysteresis & circuit-breaker protection.
-pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count: u64) {
+pub async fn run_watchdog_tick(core: &Arc<CoreManager>, core_alive: bool, _tick_count: u64) {
     if core.is_shutting_down() {
         return;
     }
@@ -1129,6 +1174,7 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
     }
 
     let escalated = run_watchdog_escalations_boxed(core, core_alive, now, &mut pre).await;
+    run_self_heal_tick_boxed(core, core_alive, now, &pre).await;
 
     #[cfg(feature = "monitoring-full")]
     if core_alive && pre.wan_healthy && !escalated {
@@ -1177,6 +1223,7 @@ fn plan_dns_escalation(
 struct WatchdogPreL0 {
     desired_digest_snapshot: String,
     applied_digest: String,
+    core_health_reachable: bool,
     enable_watchdog: bool,
     core_binary_ok: bool,
     bin_path_str: String,
@@ -1465,6 +1512,7 @@ fn run_watchdog_prep_light_boxed<'a>(
         Box::new(WatchdogPreL0 {
             desired_digest_snapshot,
             applied_digest,
+            core_health_reachable: has_health_snapshot,
             enable_watchdog,
             core_binary_ok,
             bin_path_str,
@@ -1613,6 +1661,7 @@ fn run_watchdog_prep_full_boxed<'a>(
         Box::new(WatchdogPreL0 {
             desired_digest_snapshot,
             applied_digest,
+            core_health_reachable: has_health_snapshot,
             enable_watchdog,
             core_binary_ok,
             bin_path_str,
@@ -1887,6 +1936,506 @@ fn write_common_live_fields(
 }
 
 #[inline(never)]
+fn run_self_heal_tick_boxed<'a>(
+    core: &'a Arc<CoreManager>,
+    core_alive: bool,
+    now: i64,
+    pre: &'a WatchdogPreL0,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        let (
+            mode_str,
+            enable_watchdog,
+            is_entware,
+            proxy_mode,
+            emergency_direct_bypass_setting,
+            has_fail_closed_section,
+            ai_proxy_health_enabled,
+            ai_proxy_health_interval,
+            ai_proxy_health_fail_threshold,
+            ai_proxy_health_url,
+            ai_dns_continuous_enabled,
+            ai_dns_interval,
+            ai_smart_cooldowns_enabled,
+            ai_adaptive_intervals_enabled,
+            ai_graceful_degradation_enabled,
+            ai_anomaly_detection_enabled,
+            ai_anomaly_reconnect_threshold,
+            empty_sub_count,
+            dont_touch_dhcp,
+            stream_enabled,
+            fakeip_enabled,
+        ) = {
+            let d = core.state.data.read().await;
+            let has_fc = d.sections.iter().any(crate::store::is_fail_closed_section);
+            let empty_subs = d
+                .outbound_sources
+                .iter()
+                .filter(|s| {
+                    s.enabled
+                        && s.source_type == "subscription"
+                        && s.cached_nodes.is_empty()
+                        && s.proxy_links.is_empty()
+                })
+                .count();
+            (
+                d.settings.self_heal_mode.clone(),
+                d.settings.enable_watchdog,
+                crate::platform::is_entware(),
+                d.settings.proxy_mode.clone(),
+                d.settings.emergency_direct_bypass,
+                has_fc,
+                d.settings.ai_proxy_health_enabled,
+                u64::from(d.settings.ai_proxy_health_interval.max(15)),
+                d.settings.ai_proxy_health_fail_threshold.max(1),
+                d.settings.ai_proxy_health_url.clone(),
+                d.settings.ai_dns_continuous_enabled,
+                u64::from(d.settings.ai_dns_interval.max(30)),
+                d.settings.ai_smart_cooldowns_enabled,
+                d.settings.ai_adaptive_intervals_enabled,
+                d.settings.ai_graceful_degradation_enabled,
+                d.settings.ai_anomaly_detection_enabled,
+                d.settings.ai_anomaly_reconnect_threshold.max(1),
+                empty_subs,
+                d.settings.dont_touch_dhcp,
+                d.settings.stream_enabled,
+                d.settings.fakeip_enabled,
+            )
+        };
+        if !enable_watchdog || pre.manual_stop {
+            return;
+        }
+        let mode = crate::self_heal::SelfHealMode::parse(&mode_str);
+        let min_tick_gap =
+            if ai_adaptive_intervals_enabled && pre.wan_healthy && pre.dns_healthy && core_alive {
+                60
+            } else if ai_smart_cooldowns_enabled && (!pre.dns_healthy || !core_alive) {
+                15
+            } else {
+                30
+            };
+        let (
+            wan_just_recovered,
+            should_run_tick,
+            emergency_active,
+            emergency_since,
+            core_unresponsive_streak,
+            reconnects_1h,
+        ) = {
+            let mut wd = core.watchdog.lock().await;
+            let recovered = !wd.prev_wan_healthy && pre.wan_healthy;
+            wd.prev_wan_healthy = pre.wan_healthy;
+            let core_health_ok = core_alive && pre.core_health_reachable;
+            if !core_alive || pre.reload_in_progress {
+                wd.core_unresponsive_streak = 0;
+            } else if !core_health_ok {
+                wd.core_unresponsive_streak = wd.core_unresponsive_streak.saturating_add(1);
+            } else {
+                wd.core_unresponsive_streak = 0;
+            }
+            let due = recovered
+                || wd.last_self_heal_tick == 0
+                || now.saturating_sub(wd.last_self_heal_tick) >= min_tick_gap;
+            if due {
+                wd.last_self_heal_tick = now;
+            }
+            let r1h = wd.reconnects_in_1h(now);
+            (
+                recovered,
+                due,
+                wd.emergency_bypass_active,
+                wd.emergency_bypass_since,
+                wd.core_unresponsive_streak,
+                r1h,
+            )
+        };
+        if !should_run_tick && !emergency_active {
+            return;
+        }
+
+        let live_snap = {
+            let live = core.state.live.read().await;
+            (
+                live.core_fd_open,
+                live.core_fd_limit,
+                live.dns_upstream_errors,
+                live.watchdog_state.clone(),
+                live.outbound_health
+                    .iter()
+                    .filter(|o| o.wg_last_handshake_age_secs.is_some_and(|a| a > 180))
+                    .map(|o| o.tag.clone())
+                    .collect::<Vec<String>>(),
+            )
+        };
+        let (fd_open, fd_limit, dns_up_err, wd_state, stale_wg_tags) = live_snap;
+        let fd_pct = fd_open
+            .saturating_mul(100)
+            .checked_div(fd_limit)
+            .map(|v| v.min(100) as u8)
+            .unwrap_or(0);
+
+        let tmpfs_free_pct = crate::sys_info::stat_fs_free_pct(&crate::store::runtime_state_dir())
+            .map(|(_, _, pct)| pct);
+        let duplicate_core_count = crate::sys_info::count_running_processes_by_name("tachyon-core");
+        let clock_skew = unix_now_secs() < 1_700_000_000;
+
+        let mut dnsmasq_cascade_broken = false;
+        let mut resolv_conf_invalid = false;
+        let mut fw4_offload_guard_missing = false;
+        let mut ip_symlink_clobbered = false;
+        let mut odhcpd_ipv6_missing = false;
+        let mut fakeip6_drift = false;
+
+        if !is_entware && !cfg!(windows) {
+            ip_symlink_clobbered =
+                crate::net_stack::detect_busybox_clobbered_ip_symlink().is_some();
+            if !dont_touch_dhcp {
+                let due_dns = {
+                    let mut wd = core.watchdog.lock().await;
+                    if !ai_dns_continuous_enabled {
+                        false
+                    } else if wd.last_dns_continuous_ts == 0
+                        || now.saturating_sub(wd.last_dns_continuous_ts) >= ai_dns_interval as i64
+                        || !pre.dns_healthy
+                    {
+                        wd.last_dns_continuous_ts = now;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if due_dns {
+                    let (ok, _) = Box::pin(crate::net_stack::check_dnsmasq_cascade_live())
+                        .await
+                        .evaluate();
+                    dnsmasq_cascade_broken = !ok;
+                }
+                resolv_conf_invalid = std::fs::read_to_string("/etc/resolv.conf")
+                    .map(|raw| {
+                        let has_ns = raw.lines().any(|l| {
+                            !l.trim().starts_with('#') && l.trim().starts_with("nameserver")
+                        });
+                        !has_ns || (!raw.contains("127.0.0.1") && !raw.contains("::1"))
+                    })
+                    .unwrap_or(true);
+            }
+            if matches!(proxy_mode.as_str(), "tproxy" | "ebpf" | "redirect" | "tun") {
+                let d_snap = core.state.data.read().await;
+                let wan6 = crate::store::probe_wan6_runtime_state();
+                let ipv6_st = crate::store::resolve_effective_ipv6_state(
+                    &d_snap.settings,
+                    wan6.wan6_available,
+                );
+                if !d_snap.settings.smart_queue {
+                    let (sw, hw) = crate::diagnostics::read_firewall_flow_offloading_public();
+                    if sw || hw {
+                        fw4_offload_guard_missing =
+                            !crate::diagnostics::flow_offload_guard_installed_public(
+                                &d_snap,
+                                ipv6_st.is_active(),
+                            );
+                    }
+                }
+                if ipv6_st.is_active() && !dont_touch_dhcp {
+                    if let Ok(dhcp_raw) = std::fs::read_to_string("/etc/config/dhcp") {
+                        let (ok, _) = crate::diagnostics::evaluate_odhcpd_ipv6_dns(&dhcp_raw, true);
+                        odhcpd_ipv6_missing = !ok;
+                    }
+                    if core_alive && fakeip_enabled {
+                        let eff_dns =
+                            crate::store::effective_dns_strategy(&d_snap.settings, ipv6_st);
+                        let cfg_path = CoreManager::effective_core_config_path_for(
+                            &core.state,
+                            &d_snap.settings,
+                        );
+                        if eff_dns != "ipv4_only"
+                            && !CoreManager::core_config_ipv6_matches(&cfg_path, &d_snap, ipv6_st)
+                        {
+                            fakeip6_drift = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Optional proxy E2E health check governed by ai_proxy_health_* settings
+        #[cfg(feature = "monitoring-full")]
+        let mut proxy_health_failed = false;
+        #[cfg(not(feature = "monitoring-full"))]
+        let proxy_health_failed = {
+            let _ = (
+                ai_proxy_health_enabled,
+                ai_proxy_health_interval,
+                ai_proxy_health_fail_threshold,
+                &ai_proxy_health_url,
+            );
+            false
+        };
+        #[cfg(feature = "monitoring-full")]
+        if core_alive && pre.wan_healthy && ai_proxy_health_enabled {
+            let due_proxy = {
+                let mut wd = core.watchdog.lock().await;
+                if wd.last_proxy_health_ts == 0
+                    || now.saturating_sub(wd.last_proxy_health_ts)
+                        >= ai_proxy_health_interval as i64
+                {
+                    wd.last_proxy_health_ts = now;
+                    true
+                } else {
+                    false
+                }
+            };
+            if due_proxy {
+                let first_tag = {
+                    let live = core.state.live.read().await;
+                    live.outbound_health
+                        .iter()
+                        .find(|o| {
+                            !o.tag.eq_ignore_ascii_case("direct")
+                                && !o.tag.eq_ignore_ascii_case("block")
+                                && !o.tag.eq_ignore_ascii_case("reject")
+                                && !o.tag.eq_ignore_ascii_case("dns")
+                        })
+                        .map(|o| o.tag.clone())
+                };
+                if let Some(tag) = first_tag {
+                    let ms = Box::pin(
+                        core.probe_single_node_e2e_delay_with_url(&tag, Some(&ai_proxy_health_url)),
+                    )
+                    .await;
+                    let mut wd = core.watchdog.lock().await;
+                    if ms > 0 {
+                        wd.proxy_health_fail_streak = 0;
+                    } else {
+                        wd.proxy_health_fail_streak = wd.proxy_health_fail_streak.saturating_add(1);
+                    }
+                    proxy_health_failed =
+                        wd.proxy_health_fail_streak >= ai_proxy_health_fail_threshold;
+                }
+            }
+        }
+
+        #[cfg(feature = "stream")]
+        let stream_down = if stream_enabled {
+            let st = Box::pin(crate::stream_mgr::get_stream_status(&core.state)).await;
+            st.get("running").and_then(Value::as_bool) != Some(true)
+        } else {
+            false
+        };
+        #[cfg(not(feature = "stream"))]
+        let stream_down = {
+            let _ = stream_enabled;
+            false
+        };
+
+        #[cfg(feature = "warp-auto")]
+        let warp_zero_healthy_sources: Vec<String> = {
+            let d_snap = core.state.data.read().await;
+            crate::warp_auto::collect_all_public_statuses(&core.state, &d_snap)
+                .into_iter()
+                .filter(|s| s.enabled && s.healthy_slots == 0 && s.target_count > 0)
+                .map(|s| s.source_id)
+                .collect()
+        };
+        #[cfg(not(feature = "warp-auto"))]
+        let warp_zero_healthy_sources: Vec<String> = Vec::new();
+
+        let obs = crate::self_heal::SelfHealObservation {
+            now,
+            mode: Some(mode),
+            watchdog_enabled: enable_watchdog,
+            manual_stop: pre.manual_stop,
+            is_entware,
+            proxy_mode,
+            wan_healthy: pre.wan_healthy,
+            wan_just_recovered,
+            core_alive,
+            core_health_reachable: core_alive && pre.core_health_reachable,
+            core_unresponsive_streak,
+            duplicate_core_count,
+            clock_skew,
+            tmpfs_free_pct,
+            dnsmasq_cascade_broken,
+            resolv_conf_invalid,
+            fw4_offload_guard_missing,
+            ip_symlink_clobbered,
+            odhcpd_ipv6_missing,
+            fakeip6_drift,
+            fd_pct,
+            stale_wg_tags,
+            empty_sub_count,
+            warp_zero_healthy_sources,
+            stream_down,
+            dns_bootstrap_broken: false,
+            dns_upstream_error_burst: !pre.dns_healthy && dns_up_err >= 5,
+            proxy_health_failed,
+            lkg_rollback_exhausted: wd_state == "lkg_rollback_failed",
+            emergency_direct_bypass_setting,
+            has_fail_closed_section,
+            emergency_bypass_active: emergency_active,
+            emergency_bypass_since: emergency_since,
+            reconnect_count_1h: reconnects_1h,
+            anomaly_reconnect_threshold: ai_anomaly_reconnect_threshold,
+            anomaly_detection_enabled: ai_anomaly_detection_enabled,
+        };
+
+        let decisions = {
+            let mut wd = core.watchdog.lock().await;
+            crate::self_heal::plan_self_heal_actions(&obs, &mut wd.self_heal)
+        };
+
+        let (ai_reload_dedup_enabled, ai_config_validation_enabled) = {
+            let d_snap = core.state.data.read().await;
+            (
+                d_snap.settings.ai_reload_dedup_enabled,
+                d_snap.settings.ai_config_validation_enabled,
+            )
+        };
+
+        for dec in decisions {
+            match dec.action {
+                crate::self_heal::SelfHealAction::RecordAnomalyAlert { reason } => {
+                    core.state
+                        .live
+                        .write()
+                        .await
+                        .push_event("warn", "watchdog", &reason);
+                }
+                crate::self_heal::SelfHealAction::EnterEmergencyBypass { reason } => {
+                    if !ai_graceful_degradation_enabled {
+                        core.state.live.write().await.push_event(
+                            "warn",
+                            "watchdog",
+                            &format!("Emergency bypass suppressed (ai_graceful_degradation_enabled=false): {reason}"),
+                        );
+                        continue;
+                    }
+                    let _ = Box::pin(core.stop()).await;
+                    let _ = Box::pin(net_stack::restore_native_network_stack()).await;
+                    {
+                        let mut wd = core.watchdog.lock().await;
+                        wd.emergency_bypass_active = true;
+                        wd.emergency_bypass_since = now;
+                        wd.emergency_bypass_reason = reason.clone();
+                    }
+                    let mut live = core.state.live.write().await;
+                    live.emergency_bypass_active = true;
+                    live.emergency_bypass_since = now;
+                    live.emergency_bypass_reason = reason.clone();
+                    live.watchdog_state = "emergency_bypass".to_string();
+                    live.push_event("error", "watchdog", &reason);
+                }
+                crate::self_heal::SelfHealAction::ProbeExitEmergencyBypass => {
+                    if Box::pin(core.start()).await.is_ok() {
+                        let mut wd = core.watchdog.lock().await;
+                        wd.emergency_bypass_active = false;
+                        wd.emergency_bypass_since = 0;
+                        wd.emergency_bypass_reason.clear();
+                        drop(wd);
+                        let mut live = core.state.live.write().await;
+                        live.emergency_bypass_active = false;
+                        live.emergency_bypass_since = 0;
+                        live.emergency_bypass_reason.clear();
+                        live.push_event(
+                            "info",
+                            "watchdog",
+                            "Выход из аварийного режима Emergency Direct Bypass: ядро запущено",
+                        );
+                    } else {
+                        let mut wd = core.watchdog.lock().await;
+                        wd.emergency_bypass_since = now;
+                    }
+                }
+                crate::self_heal::SelfHealAction::Fix {
+                    fix_id,
+                    level,
+                    reason,
+                } => {
+                    let is_fw_reload = matches!(
+                        fix_id.as_str(),
+                        "reconcile_firewall" | "reconcile_nftables" | "sync_flow_offload_guard"
+                    );
+                    if is_fw_reload && ai_reload_dedup_enabled {
+                        let skip_dup = {
+                            let mut wd = core.watchdog.lock().await;
+                            if wd.last_firewall_reload_ts > 0
+                                && now.saturating_sub(wd.last_firewall_reload_ts) < 120
+                            {
+                                true
+                            } else {
+                                wd.last_firewall_reload_ts = now;
+                                false
+                            }
+                        };
+                        if skip_dup {
+                            continue;
+                        }
+                    }
+                    let effective_fix = if ai_config_validation_enabled
+                        && fix_id == "restart_core"
+                        && level == "L3"
+                    {
+                        let d_snap = core.state.data.read().await;
+                        let cfg_path = CoreManager::effective_core_config_path_for(
+                            &core.state,
+                            &d_snap.settings,
+                        );
+                        let cfg_invalid = std::fs::read(&cfg_path)
+                            .map(|bytes| serde_json::from_slice::<Value>(&bytes).is_err())
+                            .unwrap_or(false);
+                        if cfg_invalid && core.state.lkg_path.exists() {
+                            "rollback_known_good".to_string()
+                        } else {
+                            fix_id.clone()
+                        }
+                    } else {
+                        fix_id.clone()
+                    };
+                    let res = Box::pin(crate::diagnostics::apply_quick_fix_verified_with_trigger(
+                        &core.state,
+                        core,
+                        &effective_fix,
+                        false,
+                        true,
+                        "auto",
+                    ))
+                    .await;
+                    let ok = res.as_ref().is_ok_and(|r| r.ok);
+                    let key = format!("sh:{effective_fix}");
+                    {
+                        let mut wd = core.watchdog.lock().await;
+                        wd.self_heal.record_outcome(&key, now, ok);
+                    }
+                    let mut live = core.state.live.write().await;
+                    live.watchdog_last_action = format!("{level}:{effective_fix}");
+                    live.watchdog_last_action_ts = now;
+                    live.push_event(
+                        if ok { "info" } else { "warn" },
+                        "self_heal",
+                        &format!(
+                            "[{level}] {effective_fix} ({reason}): {}",
+                            if ok { "OK" } else { "FAIL" }
+                        ),
+                    );
+                }
+            }
+        }
+
+        let (fw1h, a10m) = {
+            let wd = core.watchdog.lock().await;
+            (
+                wd.self_heal.flash_writes_1h.len() as u32,
+                wd.self_heal.actions_10m.len() as u32,
+            )
+        };
+        let mut live = core.state.live.write().await;
+        live.self_heal_last_tick = now;
+        live.self_heal_flash_writes_1h = fw1h;
+        live.self_heal_actions_10m = a10m;
+    })
+}
+
+#[inline(never)]
 fn run_watchdog_escalations_boxed<'a>(
     core: &'a CoreManager,
     core_alive: bool,
@@ -2028,6 +2577,7 @@ fn run_watchdog_escalations_boxed<'a>(
                             }
                         }
                     } else if boxed_core_start(core).await.is_ok() {
+                        core.watchdog.lock().await.record_reconnect(now);
                         action_taken = Some("L3_core_restart");
                     }
                 }
@@ -2250,6 +2800,7 @@ fn run_watchdog_escalations_boxed<'a>(
                                     wd_state_label = new_lbl;
                                 }
                             } else if !tripped && boxed_core_start(core).await.is_ok() {
+                                core.watchdog.lock().await.record_reconnect(now);
                                 action_taken = Some("L3_dns_core_restart");
                                 core.state.live.write().await.push_event(
                                     "warn",

@@ -5537,6 +5537,53 @@ async fn restore_edition_preferences(
         .map_err(|e| format!("Не удалось восстановить preferred_edition в конфигурации: {e:#}"))
 }
 
+pub async fn switch_core_edition_to_full(core: &Arc<CoreManager>) -> Result<String, String> {
+    let (prev_edition, prev_core_edition) = snapshot_edition_preferences(&core.state).await;
+    {
+        let mut d = core.state.data.write().await;
+        d.settings.preferred_core_edition = "full".to_string();
+    }
+    if let Err(e) = core.state.save().await {
+        return Err(format!(
+            "Не удалось сохранить preferred_core_edition=full: {e:#}"
+        ));
+    }
+    let job_id = format!("doctor-core-full-{}", store::unix_now_secs());
+    let core_res = Box::pin(install_core_binary_release(
+        core,
+        &job_id,
+        "reinstall",
+        None,
+    ))
+    .await;
+    let ok = core_res
+        .get("success")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !ok {
+        let _ =
+            restore_edition_preferences(&core.state, &prev_edition, &prev_core_edition, true).await;
+        let msg = core_res
+            .get("message")
+            .or_else(|| core_res.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("не удалось установить tachyon-core Full");
+        return Err(msg.to_string());
+    }
+    let detected = core.detect_core_edition().await;
+    if detected != "full" {
+        return Err(format!(
+            "После установки определена редакция ядра '{detected}' вместо 'full'"
+        ));
+    }
+    let msg = core_res
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Ядро tachyon-core переключено на редакцию Full");
+    Ok(msg.to_string())
+}
+
 pub async fn switch_edition(
     core: &Arc<CoreManager>,
     target_edition: &str,

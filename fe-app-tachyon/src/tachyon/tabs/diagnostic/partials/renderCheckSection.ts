@@ -9,9 +9,19 @@ import {
   renderXIcon24,
 } from '../../../../icons';
 import { tr } from '../../../helpers/i18n';
-import { IDiagnosticsChecksStoreItem } from '../../../services';
+import {
+  IDiagnosticsChecksStoreItem,
+  IDiagnosticsQuickFix,
+} from '../../../services';
 
-type IRenderCheckSectionProps = IDiagnosticsChecksStoreItem;
+export type CheckQuickFixHandler = (
+  fix: IDiagnosticsQuickFix,
+  checkCode: string,
+) => Promise<void> | void;
+
+type IRenderCheckSectionProps = IDiagnosticsChecksStoreItem & {
+  onQuickFix?: CheckQuickFixHandler;
+};
 
 const expandedCheckCards = new Set<string>();
 const collapsedByUserCheckCards = new Set<string>();
@@ -155,9 +165,37 @@ function renderCheckPreview(
   );
 }
 
+function renderQuickFixActionButton(
+  fix: IDiagnosticsQuickFix | undefined,
+  checkCode: string,
+  onQuickFix?: CheckQuickFixHandler,
+): HTMLElement | null {
+  if (!fix || !fix.id || !onQuickFix) return null;
+  const btn = E(
+    'button',
+    {
+      type: 'button',
+      class:
+        'btn cbi-button cbi-button-apply tachyon_diagnostic_alert__fix-btn',
+      style:
+        'padding:2px 8px;font-size:11px;line-height:1.4;margin-left:auto;flex-shrink:0;',
+      click: (e: Event) => {
+        e.stopPropagation();
+        btn.disabled = true;
+        Promise.resolve(onQuickFix(fix, checkCode)).finally(() => {
+          btn.disabled = false;
+        });
+      },
+    },
+    fix.label || tr('Исправить', 'Fix'),
+  ) as HTMLButtonElement;
+  return btn;
+}
+
 function renderCheckSummary(
   code: string,
   items: IRenderCheckSectionProps['items'],
+  onQuickFix?: CheckQuickFixHandler,
 ) {
   if (!items.length) {
     return E('div', { class: 'tachyon_diagnostic_alert__summary' });
@@ -199,12 +237,26 @@ function renderCheckSummary(
       return iconWrap;
     }
 
+    const rowChildren: Node[] = [
+      getIcon(),
+      E('b', {}, item.key),
+      E('div', {}, item.value),
+    ];
+    if (item.state === 'error' || item.state === 'warning') {
+      const fixBtn = renderQuickFixActionButton(
+        item.quickFix,
+        code,
+        onQuickFix,
+      );
+      if (fixBtn) rowChildren.push(fixBtn);
+    }
+
     return E(
       'div',
       {
         class: `tachyon_diagnostic_alert__summary__item tachyon_diagnostic_alert__summary__item--${item.state}`,
       },
-      [getIcon(), E('b', {}, item.key), E('div', {}, item.value)],
+      rowChildren,
     );
   });
 
@@ -243,6 +295,16 @@ function attachCardExpandHandler(
     const badgeEl = renderCheckCountsBadge(props);
     if (titleEl && badgeEl) {
       titleEl.appendChild(badgeEl);
+    }
+    if (props.state === 'error' || props.state === 'warning') {
+      const cardFixBtn = renderQuickFixActionButton(
+        props.quickFix,
+        props.code,
+        props.onQuickFix,
+      );
+      if (titleEl && cardFixBtn) {
+        titleEl.appendChild(cardFixBtn);
+      }
     }
 
     const previewEl = renderCheckPreview(props);
@@ -328,7 +390,7 @@ function renderWarningState(props: IRenderCheckSectionProps) {
             props.description,
           ),
         ]),
-        renderCheckSummary(props.code, props.items),
+        renderCheckSummary(props.code, props.items, props.onQuickFix),
       ],
     ),
     props,
@@ -353,7 +415,7 @@ function renderErrorState(props: IRenderCheckSectionProps) {
             props.description,
           ),
         ]),
-        renderCheckSummary(props.code, props.items),
+        renderCheckSummary(props.code, props.items, props.onQuickFix),
       ],
     ),
     props,

@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-18 23:07+0300\n"
-"PO-Revision-Date: 2026-12-18 23:07+0300\n"
+"POT-Creation-Date: 2026-12-20 21:14+0300\n"
+"PO-Revision-Date: 2026-12-20 21:14+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -359,6 +359,9 @@ msgstr "Заголовок Accept-Language"
 msgid "Access Token (FPTN)"
 msgstr "Токен доступа (FPTN)"
 
+msgid "Acknowledge store recovery"
+msgstr "Подтвердить восстановление хранилища"
+
 msgid "Action"
 msgstr "Действие"
 
@@ -454,6 +457,9 @@ msgstr "На транзитном маршруте зафиксирован сб
 
 msgid "Active WAN Subnet Match"
 msgstr "Подсеть активного WAN-интерфейса"
+
+msgid "Active backoffs"
+msgstr "Активных задержек"
 
 msgid "Active node"
 msgstr "Активный узел"
@@ -730,6 +736,9 @@ msgstr "Объявлять как выходной узел (Exit Node)"
 
 msgid "Advertise routes"
 msgstr "Объявлять маршруты"
+
+msgid "Advisory"
+msgstr "Рекомендация"
 
 msgid "Affected sections"
 msgstr "Затронутые секции"
@@ -1148,6 +1157,9 @@ msgstr "Применить TUN MTU"
 msgid "Apply WAN HTTPS listener"
 msgstr "Применить WAN HTTPS-публикацию"
 
+msgid "Apply config changes"
+msgstr "Применить изменения конфига"
+
 msgid "Apply failed"
 msgstr "Ошибка применения"
 
@@ -1162,9 +1174,6 @@ msgstr "Применять правила секции только тогда, 
 
 msgid "Apply this schedule rule to all devices in the selected family profile(s)."
 msgstr "Применить это правило расписания ко всем устройствам в выбранных семейных профилях."
-
-msgid "Applying fix"
-msgstr "Применение исправления"
 
 msgid "Applying rules"
 msgstr "Применение правил"
@@ -1547,6 +1556,9 @@ msgstr "Фоновая проверка живучести сессии (Health 
 msgid "Background:"
 msgstr "Фон:"
 
+msgid "Backoffs"
+msgstr "Задержки"
+
 msgid "Backup"
 msgstr "Резерв"
 
@@ -1600,6 +1612,9 @@ msgstr "Взять за основу"
 
 msgid "Basic connectivity"
 msgstr "Базовая связность"
+
+msgid "Before -> After"
+msgstr "До -> После"
 
 msgid "Before switching to Direct, verify that the probe URLs are reachable via Direct so a general internet outage does not trigger a pointless switch."
 msgstr "Перед переключением на прямое соединение (Direct) проверять доступность проверочных URL напрямую, чтобы общий сбой интернета не вызывал ложного переключения."
@@ -1940,6 +1955,9 @@ msgstr "Отмена"
 msgid "Cancelled"
 msgstr "Отменено"
 
+msgid "Cancelled by user"
+msgstr "Отменено пользователем"
+
 msgid "Cannot apply"
 msgstr "Невозможно применить"
 
@@ -1993,6 +2011,9 @@ msgstr "Пин сертификата недоступен. Примените �
 
 msgid "Chain via Another Section (Detour)"
 msgstr "Цепочка через другую секцию (Detour)"
+
+msgid "Change FakeIP subnet"
+msgstr "Сменить подсеть FakeIP"
 
 msgid "Change History & Rollback"
 msgstr "История изменений и откат"
@@ -2216,6 +2237,9 @@ msgstr "Шифр"
 msgid "Circular condition reference detected: %s"
 msgstr "Обнаружена циклическая ссылка в условиях: %s"
 
+msgid "Clamp Hysteria2 Brutal rate"
+msgstr "Ограничить скорость Hysteria2 Brutal"
+
 msgid "Clamp TCP receive window (SO_RCVBUF) during handshake to segment ServerHello (0 = disabled)"
 msgstr "Ограничивать окно приёма TCP (SO_RCVBUF) во время рукопожатия для сегментации ServerHello (0 = отключено)"
 
@@ -2254,6 +2278,9 @@ msgstr "Чисто"
 
 msgid "Clean Comments"
 msgstr "Очистить комментарии"
+
+msgid "Clean temporary tmpfs files"
+msgstr "Очистить временные файлы tmpfs"
 
 msgid "Clean — no blocked requests in this period"
 msgstr "Чисто — блокировок за выбранный период нет"
@@ -2663,6 +2690,9 @@ msgstr "Путь к файлу конфигурации"
 msgid "Config Snapshots"
 msgstr "Снапшоты конфигурации"
 
+msgid "Config change"
+msgstr "Изменение конфига"
+
 msgid "Config rollbacks:"
 msgstr "Откатов конфигурации:"
 
@@ -2701,6 +2731,9 @@ msgstr "Изменить"
 
 msgid "Configure User-Agent in the item settings"
 msgstr "Настройте User-Agent в параметрах элемента"
+
+msgid "Configure autostart"
+msgstr "Настроить автозапуск"
 
 msgid "Configure displayed section categories on dashboard"
 msgstr "Настроить отображаемые категории секций на дашборде"
@@ -2879,11 +2912,17 @@ msgstr "Control URL должен начинаться с http:// или https://
 msgid "Control how BitTorrent and P2P traffic is handled: allow normal routing, force direct via WAN to prevent VPN bans, or block completely."
 msgstr "Управление обработкой трафика BitTorrent и P2P: разрешить обычную маршрутизацию, принудительно направлять напрямую через WAN для предотвращения блокировок VPN или полностью заблокировать."
 
+msgid "Controls which recovery actions Watchdog may execute automatically without manual confirmation."
+msgstr "Определяет, какие действия восстановления Watchdog может выполнять автоматически без ручного подтверждения."
+
 msgid "Cookie"
 msgstr "Cookie"
 
 msgid "Cookie packet junk size (S3)"
 msgstr "Размер мусора в пакете cookie (S3)"
+
+msgid "Cooldown active"
+msgstr "Повтор доступен позже"
 
 msgid "Copied"
 msgstr "Скопировано"
@@ -3584,8 +3623,8 @@ msgstr "Правило по умолчанию"
 msgid "Default vector icon (SVG)"
 msgstr "Стандартная векторная иконка (SVG)"
 
-msgid "Default: uses Tachyon Core error logs and HTTPS HEAD probes. Adds the detected hostname after repeated Direct failures confirmed at least 120 seconds apart and a successful shared proxy probe."
-msgstr "По умолчанию: использует журнал ошибок Tachyon Core и проверки HTTPS HEAD. Добавляет обнаруженный хост после повторных сбоев прямого соединения с интервалом не менее 120 с и успешной проверки через общий прокси."
+msgid "Default: uses Tachyon Core anomaly counters (2+ failures) and failed /tachyon/flight records, then verifies direct vs proxy reachability via HTTPS HEAD batch probes with a short recheck. Root-domain expansion via Public Suffix List is controlled by the option below."
+msgstr "По умолчанию: использует счётчики аномалий Tachyon Core (2+ сбоев) и неуспешные записи /tachyon/flight, затем проверяет доступность напрямую и через прокси пакетными пробами HTTPS HEAD с короткой перепроверкой. Расширение до корневого домена по Public Suffix List управляется опцией ниже."
 
 msgid "Degraded"
 msgstr "Деградировано"
@@ -3679,6 +3718,9 @@ msgstr "Десинк неэффективен: нужен туннель"
 
 msgid "Desync stream degradation (throttling/timeout)"
 msgstr "Деградация потока Desync (дросселирование/таймаут)"
+
+msgid "Detail"
+msgstr "Детали"
 
 msgid "Details"
 msgstr "Параметры"
@@ -3959,6 +4001,9 @@ msgstr "Отображаемое название переиспользуемо
 msgid "Display name, e.g. Unlim RU Servers"
 msgstr "Отображаемое имя, например Unlim RU Серверы"
 
+msgid "Disruptive"
+msgstr "С перезапуском"
+
 msgid "Do not test servers from the selected connections of this section."
 msgstr "Не использовать серверы из выбранных подключений этой секции."
 
@@ -4238,6 +4283,12 @@ msgstr "Встроенный Tailscale работает"
 msgid "Emergency Direct Bypass"
 msgstr "Аварийный прямой выход через WAN"
 
+msgid "Emergency direct bypass active"
+msgstr "Активен аварийный прямой обход"
+
+msgid "Emergency direct bypass is active"
+msgstr "Активен аварийный прямой обход"
+
 msgid "Emoji: ✅ ⚠️ 🟢"
 msgstr "Эмодзи: ✅ ⚠️ 🟢"
 
@@ -4273,6 +4324,9 @@ msgstr "Включить UDP-туннель ESP"
 
 msgid "Enable Eco Mode"
 msgstr "Включить Эко-режим (Tachyon Lite)"
+
+msgid "Enable FakeIP for domain sections"
+msgstr "Включить FakeIP для доменных секций"
 
 msgid "Enable Firewall Reload Dedup"
 msgstr "Включить дедупликацию перезагрузки файрвола"
@@ -5108,14 +5162,14 @@ msgstr "Не удалось изменить порядок секций"
 msgid "Failed to reorder sections: UCI API unavailable"
 msgstr "Не удалось изменить порядок секций: UCI API недоступен"
 
+msgid "Failed to reset backoff"
+msgstr "Не удалось сбросить задержки"
+
 msgid "Failed to reset fuzzer patterns"
 msgstr "Не удалось сбросить паттерны фаззера"
 
 msgid "Failed to reset settings"
 msgstr "Не удалось сбросить настройки"
-
-msgid "Failed to restore native internet"
-msgstr "Не удалось восстановить прямой интернет"
 
 msgid "Failed to restore snapshot"
 msgstr "Не удалось восстановить снапшот"
@@ -5498,11 +5552,26 @@ msgstr "Приоритетная секция #1 в режиме Авто"
 msgid "Fix"
 msgstr "Исправить"
 
+msgid "Fix FakeIP CIDR"
+msgstr "Исправить подсеть FakeIP"
+
+msgid "Fix all safe"
+msgstr "Исправить все безопасные"
+
 msgid "Fix applied"
 msgstr "Исправление применено"
 
+msgid "Fix dnsmasq"
+msgstr "Починить dnsmasq"
+
 msgid "Fix resolv.conf"
 msgstr "Исправить resolv.conf"
+
+msgid "Fix rolled back"
+msgstr "Исправление откатилось"
+
+msgid "Fix routing section order"
+msgstr "Исправить порядок секций маршрутизации"
 
 msgid "Fix the highlighted fields and save again."
 msgstr "Исправьте выделенные поля и сохраните снова."
@@ -5540,6 +5609,9 @@ msgstr "Поля потока для привязки по хэшу Rendezvous H
 msgid "Flush Conntrack Table"
 msgstr "Очистить таблицу соед. (conntrack)"
 
+msgid "Flush DNS cache"
+msgstr "Сбросить кэш DNS"
+
 msgid "Flush Tachyon Core DNS cache"
 msgstr "Очистить DNS-кеш Tachyon Core"
 
@@ -5563,6 +5635,9 @@ msgstr "Принудительно скачать и обновить все у�
 
 msgid "Force packetaddr"
 msgstr "Принудительно packetaddr"
+
+msgid "Force retry"
+msgstr "Повторить принудительно"
 
 msgid "Force xudp (UDP over TCP - recommended for LTE / games)"
 msgstr "Принудительно xudp (UDP over TCP — рекомендовано для LTE / игр)"
@@ -5626,6 +5701,9 @@ msgstr "Протокол Fronting прокси"
 
 msgid "Full System Diagnostic"
 msgstr "Полная диагностика системы"
+
+msgid "Full auto-repair (including DNS/config fallbacks)"
+msgstr "Полное автовосстановление (включая резервный DNS и конфиг)"
 
 msgid "Full configuration"
 msgstr "Полный конфиг"
@@ -6001,6 +6079,9 @@ msgstr "Скрыть промежуточные узлы, используемы
 
 msgid "Hide on Dashboard"
 msgstr "Скрыть на Дашборде"
+
+msgid "Hide secondary symptoms"
+msgstr "Скрыть вторичные симптомы"
 
 msgid "Hide selected servers."
 msgstr "Скрыть выбранные серверы."
@@ -6617,6 +6698,9 @@ msgstr "Instagram / Meta (веб + CDN)"
 msgid "Install"
 msgstr "Установить"
 
+msgid "Install Entware netfilter packages"
+msgstr "Установить пакеты netfilter в Entware"
+
 msgid "Installed build → Available build"
 msgstr "Установленная сборка → Доступная сборка"
 
@@ -7073,14 +7157,14 @@ msgstr "Изолированный WAN HTTPS-слушатель подписок
 msgid "Isolated sandbox failed to probe external WAN (check DNS and nftables routing mark)."
 msgstr "Изолированной песочнице не удалось выполнить внешнюю WAN-проверку (проверьте DNS и маркер маршрутизации nftables)."
 
-msgid "Issues"
-msgstr "Проблемы"
-
 msgid "Issues detected"
 msgstr "Обнаружены проблемы"
 
 msgid "Issues detected. Review the diagnosis above."
 msgstr "Обнаружены неполадки. Ознакомьтесь с анализом выше."
+
+msgid "Issues found"
+msgstr "Обнаружено проблем"
 
 msgid "Itime (Signature Timeout)"
 msgstr "Itime (таймаут сигнатуры)"
@@ -7276,6 +7360,9 @@ msgstr "Язык обновлён. Перезагрузка страницы..."
 
 msgid "Laptop / PC"
 msgstr "Ноутбук / ПК"
+
+msgid "Last action"
+msgstr "Последнее действие"
 
 msgid "Last sync:"
 msgstr "Последняя синхронизация:"
@@ -8126,9 +8213,6 @@ msgstr "Встроенный транспорт TewFai ядра tachyon-core"
 msgid "Native WDTT transport in tachyon-core"
 msgstr "Встроенный транспорт WDTT ядра tachyon-core"
 
-msgid "Native internet restored. Tachyon stopped."
-msgstr "Обычный интернет восстановлен. Tachyon остановлен."
-
 msgid "Native packet desynchronization inside Tachyon Core"
 msgstr "Нативная десинхронизация пакетов в ядре Tachyon Core (без прокси)"
 
@@ -8266,6 +8350,9 @@ msgstr "Активные соединения core по выбранному ф�
 
 msgid "No active entries"
 msgstr "Нет активных записей"
+
+msgid "No active issues detected."
+msgstr "Активных неисправностей не найдено."
 
 msgid "No active routing sections found."
 msgstr "Активные секции маршрутизации не найдены."
@@ -8447,6 +8534,9 @@ msgstr "Ни одна секция не удовлетворяется стро�
 msgid "No sections selected"
 msgstr "Секции не выбраны"
 
+msgid "No self-healing incidents recorded yet."
+msgstr "Записей самовосстановления пока нет."
+
 msgid "No server reached all health check URLs; fallback mode is active (best partial match selected)."
 msgstr "Ни один сервер не прошёл проверку по всем URL; активен резервный режим частичного совпадения (Fallback)."
 
@@ -8527,6 +8617,9 @@ msgstr "Нет (только TLS/QUIC)"
 
 msgid "Normal"
 msgstr "Норма (Normal)"
+
+msgid "Normalize MASQUE MTU"
+msgstr "Нормализовать MTU для MASQUE"
 
 msgid "Not applicable for current engine"
 msgstr "Неприменимо для текущего движка"
@@ -8677,6 +8770,9 @@ msgstr "Пароль обфускации"
 
 msgid "Observe Only"
 msgstr "Наблюдение"
+
+msgid "Observe only (no auto-fixes)"
+msgstr "Только наблюдение (без автоисправлений)"
 
 msgid "Observed Public IP"
 msgstr "Внешний публичный IP"
@@ -9031,6 +9127,9 @@ msgstr "Подключение в пуле"
 
 msgid "Outbounds"
 msgstr "Пул подключений"
+
+msgid "Outcome"
+msgstr "Результат"
 
 msgid "Output Network Interface"
 msgstr "Выходной сетевой интерфейс"
@@ -9449,8 +9548,8 @@ msgstr "Режим Plus"
 msgid "Plus tests router DNS, looks for unencrypted test queries on WAN and checks an independent DoH/TLS connection. Select the mode and re-run the test."
 msgstr "Plus проверяет DNS роутера, ищет открытые тестовые запросы на WAN и проверяет независимое соединение DoH/TLS. Выберите режим и повторите проверку."
 
-msgid "Plus: also watches stalled LAN HTTP/HTTPS connections and checks full GET responses. Two failed Direct GET probes and a successful shared proxy GET are required. Saves the main domain with its subdomains using the Public Suffix List. DNS resolution and local certificate errors defer detection."
-msgstr "Plus: дополнительно наблюдает за зависшими LAN HTTP/HTTPS-соединениями и проверяет полный ответ GET. Требуются два неуспешных Direct GET и успешный GET через общий прокси. Сохраняет основной домен вместе с поддоменами по Public Suffix List. Ошибки DNS-разрешения и локальных сертификатов откладывают обнаружение."
+msgid "Plus: lowers the anomaly threshold to 1 failure and additionally inspects repeated short completed direct TProxy/eBPF/TUN sessions in /tachyon/flight (up to 256 recent records) for HTTPS HEAD batch probing with a short recheck. Root-domain expansion via Public Suffix List is controlled by the option below."
+msgstr "Plus: снижает порог аномалий до 1 сбоя и дополнительно анализирует повторяющиеся короткие завершённые прямые сессии TProxy/eBPF/TUN в /tachyon/flight (до 256 последних записей) для пакетных проб HTTPS HEAD с короткой перепроверкой. Расширение до корневого домена по Public Suffix List управляется опцией ниже."
 
 msgid "Plus: router DNS and configured transport"
 msgstr "Plus: DNS роутера и настроенный протокол"
@@ -10166,6 +10265,9 @@ msgstr "Повторить трассировку"
 msgid "Re-run diagnostics"
 msgstr "Перезапустить диагностику"
 
+msgid "Re-scan"
+msgstr "Пересканировать"
+
 msgid "Re-test"
 msgstr "Замерить"
 
@@ -10210,6 +10312,9 @@ msgstr "Короткий ID Reality должен содержать 1-8 шест
 
 msgid "Reason"
 msgstr "Причина"
+
+msgid "Rebuild firewall"
+msgstr "Восстановить фаервол"
 
 msgid "Rebuild firewall rules"
 msgstr "Пересобрать правила firewall"
@@ -10355,6 +10460,9 @@ msgstr "Время смены ключей RekeyAfterTime (с)"
 msgid "RekeyTimeout (s)"
 msgstr "Таймаут смены ключей RekeyTimeout (с)"
 
+msgid "Relax QUIC urltest interval"
+msgstr "Увеличить интервал проверок QUIC urltest"
+
 msgid "Relay server UDP port"
 msgstr "UDP-порт ретранслятора (Relay server)"
 
@@ -10412,6 +10520,15 @@ msgstr "Удаление"
 msgid "Rendezvous HRW hashing keeps each client + eTLD+1 domain pinned to the same healthy exit IP"
 msgstr "Консистентное хэширование Rendezvous HRW: сохраняет один выходной IP для клиента и домена (банки, ИИ, игры)"
 
+msgid "Repair TUN / switch mode"
+msgstr "Восстановить TUN или сменить режим"
+
+msgid "Repair WARP auto pool"
+msgstr "Восстановить пул WARP Auto"
+
+msgid "Repair odhcpd IPv6 DNS"
+msgstr "Восстановить IPv6 DNS в odhcpd"
+
 msgid "Repeat"
 msgstr "Повтор"
 
@@ -10420,6 +10537,9 @@ msgstr "Повторите новый пароль"
 
 msgid "Replace current routes"
 msgstr "Заменить текущие маршруты"
+
+msgid "Report copied"
+msgstr "Отчёт скопирован"
 
 msgid "Request URI copied"
 msgstr "URI запроса скопирован"
@@ -10456,6 +10576,12 @@ msgstr "Сбросить трафик"
 
 msgid "Reset active sessions"
 msgstr "Сброс сессий при смене"
+
+msgid "Reset backoff"
+msgstr "Сбросить задержки"
+
+msgid "Reset node pool"
+msgstr "Сбросить пул узлов"
 
 msgid "Reset outbound pool state"
 msgstr "Сбросить состояние пула узлов"
@@ -10541,6 +10667,9 @@ msgstr "Полезный груз ответа (I2)"
 msgid "Restart"
 msgstr "Перезапуск"
 
+msgid "Restart DNS"
+msgstr "Перезапустить DNS"
+
 msgid "Restart Tachyon"
 msgstr "Перезапустить Tachyon"
 
@@ -10550,8 +10679,14 @@ msgstr "Перезапустить DNS Tachyon Core"
 msgid "Restart Tachyon Service"
 msgstr "Перезапустить службу Tachyon"
 
+msgid "Restart Tachyon daemon"
+msgstr "Перезапустить службу Tachyon"
+
 msgid "Restart Tachyon service"
 msgstr "Перезапустить службу Tachyon"
+
+msgid "Restart core"
+msgstr "Перезапустить ядро"
 
 msgid "Restart core DNS"
 msgstr "Перезапустить DNS ядра"
@@ -10571,6 +10706,9 @@ msgstr "Перезапустить сеть"
 msgid "Restart outbound providers"
 msgstr "Перезагрузить внешние источники"
 
+msgid "Restart tachyon-stream"
+msgstr "Перезапустить tachyon-stream"
+
 msgid "Restart the core routing service"
 msgstr "Перезапуск основного сервиса маршрутизации"
 
@@ -10583,8 +10721,14 @@ msgstr "Перезапуск..."
 msgid "Restarts"
 msgstr "Перезапуски"
 
+msgid "Restarts (10m)"
+msgstr "Перезапуски (10 мин)"
+
 msgid "Restore"
 msgstr "Восстановить"
+
+msgid "Restore /sbin/ip symlink"
+msgstr "Восстановить симлинк /sbin/ip"
 
 msgid "Restore Last Known Good config"
 msgstr "Восстановить последнюю рабочую конфигурацию"
@@ -10603,6 +10747,9 @@ msgstr "Восстановить снапшот"
 
 msgid "Restore config backup"
 msgstr "Восстановить конфигурацию"
+
+msgid "Restore network stack"
+msgstr "Восстановить сетевой стек"
 
 msgid "Restore primary failover group"
 msgstr "Вернуть основную группу резервирования"
@@ -10693,6 +10840,9 @@ msgstr "Выполнен откат к предыдущей версии"
 
 msgid "Rolling back"
 msgstr "Выполняется откат"
+
+msgid "Root cause"
+msgstr "Первопричина"
 
 msgid "Root cause:"
 msgstr "Первопричина:"
@@ -11101,6 +11251,12 @@ msgstr "STUN (P2P-звонки)"
 
 msgid "SUBSCRIPTION"
 msgstr "ПОДПИСКА"
+
+msgid "Safe"
+msgstr "Безопасно"
+
+msgid "Safe auto-repair (recommended)"
+msgstr "Безопасное автовосстановление (рекомендуется)"
 
 msgid "Safe update (commit-confirm)"
 msgstr "Безопасное обновление (commit-confirm)"
@@ -11537,6 +11693,12 @@ msgstr "Селектор"
 msgid "Selector and URLTest outbounds must contain a non-empty outbounds array"
 msgstr "Selector и URLTest outbound должны содержать непустой массив outbounds"
 
+msgid "Self-Healing Mode"
+msgstr "Режим самовосстановления"
+
+msgid "Self-heal journal"
+msgstr "Журнал самовосстановления"
+
 msgid "Send"
 msgstr "Отправить"
 
@@ -11903,6 +12065,9 @@ msgstr "Показывать только серверы с одним из вы
 msgid "Show or hide password"
 msgstr "Показать или скрыть пароль"
 
+msgid "Show secondary symptoms"
+msgstr "Показать вторичные симптомы"
+
 msgid "Show servers"
 msgstr "Показать серверы"
 
@@ -12167,6 +12332,9 @@ msgstr "Обнаружены штрафы стабильности у актив
 msgid "Stability threshold exceeded"
 msgstr "Превышен порог стабильности"
 
+msgid "Stabilize flapping failover group"
+msgstr "Стабилизировать нестабильную failover-группу"
+
 msgid "Stable releases only"
 msgstr "Только стабильные релизы"
 
@@ -12289,6 +12457,9 @@ msgstr "Время начала (ЧЧ:ММ)"
 
 msgid "Start bot"
 msgstr "Запустить бота"
+
+msgid "Start core"
+msgstr "Запустить ядро"
 
 msgid "Start core service"
 msgstr "Запустить службу ядра"
@@ -12572,6 +12743,9 @@ msgstr "Удалять подсказки ECH/ALPN из DNS-ответов HTTPS
 msgid "Suppress non-critical Telegram notifications during the configured night window."
 msgstr "Отключать некритичные уведомления Telegram в настроенное ночное окно."
 
+msgid "Suppressed by"
+msgstr "Подавлено причиной"
+
 msgid "Sweden (se)"
 msgstr "Швеция (se)"
 
@@ -12583,6 +12757,9 @@ msgstr "Переключить DNS на DoH"
 
 msgid "Switch core to Full"
 msgstr "Переключить ядро на Full"
+
+msgid "Switch core to Full edition"
+msgstr "Переключить ядро на Full-версию"
 
 msgid "Switch history"
 msgstr "История переключений"
@@ -13283,6 +13460,9 @@ msgstr "Адрес сервера TewFai"
 msgid "Text color presets:"
 msgstr "Пресеты цвета текста:"
 
+msgid "Text report"
+msgstr "Текстовый отчёт"
+
 msgid "Text:"
 msgstr "Текст:"
 
@@ -13654,6 +13834,9 @@ msgstr "Транспорты для гонки подключений (напр�
 
 msgid "Transports to race (e.g. tcp, quic, h3_datagram, h2, ws)"
 msgstr "Транспорты для гонки подключений (например: tcp, quic, h3_datagram, h2, ws)"
+
+msgid "Trigger"
+msgstr "Триггер"
 
 msgid "Trim RAM Caches"
 msgstr "Очистить кэши RAM"
@@ -14036,6 +14219,9 @@ msgstr "Доступно обновление"
 msgid "Update lists now"
 msgstr "Обновить списки сейчас"
 
+msgid "Update rule-sets"
+msgstr "Обновить наборы правил"
+
 msgid "Update subscriptions"
 msgstr "Обновить подписки"
 
@@ -14083,6 +14269,9 @@ msgstr "Обновление…"
 
 msgid "Upgrade Tachyon Core"
 msgstr "Обновить Tachyon Core"
+
+msgid "Upgrade core"
+msgstr "Обновить ядро"
 
 msgid "Uplink"
 msgstr "Исходящий"
@@ -14708,6 +14897,9 @@ msgstr "Только YouTube"
 msgid "absent"
 msgstr "отсутствовало"
 
+msgid "actions/10m"
+msgstr "действий/10м"
+
 msgid "active"
 msgstr "активен"
 
@@ -14986,6 +15178,9 @@ msgstr "прослушивается"
 
 msgid "is unavailable"
 msgstr "недоступно"
+
+msgid "issues"
+msgstr "проблем"
 
 msgid "kbps"
 msgstr "Кбит/с"
@@ -15493,6 +15688,18 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Issues"
+msgstr "Проблемы"
+
+msgid "Applying fix"
+msgstr "Применение исправления"
+
+msgid "Failed to restore native internet"
+msgstr "Не удалось восстановить прямой интернет"
+
+msgid "Native internet restored. Tachyon stopped."
+msgstr "Обычный интернет восстановлен. Tachyon остановлен."
 
 msgid "Amnezia Premium key is missing api_endpoint (provide an endpoint override)"
 msgstr "В ключе Amnezia Premium не указан api_endpoint. Ключи из письма не содержат адрес шлюза — раскройте «Переопределить адрес шлюза / публичный ключ» и укажите URL шлюза и RSA-ключ, либо экспортируйте статический конфиг AWG/VLESS из приложения Amnezia в источник «Amnezia / AmneziaWG»"

@@ -68,6 +68,11 @@ import {
 } from '../../services/corePanelApi.service';
 import { renderRotateCcwIcon24 } from '../../../icons';
 import { renderWikiDisclaimer } from './partials/renderWikiDisclaimer';
+import {
+  DoctorReportModalData,
+  renderDoctorReportModal,
+} from './partials/renderDoctorReportModal';
+import { executeQuickFix } from './quickFixClient';
 import { runSectionsCheck } from './checks/runSectionsCheck';
 import { Tachyon } from '../../types';
 import {
@@ -499,6 +504,38 @@ async function fetchDiagnosticsProviderInfo({
   }
 }
 
+async function handleSingleCheckQuickFix(
+  fix: { id: string; label?: string; riskTier?: string },
+  checkCode: string,
+) {
+  const parsed = await executeQuickFix(fix.id, {
+    label: fix.label,
+    riskTier: fix.riskTier,
+  });
+  if (!parsed.ok) {
+    return;
+  }
+  await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
+  try {
+    if (checkCode === DIAGNOSTICS_CHECKS_MAP.DNS.code) {
+      await runDnsCheck();
+    } else if (checkCode === DIAGNOSTICS_CHECKS_MAP.NFT.code) {
+      await runNftCheck();
+    } else if (checkCode === DIAGNOSTICS_CHECKS_MAP.TACHYON_CORE.code) {
+      await runTachyonCoreCheck();
+    } else if (checkCode === DIAGNOSTICS_CHECKS_MAP.FAKEIP.code) {
+      await runFakeIPCheck();
+    } else if (checkCode === DIAGNOSTICS_CHECKS_MAP.OUTBOUNDS.code) {
+      await runSectionsCheck();
+    } else if (checkCode === DIAGNOSTICS_CHECKS_MAP.INBOUNDS.code) {
+      await runInboundsCheck();
+    }
+  } catch (_e) {
+    // Check updated store state even if still reporting error
+  }
+  renderDiagnosticsChecks();
+}
+
 function openDiagnosticsModalView() {
   renderDiagnosticsModal({
     onRunChecks: () => {
@@ -510,6 +547,7 @@ function openDiagnosticsModalView() {
     onRunAiDoctor: () => {
       void handleRunAiDoctor();
     },
+    onQuickFix: (fix, checkCode) => handleSingleCheckQuickFix(fix, checkCode),
   });
 }
 
@@ -531,7 +569,13 @@ function renderDiagnosticsChecks() {
     const grid = E(
       'div',
       { class: 'tachyon_diagnostic-page__checks-grid' },
-      checks.map((check) => renderCheckSection(check)),
+      checks.map((check) =>
+        renderCheckSection({
+          ...check,
+          onQuickFix: (fix, checkCode) =>
+            handleSingleCheckQuickFix(fix, checkCode),
+        }),
+      ),
     );
     container.replaceChildren(grid);
   });
@@ -948,72 +992,35 @@ async function handleShowGlobalCheck() {
   }
 }
 
-function getDoctorModalTitle(issues: number, fixed: number, report: string) {
-  if (issues > 0 || fixed > 0) {
-    return (
-      _('Doctor repair') +
-      ' \u2014 ' +
-      _('Issues') +
-      ': ' +
-      issues +
-      ', ' +
-      _('Fixed') +
-      ': ' +
-      fixed
-    );
-  }
-
-  if (
-    /safe bypass|аварийного обхода|bypassed|стоковом состоянии|stock (state|internet)/i.test(
-      report,
-    )
-  ) {
-    return _('Doctor repair') + ' \u2014 Safe Bypass';
-  }
-
-  return _('Doctor repair') + ' \u2014 ' + _('No issues found');
-}
-
-function showDoctorModal(report: string, issues: number, fixed: number) {
-  const title = getDoctorModalTitle(issues, fixed, report);
-
-  let isFixing = false;
-  const fixBtn = renderButton({
-    classNames: ['cbi-button-action'],
-    text: _('Fix'),
-    onClick: async () => {
-      if (isFixing) {
-        return;
-      }
-      isFixing = true;
-      (fixBtn as HTMLButtonElement).disabled = true;
-      fixBtn.classList.add('tachyon-partial-button--loading');
-
-      try {
-        await handleRunDoctor(true);
-      } finally {
-        isFixing = false;
-        (fixBtn as HTMLButtonElement).disabled = false;
-        fixBtn.classList.remove('tachyon-partial-button--loading');
-      }
+function showDoctorModal(data: DoctorReportModalData) {
+  renderDoctorReportModal({
+    data,
+    onRunDoctor: async (opts) => {
+      await handleRunDoctor(Boolean(opts?.fix), Boolean(opts?.allowConfig));
     },
+    onResetBackoff: async () => {
+      await executeShellCommand({
+        command: '/usr/bin/tachyon',
+        args: ['watchdog', 'reset_backoff'],
+      });
+    },
+    onRefreshServices: () =>
+      refreshDiagnosticServicesInfo({ force: true, allowInactive: true }),
   });
-
-  ui.showModal(
-    title,
-    renderModal(report, 'doctor_repair', {
-      initialAutoRefresh: false,
-      extraButtons: [fixBtn],
-    }),
-  );
 }
 
-async function handleRunDoctor(fixParam: boolean | unknown = false) {
+async function handleRunDoctor(
+  fixParam: boolean | unknown = false,
+  allowConfig = false,
+) {
   const fix = fixParam === true;
   setDiagnosticActionLoading('doctor', true);
 
   try {
-    const doctorRes = await TachyonShellMethods.doctor(fix);
+    const doctorRes = await TachyonShellMethods.doctor(
+      fix,
+      allowConfig ? { allowConfig: true } : undefined,
+    );
 
     if (!doctorRes || typeof doctorRes !== 'object') {
       showToast(_('Doctor failed') + ': ' + _('Unknown error'), 'error');
@@ -1030,7 +1037,12 @@ async function handleRunDoctor(fixParam: boolean | unknown = false) {
       const issues = data ? Number(data.issues ?? 0) : 0;
       const fixed = data ? Number(data.fixed ?? 0) : 0;
 
-      showDoctorModal(report, issues, fixed);
+      showDoctorModal({
+        ...(data as Partial<DoctorReportModalData>),
+        report,
+        issues,
+        fixed,
+      });
 
       if (fix) {
         showToast(
@@ -1149,9 +1161,20 @@ async function handleRunAiDoctor() {
             }>)
           : null;
 
+      const remediationPlan = Array.isArray(data?.remediation_plan)
+        ? (data!.remediation_plan as Array<{
+            fix_id: string;
+            label?: string;
+            reason?: string;
+            risk_tier?: string;
+            advisory_only?: boolean;
+          }>)
+        : undefined;
+
       renderAiDoctorModal({
         report,
         quickFixes,
+        remediationPlan,
         backendNodes,
         onRefreshServices: () =>
           refreshDiagnosticServicesInfo({
@@ -1393,24 +1416,15 @@ function handleRestoreNativeInternet() {
                 _('Restoring native direct internet (stopping Tachyon)...'),
                 'success',
               );
-              const res = await TachyonShellMethods.applyQuickFix(
-                'restore_native_internet',
-              );
-              if (
-                res &&
-                typeof res === 'object' &&
-                (res as { success?: boolean }).success
-              ) {
-                showToast(
-                  _('Native internet restored. Tachyon stopped.'),
-                  'success',
-                );
+              const parsed = await executeQuickFix('restore_native_internet', {
+                riskTier: 'disruptive',
+                skipConfirm: true,
+              });
+              if (parsed.ok) {
                 await refreshDiagnosticServicesInfo({
                   force: true,
                   allowInactive: true,
                 });
-              } else {
-                showToast(_('Failed to restore native internet'), 'error');
               }
             },
           }),

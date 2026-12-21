@@ -3445,6 +3445,9 @@ impl CoreManager {
             live.core_identity = identity;
             live.nft_table_active = nft_ok;
             live.safe_minimal_active = safe_minimal_active;
+            live.emergency_bypass_active = false;
+            live.emergency_bypass_since = 0;
+            live.emergency_bypass_reason.clear();
             live.push_event(
                 "info",
                 "core_mgr",
@@ -3458,6 +3461,12 @@ impl CoreManager {
                     &format!("apply_network_stack failed: {e:#}"),
                 );
             }
+        }
+        {
+            let mut wd = self.watchdog.lock().await;
+            wd.emergency_bypass_active = false;
+            wd.emergency_bypass_since = 0;
+            wd.emergency_bypass_reason.clear();
         }
         boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
         self.record_watchdog_applied_config(
@@ -11831,11 +11840,11 @@ impl CoreManager {
         }
     }
 
-    pub async fn poll_telemetry_and_reconcile(&self, tick_count: u64) {
+    pub async fn poll_telemetry_and_reconcile(self: &Arc<Self>, tick_count: u64) {
         Box::pin(self.poll_telemetry_and_reconcile_inner(tick_count)).await
     }
 
-    async fn poll_telemetry_and_reconcile_inner(&self, tick_count: u64) {
+    async fn poll_telemetry_and_reconcile_inner(self: &Arc<Self>, tick_count: u64) {
         if self.is_shutting_down() {
             return;
         }
@@ -12246,10 +12255,10 @@ impl CoreManager {
     }
 
     #[inline(never)]
-    pub fn poll_telemetry_and_reconcile_boxed(
-        &self,
+    pub fn poll_telemetry_and_reconcile_boxed<'a>(
+        self: &'a Arc<Self>,
         tick_count: u64,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(self.poll_telemetry_and_reconcile_inner(tick_count))
     }
 }

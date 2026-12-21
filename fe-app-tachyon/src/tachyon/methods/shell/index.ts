@@ -584,14 +584,54 @@ export const TachyonShellMethods = {
     callBaseMethod<unknown>(Tachyon.AvailableMethods.GLOBAL_CHECK, [
       masked ? 'masked' : 'raw',
     ]),
-  doctor: async (fix = false) =>
-    callBaseMethod<string>(
-      Tachyon.AvailableMethods.DOCTOR,
-      fix ? ['--fix'] : [],
-      {
-        timeout: 60000,
-      },
-    ),
+  doctor: async (
+    fix = false,
+    opts?: { allowConfig?: boolean; async?: boolean },
+  ) => {
+    const args: string[] = [];
+    if (fix) args.push('--fix');
+    if (opts?.allowConfig) args.push('--allow-config');
+    if (opts?.async) {
+      const startRes = await callBaseMethod<{
+        success?: boolean;
+        async?: boolean;
+        running?: boolean;
+        job_id?: string;
+        error?: string;
+      }>(Tachyon.AvailableMethods.DOCTOR, [...args, '--async'], {
+        timeout: 15000,
+      });
+      if (
+        startRes.success &&
+        startRes.data &&
+        typeof startRes.data === 'object' &&
+        startRes.data.async &&
+        startRes.data.job_id
+      ) {
+        const deadline = Date.now() + 180000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 1200));
+          const poll = await callBaseMethod<Record<string, unknown>>(
+            Tachyon.AvailableMethods.DOCTOR,
+            ['--status', startRes.data.job_id],
+            { timeout: 15000 },
+          );
+          if (poll.success && poll.data && typeof poll.data === 'object') {
+            if (poll.data.running === true) continue;
+            return {
+              success: poll.data.success !== false,
+              data: poll.data,
+            };
+          }
+        }
+        return { success: false, error: 'Doctor request timed out' };
+      }
+      return startRes;
+    }
+    return callBaseMethod<string>(Tachyon.AvailableMethods.DOCTOR, args, {
+      timeout: opts?.allowConfig ? 120000 : 90000,
+    });
+  },
   aiDoctor: async (query?: string) => {
     const startArgs = ['--async'];
     if (query) startArgs.push(query);
@@ -679,12 +719,64 @@ export const TachyonShellMethods = {
     callBaseMethod<unknown>(Tachyon.AvailableMethods.AI_DOCTOR_LAST, [], {
       timeout: 10000,
     }),
-  applyQuickFix: async (fixCode: string) =>
-    callBaseMethod<unknown>(
+  applyQuickFix: async (
+    fixCode: string,
+    opts?: { force?: boolean; dryRun?: boolean; async?: boolean },
+  ) => {
+    const args: string[] = [fixCode];
+    if (opts?.force) args.push('--force');
+    if (opts?.dryRun) args.push('--dry-run');
+    if (opts?.async) {
+      const startRes = await callBaseMethod<{
+        success?: boolean;
+        async?: boolean;
+        running?: boolean;
+        job_id?: string;
+        message?: string;
+      }>(Tachyon.AvailableMethods.APPLY_QUICK_FIX, [...args, '--async'], {
+        timeout: 15000,
+      });
+      if (
+        startRes.success &&
+        startRes.data &&
+        typeof startRes.data === 'object' &&
+        startRes.data.async &&
+        startRes.data.job_id
+      ) {
+        const deadline = Date.now() + 180000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const poll = await callBaseMethod<Record<string, unknown>>(
+            Tachyon.AvailableMethods.APPLY_QUICK_FIX,
+            ['--status', startRes.data.job_id],
+            { timeout: 15000 },
+          );
+          if (poll.success && poll.data && typeof poll.data === 'object') {
+            if (poll.data.running === true) continue;
+            return {
+              success: true as const,
+              data: poll.data,
+            };
+          }
+        }
+        return { success: false as const, error: 'Quick fix timed out' };
+      }
+      return startRes;
+    }
+    return callBaseMethod<unknown>(
       Tachyon.AvailableMethods.APPLY_QUICK_FIX,
-      [fixCode],
-      { timeout: 30000 },
-    ),
+      args,
+      { timeout: 90000 },
+    );
+  },
+  getFixesCatalog: async () =>
+    callBaseMethod<{
+      success?: boolean;
+      ok?: boolean;
+      items?: Array<Record<string, unknown>>;
+    }>(Tachyon.AvailableMethods.APPLY_QUICK_FIX, ['--catalog'], {
+      timeout: 15000,
+    }),
   getLanClients: async () =>
     callBaseMethod<{
       success: boolean;

@@ -6,6 +6,7 @@ import { updateCheckStore } from './updateCheckStore';
 import { getDnsCheckPresentation } from './getDnsCheckPresentation';
 import { getDnsPathDoctorItems } from './dnsPathDoctorPresentation';
 import { tr } from '../../../helpers/i18n';
+import { isFixApplicableOnPlatform } from '../../../helpers/platformInfo';
 
 export async function runDnsCheck() {
   const { order, title, code } = DIAGNOSTICS_CHECKS_MAP.DNS;
@@ -38,12 +39,34 @@ export async function runDnsCheck() {
   const { state, description, dhcpItemState, dhcpItemKey } =
     getDnsCheckPresentation(data);
 
+  const dhcpFix =
+    !data.dont_touch_dhcp &&
+    !data.dhcp_config_status &&
+    isFixApplicableOnPlatform('fix_dnsmasq')
+      ? {
+          id: 'fix_dnsmasq',
+          label: tr('Починить dnsmasq', 'Fix dnsmasq'),
+          riskTier: 'disruptive',
+        }
+      : undefined;
+  const cardFix =
+    state === 'error' || state === 'warning'
+      ? dhcpFix || {
+          id: !data.dns_on_router ? 'restart_core_dns' : 'flush_core_dns',
+          label: !data.dns_on_router
+            ? tr('Перезапустить DNS', 'Restart DNS')
+            : tr('Сбросить кэш DNS', 'Flush DNS cache'),
+          riskTier: !data.dns_on_router ? 'disruptive' : 'safe',
+        }
+      : undefined;
+
   updateCheckStore({
     order,
     code,
     title,
     description,
     state,
+    quickFix: cardFix,
     items: [
       ...insertIf<IDiagnosticsChecksItem>(
         data.dns_type === 'doh' ||
@@ -53,6 +76,9 @@ export async function runDnsCheck() {
         [
           {
             state: data.bootstrap_dns_status ? 'success' : 'error',
+            quickFix: !data.bootstrap_dns_status
+              ? { id: 'fix_bootstrap_dns', riskTier: 'config_change' }
+              : undefined,
             key:
               data.bootstrap_dns_server_count > 1
                 ? _('Active Bootstrap DNS')
@@ -82,6 +108,7 @@ export async function runDnsCheck() {
       {
         state: dhcpItemState,
         key: dhcpItemKey,
+        quickFix: dhcpFix,
         value: data.dont_touch_dhcp
           ? data.dhcp_config_label || 'dont_touch_dhcp=1'
           : data.dhcp_config_status

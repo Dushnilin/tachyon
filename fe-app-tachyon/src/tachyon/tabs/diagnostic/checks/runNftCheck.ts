@@ -95,6 +95,16 @@ export async function runNftCheck() {
     title,
     description,
     state,
+    quickFix:
+      state === 'error' || state === 'warning'
+        ? {
+            id: isIptables ? 'reconcile_firewall' : 'heal_network_stack',
+            label: isIptables
+              ? tr('Восстановить фаервол', 'Rebuild firewall')
+              : tr('Восстановить сетевой стек', 'Restore network stack'),
+            riskTier: 'disruptive',
+          }
+        : undefined,
     items: [
       {
         state: data.table_exist ? 'success' : 'error',

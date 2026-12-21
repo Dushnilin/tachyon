@@ -12,7 +12,28 @@ export const OPENWRT_ONLY_FIX_CODES = new Set([
   'disable_flow_offloading',
   'sync_flow_offload_guard',
   'fix_dnsmasq',
+  'fix_odhcpd_ipv6_dns',
+  'fix_ip_symlink',
+  'fix_resolv_symlink',
 ]);
+
+export const ENTWARE_ONLY_FIX_CODES = new Set([
+  'install_entware_netfilter_pkgs',
+]);
+
+export function isFixApplicableOnPlatform(
+  code: string,
+  platformInfo?: Tachyon.PlatformInfo | null,
+): boolean {
+  const base = String(code || '')
+    .trim()
+    .split(':')[0];
+  if (!base) return false;
+  const entware = isEntwarePlatform(platformInfo);
+  if (entware && OPENWRT_ONLY_FIX_CODES.has(base)) return false;
+  if (!entware && ENTWARE_ONLY_FIX_CODES.has(base)) return false;
+  return true;
+}
 
 export function getPlatformInfo(
   explicit?: Tachyon.PlatformInfo | null,

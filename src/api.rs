@@ -359,22 +359,54 @@ async fn handle_conn(
     let content_len = parse_header(&head_str, "content-length")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
+    let is_chunked = parse_header(&head_str, "transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let expects_continue = parse_header(&head_str, "expect")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("100-continue"));
 
-    let Some(body_end) = compute_request_body_end(header_end, content_len, MAX_REQ_BYTES) else {
-        return send_json(&mut stream, 413, &json!({"error": "payload too large"})).await;
+    if expects_continue && (is_chunked || content_len > 0) && total == header_end {
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+    }
+
+    let chunked_body = if is_chunked {
+        match read_chunked_request_body(&mut stream, &buf[header_end..total], MAX_REQ_BYTES).await {
+            Ok(bytes) => Some(bytes),
+            Err("payload too large") => {
+                return send_json(&mut stream, 413, &json!({"error": "payload too large"})).await;
+            }
+            Err(_) => {
+                return send_json(
+                    &mut stream,
+                    400,
+                    &json!({"error": "invalid chunked encoding"}),
+                )
+                .await;
+            }
+        }
+    } else {
+        None
     };
 
-    while total < body_end {
-        if buf.len() < body_end {
-            buf.resize(body_end, 0);
+    let body = if let Some(ref decoded) = chunked_body {
+        decoded.as_slice()
+    } else {
+        let Some(body_end) = compute_request_body_end(header_end, content_len, MAX_REQ_BYTES)
+        else {
+            return send_json(&mut stream, 413, &json!({"error": "payload too large"})).await;
+        };
+
+        while total < body_end {
+            if buf.len() < body_end {
+                buf.resize(body_end, 0);
+            }
+            let n = stream.read(&mut buf[total..body_end]).await?;
+            if n == 0 {
+                break;
+            }
+            total += n;
         }
-        let n = stream.read(&mut buf[total..body_end]).await?;
-        if n == 0 {
-            break;
-        }
-        total += n;
-    }
-    let body = &buf[header_end..total.min(body_end)];
+        &buf[header_end..total.min(body_end)]
+    };
 
     if method == "OPTIONS" {
         let allowed_origin = {
@@ -392,7 +424,22 @@ async fn handle_conn(
             let d = state.data.read().await;
             d.settings.cors_origins.clone()
         };
-        if !is_request_origin_allowed(method, host_hdr, origin_hdr, referer_hdr, &cors_origins) {
+        let forwarded_host = if is_loopback_peer_ip(peer_ip) {
+            parse_header(&head_str, "x-forwarded-host")
+                .and_then(|v| v.split(',').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && is_valid_host_header(s))
+        } else {
+            None
+        };
+        if !is_request_origin_allowed_with_forwarded(
+            method,
+            host_hdr,
+            forwarded_host,
+            origin_hdr,
+            referer_hdr,
+            &cors_origins,
+        ) {
             return send_json(
                 &mut stream,
                 403,
@@ -4403,6 +4450,44 @@ async fn dispatch_api(
             let report = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
             send_json(stream, 200, &json!(report)).await
         }
+        ("GET", "/api/diagnostics/fixes-catalog") => {
+            let en = {
+                let d = state.data.read().await;
+                d.settings.lang.eq_ignore_ascii_case("en")
+            };
+            let items = crate::remediation::catalog_json_for_current_host(en);
+            send_json(stream, 200, &json!({ "ok": true, "items": items })).await
+        }
+        ("POST", "/api/diagnostics/doctor/fix") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let allow_config = val
+                .get("allow_config")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let fix_ids: Vec<String> = val
+                .get("fix_ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mode = if !fix_ids.is_empty() {
+                crate::remediation::DoctorPlanMode::Selected(fix_ids)
+            } else if allow_config {
+                crate::remediation::DoctorPlanMode::AllApproved
+            } else {
+                crate::remediation::DoctorPlanMode::SafeOnly
+            };
+            let res = Box::pin(crate::remediation::apply_doctor_plan(
+                state, core, mode, "api",
+            ))
+            .await;
+            send_json(stream, 200, &json!(res)).await
+        }
         ("POST", "/api/diagnostics/ai-doctor") | ("POST", "/api/agent/v1/ai-doctor") => {
             #[cfg(not(feature = "ai-doctor"))]
             {
@@ -4424,8 +4509,8 @@ async fn dispatch_api(
             let fix_id = extract_quick_fix_id(&val);
             let dry_run = val.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
             let force = val.get("force").and_then(Value::as_bool).unwrap_or(false);
-            match Box::pin(diagnostics::apply_quick_fix_verified(
-                state, core, &fix_id, dry_run, force,
+            match Box::pin(diagnostics::apply_quick_fix_verified_with_trigger(
+                state, core, &fix_id, dry_run, force, "api",
             ))
             .await
             {
@@ -4672,6 +4757,55 @@ async fn dispatch_api(
         ("GET", "/api/diagnostics/incidents") => {
             let items = diagnostics::load_incidents();
             send_json(stream, 200, &json!({ "ok": true, "items": items })).await
+        }
+        ("GET", "/api/diagnostics/self-heal/status") => {
+            let (mode, enable_watchdog) = {
+                let d = state.data.read().await;
+                (
+                    d.settings.self_heal_mode.clone(),
+                    d.settings.enable_watchdog,
+                )
+            };
+            let live = state.live.read().await.clone();
+            let now = crate::store::unix_now_secs();
+            let active_backoffs: Vec<Value> = {
+                let wd = core.watchdog.lock().await;
+                wd.self_heal.active_backoffs_json(now)
+            };
+            let mut incidents = diagnostics::load_incidents();
+            if incidents.len() > 20 {
+                incidents = incidents.split_off(incidents.len() - 20);
+            }
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "enable_watchdog": enable_watchdog,
+                    "mode": mode,
+                    "watchdog_state": live.watchdog_state,
+                    "last_action": live.watchdog_last_action,
+                    "last_action_ts": live.watchdog_last_action_ts,
+                    "emergency_bypass_active": live.emergency_bypass_active,
+                    "emergency_bypass_since": live.emergency_bypass_since,
+                    "emergency_bypass_reason": live.emergency_bypass_reason,
+                    "flash_writes_1h": live.self_heal_flash_writes_1h,
+                    "actions_10m": live.self_heal_actions_10m,
+                    "active_backoffs": active_backoffs,
+                    "incidents": incidents,
+                }),
+            )
+            .await
+        }
+        ("POST", "/api/diagnostics/self-heal/reset-backoff") => {
+            let cleared = {
+                let mut wd = core.watchdog.lock().await;
+                let n = wd.self_heal.backoffs.len();
+                wd.self_heal.reset_all_backoffs();
+                wd.proxy_health_fail_streak = 0;
+                n
+            };
+            send_json(stream, 200, &json!({ "ok": true, "cleared": cleared })).await
         }
         ("POST", "/api/diagnostics/remediation/execute") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
@@ -6049,7 +6183,7 @@ async fn execute_remediation_plan(
         if fix_id.is_empty() {
             continue;
         }
-        let risk = diagnostics::quick_fix_risk_tier(&fix_id);
+        let risk = crate::remediation::risk_tier_str(&fix_id);
         if risk == "config_change" && !dry_run && !confirm_high_risk {
             all_ok = false;
             results.push(json!({
@@ -6061,8 +6195,8 @@ async fn execute_remediation_plan(
             }));
             continue;
         }
-        match Box::pin(diagnostics::apply_quick_fix_verified(
-            state, core, &fix_id, dry_run, false,
+        match Box::pin(diagnostics::apply_quick_fix_verified_with_trigger(
+            state, core, &fix_id, dry_run, false, "api",
         ))
         .await
         {
@@ -6130,9 +6264,23 @@ fn host_matches_cors(candidate: &str, cors_origins: &[String]) -> bool {
     })
 }
 
-fn is_request_origin_allowed(
+fn is_loopback_peer_ip(peer_ip: &str) -> bool {
+    let clean = peer_ip.trim();
+    if matches!(clean, "127.0.0.1" | "::1" | "::ffff:127.0.0.1") {
+        return true;
+    }
+    clean.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        std::net::IpAddr::V4(v4) => v4.is_loopback(),
+    })
+}
+
+fn is_request_origin_allowed_with_forwarded(
     method: &str,
     host_hdr: Option<&str>,
+    forwarded_host: Option<&str>,
     origin_hdr: Option<&str>,
     referer_hdr: Option<&str>,
     cors_origins: &[String],
@@ -6146,12 +6294,19 @@ fn is_request_origin_allowed(
         return true;
     }
     let host_trimmed = host_hdr.map(str::trim).filter(|h| !h.is_empty());
+    let fwd_trimmed = forwarded_host
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && is_valid_host_header(h));
+    let matches_allowed_host = |candidate: &str| {
+        host_trimmed.is_some_and(|h| candidate.eq_ignore_ascii_case(h))
+            || fwd_trimmed.is_some_and(|fh| candidate.eq_ignore_ascii_case(fh))
+    };
     if let Some(origin) = origin_hdr.map(str::trim).filter(|o| !o.is_empty()) {
         if host_matches_cors(origin, cors_origins) {
             return true;
         }
-        if let (Some(oh), Some(h)) = (extract_url_host_port(origin), host_trimmed) {
-            return oh.eq_ignore_ascii_case(h);
+        if let Some(oh) = extract_url_host_port(origin) {
+            return matches_allowed_host(oh);
         }
         return false;
     }
@@ -6159,12 +6314,30 @@ fn is_request_origin_allowed(
         if host_matches_cors(referer, cors_origins) {
             return true;
         }
-        if let (Some(rh), Some(h)) = (extract_url_host_port(referer), host_trimmed) {
-            return rh.eq_ignore_ascii_case(h);
+        if let Some(rh) = extract_url_host_port(referer) {
+            return matches_allowed_host(rh);
         }
         return false;
     }
     true
+}
+
+#[cfg(test)]
+fn is_request_origin_allowed(
+    method: &str,
+    host_hdr: Option<&str>,
+    origin_hdr: Option<&str>,
+    referer_hdr: Option<&str>,
+    cors_origins: &[String],
+) -> bool {
+    is_request_origin_allowed_with_forwarded(
+        method,
+        host_hdr,
+        None,
+        origin_hdr,
+        referer_hdr,
+        cors_origins,
+    )
 }
 
 fn mask_if_non_empty(obj: &mut serde_json::Map<String, Value>, key: &str) {
@@ -7102,6 +7275,75 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
 }
 
+fn decode_chunked_body(raw: &[u8], max_bytes: usize) -> Result<Option<Vec<u8>>, &'static str> {
+    let mut pos = 0usize;
+    let mut out = Vec::new();
+    loop {
+        let Some(rel_crlf) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return Ok(None);
+        };
+        let line_end = pos + rel_crlf;
+        let line_str =
+            std::str::from_utf8(&raw[pos..line_end]).map_err(|_| "invalid chunked encoding")?;
+        let size_hex = line_str.split(';').next().unwrap_or("").trim();
+        if size_hex.is_empty() {
+            return Err("invalid chunked encoding");
+        }
+        let chunk_size =
+            usize::from_str_radix(size_hex, 16).map_err(|_| "invalid chunked encoding")?;
+        pos = line_end + 2;
+        if chunk_size == 0 {
+            if raw[pos..].starts_with(b"\r\n") {
+                return Ok(Some(out));
+            }
+            if let Some(rel_end) = raw[pos..].windows(4).position(|w| w == b"\r\n\r\n") {
+                let _ = rel_end;
+                return Ok(Some(out));
+            }
+            return Ok(None);
+        }
+        if out.len().saturating_add(chunk_size) > max_bytes {
+            return Err("payload too large");
+        }
+        let data_end = pos.checked_add(chunk_size).ok_or("payload too large")?;
+        let frame_end = data_end.checked_add(2).ok_or("payload too large")?;
+        if raw.len() < frame_end {
+            return Ok(None);
+        }
+        if &raw[data_end..frame_end] != b"\r\n" {
+            return Err("invalid chunked encoding");
+        }
+        out.extend_from_slice(&raw[pos..data_end]);
+        pos = frame_end;
+    }
+}
+
+async fn read_chunked_request_body(
+    stream: &mut TcpStream,
+    initial: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let max_wire_bytes = max_bytes.saturating_mul(2).saturating_add(16384);
+    let mut raw = initial.to_vec();
+    let mut scratch = [0u8; 8192];
+    loop {
+        if let Some(decoded) = decode_chunked_body(&raw, max_bytes)? {
+            return Ok(decoded);
+        }
+        if raw.len() >= max_wire_bytes {
+            return Err("payload too large");
+        }
+        let n = stream
+            .read(&mut scratch)
+            .await
+            .map_err(|_| "invalid chunked encoding")?;
+        if n == 0 {
+            return Err("invalid chunked encoding");
+        }
+        raw.extend_from_slice(&scratch[..n]);
+    }
+}
+
 fn parse_request_line(head: &str) -> (&str, &str, &str) {
     let first_line = head.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
@@ -7799,6 +8041,8 @@ fn apply_settings_save_payload(
         updated.enable_ipv6 = updated.ipv6_mode == "dual_stack";
     }
     updated.dns_strategy = crate::store::normalize_dns_strategy(&updated.dns_strategy);
+    updated.self_heal_mode =
+        crate::store::normalize_self_heal_mode(&updated.self_heal_mode).to_string();
     updated.tailscale_web_access = crate::store::normalize_auto_mode(&updated.tailscale_web_access);
     updated.entware_dns_mode =
         ubus_bridge::normalize_entware_dns_mode(&updated.entware_dns_mode).to_string();
@@ -12107,6 +12351,54 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(&dir);
         });
+    }
+
+    #[test]
+    fn test_decode_chunked_body_and_forwarded_origin() {
+        assert_eq!(
+            decode_chunked_body(b"5\r\nhello\r\n0\r\n\r\n", 64),
+            Ok(Some(b"hello".to_vec()))
+        );
+        assert_eq!(
+            decode_chunked_body(b"4;ext=1\r\nwiki\r\n5\r\npedia\r\n0\r\n\r\n", 64),
+            Ok(Some(b"wikipedia".to_vec()))
+        );
+        assert_eq!(decode_chunked_body(b"5\r\nhel", 64), Ok(None));
+        assert_eq!(
+            decode_chunked_body(b"5\r\nhello\r\n0\r\nX-Trailer: 1\r\n\r\n", 64),
+            Ok(Some(b"hello".to_vec()))
+        );
+        assert_eq!(
+            decode_chunked_body(b"5\r\nhello\r\n0\r\n\r\n", 4),
+            Err("payload too large")
+        );
+        assert_eq!(
+            decode_chunked_body(b"zz\r\nhello\r\n0\r\n\r\n", 64),
+            Err("invalid chunked encoding")
+        );
+
+        assert!(is_loopback_peer_ip("127.0.0.1"));
+        assert!(is_loopback_peer_ip("::1"));
+        assert!(is_loopback_peer_ip("::ffff:127.0.0.1"));
+        assert!(!is_loopback_peer_ip("192.168.1.50"));
+
+        let empty_cors: Vec<String> = Vec::new();
+        assert!(is_request_origin_allowed_with_forwarded(
+            "POST",
+            Some("127.0.0.1:1680"),
+            Some("router.local"),
+            Some("http://router.local"),
+            None,
+            &empty_cors,
+        ));
+        assert!(!is_request_origin_allowed_with_forwarded(
+            "POST",
+            Some("127.0.0.1:1680"),
+            None,
+            Some("http://router.local"),
+            None,
+            &empty_cors,
+        ));
     }
 }
 

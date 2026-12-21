@@ -545,26 +545,29 @@ async fn execute_readonly_tool(
     (redacted, summary)
 }
 
-fn system_prompt_ru() -> &'static str {
-    "Ты инженерный AI Doctor для роутерного оркестратора Tachyon 2.0 и ядра tachyon-core.\n\
+fn system_prompt_ru() -> String {
+    let allowed = crate::remediation::ai_doctor_allowed_fix_ids(crate::platform::is_entware());
+    format!(
+        "Ты инженерный AI Doctor для роутерного оркестратора Tachyon 2.0 и ядра tachyon-core.\n\
 Используй ТОЛЬКО нейтральную сетевую терминологию (промежуточные/транзитные узлы, десинхронизация пакетов, фильтрация на маршруте). Никогда не упоминай названия регуляторов и не используй эмодзи.\n\
-Учитывай платформу из контекста (`platform_info`): на OpenWrt используется nftables/fw4/dnsmasq/odhcpd, на Entware (Keenetic, Merlin, Padavan) используется iptables/ipset, USB/внутреннее хранилище и RAM tmpfs. На Entware НЕ предлагай OpenWrt-действия (`disable_flow_offloading`, `sync_flow_offload_guard`, `fix_dnsmasq`); на Keenetic в режиме `tproxy` при проблемах маршрутизации учитывай аппаратное ускорение NAT (PPE) или переключение на `tun`.\n\
+Учитывай платформу из контекста (`platform_info`): на OpenWrt используется nftables/fw4/dnsmasq/odhcpd, на Entware (Keenetic, Merlin, Padavan) используется iptables/ipset, USB/внутреннее хранилище и RAM tmpfs. На Entware НЕ предлагай OpenWrt-действия (`disable_flow_offloading`, `sync_flow_offload_guard`, `fix_dnsmasq`, `fix_odhcpd_ipv6_dns`, `fix_ip_symlink`, `fix_resolv_symlink`); на Keenetic в режиме `tproxy` при проблемах маршрутизации учитывай аппаратное ускорение NAT (PPE) или переключение на `tun`.\n\
 У тебя есть read-only инструменты для проверки состояния ядра, Flight Recorder, аномалий, логов, маршрутов и конфигурации. Сначала определи первопричину по графу зависимостей (WAN -> Время -> Бинарник -> Ядро -> Конфиг -> Firewall -> DNS -> Узлы -> Ресурсы), затем предложи план исправления.\n\
 Верни строго JSON-объект следующей структуры (без лишнего текста вне JSON, можно внутри ```json):\n\
-{\n\
+{{\n\
   \"root_cause\": \"краткая техническая формулировка первопричины\",\n\
   \"confidence\": 0.85,\n\
   \"analysis\": \"подробное инженерное объяснение в Markdown\",\n\
   \"remediation_plan\": [\n\
-    {\n\
+    {{\n\
       \"fix_id\": \"идентификатор из разрешённого списка\",\n\
       \"label\": \"краткое название действия\",\n\
       \"reason\": \"почему это поможет\",\n\
       \"risk_tier\": \"safe\"\n\
-    }\n\
+    }}\n\
   ]\n\
-}\n\
-Доступные fix_id: trim_core_memory, flush_core_dns, clear_dns_cache, capture_blackbox, restore_primary_failover, hot_reload_core, restart_core, reset_outbound_pool, reset_outbound_pool:<tag>, reconcile_nftables, reconcile_firewall, fix_dnsmasq, fix_wan_interface, switch_to_doh, fix_bootstrap_dns, optimize_mtu, fix_system_time, disable_flow_offloading, rollback_core_binary, rollback_known_good, update_subscriptions."
+}}\n\
+Доступные fix_id: {allowed}."
+    )
 }
 
 fn extract_json_object_from_text(text: &str) -> Option<Value> {
@@ -616,9 +619,17 @@ fn validate_remediation_steps(raw_steps: Option<&Vec<Value>>) -> Vec<Value> {
         if fix_id.is_empty() {
             continue;
         }
-        let known = diagnostics::is_known_quick_fix(fix_id);
+        let is_entware = crate::platform::is_entware();
+        let is_keenetic = crate::platform::is_keenetic();
+        let applicable = crate::remediation::lookup_fix(fix_id)
+            .map(|(spec, _)| {
+                crate::remediation::is_applicable_for_platform(spec, is_entware, is_keenetic)
+                    && crate::remediation::is_applicable_for_edition(spec)
+            })
+            .unwrap_or_else(|| diagnostics::is_known_quick_fix(fix_id));
+        let known = diagnostics::is_known_quick_fix(fix_id) && applicable;
         let enforced_risk = if known {
-            diagnostics::quick_fix_risk_tier(fix_id)
+            crate::remediation::risk_tier_str(fix_id)
         } else {
             "advisory"
         };
@@ -652,14 +663,31 @@ fn fallback_plan_from_report(report: &DoctorReport) -> (String, Vec<Value>) {
         }
     });
     let mut steps = Vec::new();
+    let is_entware = crate::platform::is_entware();
+    let is_keenetic = crate::platform::is_keenetic();
     for f in report.findings.iter().filter(|f| f.suppressed_by.is_none()) {
-        let risk = diagnostics::quick_fix_risk_tier(&f.quick_fix_id);
+        let applicable = if f.quick_fix_id.is_empty() {
+            false
+        } else {
+            crate::remediation::lookup_fix(&f.quick_fix_id)
+                .map(|(spec, _)| {
+                    crate::remediation::is_applicable_for_platform(spec, is_entware, is_keenetic)
+                        && crate::remediation::is_applicable_for_edition(spec)
+                })
+                .unwrap_or_else(|| diagnostics::is_known_quick_fix(&f.quick_fix_id))
+        };
+        let actionable = diagnostics::is_known_quick_fix(&f.quick_fix_id) && applicable;
+        let risk = if actionable {
+            crate::remediation::risk_tier_str(&f.quick_fix_id)
+        } else {
+            "advisory"
+        };
         steps.push(json!({
             "fix_id": f.quick_fix_id,
             "label": f.quick_fix_label,
             "reason": f.title,
             "risk_tier": risk,
-            "advisory_only": !diagnostics::is_known_quick_fix(&f.quick_fix_id),
+            "advisory_only": !actionable,
         }));
     }
     if steps.is_empty() {

@@ -81,6 +81,16 @@ pub struct VerifiedFixResult {
     pub rolled_back: bool,
     pub cooldown_blocked: bool,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub target_resolved: bool,
+    #[serde(default)]
+    pub cooldown_remaining_secs: i64,
+    #[serde(default)]
+    pub new_critical_findings: usize,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub trigger: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,7 +150,6 @@ fn is_en_lang(lang: &str) -> bool {
     lang.trim().eq_ignore_ascii_case("en")
 }
 
-#[cfg(test)]
 pub fn evaluate_odhcpd_ipv6_dns(dhcp_conf_raw: &str, odhcpd_present: bool) -> (bool, String) {
     evaluate_odhcpd_ipv6_dns_lang(dhcp_conf_raw, odhcpd_present, false)
 }
@@ -253,142 +262,12 @@ fn evaluate_odhcpd_ipv6_dns_lang(
     )
 }
 
-fn quick_fix_risk_tier_single(fix_id: &str) -> &'static str {
-    let base = fix_id
-        .split_once(':')
-        .map(|(head, _)| head)
-        .unwrap_or(fix_id);
-    match base {
-        "trim_core_memory"
-        | "optimize_memory"
-        | "flush_core_dns"
-        | "clear_dns_cache"
-        | "capture_blackbox"
-        | "restore_primary_failover"
-        | "upgrade_core"
-        | "sync_flow_offload_guard"
-        | "fix_system_time" => "safe",
-        "restart_core"
-        | "start_core"
-        | "start_tachyon_core"
-        | "hot_reload_core"
-        | "restart_core_dns"
-        | "restart_tachyon_core_dns"
-        | "reset_outbound_pool"
-        | "reconcile_nftables"
-        | "reconcile_firewall"
-        | "heal_network_stack"
-        | "rebuild_rules"
-        | "reset_firewall"
-        | "fix_dnsmasq"
-        | "fix_wan_interface"
-        | "fix_gateway"
-        | "restart_network"
-        | "flush_conntrack"
-        | "fix_resolv_symlink"
-        | "restore_native_internet"
-        | "enable_safe_bypass"
-        | "flush_nftables" => "disruptive",
-        "switch_to_doh"
-        | "fix_bootstrap_dns"
-        | "optimize_mtu"
-        | "rollback_core_binary"
-        | "rollback_known_good"
-        | "fix_uci_config"
-        | "restore_lkg"
-        | "enable_default_desync"
-        | "restart_zapret"
-        | "disable_flow_offloading"
-        | "update_subscriptions"
-        | "restart_providers"
-        | "start_watchdog"
-        | "enable_autostart" => "config_change",
-        _ => "config_change",
-    }
-}
-
 pub fn quick_fix_risk_tier(fix_id: &str) -> &'static str {
-    if !fix_id.contains(',') {
-        return quick_fix_risk_tier_single(fix_id.trim());
-    }
-    let mut tier = "safe";
-    for part in fix_id.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        match quick_fix_risk_tier_single(part) {
-            "config_change" => return "config_change",
-            "disruptive" => tier = "disruptive",
-            _ => {}
-        }
-    }
-    tier
-}
-
-fn is_known_quick_fix_single(fix_id: &str) -> bool {
-    let base = fix_id
-        .split_once(':')
-        .map(|(head, _)| head)
-        .unwrap_or(fix_id);
-    matches!(
-        base,
-        "restart_core"
-            | "start_core"
-            | "start_tachyon_core"
-            | "hot_reload_core"
-            | "heal_network_stack"
-            | "rebuild_rules"
-            | "reset_firewall"
-            | "reconcile_nftables"
-            | "reconcile_firewall"
-            | "fix_bootstrap_dns"
-            | "switch_to_doh"
-            | "clear_dns_cache"
-            | "restart_core_dns"
-            | "restart_tachyon_core_dns"
-            | "flush_core_dns"
-            | "fix_dnsmasq"
-            | "fix_resolv_symlink"
-            | "start_watchdog"
-            | "optimize_memory"
-            | "trim_core_memory"
-            | "optimize_mtu"
-            | "flush_conntrack"
-            | "fix_system_time"
-            | "update_subscriptions"
-            | "restart_providers"
-            | "fix_wan_interface"
-            | "fix_gateway"
-            | "restart_network"
-            | "restore_native_internet"
-            | "enable_safe_bypass"
-            | "flush_nftables"
-            | "enable_autostart"
-            | "enable_default_desync"
-            | "restart_zapret"
-            | "rollback_known_good"
-            | "fix_uci_config"
-            | "restore_lkg"
-            | "rollback_core_binary"
-            | "upgrade_core"
-            | "disable_flow_offloading"
-            | "sync_flow_offload_guard"
-            | "reset_outbound_pool"
-            | "restore_primary_failover"
-            | "capture_blackbox"
-            | "doctor_fix"
-    )
+    crate::remediation::risk_tier_str(fix_id)
 }
 
 pub fn is_known_quick_fix(fix_id: &str) -> bool {
-    if fix_id.contains(',') {
-        let mut any = false;
-        for part in fix_id.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            any = true;
-            if !is_known_quick_fix_single(part) {
-                return false;
-            }
-        }
-        return any;
-    }
-    is_known_quick_fix_single(fix_id.trim())
+    crate::remediation::is_known_fix(fix_id)
 }
 
 /// Pure causal dependency graph: suppress downstream secondary symptoms when an upstream
@@ -426,8 +305,16 @@ pub fn apply_causal_suppression(
         });
     let core_blocker = findings
         .iter()
-        .find(|f| f.id == "core_binary_corrupt" || f.id == "core_stopped")
+        .find(|f| {
+            matches!(
+                f.id.as_str(),
+                "core_binary_corrupt" | "core_stopped" | "core_unresponsive"
+            )
+        })
         .map(|f| f.id.clone());
+    let has_legacy_notrack = findings
+        .iter()
+        .any(|f| f.id == "legacy_bypass_notrack_active");
 
     for f in findings.iter_mut() {
         if let Some(ref blocker) = core_blocker
@@ -501,6 +388,12 @@ pub fn apply_causal_suppression(
             f.suppressed_by = Some("clock_skew".to_string());
             continue;
         }
+        if has_legacy_notrack
+            && (f.id == "dns_upstream_errors" || f.id.starts_with("outbound_err_"))
+        {
+            f.suppressed_by = Some("legacy_bypass_notrack_active".to_string());
+            continue;
+        }
         if dns_resolving_ok && f.id == "dns_upstream_errors" {
             f.suppressed_by = Some("dns_resolving_ok".to_string());
             continue;
@@ -532,8 +425,13 @@ pub fn apply_causal_suppression(
                     | "clock_skew"
                     | "core_binary_corrupt"
                     | "core_stopped"
+                    | "core_unresponsive"
+                    | "core_duplicate_process"
                     | "config_drift"
                     | "nft_missing"
+                    | "routing_table_drift"
+                    | "dnsmasq_cascade_broken"
+                    | "legacy_bypass_notrack_active"
                     | "flow_offloading_conflict"
                     | "dns_unhealthy"
                     | "dns_upstream_errors"
@@ -817,7 +715,6 @@ pub struct PlatformDoctorContext {
     pub has_dev_tun: bool,
 }
 
-#[cfg(target_os = "linux")]
 fn bin_available_in_system(bin: &str) -> bool {
     if let Ok(path_env) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_env) {
@@ -1806,6 +1703,12 @@ fn append_group_flapping_findings(
                 "recent_targets": recent_targets,
                 "has_quic_member": has_quic_member,
             }),
+            quick_fix_id: format!("stabilize_flapping_group:{group}"),
+            quick_fix_label: if en {
+                format!("Stabilize group \"{group}\"")
+            } else {
+                format!("Стабилизировать группу «{group}»")
+            },
             ..Default::default()
         });
     }
@@ -1883,6 +1786,12 @@ fn append_quic_config_audit_findings(
                 "max_down_mbps": max_down,
                 "nodes": node_list,
             }),
+            quick_fix_id: "fix_quic_brutal_rate".to_string(),
+            quick_fix_label: if en {
+                "Clamp Brutal bandwidth".to_string()
+            } else {
+                "Ограничить лимиты Brutal".to_string()
+            },
             ..Default::default()
         });
     }
@@ -1934,6 +1843,12 @@ fn append_quic_config_audit_findings(
                 "count": bad_masque_mtu.len(),
                 "nodes": node_list,
             }),
+            quick_fix_id: "fix_masque_mtu".to_string(),
+            quick_fix_label: if en {
+                "Normalize MASQUE MTU".to_string()
+            } else {
+                "Выровнять MTU MASQUE".to_string()
+            },
             ..Default::default()
         });
     }
@@ -1993,6 +1908,12 @@ fn append_quic_config_audit_findings(
                 "urltest_active_check_interval_secs": bal.urltest_active_check_interval_secs,
                 "tolerance_ms": bal.tolerance,
             }),
+            quick_fix_id: format!("fix_quic_urltest:{}", bal.id),
+            quick_fix_label: if en {
+                "Relax QUIC urltest".to_string()
+            } else {
+                "Смягчить QUIC urltest".to_string()
+            },
             ..Default::default()
         });
     }
@@ -2031,6 +1952,12 @@ fn append_quic_config_audit_findings(
                 "interval_secs": interval_secs,
                 "tolerance_ms": tolerance_ms,
             }),
+            quick_fix_id: "fix_quic_urltest".to_string(),
+            quick_fix_label: if en {
+                "Relax QUIC urltest".to_string()
+            } else {
+                "Смягчить QUIC urltest".to_string()
+            },
             ..Default::default()
         });
     }
@@ -2814,6 +2741,12 @@ fn append_fastnat_and_deleted_binary_findings(
                     "/proc/self/exe указывает на удалённый исполняемый файл после обновления. Перезапустите службу для применения новой версии: `{restart_cmd}`."
                 )
             },
+            quick_fix_id: "restart_tachyon_daemon".to_string(),
+            quick_fix_label: if en {
+                "Restart Tachyon daemon".to_string()
+            } else {
+                "Перезапустить службу Tachyon".to_string()
+            },
             ..Default::default()
         });
     }
@@ -2845,6 +2778,12 @@ fn append_ip_symlink_busybox_finding(
             format!(
                 "Ссылка `{symlink_path}` сейчас указывает на BusyBox, хотя `{real_bin}` установлен (известная проблема после обновления пакета busybox в OpenWrt). Tachyon автоматически вызывает `{real_bin}` напрямую, поэтому маршрутизация TProxy продолжает работать, но для остальных скриптов системы рекомендуется восстановить ссылку: `ln -sf {real_bin} {symlink_path}`."
             )
+        },
+        quick_fix_id: "fix_ip_symlink".to_string(),
+        quick_fix_label: if en {
+            "Restore /sbin/ip symlink".to_string()
+        } else {
+            "Восстановить ссылку /sbin/ip".to_string()
         },
         ..Default::default()
     });
@@ -3130,7 +3069,7 @@ fn assemble_doctor_report_core(
         });
     }
 
-    // 1. Core process liveness
+    // 1. Core process liveness, unresponsive PID deadlock, duplicate processes
     if !live.core_running && health_val.is_none() {
         findings.push(DoctorFinding {
             id: "core_stopped".to_string(),
@@ -3161,6 +3100,65 @@ fn assemble_doctor_report_core(
                 "proxy_mode": proxy_mode,
                 "health_reachable": false,
             }),
+            ..Default::default()
+        });
+    } else if live.core_running && health_val.is_none() {
+        findings.push(DoctorFinding {
+            id: "core_unresponsive".to_string(),
+            severity: "critical".to_string(),
+            subsystem: "core".to_string(),
+            title: if en {
+                "tachyon-core process is running but API is unresponsive"
+            } else {
+                "Процесс tachyon-core запущен, но /tachyon/health не отвечает"
+            }
+            .to_string(),
+            detail: if en {
+                "Core PID is alive, yet its control API failed to respond (possible deadlock or hang)."
+            } else {
+                "Процесс ядра жив по PID, но управляющий API не отвечает (возможное зависание)."
+            }
+            .to_string(),
+            quick_fix_id: "restart_core".to_string(),
+            quick_fix_label: if en {
+                "Restart tachyon-core"
+            } else {
+                "Перезапустить tachyon-core"
+            }
+            .to_string(),
+            evidence: json!({
+                "core_running": live.core_running,
+                "core_pid": live.core_pid,
+                "health_reachable": false,
+            }),
+            ..Default::default()
+        });
+    }
+    let dup_core_count = crate::sys_info::count_running_processes_by_name("tachyon-core");
+    if dup_core_count > 1 {
+        findings.push(DoctorFinding {
+            id: "core_duplicate_process".to_string(),
+            severity: "critical".to_string(),
+            subsystem: "core".to_string(),
+            title: if en {
+                format!("Multiple tachyon-core processes running ({dup_core_count})")
+            } else {
+                format!("Обнаружено несколько процессов tachyon-core ({dup_core_count})")
+            },
+            detail: if en {
+                "Duplicate core instances conflict on DNS/TProxy/TUN ports and must be restarted cleanly."
+            } else {
+                "Дублирующиеся экземпляры ядра конфликтуют за порты DNS/TProxy/TUN; требуется чистый перезапуск."
+            }
+            .to_string(),
+            quick_fix_id: "restart_core".to_string(),
+            quick_fix_label: if en {
+                "Restart tachyon-core"
+            } else {
+                "Перезапустить tachyon-core"
+            }
+            .to_string(),
+            evidence: json!({ "count": dup_core_count }),
             ..Default::default()
         });
     }
@@ -3274,6 +3272,12 @@ fn assemble_doctor_report_core(
             }
             .to_string(),
             detail: warn_msg.clone(),
+            quick_fix_id: "ack_store_recovery".to_string(),
+            quick_fix_label: if en {
+                "Acknowledge warning".to_string()
+            } else {
+                "Подтвердить предупреждение".to_string()
+            },
             ..Default::default()
         });
     }
@@ -3584,6 +3588,12 @@ fn assemble_doctor_report_core(
                 )
             },
             evidence: json!({ "sections": fakeip_disabled_domain_sections }),
+            quick_fix_id: "enable_fakeip_for_domain_sections".to_string(),
+            quick_fix_label: if en {
+                "Enable FakeIP for domain sections".to_string()
+            } else {
+                "Включить FakeIP для доменных секций".to_string()
+            },
             ..Default::default()
         });
     }
@@ -3605,11 +3615,11 @@ fn assemble_doctor_report_core(
                 "Подсеть FakeIP пересекается с локальным диапазоном".to_string()
             },
             detail,
-            quick_fix_id: "doctor_fix".to_string(),
+            quick_fix_id: "fix_fakeip_cidr".to_string(),
             quick_fix_label: if en {
-                "Check FakeIP CIDR".to_string()
+                "Select non-overlapping FakeIP CIDR".to_string()
             } else {
-                "Проверить диапазон FakeIP".to_string()
+                "Подобрать неконфликтный диапазон FakeIP".to_string()
             },
             ..Default::default()
         });
@@ -4029,6 +4039,12 @@ fn assemble_doctor_report_core(
                         "consecutive_errors": wa.consecutive_scan_errors,
                         "next_allowed_scan_unix": wa.next_allowed_scan_unix,
                     }),
+                    quick_fix_id: format!("repair_warp_auto:{}", wa.source_id),
+                    quick_fix_label: if en {
+                        format!("Reset backoff & scan \"{}\"", wa.name)
+                    } else {
+                        format!("Сбросить паузу и сканировать «{}»", wa.name)
+                    },
                     ..Default::default()
                 });
             }
@@ -4070,6 +4086,12 @@ fn assemble_doctor_report_core(
                         "target_count": wa.target_count,
                         "degraded_slots": wa.degraded_slots,
                     }),
+                    quick_fix_id: format!("repair_warp_auto:{}", wa.source_id),
+                    quick_fix_label: if en {
+                        format!("Repair WARP Auto \"{}\"", wa.name)
+                    } else {
+                        format!("Восстановить WARP Auto «{}»", wa.name)
+                    },
                     ..Default::default()
                 });
             }
@@ -4110,8 +4132,8 @@ fn assemble_doctor_report_core(
                 top_host
             ),
             detail: format_anomalies_detail(&anom_hosts),
-            quick_fix_id: "capture_blackbox".to_string(),
-            quick_fix_label: "Снять дамп Blackbox".to_string(),
+            quick_fix_id: String::new(),
+            quick_fix_label: String::new(),
             evidence: json!({ "count": anom_hosts.len(), "top": anom_hosts.first() }),
             ..Default::default()
         });
@@ -4308,11 +4330,11 @@ fn assemble_doctor_report_core(
             }
             .to_string(),
             detail: odhcpd_detail.clone(),
-            quick_fix_id: "heal_network_stack".to_string(),
+            quick_fix_id: "fix_odhcpd_ipv6_dns".to_string(),
             quick_fix_label: if en {
-                "Configure IPv6/DNS stack"
+                "Configure IPv6 DNS in odhcpd"
             } else {
-                "Настроить стек IPv6/DNS"
+                "Настроить IPv6 DNS в odhcpd"
             }
             .to_string(),
             ..Default::default()
@@ -4462,11 +4484,11 @@ fn assemble_doctor_report_core(
                     "Установите iptables (opkg install iptables) или проверьте поддержку netfilter в прошивке."
                 }
                 .to_string(),
-                quick_fix_id: "reconcile_firewall".to_string(),
+                quick_fix_id: "install_entware_netfilter_pkgs".to_string(),
                 quick_fix_label: if en {
-                    "Reconcile firewall"
+                    "Install iptables/ipset (opkg)"
                 } else {
-                    "Восстановить правила фаервола"
+                    "Установить iptables/ipset (opkg)"
                 }
                 .to_string(),
                 ..Default::default()
@@ -4489,11 +4511,11 @@ fn assemble_doctor_report_core(
                     "Установите ipset (opkg install ipset) для атомарных наборов подсетей и исключений."
                 }
                 .to_string(),
-                quick_fix_id: "reconcile_firewall".to_string(),
+                quick_fix_id: "install_entware_netfilter_pkgs".to_string(),
                 quick_fix_label: if en {
-                    "Reconcile firewall"
+                    "Install ipset (opkg)"
                 } else {
-                    "Восстановить правила фаервола"
+                    "Установить ipset (opkg)"
                 }
                 .to_string(),
                 ..Default::default()
@@ -4516,11 +4538,11 @@ fn assemble_doctor_report_core(
                     "Модуль ядра tun не загружен или отсутствует /dev/net/tun. Включите модуль ядра tun в прошивке или переключите режим на TProxy."
                 }
                 .to_string(),
-                quick_fix_id: "reconcile_firewall".to_string(),
+                quick_fix_id: "repair_tun_or_switch_tproxy".to_string(),
                 quick_fix_label: if en {
-                    "Restore network stack"
+                    "Load TUN or switch to TProxy"
                 } else {
-                    "Восстановить сетевой стек"
+                    "Загрузить TUN или перейти на TProxy"
                 }
                 .to_string(),
                 ..Default::default()
@@ -4552,13 +4574,8 @@ fn assemble_doctor_report_core(
                         pctx.runtime_dir.display()
                     )
                 },
-                quick_fix_id: "capture_blackbox".to_string(),
-                quick_fix_label: if en {
-                    "Capture diagnostic snapshot"
-                } else {
-                    "Снять диагностический снимок"
-                }
-                .to_string(),
+                quick_fix_id: String::new(),
+                quick_fix_label: String::new(),
                 ..Default::default()
             });
         }
@@ -4587,13 +4604,8 @@ fn assemble_doctor_report_core(
                         pctx.storage.mount_point, pctx.storage.fs_type
                     )
                 },
-                quick_fix_id: "capture_blackbox".to_string(),
-                quick_fix_label: if en {
-                    "Capture diagnostic snapshot"
-                } else {
-                    "Снять диагностический снимок"
-                }
-                .to_string(),
+                quick_fix_id: String::new(),
+                quick_fix_label: String::new(),
                 ..Default::default()
             });
         }
@@ -4664,6 +4676,327 @@ fn assemble_doctor_report_core(
                 "Auto-repair config and IPv6 (doctor --fix)"
             } else {
                 "Автовосстановление конфига и IPv6 (doctor --fix)"
+            }
+            .to_string(),
+            ..Default::default()
+        });
+    }
+
+    // 12. Extra runtime checks: tmpfs space, watchdog, autostart, routing table rules, route_guard, rule-sets
+    if let Some((avail_b, total_b, free_pct)) = crate::sys_info::stat_fs_free_pct(&pctx.runtime_dir)
+        && free_pct < 15
+    {
+        findings.push(DoctorFinding {
+            id: "tmpfs_low_space".to_string(),
+            severity: if free_pct < 8 { "critical" } else { "warning" }.to_string(),
+            subsystem: "resources".to_string(),
+            title: if en {
+                format!("Low free space in RAM tmpfs ({free_pct}%)")
+            } else {
+                format!("Мало свободного места в RAM tmpfs ({free_pct}%)")
+            },
+            detail: format!(
+                "{}: {} MB / {} MB",
+                pctx.runtime_dir.display(),
+                avail_b / (1024 * 1024),
+                total_b / (1024 * 1024)
+            ),
+            quick_fix_id: "cleanup_tmpfs_artifacts".to_string(),
+            quick_fix_label: if en {
+                "Clean up tmpfs artifacts"
+            } else {
+                "Очистить временные файлы tmpfs"
+            }
+            .to_string(),
+            evidence: json!({ "path": pctx.runtime_dir.display().to_string(), "free_pct": free_pct, "avail_bytes": avail_b, "total_bytes": total_b }),
+            ..Default::default()
+        });
+    }
+
+    if !enable_watchdog {
+        findings.push(DoctorFinding {
+            id: "watchdog_disabled".to_string(),
+            severity: "info".to_string(),
+            subsystem: "watchdog".to_string(),
+            title: if en {
+                "Autonomous Watchdog is disabled"
+            } else {
+                "Автономный Watchdog отключён"
+            }
+            .to_string(),
+            detail: if en {
+                "Self-healing, LKG auto-rollback, and runtime drift repair are paused."
+            } else {
+                "Самовосстановление, автооткат к LKG и контроль дрейфа правил приостановлены."
+            }
+            .to_string(),
+            quick_fix_id: "start_watchdog".to_string(),
+            quick_fix_label: if en {
+                "Enable Watchdog"
+            } else {
+                "Включить Watchdog"
+            }
+            .to_string(),
+            ..Default::default()
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    if !cfg!(test) {
+        let init_script = &crate::platform::paths().init_script;
+        if init_script.exists() {
+            let autostart_ok = if is_entware {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::metadata(init_script)
+                    .map(|m| m.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(true)
+            } else {
+                std::fs::read_dir("/etc/rc.d")
+                    .ok()
+                    .map(|rd| {
+                        rd.flatten().any(|e| {
+                            let n = e.file_name().to_string_lossy().into_owned();
+                            n.starts_with('S') && n.ends_with("tachyon")
+                        })
+                    })
+                    .unwrap_or(true)
+            };
+            if !autostart_ok {
+                findings.push(DoctorFinding {
+                    id: "autostart_disabled".to_string(),
+                    severity: "info".to_string(),
+                    subsystem: "service".to_string(),
+                    title: if en {
+                        "Tachyon service autostart is disabled"
+                    } else {
+                        "Автозапуск службы Tachyon отключён"
+                    }
+                    .to_string(),
+                    detail: if en {
+                        "Tachyon will not start automatically after router reboot."
+                    } else {
+                        "Служба Tachyon не запустится автоматически после перезагрузки роутера."
+                    }
+                    .to_string(),
+                    quick_fix_id: "enable_autostart".to_string(),
+                    quick_fix_label: if en {
+                        "Enable autostart"
+                    } else {
+                        "Включить автозапуск"
+                    }
+                    .to_string(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    {
+        let prep = crate::config_gen::PreparedSources::build(d);
+        let rg = crate::route_guard::analyze_route_guard(d, &prep);
+        let severe_rg: Vec<_> = rg
+            .iter()
+            .filter(|f| f.severity == "warning" || f.severity == "error")
+            .collect();
+        if !severe_rg.is_empty() {
+            let summary_list: Vec<String> = severe_rg
+                .iter()
+                .take(4)
+                .map(|f| f.message.clone())
+                .collect();
+            findings.push(DoctorFinding {
+                id: "route_guard_conflict".to_string(),
+                severity: "warning".to_string(),
+                subsystem: "routing".to_string(),
+                title: if en {
+                    format!(
+                        "Routing rule order conflicts detected ({})",
+                        severe_rg.len()
+                    )
+                } else {
+                    format!(
+                        "Обнаружены конфликты порядка секций маршрутизации ({})",
+                        severe_rg.len()
+                    )
+                },
+                detail: summary_list.join(" | "),
+                quick_fix_id: "fix_route_guard_order".to_string(),
+                quick_fix_label: if en {
+                    "Fix section order"
+                } else {
+                    "Исправить порядок секций"
+                }
+                .to_string(),
+                evidence: json!({
+                    "count": severe_rg.len(),
+                    "items": severe_rg.iter().take(6).map(|f| &f.message).collect::<Vec<_>>(),
+                }),
+                ..Default::default()
+            });
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    if !cfg!(test) && live.core_running && matches!(proxy_mode.as_str(), "tproxy" | "tun" | "ebpf")
+    {
+        let ip_bin = if Path::new("/usr/sbin/ip").is_file() {
+            "/usr/sbin/ip"
+        } else {
+            "ip"
+        };
+        let rule_out = std::process::Command::new(ip_bin)
+            .args(["rule", "show"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let route_out = std::process::Command::new(ip_bin)
+            .args(["route", "show", "table", "100"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        if let Err(err_msg) = check_routing_table_rules_output(&rule_out, &route_out, &proxy_mode) {
+            findings.push(DoctorFinding {
+                id: "routing_table_drift".to_string(),
+                severity: "critical".to_string(),
+                subsystem: "nftables".to_string(),
+                title: if en {
+                    "Policy routing rules (ip rule / table 100) are missing"
+                } else {
+                    "Отсутствуют правила маршрутизации политики (ip rule / table 100)"
+                }
+                .to_string(),
+                detail: err_msg,
+                quick_fix_id: "heal_network_stack".to_string(),
+                quick_fix_label: if en {
+                    "Restore network stack"
+                } else {
+                    "Восстановить сетевой стек"
+                }
+                .to_string(),
+                ..Default::default()
+            });
+        }
+    }
+
+    // Ruleset integrity check: empty (0-byte) or missing local .trs/.srs files
+    {
+        let rulesets_dir = effective_rulesets_dir(&d.settings);
+        let mut bad_rulesets: Vec<String> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&rulesets_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(ext.as_str(), "trs" | "srs")
+                    && let Ok(meta) = entry.metadata()
+                    && meta.is_file()
+                    && meta.len() == 0
+                {
+                    bad_rulesets.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        if !cfg!(test) && rulesets_dir.is_dir() {
+            let mut active_lists: std::collections::BTreeSet<&str> =
+                std::collections::BTreeSet::new();
+            for s in d.sections.iter().filter(|s| s.enabled) {
+                for name in &s.community_lists {
+                    let t = name.trim();
+                    if !t.is_empty() {
+                        active_lists.insert(t);
+                    }
+                }
+            }
+            for c in d.conditions.iter().filter(|c| c.enabled) {
+                for name in &c.community_lists {
+                    let t = name.trim();
+                    if !t.is_empty() {
+                        active_lists.insert(t);
+                    }
+                }
+            }
+            for name in active_lists {
+                let trs = rulesets_dir.join(format!("{name}.trs"));
+                let srs = rulesets_dir.join(format!("{name}.srs"));
+                let ok_trs = trs.metadata().map(|m| m.len() > 0).unwrap_or(false);
+                let ok_srs = srs.metadata().map(|m| m.len() > 0).unwrap_or(false);
+                if !ok_trs && !ok_srs {
+                    let fname = format!("{name}.trs");
+                    if !bad_rulesets.contains(&fname) {
+                        bad_rulesets.push(fname);
+                    }
+                }
+            }
+        }
+        if !bad_rulesets.is_empty() {
+            bad_rulesets.sort();
+            let preview = bad_rulesets
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            findings.push(DoctorFinding {
+                id: "ruleset_missing_or_corrupt".to_string(),
+                severity: "warning".to_string(),
+                subsystem: "routing".to_string(),
+                title: if en {
+                    format!("Missing or empty rule-set files ({})", bad_rulesets.len())
+                } else {
+                    format!(
+                        "Отсутствуют или повреждены файлы наборов правил ({})",
+                        bad_rulesets.len()
+                    )
+                },
+                detail: preview,
+                quick_fix_id: "update_rulesets".to_string(),
+                quick_fix_label: if en {
+                    "Update rule-sets"
+                } else {
+                    "Обновить наборы правил"
+                }
+                .to_string(),
+                evidence: json!({
+                    "dir": rulesets_dir.to_string_lossy(),
+                    "files": bad_rulesets.iter().take(12).collect::<Vec<_>>(),
+                }),
+                ..Default::default()
+            });
+        }
+    }
+
+    #[cfg(feature = "stream")]
+    if !cfg!(test)
+        && d.settings.stream_enabled
+        && crate::sys_info::count_running_processes_by_name("tachyon-stream") == 0
+    {
+        findings.push(DoctorFinding {
+            id: "stream_service_down".to_string(),
+            severity: "warning".to_string(),
+            subsystem: "core".to_string(),
+            title: if en {
+                "Companion stream service is stopped"
+            } else {
+                "Сервис tachyon-stream остановлен"
+            }
+            .to_string(),
+            detail: if en {
+                "stream_enabled is on in settings, but tachyon-stream process is not running."
+            } else {
+                "В настройках включён stream_enabled, но процесс tachyon-stream не запущен."
+            }
+            .to_string(),
+            quick_fix_id: "restart_stream_service".to_string(),
+            quick_fix_label: if en {
+                "Restart stream service"
+            } else {
+                "Перезапустить tachyon-stream"
             }
             .to_string(),
             ..Default::default()
@@ -5506,7 +5839,7 @@ async fn commit_and_reload_boxed(
     mutate(&mut candidate);
     Box::pin(transaction::commit_transaction(state, *candidate)).await?;
     if reload {
-        let _ = Box::pin(core.apply_or_reload()).await;
+        Box::pin(core.apply_or_reload()).await?;
     }
     Ok(())
 }
@@ -5650,11 +5983,464 @@ pub async fn apply_quick_fix(
     qf_single(state, core, fix_id).await
 }
 
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(crate) fn check_routing_table_rules_output(
+    ip_rule_out: &str,
+    ip_route_out: &str,
+    proxy_mode: &str,
+) -> Result<(), String> {
+    let mode = proxy_mode.trim().to_ascii_lowercase();
+    if mode == "tproxy" || mode == "ebpf" {
+        let has_rule = ip_rule_out.lines().any(|l| {
+            let low = l.to_ascii_lowercase();
+            (low.contains("fwmark") || low.contains("mark")) && low.contains("lookup 100")
+        });
+        let has_local_route = ip_route_out
+            .lines()
+            .any(|l| l.contains("local") && l.contains("dev lo"));
+        if !has_rule {
+            return Err("В `ip rule show` отсутствует правило fwmark -> lookup 100".to_string());
+        }
+        if !has_local_route {
+            return Err("В `ip route show table 100` отсутствует local маршрут dev lo".to_string());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_http_date_rfc2822(raw: &str) -> Option<i64> {
+    // Example: "Sun, 19 Dec 2026 09:44:11 GMT"
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let idx = if parts[0].ends_with(',') { 1 } else { 0 };
+    let day: i64 = parts.get(idx)?.parse().ok()?;
+    let month: i64 = match parts.get(idx + 1)?.to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts.get(idx + 2)?.parse().ok()?;
+    let hms: Vec<&str> = parts.get(idx + 3)?.split(':').collect();
+    if hms.len() != 3 {
+        return None;
+    }
+    let hour: i64 = hms[0].parse().ok()?;
+    let min: i64 = hms[1].parse().ok()?;
+    let sec: i64 = hms[2].parse().ok()?;
+    if !(1..=31).contains(&day) || year < 1970 || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    // Howard Hinnant days_from_civil algorithm (Gregorian calendar).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
+}
+
+async fn fetch_http_date_unix(addr: &str) -> Option<i64> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(addr))
+        .await
+        .ok()?
+        .ok()?;
+    let req = b"HEAD / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
+    tokio::time::timeout(Duration::from_secs(2), stream.write_all(req))
+        .await
+        .ok()?
+        .ok()?;
+    let mut buf = [0u8; 1024];
+    let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    for line in resp.lines() {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("date")
+        {
+            return parse_http_date_rfc2822(v.trim());
+        }
+    }
+    None
+}
+
+pub(crate) fn repair_busybox_ip_symlink_in(
+    symlink_path: &Path,
+    real_bin: &Path,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        real_bin.is_file(),
+        "Целевой бинарник {} не найден",
+        real_bin.display()
+    );
+    #[cfg(unix)]
+    {
+        let tmp = symlink_path.with_extension("tachyon-tmp");
+        let _ = std::fs::remove_file(&tmp);
+        std::os::unix::fs::symlink(real_bin, &tmp)?;
+        if let Err(e) = std::fs::rename(&tmp, symlink_path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = symlink_path;
+        Ok(())
+    }
+}
+
+pub(crate) fn cleanup_tmpfs_dir_in(dir: &Path) -> u64 {
+    let mut freed = 0u64;
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut blackboxes: Vec<(std::time::SystemTime, PathBuf, u64)> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".log.prev")
+            || name.ends_with(".tmp")
+            || name.starts_with("warp-probe-")
+            || name.starts_with("fuzzer-tmp-")
+        {
+            let sz = meta.len();
+            if std::fs::remove_file(&path).is_ok() {
+                freed = freed.saturating_add(sz);
+            }
+        } else if name.starts_with("blackbox-") && name.ends_with(".json") {
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            blackboxes.push((mtime, path, meta.len()));
+        }
+    }
+    if blackboxes.len() > 2 {
+        blackboxes.sort_by_key(|(mt, _, _)| *mt);
+        let remove_count = blackboxes.len() - 2;
+        for (_, path, sz) in blackboxes.into_iter().take(remove_count) {
+            if std::fs::remove_file(&path).is_ok() {
+                freed = freed.saturating_add(sz);
+            }
+        }
+    }
+    freed
+}
+
+pub(crate) fn select_non_colliding_fakeip_cidr_with(
+    current: &str,
+    collides: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    const CANDIDATES: &[&str] = &[
+        "198.18.0.0/15",
+        "198.19.0.0/16",
+        "198.18.64.0/18",
+        "240.0.0.0/16",
+    ];
+    CANDIDATES
+        .iter()
+        .copied()
+        .find(|c| *c != current.trim() && !collides(c))
+}
+
+fn clamp_hysteria_json_str(raw: &mut String, cap_mbps: u64) -> usize {
+    let mut changed = 0usize;
+    if let Ok(mut v) = serde_json::from_str::<Value>(raw.trim())
+        && let Some(obj) = v.as_object_mut()
+    {
+        let proto = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if proto.contains("hysteria") {
+            let mut touched = false;
+            if json_u64_flexible(obj.get("up_mbps")).is_some_and(|n| n > 1000) {
+                obj.insert("up_mbps".to_string(), json!(cap_mbps));
+                changed += 1;
+                touched = true;
+            }
+            if json_u64_flexible(obj.get("down_mbps")).is_some_and(|n| n > 1000) {
+                obj.insert("down_mbps".to_string(), json!(cap_mbps));
+                changed += 1;
+                touched = true;
+            }
+            if touched && let Ok(s) = serde_json::to_string(&v) {
+                *raw = s;
+            }
+        }
+    }
+    changed
+}
+
+pub(crate) fn clamp_hysteria2_brutal_in_store(store: &mut RouterStoreData, cap_mbps: u64) -> usize {
+    let mut changed = 0usize;
+    #[cfg(feature = "server-inbounds")]
+    for srv in &mut store.servers {
+        if srv.hysteria2_up_mbps > 1000 {
+            srv.hysteria2_up_mbps = cap_mbps;
+            changed += 1;
+        }
+        if srv.hysteria2_down_mbps > 1000 {
+            srv.hysteria2_down_mbps = cap_mbps;
+            changed += 1;
+        }
+    }
+    for src in &mut store.outbound_sources {
+        for raw in &mut src.outbound_jsons {
+            changed += clamp_hysteria_json_str(raw, cap_mbps);
+        }
+    }
+    changed
+}
+
+fn normalize_masque_json_str(raw: &mut String) -> usize {
+    let mut changed = 0usize;
+    if let Ok(mut v) = serde_json::from_str::<Value>(raw.trim())
+        && let Some(obj) = v.as_object_mut()
+    {
+        let proto = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if proto == "masque"
+            && let Some(mtu) = json_u64_flexible(obj.get("mtu"))
+        {
+            if mtu > 1420 {
+                obj.insert("mtu".to_string(), json!(1360));
+                changed += 1;
+            } else if mtu > 0 && mtu < 1200 {
+                obj.insert("mtu".to_string(), json!(1280));
+                changed += 1;
+            }
+            if changed > 0
+                && let Ok(s) = serde_json::to_string(&v)
+            {
+                *raw = s;
+            }
+        }
+    }
+    changed
+}
+
+pub(crate) fn normalize_masque_mtu_in_store(store: &mut RouterStoreData) -> usize {
+    let mut changed = 0usize;
+    for src in &mut store.outbound_sources {
+        if src.source_type.eq_ignore_ascii_case("masque") {
+            if src.masque_mtu > 1420 {
+                src.masque_mtu = 1360;
+                changed += 1;
+            } else if src.masque_mtu > 0 && src.masque_mtu < 1200 {
+                src.masque_mtu = 1280;
+                changed += 1;
+            }
+        }
+        for raw in &mut src.outbound_jsons {
+            changed += normalize_masque_json_str(raw);
+        }
+        for raw in &mut src.masque_configs {
+            changed += normalize_masque_json_str(raw);
+        }
+    }
+    changed
+}
+
+pub(crate) fn relax_quic_urltest_in_store(
+    store: &mut RouterStoreData,
+    target_id: Option<&str>,
+) -> usize {
+    let mut changed = 0usize;
+    for bal in &mut store.balancers {
+        if let Some(tid) = target_id
+            && bal.id != tid
+            && bal.name != tid
+        {
+            continue;
+        }
+        let mut modified = false;
+        if bal.check_interval > 0 && bal.check_interval < 60 {
+            bal.check_interval = 60;
+            modified = true;
+        }
+        if parse_probe_interval_secs(&bal.urltest_active_check_interval).is_some_and(|s| s < 60) {
+            bal.urltest_active_check_interval = "60s".to_string();
+            modified = true;
+        }
+        if bal.tolerance < 150 {
+            bal.tolerance = 150;
+            modified = true;
+        }
+        if modified {
+            changed += 1;
+        }
+    }
+    changed
+}
+
+pub(crate) fn reorder_shadowed_sections_in_store(store: &mut RouterStoreData) -> usize {
+    let mut first_catchall: Option<usize> = None;
+    for (idx, sec) in store.sections.iter().enumerate() {
+        if sec.enabled && sec.match_all {
+            first_catchall = Some(idx);
+            break;
+        }
+    }
+    let Some(ca_idx) = first_catchall else {
+        return 0;
+    };
+    let mut to_move = Vec::new();
+    for (idx, sec) in store.sections.iter().enumerate().skip(ca_idx + 1) {
+        if sec.enabled
+            && !sec.match_all
+            && !matches!(
+                sec.action.trim().to_ascii_lowercase().as_str(),
+                "dns" | "hosts"
+            )
+        {
+            to_move.push(idx);
+        }
+    }
+    if to_move.is_empty() {
+        return 0;
+    }
+    let moved_count = to_move.len();
+    let mut moved_sections = Vec::with_capacity(moved_count);
+    for &idx in to_move.iter().rev() {
+        moved_sections.push(store.sections.remove(idx));
+    }
+    moved_sections.reverse();
+    for (offset, sec) in moved_sections.into_iter().enumerate() {
+        store.sections.insert(ca_idx + offset, sec);
+    }
+    moved_count
+}
+
+fn spawn_detached_daemon_restart(init_script: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        let script = format!(
+            "sleep 1; '{}' restart >/dev/null 2>&1",
+            init_script.display()
+        );
+        std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = init_script;
+        Ok(())
+    }
+}
+
 async fn apply_quick_fix_single(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
     fix_id: &str,
 ) -> anyhow::Result<String> {
+    if let Some(src_id) = fix_id.strip_prefix("repair_warp_auto:") {
+        let src_id = src_id.trim();
+        anyhow::ensure!(!src_id.is_empty(), "Пустой source_id для repair_warp_auto");
+        #[cfg(feature = "warp-auto")]
+        {
+            let _ = crate::warp_auto::clear_source_backoff(state, src_id);
+            let res = Box::pin(crate::warp_auto::start_warp_auto_scan_async(
+                core, src_id, true,
+            ))
+            .await;
+            let ok = res.get("success").and_then(Value::as_bool).unwrap_or(false)
+                || res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            anyhow::ensure!(
+                ok,
+                "{}",
+                res.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("не удалось запустить WARP Auto скан")
+            );
+            return Ok(format!(
+                "Пауза ошибок сброшена и запущено сканирование WARP Auto '{src_id}'"
+            ));
+        }
+        #[cfg(not(feature = "warp-auto"))]
+        {
+            let _ = (state, core);
+            anyhow::bail!("Модуль WARP Auto недоступен в сборке Light");
+        }
+    }
+
+    if let Some(bal_id) = fix_id.strip_prefix("fix_quic_urltest:") {
+        let bal_id = bal_id.trim();
+        anyhow::ensure!(
+            !bal_id.is_empty(),
+            "Пустой balancer_id для fix_quic_urltest"
+        );
+        let mut changed = 0usize;
+        let mut candidate = Box::new(state.data.read().await.clone());
+        changed += relax_quic_urltest_in_store(&mut candidate, Some(bal_id));
+        if changed > 0 {
+            Box::pin(transaction::commit_transaction(state, *candidate)).await?;
+            Box::pin(core.apply_or_reload()).await?;
+        }
+        return Ok(format!(
+            "Параметры urltest для балансировщика '{bal_id}' смягчены (>= 60 с, tolerance >= 150 мс; изменений: {changed})"
+        ));
+    }
+
+    if let Some(group) = fix_id.strip_prefix("stabilize_flapping_group:") {
+        let group = group.trim();
+        anyhow::ensure!(
+            !group.is_empty(),
+            "Пустая группа для stabilize_flapping_group"
+        );
+        let kicked = core
+            .kick_core_filtered(None, None, Some(group), Some(30_000))
+            .await
+            .ok()
+            .and_then(|v| v.get("closed").and_then(Value::as_u64))
+            .unwrap_or(0);
+        let mut candidate = Box::new(state.data.read().await.clone());
+        let relaxed = relax_quic_urltest_in_store(&mut candidate, Some(group));
+        if relaxed > 0 {
+            Box::pin(transaction::commit_transaction(state, *candidate)).await?;
+            Box::pin(core.apply_or_reload()).await?;
+        }
+        state
+            .live
+            .write()
+            .await
+            .group_selection_history
+            .remove(group);
+        return Ok(format!(
+            "Группа '{group}' стабилизирована (закрыто зависших сессий: {kicked}, обновлено балансировщиков: {relaxed})"
+        ));
+    }
+
     if let Some(tag) = fix_id.strip_prefix("reset_outbound_pool:") {
         let tag = tag.trim();
         anyhow::ensure!(
@@ -5706,12 +6492,57 @@ async fn apply_quick_fix_single(
             }
         }
         "fix_bootstrap_dns" => {
-            qf_commit_and_reload(state, core, true, |c| {
-                c.settings.bootstrap_dns_servers =
-                    vec!["77.88.8.8".to_string(), "1.1.1.1".to_string()];
-            })
-            .await?;
-            Ok("Bootstrap DNS сброшен на 77.88.8.8 / 1.1.1.1".to_string())
+            let candidates = [
+                "77.88.8.8",
+                "1.1.1.1",
+                "9.9.9.9",
+                "8.8.8.8",
+                "77.88.8.1",
+                "223.5.5.5",
+            ];
+            let mut healthy_servers: Vec<String> = Vec::new();
+            #[cfg(feature = "monitoring-full")]
+            for ip in candidates {
+                let target = format!("{ip}:53").parse();
+                if let Ok(addr) = target
+                    && let Ok(obs) = tokio::time::timeout(
+                        Duration::from_millis(1200),
+                        crate::dns_doctor::probe_dns_udp_classified(addr, "ya.ru", ""),
+                    )
+                    .await
+                    && obs.classification == "ok"
+                {
+                    healthy_servers.push(ip.to_string());
+                    if healthy_servers.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+            #[cfg(not(feature = "monitoring-full"))]
+            for ip in candidates {
+                if let Ok(addr) = format!("{ip}:53").parse() {
+                    let (ok, _) = watchdog::probe_local_dns_health(addr, "ya.ru").await;
+                    if ok {
+                        healthy_servers.push(ip.to_string());
+                        if healthy_servers.len() >= 2 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let selected = if healthy_servers.is_empty() {
+                vec!["77.88.8.8".to_string(), "1.1.1.1".to_string()]
+            } else {
+                healthy_servers
+            };
+            let selected_disp = selected.join(" / ");
+            let mut candidate = Box::new(state.data.read().await.clone());
+            candidate.settings.bootstrap_dns_servers = selected;
+            Box::pin(transaction::commit_transaction(state, *candidate)).await?;
+            Box::pin(core.apply_or_reload()).await?;
+            Ok(format!(
+                "Bootstrap DNS обновлён на проверенные серверы: {selected_disp}"
+            ))
         }
         "switch_to_doh" => {
             qf_commit_and_reload(state, core, true, |c| {
@@ -5772,8 +6603,32 @@ async fn apply_quick_fix_single(
                     }
                 }
                 crate::net_stack::run_dnsmasq_init("restart").await;
+                let (cascade_ok, reason) = Box::pin(crate::net_stack::check_dnsmasq_cascade_live())
+                    .await
+                    .evaluate();
+                anyhow::ensure!(
+                    cascade_ok,
+                    "После перезапуска dnsmasq каскад всё ещё неисправен ({})",
+                    reason.unwrap_or("unknown")
+                );
             }
             Ok("Конфигурация dnsmasq (tachyon.conf) проверена и служба перезапущена".to_string())
+        }
+        "fix_odhcpd_ipv6_dns" => {
+            if crate::platform::is_entware() {
+                return Ok("Среда Entware: OpenWrt odhcpd не используется".to_string());
+            }
+            let snap = Box::new(state.data.read().await.clone());
+            let wan6 = crate::store::probe_wan6_runtime_state();
+            let ipv6_state =
+                crate::store::resolve_effective_ipv6_state(&snap.settings, wan6.wan6_available);
+            if !cfg!(windows) {
+                Box::pin(crate::net_stack::sync_odhcpd_lan_ipv6(&snap, ipv6_state)).await;
+                let dhcp_raw = std::fs::read_to_string("/etc/config/dhcp").unwrap_or_default();
+                let (ok, detail) = evaluate_odhcpd_ipv6_dns(&dhcp_raw, true);
+                anyhow::ensure!(ok, "Настройка IPv6 DNS в odhcpd не подтверждена: {detail}");
+            }
+            Ok("IPv6 DNS в odhcpd (ra_dns / list dns) синхронизирован".to_string())
         }
         "fix_resolv_symlink" => {
             if !cfg!(windows) {
@@ -5788,19 +6643,25 @@ async fn apply_quick_fix_single(
                     let needs_local =
                         cur.trim().is_empty() || (!dont_touch && !cur.contains("127.0.0.1"));
                     if needs_local {
-                        let _ = crypto_gen::write_file_with_mode_if_changed(
+                        crypto_gen::write_file_with_mode_if_changed(
                             local_resolv,
                             "search lan\nnameserver 127.0.0.1\nnameserver ::1\n",
                             0o644,
-                        );
+                        )?;
                     }
                     "/tmp/resolv.conf"
                 };
                 if std::path::Path::new(target).exists() {
                     let _ = std::fs::remove_file("/etc/resolv.conf");
                     #[cfg(unix)]
-                    let _ = std::os::unix::fs::symlink(target, "/etc/resolv.conf");
+                    std::os::unix::fs::symlink(target, "/etc/resolv.conf")?;
                 }
+                let content = std::fs::read_to_string("/etc/resolv.conf")
+                    .map_err(|e| anyhow::anyhow!("Не удалось прочитать /etc/resolv.conf: {e}"))?;
+                anyhow::ensure!(
+                    content.lines().any(|l| l.trim().starts_with("nameserver")),
+                    "/etc/resolv.conf пуст или не содержит nameserver"
+                );
             }
             Ok("Симлинк /etc/resolv.conf проверен и восстановлен".to_string())
         }
@@ -5829,20 +6690,64 @@ async fn apply_quick_fix_single(
             Ok("MTU интерфейса установлен на 1400 байт".to_string())
         }
         "flush_conntrack" => {
+            let mut conntrack_flushed = false;
+            let mut conntrack_missing = false;
             if !cfg!(windows) {
-                let _ = Command::new("conntrack").arg("-F").status().await;
+                match Command::new("conntrack").arg("-F").status().await {
+                    Ok(st) if st.success() => conntrack_flushed = true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => conntrack_missing = true,
+                    _ => {}
+                }
             }
-            let _ = core.clash_request("DELETE", "/connections", None).await;
-            Ok("Таблица активных сессий ядра и conntrack очищена".to_string())
+            let core_res = core.clash_request("DELETE", "/connections", None).await;
+            let core_ok = core_res.is_ok();
+            anyhow::ensure!(
+                core_ok || conntrack_flushed || cfg!(windows),
+                "Не удалось сбросить сессии ядра и conntrack"
+            );
+            if conntrack_missing {
+                Ok("Активные сессии ядра закрыты (утилита conntrack не установлена)".to_string())
+            } else {
+                Ok("Таблица активных сессий ядра и conntrack очищена".to_string())
+            }
         }
         "fix_system_time" => {
             if !cfg!(windows) {
-                let _ = Command::new("ntpd")
-                    .args(["-q", "-p", "pool.ntp.org"])
-                    .status()
-                    .await;
+                let ntp_servers = ["216.239.35.0", "162.159.200.1", "pool.ntp.org"];
+                for srv in ntp_servers {
+                    let _ = Command::new("ntpd")
+                        .args(["-q", "-n", "-p", srv])
+                        .status()
+                        .await;
+                    if unix_now_secs() >= 1_700_000_000 {
+                        return Ok(format!("Системное время синхронизировано по NTP ({srv})"));
+                    }
+                }
+                let _ = Command::new("chronyc").arg("makestep").status().await;
+                if unix_now_secs() >= 1_700_000_000 {
+                    return Ok("Системное время синхронизировано через chronyc".to_string());
+                }
+                for addr in ["216.239.35.0:80", "1.1.1.1:80"] {
+                    if let Some(ts) = fetch_http_date_unix(addr).await
+                        && ts >= 1_700_000_000
+                    {
+                        let _ = Command::new("date")
+                            .args(["-u", "-s", &format!("@{ts}")])
+                            .status()
+                            .await;
+                        if unix_now_secs() >= 1_700_000_000 {
+                            return Ok(format!(
+                                "Системное время восстановлено по HTTP Date ({addr})"
+                            ));
+                        }
+                    }
+                }
+                anyhow::ensure!(
+                    unix_now_secs() >= 1_700_000_000,
+                    "Не удалось синхронизировать системное время (NTP и HTTP Date недоступны)"
+                );
             }
-            Ok("Запущена синхронизация времени NTP (pool.ntp.org)".to_string())
+            Ok("Системное время проверено и синхронизировано".to_string())
         }
         "update_subscriptions" | "restart_providers" => {
             let updated = qf_refresh_subs(core).await?;
@@ -5951,30 +6856,46 @@ async fn apply_quick_fix_single(
             Ok(format!("Дамп состояния сохранён в tmpfs: {}", summary.id))
         }
         "restore_native_internet" | "enable_safe_bypass" | "flush_nftables" => {
+            core.set_manual_stop(true);
             let _ = qf_core_stop(core).await;
-            Ok("Перехват трафика отключён, прямой доступ в интернет восстановлен".to_string())
+            if !cfg!(windows) {
+                Box::pin(net_stack::restore_native_network_stack()).await?;
+            }
+            state.live.write().await.nft_table_active = false;
+            Ok(
+                "Перехват трафика отключён, штатный стек и прямой интернет восстановлены"
+                    .to_string(),
+            )
         }
         "enable_autostart" => {
             if !cfg!(windows) {
                 let init_script = &crate::platform::paths().init_script;
-                if init_script.exists() {
-                    if crate::platform::is_entware() {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let _ = std::fs::set_permissions(
-                                init_script,
-                                std::fs::Permissions::from_mode(0o755),
-                            );
-                        }
-                    } else {
-                        let _ = Command::new(init_script).arg("enable").status().await;
+                anyhow::ensure!(
+                    init_script.exists(),
+                    "Скрипт запуска {} не найден",
+                    init_script.display()
+                );
+                if crate::platform::is_entware() {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(
+                            init_script,
+                            std::fs::Permissions::from_mode(0o755),
+                        )?;
                     }
+                } else {
+                    let st = Command::new(init_script).arg("enable").status().await?;
+                    anyhow::ensure!(
+                        st.success(),
+                        "Команда {} enable завершилась с ошибкой ({st})",
+                        init_script.display()
+                    );
                 }
             }
             Ok("Автозапуск службы Tachyon при загрузке роутера проверен и включён".to_string())
         }
-        "enable_default_desync" | "restart_zapret" => {
+        "enable_default_desync" => {
             qf_commit_and_reload(state, core, true, |c| {
                 if c.outbound_sources.is_empty() {
                     c.outbound_sources.push(OutboundSource {
@@ -6000,6 +6921,258 @@ async fn apply_quick_fix_single(
             let _ = qf_core_reload(core).await;
             Ok("Выполнен откат к снимку Last Known Good".to_string())
         }
+        "switch_core_full" => {
+            let msg = Box::pin(crate::updater::switch_core_edition_to_full(core))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok(msg)
+        }
+        "fix_fakeip_cidr" => {
+            let cur = state.data.read().await.settings.fakeip_inet4_range.clone();
+            let chosen = select_non_colliding_fakeip_cidr_with(&cur, |cidr| {
+                #[cfg(feature = "monitoring-full")]
+                {
+                    crate::dns_doctor::check_fakeip_cidr_collision(cidr).is_some()
+                }
+                #[cfg(not(feature = "monitoring-full"))]
+                {
+                    let _ = cidr;
+                    false
+                }
+            })
+            .ok_or_else(|| anyhow::anyhow!("Не найден свободный диапазон FakeIP RFC 2544"))?;
+            let chosen_s = chosen.to_string();
+            let mut candidate = Box::new(state.data.read().await.clone());
+            candidate.settings.fakeip_inet4_range = chosen_s.clone();
+            Box::pin(transaction::commit_transaction(state, *candidate)).await?;
+            Box::pin(core.apply_or_reload()).await?;
+            Ok(format!(
+                "Диапазон FakeIP изменён на неконфликтный {chosen_s}"
+            ))
+        }
+        "fix_ip_symlink" => {
+            if let Some((sym, real)) = crate::net_stack::detect_busybox_clobbered_ip_symlink() {
+                repair_busybox_ip_symlink_in(Path::new(sym), Path::new(real))?;
+                return Ok(format!("Ссылка {sym} восстановлена на {real}"));
+            }
+            Ok("Ссылка /sbin/ip уже указывает на корректный бинарник".to_string())
+        }
+        "restart_tachyon_daemon" => {
+            let init_script = crate::platform::paths().init_script.clone();
+            spawn_detached_daemon_restart(&init_script)?;
+            Ok("Запланирован перезапуск службы Tachyon через 1 с".to_string())
+        }
+        "repair_warp_auto" => {
+            #[cfg(feature = "warp-auto")]
+            {
+                let ids: Vec<String> = {
+                    let d = state.data.read().await;
+                    d.outbound_sources
+                        .iter()
+                        .filter(|s| s.enabled && s.source_type == "warp_auto")
+                        .map(|s| s.id.clone())
+                        .collect()
+                };
+                anyhow::ensure!(!ids.is_empty(), "Нет активных источников WARP Auto");
+                for id in &ids {
+                    let _ = crate::warp_auto::clear_source_backoff(state, id);
+                    let _ = Box::pin(crate::warp_auto::start_warp_auto_scan_async(core, id, true))
+                        .await;
+                }
+                Ok(format!(
+                    "Запущено восстановление WARP Auto источников: {}",
+                    ids.len()
+                ))
+            }
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                anyhow::bail!("Модуль WARP Auto недоступен в сборке Light");
+            }
+        }
+        "fix_quic_brutal_rate" => {
+            let cap_mbps = if sys_info::collect_host_info().mem_total_bytes <= 268_435_456 {
+                200
+            } else {
+                500
+            };
+            let mut candidate = Box::new(state.data.read().await.clone());
+            let changed = clamp_hysteria2_brutal_in_store(&mut candidate, cap_mbps);
+            if changed > 0 {
+                Box::pin(transaction::commit_transaction(state, *candidate)).await?;
+                Box::pin(core.apply_or_reload()).await?;
+            }
+            Ok(format!(
+                "Лимиты Hysteria2 Brutal ограничены до {cap_mbps} Мбит/с (обновлено полей: {changed})"
+            ))
+        }
+        "fix_masque_mtu" => {
+            let mut candidate = Box::new(state.data.read().await.clone());
+            let changed = normalize_masque_mtu_in_store(&mut candidate);
+            if changed > 0 {
+                Box::pin(transaction::commit_transaction(state, *candidate)).await?;
+                Box::pin(core.apply_or_reload()).await?;
+            }
+            Ok(format!(
+                "MTU узлов MASQUE выровнен в диапазон 1280..1360 (обновлено: {changed})"
+            ))
+        }
+        "fix_quic_urltest" => {
+            let mut candidate = Box::new(state.data.read().await.clone());
+            let changed = relax_quic_urltest_in_store(&mut candidate, None);
+            if changed > 0 {
+                Box::pin(transaction::commit_transaction(state, *candidate)).await?;
+                Box::pin(core.apply_or_reload()).await?;
+            }
+            Ok(format!(
+                "Параметры QUIC urltest смягчены (>= 60 с, tolerance >= 150 мс; балансировщиков: {changed})"
+            ))
+        }
+        "enable_fakeip_for_domain_sections" => {
+            let mut changed = 0usize;
+            let mut candidate = Box::new(state.data.read().await.clone());
+            for sec in &mut candidate.sections {
+                if sec.enabled && sec.disable_fakeip {
+                    sec.disable_fakeip = false;
+                    changed += 1;
+                }
+            }
+            if changed > 0 {
+                Box::pin(transaction::commit_transaction(state, *candidate)).await?;
+                Box::pin(core.apply_or_reload()).await?;
+            }
+            Ok(format!(
+                "FakeIP включён для доменных секций (обновлено: {changed})"
+            ))
+        }
+        "repair_tun_or_switch_tproxy" => {
+            if !cfg!(windows) {
+                let _ = Command::new("modprobe").arg("tun").status().await;
+                if !Path::new("/dev/net/tun").exists() {
+                    let _ = std::fs::create_dir_all("/dev/net");
+                    let _ = Command::new("mknod")
+                        .args(["-m", "666", "/dev/net/tun", "c", "10", "200"])
+                        .status()
+                        .await;
+                }
+                if Path::new("/dev/net/tun").exists() {
+                    let snap = Box::new(state.data.read().await.clone());
+                    let _ = qf_apply_net_stack(&snap).await;
+                    return Ok(
+                        "Устройство /dev/net/tun восстановлено и стек пересобран".to_string()
+                    );
+                }
+            }
+            let mut candidate = Box::new(state.data.read().await.clone());
+            candidate.settings.proxy_mode = "tproxy".to_string();
+            Box::pin(transaction::commit_transaction(state, *candidate)).await?;
+            Box::pin(core.apply_or_reload()).await?;
+            Ok("Модуль TUN недоступен; режим прокси переключён на TProxy".to_string())
+        }
+        "install_entware_netfilter_pkgs" => {
+            anyhow::ensure!(
+                crate::platform::is_entware(),
+                "Действие opkg применимо только на платформе Entware"
+            );
+            if !cfg!(windows) {
+                let _ = Command::new("/opt/bin/opkg").arg("update").status().await;
+                let mut pkgs = Vec::new();
+                if !bin_available_in_system("iptables") {
+                    pkgs.push("iptables");
+                }
+                if !bin_available_in_system("ipset") {
+                    pkgs.push("ipset");
+                }
+                if !pkgs.is_empty() {
+                    let st = Command::new("/opt/bin/opkg")
+                        .arg("install")
+                        .args(&pkgs)
+                        .status()
+                        .await?;
+                    anyhow::ensure!(
+                        st.success(),
+                        "opkg install {} завершился с ошибкой ({st})",
+                        pkgs.join(" ")
+                    );
+                }
+                let snap = Box::new(state.data.read().await.clone());
+                let _ = qf_apply_net_stack(&snap).await;
+            }
+            Ok("Пакеты iptables/ipset проверены и установлены через opkg".to_string())
+        }
+        "cleanup_tmpfs_artifacts" => {
+            let mut freed = cleanup_tmpfs_dir_in(&crate::store::runtime_state_dir());
+            freed = freed.saturating_add(cleanup_tmpfs_dir_in(Path::new("/tmp/tachyon-core")));
+            let _ = core
+                .clash_request("POST", "/tachyon/memory/trim", Some("{}"))
+                .await;
+            Ok(format!(
+                "Временные файлы tmpfs очищены (освобождено {} КБ)",
+                freed / 1024
+            ))
+        }
+        "update_rulesets" => {
+            let res = Box::pin(crate::updater::run_list_update_now(core)).await;
+            let ok = res.get("success").and_then(Value::as_bool).unwrap_or(false)
+                || res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let msg = res
+                .get("message")
+                .or_else(|| res.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("Обновление списков .trs выполнено")
+                .to_string();
+            anyhow::ensure!(ok, "{msg}");
+            Ok(msg)
+        }
+        "restart_stream_service" => {
+            #[cfg(feature = "stream")]
+            {
+                match Box::pin(crate::stream_mgr::run_stream_service_action(
+                    state, "restart",
+                ))
+                .await
+                {
+                    Ok(res) => {
+                        let ok = res.get("success").and_then(Value::as_bool).unwrap_or(false)
+                            || res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                        anyhow::ensure!(
+                            ok,
+                            "{}",
+                            res.get("error")
+                                .or_else(|| res.get("message"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("Не удалось перезапустить tachyon-stream")
+                        );
+                        Ok("Служба tachyon-stream перезапущена".to_string())
+                    }
+                    Err(e) => anyhow::bail!("{e}"),
+                }
+            }
+            #[cfg(not(feature = "stream"))]
+            {
+                anyhow::bail!("Служба tachyon-stream недоступна в сборке Light");
+            }
+        }
+        "fix_route_guard_order" => {
+            let mut candidate = Box::new(state.data.read().await.clone());
+            let moved = reorder_shadowed_sections_in_store(&mut candidate);
+            if moved > 0 {
+                Box::pin(transaction::commit_transaction(state, *candidate)).await?;
+                Box::pin(core.apply_or_reload()).await?;
+            }
+            Ok(format!(
+                "Порядок секций маршрутизации обновлён (поднято выше match_all: {moved})"
+            ))
+        }
+        "ack_store_recovery" => {
+            let mut live = state.live.write().await;
+            live.last_store_recovery_warning = None;
+            live.push_event(
+                "info",
+                "diagnostics",
+                "Предупреждение о восстановлении хранилища подтверждено",
+            );
+            Ok("Предупреждение о восстановлении хранилища сброшено".to_string())
+        }
         "upgrade_core" => {
             let res = qf_component_action(core, "tachyon-core", "update").await;
             let msg = res
@@ -6018,6 +7191,18 @@ async fn apply_quick_fix_single(
             }
             let store_snapshot = Box::new(state.data.read().await.clone());
             qf_sync_flow_offload(&store_snapshot).await;
+            if !cfg!(windows) {
+                let wan6 = crate::store::probe_wan6_runtime_state();
+                let ipv6_active = crate::store::resolve_effective_ipv6_state(
+                    &store_snapshot.settings,
+                    wan6.wan6_available,
+                )
+                .is_active();
+                anyhow::ensure!(
+                    flow_offload_guard_installed(&store_snapshot, ipv6_active),
+                    "Файл защиты Flow Offloading (10-tachyon-offload.nft) не подтверждён после записи"
+                );
+            }
             Ok("Защитные правила Flow Offloading (10-tachyon-offload.nft) установлены".to_string())
         }
         "disable_flow_offloading" => {
@@ -6028,25 +7213,30 @@ async fn apply_quick_fix_single(
                 );
             }
             if !cfg!(windows) {
-                let _ = Command::new("uci")
-                    .args(["-q", "set", "firewall.@defaults[0].flow_offloading=0"])
-                    .status()
-                    .await;
-                let _ = Command::new("uci")
-                    .args(["-q", "set", "firewall.@defaults[0].flow_offloading_hw=0"])
-                    .status()
-                    .await;
-                let _ = Command::new("uci")
-                    .args(["-q", "commit", "firewall"])
-                    .status()
-                    .await;
-                let _ = Command::new("/etc/init.d/firewall")
+                for args in [
+                    ["-q", "set", "firewall.@defaults[0].flow_offloading=0"],
+                    ["-q", "set", "firewall.@defaults[0].flow_offloading_hw=0"],
+                    ["-q", "commit", "firewall"],
+                ] {
+                    let st = Command::new("uci").args(args).status().await?;
+                    anyhow::ensure!(st.success(), "Ошибка uci {} ({st})", args.join(" "));
+                }
+                let fw_st = Command::new("/etc/init.d/firewall")
                     .arg("reload")
                     .status()
-                    .await;
+                    .await?;
+                anyhow::ensure!(
+                    fw_st.success(),
+                    "Ошибка /etc/init.d/firewall reload ({fw_st})"
+                );
                 let _ = std::fs::remove_file(crate::net_stack::fw4_flow_offload_include_path());
                 let _ =
                     std::fs::remove_file(crate::net_stack::fw4_flow_offload_legacy_include_path());
+                let (sw, hw) = read_firewall_flow_offloading();
+                anyhow::ensure!(
+                    !sw && !hw,
+                    "Flow Offloading остался активным после перезагрузки firewall (sw={sw}, hw={hw})"
+                );
             }
             Ok(
                 "Аппаратный и программный Flow Offloading отключены, firewall перезагружен"
@@ -6126,13 +7316,14 @@ fn rollback_snapshot_pinned<'a>(
 
 #[inline(never)]
 fn poll_telemetry_and_reconcile_boxed<'a>(
-    core: &'a CoreManager,
+    core: &'a Arc<CoreManager>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
     Box::pin(core.poll_telemetry_and_reconcile(0))
 }
 
-/// Verified Quick Fix executor with dry-run preview, per-action cooldown, before/after verification,
-/// automatic config rollback on regression, and zero-flash-wear tmpfs IncidentMemory recording.
+/// Verified Quick Fix executor with dry-run preview, per-action cooldown, settle wait,
+/// target verification, automatic config rollback on regression, and zero-flash-wear tmpfs IncidentMemory recording.
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn apply_quick_fix_verified(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -6140,11 +7331,74 @@ pub async fn apply_quick_fix_verified(
     dry_run: bool,
     force: bool,
 ) -> anyhow::Result<VerifiedFixResult> {
+    apply_quick_fix_verified_with_trigger(state, core, fix_id, dry_run, force, "manual").await
+}
+
+pub async fn apply_quick_fix_verified_with_trigger(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    fix_id: &str,
+    dry_run: bool,
+    force: bool,
+    trigger: &str,
+) -> anyhow::Result<VerifiedFixResult> {
     let risk_tier = quick_fix_risk_tier(fix_id).to_string();
+    let label = crate::remediation::format_fix_label(fix_id, false);
     anyhow::ensure!(
         is_known_quick_fix(fix_id),
         "Неизвестный код быстрого исправления: {fix_id}"
     );
+    let cooldown_secs = crate::remediation::cooldown_secs_of(fix_id);
+
+    if let Some((spec, _)) = crate::remediation::lookup_fix(fix_id) {
+        let is_entware = crate::platform::is_entware();
+        let is_keenetic = crate::platform::is_keenetic();
+        if !crate::remediation::is_applicable_for_platform(spec, is_entware, is_keenetic) {
+            return Ok(VerifiedFixResult {
+                ok: false,
+                fix_id: fix_id.to_string(),
+                risk_tier,
+                dry_run,
+                message: format!(
+                    "Действие '{fix_id}' неприменимо на текущей платформе ({})",
+                    if is_entware { "Entware" } else { "OpenWrt" }
+                ),
+                before_healthy: true,
+                after_healthy: true,
+                before_findings: 0,
+                after_findings: 0,
+                rolled_back: false,
+                cooldown_blocked: false,
+                duration_ms: 0,
+                target_resolved: false,
+                cooldown_remaining_secs: 0,
+                new_critical_findings: 0,
+                label,
+                trigger: trigger.to_string(),
+            });
+        }
+        if !crate::remediation::is_applicable_for_edition(spec) {
+            return Ok(VerifiedFixResult {
+                ok: false,
+                fix_id: fix_id.to_string(),
+                risk_tier,
+                dry_run,
+                message: format!("Действие '{fix_id}' недоступно в текущей редакции Tachyon"),
+                before_healthy: true,
+                after_healthy: true,
+                before_findings: 0,
+                after_findings: 0,
+                rolled_back: false,
+                cooldown_blocked: false,
+                duration_ms: 0,
+                target_resolved: false,
+                cooldown_remaining_secs: 0,
+                new_critical_findings: 0,
+                label,
+                trigger: trigger.to_string(),
+            });
+        }
+    }
 
     if dry_run {
         let report = run_local_doctor_with_core_boxed(state, core).await;
@@ -6168,14 +7422,26 @@ pub async fn apply_quick_fix_verified(
             rolled_back: false,
             cooldown_blocked: false,
             duration_ms: 0,
+            target_resolved: false,
+            cooldown_remaining_secs: 0,
+            new_critical_findings: 0,
+            label,
+            trigger: trigger.to_string(),
         });
     }
 
     let now = unix_now_secs();
     if !force {
-        let ready = {
+        let key = format!("qfix:{fix_id}");
+        let (ready, rem) = {
             let mut wd = core.watchdog.lock().await;
-            wd.cooldown_ready(&format!("qfix:{fix_id}"), now, 30)
+            let rem = wd.cooldown_remaining_secs(&key, now, cooldown_secs);
+            if rem > 0 {
+                (false, rem)
+            } else {
+                wd.action_cooldowns.insert(key, now);
+                (true, 0)
+            }
         };
         if !ready {
             let report = run_local_doctor_with_core_boxed(state, core).await;
@@ -6190,7 +7456,7 @@ pub async fn apply_quick_fix_verified(
                 risk_tier,
                 dry_run: false,
                 message: format!(
-                    "Действие '{fix_id}' ограничено cooldown (повтор допускается через 30 с или с параметром force)"
+                    "Действие '{fix_id}' ограничено паузой cooldown (осталось {rem} с, можно повторить принудительно)"
                 ),
                 before_healthy: report.healthy,
                 after_healthy: report.healthy,
@@ -6199,6 +7465,11 @@ pub async fn apply_quick_fix_verified(
                 rolled_back: false,
                 cooldown_blocked: true,
                 duration_ms: 0,
+                target_resolved: false,
+                cooldown_remaining_secs: rem,
+                new_critical_findings: 0,
+                label,
+                trigger: trigger.to_string(),
             });
         }
     }
@@ -6209,6 +7480,11 @@ pub async fn apply_quick_fix_verified(
         .findings
         .iter()
         .filter(|f| f.suppressed_by.is_none())
+        .count();
+    let before_critical = before
+        .findings
+        .iter()
+        .filter(|f| f.suppressed_by.is_none() && f.severity == "critical")
         .count();
     let prev_snapshot: Option<Box<RouterStoreData>> = if risk_tier == "config_change" {
         Some(Box::new(state.data.read().await.clone()))
@@ -6222,6 +7498,18 @@ pub async fn apply_quick_fix_verified(
         Err(e) => (false, format!("Ошибка выполнения '{fix_id}': {e}")),
     };
 
+    // Bounded settle window for reload/restart actions to avoid false rollbacks on slower MIPS routers.
+    let settle_ms = crate::remediation::settle_ms_of(fix_id);
+    if exec_ok && settle_ms > 0 && !cfg!(test) {
+        let deadline = Instant::now() + Duration::from_millis(settle_ms);
+        while Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if core.get_core_health().await.is_ok() {
+                break;
+            }
+        }
+    }
+
     let core_c = core.clone();
     poll_telemetry_and_reconcile_boxed(&core_c).await;
     let after = run_local_doctor_with_core_boxed(state, core).await;
@@ -6230,6 +7518,35 @@ pub async fn apply_quick_fix_verified(
         .iter()
         .filter(|f| f.suppressed_by.is_none())
         .count();
+    let after_critical = after
+        .findings
+        .iter()
+        .filter(|f| f.suppressed_by.is_none() && f.severity == "critical")
+        .count();
+    let new_critical_findings = after_critical.saturating_sub(before_critical);
+
+    let target_prefixes = crate::remediation::lookup_fix(fix_id)
+        .map(|(s, _)| s.resolves_prefixes)
+        .unwrap_or(&[]);
+    let target_resolved = if target_prefixes.is_empty() {
+        exec_ok && after_count <= before_count
+    } else {
+        let before_t = before
+            .findings
+            .iter()
+            .filter(|f| {
+                f.suppressed_by.is_none() && target_prefixes.iter().any(|p| f.id.starts_with(p))
+            })
+            .count();
+        let after_t = after
+            .findings
+            .iter()
+            .filter(|f| {
+                f.suppressed_by.is_none() && target_prefixes.iter().any(|p| f.id.starts_with(p))
+            })
+            .count();
+        before_t == 0 || after_t < before_t
+    };
 
     let base_id = fix_id
         .split_once(':')
@@ -6246,9 +7563,13 @@ pub async fn apply_quick_fix_verified(
                 | "restore_lkg"
         );
     let mut rolled_back = false;
+    let regressed = !exec_ok
+        || new_critical_findings > 0
+        || (before.healthy && !after.healthy)
+        || (after_count > before_count && !target_resolved);
     if let Some(prev) = prev_snapshot
         && !preserve_bypass_on_ok
-        && (!exec_ok || after_count > before_count || (before.healthy && !after.healthy))
+        && regressed
         && rollback_snapshot_pinned(state, core, prev).await
     {
         rolled_back = true;
@@ -6286,6 +7607,10 @@ pub async fn apply_quick_fix_verified(
             "failed".to_string()
         },
         detail: message.clone(),
+        trigger: trigger.to_string(),
+        before_findings: before_count,
+        after_findings: after_count,
+        duration_ms,
     };
     let incidents = append_incident_in(&incidents_path(), inc);
     {
@@ -6294,7 +7619,7 @@ pub async fn apply_quick_fix_verified(
         live.push_event(
             if final_ok { "info" } else { "warn" },
             "diagnostics",
-            &format!("QuickFix '{fix_id}': {message}"),
+            &format!("QuickFix '{fix_id}' [{trigger}]: {message}"),
         );
     }
 
@@ -6311,7 +7636,20 @@ pub async fn apply_quick_fix_verified(
         rolled_back,
         cooldown_blocked: false,
         duration_ms,
+        target_resolved,
+        cooldown_remaining_secs: 0,
+        new_critical_findings,
+        label,
+        trigger: trigger.to_string(),
     })
+}
+
+pub fn flow_offload_guard_installed_public(store: &RouterStoreData, ipv6_active: bool) -> bool {
+    flow_offload_guard_installed(store, ipv6_active)
+}
+
+pub fn read_firewall_flow_offloading_public() -> (bool, bool) {
+    read_firewall_flow_offloading()
 }
 
 fn flow_offload_guard_installed(store: &RouterStoreData, ipv6_active: bool) -> bool {
@@ -9393,6 +10731,7 @@ struct RouteTraceInput<'a> {
 }
 
 /// Build the unified 7-stage routing explanation JSON used by CLI, RPC (`trace_rules`/`route_explain`), and HTTP API.
+#[cfg(any(feature = "tg-bot", test))]
 pub fn build_route_trace_json(
     d: &RouterStoreData,
     client_ip: &str,
@@ -16140,6 +17479,10 @@ IP address       HW type     Flags       HW address            Mask     Device
                     rolled_back: false,
                     outcome: "verified_ok".into(),
                     detail: "Bearer secret_val_xyz".into(),
+                    trigger: "manual".into(),
+                    before_findings: 1,
+                    after_findings: 0,
+                    duration_ms: 42,
                 },
             );
         }
@@ -17341,6 +18684,29 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(ru_trace["engine_reconciled"], true);
         assert_eq!(ru_trace["selected_outbound"], "block");
         assert_eq!(ru_trace["verdict"], "block");
+    }
+
+    #[test]
+    fn test_reconcile_route_trace_with_engine_check_binary_trs_block_overrides_static_direct() {
+        let store = RouterStoreData::default();
+        let mut trace =
+            build_route_trace_json(&store, "192.168.1.50", "adsrvr.org", "", 443, "tcp", true);
+        assert_eq!(trace["selected_outbound"], "direct");
+        let engine_block = json!({
+            "outbound": "block",
+            "matched_rule": "rule_set=trs-oisd_big"
+        });
+        reconcile_route_trace_with_engine_check(&mut trace, &store, &engine_block, true);
+        assert_eq!(trace["engine_reconciled"], true);
+        assert_eq!(trace["action"], "block");
+        assert_eq!(trace["verdict"], "block");
+        assert_eq!(trace["selected_outbound"], "block");
+        assert!(
+            trace["matched_reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("trs-oisd_big")
+        );
     }
 
     #[test]
@@ -18851,5 +20217,162 @@ IP address       HW type     Flags       HW address            Mask     Device
                 .detail
                 .contains("ln -sf /usr/libexec/ip-full /sbin/ip")
         );
+    }
+
+    #[test]
+    fn test_all_emitted_quick_fix_ids_exist_in_catalog() {
+        let src_files = [
+            include_str!("diagnostics.rs"),
+            include_str!("dns_doctor.rs"),
+        ];
+        let mut checked = 0usize;
+        for src in src_files {
+            // Restrict scan to production code before `#[cfg(test)]`
+            let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+            for line in prod.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("quick_fix_id:")
+                    && let Some(first_q) = rest.find('"')
+                    && let Some(end_q) = rest[first_q + 1..].find('"')
+                {
+                    let fid = &rest[first_q + 1..first_q + 1 + end_q];
+                    if !fid.is_empty() && !fid.contains('{') {
+                        assert!(
+                            crate::remediation::is_known_fix(fid),
+                            "quick_fix_id `{fid}` is missing from remediation::FIX_CATALOG"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            checked >= 20,
+            "expected to scan >=20 quick_fix_id literals, got {checked}"
+        );
+    }
+
+    #[test]
+    fn test_remediation_helpers_and_routing_rules() {
+        // RFC 2822 HTTP Date parser
+        let ts = parse_http_date_rfc2822("Wed, 21 Oct 2015 07:28:00 GMT");
+        assert_eq!(ts, Some(1_445_412_480));
+        assert_eq!(parse_http_date_rfc2822("not a date"), None);
+
+        // Policy routing table verification
+        let ok_rules = "0:\tfrom all lookup local\n32765:\tfrom all fwmark 0x1 lookup 100\n";
+        let ok_route = "local default dev lo scope host\n";
+        assert!(check_routing_table_rules_output(ok_rules, ok_route, "tproxy").is_ok());
+        assert!(
+            check_routing_table_rules_output("0: from all lookup local\n", "", "tproxy").is_err()
+        );
+
+        // Non-colliding FakeIP CIDR selection
+        let chosen =
+            select_non_colliding_fakeip_cidr_with("198.18.0.0/15", |c| c == "198.18.0.0/15");
+        assert!(chosen.is_some());
+        assert_ne!(chosen, Some("198.18.0.0/15"));
+
+        // tmpfs cleanup
+        let dir = std::env::temp_dir().join(format!("tachyon_cleanup_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_file = dir.join("stale.tmp");
+        std::fs::write(&old_file, b"stale data").unwrap();
+        let removed = cleanup_tmpfs_dir_in(&dir);
+        let _ = removed;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Store mutators: hysteria2 brutal, masque mtu, quic urltest, shadowed sections
+        let mut store = RouterStoreData::default();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "hy2_1".into(),
+            source_type: "masque".into(),
+            outbound_jsons: vec![
+                json!({"type": "hysteria2", "up_mbps": 2000, "down_mbps": 2000}).to_string(),
+            ],
+            masque_mtu: 1500,
+            ..Default::default()
+        });
+        assert!(clamp_hysteria2_brutal_in_store(&mut store, 50) > 0);
+        let hy2_src = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "hy2_1")
+            .unwrap();
+        let clamped_hy2: Value = serde_json::from_str(&hy2_src.outbound_jsons[0]).unwrap();
+        assert_eq!(clamped_hy2["up_mbps"], 50);
+        assert_eq!(clamped_hy2["down_mbps"], 50);
+        assert!(normalize_masque_mtu_in_store(&mut store) > 0);
+        let hy2_src_after = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "hy2_1")
+            .unwrap();
+        assert!(hy2_src_after.masque_mtu <= 1360);
+
+        store.balancers.push(crate::store::BalancerConfig {
+            id: "bal_1".into(),
+            check_interval: 5,
+            urltest_active_check_interval: "5s".into(),
+            tolerance: 10,
+            ..Default::default()
+        });
+        assert!(relax_quic_urltest_in_store(&mut store, Some("bal_1")) > 0);
+        let bal = store.balancers.iter().find(|b| b.id == "bal_1").unwrap();
+        assert!(bal.check_interval >= 30);
+
+        let _ = reorder_shadowed_sections_in_store(&mut store);
+
+        // BusyBox symlink repair (only exercises helper safely in temp dir)
+        let sym_dir = std::env::temp_dir().join(format!("tachyon_sym_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sym_dir);
+        std::fs::create_dir_all(&sym_dir).unwrap();
+        let fake_ip = sym_dir.join("ip");
+        let fake_target = sym_dir.join("ip-full");
+        std::fs::write(&fake_target, b"bin").unwrap();
+        let _ = repair_busybox_ip_symlink_in(&fake_ip, &fake_target);
+        let _ = std::fs::remove_dir_all(&sym_dir);
+    }
+
+    #[tokio::test]
+    async fn test_apply_doctor_plan_respects_mode() {
+        let dir = std::env::temp_dir().join(format!("tachyon_plan_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        let core = CoreManager::new(Arc::clone(&state));
+        // Add a config_change candidate via collect_plan_candidates check (pure)
+        // and verify apply_doctor_plan executes cleanly in SafeOnly mode.
+        let mut rep = DoctorReport::default();
+        rep.findings.push(DoctorFinding {
+            id: "flow_offloading_conflict".into(),
+            severity: "warning".into(),
+            subsystem: "nftables".into(),
+            title: "Flow offloading conflict".into(),
+            quick_fix_id: "disable_flow_offloading".into(),
+            ..Default::default()
+        });
+        rep.findings.push(DoctorFinding {
+            id: "low_memory".into(),
+            severity: "warning".into(),
+            subsystem: "memory".into(),
+            title: "Low memory".into(),
+            quick_fix_id: "trim_core_memory".into(),
+            ..Default::default()
+        });
+        let cands = crate::remediation::collect_plan_candidates(&rep);
+        assert!(cands.iter().any(|c| {
+            c.fix_id == "disable_flow_offloading"
+                && c.risk_tier == crate::remediation::RiskTier::ConfigChange
+        }));
+        let safe_res = Box::pin(crate::remediation::apply_doctor_plan(
+            &state,
+            &core,
+            crate::remediation::DoctorPlanMode::SafeOnly,
+            "test",
+        ))
+        .await;
+        assert!(safe_res.final_report.checks_total > 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

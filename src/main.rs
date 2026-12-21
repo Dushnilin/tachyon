@@ -33,9 +33,11 @@ mod net_stack;
 mod net_stack_iptables;
 mod platform;
 mod platform_keenetic;
+mod remediation;
 #[cfg(feature = "monitoring-full")]
 mod route_guard;
 mod routing_profiles;
+mod self_heal;
 #[cfg(feature = "monitoring-full")]
 mod service_health;
 mod simple_regex;
@@ -507,6 +509,8 @@ pub(crate) fn is_daemon_process() -> bool {
 pub(crate) fn cli_forward_read_timeout_secs(subcommand: Option<&str>) -> u64 {
     match subcommand {
         Some("generate_warp") => 45,
+        Some("doctor") | Some("apply_quick_fix") | Some("quick_fix") => 90,
+        Some("remediation_execute") => 120,
         Some("warp_auto_scan") => 130,
         Some("ai_doctor") => 180,
         _ => 25,
@@ -1520,17 +1524,11 @@ fn main() -> anyhow::Result<()> {
                     .and_then(|p| p.parse::<u16>().ok())
                     .unwrap_or(443);
                 let proto = args.get(4).map(String::as_str).unwrap_or("tcp");
-                let nft_active = net_stack::check_nft_table_active().await;
                 let d = state.data.read().await.clone();
-                let res = diagnostics::build_route_trace_json(
-                    &d,
-                    client_ip,
-                    target,
-                    target,
-                    port,
-                    proto,
-                    nft_active,
-                );
+                let res = diagnostics::explain_route_with_engine(
+                    &core, &d, client_ip, target, port, proto,
+                )
+                .await;
                 println!("{}", serde_json::to_string_pretty(&res)?);
                 Ok(())
             }
@@ -1909,25 +1907,18 @@ fn main() -> anyhow::Result<()> {
             }
             "doctor" => {
                 let do_fix = args.iter().any(|a| a == "--fix");
+                let allow_config = args.iter().any(|a| a == "--allow-config");
                 diagnostics::refresh_live_telemetry(&state, &core).await;
                 if do_fix {
-                    let initial = diagnostics::run_local_doctor_with_core(&state, &core).await;
-                    let mut seen_fixes = std::collections::HashSet::new();
-                    let fixes: Vec<String> = initial
-                        .findings
-                        .iter()
-                        .filter(|f| {
-                            f.suppressed_by.is_none()
-                                && !f.quick_fix_id.is_empty()
-                                && diagnostics::quick_fix_risk_tier(&f.quick_fix_id)
-                                    != "config_change"
-                                && seen_fixes.insert(f.quick_fix_id.clone())
-                        })
-                        .map(|f| f.quick_fix_id.clone())
-                        .collect();
-                    for fid in fixes {
-                        let _ = diagnostics::apply_quick_fix(&state, &core, &fid).await;
-                    }
+                    let mode = if allow_config {
+                        remediation::DoctorPlanMode::AllApproved
+                    } else {
+                        remediation::DoctorPlanMode::SafeOnly
+                    };
+                    let _ = Box::pin(remediation::apply_doctor_plan(
+                        &state, &core, mode, "cli",
+                    ))
+                    .await;
                 }
                 let final_rep = diagnostics::run_local_doctor_with_core(&state, &core).await;
                 println!("{}", serde_json::to_string_pretty(&final_rep)?);

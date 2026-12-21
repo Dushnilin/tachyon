@@ -1332,6 +1332,18 @@ fn default_off_str() -> String {
     "off".to_string()
 }
 
+fn default_self_heal_mode() -> String {
+    "safe_auto".to_string()
+}
+
+pub fn normalize_self_heal_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "observe" | "off" | "diagnostic" => "observe",
+        "full_auto" | "full" | "aggressive" => "full_auto",
+        _ => "safe_auto",
+    }
+}
+
 fn default_auto_str() -> String {
     "auto".to_string()
 }
@@ -2310,6 +2322,8 @@ pub struct GlobalSettings {
     pub preferred_core_edition: String,
     #[serde(default = "default_off_str")]
     pub service_health_mode: String,
+    #[serde(default = "default_self_heal_mode")]
+    pub self_heal_mode: String,
     #[serde(default)]
     pub adaptive_probes_enabled: bool,
     #[serde(default)]
@@ -2660,6 +2674,7 @@ impl Default for GlobalSettings {
             preferred_edition: String::new(),
             preferred_core_edition: String::new(),
             service_health_mode: default_off_str(),
+            self_heal_mode: default_self_heal_mode(),
             adaptive_probes_enabled: false,
             mwan3_compat: false,
             stream_enabled: false,
@@ -7461,6 +7476,7 @@ impl RouterStoreData {
                         self.settings.section_failover_threshold = prev.section_failover_threshold;
                         self.settings.qos_priority_engine = prev.qos_priority_engine;
                         self.settings.service_health_mode = prev.service_health_mode;
+                        self.settings.self_heal_mode = prev.self_heal_mode;
                         self.settings.adaptive_probes_enabled = prev.adaptive_probes_enabled;
                         self.settings.routing_profiles = prev.routing_profiles;
                         self.settings.routing_profile_mode = prev.routing_profile_mode;
@@ -8059,6 +8075,9 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("service_health_mode") {
                         self.settings.service_health_mode = v.to_string();
+                    }
+                    if let Some(v) = b.opt("self_heal_mode") {
+                        self.settings.self_heal_mode = normalize_self_heal_mode(v).to_string();
                     }
                     if let Some(v) = b.opt("adaptive_probes_enabled") {
                         self.settings.adaptive_probes_enabled = parse_bool(v);
@@ -14830,6 +14849,14 @@ pub struct IncidentRecord {
     pub rolled_back: bool,
     pub outcome: String,
     pub detail: String,
+    #[serde(default)]
+    pub trigger: String,
+    #[serde(default)]
+    pub before_findings: usize,
+    #[serde(default)]
+    pub after_findings: usize,
+    #[serde(default)]
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -14928,6 +14955,20 @@ pub struct LiveTelemetry {
     pub incidents: Vec<IncidentRecord>,
     #[serde(default)]
     pub last_store_recovery_warning: Option<String>,
+    #[serde(default)]
+    pub emergency_bypass_active: bool,
+    #[serde(default)]
+    pub emergency_bypass_since: i64,
+    #[serde(default)]
+    pub emergency_bypass_reason: String,
+    #[serde(default)]
+    pub core_unresponsive_streak: u32,
+    #[serde(default)]
+    pub self_heal_last_tick: i64,
+    #[serde(default)]
+    pub self_heal_flash_writes_1h: u32,
+    #[serde(default)]
+    pub self_heal_actions_10m: u32,
     #[cfg(feature = "monitoring-full")]
     #[serde(default)]
     pub service_health: crate::service_health::ServiceHealthSummary,
