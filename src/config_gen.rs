@@ -28337,7 +28337,18 @@ fn build_balancer_outbound(
         "interval".into(),
         json!(format!("{effective_interval_secs}s")),
     );
-    if let Some(formatted_active) = format_urltest_active_check_interval(
+    if is_priority {
+        let active_raw = if bal.active_check_interval.trim().is_empty() {
+            &bal.urltest_active_check_interval
+        } else {
+            &bal.active_check_interval
+        };
+        if let Some((active_ms, formatted_active)) = parse_duration_str_ms(active_raw)
+            && active_ms >= 50
+        {
+            obj.insert("active_check_interval".into(), json!(formatted_active));
+        }
+    } else if let Some(formatted_active) = format_urltest_active_check_interval(
         &bal.urltest_active_check_interval,
         effective_interval_secs,
     ) {
@@ -28809,7 +28820,7 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                             "expected_status_by_url": bal.expected_status_by_url,
                             "multi_url_strategy": bal.multi_url_strategy,
                             "active_check_interval": if bal.active_check_interval.trim().is_empty() {
-                                "5s"
+                                "15s"
                             } else {
                                 bal.active_check_interval.trim()
                             },
@@ -28819,7 +28830,7 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                                 bal.check_timeout.trim()
                             },
                             "recovery_check_interval": if bal.recovery_check_interval.trim().is_empty() {
-                                "15s"
+                                "30s"
                             } else {
                                 bal.recovery_check_interval.trim()
                             },
@@ -52396,6 +52407,51 @@ proxies:
         );
         assert_eq!(ob_lt_default["interval"], "180s");
         assert_eq!(ob_lt_default["active_check_interval"], "1m");
+    }
+
+    #[test]
+    fn test_priority_balancer_emits_active_check_and_early_abort_overrides_to_v1_yaml() {
+        for pick_fastest in [false, true] {
+            let bal = BalancerConfig {
+                id: "bal_prio_opts".to_string(),
+                name: "PrioOpts".to_string(),
+                enabled: true,
+                balancer_type: "priority".to_string(),
+                mode: "priority".to_string(),
+                pick_fastest,
+                passive_check: true,
+                active_check_interval: "25".to_string(),
+                early_abort: Some(true),
+                early_abort_threshold: 4,
+                early_abort_quarantine: "45s".to_string(),
+                ..Default::default()
+            };
+            let ob = build_balancer_outbound(
+                "bal-Main-bal_prio_opts",
+                &bal,
+                vec!["n1".to_string(), "n2".to_string()],
+                &[vec!["n1".to_string()], vec!["n2".to_string()]],
+                None,
+            );
+            assert_eq!(
+                ob["active_check_interval"],
+                json!("25s"),
+                "pick_fastest={pick_fastest}"
+            );
+            let cfg = json!({ "outbounds": [ob] });
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&cfg);
+            let up = &v1["upstreams"][0];
+            assert_eq!(up["active_check_interval"], json!("25s"));
+            if pick_fastest {
+                assert_eq!(up["early_abort"], json!(true));
+                assert_eq!(up["early_abort_threshold"], json!(4));
+                assert_eq!(up["early_abort_quarantine"], json!("45s"));
+            } else {
+                assert_eq!(up["balancer"]["early_abort"], json!(true));
+                assert_eq!(up["balancer"]["early_abort_threshold"], json!(4));
+                assert_eq!(up["balancer"]["early_abort_quarantine"], json!("45s"));
+            }
+        }
     }
 
     #[test]

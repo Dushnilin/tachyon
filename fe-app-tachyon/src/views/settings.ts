@@ -10637,6 +10637,381 @@ function createSettingsContent(section, capabilities) {
       '</strong>';
   }
 
+  const webrtcStunExceptionsOpt = section.taboption(
+    'advanced',
+    form.DummyValue,
+    '_webrtc_stun_exceptions_panel',
+    _tr('Исключения STUN (WebRTC)', 'STUN Exceptions (WebRTC)'),
+  );
+  webrtcStunExceptionsOpt.rawhtml = true;
+  webrtcStunExceptionsOpt.renderWidget = function () {
+    const root = E(
+      'div',
+      {
+        class: 'tachyon-webrtc-stun-exceptions-card',
+        style:
+          'border:1px solid rgba(128,128,128,0.28);border-radius:8px;padding:12px;background:rgba(128,128,128,0.04);display:flex;flex-direction:column;gap:10px;',
+      },
+      [
+        E(
+          'div',
+          { style: 'opacity:0.75;' },
+          _tr('Загрузка исключений STUN…', 'Loading STUN exceptions…'),
+        ),
+      ],
+    );
+
+    let draftExceptions: Array<{
+      id: string;
+      enabled: boolean;
+      label: string;
+      source: string;
+      target_mode: string;
+      target_cidrs: string[];
+      udp_ports: number[];
+    }> = [];
+    let derpInfo: {
+      present?: boolean;
+      updated_at?: number;
+      ipv4_count?: number;
+      ipv6_count?: number;
+    } = {};
+    let countersMap: Record<string, { packets: number; bytes: number }> = {};
+    let busy = false;
+    let statusMsg = '';
+    let statusColor = 'inherit';
+
+    const apiJson = async (
+      url: string,
+      method = 'GET',
+      bodyObj: unknown = null,
+    ) => {
+      const res = await fetch(url, {
+        method,
+        credentials: 'same-origin',
+        headers: bodyObj ? { 'Content-Type': 'application/json' } : undefined,
+        body: bodyObj ? JSON.stringify(bodyObj) : undefined,
+      });
+      return res.json();
+    };
+
+    const formatDerpStatus = () => {
+      if (!derpInfo?.present) {
+        return _tr(
+          'Кеш Tailscale DERP: не загружен (правила DERP закрыты до обновления)',
+          'Tailscale DERP cache: empty (DERP rules stay closed until refreshed)',
+        );
+      }
+      const ts = derpInfo.updated_at
+        ? new Date(derpInfo.updated_at * 1000).toLocaleString()
+        : '—';
+      return _tr(
+        `Кеш Tailscale DERP: IPv4 ${derpInfo.ipv4_count ?? 0}, IPv6 ${derpInfo.ipv6_count ?? 0}, обновлён ${ts}`,
+        `Tailscale DERP cache: IPv4 ${derpInfo.ipv4_count ?? 0}, IPv6 ${derpInfo.ipv6_count ?? 0}, updated ${ts}`,
+      );
+    };
+
+    const render = () => {
+      const rows = draftExceptions.map((exc, idx) => {
+        const cnt = countersMap[exc.id] || { packets: 0, bytes: 0 };
+        const enabledInput = E('input', {
+          type: 'checkbox',
+          checked: exc.enabled ? 'checked' : undefined,
+          change: (ev: Event) => {
+            exc.enabled = Boolean((ev.target as HTMLInputElement).checked);
+          },
+        }) as HTMLInputElement;
+        const labelInput = E('input', {
+          type: 'text',
+          class: 'cbi-input-text',
+          style: 'width:130px;',
+          placeholder: _tr('Метка', 'Label'),
+          value: exc.label || '',
+          input: (ev: Event) => {
+            exc.label = (ev.target as HTMLInputElement).value;
+          },
+        }) as HTMLInputElement;
+        const sourceInput = E('input', {
+          type: 'text',
+          class: 'cbi-input-text',
+          style: 'width:155px;',
+          placeholder: '192.168.1.50 / MAC',
+          value: exc.source || '',
+          input: (ev: Event) => {
+            exc.source = (ev.target as HTMLInputElement).value;
+          },
+        }) as HTMLInputElement;
+        const modeSelect = E(
+          'select',
+          {
+            class: 'cbi-input-select',
+            style: 'width:140px;',
+            change: (ev: Event) => {
+              exc.target_mode = (ev.target as HTMLSelectElement).value;
+              render();
+            },
+          },
+          [
+            E(
+              'option',
+              {
+                value: 'cidr',
+                selected: exc.target_mode !== 'tailscale_derp' ? 'selected' : undefined,
+              },
+              'IP / CIDR',
+            ),
+            E(
+              'option',
+              {
+                value: 'tailscale_derp',
+                selected: exc.target_mode === 'tailscale_derp' ? 'selected' : undefined,
+              },
+              'Tailscale DERP',
+            ),
+          ],
+        ) as HTMLSelectElement;
+        const targetsInput = E('input', {
+          type: 'text',
+          class: 'cbi-input-text',
+          style: 'width:190px;',
+          placeholder: '203.0.113.0/24, 198.51.100.1',
+          disabled: exc.target_mode === 'tailscale_derp' ? 'disabled' : undefined,
+          value:
+            exc.target_mode === 'tailscale_derp'
+              ? _tr('Авто (DERP-карта)', 'Auto (DERP map)')
+              : (exc.target_cidrs || []).join(', '),
+          input: (ev: Event) => {
+            exc.target_cidrs = (ev.target as HTMLInputElement).value
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+          },
+        }) as HTMLInputElement;
+        const portsInput = E('input', {
+          type: 'text',
+          class: 'cbi-input-text',
+          style: 'width:90px;',
+          placeholder: '3478',
+          value: (exc.udp_ports || [3478]).join(', '),
+          input: (ev: Event) => {
+            exc.udp_ports = (ev.target as HTMLInputElement).value
+              .split(',')
+              .map((s) => Number(s.trim()))
+              .filter((n) => Number.isInteger(n) && n >= 1 && n <= 65535);
+          },
+        }) as HTMLInputElement;
+
+        return E(
+          'div',
+          {
+            style:
+              'display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px;border:1px solid rgba(128,128,128,0.2);border-radius:6px;',
+          },
+          [
+            enabledInput,
+            labelInput,
+            sourceInput,
+            modeSelect,
+            targetsInput,
+            portsInput,
+            E(
+              'span',
+              {
+                style: 'font-size:11px;opacity:0.8;min-width:110px;',
+              },
+              `${cnt.packets} pkts / ${cnt.bytes} B`,
+            ),
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'cbi-button cbi-button-remove',
+                click: () => {
+                  draftExceptions.splice(idx, 1);
+                  render();
+                },
+              },
+              _tr('Удалить', 'Remove'),
+            ),
+          ],
+        );
+      });
+
+      const warnBanner = E(
+        'div',
+        {
+          style:
+            'padding:8px 10px;border-radius:6px;border:1px solid rgba(217,119,6,0.45);background:rgba(217,119,6,0.1);font-size:12px;line-height:1.4;',
+        },
+        _tr(
+          'Внимание: на уровне роутера исключение STUN действует на все приложения выбранного устройства (по IP/CIDR/MAC), а не только на одну программу.',
+          'Warning: at the router level a STUN exception applies to all applications on the selected device (by IP/CIDR/MAC), not just a single program.',
+        ),
+      );
+
+      const derpRow = E(
+        'div',
+        {
+          style:
+            'display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;font-size:12px;',
+        },
+        [
+          E('span', { style: 'opacity:0.85;' }, formatDerpStatus()),
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button cbi-button-action',
+              disabled: busy ? 'disabled' : undefined,
+              click: async () => {
+                if (busy) return;
+                busy = true;
+                statusMsg = _tr(
+                  'Обновление списка Tailscale DERP…',
+                  'Refreshing Tailscale DERP map…',
+                );
+                statusColor = 'inherit';
+                render();
+                try {
+                  const res = await apiJson(
+                    '/api/webrtc/stun-exceptions/refresh-derp',
+                    'POST',
+                  );
+                  if (res?.ok) {
+                    derpInfo = res.derp || {};
+                    statusMsg = _tr(
+                      'Список Tailscale DERP обновлён.',
+                      'Tailscale DERP map refreshed.',
+                    );
+                    statusColor = '#16a34a';
+                  } else {
+                    statusMsg = String(res?.error || 'refresh failed');
+                    statusColor = '#dc2626';
+                  }
+                } catch (e) {
+                  statusMsg = String(e);
+                  statusColor = '#dc2626';
+                } finally {
+                  busy = false;
+                  render();
+                }
+              },
+            },
+            _tr('Обновить список Tailscale DERP', 'Refresh Tailscale DERP list'),
+          ),
+        ],
+      );
+
+      const actionsRow = E(
+        'div',
+        { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;' },
+        [
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button cbi-button-add',
+              click: () => {
+                draftExceptions.push({
+                  id: `exc_${Date.now().toString(36)}`,
+                  enabled: true,
+                  label: '',
+                  source: '',
+                  target_mode: 'tailscale_derp',
+                  target_cidrs: [],
+                  udp_ports: [3478],
+                });
+                render();
+              },
+            },
+            _tr('Добавить исключение', 'Add exception'),
+          ),
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button cbi-button-save',
+              disabled: busy ? 'disabled' : undefined,
+              click: async () => {
+                if (busy) return;
+                busy = true;
+                statusMsg = _tr('Сохранение…', 'Saving…');
+                statusColor = 'inherit';
+                render();
+                try {
+                  const res = await apiJson(
+                    '/api/webrtc/stun-exceptions',
+                    'POST',
+                    { exceptions: draftExceptions },
+                  );
+                  if (res?.ok) {
+                    draftExceptions = Array.isArray(res.exceptions)
+                      ? res.exceptions
+                      : draftExceptions;
+                    statusMsg = _tr(
+                      'Исключения STUN сохранены и применены.',
+                      'STUN exceptions saved and applied.',
+                    );
+                    statusColor = '#16a34a';
+                  } else {
+                    statusMsg = String(res?.error || 'save failed');
+                    statusColor = '#dc2626';
+                  }
+                } catch (e) {
+                  statusMsg = String(e);
+                  statusColor = '#dc2626';
+                } finally {
+                  busy = false;
+                  render();
+                }
+              },
+            },
+            _tr('Сохранить исключения', 'Save exceptions'),
+          ),
+          statusMsg
+            ? E(
+                'span',
+                { style: `font-size:12px;color:${statusColor};` },
+                statusMsg,
+              )
+            : E('span', {}, ''),
+        ],
+      );
+
+      root.innerHTML = '';
+      root.appendChild(warnBanner);
+      root.appendChild(derpRow);
+      if (rows.length > 0) {
+        rows.forEach((r) => root.appendChild(r));
+      } else {
+        root.appendChild(
+          E(
+            'div',
+            { style: 'font-size:12px;opacity:0.7;' },
+            _tr(
+              'Исключения не настроены — все STUN-пакеты блокируются защитой WebRTC.',
+              'No exceptions configured — all STUN packets are blocked by WebRTC protection.',
+            ),
+          ),
+        );
+      }
+      root.appendChild(actionsRow);
+    };
+
+    void apiJson('/api/webrtc/stun-exceptions')
+      .then((res) => {
+        if (res?.ok) {
+          draftExceptions = Array.isArray(res.exceptions) ? res.exceptions : [];
+          derpInfo = res.derp || {};
+          countersMap = res.counters || {};
+        }
+        render();
+      })
+      .catch(() => render());
+
+    return root;
+  };
+
   o = section.taboption(
     'advanced',
     form.Flag,

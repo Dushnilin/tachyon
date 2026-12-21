@@ -1349,13 +1349,13 @@ function createBalancersContent(section) {
       'Early Abort Failure Threshold',
     ),
     _tr(
-      'Число подряд идущих сбоев до переключения активного узла (пусто — значение ядра по умолчанию).',
-      'Consecutive failures before early abort switches the active node (leave empty for engine default).',
+      'Число подряд идущих сбоев до переключения активного узла (пусто — 6 по умолчанию).',
+      'Consecutive failures before early abort switches the active node (leave empty for default 6).',
     ),
   );
   o.modalonly = true;
   o.datatype = 'uinteger';
-  o.placeholder = '2';
+  o.placeholder = '6';
   o.rmempty = true;
 
   o = section.option(
@@ -1363,12 +1363,12 @@ function createBalancersContent(section) {
     'early_abort_quarantine',
     _tr('Длительность карантина узла', 'Early Abort Quarantine Duration'),
     _tr(
-      'Пауза перед повторной попыткой для узла, снятого по серии сбоев (например, 30s или 1m30s; пусто — по умолчанию).',
-      'Cooldown before retrying an early-aborted node (duration like 30s or 1m30s; leave empty for default).',
+      'Пауза перед повторной попыткой для узла, снятого по серии сбоев (например, 45s или 1m30s; пусто — 300s по умолчанию).',
+      'Cooldown before retrying an early-aborted node (duration like 45s or 1m30s; leave empty for 300s default).',
     ),
   );
   o.modalonly = true;
-  o.placeholder = '30s';
+  o.placeholder = '300s';
   o.rmempty = true;
 
   o = section.option(

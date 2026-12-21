@@ -2071,6 +2071,10 @@ export function sortOutboundsForDashboard(
         }
       }
 
+      if (sortMode === 'default') {
+        return left.index - right.index;
+      }
+
       const leftDead =
         left.outbound.runtimeAvailable === false ||
         Number(left.outbound.latency) < 0;

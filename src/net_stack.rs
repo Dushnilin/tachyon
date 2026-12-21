@@ -2408,10 +2408,264 @@ fn collect_ebpf_source_ifaces(store: &RouterStoreData) -> Vec<String> {
     }
 }
 
+pub const TAILSCALE_DERP_MAP_URL: &str = "https://controlplane.tailscale.com/derpmap/default";
+pub const TAILSCALE_DERP_CACHE_PATH: &str = "/tmp/tachyon-core/tailscale-derp-stun.json";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TailscaleDerpCache {
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub ipv4: Vec<String>,
+    #[serde(default)]
+    pub ipv6: Vec<String>,
+    #[serde(default)]
+    pub stun_ports: Vec<u16>,
+    #[serde(default)]
+    pub last_error: String,
+}
+
+pub fn parse_tailscale_derpmap_json(
+    raw: &str,
+    now_unix: u64,
+) -> anyhow::Result<TailscaleDerpCache> {
+    let val: serde_json::Value = serde_json::from_str(raw)?;
+    let regions = val
+        .get("Regions")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| anyhow::anyhow!("tailscale derpmap missing Regions object"))?;
+    let mut v4 = std::collections::BTreeSet::new();
+    let mut v6 = std::collections::BTreeSet::new();
+    let mut ports = std::collections::BTreeSet::new();
+    for region in regions.values() {
+        let Some(nodes) = region.get("Nodes").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for node in nodes {
+            if let Some(s) = node.get("IPv4").and_then(serde_json::Value::as_str)
+                && let Ok(ip) = s.trim().parse::<std::net::Ipv4Addr>()
+            {
+                v4.insert(ip.to_string());
+            }
+            if let Some(s) = node.get("IPv6").and_then(serde_json::Value::as_str)
+                && let Ok(ip) = s.trim().parse::<std::net::Ipv6Addr>()
+            {
+                v6.insert(ip.to_string());
+            }
+            let p = node
+                .get("STUNPort")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|&n| n > 0 && n <= u16::MAX as u64)
+                .map(|n| n as u16)
+                .unwrap_or(3478);
+            ports.insert(p);
+        }
+    }
+    if v4.is_empty() && v6.is_empty() {
+        anyhow::bail!("tailscale derpmap contained no valid IPv4/IPv6 nodes");
+    }
+    Ok(TailscaleDerpCache {
+        updated_at: now_unix,
+        ipv4: v4.into_iter().collect(),
+        ipv6: v6.into_iter().collect(),
+        stun_ports: ports.into_iter().collect(),
+        last_error: String::new(),
+    })
+}
+
+pub fn load_tailscale_derp_cache(path: &std::path::Path) -> Option<TailscaleDerpCache> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let cache: TailscaleDerpCache = serde_json::from_str(&raw).ok()?;
+    if cache.ipv4.is_empty() && cache.ipv6.is_empty() {
+        return None;
+    }
+    Some(cache)
+}
+
+pub fn save_tailscale_derp_cache(
+    path: &std::path::Path,
+    cache: &TailscaleDerpCache,
+) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let payload = serde_json::to_vec(cache)?;
+    crate::crypto_gen::write_file_if_changed(path, &payload)?;
+    Ok(())
+}
+
+pub fn parse_webrtc_stun_exception_counters(
+    nft_output: &str,
+) -> std::collections::HashMap<String, (u64, u64)> {
+    let mut map: std::collections::HashMap<String, (u64, u64)> = std::collections::HashMap::new();
+    const PREFIX: &str = "comment \"tachyon-webrtc-stun-exc:";
+    for line in nft_output.lines() {
+        let Some(c_pos) = line.find(PREFIX) else {
+            continue;
+        };
+        let rest = &line[c_pos + PREFIX.len()..];
+        let Some(end_q) = rest.find('"') else {
+            continue;
+        };
+        let id = rest[..end_q].to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let mut packets = 0u64;
+        let mut bytes = 0u64;
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for w in tokens.windows(2) {
+            if w[0] == "packets"
+                && let Ok(v) = w[1].parse::<u64>()
+            {
+                packets = v;
+            } else if w[0] == "bytes"
+                && let Ok(v) = w[1].parse::<u64>()
+            {
+                bytes = v;
+            }
+        }
+        let entry = map.entry(id).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(packets);
+        entry.1 = entry.1.saturating_add(bytes);
+    }
+    map
+}
+
+pub fn read_webrtc_stun_exception_counters() -> std::collections::HashMap<String, (u64, u64)> {
+    let Ok(out) = std::process::Command::new("nft")
+        .args(["list", "chain", "inet", "TachyonTable", "webrtc_filter"])
+        .output()
+    else {
+        return std::collections::HashMap::new();
+    };
+    if !out.status.success() {
+        return std::collections::HashMap::new();
+    }
+    parse_webrtc_stun_exception_counters(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn is_ipv6_target(cidr_or_ip: &str) -> bool {
+    cidr_or_ip.contains(':')
+}
+
+fn format_ports_expr(ports: &[u16]) -> Option<String> {
+    let mut cleaned: Vec<u16> = ports.iter().copied().filter(|&p| p > 0).collect();
+    cleaned.sort_unstable();
+    cleaned.dedup();
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.len() == 1 {
+        Some(cleaned[0].to_string())
+    } else {
+        Some(format!(
+            "{{ {} }}",
+            cleaned
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
+}
+
+fn append_webrtc_stun_exceptions(
+    out: &mut String,
+    exceptions: &[crate::store::WebrtcStunException],
+    derp_cache: Option<&TailscaleDerpCache>,
+    ipv6_active: bool,
+) {
+    for exc in exceptions {
+        if !exc.enabled {
+            continue;
+        }
+        if crate::store::validate_webrtc_stun_exception(exc).is_err() {
+            continue;
+        }
+        let safe_id = crate::store::sanitize_stun_exception_id(&exc.id);
+        if safe_id.is_empty() {
+            continue;
+        }
+        let src = exc.source.trim().to_ascii_lowercase();
+        let is_mac = src.split(':').count() == 6 && !src.contains('/') && src.len() == 17;
+        let is_src_v6 = !is_mac && src.contains(':');
+
+        let (dst_v4, dst_v6, ports_vec): (Vec<String>, Vec<String>, Vec<u16>) =
+            if exc.target_mode.eq_ignore_ascii_case("tailscale_derp") {
+                // Fail-closed: emit no return rule when DERP cache is missing or empty.
+                let Some(cache) = derp_cache else {
+                    continue;
+                };
+                if cache.ipv4.is_empty() && cache.ipv6.is_empty() {
+                    continue;
+                }
+                let mut ports = exc.udp_ports.clone();
+                ports.extend(cache.stun_ports.iter().copied());
+                (cache.ipv4.clone(), cache.ipv6.clone(), ports)
+            } else {
+                let mut v4 = Vec::new();
+                let mut v6 = Vec::new();
+                for c in &exc.target_cidrs {
+                    let t = c.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if is_ipv6_target(t) {
+                        v6.push(t.to_string());
+                    } else {
+                        v4.push(t.to_string());
+                    }
+                }
+                (v4, v6, exc.udp_ports.clone())
+            };
+
+        let Some(ports_expr) = format_ports_expr(&ports_vec) else {
+            continue;
+        };
+
+        if !dst_v4.is_empty() && !is_src_v6 {
+            let src_match = if is_mac {
+                format!("ether saddr {src}")
+            } else {
+                format!("ip saddr {src}")
+            };
+            let dst_expr = if dst_v4.len() == 1 {
+                dst_v4[0].clone()
+            } else {
+                format!("{{ {} }}", dst_v4.join(", "))
+            };
+            let _ = writeln!(
+                out,
+                "        {src_match} ip daddr {dst_expr} udp dport {ports_expr} counter return comment \"tachyon-webrtc-stun-exc:{safe_id}\""
+            );
+        }
+        if ipv6_active && !dst_v6.is_empty() && (is_mac || is_src_v6) {
+            let src_match = if is_mac {
+                format!("ether saddr {src}")
+            } else {
+                format!("ip6 saddr {src}")
+            };
+            let dst_expr = if dst_v6.len() == 1 {
+                dst_v6[0].clone()
+            } else {
+                format!("{{ {} }}", dst_v6.join(", "))
+            };
+            let _ = writeln!(
+                out,
+                "        {src_match} ip6 daddr {dst_expr} udp dport {ports_expr} counter return comment \"tachyon-webrtc-stun-exc:{safe_id}\""
+            );
+        }
+    }
+}
+
 fn append_webrtc_filter_chain(
     out: &mut String,
     bypass_ifaces: &[String],
     proxy_udp_ports_literal: &str,
+    exceptions: &[crate::store::WebrtcStunException],
+    derp_cache: Option<&TailscaleDerpCache>,
+    ipv6_active: bool,
 ) {
     let _ = writeln!(out, "    chain webrtc_filter {{");
     append_ifname_match_return(out, "        ", "iifname", bypass_ifaces);
@@ -2445,6 +2699,7 @@ fn append_webrtc_filter_chain(
             "        udp sport {{ {proxy_udp_ports_literal} }} return"
         );
     }
+    append_webrtc_stun_exceptions(out, exceptions, derp_cache, ipv6_active);
     let _ = writeln!(out, "        udp dport {{ 3478, 5349, 19302 }} reject");
     let _ = writeln!(out, "    }}");
 }
@@ -3867,7 +4122,15 @@ fn compile_nftables_ruleset_full_with_opts(
 
     let lan_ifaces_literal = format_ifname_set_literal(&lan_ifaces);
     if eff_webrtc {
-        append_webrtc_filter_chain(&mut out, &tailscale_bypass_ifaces, &proxy_udp_ports_literal);
+        let derp_cache = load_tailscale_derp_cache(std::path::Path::new(TAILSCALE_DERP_CACHE_PATH));
+        append_webrtc_filter_chain(
+            &mut out,
+            &tailscale_bypass_ifaces,
+            &proxy_udp_ports_literal,
+            &store.settings.webrtc_stun_exceptions,
+            derp_cache.as_ref(),
+            ipv6_active,
+        );
     }
     append_dns_redirect_chain(&mut out, store, &tailscale_bypass_ifaces, ipv6_active);
     append_dnat_output_chains(
@@ -4995,7 +5258,15 @@ fn compile_tun_guard_ruleset_full_with_opts(
         let _ = writeln!(out, "    }}");
     }
     if eff_webrtc {
-        append_webrtc_filter_chain(&mut out, &bypass_ifaces, &proxy_udp_ports_literal);
+        let derp_cache = load_tailscale_derp_cache(std::path::Path::new(TAILSCALE_DERP_CACHE_PATH));
+        append_webrtc_filter_chain(
+            &mut out,
+            &bypass_ifaces,
+            &proxy_udp_ports_literal,
+            &store.settings.webrtc_stun_exceptions,
+            derp_cache.as_ref(),
+            ipv6_active,
+        );
         let _ = writeln!(
             out,
             "    chain webrtc_forward {{
@@ -17454,5 +17725,69 @@ firewall.cfg03.network='wan'
             select_preferred_ip_bin(|p| p == "/sbin/ip", |p| p == "/sbin/ip"),
             "ip"
         );
+    }
+
+    #[test]
+    fn test_webrtc_stun_exceptions_derpmap_and_counters() {
+        let derp_json = r#"{
+            "Regions": {
+                "1": {
+                    "Nodes": [
+                        {"Name": "1a", "IPv4": "198.51.100.1", "IPv6": "2001:db8::1", "STUNPort": 3478},
+                        {"Name": "1b", "IPv4": "198.51.100.2", "STUNOnly": true, "STUNPort": 3479}
+                    ]
+                }
+            }
+        }"#;
+        let cache = parse_tailscale_derpmap_json(derp_json, 1700000000).expect("parse derpmap");
+        assert_eq!(cache.ipv4, vec!["198.51.100.1", "198.51.100.2"]);
+        assert_eq!(cache.ipv6, vec!["2001:db8::1"]);
+        assert_eq!(cache.stun_ports, vec![3478, 3479]);
+
+        let excs = vec![
+            crate::store::WebrtcStunException {
+                id: "ts_pc".into(),
+                enabled: true,
+                label: "PC Tailscale".into(),
+                source: "192.168.1.50".into(),
+                target_mode: "tailscale_derp".into(),
+                target_cidrs: Vec::new(),
+                udp_ports: vec![3478],
+            },
+            crate::store::WebrtcStunException {
+                id: "mac_game".into(),
+                enabled: true,
+                label: "Console".into(),
+                source: "aa:bb:cc:dd:ee:ff".into(),
+                target_mode: "cidr".into(),
+                target_cidrs: vec!["203.0.113.10".into(), "2001:db8:2::/48".into()],
+                udp_ports: vec![3478, 19302],
+            },
+        ];
+
+        // With DERP cache present, rules appear BEFORE reject.
+        let mut out = String::new();
+        append_webrtc_filter_chain(&mut out, &[], "", &excs, Some(&cache), true);
+        let exc_pos = out
+            .find("tachyon-webrtc-stun-exc:ts_pc")
+            .expect("ts_pc rule");
+        let rej_pos = out
+            .find("udp dport { 3478, 5349, 19302 } reject")
+            .expect("reject rule");
+        assert!(exc_pos < rej_pos, "exception must precede reject:\n{out}");
+        assert!(out.contains("ip saddr 192.168.1.50 ip daddr { 198.51.100.1, 198.51.100.2 } udp dport { 3478, 3479 } counter return comment \"tachyon-webrtc-stun-exc:ts_pc\""));
+        assert!(out.contains("ether saddr aa:bb:cc:dd:ee:ff ip daddr 203.0.113.10 udp dport { 3478, 19302 } counter return comment \"tachyon-webrtc-stun-exc:mac_game\""));
+        assert!(out.contains("ether saddr aa:bb:cc:dd:ee:ff ip6 daddr 2001:db8:2::/48 udp dport { 3478, 19302 } counter return comment \"tachyon-webrtc-stun-exc:mac_game\""));
+
+        // Fail-closed: missing DERP cache emits no ts_pc rule.
+        let mut out_closed = String::new();
+        append_webrtc_filter_chain(&mut out_closed, &[], "", &excs, None, true);
+        assert!(!out_closed.contains("tachyon-webrtc-stun-exc:ts_pc"));
+        assert!(out_closed.contains("tachyon-webrtc-stun-exc:mac_game"));
+
+        // Counter parser
+        let nft_sample = "        ip saddr 192.168.1.50 ip daddr { 198.51.100.1 } udp dport 3478 counter packets 42 bytes 3612 return comment \"tachyon-webrtc-stun-exc:ts_pc\"\n";
+        let counters = parse_webrtc_stun_exception_counters(nft_sample);
+        assert_eq!(counters.get("ts_pc"), Some(&(42, 3612)));
     }
 }

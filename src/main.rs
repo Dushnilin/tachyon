@@ -2040,6 +2040,49 @@ fn main() -> anyhow::Result<()> {
                     std::process::exit(0);
                 });
 
+                let derp_state = Arc::clone(&state);
+                let derp_core = Arc::clone(&core);
+                let derp_shutting_down = Arc::clone(&shutting_down);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    loop {
+                        if derp_shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
+                        }
+                        let needs_derp = {
+                            let d = derp_state.data.read().await;
+                            d.settings.webrtc_stun_exceptions.iter().any(|e| {
+                                e.enabled && e.target_mode.eq_ignore_ascii_case("tailscale_derp")
+                            })
+                        };
+                        if needs_derp {
+                            let cache_path = std::path::Path::new(
+                                net_stack::TAILSCALE_DERP_CACHE_PATH,
+                            );
+                            let now_unix = store::unix_now_secs().max(0) as u64;
+                            let stale = net_stack::load_tailscale_derp_cache(cache_path)
+                                .is_none_or(|c| now_unix.saturating_sub(c.updated_at) >= 12 * 3600);
+                            if stale
+                                && let Ok(bytes) = derp_core
+                                    .curl_fetch_with_doh_fallback(
+                                        net_stack::TAILSCALE_DERP_MAP_URL,
+                                        false,
+                                        15,
+                                        None,
+                                    )
+                                    .await
+                                && let Ok(raw) = std::str::from_utf8(&bytes)
+                                && let Ok(parsed) =
+                                    net_stack::parse_tailscale_derpmap_json(raw, now_unix)
+                                && net_stack::save_tailscale_derp_cache(cache_path, &parsed).is_ok()
+                            {
+                                let _ = derp_core.apply_or_reload().await;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+                    }
+                });
+
                 let boot_state = Arc::clone(&state);
                 let boot_core = Arc::clone(&core);
                 let boot_shutting_down = Arc::clone(&shutting_down);

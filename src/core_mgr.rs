@@ -6403,6 +6403,23 @@ impl CoreManager {
         &self,
         store: &crate::store::RouterStoreData,
     ) -> Value {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        static PREVIEW_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = PREVIEW_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let preview_rulesets_dir = std::env::temp_dir().join(format!(
+            "tachyon-reload-plan-rulesets-{}-{seq}",
+            std::process::id()
+        ));
+        let _preview_guard = TempDirGuard(preview_rulesets_dir.clone());
+        let mut preview_store = store.clone();
+        preview_store.settings.rulesets_dir = preview_rulesets_dir.to_string_lossy().into_owned();
+        let store = &preview_store;
+
         let wan6 = crate::store::probe_wan6_runtime_state();
         let (mut cfg_val, _) =
             boxed_fut(|| self.compile_or_safe_minimal_with_wan6(store, Some(wan6.wan6_available)))
