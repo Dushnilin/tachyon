@@ -338,4 +338,119 @@ describe('runInboundsCheck', () => {
       }),
     );
   });
+
+  it('shows neutral info status when router WAN is behind ISP NAT and inbound public_host matches router local/WAN IP', async () => {
+    mocks.checkInbounds.mockResolvedValue({
+      success: true,
+      data: {
+        enabled_count: 1,
+        config_path: '/etc/tachyon/tachyon.yaml',
+        wan_ip: '10.121.160.41',
+        lan_ip: '192.168.1.1',
+        external_ip: '85.140.10.20',
+        wan_public: 0,
+        requires_public_wan: 1,
+        items: [
+          {
+            section: 'srv_Tachyon_AmneziaWG',
+            label: 'Tachyon AmneziaWG',
+            protocol: 'awg',
+            routing_mode: 'rules',
+            tag: 'srv-srv_Tachyon_AmneziaWG',
+            listen: '::',
+            listen_port: 51820,
+            public_host: '10.121.160.41',
+            public_host_ips: '10.121.160.41',
+            expected_type: 'wireguard',
+            required_proto: 'udp',
+            runtime_exists: 1,
+            runtime_type: 'wireguard',
+            runtime_listen: '',
+            runtime_port: 51820,
+            runtime_ok: 1,
+            listening: 1,
+            open_firewall_port: 1,
+            firewall_required: 1,
+            firewall_open: 1,
+            port_conflict: 0,
+            port_conflict_owners: '',
+            routes_configured: 1,
+            public_host_resolved: 1,
+            public_host_public: 0,
+            public_host_matches_wan: -1,
+            public_host_local: 1,
+          },
+        ],
+      },
+    });
+
+    await runInboundsCheck();
+
+    const calls = mocks.updateCheckStore.mock.calls;
+    const lastCall = calls[calls.length - 1]?.[0];
+    expect(lastCall.state).toBe('success');
+    expect(lastCall.items[0].state).toBe('info');
+    expect(lastCall.items[0].value).toContain('10.121.160.41');
+    expect(lastCall.items[0].value).toContain('85.140.10.20');
+    const hostItem = lastCall.items.find((i: { key?: string }) =>
+      String(i.key || '').includes('Public host'),
+    );
+    expect(hostItem?.state).toBe('info');
+    expect(hostItem?.value).toContain('10.121.160.41');
+  });
+
+  it('keeps warning when private public_host does not belong to router interfaces', async () => {
+    mocks.checkInbounds.mockResolvedValue({
+      success: true,
+      data: {
+        enabled_count: 1,
+        config_path: '/etc/tachyon/tachyon.yaml',
+        wan_ip: '10.121.160.41',
+        lan_ip: '192.168.1.1',
+        wan_public: 0,
+        requires_public_wan: 1,
+        items: [
+          {
+            section: 'srv_Tachyon_AmneziaWG',
+            label: 'Tachyon AmneziaWG',
+            protocol: 'awg',
+            routing_mode: 'rules',
+            tag: 'srv-srv_Tachyon_AmneziaWG',
+            listen: '::',
+            listen_port: 51820,
+            public_host: '10.99.99.99',
+            public_host_ips: '10.99.99.99',
+            expected_type: 'wireguard',
+            required_proto: 'udp',
+            runtime_exists: 1,
+            runtime_type: 'wireguard',
+            runtime_listen: '',
+            runtime_port: 51820,
+            runtime_ok: 1,
+            listening: 1,
+            open_firewall_port: 1,
+            firewall_required: 1,
+            firewall_open: 1,
+            port_conflict: 0,
+            port_conflict_owners: '',
+            routes_configured: 1,
+            public_host_resolved: 1,
+            public_host_public: 0,
+            public_host_matches_wan: -1,
+            public_host_local: 0,
+          },
+        ],
+      },
+    });
+
+    await runInboundsCheck();
+
+    const calls = mocks.updateCheckStore.mock.calls;
+    const lastCall = calls[calls.length - 1]?.[0];
+    expect(lastCall.state).toBe('warning');
+    const hostItem = lastCall.items.find((i: { key?: string }) =>
+      String(i.key || '').includes('Public host'),
+    );
+    expect(hostItem?.state).toBe('warning');
+  });
 });

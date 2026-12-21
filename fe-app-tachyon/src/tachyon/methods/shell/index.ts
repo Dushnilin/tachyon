@@ -600,6 +600,7 @@ export const TachyonShellMethods = {
       async?: boolean;
       running?: boolean;
       job_id?: string;
+      error?: string;
     }>(Tachyon.AvailableMethods.AI_DOCTOR, startArgs, {
       timeout: 15000,
     });
@@ -610,11 +611,15 @@ export const TachyonShellMethods = {
       typeof startRes.data === 'object'
     ) {
       if (startRes.data.async) {
-        const deadline = Date.now() + 170000;
+        const deadline = Date.now() + 310000;
         while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 1500));
           const pollRes = await callBaseMethod<
-            Record<string, unknown> & { running?: boolean; success?: boolean }
+            Record<string, unknown> & {
+              running?: boolean;
+              success?: boolean;
+              error?: string;
+            }
           >(Tachyon.AvailableMethods.AI_DOCTOR, ['--status'], {
             timeout: 10000,
           });
@@ -624,15 +629,39 @@ export const TachyonShellMethods = {
             typeof pollRes.data === 'object'
           ) {
             if (pollRes.data.running === true) continue;
+            if (pollRes.data.success === false) {
+              return {
+                success: false as const,
+                data: pollRes.data,
+                error:
+                  typeof pollRes.data.error === 'string'
+                    ? pollRes.data.error
+                    : undefined,
+              };
+            }
             return {
-              success: pollRes.data.success !== false,
+              success: true as const,
               data: pollRes.data,
             };
           }
         }
-      } else if (startRes.data.success !== undefined) {
         return {
-          success: startRes.data.success !== false,
+          success: false as const,
+          error: 'AI Doctor request timed out',
+        };
+      } else if (startRes.data.success !== undefined) {
+        if (startRes.data.success === false) {
+          return {
+            success: false as const,
+            data: startRes.data,
+            error:
+              typeof startRes.data.error === 'string'
+                ? startRes.data.error
+                : undefined,
+          };
+        }
+        return {
+          success: true as const,
           data: startRes.data,
         };
       }
@@ -642,7 +671,7 @@ export const TachyonShellMethods = {
       Tachyon.AvailableMethods.AI_DOCTOR,
       query ? [query] : [],
       {
-        timeout: 120000,
+        timeout: 185000,
       },
     );
   },
@@ -672,13 +701,22 @@ export const TachyonShellMethods = {
       message: string;
     }>(Tachyon.AvailableMethods.TOGGLE_CLIENT_BYPASS, [ip], { timeout: 15000 }),
   showConfig: async (masked = true) =>
-    callBaseMethod<unknown>(Tachyon.AvailableMethods.SHOW_CONFIG, [
-      masked ? 'masked' : 'raw',
-    ]),
+    callBaseMethod<string>(
+      Tachyon.AvailableMethods.SHOW_CONFIG,
+      [masked ? 'masked' : 'raw'],
+      { rawText: true },
+    ),
   showTachyonCoreConfig: async (masked = true) =>
-    callBaseMethod<unknown>(Tachyon.AvailableMethods.SHOW_TACHYON_CORE_CONFIG, [
-      masked ? 'masked' : 'raw',
-    ]),
+    callBaseMethod<string>(
+      Tachyon.AvailableMethods.SHOW_TACHYON_CORE_CONFIG,
+      [masked ? 'masked' : 'raw'],
+      { rawText: true },
+    ),
+  generateBugReport: async () =>
+    callBaseMethod<string>(Tachyon.AvailableMethods.BUG_REPORT, [], {
+      timeout: 30000,
+      rawText: true,
+    }),
   checkLogs: async () => checkLogsWithFileFallback(false),
   checkTachyonCoreLogs: async () => checkLogsWithFileFallback(true),
   getSystemInfo: async () =>
@@ -1476,6 +1514,7 @@ export const TachyonShellMethods = {
     customFile?: string,
     mode?: Tachyon.FuzzerMode | string,
     timeoutSeconds?: number,
+    deviceProfile?: string,
   ): Promise<Tachyon.MethodResponse<Tachyon.FuzzerStartResponse>> => {
     const args: string[] = [
       Tachyon.AvailableMethods.FUZZER_START,
@@ -1488,9 +1527,18 @@ export const TachyonShellMethods = {
     else args.push('');
     if (customFile) args.push(customFile);
     else args.push('');
-    if (mode || timeoutSeconds !== undefined) args.push(mode || '');
-    if (timeoutSeconds !== undefined && timeoutSeconds !== null) {
-      args.push(String(timeoutSeconds));
+    const normalizedProfile = String(deviceProfile || '').trim();
+    if (mode || timeoutSeconds !== undefined || normalizedProfile) {
+      args.push(mode || 'presets');
+    }
+    if (
+      (timeoutSeconds !== undefined && timeoutSeconds !== null) ||
+      normalizedProfile
+    ) {
+      args.push(String(timeoutSeconds ?? 2700));
+    }
+    if (normalizedProfile) {
+      args.push(normalizedProfile);
     }
 
     const response = await executeShellCommand({
@@ -1546,6 +1594,73 @@ export const TachyonShellMethods = {
     return {
       success: false,
       error: response.stderr || _('Failed to stop fuzzer'),
+    };
+  },
+
+  startFuzzerInspect: async (
+    target: string,
+    customTargets = '',
+    brute = false,
+    verifyKb = 64,
+    probeProtocols = true,
+  ): Promise<Tachyon.MethodResponse<Tachyon.FuzzerInspectStatusResponse>> => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [
+        Tachyon.AvailableMethods.FUZZER_INSPECT_START,
+        target,
+        customTargets,
+        brute ? '1' : '0',
+        String(verifyKb),
+        probeProtocols ? '1' : '0',
+      ],
+      timeout: 30000,
+    });
+    const parsed = parseJsonObjectOutput<Tachyon.FuzzerInspectStatusResponse>(
+      response.stdout,
+    );
+    if ((response.code ?? 1) === 0 && parsed?.success) {
+      return { success: true, data: parsed };
+    }
+    return {
+      success: false,
+      error:
+        parsed?.error || response.stderr || _('Failed to start path inspector'),
+    };
+  },
+
+  getFuzzerInspectStatus: async (): Promise<
+    Tachyon.MethodResponse<Tachyon.FuzzerInspectStatusResponse>
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.FUZZER_INSPECT_STATUS],
+      timeout: 15000,
+    });
+    const parsed = parseJsonObjectOutput<Tachyon.FuzzerInspectStatusResponse>(
+      response.stdout,
+    );
+    if ((response.code ?? 1) === 0 && parsed) {
+      return { success: true, data: parsed };
+    }
+    return {
+      success: false,
+      error: response.stderr || _('Failed to get path inspector status'),
+    };
+  },
+
+  stopFuzzerInspect: async (): Promise<Tachyon.MethodResponse<void>> => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.FUZZER_INSPECT_STOP],
+      timeout: 15000,
+    });
+    if ((response.code ?? 1) === 0) {
+      return { success: true, data: undefined };
+    }
+    return {
+      success: false,
+      error: response.stderr || _('Failed to stop path inspector'),
     };
   },
 
@@ -1635,6 +1750,59 @@ export const TachyonShellMethods = {
     return {
       success: false,
       error: response.stderr || _('Failed to get fuzzer strategies'),
+    };
+  },
+
+  getFuzzerDeviceProfiles: async (): Promise<
+    Tachyon.MethodResponse<Tachyon.FuzzerDeviceProfilesResponse>
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.FUZZER_DEVICE_PROFILES],
+      timeout: 15000,
+    });
+    const parsed = parseJsonObjectOutput<Tachyon.FuzzerDeviceProfilesResponse>(
+      response.stdout,
+    );
+    if ((response.code ?? 1) === 0 && parsed && parsed.success) {
+      return {
+        success: true,
+        data: parsed,
+      };
+    }
+    return {
+      success: false,
+      error:
+        parsed?.error || response.stderr || _('Failed to load device profiles'),
+    };
+  },
+
+  applyFuzzerDeviceStrategy: async (
+    payload: Tachyon.FuzzerApplyDevicePayload,
+  ): Promise<Tachyon.MethodResponse<Tachyon.FuzzerApplyDeviceResponse>> => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [
+        Tachyon.AvailableMethods.FUZZER_APPLY_DEVICE,
+        JSON.stringify(payload),
+      ],
+      timeout: 60000,
+    });
+    const parsed = parseJsonObjectOutput<Tachyon.FuzzerApplyDeviceResponse>(
+      response.stdout,
+    );
+    if ((response.code ?? 1) === 0 && parsed && parsed.success) {
+      return {
+        success: true,
+        data: parsed,
+      };
+    }
+    return {
+      success: false,
+      error:
+        parsed?.error ||
+        response.stderr ||
+        _('Failed to apply device-scoped strategy'),
     };
   },
 
@@ -2039,16 +2207,22 @@ export const TachyonShellMethods = {
     };
   },
 
-  applyDnsBenchmark: async (): Promise<
+  applyDnsBenchmark: async (
+    recommendation?: Tachyon.DnsBenchmarkRecommendation,
+  ): Promise<
     Tachyon.MethodResponse<{
       message: string;
       recommendation?: Tachyon.DnsBenchmarkRecommendation;
     }>
   > => {
+    const args: string[] = [Tachyon.AvailableMethods.DNS_BENCHMARK_APPLY];
+    if (recommendation && typeof recommendation === 'object') {
+      args.push(JSON.stringify(recommendation));
+    }
     const response = await executeShellCommand({
       command: '/usr/bin/tachyon',
-      args: [Tachyon.AvailableMethods.DNS_BENCHMARK_APPLY],
-      timeout: 15000,
+      args,
+      timeout: 30000,
     });
     const parsed = parseJsonObjectOutput<{
       success: boolean;
@@ -2303,6 +2477,209 @@ export const TachyonShellMethods = {
     return { success: true, data: parsed };
   },
 
+  getDeviceEnrollStatus: async () => {
+    try {
+      const res = await fetch('/api/device-enroll/status', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  startDeviceEnroll: async (params: {
+    panel_url?: string;
+    invite_uri?: string;
+    device_name?: string;
+  }) => {
+    try {
+      const res = await fetch('/api/device-enroll/start', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  pollDeviceEnroll: async () => {
+    try {
+      const res = await fetch('/api/device-enroll/poll', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  syncDeviceEnroll: async () => {
+    try {
+      const res = await fetch('/api/device-enroll/sync', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  createOfflineEnrollRequest: async (params: {
+    device_name?: string;
+    invite_uri?: string;
+  }) => {
+    try {
+      const res = await fetch('/api/device-enroll/offline-request', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  importDeviceEnrollBundle: async (params: {
+    bundle: unknown;
+    expected_panel_fp: string;
+    trusted_panel_pub_key?: string;
+  }) => {
+    try {
+      const res = await fetch('/api/device-enroll/import-bundle', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
+  unlinkDeviceEnroll: async () => {
+    try {
+      const res = await fetch('/api/device-enroll', {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      const parsed = (await res.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!res.ok || !parsed?.ok) {
+        return {
+          success: false as const,
+          error: String(parsed?.error || `HTTP ${res.status}`),
+        };
+      }
+      return { success: true as const, data: parsed };
+    } catch (err) {
+      return {
+        success: false as const,
+        error: err instanceof Error ? err.message : String(err || 'Error'),
+      };
+    }
+  },
+
   editionPreflight: async (
     targetEdition: Tachyon.EditionName,
     withCore: boolean,
@@ -2365,4 +2742,113 @@ export const TachyonShellMethods = {
     }
     return { success: true, data: parsed };
   },
+
+  safeUpdateStatus: async (): Promise<
+    | Tachyon.MethodSuccessResponse<Record<string, unknown>>
+    | Tachyon.MethodFailureResponse
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.SAFE_UPDATE_STATUS],
+      timeout: UI_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed?.success) {
+      return {
+        success: false,
+        error:
+          (parsed as { error?: string } | null)?.error ||
+          response.stderr ||
+          _('Failed to fetch safe update status'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
+
+  safeUpdateConfirm: async (): Promise<
+    | Tachyon.MethodSuccessResponse<Record<string, unknown>>
+    | Tachyon.MethodFailureResponse
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.SAFE_UPDATE_CONFIRM],
+      timeout: UI_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed?.success) {
+      return {
+        success: false,
+        error:
+          (parsed as { error?: string } | null)?.error ||
+          response.stderr ||
+          _('Failed to confirm update'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
+
+  safeUpdateRollback: async (): Promise<
+    | Tachyon.MethodSuccessResponse<Record<string, unknown>>
+    | Tachyon.MethodFailureResponse
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.SAFE_UPDATE_ROLLBACK],
+      timeout: COMPONENT_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed?.success) {
+      return {
+        success: false,
+        error:
+          (parsed as { error?: string } | null)?.error ||
+          response.stderr ||
+          _('Failed to rollback update'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
+
+  getClashConfigs: async () =>
+    callBaseMethod<Tachyon.ClashConfigsResult>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['get_configs'],
+    ),
+
+  setClashMode: async (mode: string) =>
+    callBaseMethod<Tachyon.ClashConfigsResult>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['set_mode', mode],
+    ),
+
+  getProxyLink: async (name: string) =>
+    callBaseMethod<{ link?: string; uri?: string }>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['get_proxy_link', name],
+    ),
+
+  getCoreMetrics: async () =>
+    callBaseMethod<{ metrics?: string } | string>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['get_metrics'],
+    ),
+
+  getCoreReloadPlan: async () =>
+    callBaseMethod<Tachyon.CoreReloadPlanResult>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['reload_plan'],
+    ),
+
+  pingTailscalePeer: async (address: string, endpoint = '', timeoutMs = 3000) =>
+    callBaseMethod<Tachyon.TailscalePingResult>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['tailscale_ping', address, endpoint, String(timeoutMs)],
+      { timeout: timeoutMs + 5000 },
+    ),
 };

@@ -147,7 +147,7 @@ sh /tmp/tachyon-setup.sh --proxy http://192.168.1.10:8080 --mirror https://gh-pr
   <img src="./assets/readme/architecture.svg" width="100%" alt="Схема конвейера классификации и маршрутизации трафика Tachyon">
 </p>
 
-Tachyon 2.0 компилирует единую таблицу **nftables** (`table inet TachyonTable`) на OpenWrt или правила **`iptables` + `ipset`** на Entware вместе с Policy Routing (`ip rule` / `ip route` в таблице `100` с портом TProxy `:1602`, метками `0x04000000` для LAN и `0x10000000` для трафика роутера). Очереди `NFQUEUE` и дополнительные локальные прокси-демоны не используются — всю маршрутизацию и обработку соединений выполняет `tachyon-core`:
+Tachyon 2.0 компилирует единую таблицу **nftables** (`table inet TachyonTable`) на OpenWrt или правила **`iptables` + `ipset`** на Entware вместе с Policy Routing (`ip rule` / `ip route` в таблице `100` с портом TProxy `:1602`, метками `0x20000000` для LAN и `0x10000000` для трафика роутера). Очереди `NFQUEUE` и дополнительные локальные прокси-демоны не используются — всю маршрутизацию и обработку соединений выполняет `tachyon-core`:
 
 | Контур обработки | Механизм в ядре и демоне | Назначение |
 |:---|:---|:---|
@@ -156,7 +156,7 @@ Tachyon 2.0 компилирует единую таблицу **nftables** (`ta
 | **3. Прокси-протоколы L4/L7** | Клиенты и группы балансировки в `tachyon-core` | Селективное туннелирование по секциям, спискам `.trs`/`.srs`, подсетям и MAC через VLESS (Reality/XHTTP/Vision), VMess, Trojan, Shadowsocks 2022, Hysteria2, TUIC, AnyTLS, NaiveProxy, Mieru, Snell, ShadowTLS, MASQUE, TrustTunnel, TewFai, OpenConnect, Tor |
 | **4. Сетевые туннели L3/UDP** | Встроенные клиенты `wireguard`, `awg`, `amnezia_config`, `warp`, `fptn`, `openvpn` | Подключение конфигураций AmneziaWG (`2.0–3.1`, `.conf`, `vpn://`, CPS-параметры `i1`–`i5`/`j1`–`j3`), WireGuard, Cloudflare WARP (`warp_proxy_section`) и FPTN (`fwmark 0x00300000`) |
 | **5. Mesh и спецтранспорты** | `tailscale`, `csqtt` / `wdtt`, `socks5`, `http` | Сети Tailscale (`100.64.0.0/10` и MagicDNS `100.100.100.100`, маска байпаса `0x00340000`) и транспорты CSQTT / WDTT v3 |
-| **6. Smart DNS** | `dnsmasq` -> `127.0.0.42#53` (или `:1053` redirect на Entware) + FakeIP (`198.18.0.0/15`, `fc00::/18`) | Изолированное разрешение имён по DoH, DoT, DoQ и `tdns://` с cert pinning, NCSI-исключениями, резервным bootstrap DNS и защитой от подмены ответов |
+| **6. Tachyon DNS** | `dnsmasq` -> `127.0.0.42#53` (или `:1053` redirect на Entware) + FakeIP (`198.18.0.0/15`, `fc00::/18`) | Изолированное разрешение имён по DoH, DoT, DoQ и `tdns://` с cert pinning, NCSI-исключениями, резервным bootstrap DNS и защитой от подмены ответов |
 
 ---
 
@@ -177,11 +177,12 @@ Tachyon 2.0 компилирует единую таблицу **nftables** (`ta
 * **Широкий набор исходящих протоколов**: VLESS (Reality, XHTTP, Vision), VMess, Trojan, Shadowsocks (включая `2022-blake3-*`), Hysteria2, TUIC, AnyTLS, ShadowTLS, NaiveProxy, Mieru (`TCP`/`UDP`), Snell, MASQUE, TrustTunnel, TewFai, OpenConnect, Tor, OpenVPN, WireGuard, AmneziaWG (`2.0–3.1` `.conf`, `vpn://` через `amnezia_config` и параметры обфускации), Cloudflare WARP, FPTN, CSQTT / WDTT v3, Tailscale, `outbound_json`, SOCKS5 и HTTP.
 * **Обработка подписок через `tachyon-core`**: загрузка по HTTP/HTTPS (с резервным обращением через DoH и через прокси-секцию), поддержка `happ://`, `v2raytun://`, `incy://`, кросс-подписочная дедупликация тегов, HWID, uTLS/fragmentation overrides и извлечение метаданных квот.
 * **12 режимов балансировки**: `least_test` (`urltest`), `stability`, `sticky`, `least_load`, `weighted`, `passive`, `hedged`, `throughput`, `quota`, `round_robin`, `failover` и многоуровневый `priority` (плюс ручной `selector` на секции/дашборде).
+* **Сценарии маршрутизации** *(полная версия `2.0.3+` / бета `v2.0.3-beta.8+`, ядро `>= 0.7.5`, рекомендуется `0.7.6`)*: автоматическое или 1-кликовое переключение правил, узлов, секций и стратегии (`split` <-> `full_tunnel` для режима белых списков) при срабатывании **WAN Failover** или OpenWrt **`mwan3`** (через хук `/etc/mwan3.user` и переключатель за `0 мс` без дублирования секций; поддерживается в **Full** и **Light**).
 * **Встроенные генераторы ключей (`crypto_gen`)**: генерация профилей Cloudflare WARP (`tachyon generate_warp`), ключевых пар X25519 для VLESS Reality (`tachyon generate_reality_keypair`), ключей WireGuard/AmneziaWG (`tachyon generate_wg_keypair`) и TLS-ключей (`tachyon generate_tls_keypair`), а также эндпоинт `/api/crypto/keygen`.
 
 ---
 
-### 3. Стек Smart DNS и подсистема Hosts
+### 3. Стек Tachyon DNS и подсистема Hosts
 
 * **Пул FakeIP (`198.18.0.0/15` и `fc00::/18`)**: мгновенный старт TCP/UDP-сессий без блокирующего ожидания внешнего DNS-запроса, с 13 встроенными NCSI/captive-исключениями.
 * **Маршрутизация DNS через `tachyon-core`**: DoH, DoT, DoQ и `tdns://` (с certificate pinning `pin`/`cert_sha256`), разделение локальных зон (включая Tailscale MagicDNS `100.100.100.100`), согласование с AdGuard Home и Entware DNS (`redirect`/`override`).
@@ -331,7 +332,7 @@ curl http://192.168.1.1:1680/api/agent/v1/openapi.json
 
 ### Чистое удаление (`uninstall.sh`)
 
-Скрипт удаления останавливает службы, очищает правила `nftables` (`inet TachyonTable`) или `iptables`/`ipset`, удаляет Policy Routing таблицы `100` (`0x04000000` / `0x10000000`), сбрасывает `tc qdisc`, очищает хуки Entware/Keenetic/Merlin, восстанавливает штатные настройки `dnsmasq` на OpenWrt и сохраняет резервную копию (на OpenWrt в `/etc/tachyon-backup-<timestamp>`, на Entware в `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>`):
+Скрипт удаления останавливает службы, очищает правила `nftables` (`inet TachyonTable`) или `iptables`/`ipset`, удаляет Policy Routing таблицы `100` (`0x20000000` / legacy `0x04000000` / `0x10000000`), сбрасывает `tc qdisc`, очищает хуки Entware/Keenetic/Merlin, восстанавливает штатные настройки `dnsmasq` на OpenWrt и сохраняет резервную копию (на OpenWrt в `/etc/tachyon-backup-<timestamp>`, на Entware в `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>`):
 
 ```bash
 wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh && sh /tmp/tachyon-uninstall.sh

@@ -79,6 +79,8 @@ export namespace Tachyon {
     AI_STATUS_FULL = 'ai_status_full',
     // apply
     APPLY_QUICK_FIX = 'apply_quick_fix',
+    // bug
+    BUG_REPORT = 'bug_report',
     // check
     CHECK_DNS_AVAILABLE = 'check_dns_available',
     CHECK_DNS_LEAK = 'check_dns_leak',
@@ -129,6 +131,10 @@ export namespace Tachyon {
     // edition
     EDITION_PREFLIGHT = 'edition_preflight',
     SWITCH_EDITION = 'switch_edition',
+    // safe update
+    SAFE_UPDATE_STATUS = 'safe_update_status',
+    SAFE_UPDATE_CONFIRM = 'safe_update_confirm',
+    SAFE_UPDATE_ROLLBACK = 'safe_update_rollback',
     // doctor
     DOCTOR = 'doctor',
     // emergency
@@ -160,12 +166,17 @@ export namespace Tachyon {
     // fuzzer
     FUZZER_AI_SYNTHESIZE = 'fuzzer_ai_synthesize',
     FUZZER_APPLY = 'fuzzer_apply',
+    FUZZER_APPLY_DEVICE = 'fuzzer_apply_device',
     FUZZER_AUTO_APPLY = 'fuzzer_auto_apply',
     FUZZER_CLEAR_HISTORY = 'fuzzer_clear_history',
     FUZZER_DETECT_DPI = 'fuzzer_detect_dpi',
+    FUZZER_DEVICE_PROFILES = 'fuzzer_device_profiles',
     FUZZER_GENERATE = 'fuzzer_generate',
     FUZZER_GET_PATTERNS = 'fuzzer_get_patterns',
     FUZZER_HISTORY = 'fuzzer_history',
+    FUZZER_INSPECT_START = 'fuzzer_inspect_start',
+    FUZZER_INSPECT_STATUS = 'fuzzer_inspect_status',
+    FUZZER_INSPECT_STOP = 'fuzzer_inspect_stop',
     FUZZER_PRESETS_INFO = 'fuzzer_presets_info',
     FUZZER_RESET_PATTERNS = 'fuzzer_reset_patterns',
     FUZZER_SAVE_PATTERNS = 'fuzzer_save_patterns',
@@ -510,6 +521,8 @@ export namespace Tachyon {
     expire?: number;
     refillDate?: number;
     updatedAt?: number;
+    updateError?: string;
+    lastError?: string;
     webPageUrl?: string;
     supportUrl?: string;
     announce?: string;
@@ -518,7 +531,13 @@ export namespace Tachyon {
     sourceIndex?: number;
     sourceSection?: string;
     sourceId?: string;
+    nodeCount?: number;
+    hiddenCount?: number;
+    totalCount?: number;
     hidden?: boolean;
+    guardStatus?: string;
+    guardReason?: string;
+    impactedSections?: string[];
   }
 
   type RuleAction =
@@ -537,7 +556,6 @@ export namespace Tachyon {
     | 'mieru'
     | 'naive'
     | 'masque'
-    | 'sudoku'
     | 'shadowtls'
     | 'trusttunnel'
     | 'openconnect'
@@ -651,6 +669,14 @@ export namespace Tachyon {
     urltest_proxy_links_text?: string;
     amnezia_configs?: string | string[];
     amnezia_conf_text?: string;
+    amnezia_premium_key?: string;
+    amnezia_premium_endpoint?: string;
+    amnezia_premium_public_key?: string;
+    amnezia_premium_protocol?: 'auto' | 'awg' | 'vless' | 'all' | string;
+    amnezia_device_uuid?: string;
+    amnezia_wg_privkey?: string;
+    amnezia_xray_uuid?: string;
+    amnezia_premium_meta?: string | AmneziaPremiumMeta;
     masque_configs?: string | string[];
     awg_private_key?: string;
     awg_endpoint?: string;
@@ -725,6 +751,7 @@ export namespace Tachyon {
     name?: string;
     display_name?: string;
     check_interval?: string;
+    urltest_active_check_interval?: string;
     tolerance?: string;
     testing_url?: string;
     testing_urls?: string[] | string;
@@ -852,8 +879,13 @@ export namespace Tachyon {
     tun_inet6?: string;
     tun_kill_switch?: '0' | '1';
     webrtc_leak_protect?: '0' | '1' | 'auto';
+    keenetic_policy_mode?: 'all' | 'selected';
+    keenetic_policy_ids?: string[];
     entware_dns_mode?: 'redirect' | 'override';
     entware_dns_port?: string;
+    stream_enabled?: '0' | '1';
+    stream_port?: string;
+    mwan3_compat?: '0' | '1';
   }
 
   export interface MethodSuccessResponse<T> {
@@ -885,6 +917,10 @@ export namespace Tachyon {
     dont_touch_dhcp: 0 | 1;
     dns_router_label?: string;
     dhcp_config_label?: string;
+    dns_path_classification?: string;
+    dns_path_verdict?: string;
+    fakeip_collision?: boolean;
+    dns_path_tcp_fallback_ok?: boolean;
   }
 
   export interface NftRulesCheckResult {
@@ -910,6 +946,7 @@ export namespace Tachyon {
     tachyon_core_version_ok: 0 | 1;
     tachyon_core_service_exist: 0 | 1;
     tachyon_core_autostart_disabled: 0 | 1;
+    tachyon_core_init_candidates?: string[];
     tachyon_core_process_running: 0 | 1;
     tachyon_core_ports_listening: 0 | 1;
     tachyon_core_cert_pin?: 0 | 1;
@@ -928,6 +965,9 @@ export namespace Tachyon {
     listen: string;
     listen_port: number;
     public_host: string;
+    public_port?: number;
+    effective_public_port?: number;
+    behind_reverse_proxy?: 0 | 1;
     public_host_ips: string;
     expected_type: string;
     required_proto: string;
@@ -948,12 +988,16 @@ export namespace Tachyon {
     public_host_resolved: -1 | 0 | 1;
     public_host_public: -1 | 0 | 1;
     public_host_matches_wan: -1 | 0 | 1;
+    public_host_local?: 0 | 1;
   }
 
   export interface InboundsCheckResult {
     enabled_count: number;
     config_path: string;
     wan_ip: string;
+    lan_ip?: string;
+    external_ip?: string;
+    ddns_domain?: string;
     wan_ipv6?: string;
     wan_public: 0 | 1;
     wan_ipv6_public?: 0 | 1;
@@ -978,6 +1022,63 @@ export namespace Tachyon {
     IPv6?: string;
     fakeip_inet4_range?: string;
     fakeip_inet6_range?: string;
+  }
+
+  export interface EbpfDscpRule {
+    protocol?: string;
+    port?: number;
+    port_range?: string;
+    cidr?: string;
+    action?: string;
+    dscp?: string;
+  }
+
+  export interface EbpfKernelSupport {
+    supported: boolean;
+    tcx_supported: boolean;
+    clsact_supported?: boolean;
+    kernel_release: string;
+    reason?: string;
+  }
+
+  export interface EbpfStatus {
+    active: boolean;
+    fallback_active: boolean;
+    backend: string;
+    interfaces?: string[];
+    fallback_reason?: string;
+    kernel?: EbpfKernelSupport;
+  }
+
+  export interface EbpfStatsSnapshot {
+    active: boolean;
+    stats_enabled: boolean;
+    global: {
+      pkts_total: number;
+      bytes_total: number;
+      pkts_proxied: number;
+      bytes_proxied: number;
+      pkts_direct: number;
+      bytes_direct: number;
+      pkts_dscp_marked: number;
+      pkts_dropped: number;
+    };
+    clients: Array<{
+      ip: string;
+      pkts_direct: number;
+      bytes_direct: number;
+      pkts_proxied: number;
+      bytes_proxied: number;
+      total_bytes: number;
+    }>;
+    domains: Array<{
+      domain: string;
+      pkts_direct: number;
+      bytes_direct: number;
+      pkts_proxied: number;
+      bytes_proxied: number;
+      total_bytes: number;
+    }>;
   }
 
   export interface PlatformInfo {
@@ -1030,6 +1131,7 @@ export namespace Tachyon {
     wan6_pd?: string[];
     wan6_available?: 0 | 1 | boolean;
     wan6_iface?: string;
+    router_name?: string;
     router_hostname?: string;
     runtime_dns_strategy?: string;
     ipv6_effective_state?:
@@ -1053,6 +1155,7 @@ export namespace Tachyon {
     countries?: Record<string, string>;
     transports?: Record<string, string>;
     protocols?: Record<string, string>;
+    protocol_labels?: Record<string, string>;
     securities?: Record<string, string>;
     ports?: Record<string, string>;
     details?: Record<string, string>;
@@ -1123,6 +1226,7 @@ export namespace Tachyon {
     switch_history: boolean;
     config_history: boolean;
     monitoring_full: boolean;
+    warp_auto: boolean;
   }
 
   export type EditionFeatureKey = keyof Omit<EditionCapabilities, 'edition'>;
@@ -1137,6 +1241,8 @@ export namespace Tachyon {
     telegram_enabled: boolean;
     hosts_lists: number;
     smart_detect?: boolean;
+    warp_auto_sources?: number;
+    enabled_warp_auto_sources?: number;
   }
 
   export interface EditionPreflightResult {
@@ -1150,6 +1256,34 @@ export namespace Tachyon {
     with_core: boolean;
     warnings: string[];
     preserved_full_config: PreservedFullConfig;
+  }
+
+  export interface RouteGuardFinding {
+    code: string;
+    severity: string;
+    section_id: string;
+    shadowed_by: string;
+    sample?: string;
+    message: string;
+  }
+
+  export interface RouteRegressionDiff {
+    target: string;
+    before_section: string;
+    before_outbound: string;
+    after_section: string;
+    after_outbound: string;
+    undetermined: boolean;
+    reason: string;
+  }
+
+  export interface ConfigPlanReport {
+    valid: boolean;
+    restart_impact: string;
+    errors: string[];
+    warnings: string[];
+    route_warnings?: RouteGuardFinding[];
+    route_regressions?: RouteRegressionDiff[];
   }
 
   export interface SwitchEditionResult {
@@ -1221,6 +1355,7 @@ export namespace Tachyon {
     wan6_pd?: string[];
     wan6_available?: 0 | 1 | boolean;
     wan6_iface?: string;
+    router_name?: string;
     router_hostname?: string;
     runtime_dns_strategy?: string;
     webrtc_leak_protect?: '0' | '1' | number | boolean;
@@ -1242,11 +1377,15 @@ export namespace Tachyon {
   }
 
   export interface GetServerCapabilities {
+    keenetic_policies?: boolean;
+    keenetic_ebpf_supported?: boolean | null;
     tachyon_core_tailscale: 0 | 1;
     tachyon_core_cert_pin?: 0 | 1;
   }
 
   export interface GetUiCapabilities {
+    keenetic_policies?: boolean;
+    keenetic_ebpf_supported?: boolean | null;
     tachyon_core_fptn?: 0 | 1;
     tachyon_core_tailscale: 0 | 1;
     tachyon_core_cert_pin?: 0 | 1;
@@ -1336,7 +1475,8 @@ export namespace Tachyon {
     | 'rollback'
     | 'enable'
     | 'disable'
-    | 'set_language';
+    | 'set_language'
+    | 'set_update_channel';
 
   export interface ComponentActionResult {
     success: boolean;
@@ -1348,10 +1488,14 @@ export namespace Tachyon {
     message: string;
     current_version: string;
     latest_version: string;
+    latest_tag?: string;
     release_url?: string;
     release_notes?: string;
     changed: boolean;
     status?: 'latest' | 'outdated' | 'dev' | 'outdated_same_release' | '';
+    update_channel?: 'auto' | 'stable' | 'beta';
+    include_prerelease?: boolean;
+    prerelease?: boolean;
     /** Short commit SHA of the currently installed build (tachyon only) */
     current_sha?: string;
     /** Short commit SHA of the latest available build (tachyon only) */
@@ -1370,6 +1514,7 @@ export namespace Tachyon {
 
   export interface ComponentUpdateCheckCache {
     enabled: boolean;
+    update_channel?: 'auto' | 'stable' | 'beta';
     results: ComponentActionResult[];
   }
 
@@ -1412,6 +1557,13 @@ export namespace Tachyon {
     dns_name: string;
     ips: string[];
     online: boolean;
+    active?: boolean;
+    direct?: boolean;
+    derp?: string;
+    relay?: string;
+    cur_addr?: string;
+    endpoint?: string;
+    endpoint_tag?: string;
     rx_bytes?: number;
     tx_bytes?: number;
   }
@@ -1419,8 +1571,78 @@ export namespace Tachyon {
   export interface GetTailscalePeers {
     configured: boolean;
     backend_state: string;
+    endpoint_tag?: string;
     self: TailscalePeer | null;
     peers: TailscalePeer[];
+  }
+
+  export interface CoreReloadPlanResult {
+    ok?: boolean;
+    status?: 'noop' | 'hot_reload' | 'restart_required' | string;
+    can_hot_reload?: boolean;
+    requires_restart?: boolean;
+    hot_reloadable?: boolean;
+    applied_without_disconnect?: boolean;
+    diff?: Record<string, unknown>;
+    changes?: string[];
+    reasons?: string[];
+    message?: string;
+    error?: string;
+  }
+
+  export interface ClashConfigsResult {
+    mode?: string;
+    'mode-list'?: string[];
+    mode_list?: string[];
+    modes?: string[];
+    [key: string]: unknown;
+  }
+
+  export interface TailscalePingResult {
+    ok?: boolean;
+    endpoint?: string;
+    address?: string;
+    latency?: string | number;
+    latency_ms?: number;
+    direct?: boolean;
+    active?: boolean;
+    transport?: string;
+    derp_region?: string;
+    endpoint_addr?: string;
+    error?: string;
+  }
+
+  export interface ProbeTlsResult {
+    ok?: boolean;
+    target?: string;
+    ip?: string;
+    sni?: string;
+    port?: number;
+    fingerprint?: string;
+    tcp_ms?: number;
+    tls_ms?: number;
+    alpn?: string;
+    tls_version?: string;
+    cipher_suite?: string;
+    http_status?: number;
+    cert_subject?: string;
+    cert_issuer?: string;
+    cert_san?: string[];
+    error?: string;
+    [key: string]: unknown;
+  }
+
+  export interface SubscriptionBenchmarkResult {
+    ok?: boolean;
+    source?: string;
+    total?: number;
+    passed?: number;
+    failed?: number;
+    results?: Array<Record<string, unknown>>;
+    nodes?: Array<Record<string, unknown>>;
+    entries?: Array<Record<string, unknown>>;
+    error?: string;
+    [key: string]: unknown;
   }
 
   export interface GetFptnStatus {
@@ -1572,6 +1794,7 @@ export namespace Tachyon {
     mode: string;
     rule_section: string;
     custom_file?: string;
+    device_profile?: string;
     progress_pct: number;
     current_index: number;
     total_strategies: number;
@@ -1606,6 +1829,161 @@ export namespace Tachyon {
     engine: string;
     applied_to: string;
     args: string;
+    error?: string;
+  }
+
+  export interface FuzzerInspectDesyncProfile {
+    desync_preset: string;
+    desync_mode: string;
+    desync_fooling: string;
+    desync_split_pos: string;
+    desync_fake_ttl: number;
+    desync_fake_sni: string;
+    desync_repeats: number;
+    desync_tlsrec_first: boolean;
+    desync_host_fake: boolean;
+    desync_seqovl: number;
+    desync_wsize: number;
+    desync_wscale: number | null;
+    desync_ipfrag: boolean;
+    desync_fake_payload: string;
+  }
+
+  export interface FuzzerInspectTargetResult {
+    host: string;
+    ip?: string | null;
+    status:
+      | 'ok_plain'
+      | 'solved_by_desync'
+      | 'needs_tunnel'
+      | 'skipped_dns'
+      | string;
+    stage: string;
+    cause: string;
+    filter_hop?: number | null;
+    rst_ttl?: number | null;
+    baseline_kbps: number;
+    solved_kbps: number;
+    solved_by?: string | null;
+    tachyon_desync?: FuzzerInspectDesyncProfile | null;
+    apply_args?: string | null;
+    quic: string;
+    detail?: string | null;
+  }
+
+  export interface FuzzerInspectProtocolRec {
+    name: string;
+    probability_pct: number;
+    tier: 'top' | 'good' | 'fallback' | 'low' | string;
+    transport: string;
+    reason: string;
+    hint: string;
+  }
+
+  export interface FuzzerInspectReport {
+    summary: {
+      os: string;
+      raw_sockets: boolean;
+      fw4_raw_ok?: boolean | null;
+      mem_available_mb?: number | null;
+      routing_mark?: string | null;
+      direct_mark_ok?: boolean | null;
+      egress_src_ip?: string | null;
+      desync_verdict:
+        | 'not_needed'
+        | 'confirmed_100'
+        | 'partial'
+        | 'impossible_use_tunnel'
+        | 'unconfirmed_need_root'
+        | string;
+      verdict_summary: string;
+      total_targets: number;
+      ok_plain: number;
+      solved_by_desync: number;
+      needs_tunnel: number;
+      skipped_dns: number;
+    };
+    recommendation: {
+      primary_strategy?: string | null;
+      secondary_strategy?: string | null;
+      tachyon_desync?: FuzzerInspectDesyncProfile | null;
+      secondary_tachyon_desync?: FuzzerInspectDesyncProfile | null;
+      primary_apply_args?: string | null;
+      secondary_apply_args?: string | null;
+      quic_action: string;
+      requires_tunnel: string[];
+    };
+    failures: FuzzerInspectTargetResult[];
+    network_probes?: {
+      elapsed_ms: number;
+      tcp_443_primary_ok: boolean;
+      tcp_443_primary_cap16k: boolean;
+      tcp_443_primary_kbps?: number;
+      tcp_443_secondary_ok: boolean;
+      tcp_443_secondary_cap16k: boolean;
+      tcp_alt_port_ok: boolean;
+      udp_443_quic_ok: boolean;
+      udp_generic_ok: boolean;
+      udp_wg_sig_dropped?: boolean | null;
+      dns_clean: boolean;
+    };
+    protocol_top?: FuzzerInspectProtocolRec[];
+  }
+
+  export interface FuzzerInspectStatusResponse {
+    success?: boolean;
+    running: boolean;
+    aborted?: boolean;
+    phase: 'idle' | 'probing' | 'completed' | 'aborted' | 'error' | string;
+    job_id?: string | null;
+    backend?: 'embedded' | 'standalone' | string;
+    target?: string;
+    custom_targets?: string;
+    brute?: boolean;
+    verify_kb?: number;
+    probe_protocols?: boolean;
+    started_at?: number;
+    finished_at?: number | null;
+    completed: number;
+    total: number;
+    current_line?: string | null;
+    progress_lines?: string[];
+    report?: FuzzerInspectReport | null;
+    error?: string | null;
+    message?: string;
+  }
+
+  export interface FuzzerDeviceProfile {
+    id: string;
+    name: string;
+    name_en: string;
+    quic_policy: string;
+    description: string;
+  }
+
+  export interface FuzzerDeviceProfilesResponse {
+    success: boolean;
+    profiles?: FuzzerDeviceProfile[];
+    error?: string;
+  }
+
+  export interface FuzzerApplyDevicePayload {
+    args: string;
+    device_profile: string;
+    device_label?: string;
+    source_ips: string[];
+    source_macs: string[];
+    target: string;
+    base_section_id?: string;
+    strategy_name?: string;
+  }
+
+  export interface FuzzerApplyDeviceResponse {
+    success: boolean;
+    applied?: boolean;
+    section_id?: string;
+    label?: string;
+    message?: string;
     error?: string;
   }
 
@@ -1756,6 +2134,40 @@ export namespace Tachyon {
     error?: string;
   }
 
+  export interface FuzzerDeviceProfile {
+    id: string;
+    name: string;
+    name_en: string;
+    quic_policy: string;
+    description: string;
+  }
+
+  export interface FuzzerDeviceProfilesResponse {
+    success: boolean;
+    profiles?: FuzzerDeviceProfile[];
+    error?: string;
+  }
+
+  export interface FuzzerApplyDevicePayload {
+    args: string;
+    device_profile: string;
+    device_label?: string;
+    source_ips: string[];
+    source_macs: string[];
+    target: string;
+    base_section_id?: string;
+    strategy_name?: string;
+  }
+
+  export interface FuzzerApplyDeviceResponse {
+    success: boolean;
+    applied?: boolean;
+    section_id?: string;
+    label?: string;
+    message?: string;
+    error?: string;
+  }
+
   export interface DnsBenchmarkServerResult {
     id: string;
     provider: string;
@@ -1874,6 +2286,72 @@ export namespace Tachyon {
     ipv6_effective_state?: string;
     ipv6_leak?: IPv6LeakResult;
     timestamp?: number;
+  }
+
+  export interface AmneziaPremiumLocation {
+    country_code?: string;
+    country_name?: string;
+    code?: string;
+    name?: string;
+    protocols?: string[];
+  }
+
+  export interface AmneziaPremiumMeta {
+    description?: string;
+    api_endpoint?: string;
+    service_type?: string;
+    subscription_status?: string;
+    end_date?: string;
+    expire_unix?: number;
+    expired?: boolean;
+    active_device_count?: number;
+    max_device_count?: number;
+    locations?: AmneziaPremiumLocation[];
+    available_countries?: AmneziaPremiumLocation[];
+    last_error?: string;
+    last_sync_unix?: number;
+  }
+
+  export interface AmneziaPremiumKeyInfo {
+    api_endpoint?: string;
+    has_api_key?: boolean;
+    has_gateway_public_key?: boolean;
+    service_type?: string;
+    user_country_code?: string;
+    default_protocol?: string;
+    description?: string;
+    available_countries?: AmneziaPremiumLocation[];
+    subscription_status?: string;
+    end_date?: string;
+    expire_unix?: number;
+    is_expired?: boolean;
+  }
+
+  export interface AmneziaPremiumInspectResponse {
+    ok: boolean;
+    error?: string;
+    info?: AmneziaPremiumKeyInfo;
+    meta?: AmneziaPremiumMeta;
+    available_protocols?: string[];
+    is_expired?: boolean;
+  }
+
+  export interface AmneziaPremiumSyncResponse {
+    ok: boolean;
+    error?: string;
+    source_id?: string;
+    node_count?: number;
+    locations?: AmneziaPremiumLocation[];
+    protocols?: string[];
+    account?: {
+      subscription_status?: string;
+      end_date?: string;
+      expire_unix?: number;
+      active_device_count?: number;
+      max_device_count?: number;
+    };
+    meta?: AmneziaPremiumMeta;
+    warnings?: string[];
   }
 
   export interface LeakCheckJobState {

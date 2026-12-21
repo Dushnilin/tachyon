@@ -51,4 +51,25 @@ describe('versionPickerCache', () => {
 
     expect(cache.get('tachyon-core', 1, 2_000)).toBeUndefined();
   });
+
+  it('keeps release pages isolated per update channel and invalidates all channels for a component', () => {
+    const cache = createVersionPickerCache();
+    const stableP1 = [makeRelease('v2.0.0')];
+    const betaP1 = [makeRelease('v2.0.1-rc.2'), makeRelease('v2.0.0')];
+    const coreBetaP1 = [makeRelease('v0.7.1'), makeRelease('v0.7.0-rc.7')];
+
+    cache.set('tachyon', 1, stableP1, 1_000, 'stable');
+    cache.set('tachyon', 1, betaP1, 1_000, 'beta');
+    cache.set('tachyon-core', 1, coreBetaP1, 1_000, 'beta');
+
+    expect(cache.get('tachyon', 1, 2_000, 'stable')).toEqual(stableP1);
+    expect(cache.get('tachyon', 1, 2_000, 'beta')).toEqual(betaP1);
+    expect(cache.get('tachyon', 1, 2_000, 'auto')).toBeUndefined();
+
+    cache.invalidate('tachyon');
+
+    expect(cache.get('tachyon', 1, 2_000, 'stable')).toBeUndefined();
+    expect(cache.get('tachyon', 1, 2_000, 'beta')).toBeUndefined();
+    expect(cache.get('tachyon-core', 1, 2_000, 'beta')).toEqual(coreBetaP1);
+  });
 });

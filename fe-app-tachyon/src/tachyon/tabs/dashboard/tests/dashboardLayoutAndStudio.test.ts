@@ -251,9 +251,9 @@ describe('Dashboard Widgets, Presets, Transport Badges & Studio Deck', () => {
     delete uciState.settings.dashboard_layout_json;
   });
 
-  it('defines 5 distinct dashboard presets and 7 widgets with 4-5 views each', () => {
+  it('defines 5 distinct dashboard presets and 8 widgets with 4-5 views each', () => {
     expect(dashboardLayoutMod.DASHBOARD_PRESETS).toHaveLength(5);
-    expect(dashboardLayoutMod.DASHBOARD_WIDGET_CATALOG).toHaveLength(7);
+    expect(dashboardLayoutMod.DASHBOARD_WIDGET_CATALOG).toHaveLength(8);
     for (const widget of dashboardLayoutMod.DASHBOARD_WIDGET_CATALOG) {
       expect(widget.views.length).toBeGreaterThanOrEqual(4);
     }
@@ -265,6 +265,7 @@ describe('Dashboard Widgets, Presets, Transport Badges & Studio Deck', () => {
       'system_status',
       'router_services',
       'inbounds',
+      'adblock',
       'active_clients',
       'routing_sections',
     ]);
@@ -679,6 +680,51 @@ describe('Dashboard Widgets, Presets, Transport Badges & Studio Deck', () => {
         action: 'proxy',
         protocol: 'vless',
         '.name': 'main',
+      } as any),
+    ).toBe('proxy');
+    expect(
+      resolveSectionCategory({
+        code: 'direct-prio-section',
+        sectionName: 'direct-prio-section',
+        displayName: 'Streaming',
+        action: 'proxy',
+        outbounds: [
+          {
+            code: 'direct',
+            displayName: 'Direct',
+            type: 'DIRECT',
+            selected: true,
+          },
+          {
+            code: 'de-vless',
+            displayName: 'DE VLESS',
+            type: 'VLESS',
+            selected: false,
+          },
+        ],
+      } as any),
+    ).toBe('proxy');
+    expect(
+      resolveSectionCategory({
+        code: 'direct-prio-bal',
+        sectionName: 'direct-prio-bal',
+        displayName: 'Priority Direct Tier 1',
+        action: 'connection',
+        outbounds: [
+          {
+            code: 'bal-main-prio',
+            displayName: 'bal-main-prio',
+            type: 'DIRECT',
+            selected: true,
+            priorityInfo: {
+              code: 'bal-main-prio',
+              displayName: 'bal-main-prio',
+              selectedCode: 'direct',
+              selectedName: 'Direct',
+              outbounds: [],
+            },
+          },
+        ],
       } as any),
     ).toBe('proxy');
 
@@ -1549,7 +1595,6 @@ xiaomi.com`,
         'NaiveProxy',
         'Mieru',
         'Snell',
-        'Sudoku',
         'MASQUE (HTTP/3)',
         'ShadowTLS v3',
         'TrustTunnel',
@@ -1682,6 +1727,164 @@ xiaomi.com`,
       ).toBe(false);
     } finally {
       (globalThis as any).uci = prevUci;
+    }
+  });
+
+  it('asks confirmation before moving sections when preflight reports conflicts or Undetermined (#736)', async () => {
+    const moveMock = vi.fn();
+    const uciMock = {
+      sections: vi.fn(() => [
+        { '.name': 'sec_vpn' },
+        { '.name': 'bypass_wide' },
+      ]),
+      move: moveMock,
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    let modalChildren: any[] = [];
+    const uiMock = {
+      showModal: vi.fn((_title: string, children: any[]) => {
+        modalChildren = children;
+      }),
+      hideModal: vi.fn(),
+      changes: {
+        init: vi.fn().mockResolvedValue(undefined),
+        apply: vi.fn().mockResolvedValue(undefined),
+      },
+    };
+    const conflictPlan: any = {
+      valid: true,
+      restart_impact: 'hot_reload',
+      errors: [],
+      warnings: [],
+      route_warnings: [
+        {
+          code: 'cidr_conflict',
+          severity: 'warning',
+          section_id: 'sec_vpn',
+          shadowed_by: 'bypass_wide',
+          sample: '10.1.2.3/32',
+          message: 'CIDR shadowed by bypass_wide',
+        },
+      ],
+      route_regressions: [
+        {
+          target: '10.1.2.3',
+          before_section: 'sec_vpn',
+          before_outbound: 'proxy',
+          after_section: 'bypass_wide',
+          after_outbound: 'direct',
+          undetermined: true,
+          reason: 'undetermined geoip rule',
+        },
+      ],
+    };
+
+    // 1. Cancel aborts uci.move
+    const cancelPromise =
+      renderOverviewMod.confirmAndApplyPolicySectionPriorityMoves(
+        [{ from: 'bypass_wide', to: 'sec_vpn' }],
+        {
+          uciObj: uciMock,
+          uiObj: uiMock,
+          previewSectionReorder: vi.fn().mockResolvedValue(conflictPlan),
+          onNotify: vi.fn(),
+        },
+      );
+    await vi.waitFor(() => {
+      expect(uiMock.showModal).toHaveBeenCalledTimes(1);
+    });
+    const modalWrap = createDummyElement('div');
+    modalChildren.forEach((c: any) => modalWrap.appendChild(c));
+    expect(modalWrap.textContent).toContain('Undetermined');
+    expect(modalWrap.textContent).toContain('cidr_conflict');
+    const cancelBtn = modalWrap
+      .querySelectorAll('.cbi-button')
+      .find(
+        (b: any) =>
+          b.getAttribute?.('data-preflight-cancel') === '1' ||
+          b.textContent?.includes('Cancel') ||
+          b.textContent?.includes('Отмена'),
+      );
+    expect(cancelBtn).toBeDefined();
+    cancelBtn.click();
+    expect(await cancelPromise).toBe(false);
+    expect(moveMock).not.toHaveBeenCalled();
+
+    // 2. Confirm proceeds with uci.move
+    const confirmPromise =
+      renderOverviewMod.confirmAndApplyPolicySectionPriorityMoves(
+        [{ from: 'bypass_wide', to: 'sec_vpn' }],
+        {
+          uciObj: uciMock,
+          uiObj: uiMock,
+          previewSectionReorder: vi.fn().mockResolvedValue(conflictPlan),
+          onNotify: vi.fn(),
+        },
+      );
+    await vi.waitFor(() => {
+      expect(uiMock.showModal).toHaveBeenCalledTimes(2);
+    });
+    const confirmWrap = createDummyElement('div');
+    modalChildren.forEach((c: any) => confirmWrap.appendChild(c));
+    const confirmBtn = confirmWrap
+      .querySelectorAll('.cbi-button')
+      .find(
+        (b: any) =>
+          b.getAttribute?.('data-preflight-confirm') === '1' ||
+          b.textContent?.includes('Move above anyway') ||
+          b.textContent?.includes('Всё равно поднять выше'),
+      );
+    expect(confirmBtn).toBeDefined();
+    confirmBtn.click();
+    expect(await confirmPromise).toBe(true);
+    expect(moveMock).toHaveBeenCalledWith('tachyon', 'bypass_wide', 'sec_vpn');
+  });
+
+  it('prefers router ui_prefs.dashboard_layout over stale localStorage and syncs without writeback', async () => {
+    const previousWindow = (globalThis as any).window;
+    const previousUiPrefs = (globalThis as any).__tachyonUiPrefs;
+    const dispatchEvent = vi.fn(() => true);
+    (globalThis as any).window = {
+      localStorage: (globalThis as any).localStorage,
+      dispatchEvent,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const uiPrefsMod = await import('../../../helpers/uiPrefs');
+
+    try {
+      const stale = dashboardLayoutMod.applyDashboardPreset('standard');
+      const serverCfg = {
+        ...stale,
+        preset: 'custom',
+        sectionTypes: {
+          ...stale.sectionTypes,
+          direct: true,
+          dns: true,
+          block: true,
+        },
+      };
+
+      // Simulate server hydrate arriving after cachedLayoutConfig was loaded from localStorage.
+      dispatchEvent.mockClear();
+      uiPrefsMod.hydrateRouterUiPrefs({ dashboard_layout: serverCfg });
+      const changed = dashboardLayoutMod.syncDashboardLayoutFromRouterPrefs(
+        (globalThis as any).__tachyonUiPrefs.dashboard_layout,
+      );
+      expect(changed).toBe(true);
+      expect(dispatchEvent).toHaveBeenCalledTimes(1);
+
+      const loaded = dashboardLayoutMod.getDashboardLayoutConfig();
+      expect(loaded.sectionTypes.direct).toBe(true);
+      expect(loaded.sectionTypes.dns).toBe(true);
+      expect(loaded.sectionTypes.block).toBe(true);
+      const storedRaw = (globalThis as any).localStorage.getItem(
+        'tachyon_dashboard_layout_v5',
+      );
+      expect(JSON.parse(String(storedRaw)).sectionTypes.direct).toBe(true);
+    } finally {
+      (globalThis as any).__tachyonUiPrefs = previousUiPrefs;
+      (globalThis as any).window = previousWindow;
     }
   });
 });

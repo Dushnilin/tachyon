@@ -27,6 +27,9 @@ const nonCopyableLinks = [
   'urltest',
   'wireguard://example.com',
   'tcp://127.0.0.1:8080',
+  'json:standalone',
+  'json:exposed',
+  'json:hidden|Group',
 ];
 
 describe('isCopyableProxyLink', () => {

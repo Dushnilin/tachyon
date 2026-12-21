@@ -13,7 +13,7 @@
 - Все секции маршрутизации (`Direct`, `Proxy`, `Desync`, `Block`, `Hosts`, цепочки и условия с `expression`).
 - Все исходящие протоколы (`VLESS`, `VMess`, `Trojan`, `Shadowsocks 2022`, `Hysteria2`, `TUIC`, `AnyTLS`, `MASQUE`, `AmneziaWG 2.0–3.1`, `WireGuard`, `WARP`, `FPTN`, `TewFai`, `CSQTT/WDTT`, `Tailscale`, `Tor`).
 - Подписки через `tachyon-core`, дедупликация узлов, генераторы ключей `crypto_gen` и все **12 режимов балансировки**.
-- Smart DNS (`DoH`, `DoT`, `DoQ`, `tdns://` с cert pinning), FakeIP (`198.18.0.0/15`, `fc00::/18`), NCSI-исключения и замер скорости DNS.
+- Tachyon DNS (`DoH`, `DoT`, `DoQ`, `tdns://` с cert pinning), FakeIP (`198.18.0.0/15`, `fc00::/18`), NCSI-исключения и замер скорости DNS.
 - Нативный **Outbound Desync** в `tachyon-core` (TCP/TLS/UDP, пресеты и `auto_tune`).
 - Watchdog, 180-секундная защита **Last-Known-Good (LKG)**, именованные снимки конфигурации и **Эко-режим** (`nice 15` + Short-Circuit).
 
@@ -61,7 +61,7 @@
       <td>Все клиентские протоколы, <code>vpn://</code>, <code>amnezia_config</code>, 12 режимов балансировки</td>
     </tr>
     <tr data-edition="both">
-      <td><strong>Smart DNS, FakeIP, DNS Speed Test</strong></td>
+      <td><strong>Tachyon DNS, FakeIP, DNS Speed Test</strong></td>
       <td><span class="ty-badge" data-kind="both">Да</span></td>
       <td><span class="ty-badge" data-kind="both">Да</span></td>
       <td>Полный стек DoH/DoT/DoQ/<code>tdns://</code>, FakeIP и NCSI-исключения</td>
@@ -152,6 +152,19 @@
     </tr>
   </tbody>
 </table>
+
+## Рекомендуемые профили по объёму ОЗУ роутера
+
+Используйте следующую матрицу при выборе редакции и лимитов памяти (особенно на устройствах со 128–256 МиБ ОЗУ):
+
+| Профиль ОЗУ | Редакция (`tachyon` + `core`) | `memory_limit_mb` | Бюджет `tmpfs` (`/tmp`) | Списки правил | `warp_auto_resource_tier` | `tachyon-stream` | Секции и узлы |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **128 МиБ** (MT7621 / ARM бюджетный) | **Light** (`tachyon-light` + `tachyon-core-light`) | `55` | `8–12 МиБ` (компактный кэш DNS/списков) | Только `.trs`, 1–3 базовых списка | `lightweight` (минимум пробинга) | Отключён (или внешний USB swap только при нужде) | `1–2` секции, до `30` узлов, без тяжёлых балансировщиков |
+| **256 МиБ** (AX3000 / MT7981 / IPQ50xx) | **Light** (рекомендуется) или **Full** с отключением лишних служб | `128` | `32–48 МиБ` | `.trs` по умолчанию | `standard` | По запросу (при достаточном `/tmp`) | `2–6` секций, до `150` узлов, `URLTest` допустим |
+| **512 МиБ+** (Flint 2 / NanoPi / x86_64) | **Full** | `256`–`512` (или `0` без жёсткого потолка) | `64+ МиБ` | `.trs` + AdGuard/Hosts-листы (`TSRS v2`) | `full` | Включён (встроенный стриминг) | `6+` секций, любые балансировщики и серверные инбаунды |
+
+> [!NOTE]
+> В профилях **128 МиБ** и **256 МиБ** выбирайте формат `.trs` (включён по умолчанию): двоичные rule-set таблицы расходуют существенно меньше памяти, чем текстовые списки доменов, а размер `cache_path` в `/tmp` держите в пределах выделенного лимита `tmpfs`.
 
 ## Как устроены ядро `tachyon-core` и фронтенд Light
 

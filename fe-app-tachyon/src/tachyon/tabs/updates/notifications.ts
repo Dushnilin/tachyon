@@ -60,9 +60,31 @@ export function getExpectedLatestVersionForAction(
   if (button.targetVersion) {
     return button.targetVersion;
   }
-  if (button.action !== 'install' && button.action !== 'reinstall') {
+  if (button.action !== 'install') {
     return undefined;
   }
 
   return updatesChecks[button.component]?.latest_version || undefined;
+}
+
+export function resolvePinnedTargetVersionForAction(
+  button: ComponentActionButtonLike,
+  checkResult:
+    | { latest_version?: string; latest_tag?: string }
+    | null
+    | undefined,
+  expectedLatestVersion?: string,
+): string | undefined {
+  if (button.targetVersion) {
+    return button.targetVersion;
+  }
+  if (button.action === 'install') {
+    return (
+      checkResult?.latest_tag ||
+      checkResult?.latest_version ||
+      expectedLatestVersion ||
+      undefined
+    );
+  }
+  return undefined;
 }

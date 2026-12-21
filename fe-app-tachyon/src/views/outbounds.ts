@@ -82,7 +82,6 @@ const PROTOCOL_CHOICES = [
   'openconnect',
   'shadowtls',
   'snell',
-  'sudoku',
   'warp',
   'tewfai',
   'csqtt',
@@ -102,6 +101,7 @@ const TRANSPORT_CHOICES = [
   'http',
   'httpupgrade',
   'quic',
+  'kcp',
   'xhttp',
 ];
 
@@ -604,7 +604,7 @@ function loadGlobalPoolChoices() {
             src.amnezia_configs || src.selector_amnezia_configs,
           );
           if (awgList.length > 0) {
-            awgList.forEach((entry) => {
+            awgList.forEach((entry, idx) => {
               let cname = sname;
               try {
                 const parsed = JSON.parse(entry);
@@ -616,17 +616,41 @@ function loadGlobalPoolChoices() {
                   cname = parsed.name.trim();
                 }
               } catch (_e) {}
+              let resolvedProto = 'amneziawg';
+              if (
+                stype === 'amnezia_config' &&
+                typeof main !== 'undefined' &&
+                typeof main.parseAmneziaEntryMeta === 'function'
+              ) {
+                const meta = main.parseAmneziaEntryMeta(entry, idx);
+                if (meta && meta.protocol === 'WireGuard') {
+                  resolvedProto = 'wireguard';
+                }
+              }
               if (cname) {
                 upsertServer(cname, {
-                  proto: 'amneziawg',
+                  proto: resolvedProto,
                   prefix: pfx,
                   sourceId: sid,
                 });
               }
             });
           } else if (sname) {
+            let resolvedProto = 'amneziawg';
+            const rawConfText = String(src.amnezia_conf_text || '').trim();
+            if (
+              stype === 'amnezia_config' &&
+              rawConfText &&
+              typeof main !== 'undefined' &&
+              typeof main.parseAmneziaEntryMeta === 'function'
+            ) {
+              const meta = main.parseAmneziaEntryMeta(rawConfText, 0);
+              if (meta && meta.protocol === 'WireGuard') {
+                resolvedProto = 'wireguard';
+              }
+            }
             upsertServer(sname, {
-              proto: 'amneziawg',
+              proto: resolvedProto,
               prefix: pfx,
               sourceId: sid,
             });
@@ -653,6 +677,8 @@ function loadGlobalPoolChoices() {
         } else if (
           stype !== 'subscription' &&
           stype !== 'proxy_links' &&
+          stype !== 'amnezia_premium' &&
+          stype !== 'warp_auto' &&
           sname
         ) {
           upsertServer(sname, {
@@ -1586,6 +1612,187 @@ function updateGroupsRef(refKey, targetId, selectedIds) {
   updateEntityListRef('outbound_group', refKey, targetId, selectedIds);
 }
 
+const amneziaPremiumLiveMetaBySection = new Map<string, any>();
+
+function parseAmneziaPremiumMeta(raw: unknown): Record<string, any> | null {
+  if (!raw) return null;
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (_e) {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return null;
+  }
+  return obj as Record<string, any>;
+}
+
+function getAmneziaPremiumLocations(
+  meta: Record<string, any> | null,
+): Array<{ code: string; name: string; protocols: string[] }> {
+  if (!meta) return [];
+  const rawList = Array.isArray(meta.locations)
+    ? meta.locations
+    : Array.isArray(meta.available_countries)
+      ? meta.available_countries
+      : [];
+  const out: Array<{ code: string; name: string; protocols: string[] }> = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const code = String(item.country_code || item.code || '')
+      .trim()
+      .toUpperCase();
+    const name = String(item.country_name || item.name || code || '').trim();
+    const protocols = Array.isArray(item.protocols)
+      ? item.protocols
+          .map((p: unknown) => String(p || '').trim())
+          .filter(Boolean)
+      : [];
+    if (code || name) {
+      out.push({ code, name, protocols });
+    }
+  }
+  return out;
+}
+
+function getAmneziaPremiumProtocols(
+  meta: Record<string, any> | null,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const loc of getAmneziaPremiumLocations(meta)) {
+    for (const p of loc.protocols) {
+      const norm = p.toLowerCase();
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        out.push(p);
+      }
+    }
+  }
+  return out;
+}
+
+function formatAmneziaPremiumExpiry(meta: Record<string, any> | null): string {
+  if (!meta) return '';
+  const endDate = String(meta.end_date || '').trim();
+  if (endDate) {
+    const isoDay = endDate.match(/^(\d{4}-\d{2}-\d{2})/);
+    return isoDay ? isoDay[1] : endDate;
+  }
+  const expUnix = Number(meta.expire_unix || 0);
+  if (Number.isFinite(expUnix) && expUnix > 0) {
+    try {
+      return new Date(expUnix * 1000).toISOString().slice(0, 10);
+    } catch (_e) {
+      return '';
+    }
+  }
+  return '';
+}
+
+function isAmneziaPremiumExpired(meta: Record<string, any> | null): boolean {
+  if (!meta) return false;
+  if (meta.expired === true || meta.is_expired === true) return true;
+  const status = String(meta.subscription_status || '')
+    .trim()
+    .toLowerCase();
+  if (status === 'expired' || status === 'inactive') return true;
+  const expUnix = Number(meta.expire_unix || 0);
+  return Number.isFinite(expUnix) && expUnix > 0 && expUnix * 1000 < Date.now();
+}
+
+function formatAmneziaPremiumTimestamp(unixSec: unknown): string {
+  const n = Number(unixSec || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  try {
+    return new Date(n * 1000).toLocaleString();
+  } catch (_e) {
+    return '';
+  }
+}
+
+function getEffectiveAmneziaPremiumMeta(
+  sectionId: string,
+): Record<string, any> | null {
+  return (
+    amneziaPremiumLiveMetaBySection.get(sectionId) ||
+    parseAmneziaPremiumMeta(
+      uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_meta'),
+    )
+  );
+}
+
+function buildAmneziaPremiumSummaryBadgesHtml(sectionId: string): string {
+  const text = summarizeOutboundSource(sectionId);
+  const meta = getEffectiveAmneziaPremiumMeta(sectionId);
+  if (!meta) {
+    return `<span style="display:inline-block;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;" title="${escapeHtml(text)}">${escapeHtml(text)}</span>`;
+  }
+  const badges: string[] = [];
+  const status = String(meta.subscription_status || '').trim();
+  const expired = isAmneziaPremiumExpired(meta);
+  if (status || expired) {
+    const label = expired ? _tr('Истекла', 'Expired') : status;
+    const bg = expired ? 'rgba(220,38,38,0.12)' : 'rgba(22,163,74,0.12)';
+    const fg = expired ? '#dc2626' : '#16a34a';
+    const bd = expired ? 'rgba(220,38,38,0.32)' : 'rgba(22,163,74,0.32)';
+    badges.push(
+      `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;background:${bg};color:${fg};border:1px solid ${bd};">${escapeHtml(label)}</span>`,
+    );
+  }
+  const exp = formatAmneziaPremiumExpiry(meta);
+  if (exp) {
+    badges.push(
+      `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;background:rgba(100,116,139,0.12);border:1px solid rgba(100,116,139,0.28);">${escapeHtml(_tr('до', 'until') + ' ' + exp)}</span>`,
+    );
+  }
+  if (
+    typeof meta.active_device_count === 'number' &&
+    typeof meta.max_device_count === 'number'
+  ) {
+    badges.push(
+      `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;background:rgba(37,99,235,0.1);color:#2563eb;border:1px solid rgba(37,99,235,0.28);">${meta.active_device_count}/${meta.max_device_count} ${escapeHtml(_tr('устр.', 'devices'))}</span>`,
+    );
+  }
+  const locs = getAmneziaPremiumLocations(meta);
+  if (locs.length > 0) {
+    const locPreview = locs
+      .slice(0, 4)
+      .map((l) => {
+        const tag = l.code || l.name;
+        return l.protocols.length ? `${tag}(${l.protocols.join('/')})` : tag;
+      })
+      .join(', ');
+    const more = locs.length > 4 ? ` +${locs.length - 4}` : '';
+    const fullLocs = locs
+      .map((l) => {
+        const label =
+          l.code && l.name && l.code !== l.name
+            ? `${l.code} - ${l.name}`
+            : l.name || l.code;
+        return l.protocols.length
+          ? `${label} [${l.protocols.join(', ')}]`
+          : label;
+      })
+      .join('\n');
+    badges.push(
+      `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;background:rgba(124,58,237,0.12);color:#7c3aed;border:1px solid rgba(124,58,237,0.28);" title="${escapeHtml(fullLocs)}">${escapeHtml(locPreview + more)}</span>`,
+    );
+  }
+  const lastErr = String(meta.last_error || '').trim();
+  if (lastErr) {
+    badges.push(
+      `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;background:rgba(220,38,38,0.12);color:#dc2626;border:1px solid rgba(220,38,38,0.32);" title="${escapeHtml(lastErr)}">${escapeHtml(_tr('Ошибка', 'Error') + ': ' + shortenMiddle(lastErr, 30))}</span>`,
+    );
+  }
+  return `<div style="display:flex;flex-direction:column;gap:4px;"><span style="display:inline-block;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(text)}">${escapeHtml(text)}</span>${badges.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;">${badges.join('')}</div>` : ''}</div>`;
+}
+
 function shortenMiddle(str, maxLen) {
   const s = String(str || '').trim();
   if (s.length <= maxLen) return s;
@@ -1624,6 +1831,52 @@ function summarizeOutboundSource(sectionId) {
     );
     return `Amnezia: ${cfgs.length || 1}${prefixTag}`;
   }
+  if (stype === 'amnezia_premium') {
+    const proto =
+      String(
+        uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_protocol') || 'auto',
+      ).trim() || 'auto';
+    const meta = getEffectiveAmneziaPremiumMeta(sectionId);
+    const key = String(
+      uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_key') || '',
+    ).trim();
+    const parts: string[] = [proto];
+    if (meta) {
+      if (meta.subscription_status) {
+        parts.push(
+          isAmneziaPremiumExpired(meta)
+            ? _tr('истекла', 'expired')
+            : String(meta.subscription_status),
+        );
+      }
+      const exp = formatAmneziaPremiumExpiry(meta);
+      if (exp) {
+        parts.push(`${_tr('до', 'until')} ${exp}`);
+      }
+      if (
+        typeof meta.active_device_count === 'number' &&
+        typeof meta.max_device_count === 'number'
+      ) {
+        parts.push(
+          `${meta.active_device_count}/${meta.max_device_count} ${_tr('устр.', 'devices')}`,
+        );
+      }
+      const locs = getAmneziaPremiumLocations(meta);
+      if (locs.length > 0) {
+        parts.push(`${locs.length} ${_tr('лок.', 'loc.')}`);
+      }
+      if (meta.last_error) {
+        parts.push(
+          `${_tr('ошибка', 'error')}: ${shortenMiddle(String(meta.last_error), 28)}`,
+        );
+      }
+    } else if (!key) {
+      parts.push(_('Not set'));
+    } else {
+      parts.push(_tr('Ожидает синхронизации', 'Pending sync'));
+    }
+    return `Amnezia Premium (${parts.join(' · ')})${prefixTag}`;
+  }
   if (stype === 'awg') {
     const srv =
       uci.get(UCI_PACKAGE, sectionId, 'awg_server_address') ||
@@ -1634,6 +1887,38 @@ function summarizeOutboundSource(sectionId) {
       uci.get(UCI_PACKAGE, sectionId, 'server_port') ||
       '51820';
     return `AmneziaWG: ${srv ? `${srv}:${port}` : _('Configured')}${prefixTag}`;
+  }
+  if (stype === 'warp_auto') {
+    const proto = String(
+      uci.get(UCI_PACKAGE, sectionId, 'warp_auto_protocol') || 'auto',
+    );
+    const cnt = String(
+      uci.get(UCI_PACKAGE, sectionId, 'warp_auto_count') || '3',
+    );
+    const rawIntv = uci.get(UCI_PACKAGE, sectionId, 'warp_auto_interval_mins');
+    const intv =
+      rawIntv === null || rawIntv === undefined || String(rawIntv).trim() === ''
+        ? '360'
+        : String(rawIntv).trim();
+    const checks: string[] = [];
+    const svcList =
+      typeof main.parseServiceCsv === 'function'
+        ? main.parseServiceCsv(
+            uci.get(UCI_PACKAGE, sectionId, 'warp_auto_services'),
+          )
+        : [];
+    const matchMode = String(
+      uci.get(UCI_PACKAGE, sectionId, 'warp_auto_match_mode') || 'and',
+    ).toUpperCase();
+    if (svcList.length) checks.push(`${svcList.join('+')}[${matchMode}]`);
+    if (uci.get(UCI_PACKAGE, sectionId, 'warp_auto_check_youtube') === '1')
+      checks.push('YT');
+    if (uci.get(UCI_PACKAGE, sectionId, 'warp_auto_check_discord') === '1')
+      checks.push('DC');
+    if (uci.get(UCI_PACKAGE, sectionId, 'warp_auto_check_telegram') === '1')
+      checks.push('TG');
+    const chkSuffix = checks.length ? ` · ${checks.join('+')}` : '';
+    return `WARP Auto (${proto} · ${cnt} ${cnt === '1' ? 'slot' : 'slots'} · ${intv === '0' ? 'manual' : intv + 'm'}${chkSuffix})${prefixTag}`;
   }
   if (stype === 'fptn') {
     const tok = uci.get(UCI_PACKAGE, sectionId, 'access_token') || '';
@@ -1671,9 +1956,19 @@ function summarizeOutboundSource(sectionId) {
       '';
     return `${_('Network Interface')}: ${iface || _('Not set')}${prefixTag}`;
   }
-  if (stype === 'outbound_json' || stype === 'json') {
+  if (
+    stype === 'outbound_json' ||
+    stype === 'json' ||
+    stype === 'custom_json'
+  ) {
     const jsons = asRawList(uci.get(UCI_PACKAGE, sectionId, 'outbound_jsons'));
-    return `${_('JSON Outbounds')}: ${jsons.length || 1}${prefixTag}`;
+    const legacyJson = String(
+      uci.get(UCI_PACKAGE, sectionId, 'custom_json') ||
+        uci.get(UCI_PACKAGE, sectionId, 'outbound_json') ||
+        '',
+    ).trim();
+    const count = jsons.length || (legacyJson ? 1 : 0);
+    return `${_('JSON Outbounds')}: ${count || 1}${prefixTag}`;
   }
   if (stype === 'desync') {
     const preset = uci.get(UCI_PACKAGE, sectionId, 'desync_preset') || 'auto';
@@ -1727,8 +2022,8 @@ function summarizeOutboundSource(sectionId) {
       '';
     const sni = String(
       uci.get(UCI_PACKAGE, sectionId, 'masque_sni') ||
-        uci.get(UCI_PACKAGE, sectionId, 'tls_sni') ||
         uci.get(UCI_PACKAGE, sectionId, 'sni') ||
+        uci.get(UCI_PACKAGE, sectionId, 'tls_sni') ||
         '',
     ).trim();
     const vhttp = String(
@@ -2498,9 +2793,29 @@ function createOutboundGroupsAndProberPanel(sectionRef) {
       const isExpanded = expandedGroupIds.has(gid);
       const matchedServers = filterPoolServersForGroup(cachedPoolServers, g);
       const usedSections = (uci.sections(UCI_PACKAGE, 'section') || [])
-        .filter(
-          (s) => s['.name'] && asArray(s.outbound_group_refs).includes(gid),
-        )
+        .filter((s) => {
+          if (!s['.name']) return false;
+          if (
+            asArray(s.outbound_group_refs).includes(gid) ||
+            asArray(s.outbound_group_levels).includes(gid)
+          ) {
+            return true;
+          }
+          if (
+            typeof s.balancer_settings === 'string' &&
+            s.balancer_settings.includes(gid)
+          ) {
+            try {
+              const bmap = JSON.parse(s.balancer_settings);
+              if (bmap && typeof bmap === 'object') {
+                return Object.values(bmap).some((cfg) =>
+                  asArray(cfg && cfg.outbound_group_levels).includes(gid),
+                );
+              }
+            } catch (_e) {}
+          }
+          return false;
+        })
         .map((s) => ({
           id: s['.name'],
           name: s.label || s.name || s['.name'],
@@ -3428,7 +3743,7 @@ function createOutboundGroupsAndProberPanel(sectionRef) {
 }
 
 function isProxyShareLinkUri(str) {
-  return /^(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|hysteria|tuic|anytls|naive\+(?:https|quic|h2|h3)|mieru|mierus|snell|trusttunnel|shadowtls|masque|tewfai|csqtt|wdtt|qwdtt|warp|wg|awg|wireguard|phobos|socks5?h?):\/\//i.test(
+  return /^(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|naive\+(?:https|quic|h2|h3)|mieru|mierus|snell|trusttunnel|shadowtls|masque|tewfai|csqtt|wdtt|qwdtt|warp|wg|awg|wireguard|phobos|socks5?h?):\/\//i.test(
     String(str || '').trim(),
   );
 }
@@ -3533,9 +3848,14 @@ function configureOutboundsSection(sectionRef) {
           uci.unset(UCI_PACKAGE, sid, 'amnezia_conf_text');
         } else if (srcType === 'fptn') {
           uci.unset(UCI_PACKAGE, sid, 'access_token');
-        } else if (srcType === 'json') {
+        } else if (
+          srcType === 'json' ||
+          srcType === 'outbound_json' ||
+          srcType === 'custom_json'
+        ) {
           uci.unset(UCI_PACKAGE, sid, 'outbound_jsons');
           uci.unset(UCI_PACKAGE, sid, 'outbound_json');
+          uci.unset(UCI_PACKAGE, sid, 'custom_json');
         }
       }
     });
@@ -3598,6 +3918,138 @@ function configureOutboundsSection(sectionRef) {
     return origRemove
       ? origRemove.apply(this, arguments)
       : form.GridSection.prototype.remove.apply(this, arguments);
+  };
+
+  const origRenderRowActions = sectionRef.renderRowActions;
+  sectionRef.renderRowActions = function (sectionId) {
+    const els = origRenderRowActions
+      ? origRenderRowActions.apply(this, arguments)
+      : form.GridSection.prototype.renderRowActions.apply(this, arguments);
+    const stype = String(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type') || '',
+    ).toLowerCase();
+    if (stype === 'amnezia_premium' && els && els.lastElementChild) {
+      const div = els.lastElementChild;
+      const syncBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+          title: _tr(
+            'Синхронизировать локации и статус Amnezia Premium',
+            'Sync Amnezia Premium locations and account status',
+          ),
+          style: 'margin-right:5px;',
+          click: async function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            syncBtn.disabled = true;
+            const prevLabel = syncBtn.textContent;
+            syncBtn.textContent = _tr('Синхр...', 'Syncing...');
+            try {
+              const res = await fetch('/api/outbounds/amnezia-premium/sync', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ source_id: sectionId }),
+              });
+              const json = await res.json().catch(() => null);
+              if (json?.meta && typeof json.meta === 'object') {
+                amneziaPremiumLiveMetaBySection.set(sectionId, json.meta);
+              }
+              if (!res.ok || !json?.ok) {
+                throw new Error(
+                  json?.error ||
+                    _tr(
+                      'Не удалось синхронизировать Amnezia Premium',
+                      'Failed to sync Amnezia Premium source',
+                    ),
+                );
+              }
+              const nextMeta =
+                json.meta ||
+                ({
+                  ...(json.account || {}),
+                  locations: Array.isArray(json.locations)
+                    ? json.locations
+                    : [],
+                  last_sync_unix: Math.floor(Date.now() / 1000),
+                } as Record<string, any>);
+              amneziaPremiumLiveMetaBySection.set(sectionId, nextMeta);
+              const rowEl = syncBtn.closest('tr');
+              if (rowEl) {
+                const summaryCell = rowEl.querySelector(
+                  `[data-name="_summary"], td[data-widget="_summary"]`,
+                );
+                if (summaryCell) {
+                  summaryCell.innerHTML =
+                    buildAmneziaPremiumSummaryBadgesHtml(sectionId);
+                }
+              }
+              const locCount = Array.isArray(json.locations)
+                ? json.locations.length
+                : getAmneziaPremiumLocations(nextMeta).length;
+              const nodeCount = Number(json.node_count || 0);
+              const protos = Array.isArray(json.protocols)
+                ? json.protocols.join(', ')
+                : getAmneziaPremiumProtocols(nextMeta).join(', ');
+              const devInfo =
+                typeof nextMeta.active_device_count === 'number' &&
+                typeof nextMeta.max_device_count === 'number'
+                  ? ` (${nextMeta.active_device_count}/${nextMeta.max_device_count} ${_tr('устр.', 'devices')})`
+                  : '';
+              ui.addNotification(
+                null,
+                E(
+                  'p',
+                  {},
+                  _tr(
+                    `Amnezia Premium синхронизирован: ${nodeCount} узлов, ${locCount} локаций${protos ? ` [${protos}]` : ''}${devInfo}.`,
+                    `Amnezia Premium synced: ${nodeCount} nodes, ${locCount} locations${protos ? ` [${protos}]` : ''}${devInfo}.`,
+                  ),
+                ),
+                'info',
+              );
+            } catch (err: any) {
+              const rowEl = syncBtn.closest('tr');
+              if (rowEl) {
+                const summaryCell = rowEl.querySelector(
+                  `[data-name="_summary"], td[data-widget="_summary"]`,
+                );
+                if (summaryCell) {
+                  summaryCell.innerHTML =
+                    buildAmneziaPremiumSummaryBadgesHtml(sectionId);
+                }
+              }
+              ui.addNotification(
+                null,
+                E(
+                  'p',
+                  {},
+                  err?.message ||
+                    _tr(
+                      'Ошибка синхронизации Amnezia Premium',
+                      'Amnezia Premium sync failed',
+                    ),
+                ),
+                'error',
+              );
+            } finally {
+              syncBtn.disabled = false;
+              syncBtn.textContent = prevLabel;
+            }
+          },
+        },
+        _tr('Синхр.', 'Sync'),
+      );
+      const editBtn = div.querySelector('.cbi-button-edit');
+      if (editBtn) {
+        div.insertBefore(syncBtn, editBtn);
+      } else {
+        div.appendChild(syncBtn);
+      }
+    }
+    return els;
   };
 
   const origRender = sectionRef.render;
@@ -3663,16 +4115,42 @@ function parseOpenvpnConfig(text) {
 }
 
 function parseAwgConfigText(text) {
+  if (
+    typeof main !== 'undefined' &&
+    typeof main.parseAwgConfigText === 'function'
+  ) {
+    return main.parseAwgConfigText(text);
+  }
   const kv = {};
+  const multiKeys = new Set([
+    'address',
+    'local_address',
+    'ip',
+    'client_ip',
+    'allowedips',
+    'allowed_ips',
+    'dns',
+  ]);
   String(text || '')
     .split(/\r?\n/)
     .forEach((raw) => {
-      const line = raw.replace(/#.*$/, '').trim();
-      const eq = line.indexOf('=');
+      const trimmed = raw.trim();
+      if (
+        !trimmed ||
+        trimmed.startsWith('#') ||
+        trimmed.startsWith(';') ||
+        /^\[[^\]]+\]$/.test(trimmed)
+      )
+        return;
+      const eq = trimmed.indexOf('=');
       if (eq > 0) {
-        const k = line.slice(0, eq).trim().toLowerCase();
-        const v = line.slice(eq + 1).trim();
-        kv[k] = v;
+        const k = trimmed.slice(0, eq).trim().toLowerCase();
+        const rawVal = trimmed.slice(eq + 1).trim();
+        const v = rawVal.startsWith('<')
+          ? rawVal
+          : rawVal.replace(/[#;].*$/, '').trim();
+        if (!v) return;
+        kv[k] = multiKeys.has(k) && kv[k] ? `${kv[k]}, ${v}` : v;
       }
     });
   return kv;
@@ -3885,6 +4363,14 @@ function createOutboundsContent(section) {
   section.tab('general', _('Source Settings'));
   section.tab('advanced', _('Advanced & Subscription Options'));
 
+  const warpAutoSupported =
+    typeof main.hasEditionFeature === 'function'
+      ? main.hasEditionFeature('warp_auto')
+      : true;
+  const hasExistingWarpAuto = (
+    uci.sections(UCI_PACKAGE, 'outbound_source') || []
+  ).some((s) => String(s?.source_type || '').toLowerCase() === 'warp_auto');
+
   let o = section.taboption('general', form.Flag, 'enabled', _('Enable'));
   o.default = '1';
   o.rmempty = false;
@@ -3933,15 +4419,32 @@ function createOutboundsContent(section) {
     'amnezia_config',
     _('Amnezia / AmneziaWG Multi-Config (vpn:// or .conf files)'),
   );
+  o.value(
+    'amnezia_premium',
+    _tr(
+      'Amnezia Premium (Ключ подписки vpn://)',
+      'Amnezia Premium (vpn:// Subscription Key)',
+    ),
+  );
   o.value('awg', _('AmneziaWG / WireGuard (Tunnel Parameters)'));
   o.value('warp', 'Cloudflare WARP');
+  if (warpAutoSupported || hasExistingWarpAuto) {
+    o.value(
+      'warp_auto',
+      warpAutoSupported
+        ? 'Cloudflare WARP Auto'
+        : _tr(
+            'Cloudflare WARP Auto (сохранено для Full)',
+            'Cloudflare WARP Auto (Preserved for Full)',
+          ),
+    );
+  }
   o.value('fptn', _('FPTN VPN (fptn:// Access Token)'));
   o.value('openvpn', 'OpenVPN (.ovpn)');
   o.value('anytls', 'AnyTLS');
   o.value('naive', 'NaiveProxy (HTTPS / QUIC)');
   o.value('mieru', 'Mieru');
   o.value('snell', 'Snell');
-  o.value('sudoku', 'Sudoku');
   o.value('masque', 'MASQUE (HTTP/3 QUIC)');
   o.value('openconnect', 'OpenConnect (Cisco AnyConnect / ocserv)');
   o.value('shadowtls', 'ShadowTLS v3');
@@ -3950,14 +4453,51 @@ function createOutboundsContent(section) {
   o.value('csqtt', 'CSQTT / WDTT v3');
   o.value('desync', _('Desync (Built-in TCP/UDP Fragmentation)'));
   o.value('wdtt', _('WDTT (tachyon-core native)'));
+  o.value('mtproto', _('Telegram WS Proxy / MTProto'));
   o.value('tor', _('Tor Network (SOCKS5)'));
   o.value('tailscale', _('Tailscale Mesh VPN'));
   o.value('interface', _('Network Interface (WireGuard / OpenVPN / TUN)'));
   o.value('outbound_json', _('Tachyon Core Outbound JSON'));
-  o.write = function (sectionId, value) {
-    const st = String(value || 'subscription')
+  const normalizeSourceTypeValue = (raw: unknown): string => {
+    const st = String(raw || '')
       .trim()
       .toLowerCase();
+    if (st === 'custom_json' || st === 'json') {
+      return 'outbound_json';
+    }
+    return st || 'subscription';
+  };
+  o.load = function (sectionId) {
+    return normalizeSourceTypeValue(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type'),
+    );
+  };
+  o.cfgvalue = function (sectionId) {
+    return normalizeSourceTypeValue(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type'),
+    );
+  };
+  o.validate = function (sectionId, value) {
+    const prevSt = normalizeSourceTypeValue(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type'),
+    );
+    const st = normalizeSourceTypeValue(value);
+    if (!warpAutoSupported && st === 'warp_auto' && prevSt !== 'warp_auto') {
+      return _tr(
+        'Cloudflare WARP Auto доступен только в редакции Tachyon Full.',
+        'Cloudflare WARP Auto is only available in Tachyon Full.',
+      );
+    }
+    return true;
+  };
+  o.write = function (sectionId, value) {
+    const prevSt = normalizeSourceTypeValue(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type'),
+    );
+    const st = normalizeSourceTypeValue(value);
+    if (!warpAutoSupported && (prevSt === 'warp_auto' || st === 'warp_auto')) {
+      return;
+    }
     uci.set(UCI_PACKAGE, sectionId, 'source_type', st);
     if (st !== 'subscription') {
       uci.unset(UCI_PACKAGE, sectionId, 'url');
@@ -3974,9 +4514,22 @@ function createOutboundsContent(section) {
       uci.unset(UCI_PACKAGE, sectionId, 'selector_amnezia_configs');
       uci.unset(UCI_PACKAGE, sectionId, 'amnezia_conf_text');
     }
-    if (st !== 'outbound_json' && st !== 'json') {
+    if (st !== 'amnezia_premium') {
+      [
+        'amnezia_premium_key',
+        'amnezia_premium_protocol',
+        'amnezia_premium_endpoint',
+        'amnezia_premium_public_key',
+        'amnezia_device_uuid',
+        'amnezia_wg_privkey',
+        'amnezia_xray_uuid',
+        'amnezia_premium_meta',
+      ].forEach((k) => uci.unset(UCI_PACKAGE, sectionId, k));
+    }
+    if (st !== 'outbound_json' && st !== 'json' && st !== 'custom_json') {
       uci.unset(UCI_PACKAGE, sectionId, 'outbound_jsons');
       uci.unset(UCI_PACKAGE, sectionId, 'outbound_json');
+      uci.unset(UCI_PACKAGE, sectionId, 'custom_json');
     }
     if (st !== 'masque') {
       uci.unset(UCI_PACKAGE, sectionId, 'masque_configs');
@@ -4042,7 +4595,52 @@ function createOutboundsContent(section) {
         uci.unset(UCI_PACKAGE, sectionId, 'warp_flow_uri');
       }
     }
+    if (st !== 'warp_auto') {
+      [
+        'warp_auto_protocol',
+        'warp_auto_count',
+        'warp_auto_interval_mins',
+        'warp_auto_scanner',
+        ...(Array.isArray(main.WARP_AUTO_OVERRIDE_OPTION_KEYS)
+          ? main.WARP_AUTO_OVERRIDE_OPTION_KEYS
+          : []),
+        'warp_auto_custom_targets',
+        'warp_auto_conservative',
+        'warp_auto_replace_degraded',
+        'warp_auto_pinned_slots',
+        'warp_auto_include_colos',
+        'warp_auto_exclude_colos',
+        'warp_auto_include_colo_countries',
+        'warp_auto_exclude_colo_countries',
+        'warp_auto_include_exit_countries',
+        'warp_auto_exclude_exit_countries',
+        'warp_auto_min_data_kb',
+        'warp_auto_check_youtube',
+        'warp_auto_check_discord',
+        'warp_auto_check_telegram',
+        'warp_auto_check_custom_url',
+        'warp_auto_services',
+        'warp_auto_match_mode',
+        'warp_auto_resource_tier',
+      ].forEach((k) => uci.unset(UCI_PACKAGE, sectionId, k));
+    }
   };
+
+  if (!warpAutoSupported) {
+    o = section.taboption(
+      'general',
+      form.DummyValue,
+      '_warp_auto_light_notice',
+      _tr('Редакция Tachyon Light', 'Tachyon Light Edition'),
+    );
+    o.modalonly = true;
+    o.depends('source_type', 'warp_auto');
+    o.cfgvalue = () =>
+      _tr(
+        'WARP Auto отключён в редакции Tachyon Light. Все сохранённые настройки сохраняются без потерь и автоматически возобновятся после возврата на Full.',
+        'WARP Auto is paused in Tachyon Light. Saved pool and service settings are preserved losslessly until you switch back to Full.',
+      );
+  }
 
   o = section.taboption(
     'general',
@@ -4203,6 +4801,12 @@ function createOutboundsContent(section) {
   o.modalonly = false;
   o.rawhtml = true;
   o.cfgvalue = function (sectionId) {
+    const stype = String(
+      uci.get(UCI_PACKAGE, sectionId, 'source_type') || 'subscription',
+    ).toLowerCase();
+    if (stype === 'amnezia_premium') {
+      return buildAmneziaPremiumSummaryBadgesHtml(sectionId);
+    }
     const text = summarizeOutboundSource(sectionId);
     const subUrls = asArray(
       uci.get(UCI_PACKAGE, sectionId, 'subscription_urls'),
@@ -4271,6 +4875,146 @@ function createOutboundsContent(section) {
 
   o = section.taboption(
     'general',
+    form.DummyValue,
+    '_subscription_benchmark',
+    _tr('Быстрый бенчмарк узлов', 'Node Benchmark'),
+    _tr(
+      'Выполняет быстрый замер доступности и задержки всех узлов источника через встроенный benchmark движка.',
+      'Runs a fast parallel connectivity and latency benchmark across nodes in this source via the core CLI.',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('source_type', 'subscription');
+  o.depends('source_type', 'proxy_links');
+  o.cfgvalue = function () {
+    return '';
+  };
+  o.renderWidget = function (sectionId) {
+    const wrap = E('div', {
+      style: 'display:flex;flex-direction:column;gap:8px;',
+    });
+    const outBox = E('div', {
+      style:
+        'font-size:12px;line-height:1.45;font-variant-numeric:tabular-nums;max-height:220px;overflow:auto;',
+    });
+    const runBtn = E(
+      'button',
+      {
+        type: 'button',
+        class: 'btn cbi-button cbi-button-action',
+        style: 'align-self:flex-start;',
+        click: async () => {
+          runBtn.disabled = true;
+          runBtn.textContent = _tr('Тестирование...', 'Benchmarking...');
+          outBox.textContent = _tr(
+            'Выполняется замер узлов...',
+            'Probing subscription nodes...',
+          );
+          try {
+            const payload = { source: sectionId, top: 20 };
+            let data: any = null;
+            if (typeof fetch === 'function') {
+              try {
+                const res = await fetch('/api/sources/benchmark', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                });
+                const json = await res.json().catch(() => null);
+                if (res.ok && json) data = json;
+                else if (json?.error) throw new Error(json.error);
+              } catch (err) {
+                if (typeof fs?.exec !== 'function') throw err;
+              }
+            }
+            if (!data && typeof fs?.exec === 'function') {
+              const execRes = await fs.exec('/usr/bin/tachyon', [
+                'subscription_benchmark',
+                JSON.stringify(payload),
+              ]);
+              if (execRes?.stdout) {
+                data = JSON.parse(execRes.stdout);
+              }
+            }
+            const rows: any[] = Array.isArray(data?.results)
+              ? data.results
+              : Array.isArray(data?.nodes)
+                ? data.nodes
+                : Array.isArray(data?.entries)
+                  ? data.entries
+                  : [];
+            if (!rows.length) {
+              outBox.textContent =
+                (data && (data.error || data.message)) ||
+                _tr(
+                  'Узлы не найдены или недоступны.',
+                  'No benchmark results returned.',
+                );
+            } else {
+              const table = E(
+                'table',
+                { class: 'table', style: 'width:100%;' },
+                [
+                  E('tr', { class: 'tr table-titles' }, [
+                    E('th', { class: 'th' }, _tr('Узел', 'Node')),
+                    E('th', { class: 'th' }, _tr('Протокол', 'Type')),
+                    E('th', { class: 'th' }, _tr('Задержка', 'Latency')),
+                    E('th', { class: 'th' }, _tr('Статус', 'Status')),
+                  ]),
+                  ...rows.slice(0, 20).map((r: any) => {
+                    const lat =
+                      typeof r.delay_ms === 'number'
+                        ? `${Math.round(r.delay_ms)} ms`
+                        : typeof r.rtt_ms === 'number'
+                          ? `${Math.round(r.rtt_ms)} ms`
+                          : typeof r.latency_ms === 'number'
+                            ? `${Math.round(r.latency_ms)} ms`
+                            : '—';
+                    const ok = r.ok !== false && !r.error;
+                    return E('tr', { class: 'tr' }, [
+                      E('td', { class: 'td' }, String(r.tag || r.name || '—')),
+                      E(
+                        'td',
+                        { class: 'td' },
+                        String(r.type || r.protocol || '—'),
+                      ),
+                      E('td', { class: 'td' }, lat),
+                      E(
+                        'td',
+                        {
+                          class: 'td',
+                          style: ok
+                            ? 'color:var(--tachyon-success,#16a34a);font-weight:600;'
+                            : 'color:var(--tachyon-danger,#dc2626);',
+                        },
+                        ok ? 'OK' : String(r.error || 'FAIL'),
+                      ),
+                    ]);
+                  }),
+                ],
+              );
+              outBox.replaceChildren(table);
+            }
+          } catch (err: any) {
+            outBox.textContent =
+              err?.message ||
+              _tr('Ошибка выполнения бенчмарка.', 'Benchmark failed.');
+          } finally {
+            runBtn.disabled = false;
+            runBtn.textContent = _tr('Быстрый тест узлов', 'Benchmark Nodes');
+          }
+        },
+      },
+      _tr('Быстрый тест узлов', 'Benchmark Nodes'),
+    );
+    wrap.appendChild(runBtn);
+    wrap.appendChild(outBox);
+    return wrap;
+  };
+
+  o = section.taboption(
+    'general',
     form.DynamicList,
     'merged_subscription_ids',
     _('Merged Subscriptions'),
@@ -4308,6 +5052,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '0';
   o.depends('source_type', 'subscription');
+  o.depends('source_type', 'amnezia_premium');
   o.cfgvalue = function (sectionId) {
     const explicit = uci.get(UCI_PACKAGE, sectionId, 'prefix_nodes');
     if (explicit !== undefined && explicit !== null && explicit !== '')
@@ -4327,6 +5072,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = _('e.g. Unlim');
   o.depends({ source_type: 'subscription', prefix_nodes: '1' });
+  o.depends({ source_type: 'amnezia_premium', prefix_nodes: '1' });
 
   o = section.taboption(
     'general',
@@ -4340,6 +5086,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = '#dbeafe';
   o.depends({ source_type: 'subscription', prefix_nodes: '1' });
+  o.depends({ source_type: 'amnezia_premium', prefix_nodes: '1' });
 
   o = section.taboption(
     'general',
@@ -4353,6 +5100,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = '#1e40af';
   o.depends({ source_type: 'subscription', prefix_nodes: '1' });
+  o.depends({ source_type: 'amnezia_premium', prefix_nodes: '1' });
 
   o = section.taboption(
     'general',
@@ -4365,6 +5113,7 @@ function createOutboundsContent(section) {
   );
   o.modalonly = true;
   o.depends({ source_type: 'subscription', prefix_nodes: '1' });
+  o.depends({ source_type: 'amnezia_premium', prefix_nodes: '1' });
   o.cfgvalue = function (sectionId) {
     const wrap = E('div', {
       style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;',
@@ -4407,6 +5156,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '1';
   o.depends('source_type', 'subscription');
+  o.depends('source_type', 'amnezia_premium');
 
   o = section.taboption(
     'general',
@@ -4420,6 +5170,10 @@ function createOutboundsContent(section) {
   o.placeholder = '1h';
   o.depends({
     source_type: 'subscription',
+    subscription_update_enabled: '1',
+  });
+  o.depends({
+    source_type: 'amnezia_premium',
     subscription_update_enabled: '1',
   });
 
@@ -4443,6 +5197,10 @@ function createOutboundsContent(section) {
     source_type: 'subscription',
     subscription_update_enabled: '1',
   });
+  o.depends({
+    source_type: 'amnezia_premium',
+    subscription_update_enabled: '1',
+  });
 
   o = section.taboption(
     'general',
@@ -4454,6 +5212,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '0';
   o.depends('source_type', 'subscription');
+  o.depends('source_type', 'amnezia_premium');
 
   o = section.taboption(
     'general',
@@ -4465,6 +5224,10 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.depends({
     source_type: 'subscription',
+    download_via_proxy_enabled: '1',
+  });
+  o.depends({
+    source_type: 'amnezia_premium',
     download_via_proxy_enabled: '1',
   });
   o.load = function (sectionId) {
@@ -5169,6 +5932,725 @@ function createOutboundsContent(section) {
     if (rerender) rerender();
   };
 
+  // -- 3b. Amnezia Premium (vpn:// Subscription Key) --
+  const readModalOptValue = (sectionId: string, optName: string): string => {
+    try {
+      const mapNode = document.querySelector('.cbi-modal') || document.body;
+      const fieldId = `cbid.${UCI_PACKAGE}.${sectionId}.${optName}`;
+      const directEl =
+        (mapNode.querySelector(`[id="widget.${fieldId}"]`) as
+          | HTMLInputElement
+          | HTMLTextAreaElement
+          | HTMLSelectElement
+          | null) ||
+        (mapNode.querySelector(
+          `[data-field="${fieldId}"] textarea, [data-field="${fieldId}"] input, [data-field="${fieldId}"] select, [id="${fieldId}"] textarea, [id="${fieldId}"] input, [id="${fieldId}"] select`,
+        ) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null);
+      if (directEl && typeof directEl.value === 'string') {
+        return directEl.value.trim();
+      }
+    } catch (_e) {}
+    try {
+      if (typeof section?.formvalue === 'function') {
+        const fv = section.formvalue(sectionId, optName);
+        if (fv !== undefined && fv !== null) return String(fv).trim();
+      }
+    } catch (_e) {}
+    try {
+      const optObj =
+        section &&
+        Array.isArray(section.children) &&
+        section.children.find((c: any) => c.option === optName);
+      if (optObj && typeof optObj.formvalue === 'function') {
+        const fv = optObj.formvalue(sectionId);
+        if (fv !== undefined && fv !== null) return String(fv).trim();
+      }
+    } catch (_e) {}
+    return String(uci.get(UCI_PACKAGE, sectionId, optName) || '').trim();
+  };
+
+  o = section.taboption(
+    'general',
+    form.TextValue,
+    'amnezia_premium_key',
+    _tr(
+      'Ключ подписки Amnezia Premium (vpn://)',
+      'Amnezia Premium Key (vpn://)',
+    ),
+    _tr(
+      'Вставьте ключ подписки Amnezia Premium (формат vpn://...). Ключ шифрования и локации будут загружены автоматически.',
+      'Paste your Amnezia Premium subscription key (vpn://...). Gateway parameters and server locations will be synced automatically.',
+    ),
+  );
+  o.modalonly = true;
+  o.rows = 4;
+  o.rmempty = true;
+  o.placeholder = 'vpn://...';
+  o.depends('source_type', 'amnezia_premium');
+  o.cfgvalue = function (sectionId: string) {
+    return String(uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_key') || '');
+  };
+  o.validate = function (sectionId: string, value: string) {
+    if (getOutboundOptionSourceType(this, sectionId) !== 'amnezia_premium') {
+      return true;
+    }
+    const trimmed = String(value || '').trim();
+    if (!trimmed) {
+      return _tr(
+        'Укажите ключ подписки Amnezia Premium (vpn://...)',
+        'Please enter the Amnezia Premium key (vpn://...)',
+      );
+    }
+    if (trimmed === '[REDACTED]') {
+      return true;
+    }
+    const epOverride = readModalOptValue(sectionId, 'amnezia_premium_endpoint');
+    if (typeof main.validateAmneziaPremiumVpnUrl === 'function') {
+      const vr = main.validateAmneziaPremiumVpnUrl(trimmed, {
+        hasEndpointOverride: Boolean(epOverride),
+      });
+      return vr.valid ? true : vr.message || _('Invalid vpn:// key');
+    }
+    return /^vpn:\/\//i.test(trimmed)
+      ? true
+      : _tr(
+          'Ключ Amnezia Premium должен начинаться с vpn://',
+          'Amnezia Premium key must start with vpn://',
+        );
+  };
+  o.write = function (sectionId: string, value: string) {
+    const trimmed = String(value || '').trim();
+    if (trimmed === '[REDACTED]') {
+      return;
+    }
+    if (trimmed) {
+      const compacted =
+        typeof main.compactVpnUri === 'function'
+          ? main.compactVpnUri(trimmed)
+          : trimmed;
+      uci.set(UCI_PACKAGE, sectionId, 'amnezia_premium_key', compacted);
+    } else {
+      uci.unset(UCI_PACKAGE, sectionId, 'amnezia_premium_key');
+    }
+  };
+  o.remove = function (sectionId: string) {
+    uci.unset(UCI_PACKAGE, sectionId, 'amnezia_premium_key');
+  };
+  {
+    const keyOpt = o;
+    const origKeyRender = keyOpt.renderWidget;
+    keyOpt.renderWidget = function (sectionId, optionIndex, cfgvalue) {
+      const node = origKeyRender.call(this, sectionId, optionIndex, cfgvalue);
+      const previewBox = E('div', {
+        style:
+          'margin-top:6px;font-size:12px;line-height:1.45;color:var(--text2,#64748b);',
+      });
+      const inspectBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+          style: 'margin-top:6px;',
+          click: async () => {
+            const widgetTa =
+              node?.nodeName === 'TEXTAREA'
+                ? (node as HTMLTextAreaElement)
+                : (node?.querySelector?.(
+                    'textarea',
+                  ) as HTMLTextAreaElement | null);
+            const rawKey =
+              (widgetTa && typeof widgetTa.value === 'string'
+                ? widgetTa.value.trim()
+                : '') || readModalOptValue(sectionId, 'amnezia_premium_key');
+            const endpointOv = readModalOptValue(
+              sectionId,
+              'amnezia_premium_endpoint',
+            );
+            const pubkeyOv = readModalOptValue(
+              sectionId,
+              'amnezia_premium_public_key',
+            );
+            if (!rawKey) {
+              previewBox.replaceChildren(
+                E(
+                  'div',
+                  { style: 'color:#dc2626;' },
+                  _tr(
+                    'Сначала вставьте ключ vpn://.',
+                    'Please paste a vpn:// key first.',
+                  ),
+                ),
+              );
+              return;
+            }
+            if (rawKey === '[REDACTED]') {
+              previewBox.replaceChildren(
+                E(
+                  'div',
+                  { style: 'color:var(--text2,#64748b);' },
+                  _tr(
+                    'Ключ уже сохранён на сервере. Используйте кнопку «Синхронизировать» ниже или вставьте новый ключ для проверки.',
+                    'Key is already saved on the server. Use Sync below or paste a new key to inspect it.',
+                  ),
+                ),
+              );
+              return;
+            }
+            inspectBtn.disabled = true;
+            const prevText = inspectBtn.textContent;
+            inspectBtn.textContent = _tr('Проверка...', 'Inspecting...');
+            previewBox.replaceChildren(
+              E(
+                'div',
+                {},
+                _tr('Разбор метаданных ключа...', 'Inspecting key metadata...'),
+              ),
+            );
+            try {
+              const res = await fetch(
+                '/api/outbounds/amnezia-premium/inspect',
+                {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    key:
+                      typeof main.compactVpnUri === 'function'
+                        ? main.compactVpnUri(rawKey)
+                        : rawKey,
+                    endpoint: endpointOv || undefined,
+                    public_key: pubkeyOv || undefined,
+                  }),
+                },
+              );
+              const json = await res.json().catch(() => null);
+              if (!res.ok || !json?.ok) {
+                throw new Error(
+                  json?.error ||
+                    _tr('Не удалось проверить ключ', 'Failed to inspect key'),
+                );
+              }
+              const info = json.info || {};
+              const protos = Array.isArray(json.available_protocols)
+                ? json.available_protocols
+                : [];
+              const countries = Array.isArray(info.available_countries)
+                ? info.available_countries
+                : [];
+              const items: any[] = [
+                E(
+                  'div',
+                  {
+                    style: 'color:#16a34a;font-weight:600;margin-bottom:4px;',
+                  },
+                  _tr(
+                    'Ключ Amnezia Premium валиден',
+                    'Amnezia Premium key is valid',
+                  ),
+                ),
+                E(
+                  'div',
+                  {},
+                  `${_tr('Сервис', 'Service')}: ${String(info.service_type || 'amnezia-premium')} | ${_tr('Шлюз', 'Gateway')}: ${String(info.api_endpoint || '-')}`,
+                ),
+              ];
+              if (protos.length || info.default_protocol) {
+                items.push(
+                  E(
+                    'div',
+                    {},
+                    `${_tr('Протоколы', 'Protocols')}: ${protos.length ? protos.join(', ') : String(info.default_protocol || 'awg')}`,
+                  ),
+                );
+              }
+              if (countries.length > 0) {
+                const countryNames = countries
+                  .slice(0, 10)
+                  .map((c: any) => {
+                    const cc = String(
+                      c.country_code || c.code || '',
+                    ).toUpperCase();
+                    const nm = String(c.country_name || c.name || cc);
+                    return cc && nm !== cc ? `${cc} (${nm})` : nm || cc;
+                  })
+                  .filter(Boolean);
+                const extra =
+                  countries.length > 10 ? ` +${countries.length - 10}` : '';
+                items.push(
+                  E(
+                    'div',
+                    {},
+                    `${_tr('Локации в ключе', 'Countries in key')} (${countries.length}): ${countryNames.join(', ')}${extra}`,
+                  ),
+                );
+              }
+              previewBox.replaceChildren(...items);
+            } catch (err: any) {
+              previewBox.replaceChildren(
+                E(
+                  'div',
+                  { style: 'color:#dc2626;' },
+                  err?.message ||
+                    _tr('Ошибка проверки ключа', 'Key inspection failed'),
+                ),
+              );
+            } finally {
+              inspectBtn.disabled = false;
+              inspectBtn.textContent = prevText;
+            }
+          },
+        },
+        _tr('Проверить ключ', 'Inspect key'),
+      );
+
+      const extraWrap = E('div', { style: 'width:100%;' }, [
+        inspectBtn,
+        previewBox,
+      ]);
+      if (
+        node.nodeName === 'INPUT' ||
+        node.nodeName === 'TEXTAREA' ||
+        node.nodeName === 'SELECT' ||
+        typeof node.appendChild !== 'function'
+      ) {
+        return E('div', { style: 'width:100%;' }, [node, extraWrap]);
+      }
+      node.appendChild(extraWrap);
+      return node;
+    };
+  }
+
+  o = section.taboption(
+    'general',
+    form.ListValue,
+    'amnezia_premium_protocol',
+    _tr('Протокол Amnezia Premium', 'Amnezia Premium Protocol'),
+    _tr(
+      'Выберите предпочитаемый протокол или «Все доступные», чтобы загрузить узлы AWG и VLESS.',
+      'Select preferred transport protocol or "All available" to import both AWG and VLESS profiles.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = 'auto';
+  o.value(
+    'auto',
+    _tr('Авто (по умолчанию из ключа)', 'Auto (from key default)'),
+  );
+  o.value('awg', 'AmneziaWG (AWG)');
+  o.value('vless', 'VLESS / Xray');
+  o.value(
+    'all',
+    _tr('Все доступные (AWG + VLESS)', 'All available (AWG + VLESS)'),
+  );
+  o.depends('source_type', 'amnezia_premium');
+
+  o = section.taboption(
+    'general',
+    form.Flag,
+    '_amnezia_premium_overrides',
+    _tr(
+      'Переопределить адрес шлюза / публичный ключ (опционально)',
+      'Advanced Gateway Overrides (Optional)',
+    ),
+    _tr(
+      'Необязательно: официальный шлюз Amnezia Premium и резервные S3-релеи подключаются автоматически. Раскройте, чтобы указать собственный URL шлюза или RSA PEM ключ.',
+      'Optional: the official Amnezia Premium gateway and S3 relay failover are used automatically. Expand only to override the gateway API endpoint or RSA public key PEM.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'amnezia_premium');
+  o.cfgvalue = function (sectionId: string) {
+    const hasEp = Boolean(
+      String(
+        uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_endpoint') || '',
+      ).trim(),
+    );
+    const hasPk = Boolean(
+      String(
+        uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_public_key') || '',
+      ).trim(),
+    );
+    return hasEp || hasPk ? '1' : '0';
+  };
+  o.write = function () {};
+  o.remove = function () {};
+
+  o = section.taboption(
+    'general',
+    form.Value,
+    'amnezia_premium_endpoint',
+    _tr('URL шлюза API (override)', 'Gateway API Endpoint Override'),
+    _tr(
+      'Необязательно: переопределяет api_endpoint из ключа vpn://.',
+      'Optional: overrides api_endpoint embedded in the vpn:// key.',
+    ),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.placeholder = 'https://gw.example.com';
+  o.depends({
+    source_type: 'amnezia_premium',
+    _amnezia_premium_overrides: '1',
+  });
+  o.validate = function (sectionId: string, value: string) {
+    if (getOutboundOptionSourceType(this, sectionId) !== 'amnezia_premium') {
+      return true;
+    }
+    const raw = String(value || '').trim();
+    if (!raw) return true;
+    return /^https?:\/\/\S+/i.test(raw)
+      ? true
+      : _tr(
+          'URL шлюза должен начинаться с https:// или http://',
+          'Gateway endpoint must start with https:// or http://',
+        );
+  };
+
+  o = section.taboption(
+    'general',
+    form.TextValue,
+    'amnezia_premium_public_key',
+    _tr(
+      'RSA публичный ключ шлюза (PEM, override)',
+      'Gateway RSA Public Key (PEM Override)',
+    ),
+    _tr(
+      'Необязательно: PEM-блок -----BEGIN PUBLIC KEY----- для шифрования запросов к шлюзу.',
+      'Optional: RSA public key PEM block used to encrypt gateway API envelopes.',
+    ),
+  );
+  o.modalonly = true;
+  o.rows = 3;
+  o.rmempty = true;
+  o.placeholder = '-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----';
+  o.depends({
+    source_type: 'amnezia_premium',
+    _amnezia_premium_overrides: '1',
+  });
+  o.write = function (sectionId: string, value: string) {
+    const trimmed = String(value || '').trim();
+    if (trimmed === '[REDACTED]') return;
+    if (trimmed) {
+      uci.set(UCI_PACKAGE, sectionId, 'amnezia_premium_public_key', trimmed);
+    } else {
+      uci.unset(UCI_PACKAGE, sectionId, 'amnezia_premium_public_key');
+    }
+  };
+
+  o = section.taboption(
+    'general',
+    form.DummyValue,
+    '_amnezia_premium_status',
+    _tr('Статус аккаунта и локации', 'Account & Locations Status'),
+  );
+  o.modalonly = true;
+  o.depends('source_type', 'amnezia_premium');
+  o.cfgvalue = function () {
+    return '';
+  };
+  o.renderWidget = function (sectionId: string) {
+    const card = E('div', {
+      style:
+        'border:1px solid var(--border-color,rgba(148,163,184,0.3));border-radius:8px;padding:10px 12px;background:var(--card-bg,rgba(148,163,184,0.06));display:flex;flex-direction:column;gap:8px;width:100%;',
+    });
+
+    const renderCard = () => {
+      const meta = getEffectiveAmneziaPremiumMeta(sectionId);
+      const locs = getAmneziaPremiumLocations(meta);
+      const protos = getAmneziaPremiumProtocols(meta);
+      const exp = formatAmneziaPremiumExpiry(meta);
+      const expired = isAmneziaPremiumExpired(meta);
+      const lastSync = formatAmneziaPremiumTimestamp(meta?.last_sync_unix);
+      const isSavedSection = Boolean(
+        uci.get(UCI_PACKAGE, sectionId, 'source_type'),
+      );
+
+      const headerActions = E(
+        'div',
+        { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;' },
+        [
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button cbi-button-action',
+              disabled: !isSavedSection ? true : undefined,
+              click: async (ev: Event) => {
+                const btn = ev.currentTarget as HTMLButtonElement;
+                btn.disabled = true;
+                const orig = btn.textContent;
+                btn.textContent = _tr('Синхронизация...', 'Syncing...');
+                try {
+                  const res = await fetch(
+                    '/api/outbounds/amnezia-premium/sync',
+                    {
+                      method: 'POST',
+                      credentials: 'same-origin',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ source_id: sectionId }),
+                    },
+                  );
+                  const json = await res.json().catch(() => null);
+                  if (json?.meta && typeof json.meta === 'object') {
+                    amneziaPremiumLiveMetaBySection.set(sectionId, json.meta);
+                  }
+                  if (!res.ok || !json?.ok) {
+                    throw new Error(
+                      json?.error ||
+                        _tr(
+                          'Ошибка синхронизации Amnezia Premium',
+                          'Amnezia Premium sync failed',
+                        ),
+                    );
+                  }
+                  renderCard();
+                  ui.addNotification(
+                    null,
+                    E(
+                      'p',
+                      {},
+                      _tr(
+                        `Синхронизировано узлов: ${Number(json.node_count || 0)}`,
+                        `Synced nodes: ${Number(json.node_count || 0)}`,
+                      ),
+                    ),
+                    'info',
+                  );
+                } catch (err: any) {
+                  renderCard();
+                  ui.addNotification(
+                    null,
+                    E(
+                      'p',
+                      {},
+                      err?.message ||
+                        _tr(
+                          'Ошибка синхронизации Amnezia Premium',
+                          'Amnezia Premium sync failed',
+                        ),
+                    ),
+                    'error',
+                  );
+                } finally {
+                  btn.disabled = false;
+                  btn.textContent = orig;
+                }
+              },
+            },
+            _tr('Синхронизировать сейчас', 'Sync Now'),
+          ),
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button',
+              disabled: !isSavedSection ? true : undefined,
+              click: async (ev: Event) => {
+                const btn = ev.currentTarget as HTMLButtonElement;
+                btn.disabled = true;
+                const orig = btn.textContent;
+                btn.textContent = _tr('Обновление...', 'Rotating...');
+                try {
+                  const res = await fetch(
+                    '/api/outbounds/amnezia-premium/sync',
+                    {
+                      method: 'POST',
+                      credentials: 'same-origin',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        source_id: sectionId,
+                        rotate_device: true,
+                      }),
+                    },
+                  );
+                  const json = await res.json().catch(() => null);
+                  if (json?.meta && typeof json.meta === 'object') {
+                    amneziaPremiumLiveMetaBySection.set(sectionId, json.meta);
+                  }
+                  if (!res.ok || !json?.ok) {
+                    throw new Error(
+                      json?.error ||
+                        _tr(
+                          'Не удалось перевыпустить устройство',
+                          'Failed to rotate device',
+                        ),
+                    );
+                  }
+                  renderCard();
+                  ui.addNotification(
+                    null,
+                    E(
+                      'p',
+                      {},
+                      _tr(
+                        'Учётные данные устройства перевыпущены и синхронизированы.',
+                        'Device credentials rotated and synced.',
+                      ),
+                    ),
+                    'info',
+                  );
+                } catch (err: any) {
+                  renderCard();
+                  ui.addNotification(
+                    null,
+                    E(
+                      'p',
+                      {},
+                      err?.message ||
+                        _tr(
+                          'Ошибка перевыпуска устройства',
+                          'Device rotation failed',
+                        ),
+                    ),
+                    'error',
+                  );
+                } finally {
+                  btn.disabled = false;
+                  btn.textContent = orig;
+                }
+              },
+            },
+            _tr('Сменить устройство', 'Rotate Device'),
+          ),
+        ],
+      );
+
+      const children: any[] = [headerActions];
+
+      if (!meta) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-size:12px;color:var(--text2,#64748b);' },
+            isSavedSection
+              ? _tr(
+                  'Метаданные ещё не загружены. Нажмите «Синхронизировать сейчас».',
+                  'No account metadata synced yet. Click "Sync Now".',
+                )
+              : _tr(
+                  'Сохраните источник, чтобы выполнить синхронизацию с Amnezia Premium Gateway.',
+                  'Save this source first to sync with the Amnezia Premium Gateway.',
+                ),
+          ),
+        );
+        card.replaceChildren(...children);
+        return;
+      }
+
+      const pills: any[] = [];
+      if (meta.subscription_status || expired) {
+        pills.push(
+          E(
+            'span',
+            {
+              style: `display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:${expired ? 'rgba(220,38,38,0.12)' : 'rgba(22,163,74,0.12)'};color:${expired ? '#dc2626' : '#16a34a'};`,
+            },
+            `${_tr('Статус', 'Status')}: ${expired ? _tr('Истекла', 'Expired') : String(meta.subscription_status)}`,
+          ),
+        );
+      }
+      if (exp) {
+        pills.push(
+          E(
+            'span',
+            {
+              style:
+                'display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;background:rgba(100,116,139,0.12);',
+            },
+            `${_tr('Действует до', 'Expires')}: ${exp}`,
+          ),
+        );
+      }
+      if (
+        typeof meta.active_device_count === 'number' &&
+        typeof meta.max_device_count === 'number'
+      ) {
+        pills.push(
+          E(
+            'span',
+            {
+              style:
+                'display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;background:rgba(37,99,235,0.1);color:#2563eb;',
+            },
+            `${_tr('Устройства', 'Devices')}: ${meta.active_device_count}/${meta.max_device_count}`,
+          ),
+        );
+      }
+      if (protos.length > 0) {
+        pills.push(
+          E(
+            'span',
+            {
+              style:
+                'display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;background:rgba(124,58,237,0.12);color:#7c3aed;',
+            },
+            `${_tr('Протоколы', 'Protocols')}: ${protos.join(', ')}`,
+          ),
+        );
+      }
+      if (pills.length > 0) {
+        children.push(
+          E('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;' }, pills),
+        );
+      }
+
+      if (meta.last_error) {
+        children.push(
+          E(
+            'div',
+            {
+              style:
+                'font-size:12px;color:#dc2626;background:rgba(220,38,38,0.08);padding:6px 8px;border-radius:6px;',
+            },
+            `${_tr('Последняя ошибка', 'Last error')}: ${String(meta.last_error)}`,
+          ),
+        );
+      }
+
+      if (locs.length > 0) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-size:12px;font-weight:600;' },
+            `${_tr('Доступные локации', 'Discovered Locations')} (${locs.length}):`,
+          ),
+        );
+        children.push(
+          E(
+            'div',
+            { style: 'display:flex;flex-wrap:wrap;gap:4px;' },
+            locs.map((loc) =>
+              E(
+                'span',
+                {
+                  style:
+                    'display:inline-block;padding:2px 6px;border-radius:4px;font-size:11px;border:1px solid rgba(148,163,184,0.35);',
+                },
+                `${loc.code || loc.name}${loc.name && loc.code && loc.name !== loc.code ? ` (${loc.name})` : ''}${loc.protocols.length ? `: ${loc.protocols.join('/')}` : ''}`,
+              ),
+            ),
+          ),
+        );
+      }
+
+      if (lastSync) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-size:11px;color:var(--text2,#64748b);' },
+            `${_tr('Последняя синхронизация', 'Last synced')}: ${lastSync}`,
+          ),
+        );
+      }
+
+      card.replaceChildren(...children);
+    };
+
+    renderCard();
+    return card;
+  };
+
   // ── 4. AmneziaWG / WireGuard (Tunnel Parameters) ──────────────────────────
   o = section.taboption(
     'general',
@@ -5250,32 +6732,78 @@ function createOutboundsContent(section) {
         if (data.mtu) {
           setModalFieldValue(section, sectionId, 'awg_mtu', String(data.mtu));
         }
-        [
-          ['awg_jc', 'jc'],
-          ['awg_jmin', 'jmin'],
-          ['awg_jmax', 'jmax'],
-          ['awg_s1', 's1'],
-          ['awg_s2', 's2'],
-          ['awg_s3', 's3'],
-          ['awg_s4', 's4'],
-          ['awg_h1', 'h1'],
-          ['awg_h2', 'h2'],
-          ['awg_h3', 'h3'],
-          ['awg_h4', 'h4'],
-          ['awg_i1', 'i1'],
-          ['awg_i2', 'i2'],
-          ['awg_i3', 'i3'],
-          ['awg_i4', 'i4'],
-          ['awg_i5', 'i5'],
-        ].forEach(([uciKey, altKey]) => {
-          const val = data[uciKey] !== undefined ? data[uciKey] : data[altKey];
-          if (val !== undefined && val !== null && String(val) !== '') {
-            setModalFieldValue(section, sectionId, uciKey, String(val));
+        if (
+          typeof main !== 'undefined' &&
+          typeof main.extractWarpAwgFields === 'function'
+        ) {
+          const awgFields = main.extractWarpAwgFields(data);
+          if (awgFields.reserved) {
+            setModalFieldValue(
+              section,
+              sectionId,
+              'awg_reserved',
+              awgFields.reserved,
+            );
           }
-        });
+          Object.entries(awgFields).forEach(([uciKey, val]) => {
+            if (uciKey !== 'reserved') {
+              setModalFieldValue(section, sectionId, uciKey, val);
+            }
+          });
+        } else {
+          const rawReserved =
+            data.awg_reserved !== undefined
+              ? data.awg_reserved
+              : data.wg_reserved !== undefined
+                ? data.wg_reserved
+                : data.reserved;
+          if (rawReserved !== undefined && rawReserved !== null) {
+            const reservedStr = Array.isArray(rawReserved)
+              ? rawReserved
+                  .map((v) => String(v ?? '').trim())
+                  .filter(Boolean)
+                  .join(',')
+              : String(rawReserved).trim();
+            if (reservedStr) {
+              setModalFieldValue(
+                section,
+                sectionId,
+                'awg_reserved',
+                reservedStr,
+              );
+            }
+          }
+          [
+            ['awg_jc', 'jc'],
+            ['awg_jmin', 'jmin'],
+            ['awg_jmax', 'jmax'],
+            ['awg_s1', 's1'],
+            ['awg_s2', 's2'],
+            ['awg_s3', 's3'],
+            ['awg_s4', 's4'],
+            ['awg_h1', 'h1'],
+            ['awg_h2', 'h2'],
+            ['awg_h3', 'h3'],
+            ['awg_h4', 'h4'],
+            ['awg_i1', 'i1'],
+            ['awg_i2', 'i2'],
+            ['awg_i3', 'i3'],
+            ['awg_i4', 'i4'],
+            ['awg_i5', 'i5'],
+          ].forEach(([uciKey, altKey]) => {
+            const val =
+              data[uciKey] !== undefined ? data[uciKey] : data[altKey];
+            if (val !== undefined && val !== null && String(val) !== '') {
+              setModalFieldValue(section, sectionId, uciKey, String(val));
+            }
+          });
+        }
+        const epSuffix = data.endpoint
+          ? ` (${data.endpoint}${data.rtt_ms != null ? `, ${data.rtt_ms} ms` : ''})`
+          : '';
         ui.addNotification(
           null,
-          E('p', _('WARP configuration generated and filled.')),
+          E('p', _('WARP configuration generated and filled.') + epSuffix),
           'info',
         );
       })
@@ -5320,11 +6848,17 @@ function createOutboundsContent(section) {
       reader.onload = (e) => {
         const content = String((e.target && e.target.result) || '');
         const kv = parseAwgConfigText(content);
-        if (kv.address) {
-          const addrs = kv.address
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean);
+        const rawAddr =
+          kv.address || kv.local_address || kv.ip || kv.client_ip || '';
+        if (rawAddr) {
+          const addrs =
+            typeof main !== 'undefined' &&
+            typeof main.splitWgAddresses === 'function'
+              ? main.splitWgAddresses(rawAddr)
+              : String(rawAddr)
+                  .split(/[\s,]+/)
+                  .map((s) => s.trim())
+                  .filter(Boolean);
           setModalFieldValue(section, sectionId, 'awg_local_address', addrs);
         }
         if (kv.privatekey)
@@ -5356,6 +6890,22 @@ function createOutboundsContent(section) {
             'awg_keepalive',
             kv.persistentkeepalive,
           );
+        if (kv.reserved) {
+          const cleanedReserved = String(kv.reserved)
+            .replace(/^\[|\]$/g, '')
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join(',');
+          if (cleanedReserved) {
+            setModalFieldValue(
+              section,
+              sectionId,
+              'awg_reserved',
+              cleanedReserved,
+            );
+          }
+        }
         if (kv.endpoint) {
           const parsedEndpoint = main.splitHostPort(kv.endpoint);
           if (parsedEndpoint) {
@@ -5470,27 +7020,39 @@ function createOutboundsContent(section) {
             'awg_disable_cookies',
             /^(1|true|yes|on)$/i.test(kv.disablecookies) ? '1' : '0',
           );
-        const hasV31Field = [
-          'randomtrailers',
-          'disablecookies',
-          'rekeyaftertime',
-          'rekeytimeout',
-          'rejectaftertime',
-          'keepalivetimeout',
-          'maxhandshakeattempts',
-          'id',
-          'ip',
-          'ib',
-        ].some((k) => kv[k] !== undefined && String(kv[k]).trim() !== '');
-        const hasV30Field = [
-          'headerprotectionkey',
-          'contentpaddingaddition',
-        ].some((k) => kv[k] !== undefined && String(kv[k]).trim() !== '');
-        const detectedAwgVersion = hasV31Field
-          ? '3.1'
-          : hasV30Field
-            ? '3.0'
-            : '2.0';
+        const detectedAwgVersion =
+          typeof main !== 'undefined' &&
+          typeof main.detectAwgVersionFromConf === 'function'
+            ? main.detectAwgVersionFromConf(kv)
+            : [
+                  'randomtrailers',
+                  'random_trailers',
+                  'disablecookies',
+                  'disable_cookies',
+                  'rekeyaftertime',
+                  'rekey_after_time',
+                  'rekeytimeout',
+                  'rekey_timeout',
+                  'rejectaftertime',
+                  'reject_after_time',
+                  'keepalivetimeout',
+                  'keepalive_timeout',
+                  'maxhandshakeattempts',
+                  'max_handshake_attempts',
+                ].some(
+                  (k) => kv[k] !== undefined && String(kv[k]).trim() !== '',
+                )
+              ? '3.1'
+              : [
+                    'headerprotectionkey',
+                    'header_protection_key',
+                    'contentpaddingaddition',
+                    'content_padding_addition',
+                  ].some(
+                    (k) => kv[k] !== undefined && String(kv[k]).trim() !== '',
+                  )
+                ? '3.0'
+                : '2.0';
         setModalFieldValue(
           section,
           sectionId,
@@ -5517,11 +7079,56 @@ function createOutboundsContent(section) {
     form.DynamicList,
     'awg_local_address',
     _('Client Tunnel IP / CIDR'),
-    _('Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32).'),
+    _(
+      'Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32 and 2606:4700:110::1/128).',
+    ),
   );
   o.modalonly = true;
   o.placeholder = '10.8.1.2/32';
   o.depends('source_type', 'awg');
+  o.load = function (section_id) {
+    const raw =
+      uci.get('tachyon', section_id, 'awg_local_address') ??
+      uci.get('tachyon', section_id, 'wg_local_address');
+    const items = Array.isArray(raw) ? raw : raw != null ? [raw] : [];
+    const out = [];
+    items.forEach((entry) => {
+      String(entry || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((addr) => {
+          if (!out.includes(addr)) out.push(addr);
+        });
+    });
+    return out;
+  };
+  o.write = function (section_id, formvalue) {
+    const items = Array.isArray(formvalue)
+      ? formvalue
+      : formvalue != null
+        ? [formvalue]
+        : [];
+    const out = [];
+    items.forEach((entry) => {
+      String(entry || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((addr) => {
+          if (!out.includes(addr)) out.push(addr);
+        });
+    });
+    uci.unset('tachyon', section_id, 'wg_local_address');
+    if (out.length > 0) {
+      return uci.set('tachyon', section_id, 'awg_local_address', out);
+    }
+    return uci.unset('tachyon', section_id, 'awg_local_address');
+  };
+  o.remove = function (section_id) {
+    uci.unset('tachyon', section_id, 'awg_local_address');
+    uci.unset('tachyon', section_id, 'wg_local_address');
+  };
 
   o = section.taboption(
     'general',
@@ -5591,6 +7198,43 @@ function createOutboundsContent(section) {
 
   o = section.taboption(
     'general',
+    form.Value,
+    'awg_reserved',
+    _('Reserved Bytes (Optional)'),
+    _(
+      '3-byte client identifier for Cloudflare WARP over AmneziaWG (e.g. 12,34,56 or base64).',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = '12,34,56';
+  o.depends('source_type', 'awg');
+  o.load = function (section_id) {
+    const raw =
+      uci.get('tachyon', section_id, 'awg_reserved') ??
+      uci.get('tachyon', section_id, 'wg_reserved');
+    if (Array.isArray(raw)) {
+      return raw
+        .map((v) => String(v ?? '').trim())
+        .filter(Boolean)
+        .join(',');
+    }
+    return raw != null ? String(raw).trim() : '';
+  };
+  o.write = function (section_id, formvalue) {
+    const trimmed = formvalue != null ? String(formvalue).trim() : '';
+    uci.unset('tachyon', section_id, 'wg_reserved');
+    if (trimmed) {
+      return uci.set('tachyon', section_id, 'awg_reserved', trimmed);
+    }
+    return uci.unset('tachyon', section_id, 'awg_reserved');
+  };
+  o.remove = function (section_id) {
+    uci.unset('tachyon', section_id, 'awg_reserved');
+    uci.unset('tachyon', section_id, 'wg_reserved');
+  };
+
+  o = section.taboption(
+    'general',
     form.ListValue,
     'awg_version',
     _('AmneziaWG Protocol Version'),
@@ -5602,25 +7246,6 @@ function createOutboundsContent(section) {
   o.value('3.1', _('AWG 3.1 (Random Trailers & Cookie Control)'));
   o.depends('source_type', 'awg');
   o.write = function (section_id, formvalue) {
-    if (formvalue === '2.0') {
-      uci.unset('tachyon', section_id, 'awg_header_protection_key');
-      uci.unset('tachyon', section_id, 'awg_content_padding_addition');
-      uci.unset('tachyon', section_id, 'awg_rekey_after_time');
-      uci.unset('tachyon', section_id, 'awg_rekey_timeout');
-      uci.unset('tachyon', section_id, 'awg_reject_after_time');
-      uci.unset('tachyon', section_id, 'awg_keepalive_timeout');
-      uci.unset('tachyon', section_id, 'awg_max_handshake_attempts');
-      uci.unset('tachyon', section_id, 'awg_random_trailers');
-      uci.unset('tachyon', section_id, 'awg_disable_cookies');
-    } else if (formvalue === '3.0') {
-      uci.unset('tachyon', section_id, 'awg_rekey_after_time');
-      uci.unset('tachyon', section_id, 'awg_rekey_timeout');
-      uci.unset('tachyon', section_id, 'awg_reject_after_time');
-      uci.unset('tachyon', section_id, 'awg_keepalive_timeout');
-      uci.unset('tachyon', section_id, 'awg_max_handshake_attempts');
-      uci.unset('tachyon', section_id, 'awg_random_trailers');
-      uci.unset('tachyon', section_id, 'awg_disable_cookies');
-    }
     return uci.set('tachyon', section_id, 'awg_version', formvalue);
   };
 
@@ -5785,37 +7410,58 @@ function createOutboundsContent(section) {
         if (data.mtu) {
           setModalFieldValue(section, sectionId, 'warp_mtu', String(data.mtu));
         }
-        const awgKeys = [
-          'awg_version',
-          'awg_jc',
-          'awg_jmin',
-          'awg_jmax',
-          'awg_s1',
-          'awg_s2',
-          'awg_s3',
-          'awg_s4',
-          'awg_h1',
-          'awg_h2',
-          'awg_h3',
-          'awg_h4',
-          'awg_i1',
-          'awg_i2',
-          'awg_i3',
-          'awg_i4',
-          'awg_i5',
-        ];
-        awgKeys.forEach((k) => {
-          if (
-            data[k] !== undefined &&
-            data[k] !== null &&
-            String(data[k]) !== ''
-          ) {
-            uci.set('tachyon', sectionId, k, String(data[k]));
+        if (
+          typeof main !== 'undefined' &&
+          typeof main.extractWarpAwgFields === 'function'
+        ) {
+          const awgFields = main.extractWarpAwgFields(data);
+          if (awgFields.reserved) {
+            setModalFieldValue(
+              section,
+              sectionId,
+              'warp_reserved',
+              awgFields.reserved,
+            );
           }
-        });
+          Object.entries(awgFields).forEach(([k, val]) => {
+            if (k !== 'reserved') {
+              uci.set('tachyon', sectionId, k, val);
+            }
+          });
+        } else {
+          const awgKeys = [
+            'awg_version',
+            'awg_jc',
+            'awg_jmin',
+            'awg_jmax',
+            'awg_s1',
+            'awg_s2',
+            'awg_s3',
+            'awg_s4',
+            'awg_h1',
+            'awg_h2',
+            'awg_h3',
+            'awg_h4',
+            'awg_i1',
+            'awg_i2',
+            'awg_i3',
+            'awg_i4',
+            'awg_i5',
+          ];
+          awgKeys.forEach((k) => {
+            const val =
+              data[k] !== undefined ? data[k] : data[k.replace(/^awg_/, '')];
+            if (val !== undefined && val !== null && String(val) !== '') {
+              uci.set('tachyon', sectionId, k, String(val));
+            }
+          });
+        }
+        const epSuffix = data.endpoint
+          ? ` (${data.endpoint}${data.rtt_ms != null ? `, ${data.rtt_ms} ms` : ''})`
+          : '';
         ui.addNotification(
           null,
-          E('p', _('WARP configuration generated and filled.')),
+          E('p', _('WARP configuration generated and filled.') + epSuffix),
           'info',
         );
       })
@@ -5840,6 +7486,65 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = '172.16.0.2/32';
   o.depends('source_type', 'warp');
+  o.load = function (section_id) {
+    const rawPrimary = uci.get('tachyon', section_id, 'warp_local_address');
+    const items = [];
+    if (rawPrimary !== undefined && rawPrimary !== null) {
+      if (Array.isArray(rawPrimary)) items.push(...rawPrimary);
+      else items.push(rawPrimary);
+    } else {
+      const legacyV4 = uci.get('tachyon', section_id, 'warp_ipv4');
+      const legacyV6 = uci.get('tachyon', section_id, 'warp_ipv6');
+      const legacyWg = uci.get('tachyon', section_id, 'wg_local_address');
+      if (legacyV4) items.push(legacyV4);
+      if (legacyV6) items.push(legacyV6);
+      if (items.length === 0 && legacyWg !== undefined && legacyWg !== null) {
+        if (Array.isArray(legacyWg)) items.push(...legacyWg);
+        else items.push(legacyWg);
+      }
+    }
+    const out = [];
+    items.forEach((entry) => {
+      String(entry || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((addr) => {
+          if (!out.includes(addr)) out.push(addr);
+        });
+    });
+    return out;
+  };
+  o.write = function (section_id, formvalue) {
+    const items = Array.isArray(formvalue)
+      ? formvalue
+      : formvalue != null
+        ? [formvalue]
+        : [];
+    const out = [];
+    items.forEach((entry) => {
+      String(entry || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((addr) => {
+          if (!out.includes(addr)) out.push(addr);
+        });
+    });
+    uci.unset('tachyon', section_id, 'warp_ipv4');
+    uci.unset('tachyon', section_id, 'warp_ipv6');
+    uci.unset('tachyon', section_id, 'wg_local_address');
+    if (out.length > 0) {
+      return uci.set('tachyon', section_id, 'warp_local_address', out);
+    }
+    return uci.unset('tachyon', section_id, 'warp_local_address');
+  };
+  o.remove = function (section_id) {
+    uci.unset('tachyon', section_id, 'warp_local_address');
+    uci.unset('tachyon', section_id, 'warp_ipv4');
+    uci.unset('tachyon', section_id, 'warp_ipv6');
+    uci.unset('tachyon', section_id, 'wg_local_address');
+  };
 
   o = section.taboption(
     'general',
@@ -5936,6 +7641,1541 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = 'm4';
   o.depends('source_type', 'warp');
+
+  /* @tachyon-full-only:start */
+  // ── 5b. Cloudflare WARP Auto (Managed Pool) ───────────────────────────────
+  const _ensureWarpAutoSaStyles = () => {
+    if (
+      typeof document === 'undefined' ||
+      typeof document.createElement !== 'function' ||
+      !document.head
+    ) {
+      return;
+    }
+    const existing = document.getElementById('tachyon-warp-auto-sa-css');
+    if (existing) existing.remove();
+    const style = document.createElement('style');
+    style.id = 'tachyon-warp-auto-sa-css';
+    style.textContent = `
+.tachyon-wa-select__native{display:none !important}
+.tachyon-wa-select{position:relative;width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+.tachyon-wa-select__trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:36px;padding:6px 10px;border-radius:var(--r-btn,8px);border:1px solid var(--border-strong,rgba(255,255,255,.15));background:var(--surface,#141416);color:var(--text,#f5f5f7);font-size:13px;line-height:1.35;text-align:left;cursor:pointer;box-sizing:border-box;transition:border-color .14s ease,box-shadow .14s ease,background-color .14s ease}
+.tachyon-wa-select__trigger:hover{border-color:var(--border-hi,rgba(255,255,255,.24))}
+.tachyon-wa-select.is-open{z-index:3600}
+.tachyon-wa-select.is-open>.tachyon-wa-select__trigger{border-color:var(--accent,#0a84ff);box-shadow:0 0 0 3px var(--accent-soft,rgba(10,132,255,.16))}
+.tachyon-view .cbi-value:has(.tachyon-wa-select.is-open),#modal_overlay .cbi-value:has(.tachyon-wa-select.is-open),.cbi-modal .cbi-value:has(.tachyon-wa-select.is-open){position:relative !important;z-index:3500 !important}
+.tachyon-wa-select__label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tachyon-wa-select__chev{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;color:var(--text2,#a1a1a6);transition:transform .15s ease}
+.tachyon-wa-select.is-open .tachyon-wa-select__chev{transform:rotate(180deg);color:var(--accent-text,#409cff)}
+.tachyon-wa-select__panel{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:3600;max-height:240px;overflow-y:auto;padding:4px;border-radius:var(--r-btn,8px);border:1px solid var(--border-strong,rgba(255,255,255,.15));background:var(--surface,#141416);box-shadow:var(--shadow-popover,0 18px 44px rgba(0,0,0,.62));box-sizing:border-box;display:flex;flex-direction:column;gap:2px}
+.tachyon-wa-select__panel[hidden]{display:none !important}
+.tachyon-wa-select__opt{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:7px 10px;border:none;border-radius:6px;background:transparent;color:var(--text,#f5f5f7);font-size:13px;line-height:1.35;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,color .12s ease}
+.tachyon-wa-select__opt:hover{background:var(--hover,#1c1c1f)}
+.tachyon-wa-select__opt.is-selected{background:var(--accent-soft,rgba(10,132,255,.16));color:var(--accent-text,#409cff);font-weight:500}
+.tachyon-wa-select__check{flex:0 0 auto;font-size:12px;opacity:.95}
+.tachyon-warp-auto-widget{border:1px solid var(--border,rgba(255,255,255,.08));border-radius:var(--r-card,12px);padding:12px 14px;background:var(--surface,#141416);color:var(--text,#f5f5f7);font-size:12.5px;box-sizing:border-box}
+.tachyon-wa-topbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px}
+.tachyon-wa-pills{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.tachyon-wa-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--r-xs,6px);font-family:var(--sans,system-ui,-apple-system,sans-serif);font-size:11px;font-weight:500;line-height:1.4;font-variant-numeric:tabular-nums;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--surface2,#1c1c1f);color:var(--text2,#a1a1a6)}
+.tachyon-wa-pill--ok{color:var(--success,#30d158);border-color:var(--success-border,rgba(48,209,88,.34));background:var(--success-soft,rgba(48,209,88,.13))}
+.tachyon-wa-pill--warn{color:var(--warn,#ff9f0a);border-color:var(--warn-border,rgba(255,159,10,.35));background:var(--warn-soft,rgba(255,159,10,.13))}
+.tachyon-wa-pill--danger{color:var(--danger,#ff453a);border-color:var(--danger-border,rgba(255,69,58,.36));background:var(--danger-soft,rgba(255,69,58,.13))}
+.tachyon-wa-pill--accent{color:var(--accent-text,#409cff);border-color:var(--accent-ring,rgba(10,132,255,.36));background:var(--accent-soft,rgba(10,132,255,.16))}
+.tachyon-wa-err-box{margin-bottom:8px;padding:8px 10px;border-radius:var(--r-btn,8px);border:1px solid var(--danger-border,rgba(255,69,58,.36));background:var(--danger-soft,rgba(255,69,58,.13));color:var(--text,#f5f5f7);font-size:12px;line-height:1.4;overflow-wrap:anywhere;word-break:break-word}
+.tachyon-wa-err-title{font-weight:500;color:var(--danger,#ff453a)}
+.tachyon-wa-err-details{margin-top:4px;font-size:11px;color:var(--text2,#a1a1a6)}
+.tachyon-wa-err-details summary{cursor:pointer;user-select:none}
+.tachyon-wa-err-details pre{margin:6px 0 0;padding:8px;border-radius:6px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg,#0b0b0c);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font-family:var(--mono,monospace);font-size:11px;color:var(--text2,#a1a1a6)}
+.tachyon-wa-warn-box{margin-bottom:8px;padding:8px 10px;border-radius:var(--r-btn,8px);border:1px solid var(--warn-border,rgba(255,159,10,.35));background:var(--warn-soft,rgba(255,159,10,.13));color:var(--warn,#ff9f0a);font-size:12px;line-height:1.4}
+.tachyon-wa-scan-meta{margin-bottom:8px;font-size:11.5px;color:var(--text2,#a1a1a6);font-variant-numeric:tabular-nums}
+.tachyon-wa-table-wrap{overflow-x:auto;border:1px solid var(--border,rgba(255,255,255,.08));border-radius:var(--r-btn,8px);background:var(--bg,#0b0b0c)}
+.tachyon-wa-slots-table{width:100%;border-collapse:collapse;font-size:12px}
+.tachyon-wa-slots-table thead th{padding:7px 9px;text-align:left;font-size:11px;font-weight:600;color:var(--text3,#7f7f84);border-bottom:1px solid var(--border,rgba(255,255,255,.08));white-space:nowrap}
+.tachyon-wa-slots-table tbody tr{border-top:1px solid var(--border,rgba(255,255,255,.08))}
+.tachyon-wa-slots-table tbody tr:first-child{border-top:none}
+.tachyon-wa-slots-table tbody tr:hover{background:var(--row-hover,rgba(255,255,255,.03))}
+.tachyon-wa-slots-table tbody td{padding:7px 9px;vertical-align:middle}
+.tachyon-wa-node-tag{font-family:var(--mono,monospace);font-size:12px;font-weight:500;color:var(--text,#f5f5f7);white-space:nowrap}
+.tachyon-wa-node-sub{margin-top:2px;font-family:var(--mono,monospace);font-size:11px;color:var(--text2,#a1a1a6);white-space:nowrap}
+.tachyon-wa-geo{white-space:nowrap;font-size:12px;color:var(--text2,#a1a1a6)}
+.tachyon-wa-rtt{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px;color:var(--text,#f5f5f7)}
+.tachyon-wa-rtt-muted{color:var(--text3,#7f7f84)}
+.tachyon-wa-badges{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.tachyon-wa-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--r-xs,6px);font-family:var(--sans,system-ui,-apple-system,sans-serif);font-size:11px;font-weight:500;line-height:1.4;font-variant-numeric:tabular-nums}
+.tachyon-wa-details{margin-top:4px;font-size:11px;color:var(--text2,#a1a1a6)}
+.tachyon-wa-details summary{cursor:pointer;user-select:none}
+.tachyon-wa-slot-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--r-xs,6px);border:1px solid var(--accent-ring,rgba(10,132,255,.36));background:var(--accent-soft,rgba(10,132,255,.16));color:var(--accent-text,#409cff);font-family:var(--sans,system-ui,-apple-system,sans-serif);font-size:11px;font-weight:500;line-height:1.4;font-variant-numeric:tabular-nums}
+.tachyon-wa-ghost-btn{padding:3px 9px !important;font-size:11px !important;background:transparent !important;color:var(--text2,#a1a1a6) !important;border:1px solid var(--border-strong,rgba(255,255,255,.15)) !important}
+.tachyon-wa-ghost-btn:hover{background:var(--hover,#1c1c1f) !important;color:var(--text,#f5f5f7) !important}
+.tachyon-wa-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border,rgba(255,255,255,.08))}
+.tachyon-wa-override-hdr{margin:6px 0 2px;padding:10px 12px;border-radius:var(--r-btn,8px);border:1px solid var(--border,rgba(255,255,255,.1));border-left:3px solid var(--accent,#0a84ff);background:var(--surface2,#1c1c1f);color:var(--text,#f5f5f7);font-size:12px;line-height:1.45}
+.tachyon-wa-override-hdr--masque{border-left-color:var(--accent,#0a84ff);background:linear-gradient(90deg,var(--accent-soft,rgba(10,132,255,.11)),transparent 72%),var(--surface2,#1c1c1f)}
+.tachyon-wa-override-hdr--awg{border-left-color:var(--success,#30d158);background:linear-gradient(90deg,var(--success-soft,rgba(48,209,88,.10)),transparent 72%),var(--surface2,#1c1c1f)}
+.tachyon-wa-override-hdr__top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px}
+.tachyon-wa-override-hdr__title{font-weight:600;font-size:12.5px;color:var(--text,#f5f5f7)}
+.tachyon-wa-override-hdr__badge{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;font-size:10.5px;font-weight:600;background:var(--accent-soft,rgba(10,132,255,.16));color:var(--accent-text,#409cff);border:1px solid var(--accent-ring,rgba(10,132,255,.35))}
+.tachyon-wa-override-hdr--awg .tachyon-wa-override-hdr__badge{background:var(--success-soft,rgba(48,209,88,.13));color:var(--success,#30d158);border-color:var(--success-border,rgba(48,209,88,.34))}
+.tachyon-wa-override-hdr__desc{color:var(--text2,#a1a1a6);font-size:11.5px;margin-bottom:6px}
+.tachyon-wa-override-hdr__defaults{display:inline-block;padding:3px 7px;border-radius:6px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg,#0b0b0c);font-family:var(--mono,monospace);font-size:11px;color:var(--text2,#a1a1a6);word-break:break-word}
+@media (max-width:768px){
+  .tachyon-warp-auto-widget{padding:10px;font-size:12px}
+  .tachyon-wa-topbar{flex-direction:column;align-items:stretch}
+  .tachyon-wa-slots-table th,.tachyon-wa-slots-table td{padding:5px 6px;font-size:11px}
+  .tachyon-wa-checks-col{min-width:190px}
+}`;
+    document.head.appendChild(style);
+  };
+  if (warpAutoSupported) _ensureWarpAutoSaStyles();
+
+  const _enhanceWarpAutoSelect = (opt: any) => {
+    const origRender = opt.renderWidget;
+    if (typeof origRender !== 'function') return;
+    opt.renderWidget = function (
+      sectionId: string,
+      optionIndex: number,
+      cfgvalue: string,
+    ) {
+      const frameEl = origRender.call(this, sectionId, optionIndex, cfgvalue);
+      if (
+        !frameEl ||
+        typeof frameEl.querySelector !== 'function' ||
+        typeof document === 'undefined'
+      ) {
+        return frameEl;
+      }
+      const sel = frameEl.querySelector('select') as HTMLSelectElement | null;
+      if (!sel) return frameEl;
+      if (warpAutoSupported) _ensureWarpAutoSaStyles();
+
+      sel.classList.add('tachyon-wa-select__native');
+      sel.style.setProperty('display', 'none', 'important');
+      sel.tabIndex = -1;
+      sel.setAttribute('aria-hidden', 'true');
+
+      const ns = 'http://www.w3.org/2000/svg';
+      const chevIcon =
+        typeof document.createElementNS === 'function'
+          ? (() => {
+              const svg = document.createElementNS(ns, 'svg');
+              svg.setAttribute('width', '14');
+              svg.setAttribute('height', '14');
+              svg.setAttribute('viewBox', '0 0 24 24');
+              svg.setAttribute('fill', 'none');
+              svg.setAttribute('stroke', 'currentColor');
+              svg.setAttribute('stroke-width', '2');
+              svg.setAttribute('stroke-linecap', 'round');
+              svg.setAttribute('stroke-linejoin', 'round');
+              svg.setAttribute('aria-hidden', 'true');
+              const p = document.createElementNS(ns, 'path');
+              p.setAttribute('d', 'm6 9 6 6 6-6');
+              svg.appendChild(p);
+              return svg;
+            })()
+          : E('span', {}, '▾');
+
+      const labelEl = E('span', { class: 'tachyon-wa-select__label' }, '');
+      const triggerBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'tachyon-wa-select__trigger',
+          'aria-haspopup': 'listbox',
+          'aria-expanded': 'false',
+        },
+        [labelEl, E('span', { class: 'tachyon-wa-select__chev' }, [chevIcon])],
+      ) as HTMLButtonElement;
+      const panelEl = E('div', {
+        class: 'tachyon-wa-select__panel',
+        role: 'listbox',
+        hidden: '',
+      }) as HTMLElement;
+      const box = E('div', { class: 'tachyon-wa-select' }, [
+        triggerBtn,
+        panelEl,
+      ]) as HTMLElement;
+
+      const closePanel = () => {
+        box.classList.remove('is-open');
+        panelEl.hidden = true;
+        triggerBtn.setAttribute('aria-expanded', 'false');
+      };
+
+      const renderOptions = () => {
+        const curVal = sel.value;
+        const selectedOpt =
+          (sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null) ||
+          sel.options[0] ||
+          null;
+        labelEl.textContent = selectedOpt ? selectedOpt.text : '';
+        triggerBtn.disabled = Boolean(sel.disabled);
+
+        const optNodes: any[] = [];
+        for (let i = 0; i < sel.options.length; i++) {
+          const op = sel.options[i];
+          const isSel = op.value === curVal;
+          optNodes.push(
+            E(
+              'button',
+              {
+                type: 'button',
+                role: 'option',
+                'aria-selected': isSel ? 'true' : 'false',
+                class: `tachyon-wa-select__opt${isSel ? ' is-selected' : ''}`,
+                click: (ev: Event) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  if (sel.disabled) return;
+                  sel.value = op.value;
+                  sel.dispatchEvent(new Event('change', { bubbles: true }));
+                  renderOptions();
+                  closePanel();
+                  triggerBtn.focus();
+                },
+              },
+              [
+                E('span', { style: 'flex:1 1 auto;min-width:0;' }, op.text),
+                ...(isSel
+                  ? [E('span', { class: 'tachyon-wa-select__check' }, '✓')]
+                  : []),
+              ],
+            ),
+          );
+        }
+        panelEl.replaceChildren(...optNodes);
+      };
+
+      renderOptions();
+      sel.addEventListener('change', renderOptions);
+
+      triggerBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (sel.disabled) return;
+        const willOpen = panelEl.hidden;
+        if (typeof document.querySelectorAll === 'function') {
+          document
+            .querySelectorAll('.tachyon-wa-select.is-open')
+            .forEach((el) => {
+              if (el !== box) {
+                el.classList.remove('is-open');
+                const p = el.querySelector(
+                  '.tachyon-wa-select__panel',
+                ) as HTMLElement | null;
+                const b = el.querySelector('.tachyon-wa-select__trigger');
+                if (p) p.hidden = true;
+                if (b) b.setAttribute('aria-expanded', 'false');
+              }
+            });
+        }
+        if (willOpen) {
+          renderOptions();
+          box.classList.add('is-open');
+          panelEl.hidden = false;
+          triggerBtn.setAttribute('aria-expanded', 'true');
+        } else {
+          closePanel();
+        }
+      });
+
+      triggerBtn.addEventListener('keydown', (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') closePanel();
+      });
+      panelEl.addEventListener('keydown', (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') {
+          closePanel();
+          triggerBtn.focus();
+        }
+      });
+
+      if (typeof document.addEventListener === 'function') {
+        const onDocClick = (ev: MouseEvent) => {
+          if (!box.isConnected) {
+            document.removeEventListener('click', onDocClick);
+            return;
+          }
+          if (!box.contains(ev.target as Node)) closePanel();
+        };
+        document.addEventListener('click', onDocClick);
+      }
+
+      frameEl.appendChild(box);
+      return frameEl;
+    };
+  };
+
+  const normalizeWaProto = (v?: string | null) =>
+    typeof main.normalizeWarpAutoProtocol === 'function'
+      ? main.normalizeWarpAutoProtocol(v)
+      : String(v || 'auto')
+          .trim()
+          .toLowerCase() || 'auto';
+  const warpAutoDefaultMasqueSni =
+    main.WARP_AUTO_DEFAULT_MASQUE_SNI || 'consumer-masque.cloudflareclient.com';
+  const warpAutoDefaultAwgI1 =
+    main.WARP_AUTO_DEFAULT_AWG_I1 ||
+    '<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>';
+  const warpAutoAwg31Def = main.WARP_AUTO_AWG31_DEFAULTS || {
+    jc: '16',
+    jmin: '40',
+    jmax: '120',
+    s1: '0',
+    s2: '0',
+    s3: '0',
+    s4: '0',
+    h1: '1',
+    h2: '2',
+    h3: '3',
+    h4: '4',
+    mtu: '1280',
+    i1: warpAutoDefaultAwgI1,
+  };
+  const warpAutoAwg20Def = main.WARP_AUTO_AWG20_DEFAULTS || {
+    jc: '4',
+    jmin: '40',
+    jmax: '70',
+    s1: '0',
+    s2: '0',
+    h1: '1',
+    h2: '2',
+    h3: '3',
+    h4: '4',
+    mtu: '1280',
+  };
+
+  const syncWarpAutoAdvancedTransportUi = (
+    sectionId: string,
+    explicitProto?: string | null,
+  ) => {
+    if (typeof document === 'undefined') return;
+    let rawProto = explicitProto;
+    if (!rawProto) {
+      const protoSel = document.querySelector(
+        `#modal_overlay [data-field$=".${sectionId}.warp_auto_protocol"] select, [data-field="cbid.${UCI_PACKAGE}.${sectionId}.warp_auto_protocol"] select`,
+      ) as HTMLSelectElement | null;
+      rawProto =
+        (protoSel && protoSel.value) ||
+        uci.get(UCI_PACKAGE, sectionId, 'warp_auto_protocol') ||
+        'auto';
+    }
+    const proto = normalizeWaProto(String(rawProto));
+    const ph =
+      typeof main.getWarpAutoAwgPlaceholders === 'function'
+        ? main.getWarpAutoAwgPlaceholders(proto)
+        : proto === 'awg20'
+          ? warpAutoAwg20Def
+          : warpAutoAwg31Def;
+    const summary =
+      typeof main.formatWarpAutoAwgDefaultsSummary === 'function'
+        ? main.formatWarpAutoAwgDefaultsSummary(proto)
+        : proto === 'awg20'
+          ? 'Jc 4 · Jmin 40 · Jmax 70 · S1–S2 0 · H1–H4 1–4 · MTU 1280'
+          : 'Jc 16 · Jmin 40 · Jmax 120 · S1–S4 0 · H1–H4 1–4 · MTU 1280 · I1 DNS · Pad 16-128';
+
+    const setFieldPlaceholder = (optName: string, placeholderVal: string) => {
+      const input = document.querySelector(
+        `[data-field$=".${sectionId}.${optName}"] input[type="text"], [id="widget.cbid.${UCI_PACKAGE}.${sectionId}.${optName}"] input, [id="widget.cbid.${UCI_PACKAGE}.${sectionId}.${optName}"]`,
+      ) as HTMLInputElement | null;
+      if (input && 'placeholder' in input) {
+        input.placeholder = placeholderVal;
+      }
+    };
+    setFieldPlaceholder('warp_auto_awg_jc', ph.jc);
+    setFieldPlaceholder('warp_auto_awg_jmax', ph.jmax);
+
+    const mqHdr = document.querySelector(
+      `[data-wa-masque-hdr="${sectionId}"]`,
+    ) as HTMLElement | null;
+    if (mqHdr) {
+      const badge = mqHdr.querySelector(
+        '[data-wa-hdr-badge]',
+      ) as HTMLElement | null;
+      if (badge) {
+        badge.textContent =
+          proto === 'auto'
+            ? _tr('Ветка Auto · MASQUE', 'Auto Branch · MASQUE')
+            : proto === 'masque-h2'
+              ? 'MASQUE HTTP/2 TLS'
+              : 'MASQUE HTTP/3 QUIC';
+      }
+    }
+
+    const awgHdr = document.querySelector(
+      `[data-wa-awg-hdr="${sectionId}"]`,
+    ) as HTMLElement | null;
+    if (awgHdr) {
+      const badge = awgHdr.querySelector(
+        '[data-wa-hdr-badge]',
+      ) as HTMLElement | null;
+      const defaultsPill = awgHdr.querySelector(
+        '[data-wa-hdr-defaults]',
+      ) as HTMLElement | null;
+      if (badge) {
+        badge.textContent =
+          proto === 'awg20'
+            ? 'AmneziaWG 2.0'
+            : proto === 'auto'
+              ? _tr('Ветка Auto · AWG 3.1', 'Auto Branch · AWG 3.1')
+              : 'AmneziaWG 3.1';
+      }
+      if (defaultsPill) {
+        defaultsPill.textContent = summary;
+      }
+    }
+  };
+
+  if (warpAutoSupported) {
+    o = section.taboption(
+      'general',
+      form.ListValue,
+      'warp_auto_protocol',
+      _tr('Протокол WARP Auto', 'WARP Auto Protocol'),
+      _tr(
+        'Предпочтительный транспорт для автоматически поддерживаемого пула WARP.',
+        'Preferred transport protocol for the auto-managed WARP pool.',
+      ),
+    );
+    o.modalonly = true;
+    o.default = 'auto';
+    o.value(
+      'auto',
+      _tr(
+        'Авто (AWG 3.1 (экспериментально) + MASQUE HTTP/3)',
+        'Auto (AWG 3.1 (Experimental) + MASQUE HTTP/3)',
+      ),
+    );
+    o.value(
+      'awg20',
+      _tr(
+        'AmneziaWG 2.0 (классическая обфускация)',
+        'AmneziaWG 2.0 (Classic Obfuscation)',
+      ),
+    );
+    o.value(
+      'awg31',
+      _tr('AmneziaWG 3.1 (экспериментально)', 'AmneziaWG 3.1 (Experimental)'),
+    );
+    o.value('masque', 'MASQUE (HTTP/3 QUIC)');
+    o.value('masque-h2', 'MASQUE (HTTP/2 TLS)');
+    o.value('wg', _tr('WireGuard (стандартный)', 'WireGuard (Standard)'));
+    o.depends('source_type', 'warp_auto');
+    o.cfgvalue = (sectionId: string) =>
+      normalizeWaProto(
+        uci.get(UCI_PACKAGE, sectionId, 'warp_auto_protocol') || 'auto',
+      );
+    o.onchange = (_ev: Event, sectionId: string, value: string) => {
+      syncWarpAutoAdvancedTransportUi(sectionId, value);
+    };
+    _enhanceWarpAutoSelect(o);
+
+    o = section.taboption(
+      'general',
+      form.Value,
+      'warp_auto_count',
+      _tr('Количество активных узлов (N)', 'Target Active Slots (N)'),
+      _tr(
+        'Сколько рабочих WARP-подключений (слотов) автоматически поддерживать в источнике (1–16).',
+        'Number of working WARP connections (slots) to maintain automatically (1–16).',
+      ),
+    );
+    o.modalonly = true;
+    o.default = '3';
+    o.datatype = 'range(1,16)';
+    o.placeholder = '3';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'general',
+      form.Value,
+      'warp_auto_interval_mins',
+      _tr('Интервал проверки пула (мин)', 'Pool Maintenance Interval (mins)'),
+      _tr(
+        'Период фоновой проверки деградации (минимум 15 мин; 0 — только вручную). Консервативный режим не меняет исправные слоты.',
+        'Background maintenance check interval (minimum 15 mins; 0 = manual only). Conservative mode preserves healthy slots.',
+      ),
+    );
+    o.modalonly = true;
+    o.default = '360';
+    o.datatype = 'uinteger';
+    o.placeholder = '360';
+    o.depends('source_type', 'warp_auto');
+
+    const serviceCatalogFallback = Array.isArray(main.FALLBACK_SERVICE_CATALOG)
+      ? main.FALLBACK_SERVICE_CATALOG
+      : [
+          { id: 'telegram', title: 'Telegram', tier: 'service_specific_app' },
+          { id: 'discord', title: 'Discord', tier: 'service_specific_app' },
+          { id: 'youtube', title: 'YouTube', tier: 'service_specific_app' },
+          {
+            id: 'openai',
+            title: 'OpenAI / ChatGPT',
+            tier: 'service_specific_app',
+          },
+          { id: 'github', title: 'GitHub', tier: 'service_specific_app' },
+          { id: 'whatsapp', title: 'WhatsApp', tier: 'service_specific_app' },
+          { id: 'reddit', title: 'Reddit', tier: 'service_specific_app' },
+        ];
+
+    const servicePickerOption = section.taboption(
+      'general',
+      form.DynamicList,
+      'warp_auto_services',
+      _tr('Целевые сервисы (Service-Aware)', 'Target Services (Service-Aware)'),
+      _tr(
+        'Необязательно: выберите сервисы (Telegram, Discord, YouTube, OpenAI, списки TRS), работоспособность которых проверяется внутри туннеля до отбора.',
+        'Optional: select services (Telegram, Discord, YouTube, OpenAI, or TRS lists) verified inside the tunnel before ranking.',
+      ),
+    );
+    servicePickerOption.modalonly = true;
+    servicePickerOption.depends('source_type', 'warp_auto');
+    servicePickerOption.load = function (sectionId) {
+      return typeof main.parseServiceCsv === 'function'
+        ? main.parseServiceCsv(
+            uci.get(UCI_PACKAGE, sectionId, 'warp_auto_services'),
+          )
+        : asArray(uci.get(UCI_PACKAGE, sectionId, 'warp_auto_services'));
+    };
+    servicePickerOption.write = function (sectionId, vals) {
+      const clean =
+        typeof main.parseServiceCsv === 'function'
+          ? main.parseServiceCsv(vals)
+          : asArray(vals);
+      if (clean.length)
+        uci.set(UCI_PACKAGE, sectionId, 'warp_auto_services', clean);
+      else uci.unset(UCI_PACKAGE, sectionId, 'warp_auto_services');
+    };
+    servicePickerOption.remove = function (sectionId) {
+      uci.unset(UCI_PACKAGE, sectionId, 'warp_auto_services');
+    };
+    const _toMultiSelectChoices = (items: any[]) =>
+      (items || []).map((it) => ({
+        value: String(it.id || ''),
+        label: String(it.title || it.id || ''),
+        badge:
+          it.tier === 'generic_trs_limited' || it.has_deep_probes === false
+            ? 'TRS Generic (limited)'
+            : _tr('Профиль приложения', 'App Profile'),
+        tierName: String(it.group || 'service'),
+      }));
+    _toMultiSelectChoices(serviceCatalogFallback).forEach((c) => {
+      servicePickerOption.value(c.value, `${c.label} [${c.badge}]`);
+    });
+    let _catalogLoadedOnce = false;
+    if (typeof main.attachSearchableMultiSelectToOption === 'function') {
+      const msHandle = main.attachSearchableMultiSelectToOption(
+        servicePickerOption,
+        {
+          allowCustom: true,
+          choices: _toMultiSelectChoices(serviceCatalogFallback),
+          placeholder: _tr('Выберите сервисы...', 'Select target services...'),
+          searchPlaceholder: _tr(
+            'Поиск сервиса или TRS...',
+            'Search service or TRS list...',
+          ),
+          onBeforeOpen: async () => {
+            if (_catalogLoadedOnce) return;
+            try {
+              const res = await fs.exec('/usr/bin/tachyon', [
+                'warp_auto_services',
+              ]);
+              const parsed = JSON.parse((res && res.stdout) || '{}');
+              if (
+                parsed &&
+                Array.isArray(parsed.services) &&
+                parsed.services.length > 0
+              ) {
+                _catalogLoadedOnce = true;
+                if (msHandle && typeof msHandle.updateChoices === 'function') {
+                  msHandle.updateChoices(
+                    _toMultiSelectChoices(parsed.services),
+                  );
+                }
+              }
+            } catch {}
+          },
+        },
+      );
+    }
+
+    o = section.taboption(
+      'general',
+      form.ListValue,
+      'warp_auto_match_mode',
+      _tr('Режим совпадения сервисов', 'Service Match Mode'),
+      _tr(
+        'AND (по умолчанию) требует прохождения всех выбранных сервисов с ранней остановкой; ANY допускает совпадение хотя бы одного сервиса.',
+        'AND (default) requires all selected services with early exit; ANY accepts candidates passing at least one service.',
+      ),
+    );
+    o.modalonly = true;
+    o.default = 'and';
+    o.value(
+      'and',
+      _tr('AND — все выбранные сервисы', 'AND — all selected services'),
+    );
+    o.value(
+      'any',
+      _tr('ANY — любой из выбранных', 'ANY — any selected service'),
+    );
+    o.depends('source_type', 'warp_auto');
+    _enhanceWarpAutoSelect(o);
+
+    o = section.taboption(
+      'general',
+      form.ListValue,
+      'warp_auto_resource_tier',
+      _tr('Профиль проверок', 'Probe Profile'),
+      _tr(
+        'Баланс между скоростью отбора, нагрузкой на роутер и детальностью проверок сервисов.',
+        'Balance between discovery speed, router load, and service probe depth.',
+      ),
+    );
+    o.modalonly = true;
+    o.default = '';
+    o.value(
+      '',
+      _tr('Авто (рекомендуется · по ОЗУ)', 'Auto (recommended · by RAM)'),
+    );
+    o.value(
+      'low',
+      _tr(
+        'Экономный (128 MiB · ориентир ~192 KiB)',
+        'Light (128 MiB · ~192 KiB guide)',
+      ),
+    );
+    o.value(
+      'standard',
+      _tr(
+        'Сбалансированный (256 MiB · ориентир ~384 KiB)',
+        'Balanced (256 MiB · ~384 KiB guide)',
+      ),
+    );
+    o.value(
+      'high',
+      _tr(
+        'Подробный (512 MiB+ · ориентир ~1 MiB)',
+        'Detailed (512 MiB+ · ~1 MiB guide)',
+      ),
+    );
+    o.depends('source_type', 'warp_auto');
+    _enhanceWarpAutoSelect(o);
+
+    o = section.taboption(
+      'general',
+      form.DummyValue,
+      '_warp_auto_status',
+      _tr('Статус и слоты WARP Auto', 'WARP Auto Pool Status'),
+    );
+    o.modalonly = true;
+    o.depends('source_type', 'warp_auto');
+    o.cfgvalue = function () {
+      return '';
+    };
+    o.renderWidget = function (sectionId) {
+      const wrap = E('div', {
+        class: 'tachyon-warp-auto-widget',
+      });
+
+      let pollTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastPayload: any = null;
+      let scanPending = false;
+      let canceling = false;
+      let wasRunning = false;
+
+      const clearPoll = () => {
+        if (pollTimer !== null) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+      };
+
+      const schedulePoll = () => {
+        clearPoll();
+        pollTimer = setTimeout(() => {
+          pollTimer = null;
+          if (!wrap.isConnected) return;
+          void loadStatus(true);
+        }, 1500);
+      };
+
+      const renderState = (payload: any, busyText?: string) => {
+        const effectivePayload = payload || lastPayload;
+        if (payload) lastPayload = payload;
+        const children: any[] = [];
+        const src =
+          (effectivePayload && effectivePayload.source) ||
+          (effectivePayload &&
+            Array.isArray(effectivePayload.sources) &&
+            effectivePayload.sources.find(
+              (s: any) => s.source_id === sectionId,
+            )) ||
+          null;
+        const prog = src && src.scan_progress ? src.scan_progress : null;
+        const isRunning = Boolean((prog && prog.running) || scanPending);
+
+        const nativeVer = String(
+          (effectivePayload && effectivePayload.native_scanner_version) || '',
+        );
+        const engineLabel = 'WARP Auto' + (nativeVer ? ` v${nativeVer}` : '');
+
+        const healthyCount = src ? Number(src.healthy_slots || 0) : 0;
+        const targetCount = src ? Number(src.target_count || 0) : 0;
+        const progressLabel =
+          prog && prog.running
+            ? `${_tr('Сканирование', 'Scanning')}: ${prog.phase || 'running'}${prog.total ? ` (${prog.checked || 0}/${prog.total}${prog.found ? `, +${prog.found}` : ''})` : ''}`
+            : busyText || '';
+
+        const buttons: any[] = [
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button cbi-button-action',
+              disabled: Boolean(isRunning || busyText) || undefined,
+              click: () => void triggerScan(),
+            },
+            isRunning
+              ? progressLabel || _tr('Сканирование...', 'Scanning...')
+              : busyText || _tr('Сканировать / Починить', 'Scan / Repair Pool'),
+          ),
+        ];
+
+        if (isRunning) {
+          buttons.push(
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'cbi-button cbi-button-negative',
+                disabled: canceling || undefined,
+                click: () => void cancelScan(),
+              },
+              canceling
+                ? _tr('Отмена...', 'Cancelling...')
+                : _tr('Отменить', 'Cancel'),
+            ),
+          );
+        }
+
+        const slots = (
+          src && Array.isArray(src.slots) ? src.slots : []
+        ) as any[];
+        const hasServiceCheckResults = slots.some(
+          (s) =>
+            s &&
+            ((s.service_evaluations &&
+              Object.keys(s.service_evaluations).length > 0) ||
+              Boolean(s.last_error)),
+        );
+        const hasResettableState = Boolean(
+          src &&
+            (src.last_error ||
+              Number(src.last_candidates_count || 0) > 0 ||
+              Number(src.last_duration_ms || 0) > 0 ||
+              Number(src.partial_slots || 0) > 0 ||
+              Number(src.stale_slots || 0) > 0 ||
+              hasServiceCheckResults),
+        );
+
+        buttons.push(
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button tachyon-wa-ghost-btn',
+              disabled: Boolean(busyText) || undefined,
+              click: () => void loadStatus(false),
+            },
+            _tr('Обновить', 'Refresh'),
+          ),
+        );
+
+        buttons.push(
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button tachyon-wa-ghost-btn',
+              disabled:
+                Boolean(isRunning || busyText || !hasResettableState) ||
+                undefined,
+              click: () => void resetScanState(),
+            },
+            _tr('Сбросить', 'Reset'),
+          ),
+        );
+
+        const topBar = E('div', { class: 'tachyon-wa-topbar' }, [
+          E('div', { class: 'tachyon-wa-pills' }, [
+            E('span', { class: 'tachyon-wa-pill badge' }, engineLabel),
+            src
+              ? E(
+                  'span',
+                  {
+                    class: `tachyon-wa-pill badge ${healthyCount > 0 ? 'tachyon-wa-pill--ok badge-ok' : 'tachyon-wa-pill--warn badge-warn'}`,
+                  },
+                  `${_tr('Здоровых слотов', 'Healthy slots')}: ${healthyCount}/${targetCount}`,
+                )
+              : E(
+                  'span',
+                  { style: 'color:var(--text3,#7f7f84);font-size:12px;' },
+                  _tr(
+                    'Сохраните источник и нажмите «Сканировать»',
+                    'Save source first, then click Scan / Repair',
+                  ),
+                ),
+            ...(src && Array.isArray(src.services) && src.services.length > 0
+              ? [
+                  E(
+                    'span',
+                    {
+                      class: 'tachyon-wa-pill badge tachyon-wa-pill--accent',
+                    },
+                    `${_tr('Сервисы', 'Services')} (${String(src.match_mode || 'and').toUpperCase()}): ${src.qualified_slots || 0} OK · ${src.partial_slots || 0} partial${src.stale_slots ? ` · ${src.stale_slots} stale` : ''}${src.untested_slots ? ` · ${src.untested_slots} untested` : ''}`,
+                  ),
+                ]
+              : []),
+          ]),
+          E('div', { class: 'tachyon-wa-pills' }, buttons),
+        ]);
+        children.push(topBar);
+
+        const hasEvaluatedServiceResults = Boolean(
+          src &&
+            (Number(src.partial_slots || 0) > 0 ||
+              Number(src.stale_slots || 0) > 0 ||
+              slots.some(
+                (s) =>
+                  s &&
+                  s.service_evaluations &&
+                  Object.keys(s.service_evaluations).length > 0,
+              )),
+        );
+        if (
+          !isRunning &&
+          src &&
+          Array.isArray(src.services) &&
+          src.services.length > 0 &&
+          slots.length > 0 &&
+          Number(src.qualified_slots || 0) === 0 &&
+          hasEvaluatedServiceResults
+        ) {
+          children.push(
+            E(
+              'div',
+              { class: 'tachyon-wa-warn-box' },
+              _tr(
+                'Ни один активный слот не прошёл полностью выбранную комбинацию сервисов. Нажмите «Сканировать» или откройте детали проверок ниже.',
+                'No active slot currently matches all selected service requirements. Click Scan / Repair or inspect Check details below.',
+              ),
+            ),
+          );
+        }
+
+        if (!isRunning && src && src.last_error) {
+          const formatted =
+            typeof main.formatWarpAutoErrorBanner === 'function'
+              ? main.formatWarpAutoErrorBanner(String(src.last_error))
+              : { summary: String(src.last_error), details: '' };
+          const errChildren: any[] = [
+            E('div', { class: 'tachyon-wa-err-title' }, formatted.summary),
+          ];
+          if (formatted.details) {
+            errChildren.push(
+              E('details', { class: 'tachyon-wa-err-details' }, [
+                E(
+                  'summary',
+                  {},
+                  _tr('Технические детали', 'Technical details'),
+                ),
+                E('pre', {}, formatted.details),
+              ]),
+            );
+          }
+          children.push(E('div', { class: 'tachyon-wa-err-box' }, errChildren));
+        }
+
+        if (
+          src &&
+          (src.last_candidates_count > 0 || src.last_duration_ms > 0)
+        ) {
+          const durSuffix = src.last_duration_ms
+            ? ` · ${(Number(src.last_duration_ms) / 1000).toFixed(1)}s`
+            : '';
+          children.push(
+            E(
+              'div',
+              { class: 'tachyon-wa-scan-meta' },
+              `${_tr('Последнее сканирование', 'Last scan')}: ${_tr('кандидатов', 'candidates')} ${src.last_candidates_count} · ${_tr('гео/colo', 'geo')} ${src.filtered_out_geo} · ${_tr('данные', 'data')} ${src.filtered_out_data} · ${_tr('сервисы', 'apps')} ${src.filtered_out_apps}${durSuffix}`,
+            ),
+          );
+        }
+
+        if (slots.length > 0) {
+          const rows = slots.map((slot) => {
+            const checks: string[] = [];
+            if (slot.data_ok) {
+              checks.push(
+                `${Math.round(Number(slot.data_bytes || 0) / 1024)}K`,
+              );
+            }
+            if (slot.youtube_ok === true) checks.push('YT');
+            else if (slot.youtube_ok === false) checks.push('!YT');
+            if (slot.discord_ok === true) checks.push('DC');
+            else if (slot.discord_ok === false) checks.push('!DC');
+            if (slot.telegram_ok === true) checks.push('TG');
+            else if (slot.telegram_ok === false) checks.push('!TG');
+            if (slot.custom_url_ok === true) checks.push('URL');
+            else if (slot.custom_url_ok === false) checks.push('!URL');
+
+            const health = String(slot.health || 'empty');
+            const healthBadgeClass =
+              health === 'healthy'
+                ? 'badge badge-ok tachyon-wa-pill tachyon-wa-pill--ok'
+                : health === 'degraded' || health === 'suspect'
+                  ? 'badge badge-warn tachyon-wa-pill tachyon-wa-pill--warn'
+                  : health === 'unreachable'
+                    ? 'badge badge-danger tachyon-wa-pill tachyon-wa-pill--danger'
+                    : 'badge badge-off tachyon-wa-pill';
+
+            const stateBadges: any[] = [
+              E('span', { class: healthBadgeClass }, health),
+            ];
+            if (slot.manually_selected) {
+              stateBadges.push(
+                E('span', { class: 'badge tachyon-wa-slot-tag' }, 'active'),
+              );
+            }
+            if (slot.failover_bound) {
+              stateBadges.push(
+                E('span', { class: 'badge tachyon-wa-slot-tag' }, 'failover'),
+              );
+            }
+
+            const svcEvals =
+              slot.service_evaluations &&
+              typeof slot.service_evaluations === 'object'
+                ? Object.values(slot.service_evaluations as Record<string, any>)
+                : [];
+            const svcCellChildren: any[] = [];
+            if (
+              svcEvals.length > 0 &&
+              typeof main.classifyServiceBadge === 'function'
+            ) {
+              svcCellChildren.push(
+                E(
+                  'div',
+                  { class: 'tachyon-wa-badges' },
+                  svcEvals.map((ev: any) => {
+                    const pres = main.classifyServiceBadge(ev);
+                    return E(
+                      'span',
+                      {
+                        class: 'tachyon-wa-badge',
+                        style: `background:${pres.bg};color:${pres.fg};border:1px solid ${pres.border || 'var(--border,rgba(255,255,255,.08))'};`,
+                        title:
+                          ev.confidence_note || ev.failure_reason || pres.label,
+                      },
+                      `${ev.service_id}: ${pres.label}`,
+                    );
+                  }),
+                ),
+              );
+              const detailLines = svcEvals
+                .filter(
+                  (ev: any) =>
+                    (Array.isArray(ev.checks) && ev.checks.length > 0) ||
+                    (Array.isArray(ev.verified_aspects) &&
+                      ev.verified_aspects.length > 0) ||
+                    (Array.isArray(ev.unverified_aspects) &&
+                      ev.unverified_aspects.length > 0) ||
+                    ev.confidence_note ||
+                    ev.failure_reason,
+                )
+                .map((ev: any) => {
+                  const sub = Array.isArray(ev.checks)
+                    ? ev.checks
+                        .map(
+                          (c: any) =>
+                            `${c.ok ? '✓' : '✗'} ${c.check_id}${c.status_code ? ` (${c.status_code})` : ''} ${c.elapsed_ms || 0}ms`,
+                        )
+                        .join(', ')
+                    : '';
+                  const vAsp =
+                    Array.isArray(ev.verified_aspects) &&
+                    ev.verified_aspects.length > 0
+                      ? ` [✓ ${ev.verified_aspects.join(', ')}]`
+                      : '';
+                  const uAsp =
+                    Array.isArray(ev.unverified_aspects) &&
+                    ev.unverified_aspects.length > 0
+                      ? ` [? ${ev.unverified_aspects.join(', ')}]`
+                      : '';
+                  const note = ev.failure_reason || ev.confidence_note || '';
+                  return E(
+                    'div',
+                    {},
+                    `${ev.service_id}: ${sub}${vAsp}${uAsp}${note ? ` — ${note}` : ''}`,
+                  );
+                });
+              if (detailLines.length > 0) {
+                svcCellChildren.push(
+                  E('details', { class: 'tachyon-wa-details' }, [
+                    E('summary', {}, _tr('Детали проверок', 'Check details')),
+                    ...detailLines,
+                  ]),
+                );
+              }
+            } else {
+              svcCellChildren.push(E('span', {}, checks.join(' ') || '—'));
+            }
+
+            return E('tr', {}, [
+              E('td', {}, [
+                E(
+                  'div',
+                  { class: 'tachyon-wa-node-tag' },
+                  String(slot.tag || slot.slot),
+                ),
+                E(
+                  'div',
+                  { class: 'tachyon-wa-node-sub' },
+                  `${slot.protocol || '—'} · ${slot.endpoint || '—'}`,
+                ),
+              ]),
+              E(
+                'td',
+                { class: 'tachyon-wa-geo' },
+                slot.colo
+                  ? `${slot.colo} (${slot.colo_country || '?'}) → ${slot.exit_country || '?'}`
+                  : '—',
+              ),
+              E(
+                'td',
+                {
+                  class: slot.latency_ms
+                    ? 'tachyon-wa-rtt'
+                    : 'tachyon-wa-rtt tachyon-wa-rtt-muted',
+                },
+                slot.latency_ms
+                  ? `${slot.latency_ms}ms / ${Number(slot.loss_pct || 0).toFixed(0)}%`
+                  : '—',
+              ),
+              E('td', { class: 'tachyon-wa-checks-col' }, svcCellChildren),
+              E(
+                'td',
+                { style: 'white-space:nowrap;' },
+                E('div', { class: 'tachyon-wa-badges' }, stateBadges),
+              ),
+              E('td', {}, [
+                E(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'cbi-button tachyon-wa-ghost-btn',
+                    click: () =>
+                      void togglePin(Number(slot.slot), !slot.pinned),
+                  },
+                  slot.pinned
+                    ? _tr('Открепить', 'Unpin')
+                    : _tr('Закрепить', 'Pin'),
+                ),
+              ]),
+            ]);
+          });
+          children.push(
+            E('div', { class: 'tachyon-wa-table-wrap' }, [
+              E('table', { class: 'tachyon-wa-slots-table' }, [
+                E('thead', {}, [
+                  E('tr', {}, [
+                    E('th', {}, _tr('Узел / Endpoint', 'Node / Endpoint')),
+                    E('th', {}, 'Colo → Exit'),
+                    E('th', {}, 'RTT / Loss'),
+                    E('th', {}, _tr('Проверки', 'Checks')),
+                    E('th', {}, _tr('Статус', 'State')),
+                    E('th', {}, _tr('Пин', 'Pin')),
+                  ]),
+                ]),
+                E('tbody', {}, rows),
+              ]),
+            ]),
+          );
+
+          const actionBar = E('div', { class: 'tachyon-wa-actions' }, [
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'cbi-button tachyon-wa-ghost-btn',
+                click: () => void deployAction('balancer', ''),
+              },
+              _tr('В балансировщик (urltest)', 'Deploy to urltest Balancer'),
+            ),
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'cbi-button tachyon-wa-ghost-btn',
+                click: () => void openSectionDeployModal(),
+              },
+              _tr('Добавить в секцию', 'Deploy to Section'),
+            ),
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'cbi-button tachyon-wa-ghost-btn',
+                click: () => void openSafeExportModal(),
+              },
+              _tr('Безопасный экспорт (без ключей)', 'Safe Export (redacted)'),
+            ),
+          ]);
+          children.push(actionBar);
+        }
+
+        wrap.replaceChildren(...children);
+      };
+
+      const loadStatus = (fromPoll = false) => {
+        if (!fromPoll && !scanPending) {
+          renderState(null, _tr('Загрузка...', 'Loading...'));
+        }
+        return fs
+          .exec('/usr/bin/tachyon', ['warp_auto_status', sectionId])
+          .then((res) => {
+            const data = JSON.parse((res && res.stdout) || '{}');
+            const src =
+              (data && data.source) ||
+              (data &&
+                Array.isArray(data.sources) &&
+                data.sources.find((s: any) => s.source_id === sectionId)) ||
+              null;
+            const nowRunning = Boolean(
+              src && src.scan_progress && src.scan_progress.running,
+            );
+            if (nowRunning) {
+              wasRunning = true;
+              scanPending = false;
+              renderState(data);
+              if (wrap.isConnected) schedulePoll();
+            } else {
+              const completedNow = wasRunning || scanPending;
+              wasRunning = false;
+              scanPending = false;
+              canceling = false;
+              clearPoll();
+              renderState(data);
+              if (completedNow && src && !src.last_error) {
+                ui.addNotification(
+                  null,
+                  E(
+                    'p',
+                    _tr('Пул WARP Auto обновлён.', 'WARP Auto pool updated.'),
+                  ),
+                  'info',
+                );
+              }
+            }
+          })
+          .catch(() => {
+            scanPending = false;
+            canceling = false;
+            if (!fromPoll) renderState(null);
+            else if (wrap.isConnected && wasRunning) schedulePoll();
+          });
+      };
+
+      const triggerScan = () => {
+        scanPending = true;
+        wasRunning = true;
+        renderState(null, _tr('Запуск сканирования...', 'Starting scan...'));
+        return fs
+          .exec('/usr/bin/tachyon', ['warp_auto_scan', sectionId, '0', 'async'])
+          .then((res) => {
+            const data = JSON.parse((res && res.stdout) || '{}');
+            if (!data || data.ok === false || data.success === false) {
+              throw new Error(
+                (data && data.error) ||
+                  _tr(
+                    'Ошибка запуска сканирования WARP Auto',
+                    'Failed to start WARP Auto scan',
+                  ),
+              );
+            }
+            if (data.source) {
+              renderState(data);
+            }
+            return loadStatus(true);
+          })
+          .catch((err) => {
+            scanPending = false;
+            wasRunning = false;
+            clearPoll();
+            ui.addNotification(
+              null,
+              E(
+                'p',
+                `${_tr('WARP Auto ошибка', 'WARP Auto error')}: ${err.message || err}`,
+              ),
+              'error',
+            );
+            return loadStatus(false);
+          });
+      };
+
+      const cancelScan = () => {
+        canceling = true;
+        renderState(null);
+        return fs
+          .exec('/usr/bin/tachyon', ['warp_auto_cancel', sectionId])
+          .then(() => loadStatus(true))
+          .catch(() => {
+            canceling = false;
+            return loadStatus(true);
+          });
+      };
+
+      const resetScanState = () => {
+        renderState(null, _tr('Сброс...', 'Resetting...'));
+        return fs
+          .exec('/usr/bin/tachyon', ['warp_auto_reset', sectionId])
+          .then((res) => {
+            const data = JSON.parse((res && res.stdout) || '{}');
+            if (!data || data.ok === false || data.success === false) {
+              throw new Error(
+                (data && data.error) ||
+                  _tr(
+                    'Не удалось сбросить результаты сканирования',
+                    'Failed to reset scan results',
+                  ),
+              );
+            }
+            if (data.source) {
+              renderState(data);
+            }
+            ui.addNotification(
+              null,
+              E(
+                'p',
+                _tr(
+                  'Результаты сканирования и уведомления сброшены.',
+                  'Scan results and banners reset.',
+                ),
+              ),
+              'info',
+            );
+            return loadStatus(false);
+          })
+          .catch((err) => {
+            ui.addNotification(
+              null,
+              E(
+                'p',
+                `${_tr('WARP Auto ошибка', 'WARP Auto error')}: ${err.message || err}`,
+              ),
+              'error',
+            );
+            return loadStatus(false);
+          });
+      };
+
+      const togglePin = (slot: number, pinned: boolean) => {
+        renderState(null, _tr('Обновление...', 'Updating...'));
+        return fs
+          .exec('/usr/bin/tachyon', [
+            'warp_auto_pin_slot',
+            sectionId,
+            String(slot),
+            pinned ? '1' : '0',
+          ])
+          .then((res) => {
+            const data = JSON.parse((res && res.stdout) || '{}');
+            renderState(data);
+          })
+          .catch(() => loadStatus(false));
+      };
+
+      const deployAction = async (
+        mode: 'section' | 'balancer',
+        targetId: string,
+      ) => {
+        try {
+          const payload =
+            typeof main.buildDeployPayload === 'function'
+              ? main.buildDeployPayload(sectionId, mode, targetId)
+              : { source_id: sectionId, mode, target_id: targetId };
+          const res = await fs.exec('/usr/bin/tachyon', [
+            'warp_auto_deploy',
+            JSON.stringify(payload),
+          ]);
+          const data = JSON.parse((res && res.stdout) || '{}');
+          if (!data || data.ok === false) {
+            throw new Error((data && data.error) || 'Deploy failed');
+          }
+          ui.addNotification(
+            null,
+            E(
+              'p',
+              `${_tr('Развёрнуто в', 'Deployed to')} ${data.mode}: ${data.target_id}`,
+            ),
+            'info',
+          );
+          void loadStatus(false);
+        } catch (err: any) {
+          ui.addNotification(
+            null,
+            E(
+              'p',
+              `${_tr('Ошибка развёртывания', 'Deploy error')}: ${err?.message || err}`,
+            ),
+            'error',
+          );
+        }
+      };
+
+      const openSectionDeployModal = () => {
+        const secs = (uci.sections(UCI_PACKAGE, 'section') || []).filter(
+          (s) => s && s['.name'],
+        );
+        if (secs.length === 0) {
+          ui.addNotification(
+            null,
+            E(
+              'p',
+              _tr(
+                'Секции маршрутизации не найдены.',
+                'No routing sections found.',
+              ),
+            ),
+            'warning',
+          );
+          return;
+        }
+        const sel = E(
+          'select',
+          { class: 'cbi-input-select', style: 'width:100%;margin-top:8px;' },
+          secs.map((s) =>
+            E(
+              'option',
+              { value: s['.name'] },
+              `${s.label || s.name || s['.name']} (${s['.name']})`,
+            ),
+          ),
+        );
+        ui.showModal(
+          _tr(
+            'Добавить слоты WARP Auto в секцию',
+            'Deploy WARP Auto Slots to Section',
+          ),
+          [
+            E(
+              'p',
+              {},
+              _tr(
+                'Выберите целевую секцию маршрутизации:',
+                'Choose target routing section:',
+              ),
+            ),
+            sel,
+            E(
+              'div',
+              {
+                class: 'right',
+                style:
+                  'margin-top:12px;display:flex;gap:8px;justify-content:flex-end;',
+              },
+              [
+                E(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'cbi-button',
+                    click: () => ui.hideModal(),
+                  },
+                  _tr('Отмена', 'Cancel'),
+                ),
+                E(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'cbi-button cbi-button-action',
+                    click: () => {
+                      const chosen = String(
+                        (sel as HTMLSelectElement).value || '',
+                      );
+                      ui.hideModal();
+                      if (chosen) void deployAction('section', chosen);
+                    },
+                  },
+                  _tr('Применить', 'Deploy'),
+                ),
+              ],
+            ),
+          ],
+        );
+      };
+
+      const openSafeExportModal = async () => {
+        try {
+          const res = await fs.exec('/usr/bin/tachyon', [
+            'warp_auto_export',
+            sectionId,
+          ]);
+          const text = (res && res.stdout) || '{}';
+          const pre = E(
+            'textarea',
+            {
+              readonly: true,
+              style:
+                'width:100%;min-height:240px;font-family:monospace;font-size:11px;',
+            },
+            text,
+          );
+          ui.showModal(
+            _tr(
+              'Безопасный экспорт (ключевые секреты скрыты)',
+              'Safe Export (Secrets Redacted)',
+            ),
+            [
+              pre,
+              E(
+                'div',
+                {
+                  class: 'right',
+                  style:
+                    'margin-top:10px;display:flex;gap:8px;justify-content:flex-end;',
+                },
+                [
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'cbi-button cbi-button-action',
+                      click: async () => {
+                        let copied = false;
+                        try {
+                          if (
+                            navigator.clipboard &&
+                            navigator.clipboard.writeText
+                          ) {
+                            await navigator.clipboard.writeText(text);
+                            copied = true;
+                          }
+                        } catch {
+                          copied = false;
+                        }
+                        if (!copied && typeof document !== 'undefined') {
+                          try {
+                            const ta = document.createElement('textarea');
+                            ta.value = text;
+                            ta.setAttribute('readonly', 'true');
+                            ta.style.position = 'fixed';
+                            ta.style.opacity = '0';
+                            document.body?.appendChild(ta);
+                            ta.focus();
+                            ta.select();
+                            copied = Boolean(document.execCommand?.('copy'));
+                            ta.remove();
+                          } catch {
+                            copied = false;
+                          }
+                        }
+                        if (copied) {
+                          ui.addNotification(
+                            null,
+                            E(
+                              'p',
+                              {},
+                              _tr(
+                                'JSON скопирован в буфер обмена',
+                                'JSON copied to clipboard',
+                              ),
+                            ),
+                            'info',
+                          );
+                        } else {
+                          ui.addNotification(
+                            null,
+                            E(
+                              'p',
+                              {},
+                              _tr(
+                                'Не удалось скопировать автоматически — используйте кнопку «Скачать JSON» или скопируйте текст вручную',
+                                'Copy blocked by browser context — use "Download JSON" or copy the text manually',
+                              ),
+                            ),
+                            'warning',
+                          );
+                        }
+                      },
+                    },
+                    _tr('Копировать', 'Copy JSON'),
+                  ),
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'cbi-button',
+                      click: () => {
+                        try {
+                          const blob = new Blob([text], {
+                            type: 'application/json;charset=utf-8',
+                          });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `warp-auto-${sectionId}-safe-export.json`;
+                          document.body?.appendChild(a);
+                          a.click();
+                          a.remove();
+                          window.setTimeout(
+                            () => URL.revokeObjectURL(url),
+                            1000,
+                          );
+                        } catch (dlErr: any) {
+                          ui.addNotification(
+                            null,
+                            E(
+                              'p',
+                              {},
+                              `${_tr('Ошибка скачивания', 'Download error')}: ${dlErr?.message || dlErr}`,
+                            ),
+                            'error',
+                          );
+                        }
+                      },
+                    },
+                    _tr('Скачать JSON', 'Download JSON'),
+                  ),
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'cbi-button',
+                      click: () => ui.hideModal(),
+                    },
+                    _tr('Закрыть', 'Close'),
+                  ),
+                ],
+              ),
+            ],
+          );
+        } catch (err: any) {
+          ui.addNotification(
+            null,
+            E(
+              'p',
+              `${_tr('Ошибка экспорта', 'Export error')}: ${err?.message || err}`,
+            ),
+            'error',
+          );
+        }
+      };
+
+      void loadStatus(false);
+      return wrap;
+    };
+  }
+  /* @tachyon-full-only:end */
 
   // ── 6. FPTN VPN ───────────────────────────────────────────────────────────
   o = section.taboption(
@@ -6220,7 +9460,7 @@ function createOutboundsContent(section) {
   o.rows = 6;
   o.depends('source_type', 'openvpn');
 
-  // ── 8. Direct Protocol Outbounds (AnyTLS, Naive, Mieru, Snell, Sudoku, MASQUE, OpenConnect, ShadowTLS, TrustTunnel, TewFai)
+  // ── 8. Direct Protocol Outbounds (AnyTLS, Naive, Mieru, Snell, MASQUE, OpenConnect, ShadowTLS, TrustTunnel, TewFai)
   const directProtoTypes = [
     'anytls',
     'naive',
@@ -6232,7 +9472,6 @@ function createOutboundsContent(section) {
     'openconnect',
     'shadowtls',
     'snell',
-    'sudoku',
   ];
   o = section.taboption('general', form.Value, 'server', _('Server Host / IP'));
   o.modalonly = true;
@@ -6240,6 +9479,8 @@ function createOutboundsContent(section) {
   directProtoTypes.forEach((t) => o.depends('source_type', t));
   // Tor SOCKS5 may live on another host (issue #577); empty keeps 127.0.0.1.
   o.depends('source_type', 'tor');
+  // MTProto / Telegram WS Proxy: optional custom WS relay (empty = kws*.web.telegram.org) or MTProto server host.
+  o.depends('source_type', 'mtproto');
   o.load = function (sectionId) {
     if (getOutboundOptionSourceType(this, sectionId) === 'csqtt') {
       return String(
@@ -6280,6 +9521,7 @@ function createOutboundsContent(section) {
   o.default = '443';
   o.placeholder = '443, 2000-2010';
   directProtoTypes.forEach((t) => o.depends('source_type', t));
+  o.depends('source_type', 'mtproto');
   o.load = function (sectionId) {
     if (getOutboundOptionSourceType(this, sectionId) === 'csqtt') {
       return String(
@@ -6366,6 +9608,7 @@ function createOutboundsContent(section) {
   o.password = true;
   directProtoTypes.forEach((t) => o.depends('source_type', t));
   o.depends('source_type', 'wdtt');
+  o.depends({ source_type: 'mtproto', mtproto_telegram_ws: '0' });
   o.load = function (sectionId) {
     if (getOutboundOptionSourceType(this, sectionId) === 'csqtt') {
       return String(
@@ -6408,6 +9651,34 @@ function createOutboundsContent(section) {
     _('TLS SNI (Server Name)'),
   );
   o.modalonly = true;
+  o.load = function (sectionId) {
+    return String(
+      uci.get(UCI_PACKAGE, sectionId, 'sni') ||
+        uci.get(UCI_PACKAGE, sectionId, 'tls_sni') ||
+        '',
+    ).trim();
+  };
+  o.cfgvalue = function (sectionId) {
+    return String(
+      uci.get(UCI_PACKAGE, sectionId, 'sni') ||
+        uci.get(UCI_PACKAGE, sectionId, 'tls_sni') ||
+        '',
+    ).trim();
+  };
+  o.write = function (sectionId, value) {
+    const trimmed = String(value || '').trim();
+    if (trimmed) {
+      uci.set(UCI_PACKAGE, sectionId, 'sni', trimmed);
+      uci.set(UCI_PACKAGE, sectionId, 'tls_sni', trimmed);
+    } else {
+      uci.unset(UCI_PACKAGE, sectionId, 'sni');
+      uci.unset(UCI_PACKAGE, sectionId, 'tls_sni');
+    }
+  };
+  o.remove = function (sectionId) {
+    uci.unset(UCI_PACKAGE, sectionId, 'sni');
+    uci.unset(UCI_PACKAGE, sectionId, 'tls_sni');
+  };
   [
     'fptn',
     'anytls',
@@ -6611,44 +9882,6 @@ function createOutboundsContent(section) {
   o.rows = 3;
   o.depends('source_type', 'naive');
 
-  // Sudoku extras
-  o = section.taboption(
-    'general',
-    form.ListValue,
-    'sudoku_aead',
-    _('AEAD Cipher'),
-  );
-  o.modalonly = true;
-  o.default = 'chacha20-poly1305';
-  o.value('chacha20-poly1305', 'ChaCha20-Poly1305');
-  o.value('aes-128-gcm', 'AES-128-GCM');
-  o.value('none', _('None'));
-  o.depends('source_type', 'sudoku');
-
-  o = section.taboption('general', form.Value, 'sudoku_ascii', _('ASCII Mode'));
-  o.modalonly = true;
-  o.placeholder = 'prefer_entropy';
-  o.depends('source_type', 'sudoku');
-
-  o = section.taboption(
-    'general',
-    form.Flag,
-    'sudoku_http_mask',
-    _('Enable HTTP Mask'),
-  );
-  o.modalonly = true;
-  o.default = '0';
-  o.depends('source_type', 'sudoku');
-
-  o = section.taboption(
-    'general',
-    form.Value,
-    'sudoku_http_mask_host',
-    _('HTTP Mask Host'),
-  );
-  o.modalonly = true;
-  o.depends({ source_type: 'sudoku', sudoku_http_mask: '1' });
-
   // MASQUE extras
   const masqueDraftBySection = new Map<string, string[]>();
   const masqueRendererBySection = new Map<string, () => void>();
@@ -6833,7 +10066,7 @@ function createOutboundsContent(section) {
     '_import_usque_json',
     _('Import usque JSON'),
     _(
-      'Load one or multiple Cloudflare WARP / usque / WarpScout JSON files. A single file auto-fills the form; multiple files create independent MASQUE nodes in this source.',
+      'Load one or multiple Cloudflare WARP / usque JSON files. A single file auto-fills the form; multiple files create independent MASQUE nodes in this source.',
     ),
   );
   o.modalonly = true;
@@ -7050,7 +10283,7 @@ function createOutboundsContent(section) {
     'masque_configs',
     _('MASQUE Nodes'),
     _(
-      'Independent MASQUE nodes imported from multiple usque / WarpScout JSON files. When present, these nodes override the single-node fields below.',
+      'Independent MASQUE nodes imported from multiple Cloudflare WARP / usque JSON files. When present, these nodes override the single-node fields below.',
     ),
   );
   o.modalonly = true;
@@ -7707,7 +10940,8 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = 'anyconnect';
   o.value('anyconnect', 'Cisco AnyConnect / ocserv');
-  o.value('gp', 'Palo Alto GlobalProtect');
+  o.value('globalprotect', 'Palo Alto GlobalProtect');
+  o.value('gp', 'Palo Alto GlobalProtect (gp)');
   o.value('nc', 'Juniper Network Connect');
   o.value('pulse', 'Pulse Connect Secure');
   o.value('f5', 'F5 Big-IP');
@@ -7741,6 +10975,56 @@ function createOutboundsContent(section) {
   );
   o.modalonly = true;
   o.default = '0';
+  o.depends('source_type', 'openconnect');
+
+  o = section.taboption(
+    'general',
+    form.Flag,
+    'openconnect_hip_report',
+    _tr(
+      'Отправлять HIP-отчёт (GlobalProtect)',
+      'Send GlobalProtect HIP Report',
+    ),
+    _tr(
+      'Включает передачу Host Information Profile (HIP) для шлюзов Palo Alto GlobalProtect.',
+      'Enables Host Information Profile (HIP) reporting required by GlobalProtect gateways.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'openconnect');
+
+  o = section.taboption(
+    'general',
+    form.DynamicList,
+    'vpn_dns_domains',
+    _tr('Домены корпоративного Split-DNS (VPN DNS)', 'VPN Split-DNS Domains'),
+    _tr(
+      'Суффиксы доменов (например: corp.local, intranet.company), которые направляются на внутренний DNS OpenVPN / OpenConnect туннеля.',
+      'Domain suffixes (e.g. corp.local, intranet.company) routed directly to this OpenVPN / OpenConnect tunnel DNS resolver.',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = 'corp.local';
+  o.depends('source_type', 'openvpn');
+  o.depends('source_type', 'openconnect');
+
+  o = section.taboption(
+    'general',
+    form.Flag,
+    'vpn_disable_default_resolvers',
+    _tr(
+      'Отключить DNS-резолверы, выданные туннелем (accept_default_resolvers=false)',
+      'Ignore Tunnel-Pushed Default Resolvers',
+    ),
+    _tr(
+      'Использовать только явно указанные правила без автоматического принятия корпоративных резолверов по умолчанию.',
+      'Disables automatic acceptance of tunnel-pushed default DNS resolvers for this VPN client.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'openvpn');
   o.depends('source_type', 'openconnect');
 
   // ShadowTLS extras
@@ -8096,6 +11380,90 @@ function createOutboundsContent(section) {
   o.placeholder = '9050';
   o.depends('source_type', 'tor');
 
+  // ── Telegram WS Proxy / MTProto ───────────────────────────────────────────
+  o = section.taboption(
+    'general',
+    form.Flag,
+    'mtproto_telegram_ws',
+    _tr(
+      'Telegram WS Proxy (WebSocket /apiws)',
+      'Telegram WS Proxy (WebSocket /apiws)',
+    ),
+    _tr(
+      'Нативный мост MTProto поверх TLS WebSocket (wss://kws{dc}.web.telegram.org/apiws). Оставьте поле «Сервер» пустым для прямых шлюзов Telegram или укажите свой WS-релей.',
+      'Native MTProto over TLS WebSocket bridge (wss://kws{dc}.web.telegram.org/apiws). Leave Server empty for official Telegram WS gateways or set a custom WS relay.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '1';
+  o.rmempty = false;
+  o.depends('source_type', 'mtproto');
+
+  o = section.taboption(
+    'general',
+    form.ListValue,
+    'mtproto_ws_fallback',
+    _tr('Поведение при сбое WebSocket', 'WebSocket Fallback'),
+    _tr(
+      'Выберите действие, если WS-соединение к DC Telegram недоступно: откат на прямой TCP или немедленный отказ без подвисания.',
+      'Choose behavior if Telegram DC WebSocket is unreachable: fall back to direct TCP or fail fast.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = 'direct';
+  o.value(
+    'direct',
+    _tr(
+      'Откат на прямой TCP (по умолчанию)',
+      'Fallback to Direct TCP (Default)',
+    ),
+  );
+  o.value(
+    'reject',
+    _tr('Только WebSocket (без прямого TCP)', 'WebSocket Only (No Direct TCP)'),
+  );
+  o.depends({ source_type: 'mtproto', mtproto_telegram_ws: '1' });
+
+  o = section.taboption(
+    'general',
+    form.Value,
+    'mtproto_ws_path',
+    _tr('Путь WebSocket (опционально)', 'WebSocket Path (Optional)'),
+  );
+  o.modalonly = true;
+  o.placeholder = '/apiws';
+  o.rmempty = true;
+  o.depends({ source_type: 'mtproto', mtproto_telegram_ws: '1' });
+
+  o = section.taboption(
+    'general',
+    form.Value,
+    'mtproto_ws_dc_ips',
+    _tr('Привязка IP по DC (опционально)', 'Pinned DC IPs (Optional)'),
+    _tr(
+      'Прямые IP-адреса шлюзов Telegram при нестабильном DNS, например: 2=149.154.167.220, 4=149.154.167.91',
+      'Direct Telegram gateway IPs when DNS is unreliable, e.g. 2=149.154.167.220, 4=149.154.167.91',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = '2=149.154.167.220, 4=149.154.167.91';
+  o.rmempty = true;
+  o.depends({ source_type: 'mtproto', mtproto_telegram_ws: '1' });
+
+  o = section.taboption(
+    'general',
+    form.ListValue,
+    'mtproto_transport',
+    _tr('Транспорт MTProto', 'MTProto Transport'),
+  );
+  o.modalonly = true;
+  o.default = 'intermediate';
+  o.value('intermediate', 'Intermediate');
+  o.value('padded_intermediate', 'Padded Intermediate (dd)');
+  o.value('abridged', 'Abridged');
+  o.value('full', 'Full');
+  o.depends({ source_type: 'mtproto', mtproto_telegram_ws: '0' });
+
   const INTERFACE_PRESETS = [
     ['wg0', 'wg0 (WireGuard)'],
     ['awg0', 'awg0 (AmneziaWG)'],
@@ -8424,6 +11792,39 @@ function createOutboundsContent(section) {
   o.depends('source_type', 'outbound_json');
   o.depends('source_type', 'json');
   o.depends('source_type', 'custom_json');
+  const readOutboundJsons = (sectionId: string): string[] => {
+    const list = asRawList(uci.get(UCI_PACKAGE, sectionId, 'outbound_jsons'));
+    if (list.length > 0) return list;
+    const legacy = String(
+      uci.get(UCI_PACKAGE, sectionId, 'custom_json') ||
+        uci.get(UCI_PACKAGE, sectionId, 'outbound_json') ||
+        '',
+    ).trim();
+    return legacy ? [legacy] : [];
+  };
+  o.load = function (sectionId) {
+    return readOutboundJsons(sectionId);
+  };
+  o.cfgvalue = function (sectionId) {
+    return readOutboundJsons(sectionId);
+  };
+  o.write = function (sectionId, value) {
+    const items = asRawList(value)
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+    if (items.length > 0) {
+      uci.set(UCI_PACKAGE, sectionId, 'outbound_jsons', items);
+    } else {
+      uci.unset(UCI_PACKAGE, sectionId, 'outbound_jsons');
+    }
+    uci.unset(UCI_PACKAGE, sectionId, 'custom_json');
+    uci.unset(UCI_PACKAGE, sectionId, 'outbound_json');
+  };
+  o.remove = function (sectionId) {
+    uci.unset(UCI_PACKAGE, sectionId, 'outbound_jsons');
+    uci.unset(UCI_PACKAGE, sectionId, 'custom_json');
+    uci.unset(UCI_PACKAGE, sectionId, 'outbound_json');
+  };
 
   // ── 10. Native Desync Sources
   o = section.taboption(
@@ -8477,6 +11878,9 @@ function createOutboundsContent(section) {
   o.default = 'fake_split';
   o.value('fake_split', _('fake_split (Fake + Split)'));
   o.value('fake_disorder', _('fake_disorder (Fake + Out-of-order Split)'));
+  o.value('fakedsplit', _('fakedsplit (Fake + Split + Deep SeqOvl)'));
+  o.value('fakeddisorder', _('fakeddisorder (Fake + Disorder + Deep SeqOvl)'));
+  o.value('firstbyte', _('firstbyte (1B PSH=0 Pacing + TLS Minor)'));
   o.value(
     'multi_disorder',
     _('multi_disorder (TLSRec + Fake + 3-way Out-of-order Split)'),
@@ -8487,6 +11891,7 @@ function createOutboundsContent(section) {
   o.value('split', _('split (TCP Segment Split)'));
   o.value('fake', _('fake (Fake Packet Only)'));
   o.value('oob', _('oob (TCP Urgent OOB)'));
+  o.value('disoob', _('disoob (Disorder + TCP Urgent OOB)'));
   o.value('none', _('none (UDP Desync Only, TCP Unchanged)'));
   o.depends({ source_type: 'desync', desync_preset: 'custom' });
 
@@ -8514,6 +11919,12 @@ function createOutboundsContent(section) {
     'badseq_badack_badsum',
     _('Compound BadSeq + BadAck + TS-Up + BadSum'),
   );
+  o.value('pastseq', _('Past Sequence Offset (pastseq)'));
+  o.value('randseq', _('Random Sequence Offset (randseq)'));
+  o.value('tcbteardown', _('Pre-flight TCB Teardown (RST + FIN|ACK)'));
+  o.value('ip6routing', _('IPv6 Routing Extension Header (ip6routing)'));
+  o.value('ip6destopt', _('IPv6 Destination Options Header (ip6destopt)'));
+  o.value('finrst', _('TCP FIN|RST Decoy Invalidator (finrst)'));
   o.value('hopbyhop', _('IPv6 Dual Hop-by-Hop Extension (hopbyhop2)'));
   o.depends({ source_type: 'desync', desync_preset: 'auto' });
   o.depends({ source_type: 'desync', desync_preset: 'custom' });
@@ -8526,9 +11937,9 @@ function createOutboundsContent(section) {
     'general',
     form.Flag,
     'desync_auto_tune',
-    _('Adaptive 2.0 Auto-Learning (auto_tune)'),
+    _('Adaptive 3.0 Auto-Learning (auto_tune)'),
     _(
-      'Automatically rotate strategies on RST/cutoff/throttling (<20 KiB/s) and persist working profile per SNI in cache.db.',
+      'Automatically rotate strategies on RST/cutoff/throttling (<45 KiB/s) and persist working profile per SNI in cache.db.',
     ),
   );
   o.modalonly = true;
@@ -9065,6 +12476,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '0';
   o.depends('source_type', 'subscription');
+  o.depends('source_type', 'amnezia_premium');
 
   o = section.taboption(
     'advanced',
@@ -9197,6 +12609,694 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.depends('source_type', 'subscription');
 
+  /* @tachyon-full-only:start */
+  if (warpAutoSupported) {
+    // ── WARP Auto Advanced Parameters ─────────────────────────────────────────
+    o = section.taboption(
+      'advanced',
+      form.ListValue,
+      'warp_auto_scanner',
+      _tr('Движок сканирования WARP Auto', 'WARP Auto Scanner Engine'),
+      _tr(
+        'Используется сканер WARP Auto (реальные Noise/QUIC/TLS пробы) с проверкой соединений через ядро.',
+        'Uses the WARP Auto scanner (real Noise/QUIC/TLS probes) with core connection verification.',
+      ),
+    );
+    o.modalonly = true;
+    o.default = 'auto';
+    o.value('auto', _tr('Авто (WARP Auto)', 'Auto (WARP Auto)'));
+    o.value(
+      'built_in',
+      _tr('Сканер WARP Auto + Ядро', 'WARP Auto Scanner + Core'),
+    );
+    o.depends('source_type', 'warp_auto');
+    _enhanceWarpAutoSelect(o);
+
+    o = section.taboption(
+      'advanced',
+      form.Flag,
+      'warp_auto_conservative',
+      _tr('Консервативное обновление слотов', 'Conservative Slot Updates'),
+      _tr(
+        'Не заменять исправные рабочие слоты ради более низкого пинга; заменять только недоступные или устойчиво деградировавшие.',
+        'Keep healthy working slots untouched rather than chasing lower RTT; replace only unreachable or persistently degraded slots.',
+      ),
+    );
+    o.modalonly = true;
+    o.default = '1';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Flag,
+      'warp_auto_replace_degraded',
+      _tr('Заменять деградировавшие слоты', 'Replace Degraded Slots'),
+      _tr(
+        'По умолчанию заменяются только полностью недоступные слоты (unreachable). Включите, чтобы также заменять устойчиво деградировавшие слоты.',
+        'By default only unreachable slots are replaced. Enable to also replace persistently degraded slots.',
+      ),
+    );
+    o.modalonly = true;
+    o.default = '0';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Value,
+      'warp_auto_include_colos',
+      _tr(
+        'Фильтр Edge Node (Colo) — разрешить',
+        'Include Cloudflare Edge Node (Colo)',
+      ),
+      _tr(
+        'Необязательный список IATA-кодов пограничных узлов Cloudflare через запятую. По умолчанию пусто.',
+        'Optional comma-separated Cloudflare edge Colo IATA codes to require. Empty allows all.',
+      ),
+    );
+    o.modalonly = true;
+    o.placeholder = 'FRA, AMS, WAW';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Value,
+      'warp_auto_exclude_colos',
+      _tr(
+        'Фильтр Edge Node (Colo) — исключить',
+        'Exclude Cloudflare Edge Node (Colo)',
+      ),
+      _tr(
+        'Необязательный список IATA-кодов пограничных узлов для исключения (например DME). Жёстких исключений по умолчанию нет.',
+        'Optional comma-separated edge Colo IATA codes to exclude (e.g. DME). No exclusions are hardcoded.',
+      ),
+    );
+    o.modalonly = true;
+    o.placeholder = 'DME, LED';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Value,
+      'warp_auto_include_colo_countries',
+      _tr(
+        'Страна Edge Node (ColoCountry) — разрешить',
+        'Include Edge Node Country (ColoCountry)',
+      ),
+      _tr(
+        'Необязательные ISO2-коды стран пограничного узла через запятую.',
+        'Optional comma-separated ISO2 country codes for the Cloudflare edge node location.',
+      ),
+    );
+    o.modalonly = true;
+    o.placeholder = 'DE, NL, PL';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Value,
+      'warp_auto_exclude_colo_countries',
+      _tr(
+        'Страна Edge Node (ColoCountry) — исключить',
+        'Exclude Edge Node Country (ColoCountry)',
+      ),
+      _tr(
+        'Необязательные ISO2-коды стран пограничного узла для исключения.',
+        'Optional comma-separated ISO2 country codes of edge node locations to exclude.',
+      ),
+    );
+    o.modalonly = true;
+    o.placeholder = 'RU';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Value,
+      'warp_auto_include_exit_countries',
+      _tr(
+        'Выходной IP (ExitCountry) — разрешить',
+        'Include Exit Country (ExitCountry)',
+      ),
+      _tr(
+        'Необязательные ISO2-коды страны выходного IP (отличается от Colo: например Colo FRA может иметь ExitCountry RU).',
+        'Optional comma-separated ISO2 exit-IP countries (independent of Colo; e.g. FRA colo may present ExitCountry RU).',
+      ),
+    );
+    o.modalonly = true;
+    o.placeholder = 'DE, NL, US';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Value,
+      'warp_auto_exclude_exit_countries',
+      _tr(
+        'Выходной IP (ExitCountry) — исключить',
+        'Exclude Exit Country (ExitCountry)',
+      ),
+      _tr(
+        'Необязательные ISO2-коды страны выходного IP для исключения.',
+        'Optional comma-separated ISO2 exit-IP countries to exclude.',
+      ),
+    );
+    o.modalonly = true;
+    o.placeholder = 'CN';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Value,
+      'warp_auto_min_data_kb',
+      _tr(
+        'Минимум реального трафика (KiB)',
+        'Minimum Verified Tunnel Transfer (KiB)',
+      ),
+      _tr(
+        'Подтверждённый объём данных через туннель помимо handshake/RTT (от 8 до 4096 KiB, по умолчанию 64).',
+        'Real payload bytes verified through the tunnel beyond handshake/RTT (8–4096 KiB, default 64).',
+      ),
+    );
+    o.modalonly = true;
+    o.default = '64';
+    o.datatype = 'uinteger';
+    o.placeholder = '64';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Flag,
+      'warp_auto_check_youtube',
+      _tr(
+        'Прикладная проверка YouTube + googlevideo.com',
+        'Verify YouTube + googlevideo.com',
+      ),
+      _tr(
+        'Опциональная проверка внутри туннеля: доступность youtube.com и загрузка видеодиапазона googlevideo.com (~24 KiB) до ранжирования.',
+        'Optional in-tunnel verification of both youtube.com and googlevideo.com media range transfer (~24 KiB) before ranking.',
+      ),
+    );
+    o.modalonly = true;
+    o.default = '0';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Flag,
+      'warp_auto_check_discord',
+      _tr('Прикладная проверка Discord', 'Verify Discord Access'),
+      _tr(
+        'Опциональная лёгкая проверка шлюза Discord (/api/v10/gateway) внутри туннеля.',
+        'Optional lightweight Discord gateway check inside the tunnel before ranking candidates.',
+      ),
+    );
+    o.modalonly = true;
+    o.default = '0';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Flag,
+      'warp_auto_check_telegram',
+      _tr('Прикладная проверка Telegram', 'Verify Telegram Access'),
+      _tr(
+        'Опциональная лёгкая проверка доступности Telegram внутри туннеля.',
+        'Optional lightweight Telegram web/handshake check inside the tunnel.',
+      ),
+    );
+    o.modalonly = true;
+    o.default = '0';
+    o.depends('source_type', 'warp_auto');
+
+    o = section.taboption(
+      'advanced',
+      form.Value,
+      'warp_auto_check_custom_url',
+      _tr('Пользовательский URL проверки', 'Custom Application Check URL'),
+      _tr(
+        'Необязательный публичный HTTPS/HTTP URL (приватные/локальные адреса запрещены).',
+        'Optional public HTTPS/HTTP probe URL (private/loopback targets are blocked).',
+      ),
+    );
+    o.modalonly = true;
+    o.placeholder = 'https://example.com/robots.txt';
+    o.depends('source_type', 'warp_auto');
+
+    const warpAutoMasqueProtos = ['auto', 'masque', 'masque-h2'];
+    const warpAutoAwgBaseProtos = ['auto', 'awg20', 'awg31'];
+    const warpAutoAwg31Protos = ['auto', 'awg31'];
+    const addWarpAutoProtoDepends = (opt: any, protos: string[]) => {
+      protos.forEach((p) =>
+        opt.depends({ source_type: 'warp_auto', warp_auto_protocol: p }),
+      );
+    };
+
+    o = section.taboption(
+      'advanced',
+      form.DummyValue,
+      '_warp_auto_masque_section_hdr',
+      _tr('Переопределения MASQUE / TLS', 'MASQUE / TLS Overrides'),
+    );
+    o.modalonly = true;
+    addWarpAutoProtoDepends(o, warpAutoMasqueProtos);
+    o.cfgvalue = () => '';
+    o.renderWidget = (sectionId: string) => {
+      if (warpAutoSupported) _ensureWarpAutoSaStyles();
+      const hdr = E(
+        'div',
+        {
+          class: 'tachyon-wa-override-hdr tachyon-wa-override-hdr--masque',
+          'data-wa-masque-hdr': sectionId,
+        },
+        [
+          E('div', { class: 'tachyon-wa-override-hdr__top' }, [
+            E(
+              'span',
+              { class: 'tachyon-wa-override-hdr__title' },
+              _tr(
+                'Параметры QUIC / TLS для MASQUE',
+                'MASQUE QUIC / TLS Parameters',
+              ),
+            ),
+            E(
+              'span',
+              {
+                class: 'tachyon-wa-override-hdr__badge',
+                'data-wa-hdr-badge': '1',
+              },
+              'MASQUE',
+            ),
+          ]),
+          E(
+            'div',
+            { class: 'tachyon-wa-override-hdr__desc' },
+            _tr(
+              'Оставьте поле пустым для использования апстрим-дефолта и эвристик авто-сканера; заполненное значение принудительно применяется в профиле.',
+              'Leave empty to use upstream defaults and auto-scanner heuristics; filled values forcefully override the runtime profile.',
+            ),
+          ),
+          E(
+            'div',
+            { class: 'tachyon-wa-override-hdr__defaults' },
+            `SNI: ${warpAutoDefaultMasqueSni}`,
+          ),
+        ],
+      );
+      if (typeof window !== 'undefined' && typeof setTimeout === 'function') {
+        setTimeout(() => syncWarpAutoAdvancedTransportUi(sectionId), 0);
+      }
+      return hdr;
+    };
+
+    o = section.taboption(
+      'advanced',
+      form.Value,
+      'warp_auto_sni',
+      _tr('SNI для MASQUE', 'Custom MASQUE SNI'),
+      _tr(
+        'Опциональный TLS Server Name Indication для MASQUE. Пустое поле = апстрим-дефолт (consumer-masque.cloudflareclient.com) или эвристика авто-сканера.',
+        'Optional TLS Server Name Indication for MASQUE. Empty = upstream default (consumer-masque.cloudflareclient.com) or auto-scanner heuristics.',
+      ),
+    );
+    o.modalonly = true;
+    o.optional = true;
+    o.rmempty = true;
+    o.retain = true;
+    o.placeholder = warpAutoDefaultMasqueSni;
+    addWarpAutoProtoDepends(o, warpAutoMasqueProtos);
+    o.validate = (_sectionId: string, val: string) =>
+      typeof main.validateWarpAutoHostname !== 'function' ||
+      main.validateWarpAutoHostname(val)
+        ? true
+        : _tr(
+            'Укажите корректное DNS-имя хоста для SNI (например, consumer-masque.cloudflareclient.com)',
+            'Enter a valid DNS hostname for SNI (e.g. consumer-masque.cloudflareclient.com)',
+          );
+
+    o = section.taboption(
+      'advanced',
+      form.DummyValue,
+      '_warp_auto_awg_section_hdr',
+      _tr('Переопределения AmneziaWG', 'AmneziaWG Overrides'),
+    );
+    o.modalonly = true;
+    addWarpAutoProtoDepends(o, warpAutoAwgBaseProtos);
+    o.cfgvalue = () => '';
+    o.renderWidget = (sectionId: string) => {
+      if (warpAutoSupported) _ensureWarpAutoSaStyles();
+      const initProto = normalizeWaProto(
+        uci.get(UCI_PACKAGE, sectionId, 'warp_auto_protocol') || 'auto',
+      );
+      const initSummary =
+        typeof main.formatWarpAutoAwgDefaultsSummary === 'function'
+          ? main.formatWarpAutoAwgDefaultsSummary(initProto)
+          : initProto === 'awg20'
+            ? 'Jc 4 · Jmin 40 · Jmax 70 · S1–S2 0 · H1–H4 1–4 · MTU 1280'
+            : 'Jc 16 · Jmin 40 · Jmax 120 · S1–S4 0 · H1–H4 1–4 · MTU 1280 · I1 DNS · Pad 16-128';
+      const hdr = E(
+        'div',
+        {
+          class: 'tachyon-wa-override-hdr tachyon-wa-override-hdr--awg',
+          'data-wa-awg-hdr': sectionId,
+        },
+        [
+          E('div', { class: 'tachyon-wa-override-hdr__top' }, [
+            E(
+              'span',
+              { class: 'tachyon-wa-override-hdr__title' },
+              _tr(
+                'Переопределения обфускации AmneziaWG',
+                'AmneziaWG Obfuscation Overrides',
+              ),
+            ),
+            E(
+              'span',
+              {
+                class: 'tachyon-wa-override-hdr__badge',
+                'data-wa-hdr-badge': '1',
+              },
+              initProto === 'awg20' ? 'AmneziaWG 2.0' : 'AmneziaWG 3.1',
+            ),
+          ]),
+          E(
+            'div',
+            { class: 'tachyon-wa-override-hdr__desc' },
+            _tr(
+              'Пустое поле использует пресет апстрима (отображается как плейсхолдер). Заполненное поле принудительно подставляется при сборке профиля и зондах WARP Auto.',
+              'Empty fields inherit upstream presets (shown as placeholders). Populated fields forcefully override runtime config and WARP Auto probes.',
+            ),
+          ),
+          E(
+            'div',
+            {
+              class: 'tachyon-wa-override-hdr__defaults',
+              'data-wa-hdr-defaults': '1',
+            },
+            initSummary,
+          ),
+        ],
+      );
+      if (typeof window !== 'undefined' && typeof setTimeout === 'function') {
+        setTimeout(() => syncWarpAutoAdvancedTransportUi(sectionId), 0);
+      }
+      return hdr;
+    };
+
+    const registerWarpAutoAwgIntOption = (
+      optName: string,
+      title: string,
+      desc: string,
+      placeholder: string,
+      min: number,
+      max: number,
+      protos: string[],
+    ) => {
+      const opt = section.taboption(
+        'advanced',
+        form.Value,
+        optName,
+        title,
+        desc,
+      );
+      opt.modalonly = true;
+      opt.optional = true;
+      opt.rmempty = true;
+      opt.retain = true;
+      opt.placeholder = placeholder;
+      addWarpAutoProtoDepends(opt, protos);
+      opt.validate = (_sectionId: string, val: string) =>
+        typeof main.validateWarpAutoOverrideInt !== 'function' ||
+        main.validateWarpAutoOverrideInt(val, min, max)
+          ? true
+          : _tr(
+              `Допустимо пустое поле (дефолт) или целое число от ${min} до ${max}`,
+              `Must be empty (default) or an integer between ${min} and ${max}`,
+            );
+    };
+
+    const registerWarpAutoAwgHOption = (
+      optName: string,
+      label: string,
+      placeholder: string,
+    ) => {
+      const opt = section.taboption(
+        'advanced',
+        form.Value,
+        optName,
+        label,
+        _tr(
+          `Переопределение заголовка ${label}: ненулевое целое число или диапазон lo-hi (по умолчанию ${placeholder}).`,
+          `${label} header override: non-zero integer or lo-hi range (default ${placeholder}).`,
+        ),
+      );
+      opt.modalonly = true;
+      opt.optional = true;
+      opt.rmempty = true;
+      opt.retain = true;
+      opt.placeholder = placeholder;
+      addWarpAutoProtoDepends(opt, warpAutoAwgBaseProtos);
+      opt.validate = (_sectionId: string, val: string) =>
+        typeof main.validateWarpAutoAwgHInput !== 'function' ||
+        main.validateWarpAutoAwgHInput(val)
+          ? true
+          : _tr(
+              'Оставьте пустым (дефолт) или укажите ненулевое число / диапазон (напр., 1 или 100-200)',
+              'Leave empty (default) or enter a non-zero integer / range (e.g. 1 or 100-200)',
+            );
+    };
+
+    const registerWarpAutoAwgCpsOption = (
+      optName: string,
+      title: string,
+      desc: string,
+      placeholder: string,
+    ) => {
+      const opt = section.taboption(
+        'advanced',
+        form.Value,
+        optName,
+        title,
+        desc,
+      );
+      opt.modalonly = true;
+      opt.optional = true;
+      opt.rmempty = true;
+      opt.retain = true;
+      opt.placeholder = placeholder;
+      addWarpAutoProtoDepends(opt, warpAutoAwg31Protos);
+      opt.validate = (_sectionId: string, val: string) => {
+        const s = String(val || '').trim();
+        if (!s) return true;
+        return s.length <= 2048 && !/[\r\n\0]/.test(s)
+          ? true
+          : _tr(
+              'Максимум 2048 символов без управляющих переносов строк',
+              'Maximum 2048 characters without control line breaks',
+            );
+      };
+    };
+
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_jc',
+      _tr('Jc (кол-во мусорных пакетов)', 'Jc (Junk Packet Count)'),
+      _tr(
+        'Количество мусорных UDP-пакетов перед рукопожатием (AWG 3.1/Auto: 16, AWG 2.0: 4).',
+        'Number of junk UDP packets sent before handshake (AWG 3.1/Auto: 16, AWG 2.0: 4).',
+      ),
+      warpAutoAwg31Def.jc,
+      0,
+      128,
+      warpAutoAwgBaseProtos,
+    );
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_jmin',
+      _tr('Jmin (мин. размер мусора)', 'Jmin (Min Junk Size)'),
+      _tr(
+        'Минимальный размер мусорного пакета в байтах (по умолчанию 40).',
+        'Minimum junk packet size in bytes (default 40).',
+      ),
+      warpAutoAwg31Def.jmin,
+      0,
+      1280,
+      warpAutoAwgBaseProtos,
+    );
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_jmax',
+      _tr('Jmax (макс. размер мусора)', 'Jmax (Max Junk Size)'),
+      _tr(
+        'Максимальный размер мусорного пакета в байтах (AWG 3.1/Auto: 120, AWG 2.0: 70).',
+        'Maximum junk packet size in bytes (AWG 3.1/Auto: 120, AWG 2.0: 70).',
+      ),
+      warpAutoAwg31Def.jmax,
+      0,
+      1280,
+      warpAutoAwgBaseProtos,
+    );
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_s1',
+      _tr('S1 (отступ Init)', 'S1 (Init Junk Prefix)'),
+      _tr(
+        'Случайный отступ в байтах перед пакетом Handshake Initiation (по умолчанию 0).',
+        'Random junk padding bytes before Handshake Initiation (default 0).',
+      ),
+      warpAutoAwg31Def.s1,
+      0,
+      1132,
+      warpAutoAwgBaseProtos,
+    );
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_s2',
+      _tr('S2 (отступ Response)', 'S2 (Response Junk Prefix)'),
+      _tr(
+        'Случайный отступ в байтах перед пакетом Handshake Response (по умолчанию 0).',
+        'Random junk padding bytes before Handshake Response (default 0).',
+      ),
+      warpAutoAwg31Def.s2,
+      0,
+      1188,
+      warpAutoAwgBaseProtos,
+    );
+    registerWarpAutoAwgHOption('warp_auto_awg_h1', 'H1', warpAutoAwg31Def.h1);
+    registerWarpAutoAwgHOption('warp_auto_awg_h2', 'H2', warpAutoAwg31Def.h2);
+    registerWarpAutoAwgHOption('warp_auto_awg_h3', 'H3', warpAutoAwg31Def.h3);
+    registerWarpAutoAwgHOption('warp_auto_awg_h4', 'H4', warpAutoAwg31Def.h4);
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_mtu',
+      _tr('MTU (туннельный MTU AWG)', 'MTU (AWG Tunnel MTU)'),
+      _tr(
+        'MTU туннеля для AmneziaWG (576–1500, апстрим-дефолт 1280).',
+        'Tunnel MTU for AmneziaWG nodes (576–1500, upstream default 1280).',
+      ),
+      warpAutoAwg31Def.mtu,
+      576,
+      1500,
+      warpAutoAwgBaseProtos,
+    );
+
+    // ── AWG 3.1 Extended Parameters ─────────────────────────────────────────
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_s3',
+      _tr('S3 (отступ Cookie · AWG 3.1)', 'S3 (Cookie Padding · AWG 3.1)'),
+      _tr(
+        'Дополнительный отступ перед пакетом Cookie Reply в AWG 3.1 (по умолчанию 0).',
+        'Additional junk padding bytes before Cookie Reply in AWG 3.1 (default 0).',
+      ),
+      warpAutoAwg31Def.s3,
+      0,
+      1216,
+      warpAutoAwg31Protos,
+    );
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_s4',
+      _tr('S4 (отступ Data · AWG 3.1)', 'S4 (Data Padding · AWG 3.1)'),
+      _tr(
+        'Дополнительный отступ перед пакетом Transport Data в AWG 3.1 (по умолчанию 0).',
+        'Additional junk padding bytes before Transport Data in AWG 3.1 (default 0).',
+      ),
+      warpAutoAwg31Def.s4,
+      0,
+      1248,
+      warpAutoAwg31Protos,
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_j1',
+      _tr(
+        'J1 (тег-цепочка обфускации · AWG 3.1)',
+        'J1 (Obfuscation Chain · AWG 3.1)',
+      ),
+      _tr(
+        'Опциональная CPS/random тег-цепочка J1 для AWG 3.1 (пусто = не отправляется).',
+        'Optional AWG 3.1 J1 tag chain spec (empty = disabled).',
+      ),
+      '<r 16>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_j2',
+      _tr(
+        'J2 (тег-цепочка обфускации · AWG 3.1)',
+        'J2 (Obfuscation Chain · AWG 3.1)',
+      ),
+      _tr(
+        'Опциональная CPS/random тег-цепочка J2 для AWG 3.1 (пусто = не отправляется).',
+        'Optional AWG 3.1 J2 tag chain spec (empty = disabled).',
+      ),
+      '<c>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_j3',
+      _tr(
+        'J3 (тег-цепочка обфускации · AWG 3.1)',
+        'J3 (Obfuscation Chain · AWG 3.1)',
+      ),
+      _tr(
+        'Опциональная CPS/random тег-цепочка J3 для AWG 3.1 (пусто = не отправляется).',
+        'Optional AWG 3.1 J3 tag chain spec (empty = disabled).',
+      ),
+      '<t>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_i1',
+      _tr(
+        'I1 (CPS-пакет имитации · AWG 3.1)',
+        'I1 (CPS Mimicry Packet · AWG 3.1)',
+      ),
+      _tr(
+        'Цепочка CPS-заголовка I1; пустое поле использует апстрим-пресет icloud.com DNS query.',
+        'CPS signature chain I1; empty inherits upstream icloud.com DNS query preset.',
+      ),
+      warpAutoDefaultAwgI1,
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_i2',
+      _tr('I2 (CPS-пакет · AWG 3.1)', 'I2 (CPS Packet · AWG 3.1)'),
+      _tr(
+        'Опциональный дополнительный CPS-пакет I2 для AWG 3.1 (пусто = отключено).',
+        'Optional secondary AWG 3.1 CPS packet I2 (empty = disabled).',
+      ),
+      '<r 32>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_i3',
+      _tr('I3 (CPS-пакет · AWG 3.1)', 'I3 (CPS Packet · AWG 3.1)'),
+      _tr(
+        'Опциональный CPS-пакет I3 для AWG 3.1 (пусто = отключено).',
+        'Optional AWG 3.1 CPS packet I3 (empty = disabled).',
+      ),
+      '<b 0x...>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_i4',
+      _tr('I4 (CPS-пакет · AWG 3.1)', 'I4 (CPS Packet · AWG 3.1)'),
+      _tr(
+        'Опциональный CPS-пакет I4 для AWG 3.1 (пусто = отключено).',
+        'Optional AWG 3.1 CPS packet I4 (empty = disabled).',
+      ),
+      '<c>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_i5',
+      _tr('I5 (CPS-пакет · AWG 3.1)', 'I5 (CPS Packet · AWG 3.1)'),
+      _tr(
+        'Опциональный CPS-пакет I5 для AWG 3.1 (пусто = отключено).',
+        'Optional AWG 3.1 CPS packet I5 (empty = disabled).',
+      ),
+      '<t>',
+    );
+
+    o = section.taboption(
+      'advanced',
+      form.DynamicList,
+      'warp_auto_custom_targets',
+      _tr('Свои IP / CIDR / host:port', 'Custom Endpoint IPs / CIDRs'),
+      _tr(
+        'Дополнительные целевые IP, префиксы CIDR или пары IP:порт для проверки кандидатов.',
+        'Additional candidate endpoint IPs, CIDRs, or IP:port pairs to probe.',
+      ),
+    );
+    o.modalonly = true;
+    o.placeholder = '188.114.96.0/24:2408';
+    o.depends('source_type', 'warp_auto');
+  }
+  /* @tachyon-full-only:end */
+
   // Outbound Detour (Chain via another section)
   o = section.taboption(
     'advanced',
@@ -9210,6 +13310,28 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '0';
 
+  const sectionReferencesOutbound = (
+    sec: Record<string, unknown>,
+    outboundId: string,
+  ): boolean => {
+    if (!outboundId) return false;
+    const direct = [sec['.name'], sec.outbound_source, sec.source_id];
+    if (direct.some((v) => typeof v === 'string' && v.trim() === outboundId)) {
+      return true;
+    }
+    const list = sec.outbound_sources;
+    if (Array.isArray(list)) {
+      return list.some((v) => typeof v === 'string' && v.trim() === outboundId);
+    }
+    if (typeof list === 'string') {
+      return list
+        .split(/[\s,]+/)
+        .map((v) => v.trim())
+        .includes(outboundId);
+    }
+    return false;
+  };
+
   o = section.taboption(
     'advanced',
     form.ListValue,
@@ -9220,15 +13342,40 @@ function createOutboundsContent(section) {
     ),
   );
   o.modalonly = true;
+  o.rmempty = true;
   o.depends('outbound_detour_enabled', '1');
   o.load = function (sectionId) {
     this.keylist = [];
     this.vallist = [];
+    this.value('', _('-- Select section --'));
     (uci.sections(UCI_PACKAGE, 'section') || []).forEach((s) => {
       const sid = s['.name'];
-      if (sid) this.value(sid, s.label || s.name || sid);
+      if (sid && !sectionReferencesOutbound(s, sectionId)) {
+        this.value(sid, s.label || s.name || sid);
+      }
     });
-    return uci.get(UCI_PACKAGE, sectionId, 'outbound_detour_section');
+    const current = uci.get(UCI_PACKAGE, sectionId, 'outbound_detour_section');
+    if (
+      typeof current === 'string' &&
+      current &&
+      !this.keylist.includes(current)
+    ) {
+      return '';
+    }
+    return current;
+  };
+  o.validate = function (sectionId, value) {
+    const picked = typeof value === 'string' ? value.trim() : '';
+    if (!picked) return true;
+    const sec = (uci.sections(UCI_PACKAGE, 'section') || []).find(
+      (s) => s['.name'] === picked,
+    );
+    if (sec && sectionReferencesOutbound(sec, sectionId)) {
+      return _(
+        'Cannot chain an outbound through a section that uses this outbound (detour cycle).',
+      );
+    }
+    return true;
   };
 
   // Outbound Interface (bind_interface) — Issue #320

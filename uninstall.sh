@@ -24,6 +24,16 @@ _normalize_root_dir() {
     printf '%s' "$_r"
 }
 
+_resolve_ip_bin() {
+    for _cand in /usr/libexec/ip-full /usr/sbin/ip-full /sbin/ip-full /opt/sbin/ip-full /usr/libexec/ip-tiny; do
+        if [ -x "$_cand" ]; then
+            printf '%s' "$_cand"
+            return 0
+        fi
+    done
+    command -v ip 2>/dev/null || return 1
+}
+
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --purge|-p) OPT_PURGE=1 ;;
@@ -99,6 +109,11 @@ _clean_iptables_family() {
             # shellcheck disable=SC2086
             "$_ipt_bin" -t "$_tbl" -D $_del_spec >/dev/null 2>&1 || true
         done
+        if [ "$_tbl" = "mangle" ]; then
+            for _m in 0x20000000/0x20000000 0x04000000/0x04000000; do
+                while "$_ipt_bin" -t mangle -D INPUT -m mark --mark "$_m" -m addrtype ! --dst-type LOCAL -j ACCEPT >/dev/null 2>&1; do :; done
+            done
+        fi
         _chains="$(printf '%s\n' "$_rules" | sed -n 's/^-N[[:space:]]\+\(TACHYON_[A-Za-z0-9_-]*\).*/\1/p')"
         for _ch in $_chains; do
             "$_ipt_bin" -t "$_tbl" -F "$_ch" >/dev/null 2>&1 || true
@@ -171,31 +186,34 @@ uninstall_entware() {
         printf '[OK] ipset tables cleaned\n'
     fi
 
-    if command -v ip >/dev/null 2>&1; then
+    _ip_bin="$(_resolve_ip_bin 2>/dev/null || true)"
+    if [ -n "$_ip_bin" ]; then
         for _p in 9499 9500 9501; do
             for _fam in -4 -6; do
-                while ip "$_fam" rule del pref "$_p" >/dev/null 2>&1; do :; done
+                while "$_ip_bin" "$_fam" rule del pref "$_p" >/dev/null 2>&1; do :; done
             done
         done
         for _fam in -4 -6; do
-            while ip "$_fam" rule del lookup 100 >/dev/null 2>&1; do :; done
-            ip "$_fam" rule del fwmark 0x04000000/0x04000000 lookup 100 >/dev/null 2>&1 || true
-            ip "$_fam" rule del fwmark 0x04000000 lookup 100 >/dev/null 2>&1 || true
-            ip "$_fam" rule del fwmark 0x10000000/0x10000000 lookup 100 >/dev/null 2>&1 || true
-            ip "$_fam" rule del fwmark 0x10000000 lookup 100 >/dev/null 2>&1 || true
-            ip "$_fam" rule del fwmark 0x1/0x1 lookup 100 >/dev/null 2>&1 || true
-            ip "$_fam" rule del fwmark 0x1 lookup 100 >/dev/null 2>&1 || true
-            ip "$_fam" rule del fwmark 0x2/0x2 lookup 100 >/dev/null 2>&1 || true
-            ip "$_fam" rule del fwmark 0x2 lookup 100 >/dev/null 2>&1 || true
-            ip "$_fam" rule del fwmark 0x100/0xff00 table 100 >/dev/null 2>&1 || true
-            ip "$_fam" rule del fwmark 0x200/0xff00 table 100 >/dev/null 2>&1 || true
+            while "$_ip_bin" "$_fam" rule del lookup 100 >/dev/null 2>&1; do :; done
+            for _m in 0x20000000/0x20000000 0x20000000 0x04000000/0x04000000 0x04000000; do
+                while "$_ip_bin" "$_fam" rule del iif lo fwmark "$_m" table main >/dev/null 2>&1; do :; done
+                while "$_ip_bin" "$_fam" rule del fwmark "$_m" lookup 100 >/dev/null 2>&1; do :; done
+            done
+            "$_ip_bin" "$_fam" rule del fwmark 0x10000000/0x10000000 lookup 100 >/dev/null 2>&1 || true
+            "$_ip_bin" "$_fam" rule del fwmark 0x10000000 lookup 100 >/dev/null 2>&1 || true
+            "$_ip_bin" "$_fam" rule del fwmark 0x1/0x1 lookup 100 >/dev/null 2>&1 || true
+            "$_ip_bin" "$_fam" rule del fwmark 0x1 lookup 100 >/dev/null 2>&1 || true
+            "$_ip_bin" "$_fam" rule del fwmark 0x2/0x2 lookup 100 >/dev/null 2>&1 || true
+            "$_ip_bin" "$_fam" rule del fwmark 0x2 lookup 100 >/dev/null 2>&1 || true
+            "$_ip_bin" "$_fam" rule del fwmark 0x100/0xff00 table 100 >/dev/null 2>&1 || true
+            "$_ip_bin" "$_fam" rule del fwmark 0x200/0xff00 table 100 >/dev/null 2>&1 || true
         done
-        ip route flush table 100 >/dev/null 2>&1 || true
-        ip route flush table 105 >/dev/null 2>&1 || true
-        ip route flush table tachyon >/dev/null 2>&1 || true
-        ip -6 route flush table 100 >/dev/null 2>&1 || true
-        ip -6 route flush table 105 >/dev/null 2>&1 || true
-        ip -6 route flush table tachyon >/dev/null 2>&1 || true
+        "$_ip_bin" route flush table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" route flush table 105 >/dev/null 2>&1 || true
+        "$_ip_bin" route flush table tachyon >/dev/null 2>&1 || true
+        "$_ip_bin" -6 route flush table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" -6 route flush table 105 >/dev/null 2>&1 || true
+        "$_ip_bin" -6 route flush table tachyon >/dev/null 2>&1 || true
         printf '[OK] Policy routing table 100 rules restored\n'
     fi
 
@@ -306,9 +324,12 @@ if command -v nft >/dev/null 2>&1; then
     for _h in $(nft -a list chain inet fw4 forward 2>/dev/null | sed -n 's/.*Tachyon: skip flow offload.*# handle \([0-9][0-9]*\).*/\1/p'); do
         nft delete rule inet fw4 forward handle "$_h" >/dev/null 2>&1 || true
     done
-    rm -f /usr/share/nftables.d/chain-pre/input/10-tachyon.nft /usr/share/nftables.d/ruleset-post/90-tachyon-kill-switch.nft /usr/share/nftables.d/ruleset-post/10-tachyon-offload.nft /usr/share/nftables.d/chain-pre/forward/10-tachyon-offload.nft /etc/nftables.d/10-tachyon.nft /etc/sysctl.d/99-tachyon-bbr.conf 2>/dev/null || true
+    for _h in $(nft -a list chain inet fw4 input 2>/dev/null | sed -n 's/.*Tachyon: tproxy local delivery.*# handle \([0-9][0-9]*\).*/\1/p'); do
+        nft delete rule inet fw4 input handle "$_h" >/dev/null 2>&1 || true
+    done
     printf '[OK] nftables tables cleaned\n'
 fi
+rm -f /usr/share/nftables.d/chain-pre/input/10-tachyon.nft /usr/share/nftables.d/ruleset-post/90-tachyon-kill-switch.nft /usr/share/nftables.d/ruleset-post/10-tachyon-offload.nft /usr/share/nftables.d/ruleset-post/20-tachyon-tproxy-input.nft /usr/share/nftables.d/chain-pre/forward/10-tachyon-offload.nft /etc/nftables.d/10-tachyon.nft /etc/sysctl.d/99-tachyon-bbr.conf 2>/dev/null || true
 
 if command -v uci >/dev/null 2>&1 && [ -f /etc/config/firewall ]; then
     _fw_changed=0
@@ -321,33 +342,41 @@ if command -v uci >/dev/null 2>&1 && [ -f /etc/config/firewall ]; then
     fi
 fi
 
-if command -v ip >/dev/null 2>&1; then
+_ip_bin="$(_resolve_ip_bin 2>/dev/null || true)"
+if [ -n "$_ip_bin" ]; then
     for _fam in -4 -6; do
-        ip "$_fam" rule del fwmark 0x04000000/0x04000000 lookup 100 priority 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x04000000/0x04000000 table 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x04000000 table 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x04000000/0x04000000 table tachyon priority 105 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x04000000 table tachyon >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x100/0xff00 table 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x100 table 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x200/0xff00 table 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x200 table 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x10000000/0x10000000 lookup 100 priority 101 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x10000000/0x10000000 lookup 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x10000000 table 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x10000000 lookup 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x1/0x1 lookup 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x1 lookup 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x2/0x2 lookup 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del fwmark 0x2 lookup 100 >/dev/null 2>&1 || true
-        ip "$_fam" rule del iif lo fwmark 0x1/0x1 table main >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del iif lo fwmark 0x20000000/0x20000000 table main >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del iif lo fwmark 0x20000000 table main >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del iif lo fwmark 0x04000000/0x04000000 table main >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del iif lo fwmark 0x04000000 table main >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x20000000/0x20000000 lookup 100 priority 98 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x20000000/0x20000000 table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x20000000 table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x04000000/0x04000000 lookup 100 priority 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x04000000/0x04000000 table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x04000000 table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x04000000/0x04000000 table tachyon priority 105 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x04000000 table tachyon >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x100/0xff00 table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x100 table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x200/0xff00 table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x200 table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x10000000/0x10000000 lookup 100 priority 101 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x10000000/0x10000000 lookup 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x10000000 table 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x10000000 lookup 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x1/0x1 lookup 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x1 lookup 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x2/0x2 lookup 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del fwmark 0x2 lookup 100 >/dev/null 2>&1 || true
+        "$_ip_bin" "$_fam" rule del iif lo fwmark 0x1/0x1 table main >/dev/null 2>&1 || true
     done
-    ip route flush table tachyon >/dev/null 2>&1 || true
-    ip route flush table 105 >/dev/null 2>&1 || true
-    ip route flush table 100 >/dev/null 2>&1 || true
-    ip -6 route flush table tachyon >/dev/null 2>&1 || true
-    ip -6 route flush table 105 >/dev/null 2>&1 || true
-    ip -6 route flush table 100 >/dev/null 2>&1 || true
+    "$_ip_bin" route flush table tachyon >/dev/null 2>&1 || true
+    "$_ip_bin" route flush table 105 >/dev/null 2>&1 || true
+    "$_ip_bin" route flush table 100 >/dev/null 2>&1 || true
+    "$_ip_bin" -6 route flush table tachyon >/dev/null 2>&1 || true
+    "$_ip_bin" -6 route flush table 105 >/dev/null 2>&1 || true
+    "$_ip_bin" -6 route flush table 100 >/dev/null 2>&1 || true
 
     if [ -f /etc/iproute2/rt_tables ]; then
         sed -i '/105[[:space:]]\+tachyon/d' /etc/iproute2/rt_tables 2>/dev/null || true

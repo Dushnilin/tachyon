@@ -184,7 +184,10 @@ function summarizeCondition(sectionId) {
     uci.get(UCI_PACKAGE, sectionId, 'condition_type') || 'atomic'
   ).toLowerCase();
   const expr = (uci.get(UCI_PACKAGE, sectionId, 'expression') || '').trim();
-  const members = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
+  const membersRaw = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
+  const members = membersRaw.length
+    ? membersRaw
+    : asArray(uci.get(UCI_PACKAGE, sectionId, 'children'));
   const op = (
     uci.get(UCI_PACKAGE, sectionId, 'operator') || 'and'
   ).toUpperCase();
@@ -606,6 +609,13 @@ function configureConditionsSection(sectionRef) {
       'ip_cidr',
       'source_ip_cidr',
       'source_macs',
+      'source_hostnames',
+      'source_policies',
+      'clash_modes',
+      'use_inline_ruleset',
+      'override_address',
+      'override_port',
+      'udp_timeout',
       'ports',
       'protocol',
       'geoip_country',
@@ -1948,7 +1958,20 @@ function createConditionsContent(section) {
         this.value(cid, c.name || c.label || cid);
       }
     });
-    return form.DynamicList.prototype.load.apply(this, arguments);
+    const saved = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
+    if (saved.length > 0) return saved;
+    const legacyChildren = asArray(uci.get(UCI_PACKAGE, sectionId, 'children'));
+    if (legacyChildren.length > 0) return legacyChildren;
+    return asArray(form.DynamicList.prototype.load.apply(this, arguments));
+  };
+  o.write = function (sectionId, value) {
+    const arr = Array.from(new Set(asArray(value)));
+    setArrayIfChanged(sectionId, 'members', arr);
+    unsetIfPresent(sectionId, 'children');
+  };
+  o.remove = function (sectionId) {
+    unsetIfPresent(sectionId, 'members');
+    unsetIfPresent(sectionId, 'children');
   };
   o.validate = function (sectionId, value) {
     const members = asArray(value);
@@ -1974,7 +1997,10 @@ function createConditionsContent(section) {
   o.placeholder = 'baned_domains AND my_devices';
   o.depends('condition_type', 'composite');
   o.validate = function (sectionId, value) {
-    const members = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
+    const membersRaw = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
+    const members = membersRaw.length
+      ? membersRaw
+      : asArray(uci.get(UCI_PACKAGE, sectionId, 'children'));
     const cycleErr = detectConditionCycle(sectionId, members, value);
     if (cycleErr) return cycleErr;
     return true;
@@ -2016,23 +2042,7 @@ function createConditionsContent(section) {
     } else {
       setArrayIfChanged(sectionId, 'community_lists', arr);
     }
-    const cid = String(sectionId || '');
-    const syncParentSection = (secName: string) => {
-      if (uci.get(UCI_PACKAGE, secName, '.type') === 'section') {
-        setArrayIfChanged(secName, 'community_lists', arr);
-      }
-    };
-    if (cid.startsWith('cond_')) {
-      syncParentSection(cid.slice(5));
-    }
-    (uci.sections(UCI_PACKAGE, 'section') || []).forEach((sec: any) => {
-      const sname = sec && sec['.name'];
-      if (!sname) return;
-      const refs = asArray(sec.condition_refs);
-      if (refs.length === 1 && refs[0] === cid) {
-        syncParentSection(sname);
-      }
-    });
+    syncConditionOptionToParentSection(sectionId, 'community_lists', arr);
   };
   const origCommRemove = o.remove;
   o.remove = function (sectionId) {
@@ -2041,23 +2051,7 @@ function createConditionsContent(section) {
     } else {
       unsetIfPresent(sectionId, 'community_lists');
     }
-    const cid = String(sectionId || '');
-    const unsetParentSection = (secName: string) => {
-      if (uci.get(UCI_PACKAGE, secName, '.type') === 'section') {
-        unsetIfPresent(secName, 'community_lists');
-      }
-    };
-    if (cid.startsWith('cond_')) {
-      unsetParentSection(cid.slice(5));
-    }
-    (uci.sections(UCI_PACKAGE, 'section') || []).forEach((sec: any) => {
-      const sname = sec && sec['.name'];
-      if (!sname) return;
-      const refs = asArray(sec.condition_refs);
-      if (refs.length === 1 && refs[0] === cid) {
-        unsetParentSection(sname);
-      }
-    });
+    syncConditionOptionToParentSection(sectionId, 'community_lists', null);
   };
 
   o = section.taboption(
@@ -2075,38 +2069,32 @@ function createConditionsContent(section) {
 
   function syncConditionOptionToParentSection(condId, key, val) {
     const cid = String(condId || '');
-    if (!cid) return;
-    const targetSections = new Set<string>();
-    if (cid.startsWith('cond_')) {
-      const parentSec = cid.slice(5);
-      if (uci.get(UCI_PACKAGE, parentSec, '.type') === 'section') {
-        targetSections.add(parentSec);
-      }
+    if (!cid || !cid.startsWith('cond_')) return;
+    const parentSec = cid.slice(5);
+    if (!parentSec || uci.get(UCI_PACKAGE, parentSec, '.type') !== 'section') {
+      return;
     }
-    (uci.sections(UCI_PACKAGE, 'section') || []).forEach((sec: any) => {
-      const sname = sec && sec['.name'];
-      if (!sname) return;
-      const refs = asArray(sec.condition_refs);
-      if (refs.length === 1 && refs[0] === cid) {
-        targetSections.add(sname);
-      }
-    });
-    targetSections.forEach((parentSec) => {
-      if (
-        val === null ||
-        val === undefined ||
-        val === '' ||
-        (Array.isArray(val) && val.length === 0)
-      ) {
-        unsetIfPresent(parentSec, key);
-      } else if (Array.isArray(val)) {
-        setArrayIfChanged(parentSec, key, val);
-      } else if (
-        String(uci.get(UCI_PACKAGE, parentSec, key) ?? '') !== String(val)
-      ) {
-        uci.set(UCI_PACKAGE, parentSec, key, val);
-      }
-    });
+    const expr = String(
+      uci.get(UCI_PACKAGE, parentSec, 'condition_expression') || '',
+    ).trim();
+    const refs = asArray(uci.get(UCI_PACKAGE, parentSec, 'condition_refs'));
+    if (expr || (refs.length > 0 && !(refs.length === 1 && refs[0] === cid))) {
+      return;
+    }
+    if (
+      val === null ||
+      val === undefined ||
+      val === '' ||
+      (Array.isArray(val) && val.length === 0)
+    ) {
+      unsetIfPresent(parentSec, key);
+    } else if (Array.isArray(val)) {
+      setArrayIfChanged(parentSec, key, val);
+    } else if (
+      String(uci.get(UCI_PACKAGE, parentSec, key) ?? '') !== String(val)
+    ) {
+      uci.set(UCI_PACKAGE, parentSec, key, val);
+    }
   }
 
   function validateRuleSetOrUrlItem(_sectionId, value) {
@@ -2390,12 +2378,20 @@ function createConditionsContent(section) {
     }
     unsetIfPresent(sectionId, 'ip_cidr_text');
     syncConditionOptionToParentSection(sectionId, 'ip_cidr_text', null);
+    for (const legacyKey of ['user_subnets', 'ip_cidrs', 'subnets']) {
+      unsetIfPresent(sectionId, legacyKey);
+      syncConditionOptionToParentSection(sectionId, legacyKey, null);
+    }
   };
   o.remove = function (sectionId) {
     unsetIfPresent(sectionId, 'ip_cidr');
     unsetIfPresent(sectionId, 'ip_cidr_text');
     syncConditionOptionToParentSection(sectionId, 'ip_cidr', null);
     syncConditionOptionToParentSection(sectionId, 'ip_cidr_text', null);
+    for (const legacyKey of ['user_subnets', 'ip_cidrs', 'subnets']) {
+      unsetIfPresent(sectionId, legacyKey);
+      syncConditionOptionToParentSection(sectionId, legacyKey, null);
+    }
   };
 
   o = section.taboption(
@@ -2587,6 +2583,153 @@ function createConditionsContent(section) {
   o.remove = function (sectionId) {
     unsetIfPresent(sectionId, 'source_macs');
     syncConditionOptionToParentSection(sectionId, 'source_macs', null);
+  };
+
+  const policySourceOption = section.taboption(
+    'network',
+    form.DynamicList,
+    'source_policies',
+    _('Source Keenetic Policies'),
+    _('Match devices assigned to the selected Keenetic policies.'),
+  );
+  policySourceOption.modalonly = true;
+  policySourceOption.depends('condition_type', 'atomic');
+  policySourceOption.rmempty = true;
+  policySourceOption.optional = true;
+  policySourceOption.custom = false;
+  policySourceOption.write = (sid, v) => {
+    const arr = Array.from(new Set(asArray(v)));
+    setArrayIfChanged(sid, 'source_policies', arr);
+    syncConditionOptionToParentSection(sid, 'source_policies', arr);
+  };
+  policySourceOption.remove = (sid) => {
+    unsetIfPresent(sid, 'source_policies');
+    syncConditionOptionToParentSection(sid, 'source_policies', null);
+  };
+  policySourceOption.renderWidget = function (sid, idx, cfgv) {
+    return main.createKeeneticPolicyDynamicListWidget(this, sid, cfgv);
+  };
+
+  o = section.taboption(
+    'network',
+    form.DynamicList,
+    'source_hostnames',
+    _('Source Device Hostnames'),
+    _(
+      'LAN client hostnames matched directly in core routing rules (source_hostname).',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('condition_type', 'atomic');
+  o.placeholder = 'workstation';
+  o.write = function (sectionId, value) {
+    const arr = Array.from(new Set(asArray(value)));
+    setArrayIfChanged(sectionId, 'source_hostnames', arr);
+    syncConditionOptionToParentSection(sectionId, 'source_hostnames', arr);
+  };
+  o.remove = function (sectionId) {
+    unsetIfPresent(sectionId, 'source_hostnames');
+    syncConditionOptionToParentSection(sectionId, 'source_hostnames', null);
+  };
+
+  o = section.taboption(
+    'network',
+    form.DynamicList,
+    'clash_modes',
+    _('Clash Modes (clash_mode)'),
+    _(
+      'Matches only when one of the listed core Clash modes is active (rule, global, direct, or a custom slug).',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('condition_type', 'atomic');
+  o.value('rule', 'rule');
+  o.value('global', 'global');
+  o.value('direct', 'direct');
+  o.write = function (sectionId, value) {
+    const arr = Array.from(new Set(asArray(value)));
+    setArrayIfChanged(sectionId, 'clash_modes', arr);
+    syncConditionOptionToParentSection(sectionId, 'clash_modes', arr);
+  };
+  o.remove = function (sectionId) {
+    unsetIfPresent(sectionId, 'clash_modes');
+    syncConditionOptionToParentSection(sectionId, 'clash_modes', null);
+  };
+
+  o = section.taboption(
+    'network',
+    form.Flag,
+    'use_inline_ruleset',
+    _('Inline Rule-Set (type: inline)'),
+    _(
+      'Compiles small custom domain/IP lists from this condition as an inline rule_set inside the generated configuration.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('condition_type', 'atomic');
+  o.write = function (sectionId, value) {
+    const norm = value === '1' || value === true ? '1' : '0';
+    uci.set(UCI_PACKAGE, sectionId, 'use_inline_ruleset', norm);
+    syncConditionOptionToParentSection(sectionId, 'use_inline_ruleset', norm);
+  };
+
+  o = section.taboption(
+    'network',
+    form.Value,
+    'override_address',
+    _('Override Destination Address'),
+    _(
+      'Optional destination IP or hostname override applied to connections matching this rule.',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('condition_type', 'atomic');
+  o.write = function (sectionId, value) {
+    const v = String(value || '').trim();
+    if (v) uci.set(UCI_PACKAGE, sectionId, 'override_address', v);
+    else unsetIfPresent(sectionId, 'override_address');
+    syncConditionOptionToParentSection(
+      sectionId,
+      'override_address',
+      v || null,
+    );
+  };
+
+  o = section.taboption(
+    'network',
+    form.Value,
+    'override_port',
+    _('Override Destination Port'),
+    _(
+      'Optional destination port override (1–65535) applied to connections matching this rule.',
+    ),
+  );
+  o.modalonly = true;
+  o.datatype = 'port';
+  o.depends('condition_type', 'atomic');
+  o.write = function (sectionId, value) {
+    const v = String(value || '').trim();
+    if (v) uci.set(UCI_PACKAGE, sectionId, 'override_port', v);
+    else unsetIfPresent(sectionId, 'override_port');
+    syncConditionOptionToParentSection(sectionId, 'override_port', v || null);
+  };
+
+  o = section.taboption(
+    'network',
+    form.Value,
+    'udp_timeout',
+    _('Per-Rule UDP Timeout'),
+    _('Optional per-rule UDP association inactivity timeout (e.g. 30s, 5m).'),
+  );
+  o.modalonly = true;
+  o.placeholder = '5m';
+  o.depends('condition_type', 'atomic');
+  o.write = function (sectionId, value) {
+    const v = String(value || '').trim();
+    if (v) uci.set(UCI_PACKAGE, sectionId, 'udp_timeout', v);
+    else unsetIfPresent(sectionId, 'udp_timeout');
+    syncConditionOptionToParentSection(sectionId, 'udp_timeout', v || null);
   };
 
   o = section.taboption(

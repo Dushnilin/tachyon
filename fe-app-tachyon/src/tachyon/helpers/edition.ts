@@ -14,6 +14,7 @@ export const FULL_EDITION_CAPABILITIES: Tachyon.EditionCapabilities = {
   switch_history: true,
   config_history: true,
   monitoring_full: true,
+  warp_auto: true,
 };
 
 export const LIGHT_EDITION_CAPABILITIES: Tachyon.EditionCapabilities = {
@@ -29,6 +30,7 @@ export const LIGHT_EDITION_CAPABILITIES: Tachyon.EditionCapabilities = {
   switch_history: false,
   config_history: false,
   monitoring_full: false,
+  warp_auto: false,
 };
 
 export function normalizeEditionName(raw?: string | null): Tachyon.EditionName {

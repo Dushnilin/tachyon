@@ -124,6 +124,9 @@ export async function fetchServicesInfo() {
     (globalThis as Record<string, unknown>).__tachyonIsEntware = Boolean(
       tachyon.data.platform_info.is_entware,
     );
+    (globalThis as Record<string, unknown>).__tachyonIsKeenetic = Boolean(
+      tachyon.data.platform_info.is_keenetic,
+    );
   }
 
   return undefined;

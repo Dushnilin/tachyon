@@ -1,5 +1,8 @@
 import { insertIf } from '../../../../helpers';
-import { renderServerIcon } from '../../../../icons';
+import { copyToClipboard } from '../../../../helpers/copyToClipboard';
+import { formatSystemInfoReport } from '../../../../helpers/systemInfoReport';
+import { renderCopyIcon, renderServerIcon } from '../../../../icons';
+import { tr } from '../../../helpers/i18n';
 
 export interface IRenderSystemInfoRow {
   key: string;
@@ -18,6 +21,33 @@ interface IRenderSystemInfoProps {
 }
 
 export function renderSystemInfo({ items }: IRenderSystemInfoProps) {
+  const copyBtnText = E('span', {}, tr('Копировать', 'Copy'));
+  const copyBtn = E(
+    'button',
+    {
+      type: 'button',
+      class: 'tachyon_diagnostic-sys-copy-btn',
+      title: tr(
+        'Скопировать системную информацию для багрепорта',
+        'Copy system information for bug report',
+      ),
+    },
+    [renderCopyIcon(12), copyBtnText],
+  );
+  let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+  copyBtn.addEventListener('click', (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const report = formatSystemInfoReport(items);
+    if (!report) return;
+    copyToClipboard(report);
+    copyBtnText.textContent = tr('Скопировано', 'Copied');
+    if (copyResetTimer) clearTimeout(copyResetTimer);
+    copyResetTimer = setTimeout(() => {
+      copyBtnText.textContent = tr('Копировать', 'Copy');
+    }, 1500);
+  });
+
   return E(
     'section',
     { class: 'tachyon_diagnostic-page__right-bar__system-info' },
@@ -30,11 +60,14 @@ export function renderSystemInfo({ items }: IRenderSystemInfoProps) {
             renderServerIcon(13),
             _('System information'),
           ]),
-          E(
-            'span',
-            { class: 'tachyon_diagnostic-sys-head-code' },
-            'NODE · KERNEL · RUNTIME',
-          ),
+          E('div', { class: 'tachyon_diagnostic-sys-head-right' }, [
+            E(
+              'span',
+              { class: 'tachyon_diagnostic-sys-head-code' },
+              'NODE · KERNEL · RUNTIME',
+            ),
+            copyBtn,
+          ]),
         ],
       ),
       E(

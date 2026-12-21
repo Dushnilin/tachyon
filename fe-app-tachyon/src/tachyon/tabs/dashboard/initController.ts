@@ -12,7 +12,18 @@ import {
   resolvePrefixBadgeStyle,
   svgEl,
 } from '../../../helpers';
+import { getCorePanelWsUrl } from '../../../helpers/getCorePanelWsUrl';
 import { copyToClipboard } from '../../../helpers/copyToClipboard';
+import {
+  activateRoutingProfile,
+  fetchClashConfigs,
+  fetchCoreProxyLink,
+  fetchRoutingProfiles,
+  patchClashMode,
+  pingTailscalePeerHost,
+} from '../../services/corePanelApi.service';
+import type { RoutingProfilesOverview } from '../../helpers/routingProfiles';
+import { formatProfileLabel } from '../../helpers/routingProfiles';
 import { showToast } from '../../../helpers/showToast';
 import { prettyBytes } from '../../../helpers/prettyBytes';
 import {
@@ -45,6 +56,12 @@ import {
   socket,
   store,
   StoreType,
+  fetchTempOverrides,
+  setTempOverride,
+  clearTempOverride,
+  isTempOverridesSupported,
+  TEMP_OVERRIDE_PRESETS,
+  type TempOverrideEntry,
 } from '../../services';
 import {
   clearDashboardGridHoverFreeze,
@@ -59,10 +76,12 @@ import {
   patchExistingClientRowsByIp,
   IConnection,
   renderKpiRow,
+  patchKpiRow,
   renderTrafficChartCard,
+  patchTrafficChartCard,
   renderDashboardSectionsAndNodes,
   renderSectionConditionsAndBalancersView,
-  applyPolicySectionPriorityMoves,
+  confirmAndApplyPolicySectionPriorityMoves,
   type PolicySectionMove,
 } from './partials';
 import {
@@ -127,6 +146,7 @@ import {
   renderInboundServersDashboardWidget,
   stopServerTabLifecycle,
 } from './inboundServers';
+import { renderAdblockDashboardWidget } from './adblockWidget';
 
 const COLLAPSED_SOURCE_GROUPS_KEY = 'tachyon_collapsed_source_groups_v1';
 
@@ -309,6 +329,48 @@ let directSocketsFailed = false;
 let trafficRatesState: TrafficRatesState = createInitialTrafficRatesState();
 let connectionRatesState = createInitialConnectionRatesState();
 let connectionRates = new Map<string, TrafficSample>();
+let activeTempOverrides: TempOverrideEntry[] = [];
+
+async function refreshActiveTempOverrides(mountId: number) {
+  if (!isTempOverridesSupported()) {
+    if (activeTempOverrides.length > 0) {
+      activeTempOverrides = [];
+      void renderSectionsWidget();
+    }
+    return;
+  }
+  try {
+    const next = await fetchTempOverrides();
+    if (!dashboardMounted || mountId !== dashboardMountId) {
+      return;
+    }
+    const prevJson = JSON.stringify(activeTempOverrides);
+    const nextJson = JSON.stringify(next);
+    if (prevJson !== nextJson) {
+      activeTempOverrides = next;
+      void renderSectionsWidget();
+    }
+  } catch {
+    // Non-critical UI enrichment
+  }
+}
+
+function findActiveTempOverrideForSection(section: {
+  sectionName: string;
+  code: string;
+}): TempOverrideEntry | null {
+  if (!isTempOverridesSupported()) {
+    return null;
+  }
+  return (
+    activeTempOverrides.find(
+      (item) =>
+        item.section_id === section.sectionName ||
+        item.section_id === section.code ||
+        `sel-${item.section_id}` === section.code,
+    ) || null
+  );
+}
 
 function updateRawConnections(connections: ConnectionTrafficSample[]) {
   const sample = computeConnectionRates(
@@ -442,6 +504,25 @@ function unsubscribeClashSockets() {
 }
 
 export const customProxyLatencies = new Map<string, number>();
+
+export function normalizeClashProbeTag(code: string): string {
+  const trimmed = String(code || '').trim();
+  return trimmed === 'direct-out' ? 'direct' : trimmed;
+}
+
+function isDirectHealthCheckOutbound(
+  outbound?: Pick<Tachyon.Outbound, 'code' | 'type'>,
+): boolean {
+  if (!outbound) return false;
+  const code = String(outbound.code || '').trim();
+  return (
+    code === 'direct' ||
+    code === 'direct-out' ||
+    String(outbound.type || '')
+      .trim()
+      .toUpperCase() === 'DIRECT'
+  );
+}
 const activeCountryFilters = new Map<string, string>();
 const activeRegionFilters = new Map<string, string>();
 const collapsedSourceGroups = loadStringSetFromStorage(
@@ -616,9 +697,13 @@ function warmPrioritySectionLatencies(
       if (!info?.outbounds?.length) continue;
       const missingMembers = info.outbounds.filter((member) => {
         const code = String(member.code || '').trim();
-        if (!code || code === 'direct-out' || code === 'direct') return false;
-        const cachedDelay = customProxyLatencies.get(code);
-        const lastProbedAt = probedPriorityMemberTags.get(code);
+        if (!code) return false;
+        const probeTag = normalizeClashProbeTag(code);
+        const cachedDelay =
+          customProxyLatencies.get(code) ?? customProxyLatencies.get(probeTag);
+        const lastProbedAt =
+          probedPriorityMemberTags.get(code) ??
+          probedPriorityMemberTags.get(probeTag);
         if (cachedDelay !== undefined && cachedDelay > 0) return false;
         if (lastProbedAt !== undefined) {
           if (
@@ -665,7 +750,7 @@ function warmPrioritySectionLatencies(
           existing: customProxyLatencies,
           probe: (tag, timeout, healthUrl) =>
             TachyonShellMethods.getClashApiProxyLatency(
-              tag,
+              normalizeClashProbeTag(tag),
               timeout,
               healthUrl,
             ),
@@ -743,6 +828,7 @@ async function fetchDashboardSectionsOnce(mountId: number) {
     });
 
     warmPrioritySectionLatencies(data, mountId);
+    void refreshActiveTempOverrides(mountId);
 
     return true;
   } catch (error) {
@@ -1254,7 +1340,19 @@ function stopActionStateWatcher() {
 async function connectToClashSockets(dataUpdatesId: number) {
   const mountId = dashboardMountId;
 
-  if (!canUseDirectClashApi()) {
+  const useDirectClashWs = canUseDirectClashApi();
+  const panelTrafficWsUrl =
+    typeof getCorePanelWsUrl === 'function' ? getCorePanelWsUrl('traffic') : '';
+  const panelConnectionsWsUrl =
+    typeof getCorePanelWsUrl === 'function'
+      ? getCorePanelWsUrl('connections')
+      : '';
+  if (
+    !useDirectClashWs &&
+    (typeof WebSocket === 'undefined' ||
+      !panelTrafficWsUrl ||
+      !panelConnectionsWsUrl)
+  ) {
     directSocketsFailed = true;
     logger.info(
       '[DASHBOARD]',
@@ -1277,7 +1375,9 @@ async function connectToClashSockets(dataUpdatesId: number) {
   unsubscribeClashSockets();
 
   trackClashSocketSubscription(
-    `${getClashWsUrl()}/traffic?token=${clashApiSecret}`,
+    useDirectClashWs
+      ? `${getClashWsUrl()}/traffic?token=${clashApiSecret}`
+      : panelTrafficWsUrl,
     (msg) => {
       if (
         dataUpdatesId !== dashboardDataUpdatesId ||
@@ -1325,7 +1425,9 @@ async function connectToClashSockets(dataUpdatesId: number) {
   }
 
   trackClashSocketSubscription(
-    `${getClashWsUrl()}/connections?token=${clashApiSecret}`,
+    useDirectClashWs
+      ? `${getClashWsUrl()}/connections?token=${clashApiSecret}`
+      : panelConnectionsWsUrl,
     (msg) => {
       if (
         dataUpdatesId !== dashboardDataUpdatesId ||
@@ -1628,6 +1730,13 @@ async function handleChooseOutbound(
         formatGroupSwitchError(!resAny.success ? resAny : dataAny),
         'error',
       );
+    } else if (isTempOverridesSupported()) {
+      activeTempOverrides = activeTempOverrides.filter(
+        (item) =>
+          item.section_id !== sectionName &&
+          `sel-${item.section_id}` !== selector &&
+          item.section_id !== selector,
+      );
     }
     await fetchDashboardSections({ force: true });
     void exitCountryController.fetchExitCountry({ refresh: true, node: tag });
@@ -1636,6 +1745,114 @@ async function handleChooseOutbound(
   } finally {
     setSelectorSwitching(sectionName);
   }
+}
+
+async function handleClearTempOverride(sectionId: string) {
+  if (!isTempOverridesSupported()) {
+    return;
+  }
+  try {
+    const res = await clearTempOverride(sectionId);
+    if (!res.ok) {
+      showToast(res.error || _('Failed to revert temporary override'), 'error');
+      return;
+    }
+    activeTempOverrides = activeTempOverrides.filter(
+      (item) => item.section_id !== sectionId,
+    );
+    showToast(_('Temporary routing override reverted'), 'success');
+    await fetchDashboardSections({ force: true });
+    void renderSectionsWidget(true);
+  } catch (err: any) {
+    showToast(
+      err?.message || _('Failed to revert temporary override'),
+      'error',
+    );
+  }
+}
+
+function openTempOverrideModal(
+  sectionName: string,
+  _selector: string,
+  tag: string,
+  displayName: string,
+) {
+  if (!isTempOverridesSupported()) {
+    return;
+  }
+  const isRu = isRussianLanguage();
+  const presetBtns = TEMP_OVERRIDE_PRESETS.map((preset) =>
+    E(
+      'button',
+      {
+        type: 'button',
+        class: 'btn cbi-button-action',
+        style: 'min-width: 78px;',
+        click: async () => {
+          ui.hideModal();
+          setSelectorSwitching(sectionName, tag);
+          try {
+            const res = await setTempOverride(
+              sectionName,
+              tag,
+              preset.secs,
+              'ui',
+            );
+            if (!res.ok) {
+              showToast(
+                res.error || _('Failed to set temporary override'),
+                'error',
+              );
+              return;
+            }
+            if (res.override) {
+              activeTempOverrides = [
+                ...activeTempOverrides.filter(
+                  (item) => item.section_id !== sectionName,
+                ),
+                res.override,
+              ];
+            }
+            showToast(
+              _('Temporary switch applied with automatic revert'),
+              'success',
+            );
+            await fetchDashboardSections({ force: true });
+            void renderSectionsWidget(true);
+          } finally {
+            setSelectorSwitching(sectionName);
+          }
+        },
+      },
+      isRu ? preset.labelRu : preset.labelEn,
+    ),
+  );
+
+  ui.showModal(_('Temporary switch duration'), [
+    E(
+      'p',
+      { style: 'margin: 0 0 12px 0; color: var(--text2);' },
+      `${displayName || tag} — ${_('Select how long this node stays active before automatically returning to your previous or Priority selection.')}`,
+    ),
+    E(
+      'div',
+      {
+        style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px;',
+      },
+      presetBtns,
+    ),
+    E('div', { class: 'right' }, [
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button-neutral',
+          click: () => ui.hideModal(),
+        },
+        _('Close'),
+      ),
+    ]),
+  ]);
 }
 
 type DashboardSectionItem = StoreType['sectionsWidget']['data'][number];
@@ -2033,8 +2250,9 @@ export async function handleTestLatency(
   try {
     if (latencyType === 'proxy') {
       const parsedTag = tag.startsWith('[') ? JSON.parse(tag)[0] : tag;
+      const probeTag = normalizeClashProbeTag(parsedTag);
       const response = await TachyonShellMethods.getClashApiProxyLatency(
-        parsedTag,
+        probeTag,
         timeout,
       );
       let measuredDelay = -1;
@@ -2051,6 +2269,9 @@ export async function handleTestLatency(
         }
       }
       customProxyLatencies.set(tag, measuredDelay);
+      if (probeTag && probeTag !== tag) {
+        customProxyLatencies.set(probeTag, measuredDelay);
+      }
       capMapSize(customProxyLatencies);
       setLatencyFetching(sectionName, false);
       completed = true;
@@ -2176,31 +2397,35 @@ async function handleTestSingleOutbound(
   singleTestingOutboundCodes[outboundCode] = true;
   void renderSectionsWidget();
 
+  const probeTag = normalizeClashProbeTag(outboundCode);
   try {
     const response = await TachyonShellMethods.getClashApiProxyLatency(
-      outboundCode,
+      probeTag,
       '2000',
     );
+    let measured = -1;
     if (response.success && response.data) {
       const delay = (response.data as any)?.delay;
       if (typeof delay === 'number' && delay > 0) {
-        customProxyLatencies.set(outboundCode, delay);
+        measured = delay;
       } else {
         const groupDelays = Object.values(response.data || {}).filter(
           (v): v is number => typeof v === 'number' && v > 0,
         );
-        customProxyLatencies.set(
-          outboundCode,
-          groupDelays.length > 0 ? Math.min(...groupDelays) : -1,
-        );
+        measured = groupDelays.length > 0 ? Math.min(...groupDelays) : -1;
       }
-    } else {
-      customProxyLatencies.set(outboundCode, -1);
+    }
+    customProxyLatencies.set(outboundCode, measured);
+    if (probeTag && probeTag !== outboundCode) {
+      customProxyLatencies.set(probeTag, measured);
     }
     capMapSize(customProxyLatencies);
   } catch (error) {
     logger.warn('[DASHBOARD]', 'Failed single proxy latency test', error);
     customProxyLatencies.set(outboundCode, -1);
+    if (probeTag && probeTag !== outboundCode) {
+      customProxyLatencies.set(probeTag, -1);
+    }
   } finally {
     delete singleTestingOutboundCodes[outboundCode];
     void renderSectionsWidget();
@@ -2291,14 +2516,263 @@ async function handleTestAllSections() {
   }
 }
 
-function handleCopyOutbound(outbound: Tachyon.Outbound) {
-  const link = outbound.link;
+async function handleCopyOutbound(outbound: Tachyon.Outbound) {
+  let link = '';
+  if (outbound.code) {
+    try {
+      const liveRes = await fetchCoreProxyLink(outbound.code);
+      if (liveRes.success && liveRes.data) {
+        link = String(liveRes.data.link || liveRes.data.uri || '').trim();
+      }
+    } catch {
+      // fall back to static link below
+    }
+  }
+  if (!link) {
+    link = outbound.link || '';
+  }
 
   if (link && isCopyableProxyLink(link)) {
     copyToClipboard(link);
     return;
   }
   showToast(_('Proxy link is unavailable'), 'error');
+}
+
+type LiveClashModeCache = {
+  mode: string;
+  modeList: string[];
+  profilesOverview: RoutingProfilesOverview | null;
+  loaded: boolean;
+  fetching: boolean;
+  switching: boolean;
+};
+
+const liveClashModeCache: LiveClashModeCache = {
+  mode: 'rule',
+  modeList: ['rule', 'global', 'direct'],
+  profilesOverview: null,
+  loaded: false,
+  fetching: false,
+  switching: false,
+};
+
+async function refreshLiveClashMode() {
+  if (liveClashModeCache.fetching) return;
+  liveClashModeCache.fetching = true;
+  try {
+    const [res, profRes] = await Promise.all([
+      fetchClashConfigs(),
+      fetchRoutingProfiles().catch(() => ({
+        success: false as const,
+        data: undefined,
+      })),
+    ]);
+    if (profRes.success && profRes.data) {
+      liveClashModeCache.profilesOverview = profRes.data;
+    }
+    if (res.success && res.data) {
+      const d = res.data;
+      if (typeof d.mode === 'string' && d.mode.trim()) {
+        liveClashModeCache.mode = d.mode.trim();
+      }
+      const rawList = Array.isArray(d['mode-list'])
+        ? d['mode-list']
+        : Array.isArray(d.mode_list)
+          ? d.mode_list
+          : Array.isArray(d.modes)
+            ? d.modes
+            : null;
+      if (rawList && rawList.length > 0) {
+        const clean = rawList
+          .map((m) => String(m || '').trim())
+          .filter(Boolean);
+        if (clean.length > 0) {
+          liveClashModeCache.modeList = clean;
+        }
+      }
+      if (
+        liveClashModeCache.mode &&
+        !liveClashModeCache.modeList.includes(liveClashModeCache.mode)
+      ) {
+        liveClashModeCache.modeList = [
+          ...liveClashModeCache.modeList,
+          liveClashModeCache.mode,
+        ];
+      }
+      liveClashModeCache.loaded = true;
+      void renderSystemServicesWidget();
+    }
+  } catch {
+    // ignore background fetch failures
+  } finally {
+    liveClashModeCache.fetching = false;
+  }
+}
+
+function renderLiveClashModeControl(isTachyonRunning: boolean): HTMLElement {
+  if (
+    isTachyonRunning &&
+    !liveClashModeCache.loaded &&
+    !liveClashModeCache.fetching
+  ) {
+    void refreshLiveClashMode();
+  }
+  const overview = liveClashModeCache.profilesOverview;
+  const customProfiles = (overview?.profiles || []).filter((p) => p.enabled);
+  if (customProfiles.length > 0 && overview) {
+    const isAuto = overview.mode !== 'manual';
+    const currentValue = isAuto ? 'auto' : overview.active_profile || 'rule';
+    const autoTitle = `${tr('Авто', 'Auto')} (${formatProfileLabel(overview, true)}${overview.reason ? ` · ${overview.reason}` : ''})`;
+    const options: Array<{ value: string; label: string }> = [
+      { value: 'auto', label: autoTitle },
+      { value: 'rule', label: tr('Основной (вручную)', 'Primary (manual)') },
+      ...customProfiles.map((p) => ({
+        value: p.id,
+        label: p.name || p.id,
+      })),
+    ];
+    return E(
+      'select',
+      {
+        class: 'cbi-input-select tachyon-clash-mode-select',
+        disabled:
+          !isTachyonRunning || liveClashModeCache.switching ? true : undefined,
+        title: overview.reason
+          ? `${tr('Сценарий маршрутизации', 'Routing Profile')}: ${overview.reason}`
+          : tr(
+              'Переключение сценария маршрутизации в 1 клик',
+              'One-click routing profile switcher',
+            ),
+        change: async (ev: Event) => {
+          const el = ev.currentTarget as HTMLSelectElement | null;
+          const nextProfile = el?.value?.trim();
+          if (!nextProfile || liveClashModeCache.switching) return;
+          liveClashModeCache.switching = true;
+          if (el) el.disabled = true;
+          try {
+            const res = await activateRoutingProfile(nextProfile);
+            if (!res.success) {
+              showToast(
+                res.error ||
+                  tr(
+                    'Не удалось переключить сценарий',
+                    'Failed to switch routing profile',
+                  ),
+                'error',
+              );
+            } else if (res.data) {
+              liveClashModeCache.profilesOverview = res.data;
+              liveClashModeCache.mode = res.data.active_profile || 'rule';
+              liveClashModeCache.loaded = true;
+              const chosenLabel =
+                nextProfile === 'auto'
+                  ? formatProfileLabel(res.data, true)
+                  : options.find((o) => o.value === nextProfile)?.label ||
+                    nextProfile;
+              showToast(
+                tr(
+                  `Сценарий переключён: «${chosenLabel}»`,
+                  `Switched routing profile: "${chosenLabel}"`,
+                ),
+                'success',
+              );
+            }
+          } catch (err: any) {
+            showToast(
+              err?.message ||
+                tr(
+                  'Не удалось переключить сценарий',
+                  'Failed to switch routing profile',
+                ),
+              'error',
+            );
+          } finally {
+            liveClashModeCache.switching = false;
+            void renderSystemServicesWidget();
+          }
+        },
+      } as any,
+      options.map((opt) =>
+        E(
+          'option',
+          {
+            value: opt.value,
+            selected: opt.value === currentValue ? true : undefined,
+          },
+          opt.label,
+        ),
+      ),
+    );
+  }
+  const modes = liveClashModeCache.modeList.length
+    ? liveClashModeCache.modeList
+    : ['rule', 'global', 'direct'];
+  const currentMode = liveClashModeCache.mode || modes[0] || 'rule';
+  return E(
+    'select',
+    {
+      class: 'cbi-input-select tachyon-clash-mode-select',
+      disabled:
+        !isTachyonRunning || liveClashModeCache.switching ? true : undefined,
+      title: tr(
+        'Мгновенное переключение clash_mode через PATCH /configs без перезапуска ядра',
+        'Instant clash_mode switch via PATCH /configs without restarting the core',
+      ),
+      change: async (ev: Event) => {
+        const el = ev.currentTarget as HTMLSelectElement | null;
+        const nextMode = el?.value?.trim();
+        if (!nextMode || liveClashModeCache.switching) return;
+        liveClashModeCache.switching = true;
+        if (el) el.disabled = true;
+        try {
+          const res = await patchClashMode(nextMode);
+          if (res.success) {
+            liveClashModeCache.mode = nextMode;
+            liveClashModeCache.loaded = true;
+            showToast(
+              tr(
+                `Режим ядра переключён на «${nextMode}» без перезапуска`,
+                `Switched core mode to "${nextMode}" without restart`,
+              ),
+              'success',
+            );
+          } else {
+            showToast(
+              res.error ||
+                tr(
+                  'Не удалось переключить режим ядра',
+                  'Failed to switch core mode',
+                ),
+              'error',
+            );
+          }
+        } catch (err: any) {
+          showToast(
+            err?.message ||
+              tr(
+                'Не удалось переключить режим ядра',
+                'Failed to switch core mode',
+              ),
+            'error',
+          );
+        } finally {
+          liveClashModeCache.switching = false;
+          void renderSystemServicesWidget();
+        }
+      },
+    } as any,
+    modes.map((m) =>
+      E(
+        'option',
+        {
+          value: m,
+          selected: m === currentMode ? true : undefined,
+        },
+        m,
+      ),
+    ),
+  );
 }
 
 function formatUrlTestModalValue(value: unknown) {
@@ -2542,7 +3016,68 @@ function formatCountdownSeconds(sec: number) {
   return `↻ ${clamped}s`;
 }
 
-function renderLiveCheckField(intervalRaw?: string, updatedAtSec?: number) {
+export interface ModalLiveCheckSchedule {
+  mode: 'active-only' | 'full-pool';
+  timerIntervalRaw: string;
+  timerIntervalSec: number;
+  fullIntervalRaw?: string;
+  fullIntervalSec: number | null;
+}
+
+export function resolveModalActiveMember<
+  T extends Tachyon.UrlTestMember,
+>(info: { selectedCode?: string; outbounds?: T[] }): T | undefined {
+  const members = info.outbounds || [];
+  if (info.selectedCode) {
+    const byCode = members.find((member) => member.code === info.selectedCode);
+    if (byCode) return byCode;
+  }
+  return members.find((member) => member.selected);
+}
+
+export function resolveModalLiveCheckSchedule(options: {
+  activeCheckInterval?: string;
+  fullInterval?: string;
+  hasActiveTarget: boolean;
+}): ModalLiveCheckSchedule {
+  const activeRaw = `${options.activeCheckInterval || ''}`.trim();
+  const fullRaw = `${options.fullInterval || ''}`.trim();
+  const activeSec = activeRaw ? parseIntervalToSeconds(activeRaw, 0) : 0;
+  const fullSec = fullRaw ? parseIntervalToSeconds(fullRaw, 0) : 0;
+
+  if (
+    activeSec > 0 &&
+    options.hasActiveTarget &&
+    (!fullSec || activeSec !== fullSec)
+  ) {
+    return {
+      mode: 'active-only',
+      timerIntervalRaw: activeRaw,
+      timerIntervalSec: activeSec,
+      fullIntervalRaw: fullSec > 0 ? fullRaw : undefined,
+      fullIntervalSec: fullSec > 0 ? fullSec : null,
+    };
+  }
+
+  const fallbackRaw = activeRaw || fullRaw || '3m';
+  const fallbackSec = parseIntervalToSeconds(fallbackRaw, 180);
+  return {
+    mode: 'full-pool',
+    timerIntervalRaw: fallbackRaw,
+    timerIntervalSec: fallbackSec,
+    fullIntervalRaw: fullSec > 0 ? fullRaw : fallbackRaw,
+    fullIntervalSec: fullSec > 0 ? fullSec : fallbackSec,
+  };
+}
+
+function renderLiveCheckField(
+  intervalRaw?: string,
+  updatedAtSec?: number,
+  options?: {
+    activeOnly?: boolean;
+    fullIntervalRaw?: string;
+  },
+) {
   const labelText = `${intervalRaw || '3m'}`.trim() || '3m';
   const intervalSec = parseIntervalToSeconds(labelText, 180);
   const nowSec = Math.floor(Date.now() / 1000);
@@ -2551,12 +3086,21 @@ function renderLiveCheckField(intervalRaw?: string, updatedAtSec?: number) {
       ? (nowSec - updatedAtSec) % intervalSec
       : 0;
   const remaining = Math.max(1, intervalSec - elapsed);
+  const fullText = `${options?.fullIntervalRaw || ''}`.trim();
+  const scopeLabel = options?.activeOnly
+    ? fullText
+      ? tr(
+          `активный узел; полный пул каждые ${fullText}`,
+          `active node; full pool every ${fullText}`,
+        )
+      : tr('активный узел', 'active node')
+    : tr('весь пул', 'full pool');
 
   return E(
     'div',
     { class: 'tachyon_dashboard-page__urltest-details__live-check' },
     [
-      E('span', {}, `${_('Every')} ${labelText}`),
+      E('span', {}, `${_('Every')} ${labelText} (${scopeLabel})`),
       E(
         'span',
         {
@@ -3061,7 +3605,7 @@ function renderCommonDetailsModal(
                             {
                               type: 'button',
                               class:
-                                'btn cbi-button cbi-button-action tachyon_dashboard-page__urltest-details__select-btn',
+                                'btn cbi-button tachyon_dashboard-page__urltest-details__select-btn',
                               click: async (event: MouseEvent) => {
                                 event.preventDefault();
                                 const btn =
@@ -3293,6 +3837,11 @@ function renderUrlTestInfoModal(
     return E('div', {}, _('URLTest details are unavailable'));
   }
 
+  const liveSchedule = resolveModalLiveCheckSchedule({
+    activeCheckInterval: info.activeCheckInterval,
+    fullInterval: info.interval,
+    hasActiveTarget: Boolean(resolveModalActiveMember(info)),
+  });
   const effectiveUrls = normalizeDetailsUrlList(info.url, info.urls);
   const fields: Array<{
     label: string;
@@ -3321,10 +3870,15 @@ function renderUrlTestInfoModal(
     {
       label: _('Live check'),
       children: [
-        renderLiveCheckField(
-          info.activeCheckInterval || info.interval,
-          info.updatedAt,
-        ),
+        renderLiveCheckField(liveSchedule.timerIntervalRaw, info.updatedAt, {
+          activeOnly: liveSchedule.mode === 'active-only',
+          fullIntervalRaw:
+            liveSchedule.mode === 'active-only' &&
+            liveSchedule.fullIntervalSec &&
+            liveSchedule.fullIntervalSec > liveSchedule.timerIntervalSec
+              ? liveSchedule.fullIntervalRaw
+              : undefined,
+        }),
       ],
     },
     { label: _('Interval'), value: info.interval },
@@ -3499,7 +4053,7 @@ async function probeModalMultiUrlLatencies(
           const current = fallbackTasks[fIdx++];
           try {
             const res = await TachyonShellMethods.getClashApiProxyLatency(
-              current.tag,
+              normalizeClashProbeTag(current.tag),
               '2500',
               current.url,
             );
@@ -3540,7 +4094,7 @@ async function probeModalMultiUrlLatencies(
       const current = tasks[idx++];
       try {
         const res = await TachyonShellMethods.getClashApiProxyLatency(
-          current.tag,
+          normalizeClashProbeTag(current.tag),
           '2500',
           current.url,
         );
@@ -3669,7 +4223,89 @@ function syncUrlTestMembersWithLatencies(
   });
 }
 
-function handleShowUrlTestInfo(
+async function runModalScheduledLiveProbe(options: {
+  info: {
+    code?: string;
+    selectedCode?: string;
+    activeCheckInterval?: string;
+    interval?: string;
+    multiUrlStrategy?: string;
+    outbounds: Tachyon.UrlTestMember[];
+  };
+  probeUrls: string[];
+  groupTag?: string;
+  lastFullProbeAtMs: number;
+  isConnected: () => boolean;
+  onFullProbeStarted: (startedAtMs: number) => void;
+  onApplyPerUrlMap: (
+    perUrlMap: Map<string, Record<string, number>>,
+    urls: string[],
+  ) => void;
+}): Promise<void> {
+  const { info, probeUrls, groupTag, isConnected } = options;
+  if (probeUrls.length === 0 || !isConnected()) return;
+
+  const activeMember = resolveModalActiveMember(info);
+  const schedule = resolveModalLiveCheckSchedule({
+    activeCheckInterval: info.activeCheckInterval,
+    fullInterval: info.interval,
+    hasActiveTarget: Boolean(activeMember),
+  });
+
+  const nowMs = Date.now();
+  const shouldRunFullRefresh =
+    schedule.mode === 'full-pool' ||
+    (schedule.fullIntervalSec !== null &&
+      schedule.fullIntervalSec > schedule.timerIntervalSec &&
+      nowMs - options.lastFullProbeAtMs >= schedule.fullIntervalSec * 1000);
+
+  if (shouldRunFullRefresh || !activeMember) {
+    options.onFullProbeStarted(nowMs);
+    const perUrlMap = await probeModalMultiUrlLatencies(
+      info.outbounds || [],
+      probeUrls,
+      groupTag,
+      groupTag
+        ? (partial) => options.onApplyPerUrlMap(partial, probeUrls)
+        : undefined,
+    );
+    options.onApplyPerUrlMap(perUrlMap, probeUrls);
+    return;
+  }
+
+  // Probe only the active node during live-check ticks; fall back to a full-pool
+  // probe only if the active node fails or reports dead.
+  const activeMap = await probeModalMultiUrlLatencies(
+    [activeMember],
+    probeUrls,
+  );
+  if (!isConnected()) return;
+  options.onApplyPerUrlMap(activeMap, probeUrls);
+
+  const activeDelays = activeMap.get(activeMember.code);
+  const activeLatency = activeDelays
+    ? computeMultiUrlSummaryLatency(
+        activeDelays,
+        probeUrls,
+        info.multiUrlStrategy,
+        -1,
+      )
+    : -1;
+  if (activeMap.size === 0 || activeLatency <= 0) {
+    options.onFullProbeStarted(Date.now());
+    const fullMap = await probeModalMultiUrlLatencies(
+      info.outbounds || [],
+      probeUrls,
+      groupTag,
+      groupTag
+        ? (partial) => options.onApplyPerUrlMap(partial, probeUrls)
+        : undefined,
+    );
+    options.onApplyPerUrlMap(fullMap, probeUrls);
+  }
+}
+
+export function handleShowUrlTestInfo(
   section: Tachyon.OutboundGroup,
   outbound: Tachyon.Outbound,
 ) {
@@ -3733,11 +4369,13 @@ function handleShowUrlTestInfo(
     repaintModal();
   };
 
-  const runLiveMultiUrlProbe = async () => {
+  let lastFullProbeAtMs = Date.now();
+  const runFullPoolProbe = async () => {
     const urls = normalizeDetailsUrlList(info.url, info.urls);
     const probeUrls =
       urls.length > 0 ? urls : ['https://www.gstatic.com/generate_204'];
     if (!body.isConnected) return;
+    lastFullProbeAtMs = Date.now();
     const perUrlMap = await probeModalMultiUrlLatencies(
       info.outbounds || [],
       probeUrls,
@@ -3783,7 +4421,7 @@ function handleShowUrlTestInfo(
           (m) => !m.latency || m.latency === 0,
         );
         if (hasMissingUrlDelays || hasMissingLatencies) {
-          void runLiveMultiUrlProbe();
+          void runFullPoolProbe();
         }
       });
   } else {
@@ -3792,15 +4430,32 @@ function handleShowUrlTestInfo(
       (m) => !m.latency || m.latency === 0,
     );
     if (urls.length > 1 || hasMissingLatencies) {
-      void runLiveMultiUrlProbe();
+      void runFullPoolProbe();
     }
   }
 
-  attachModalLiveCheckTimer(
-    body,
-    info.activeCheckInterval || info.interval,
-    runLiveMultiUrlProbe,
-  );
+  const liveSchedule = resolveModalLiveCheckSchedule({
+    activeCheckInterval: info.activeCheckInterval,
+    fullInterval: info.interval,
+    hasActiveTarget: Boolean(resolveModalActiveMember(info)),
+  });
+
+  attachModalLiveCheckTimer(body, liveSchedule.timerIntervalRaw, async () => {
+    const urls = normalizeDetailsUrlList(info.url, info.urls);
+    const probeUrls =
+      urls.length > 0 ? urls : ['https://www.gstatic.com/generate_204'];
+    await runModalScheduledLiveProbe({
+      info,
+      probeUrls,
+      groupTag: info.code,
+      lastFullProbeAtMs,
+      isConnected: () => body.isConnected,
+      onFullProbeStarted: (startedAtMs) => {
+        lastFullProbeAtMs = startedAtMs;
+      },
+      onApplyPerUrlMap: applyPerUrlMapToInfo,
+    });
+  });
 }
 
 function renderPrioritySelectedValue(info: Tachyon.PriorityInfo) {
@@ -3964,6 +4619,10 @@ function renderPriorityInfoModal(
     return E('div', {}, _('Priority details are unavailable'));
   }
 
+  const liveSchedule = resolveModalLiveCheckSchedule({
+    activeCheckInterval: info.activeCheckInterval,
+    hasActiveTarget: Boolean(resolveModalActiveMember(info)),
+  });
   const effectiveUrls = normalizeDetailsUrlList(
     info.healthUrl,
     info.healthUrls,
@@ -3992,7 +4651,9 @@ function renderPriorityInfoModal(
     {
       label: _('Live check'),
       children: [
-        renderLiveCheckField(info.activeCheckInterval, info.updatedAt),
+        renderLiveCheckField(liveSchedule.timerIntervalRaw, info.updatedAt, {
+          activeOnly: liveSchedule.mode === 'active-only',
+        }),
       ],
     },
     {
@@ -4036,7 +4697,7 @@ function renderPriorityInfoModal(
   );
 }
 
-function handleShowPriorityInfo(
+export function handleShowPriorityInfo(
   section: Tachyon.OutboundGroup,
   outbound: Tachyon.Outbound,
 ) {
@@ -4098,7 +4759,11 @@ function handleShowPriorityInfo(
     healthUrl: info.healthUrl,
     existing: customProxyLatencies,
     probe: (tag, timeout, healthUrl) =>
-      TachyonShellMethods.getClashApiProxyLatency(tag, timeout, healthUrl),
+      TachyonShellMethods.getClashApiProxyLatency(
+        normalizeClashProbeTag(tag),
+        timeout,
+        healthUrl,
+      ),
     // The core says what failed: the dial, the tls handshake, the status the
     // server answered with. "An error occurred in the delay test" on its own
     // leaves the user with nothing to act on.
@@ -4123,13 +4788,10 @@ function handleShowPriorityInfo(
     repaintModal();
   });
 
-  attachModalLiveCheckTimer(body, info.activeCheckInterval, async () => {
-    const urls = normalizeDetailsUrlList(info.healthUrl, info.healthUrls);
-    if (urls.length === 0 || !body.isConnected) return;
-    const perUrlMap = await probeModalMultiUrlLatencies(
-      info.outbounds || [],
-      urls,
-    );
+  const applyPriorityPerUrlMapToInfo = (
+    perUrlMap: Map<string, Record<string, number>>,
+    urls: string[],
+  ) => {
     if (!body.isConnected || perUrlMap.size === 0) return;
     info.updatedAt = Math.floor(Date.now() / 1000);
     info.outbounds = (info.outbounds || []).map((member) => {
@@ -4153,6 +4815,27 @@ function handleShowPriorityInfo(
     });
     capMapSize(customProxyLatencies);
     repaintModal();
+  };
+
+  let lastFullProbeAtMs = Date.now();
+  const liveSchedule = resolveModalLiveCheckSchedule({
+    activeCheckInterval: info.activeCheckInterval,
+    hasActiveTarget: Boolean(resolveModalActiveMember(info)),
+  });
+
+  attachModalLiveCheckTimer(body, liveSchedule.timerIntervalRaw, async () => {
+    const urls = normalizeDetailsUrlList(info.healthUrl, info.healthUrls);
+    if (urls.length === 0 || !body.isConnected) return;
+    await runModalScheduledLiveProbe({
+      info,
+      probeUrls: urls,
+      lastFullProbeAtMs,
+      isConnected: () => body.isConnected,
+      onFullProbeStarted: (startedAtMs) => {
+        lastFullProbeAtMs = startedAtMs;
+      },
+      onApplyPerUrlMap: applyPriorityPerUrlMapToInfo,
+    });
   });
 }
 
@@ -4289,7 +4972,6 @@ const CONNECTION_LATENCY_ACTIONS = new Set([
   'snell',
   'mieru',
   'naive',
-  'sudoku',
   'masque',
   'openvpn',
   'openconnect',
@@ -4317,18 +4999,26 @@ function getActiveLatencyButtonLabel(
 
 export function canTestSectionLatency(section: Tachyon.OutboundGroup): boolean {
   if (isServiceGroup(section)) {
-    return false;
+    return section.latencyTestCode === 'direct';
   }
   if (section.withTagSelect) {
     return true;
   }
   return (section.outbounds || []).some(
-    (o) => !isNonTestableOutboundType(o.type),
+    (o) => !isNonTestableOutboundType(o.type) || isDirectHealthCheckOutbound(o),
   );
 }
 
 function triggerSectionLatencyTest(section: Tachyon.OutboundGroup) {
   if (isServiceGroup(section)) {
+    if (section.latencyTestCode === 'direct') {
+      void handleTestLatency(
+        'proxy',
+        section.sectionName,
+        section.outbounds?.[0]?.code || 'direct',
+        section.latencyTestTimeout,
+      );
+    }
     return;
   }
   if (section.withTagSelect) {
@@ -4354,7 +5044,7 @@ function triggerSectionLatencyTest(section: Tachyon.OutboundGroup) {
     return;
   }
   const testable = (section.outbounds || []).filter(
-    (o) => !isNonTestableOutboundType(o.type),
+    (o) => !isNonTestableOutboundType(o.type) || isDirectHealthCheckOutbound(o),
   );
   if (testable.length) {
     void handleTestLatency(
@@ -4527,13 +5217,22 @@ function getSectionsWithCustomLatencies(): Tachyon.OutboundGroup[] {
     const skipSectionLatency = isServiceGroup(section);
     const sortMode = section.dashboardSettings?.sortMode || 'latency';
     const mappedOutbounds = section.outbounds.map((outbound) => {
-      if (skipSectionLatency || isNonTestableOutboundType(outbound.type)) {
+      const isDirectProbe = isDirectHealthCheckOutbound(outbound);
+      if (
+        (skipSectionLatency || isNonTestableOutboundType(outbound.type)) &&
+        !isDirectProbe
+      ) {
         return {
           ...outbound,
           latency: 0,
         };
       }
-      const customLatency = customProxyLatencies.get(outbound.code);
+      const probeTag = normalizeClashProbeTag(outbound.code);
+      const customLatency =
+        customProxyLatencies.get(outbound.code) ??
+        (probeTag !== outbound.code
+          ? customProxyLatencies.get(probeTag)
+          : undefined);
       let latency = customLatency == null ? outbound.latency : customLatency;
 
       const urlTestInfo = outbound.urlTestInfo
@@ -4602,6 +5301,9 @@ function getSectionsWithCustomLatencies(): Tachyon.OutboundGroup[] {
       return {
         ...outbound,
         latency,
+        ...(isDirectProbe && customLatency !== undefined
+          ? { runtimeAvailable: customLatency > 0 }
+          : {}),
         urlTestInfo,
         priorityInfo,
       };
@@ -4885,6 +5587,17 @@ export function renderSectionInspectorModalContent(
             onRefreshNodeExitCountry: (nodeCode) => {
               void nodeExitCountryController.refreshNode(nodeCode);
             },
+            activeTempOverride: findActiveTempOverrideForSection(section),
+            onSetTempOverride: isTempOverridesSupported()
+              ? (secName, selector, tag, displayName) => {
+                  openTempOverrideModal(secName, selector, tag, displayName);
+                }
+              : undefined,
+            onClearTempOverride: isTempOverridesSupported()
+              ? (secId) => {
+                  void handleClearTempOverride(secId);
+                }
+              : undefined,
             sectionStats: getSectionConnectionStats(
               section.sectionName || 'main',
               proxySectionCount || 1,
@@ -5252,6 +5965,17 @@ export function renderSectionAccordionBody(
             onRefreshNodeExitCountry: (nodeCode) => {
               void nodeExitCountryController.refreshNode(nodeCode);
             },
+            activeTempOverride: findActiveTempOverrideForSection(section),
+            onSetTempOverride: isTempOverridesSupported()
+              ? (secName, selector, tag, displayName) => {
+                  openTempOverrideModal(secName, selector, tag, displayName);
+                }
+              : undefined,
+            onClearTempOverride: isTempOverridesSupported()
+              ? (secId) => {
+                  void handleClearTempOverride(secId);
+                }
+              : undefined,
             sectionStats: getSectionConnectionStats(
               section.sectionName || 'main',
               proxySectionCount || 1,
@@ -5318,7 +6042,7 @@ async function handleMovePolicySectionsAbove(
   movingPolicySections = true;
   void renderSectionsWidget(true);
   try {
-    await applyPolicySectionPriorityMoves(moves, {
+    await confirmAndApplyPolicySectionPriorityMoves(moves, {
       onSuccess: async () => {
         await fetchDashboardSections({ force: true });
       },
@@ -5469,6 +6193,12 @@ async function renderSectionsWidget(forceImmediate = false) {
     },
     onMovePolicySectionsAbove: handleMovePolicySectionsAbove,
     isMovingPolicySections: movingPolicySections,
+    tempOverrides: isTempOverridesSupported() ? activeTempOverrides : [],
+    onClearTempOverride: isTempOverridesSupported()
+      ? (secId) => {
+          void handleClearTempOverride(secId);
+        }
+      : undefined,
   });
 
   if (existingModal && selectedDashboardSectionCode) {
@@ -5568,8 +6298,16 @@ async function fetchConnections() {
     cachedHostnames.size === 0 ||
     expandedSections.has('active_clients') ||
     hasEnabledInbounds;
+  const hasActiveWsTransport =
+    canUseDirectClashApi() ||
+    (typeof WebSocket !== 'undefined' &&
+      Boolean(
+        typeof getCorePanelWsUrl === 'function'
+          ? getCorePanelWsUrl('connections')
+          : '',
+      ));
   const needsFallbackPolling =
-    directSocketsFailed || !canUseDirectClashApi() || isLiteMode;
+    directSocketsFailed || !hasActiveWsTransport || isLiteMode;
   if (!needsFallbackPolling && !shouldFetchHostnames) {
     return;
   }
@@ -6100,36 +6838,50 @@ export async function renderSectionDashboardWidgets() {
 
   if (kpiContainer) {
     const isLiteMode = Boolean(store.get().servicesInfoWidget.data?.liteMode);
-    preserveScrollForPage(() => {
-      kpiContainer.replaceChildren(
-        ...renderKpiRow({
-          activeClients: currentConnections.length,
-          activeConnections:
-            store.get().systemInfoWidget.data?.connections ||
-            lastRawConnections.length ||
-            0,
-          activeSections: activeRoutes.length,
-          downloadTotal,
-          uploadTotal,
-          downSpeed,
-          upSpeed,
-          avgLatencyMs,
-          isLiteMode,
-          clientsHistory: kpiClientsHistory,
-          sectionsHistory: kpiSectionsHistory,
-          trafficHistory: kpiTrafficHistory,
-          latencyHistory: kpiLatencyHistory,
-        }),
-      );
-    }, kpiContainer);
+    const diagSysInfo = store.get().diagnosticsSystemInfo;
+    const activeProxyMode =
+      diagSysInfo?.inbound_mode || diagSysInfo?.proxy_mode || 'tproxy';
+    const kpiMetrics = {
+      activeClients: currentConnections.length,
+      activeConnections:
+        store.get().systemInfoWidget.data?.connections ||
+        lastRawConnections.length ||
+        0,
+      activeSections: activeRoutes.length,
+      downloadTotal,
+      uploadTotal,
+      downSpeed,
+      upSpeed,
+      avgLatencyMs,
+      isLiteMode,
+      proxyMode: activeProxyMode,
+      clientsHistory: kpiClientsHistory,
+      sectionsHistory: kpiSectionsHistory,
+      trafficHistory: kpiTrafficHistory,
+      latencyHistory: kpiLatencyHistory,
+    };
+    if (!patchKpiRow(kpiContainer, kpiMetrics)) {
+      preserveScrollForPage(() => {
+        kpiContainer.replaceChildren(...renderKpiRow(kpiMetrics));
+      }, kpiContainer);
+    }
   }
 
   if (chartContainer) {
-    preserveScrollForPage(() => {
-      chartContainer.replaceChildren(
-        renderTrafficChartCard(trafficChartHistory, downSpeed, upSpeed),
-      );
-    }, chartContainer);
+    if (
+      !patchTrafficChartCard(
+        chartContainer,
+        trafficChartHistory,
+        downSpeed,
+        upSpeed,
+      )
+    ) {
+      preserveScrollForPage(() => {
+        chartContainer.replaceChildren(
+          renderTrafficChartCard(trafficChartHistory, downSpeed, upSpeed),
+        );
+      }, chartContainer);
+    }
   }
 
   // Patch compact section row metrics in-place inside #dashboard-sections-grid
@@ -6547,6 +7299,32 @@ export async function renderSectionDashboardWidgets() {
   }, container);
 }
 
+export function formatDashboardTrafficModeLabel(sysData?: {
+  inbound_mode?: string;
+  proxy_mode?: string;
+  tun_stack?: string;
+  fakeip_enabled?: number;
+}): string {
+  const mode = String(sysData?.inbound_mode || sysData?.proxy_mode || 'tproxy')
+    .trim()
+    .toLowerCase();
+  const baseLabel =
+    mode === 'tun'
+      ? sysData?.tun_stack
+        ? `TUN (${String(sysData.tun_stack).trim().toLowerCase()})`
+        : 'TUN'
+      : mode === 'socks'
+        ? 'SOCKS/HTTP'
+        : mode === 'ebpf'
+          ? 'eBPF TC'
+          : mode === 'redirect'
+            ? 'Redirect'
+            : 'TProxy';
+  const fakeIpEnabled =
+    sysData?.fakeip_enabled == null ? true : Boolean(sysData.fakeip_enabled);
+  return fakeIpEnabled ? `${baseLabel} + Fake-IP` : baseLabel;
+}
+
 export async function renderSystemServicesWidget() {
   const container = document.getElementById('dashboard-widget-system-services');
   if (!container) return;
@@ -6603,8 +7381,12 @@ export async function renderSystemServicesWidget() {
       value: E(
         'span',
         { class: 'tachyon-mode-pill tachyon-mode-pill--active' },
-        'TProxy + Fake-IP',
+        formatDashboardTrafficModeLabel(store.get().diagnosticsSystemInfo),
       ),
+    },
+    {
+      key: tr('Режим ядра', 'Clash Mode'),
+      value: renderLiveClashModeControl(isTachyonRunning),
     },
     {
       key: tr('Эко-режим (Lite)', 'Tachyon Lite'),
@@ -6614,10 +7396,10 @@ export async function renderSystemServicesWidget() {
           type: 'button',
           class: isLiteMode
             ? 'tachyon-mode-pill tachyon-mode-pill--active'
-            : 'tachyon-stat-pill tachyon-stat-pill--conns',
+            : 'tachyon-mode-pill',
           style: isLiteMode
-            ? 'cursor: pointer; border: 1px solid rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.16); color: #10b981; font-weight: 600;'
-            : 'cursor: pointer; opacity: 0.85;',
+            ? 'cursor: pointer; border: 1px solid var(--success-border); background: var(--success-soft); color: var(--success); font-weight: 600;'
+            : 'cursor: pointer;',
           title: liteTooltip,
           click: async (event: MouseEvent) => {
             event.preventDefault();
@@ -6694,7 +7476,7 @@ export async function renderSystemServicesWidget() {
       key: tr('Всего соединений', 'Active Connections'),
       value: E(
         'span',
-        { class: 'tachyon-stat-pill tachyon-stat-pill--conns' },
+        { class: 'tachyon-stat-value' },
         String(connectionsCount),
       ),
     },
@@ -6702,7 +7484,7 @@ export async function renderSystemServicesWidget() {
       key: tr('Секции правил', 'Routing Sections'),
       value: E(
         'span',
-        { class: 'tachyon-stat-pill tachyon-stat-pill--conns' },
+        { class: 'tachyon-stat-value' },
         String(activeSectionsCount),
       ),
     },
@@ -6710,7 +7492,7 @@ export async function renderSystemServicesWidget() {
       key: tr('Активные клиенты', 'Active Clients'),
       value: E(
         'span',
-        { class: 'tachyon-stat-pill tachyon-stat-pill--conns' },
+        { class: 'tachyon-stat-value' },
         String(activeClientsCount),
       ),
     },
@@ -6742,9 +7524,9 @@ export async function renderSystemServicesWidget() {
       ((cpuTempC !== null && cpuTempC >= 70) ||
         (cpuLoadPct !== null && cpuLoadPct >= 75));
     const pillStyle = isHot
-      ? 'font-variant-numeric: tabular-nums; border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.12); color: #ef4444;'
+      ? 'font-variant-numeric: tabular-nums; border-color: var(--danger-border); background: var(--danger-soft); color: var(--danger);'
       : isWarm
-        ? 'font-variant-numeric: tabular-nums; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #f59e0b;'
+        ? 'font-variant-numeric: tabular-nums; border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn);'
         : 'font-variant-numeric: tabular-nums;';
     const cpuTitleParts: string[] = [];
     if (cpuLoadPct !== null) {
@@ -6760,7 +7542,7 @@ export async function renderSystemServicesWidget() {
       value: E(
         'span',
         {
-          class: 'tachyon-stat-pill tachyon-stat-pill--conns',
+          class: isHot || isWarm ? 'tachyon-stat-pill' : 'tachyon-stat-value',
           style: pillStyle,
           'data-cpu-telemetry': '1',
         } as any,
@@ -6787,11 +7569,11 @@ export async function renderSystemServicesWidget() {
     }
 
     const ipv6PillStyle = ipv6Snap.isWarning
-      ? 'border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #f59e0b;'
+      ? 'border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn);'
       : ipv6Snap.leakGuardActive ||
           ipv6Snap.effectiveState === 'full' ||
           ipv6Snap.effectiveState === 'tunnel_over_v4'
-        ? 'border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.12); color: #10b981;'
+        ? 'border-color: var(--success-border); background: var(--success-soft); color: var(--success);'
         : '';
 
     const tooltipParts = [
@@ -6827,7 +7609,7 @@ export async function renderSystemServicesWidget() {
     if (platformInfo?.is_entware) {
       const badge = formatPlatformBadge(platformInfo);
       const badgeStyle = badge.warning
-        ? 'border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #f59e0b;'
+        ? 'border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn);'
         : '';
       routingItems.push({
         key: tr('Среда', 'Environment'),
@@ -7728,21 +8510,134 @@ async function fetchTailscalePeers() {
   }
 }
 
-function peerRow(name: string, online: boolean) {
+const tailscalePingState = new Map<
+  string,
+  { text: string; isDirect?: boolean; pending?: boolean }
+>();
+
+function peerRow(peer: Tachyon.TailscalePeer, defaultEndpointTag?: string) {
+  const name = peer.name || peer.dns_name || peer.ips[0] || 'peer';
+  const ip = peer.ips?.[0] || '';
+  const epTag = peer.endpoint_tag || defaultEndpointTag || '';
+  const pingKey = `${epTag}:${ip || name}`;
+  const pingStatus = tailscalePingState.get(pingKey);
+  const transportLabel =
+    peer.active === true || peer.direct === true
+      ? 'Direct UDP'
+      : peer.derp || peer.relay || peer.active === false
+        ? `DERP${peer.derp || peer.relay ? ` (${peer.derp || peer.relay})` : ''}`
+        : '';
+
+  const valueChildren: (string | HTMLElement | SVGSVGElement)[] = [
+    peer.online ? renderCheckIcon(10) : renderXIcon(10),
+    peer.online ? tr('В сети', 'Online') : tr('Не в сети', 'Offline'),
+  ];
+  if (peer.online && transportLabel) {
+    valueChildren.push(
+      E(
+        'span',
+        {
+          style:
+            'font-size:11px;padding:1px 5px;border-radius:4px;background:var(--background-color-low,#f1f5f9);opacity:0.9;',
+        },
+        transportLabel,
+      ),
+    );
+  }
+  if (pingStatus?.text) {
+    valueChildren.push(
+      E(
+        'span',
+        {
+          style:
+            'font-size:11px;font-variant-numeric:tabular-nums;font-weight:600;',
+        },
+        pingStatus.text,
+      ),
+    );
+  }
+  if (peer.online && ip) {
+    valueChildren.push(
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+          style: 'padding:0 6px;font-size:11px;line-height:18px;height:20px;',
+          disabled: pingStatus?.pending ? true : undefined,
+          click: async (ev: MouseEvent) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            tailscalePingState.set(pingKey, { text: '...', pending: true });
+            void renderTailscaleWidget();
+            try {
+              const res = await pingTailscalePeerHost({
+                address: ip,
+                endpoint: epTag,
+                timeoutMs: 3000,
+              });
+              if (res.success) {
+                const latRaw = res.data?.latency_ms ?? res.data?.latency;
+                const latLabel =
+                  typeof latRaw === 'number'
+                    ? `${Math.round(latRaw)} ms`
+                    : typeof latRaw === 'string' && latRaw
+                      ? latRaw
+                      : 'OK';
+                const isDirect =
+                  typeof res.data?.direct === 'boolean'
+                    ? res.data.direct
+                    : typeof res.data?.active === 'boolean'
+                      ? res.data.active
+                      : undefined;
+                const pathLabel =
+                  isDirect === true
+                    ? 'Direct UDP'
+                    : isDirect === false
+                      ? 'DERP'
+                      : '';
+                const text = pathLabel
+                  ? `${latLabel} · ${pathLabel}`
+                  : latLabel;
+                tailscalePingState.set(pingKey, { text, isDirect });
+                showToast(`${name} (${ip}): ${text}`, 'success');
+              } else {
+                tailscalePingState.set(pingKey, { text: 'ERR' });
+                showToast(
+                  res.error ||
+                    tr('Ошибка ping Tailscale', 'Tailscale ping failed'),
+                  'error',
+                );
+              }
+            } catch (err: any) {
+              tailscalePingState.set(pingKey, { text: 'ERR' });
+              showToast(
+                err?.message ||
+                  tr('Ошибка ping Tailscale', 'Tailscale ping failed'),
+                'error',
+              );
+            } finally {
+              void renderTailscaleWidget();
+            }
+          },
+        } as any,
+        pingStatus?.pending ? '...' : 'Ping',
+      ),
+    );
+  }
+
   return {
-    key: name,
+    key: ip ? `${name} (${ip})` : name,
     value: E(
       'span',
       {
-        style: 'display: inline-flex; align-items: center; gap: 4px;',
+        style:
+          'display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;',
       },
-      [
-        online ? renderCheckIcon(10) : renderXIcon(10),
-        online ? tr('В сети', 'Online') : tr('Не в сети', 'Offline'),
-      ],
+      valueChildren,
     ),
     attributes: {
-      class: online
+      class: peer.online
         ? 'tachyon_dashboard-page__widgets-section__item__row--success'
         : 'tachyon_dashboard-page__widgets-section__item__row--error',
     },
@@ -7801,9 +8696,7 @@ export async function renderTailscaleWidget() {
       }
       for (const peer of data.peers.slice(0, 5)) {
         if (!peer.online && !peer.name) continue;
-        items.push(
-          peerRow(peer.name || peer.dns_name || peer.ips[0], peer.online),
-        );
+        items.push(peerRow(peer, data.endpoint_tag));
       }
       if (data.peers.length > 5) {
         items.push({
@@ -7998,6 +8891,7 @@ export async function onPageMount() {
         rawConnections: lastRawConnections,
         hostnames: cachedHostnames,
       });
+      void renderAdblockDashboardWidget();
     });
   }
   store.subscribe(onStoreUpdate);
@@ -8013,6 +8907,7 @@ export async function onPageMount() {
     rawConnections: lastRawConnections,
     hostnames: cachedHostnames,
   });
+  void renderAdblockDashboardWidget();
   syncDashboardServiceAvailability();
   if (hasEnabledNativeTailscaleServer()) {
     void fetchTailscalePeers();
@@ -8041,6 +8936,7 @@ export function onPageUnmount() {
 
   directSocketsFailed = false;
   trafficRatesState = createInitialTrafficRatesState();
+  activeTempOverrides = [];
 
   if (sectionWidgetsRenderFrame !== null) {
     if (typeof cancelAnimationFrame !== 'undefined') {

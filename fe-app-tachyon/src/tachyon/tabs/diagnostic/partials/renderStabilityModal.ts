@@ -19,6 +19,7 @@ import {
 } from '../../../services/serverStatsClient';
 import { renderFlagEmojis } from '../../dashboard/partials/renderFlagEmojis';
 import { isEntwarePlatform } from '../../../helpers/platformInfo';
+import { getBuildEdition, hasEditionFeature } from '../../../helpers/edition';
 
 type StabilityModalTab = 'overview' | 'fleet' | 'incidents';
 
@@ -309,6 +310,117 @@ export async function renderStabilityModal(): Promise<void> {
     modalContainer.appendChild(footer);
   };
 
+  const metricRowStyle =
+    'display: flex; justify-content: space-between; align-items: center; font-size: 12px; padding: 3px 0;';
+
+  const renderAdaptiveHealthSummaryCard = (): HTMLElement | null => {
+    if (
+      getBuildEdition() === 'light' ||
+      !hasEditionFeature('monitoring_full')
+    ) {
+      return null;
+    }
+    const sh = reportData?.service_health;
+    const ap = reportData?.adaptive_probes;
+    if (!sh && !ap) {
+      return null;
+    }
+    const mode = sh?.mode ?? 'off';
+    const overall = sh?.overall_status ?? 'unknown';
+    const badgeStyle =
+      overall === 'healthy'
+        ? 'color: var(--success, #2ea043); background: var(--success-soft, rgba(46,160,67,0.12)); border: 1px solid var(--success-border, rgba(46,160,67,0.35));'
+        : overall === 'unhealthy'
+          ? 'color: var(--danger, #f85149); background: var(--danger-soft, rgba(248,81,73,0.12)); border: 1px solid var(--danger-border, rgba(248,81,73,0.35));'
+          : overall === 'degraded' || overall === 'suppressed_wan_down'
+            ? 'color: var(--warn, #d29922); background: var(--warn-soft, rgba(210,153,34,0.12)); border: 1px solid var(--warn-border, rgba(210,153,34,0.35));'
+            : 'color: var(--text3, #888); border: 1px solid var(--border, rgba(128,128,128,0.22));';
+
+    const sectionsRows = (sh?.sections ?? [])
+      .slice(0, 6)
+      .map((sec) =>
+        E('div', { style: metricRowStyle }, [
+          E(
+            'span',
+            { style: 'color: var(--text2, #666);' },
+            `${sec.section_label || sec.section_id} (${sec.selected_leaf || sec.selector_tag})`,
+          ),
+          E(
+            'b',
+            { style: 'color: var(--text, inherit);' },
+            `${sec.status.toUpperCase()} • ${sec.cause}`,
+          ),
+        ]),
+      );
+
+    const layersSummary = ap?.layers
+      ? `Critical ${ap.layers.critical_failover_interval_secs}s / WAN+DNS ${ap.layers.wan_dns_interval_secs}s / Diag ${ap.layers.diagnostic_interval_secs}s`
+      : ap?.enabled
+        ? `${ap.current_interval_secs}s (${ap.last_plan_reason || 'active'})`
+        : _('Off (15s fixed)');
+
+    return E(
+      'div',
+      {
+        id: 'adaptive-health-summary',
+        class: 'cbi-section-node tachyon-adaptive-health-summary',
+        style:
+          'margin-top: 14px; padding: 12px 16px; border-radius: 8px; border: 1px solid var(--border, rgba(128,128,128,0.18)); background: var(--surface, rgba(128,128,128,0.03)); color: var(--text, inherit);',
+      },
+      [
+        E(
+          'div',
+          {
+            style:
+              'display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; gap: 8px;',
+          },
+          [
+            E(
+              'span',
+              {
+                style:
+                  'font-weight: 600; font-size: 12px; letter-spacing: 0.3px; color: var(--text2, #666);',
+              },
+              _('Service Health & Adaptive Probes'),
+            ),
+            E(
+              'span',
+              {
+                style: `font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; ${badgeStyle}`,
+              },
+              `${overall.toUpperCase()} (${mode})`,
+            ),
+          ],
+        ),
+        E('div', { style: metricRowStyle }, [
+          E('span', { style: 'color: var(--text2, #666);' }, _('Root cause:')),
+          E('b', {}, sh?.root_cause ?? '—'),
+        ]),
+        E('div', { style: metricRowStyle }, [
+          E(
+            'span',
+            { style: 'color: var(--text2, #666);' },
+            _('Probe scheduler:'),
+          ),
+          E('b', {}, layersSummary),
+        ]),
+        E('div', { style: metricRowStyle }, [
+          E(
+            'span',
+            { style: 'color: var(--text2, #666);' },
+            _('Executed / Skipped / Restores:'),
+          ),
+          E(
+            'b',
+            {},
+            `${ap?.probes_executed ?? 0} / ${ap?.probes_skipped ?? 0} / ${ap?.priority_restores ?? 0}`,
+          ),
+        ]),
+        ...sectionsRows,
+      ],
+    );
+  };
+
   const renderOverviewTab = (): HTMLElement => {
     const daemons = reportData?.uptimes?.daemons ?? {};
     const flaps = reportData?.restarts_and_flaps ?? {
@@ -551,9 +663,6 @@ export async function renderStabilityModal(): Promise<void> {
       ? prettyBytes(mem.available_kb * 1024)
       : '—';
 
-    const metricRowStyle =
-      'display: flex; justify-content: space-between; align-items: center; font-size: 12px; padding: 3px 0;';
-
     const flapsAndMetrics = E(
       'div',
       {
@@ -673,7 +782,13 @@ export async function renderStabilityModal(): Promise<void> {
       ],
     );
 
-    return E('div', {}, [penaltiesElement, daemonsTable, flapsAndMetrics]);
+    const adaptiveHealthCard = renderAdaptiveHealthSummaryCard();
+    return E('div', {}, [
+      penaltiesElement,
+      daemonsTable,
+      flapsAndMetrics,
+      ...(adaptiveHealthCard ? [adaptiveHealthCard] : []),
+    ]);
   };
 
   const renderFleetTab = (): HTMLElement => {

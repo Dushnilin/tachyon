@@ -240,12 +240,26 @@ vi.mock('../../../services/serverStatsClient', () => ({
   },
 }));
 
+import { stabilityClient } from '../../../services/stabilityClient';
 import { renderStabilityModal } from '../partials/renderStabilityModal';
+
+function findNode(root: any, pred: (n: any) => boolean): any {
+  if (!root || typeof root !== 'object') return null;
+  if (pred(root)) return root;
+  if (Array.isArray(root.children)) {
+    for (const child of root.children) {
+      const hit = findNode(child, pred);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
 
 describe('renderStabilityModal', () => {
   beforeEach(() => {
     mocks.showModal.mockReset();
     mocks.hideModal.mockReset();
+    delete (globalThis as any).__TACHYON_EDITION__;
   });
 
   it('opens stability report modal and fetches report data', async () => {
@@ -258,5 +272,60 @@ describe('renderStabilityModal', () => {
     const modalContent = mocks.showModal.mock.calls[0][1];
     expect(modalContent).toBeDefined();
     expect(modalContent.classList).toBeDefined();
+  });
+
+  it('renders adaptive health summary card in Full edition and hides it in Light edition', async () => {
+    const baseReport = await stabilityClient.getReport();
+    if (!baseReport) throw new Error('expected mocked baseReport');
+    vi.mocked(stabilityClient.getReport).mockResolvedValueOnce({
+      ...baseReport,
+      service_health: {
+        mode: 'diagnostic',
+        overall_status: 'healthy',
+        root_cause: 'ok',
+        updated_at: 1790544910,
+        wan_healthy: true,
+        dns_healthy: true,
+        firewall_ok: true,
+        anomalies_count: 0,
+        flight_failures_count: 0,
+        suppressed_warnings: 0,
+        assist_actions_taken: 0,
+        last_assist_action: '',
+        last_assist_ts: 0,
+        sections: [],
+      },
+      adaptive_probes: {
+        enabled: true,
+        current_interval_secs: 60,
+        backoff_step: 1,
+        probes_executed: 5,
+        probes_skipped: 3,
+        wan_suppressed_probes: 0,
+        fault_snaps: 0,
+        priority_restores: 0,
+        last_probe_ts: 1790544910,
+        last_plan_reason: 'healthy_backoff_skip',
+      },
+    });
+
+    (globalThis as any).__TACHYON_EDITION__ = 'full';
+    await renderStabilityModal();
+    const fullContent = mocks.showModal.mock.calls[0][1];
+    const fullCard = findNode(
+      fullContent,
+      (n) => n.id === 'adaptive-health-summary',
+    );
+    expect(fullCard).not.toBeNull();
+
+    mocks.showModal.mockReset();
+    (globalThis as any).__TACHYON_EDITION__ = 'light';
+    await renderStabilityModal();
+    const lightContent = mocks.showModal.mock.calls[0][1];
+    const lightCard = findNode(
+      lightContent,
+      (n) => n.id === 'adaptive-health-summary',
+    );
+    expect(lightCard).toBeNull();
   });
 });

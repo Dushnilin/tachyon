@@ -435,6 +435,10 @@ function attachModalNoOpParseGuard(modalMap, defaultSid) {
     modalMap.checkDepends();
   }
   const initialUciFingerprint = getUciStateFingerprint();
+  const initialBalancerSettings =
+    typeof uci !== 'undefined' && typeof uci.get === 'function'
+      ? (uci.get(UCI_PACKAGE, defaultSid, 'balancer_settings') ?? null)
+      : null;
   const trackedPairs = [];
 
   const guardSectionOptions = (secObj) => {
@@ -463,6 +467,10 @@ function attachModalNoOpParseGuard(modalMap, defaultSid) {
         initialStateBySid.set(sid, {
           active: Boolean(opt.isActive(sid)),
           formVal: cloneModalFormValue(opt.formvalue(sid)),
+          cfgVal:
+            typeof opt.cfgvalue === 'function'
+              ? cloneModalFormValue(opt.cfgvalue(sid))
+              : undefined,
         });
         trackedPairs.push({ opt, sid });
       });
@@ -494,10 +502,13 @@ function attachModalNoOpParseGuard(modalMap, defaultSid) {
           return true;
         }
         const curVal = targetOpt.formvalue(sid);
-        return (
-          !areModalFormValuesEqual(curVal, snap.formVal) ||
-          !areModalFormValuesEqual(curVal, targetOpt.cfgvalue(sid))
-        );
+        if (!areModalFormValuesEqual(curVal, snap.formVal)) {
+          return true;
+        }
+        if (areModalFormValuesEqual(snap.formVal, snap.cfgVal)) {
+          return false;
+        }
+        return !areModalFormValuesEqual(curVal, targetOpt.cfgvalue(sid));
       };
 
       opt.__isModalOptChangedForSid = isOptChangedForSid;
@@ -543,6 +554,13 @@ function attachModalNoOpParseGuard(modalMap, defaultSid) {
 
   modalMap.__hasAnyModalChanges = function () {
     if (getUciStateFingerprint() !== initialUciFingerprint) {
+      return true;
+    }
+    const currentBalancerSettings =
+      typeof uci !== 'undefined' && typeof uci.get === 'function'
+        ? (uci.get(UCI_PACKAGE, defaultSid, 'balancer_settings') ?? null)
+        : null;
+    if (currentBalancerSettings !== initialBalancerSettings) {
       return true;
     }
     return trackedPairs.some(({ opt, sid }) =>
@@ -1129,8 +1147,15 @@ function configureGridSection(sectionRef, type, title, addTitle) {
       try {
         res = Promise.resolve(origModalSave.apply(this, arguments))
           .then((r) => {
-            saveSucceeded = true;
-            return r;
+            if (r === false) {
+              return r;
+            }
+            return persistSavedGridChanges(sectionRef, targetSectionId).then(
+              () => {
+                saveSucceeded = true;
+                return r;
+              },
+            );
           })
           .catch((err) => {
             showModalSaveError(err);
@@ -1154,26 +1179,30 @@ function configureGridSection(sectionRef, type, title, addTitle) {
       }
 
       if (saveTasks) {
-        saveTasks = Promise.resolve(saveTasks).then(() => {
-          saveSucceeded = true;
-          let reloadChain = Promise.resolve();
-          let curr = targetMap;
-          while (curr.parent) {
-            curr = curr.parent;
-            const parentMap = curr;
-            reloadChain = reloadChain
-              .then(() =>
-                typeof parentMap.load === 'function' ? parentMap.load() : null,
-              )
-              .then(() =>
-                typeof parentMap.reset === 'function'
-                  ? parentMap.reset()
-                  : null,
-              )
-              .catch(() => null);
-          }
-          return reloadChain;
-        });
+        saveTasks = Promise.resolve(saveTasks)
+          .then(() => persistSavedGridChanges(sectionRef, targetSectionId))
+          .then(() => {
+            saveSucceeded = true;
+            let reloadChain = Promise.resolve();
+            let curr = targetMap;
+            while (curr.parent) {
+              curr = curr.parent;
+              const parentMap = curr;
+              reloadChain = reloadChain
+                .then(() =>
+                  typeof parentMap.load === 'function'
+                    ? parentMap.load()
+                    : null,
+                )
+                .then(() =>
+                  typeof parentMap.reset === 'function'
+                    ? parentMap.reset()
+                    : null,
+                )
+                .catch(() => null);
+            }
+            return reloadChain;
+          });
 
         res = saveTasks
           .then(() => this.handleModalCancel(targetMap, ev, true))
@@ -1190,10 +1219,6 @@ function configureGridSection(sectionRef, type, title, addTitle) {
       if (origCallDelete) {
         uci.callDelete = origCallDelete;
       }
-      if (!saveSucceeded) {
-        return;
-      }
-      persistSavedGridChanges(sectionRef, targetSectionId).catch(() => null);
     });
   };
 
@@ -1461,6 +1486,8 @@ const EntryPoint = {
 
     const updateUiCapabilities = function (data) {
       uiCapabilities.loaded = true;
+      uiCapabilities.keeneticPolicies = data?.keenetic_policies === true;
+      uiCapabilities.keeneticEbpfSupported = data?.keenetic_ebpf_supported;
       uiCapabilities.tachyonCoreTailscale =
         typeof data?.tachyon_core_tailscale === 'undefined'
           ? true
@@ -1478,14 +1505,27 @@ const EntryPoint = {
         uiCapabilities.luciLang = data.luci_lang.trim();
       }
       if (data?.ui_prefs && typeof data.ui_prefs === 'object') {
-        (globalThis as any).__tachyonUiPrefs = {
-          ...(data.ui_prefs || {}),
-          ...((globalThis as any).__tachyonUiPrefs || {}),
-          studio_views: {
-            ...(data.ui_prefs.studio_views || {}),
-            ...((globalThis as any).__tachyonUiPrefs?.studio_views || {}),
-          },
-        };
+        if (typeof main.hydrateRouterUiPrefs === 'function') {
+          main.hydrateRouterUiPrefs(data.ui_prefs);
+        } else {
+          (globalThis as any).__tachyonUiPrefs = {
+            ...((globalThis as any).__tachyonUiPrefs || {}),
+            ...(data.ui_prefs || {}),
+            studio_views: {
+              ...((globalThis as any).__tachyonUiPrefs?.studio_views || {}),
+              ...(data.ui_prefs.studio_views || {}),
+            },
+          };
+        }
+        if (
+          data.ui_prefs.dashboard_layout &&
+          typeof data.ui_prefs.dashboard_layout === 'object' &&
+          typeof main.syncDashboardLayoutFromRouterPrefs === 'function'
+        ) {
+          main.syncDashboardLayoutFromRouterPrefs(
+            data.ui_prefs.dashboard_layout,
+          );
+        }
       }
       const serverInboundsEnabledCount =
         typeof data?.server_inbounds_enabled_count !== 'undefined'
@@ -1561,6 +1601,9 @@ const EntryPoint = {
             : null;
 
         return updateUiCapabilities({
+          keenetic_policies: serverCapabilities?.data?.keenetic_policies,
+          keenetic_ebpf_supported:
+            serverCapabilities?.data?.keenetic_ebpf_supported,
           tachyon_core_tailscale:
             !serverCapabilities?.success ||
             typeof serverCapabilities.data?.tachyon_core_tailscale ===
@@ -1695,7 +1738,6 @@ const EntryPoint = {
             'naive',
             'mieru',
             'snell',
-            'sudoku',
             'masque',
             'tewfai',
             'csqtt',
@@ -3095,10 +3137,10 @@ const EntryPoint = {
       }
 
       const subTabsDef = [
-        { key: 'sections', label: _('Sections') },
-        { key: 'conditions', label: _('Conditions') },
-        { key: 'outbounds', label: _('Outbounds') },
-        { key: 'balancers', label: _('Balancers') },
+        { key: 'sections', label: _('Sections'), visId: 'section' },
+        { key: 'conditions', label: _('Conditions'), visId: 'conditions' },
+        { key: 'outbounds', label: _('Outbounds'), visId: 'outbounds' },
+        { key: 'balancers', label: _('Balancers'), visId: 'balancers' },
       ];
 
       const paneSections = E(
@@ -3175,19 +3217,23 @@ const EntryPoint = {
         }
       };
 
+      let visibleSubTabsCount = 0;
       const subTabMenu = E(
         'ul',
         {
           class: 'cbi-tabmenu tachyon-section-subtabs',
           style: 'margin: 0 0 14px 0;',
         },
-        subTabsDef.map(({ key, label }) => {
+        subTabsDef.map(({ key, label, visId }) => {
+          const isVis = isTabVisible(visId);
+          if (isVis) visibleSubTabsCount += 1;
           const li = E(
             'li',
             {
               class:
                 key === activeSectionSubTab ? 'cbi-tab' : 'cbi-tab-disabled',
               'data-subtab': key,
+              style: isVis ? '' : 'display: none;',
             },
             [
               E(
@@ -3208,6 +3254,9 @@ const EntryPoint = {
           return li;
         }),
       );
+      if (visibleSubTabsCount <= 1) {
+        subTabMenu.style.display = 'none';
+      }
 
       secEl.appendChild(subTabMenu);
       secEl.appendChild(paneSections);
@@ -3550,6 +3599,7 @@ const EntryPoint = {
         s.cfgsections = function () {
           return ['settings'];
         };
+        uiCapabilities.loadPlatform = loadUiCapabilities;
         settings.createSettingsContent(s, uiCapabilities);
         return s;
       },
@@ -3675,7 +3725,48 @@ const EntryPoint = {
 
     return this.handleSave(ev)
       .then(() => ui.changes.apply(mode == '0'))
-      .then((result) => {
+      .then(async (result) => {
+        if (typeof fetch === 'function') {
+          try {
+            const planRes = await fetch('/api/core/reload-plan', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            });
+            const plan = planRes.ok
+              ? await planRes.json().catch(() => null)
+              : null;
+            if (plan && typeof plan === 'object') {
+              const isNoop = plan.status === 'noop';
+              const isHot =
+                isNoop ||
+                plan.status === 'hot_reload' ||
+                plan.can_hot_reload === true ||
+                plan.applied_without_disconnect === true ||
+                plan.requires_restart === false;
+              const notice = isNoop
+                ? _(
+                    'No changes require core restart (will apply seamlessly without disconnect)',
+                  )
+                : isHot
+                  ? _('Changes will apply seamlessly without disconnect')
+                  : _('Core restart required for applied changes');
+              if (
+                typeof ui !== 'undefined' &&
+                typeof ui.addNotification === 'function'
+              ) {
+                ui.addNotification(
+                  null,
+                  E('p', {}, notice),
+                  isHot ? 'info' : 'warning',
+                );
+              }
+            }
+          } catch (_planErr) {
+            // non-blocking dry-run reload-plan preview
+          }
+        }
         if (
           main.TachyonShellMethods &&
           typeof main.TachyonShellMethods.serviceActionStart === 'function'

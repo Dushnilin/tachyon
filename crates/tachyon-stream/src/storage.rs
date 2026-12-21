@@ -1,0 +1,1743 @@
+//! Bounded global RAM ring-buffer cache, NAND flash guard, and cooperative block-level piece scheduler.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::Notify;
+
+use crate::metainfo::TorrentMeta;
+use crate::sha1::Sha1;
+
+pub const STREAM_BLOCK_SIZE: usize = 16 * 1024;
+const BLOCK_STALE_URGENT: Duration = Duration::from_secs(2);
+const BLOCK_STALE_NORMAL: Duration = Duration::from_secs(4);
+const ENDGAME_RACE_DELAY: Duration = Duration::from_millis(500);
+const ENDGAME_REMAINING_THRESHOLD: usize = 8;
+const MEMINFO_CACHE_TTL: Duration = Duration::from_secs(1);
+
+const BLOCKED_FLASH_FS: &[&str] = &["overlay", "squashfs", "jffs2", "ubifs", "yaffs", "yaffs2"];
+const ALLOWED_EXTERNAL_FS: &[&str] = &[
+    "tmpfs", "ramfs", "ext2", "ext3", "ext4", "exfat", "vfat", "msdos", "ntfs", "ntfs3", "fuseblk",
+    "btrfs", "xfs", "f2fs", "apfs",
+];
+
+fn unix_secs_now() -> usize {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as usize)
+        .unwrap_or(0)
+}
+
+fn normalize_posix(p: &str) -> String {
+    let trimmed = p.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        "/".to_string()
+    } else {
+        trimmed.trim_end_matches('/').to_string()
+    }
+}
+
+/// Find the longest matching mount point and filesystem type from `/proc/mounts` format lines.
+pub fn resolve_mount_fs<'a>(path: &Path, mounts_raw: &'a str) -> Option<(&'a str, String)> {
+    let path_norm = normalize_posix(&path.to_string_lossy());
+    let mut best_len = 0usize;
+    let mut best: Option<(&'a str, String)> = None;
+    for line in mounts_raw.lines() {
+        let mut cols = line.split_whitespace();
+        let _dev = cols.next();
+        let Some(mp_raw) = cols.next() else {
+            continue;
+        };
+        let Some(fs_type) = cols.next() else {
+            continue;
+        };
+        let mp = normalize_posix(mp_raw);
+        let matches = mp == "/" || path_norm == mp || path_norm.starts_with(&format!("{mp}/"));
+        if matches && mp.len() >= best_len {
+            best_len = mp.len();
+            best = Some((fs_type, mp));
+        }
+    }
+    best
+}
+
+/// Refuse disk caching onto router internal NAND (`overlay`, `squashfs`, `jffs2`, `ubifs`).
+pub fn is_safe_disk_cache_path_with_mounts(
+    dir: &Path,
+    mounts_raw: &str,
+    enforce_linux_mounts: bool,
+) -> Result<PathBuf, String> {
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "disk cache path {} must be a real non-symlink directory",
+                dir.display()
+            ));
+        }
+    } else {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("failed to create disk cache dir {}: {e}", dir.display()))?;
+    }
+    let canonical = std::fs::canonicalize(dir)
+        .map_err(|e| format!("failed to canonicalize {}: {e}", dir.display()))?;
+
+    if enforce_linux_mounts {
+        let Some((fs_type, mp)) = resolve_mount_fs(&canonical, mounts_raw) else {
+            return Err(format!(
+                "could not verify filesystem mount for {}",
+                canonical.display()
+            ));
+        };
+        let fs_lower = fs_type.to_ascii_lowercase();
+        if BLOCKED_FLASH_FS.contains(&fs_lower.as_str()) {
+            return Err(format!(
+                "refusing NAND/internal flash filesystem '{fs_lower}' at mount {mp}"
+            ));
+        }
+        if !ALLOWED_EXTERNAL_FS.contains(&fs_lower.as_str()) {
+            return Err(format!(
+                "refusing unverified filesystem '{fs_lower}' at mount {mp}"
+            ));
+        }
+    }
+
+    Ok(canonical)
+}
+
+/// Parse `MemTotal` and `MemAvailable` (in KiB) from `/proc/meminfo` text.
+pub fn parse_linux_meminfo(raw: &str) -> Option<(usize, usize)> {
+    let mut total_kb: Option<usize> = None;
+    let mut avail_kb: Option<usize> = None;
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<usize>().ok());
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<usize>().ok());
+        }
+        if total_kb.is_some() && avail_kb.is_some() {
+            break;
+        }
+    }
+    Some((total_kb?, avail_kb?))
+}
+
+/// Compute effective global RAM cache ceiling respecting both user config and OS headroom.
+pub fn effective_global_budget_bytes(
+    configured_bytes: usize,
+    mem_total_kb: Option<usize>,
+    mem_avail_kb: Option<usize>,
+    current_stream_bytes: usize,
+) -> usize {
+    let configured = configured_bytes.max(64 * 1024);
+    let (Some(total_kb), Some(avail_kb)) = (mem_total_kb, mem_avail_kb) else {
+        return configured;
+    };
+    let total_bytes = total_kb.saturating_mul(1024);
+    let avail_bytes = avail_kb.saturating_mul(1024);
+    let floor_bytes = configured.min(4 * 1024 * 1024);
+    if avail_bytes < 16 * 1024 * 1024 {
+        return floor_bytes;
+    }
+    let os_reserve = (total_bytes / 4).clamp(32 * 1024 * 1024, 96 * 1024 * 1024);
+    let headroom = avail_bytes
+        .saturating_add(current_stream_bytes)
+        .saturating_sub(os_reserve);
+    configured.min(headroom.max(floor_bytes))
+}
+
+/// Process-wide coordinator enforcing a single global RAM cache budget across all torrents.
+pub struct GlobalCacheRegistry {
+    configured_budget: AtomicUsize,
+    next_storage_id: AtomicUsize,
+    entries: StdMutex<Vec<Weak<PieceStorage>>>,
+    meminfo_cache: StdMutex<(Instant, Option<(usize, usize)>)>,
+}
+
+impl GlobalCacheRegistry {
+    pub fn new(configured_budget_bytes: usize) -> Arc<Self> {
+        Arc::new(Self {
+            configured_budget: AtomicUsize::new(configured_budget_bytes.max(64 * 1024)),
+            next_storage_id: AtomicUsize::new(1),
+            entries: StdMutex::new(Vec::new()),
+            meminfo_cache: StdMutex::new((Instant::now() - Duration::from_secs(60), None)),
+        })
+    }
+
+    pub fn set_configured_budget(&self, configured_budget_bytes: usize) {
+        self.configured_budget
+            .store(configured_budget_bytes.max(64 * 1024), Ordering::Release);
+    }
+
+    pub fn configured_budget_bytes(&self) -> usize {
+        self.configured_budget.load(Ordering::Acquire)
+    }
+
+    fn alloc_storage_id(&self) -> usize {
+        let id = self.next_storage_id.fetch_add(1, Ordering::Relaxed);
+        if id == 0 { 1 } else { id }
+    }
+
+    fn register(&self, storage: &Arc<PieceStorage>) {
+        let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|w| w.strong_count() > 0);
+        g.push(Arc::downgrade(storage));
+    }
+
+    fn live_storages(&self) -> Vec<Arc<PieceStorage>> {
+        let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = Vec::with_capacity(g.len());
+        g.retain(|w| {
+            if let Some(arc) = w.upgrade() {
+                live.push(arc);
+                true
+            } else {
+                false
+            }
+        });
+        live
+    }
+
+    fn sample_meminfo(&self) -> Option<(usize, usize)> {
+        #[cfg(all(target_os = "linux", not(test)))]
+        {
+            let mut g = self.meminfo_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if g.0.elapsed() < MEMINFO_CACHE_TTL {
+                return g.1;
+            }
+            let parsed = std::fs::read_to_string("/proc/meminfo")
+                .ok()
+                .and_then(|raw| parse_linux_meminfo(&raw));
+            *g = (Instant::now(), parsed);
+            parsed
+        }
+        #[cfg(not(all(target_os = "linux", not(test))))]
+        {
+            let _ = (&self.meminfo_cache, MEMINFO_CACHE_TTL);
+            None
+        }
+    }
+
+    pub fn mem_available_bytes(&self) -> Option<usize> {
+        self.sample_meminfo()
+            .map(|(_, avail_kb)| avail_kb.saturating_mul(1024))
+    }
+
+    pub fn total_ram_usage_bytes(&self) -> usize {
+        self.live_storages()
+            .into_iter()
+            .map(|st| st.ram_usage_bytes())
+            .sum()
+    }
+
+    pub fn effective_budget_bytes(&self) -> usize {
+        let current = self.total_ram_usage_bytes();
+        let mem = self.sample_meminfo();
+        effective_global_budget_bytes(
+            self.configured_budget_bytes(),
+            mem.map(|m| m.0),
+            mem.map(|m| m.1),
+            current,
+        )
+    }
+
+    /// Enforce global RAM budget across all torrents without nesting per-storage locks.
+    /// Returns the effective local RAM ceiling available for `requester_id`.
+    pub fn ensure_headroom(&self, requester_id: usize, incoming_bytes: usize) -> usize {
+        let live = self.live_storages();
+        let total_used: usize = live.iter().map(|st| st.ram_usage_bytes()).sum();
+        let mem = self.sample_meminfo();
+        let budget = effective_global_budget_bytes(
+            self.configured_budget_bytes(),
+            mem.map(|m| m.0),
+            mem.map(|m| m.1),
+            total_used,
+        );
+
+        let mut remaining_total = total_used;
+        if remaining_total.saturating_add(incoming_bytes) <= budget {
+            return budget;
+        }
+
+        // Pass 1: Evict inactive torrents (0 active readers) first, oldest activity first.
+        let mut inactive: Vec<Arc<PieceStorage>> = live
+            .iter()
+            .filter(|st| st.storage_id != requester_id && st.active_reader_count() == 0)
+            .cloned()
+            .collect();
+        inactive.sort_by_key(|st| st.last_touch_unix());
+        for st in inactive {
+            if remaining_total.saturating_add(incoming_bytes) <= budget {
+                break;
+            }
+            let freed = st.evict_to_target(0);
+            remaining_total = remaining_total.saturating_sub(freed);
+        }
+
+        if remaining_total.saturating_add(incoming_bytes) <= budget {
+            return budget;
+        }
+
+        // Pass 2: Proportionally trim other active torrents to their fair share of the budget.
+        let other_active: Vec<Arc<PieceStorage>> = live
+            .iter()
+            .filter(|st| st.storage_id != requester_id && st.ram_usage_bytes() > 0)
+            .cloned()
+            .collect();
+        if !other_active.is_empty() {
+            let active_count = other_active.len() + usize::from(requester_id != 0);
+            let fair_share = (budget / active_count.max(1)).max(64 * 1024);
+            for st in &other_active {
+                if remaining_total.saturating_add(incoming_bytes) <= budget {
+                    break;
+                }
+                let cur = st.ram_usage_bytes();
+                if cur > fair_share {
+                    let freed = st.evict_to_target(fair_share);
+                    remaining_total = remaining_total.saturating_sub(freed);
+                }
+            }
+        }
+
+        // Pass 3: Trim requester (or all remaining storages when requester_id == 0) to fit strictly.
+        let others_now: usize = live
+            .iter()
+            .filter(|st| st.storage_id != requester_id)
+            .map(|st| st.ram_usage_bytes())
+            .sum();
+        let local_ceiling = budget.saturating_sub(others_now).max(64 * 1024);
+
+        if requester_id == 0 && others_now > budget {
+            let per_share = (budget / live.len().max(1)).max(64 * 1024);
+            for st in &live {
+                st.evict_to_target(per_share);
+            }
+        } else if let Some(req) = live.iter().find(|st| st.storage_id == requester_id) {
+            let target = local_ceiling.saturating_sub(incoming_bytes);
+            req.evict_to_target(target);
+        }
+
+        local_ceiling
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CachePieceState {
+    pub id: usize,
+    pub length: usize,
+    pub completed: bool,
+    pub priority: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockRequest {
+    pub piece_idx: usize,
+    pub begin: usize,
+    pub len: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockSubmitOutcome {
+    Accepted,
+    DuplicateOrStale,
+    PieceCompleted,
+    PieceHashMismatch,
+    Invalid,
+}
+
+#[derive(Debug, Clone)]
+struct CachedPiece {
+    data: Vec<u8>,
+    last_touch_seq: usize,
+}
+
+#[derive(Debug)]
+struct SharedPieceState {
+    buf: Vec<u8>,
+    received: Vec<bool>,
+    assigned_peer: Vec<Option<(usize, Instant)>>,
+    endgame_raced: Vec<Option<(usize, Instant)>>,
+    num_blocks: usize,
+    completed_blocks: usize,
+    last_progress: Instant,
+}
+
+impl SharedPieceState {
+    fn new(total_len: usize) -> Self {
+        let num_blocks = total_len.div_ceil(STREAM_BLOCK_SIZE).max(1);
+        Self {
+            buf: vec![0u8; total_len],
+            received: vec![false; num_blocks],
+            assigned_peer: vec![None; num_blocks],
+            endgame_raced: vec![None; num_blocks],
+            num_blocks,
+            completed_blocks: 0,
+            last_progress: Instant::now(),
+        }
+    }
+
+    fn remaining_blocks(&self) -> usize {
+        self.num_blocks.saturating_sub(self.completed_blocks)
+    }
+
+    fn is_assigned_to(&self, b_idx: usize, peer_token: usize) -> bool {
+        self.assigned_peer[b_idx].is_some_and(|(p, _)| p == peer_token)
+            || self.endgame_raced[b_idx].is_some_and(|(p, _)| p == peer_token)
+    }
+}
+
+#[derive(Debug)]
+struct StorageInner {
+    pieces: HashMap<usize, CachedPiece>,
+    in_flight_pieces: HashMap<usize, SharedPieceState>,
+    legacy_in_flight: HashSet<usize>,
+    active_readers: HashMap<usize, usize>, // reader_id -> current piece_idx
+    pinned_pieces: HashSet<usize>,         // file head/tail pieces
+    satisfied_pins: HashSet<usize>,        // pinned pieces already fetched at least once
+    cached_bytes: usize,
+    in_flight_bytes: usize,
+    max_cache_bytes: usize,
+    touch_seq: usize,
+    next_reader_id: usize,
+    readahead_pieces: usize,
+    verified_total_pieces: usize,
+    disk_dir: Option<PathBuf>,
+}
+
+pub struct ReaderLease {
+    storage: Arc<PieceStorage>,
+    reader_id: usize,
+}
+
+impl ReaderLease {
+    pub fn set_position(&self, piece_idx: usize) {
+        self.storage.update_reader(self.reader_id, piece_idx);
+    }
+}
+
+impl Drop for ReaderLease {
+    fn drop(&mut self) {
+        self.storage.remove_reader(self.reader_id);
+    }
+}
+
+pub struct PieceStorage {
+    pub meta: Arc<TorrentMeta>,
+    storage_id: usize,
+    registry: Arc<GlobalCacheRegistry>,
+    inner: StdMutex<StorageInner>,
+    piece_ready: Notify,
+    pub work_ready: Notify,
+    closed: AtomicBool,
+    bytes_downloaded: AtomicUsize,
+    last_touch_unix: AtomicUsize,
+    next_peer_token: AtomicUsize,
+}
+
+impl PieceStorage {
+    pub fn new(
+        meta: Arc<TorrentMeta>,
+        max_cache_bytes: usize,
+        readahead_pieces: usize,
+        disk_dir: Option<PathBuf>,
+    ) -> Arc<Self> {
+        let registry = GlobalCacheRegistry::new(max_cache_bytes);
+        Self::new_with_registry(meta, max_cache_bytes, readahead_pieces, disk_dir, registry)
+    }
+
+    pub fn new_with_registry(
+        meta: Arc<TorrentMeta>,
+        max_cache_bytes: usize,
+        readahead_pieces: usize,
+        disk_dir: Option<PathBuf>,
+        registry: Arc<GlobalCacheRegistry>,
+    ) -> Arc<Self> {
+        let verified_disk_dir = disk_dir.and_then(|p| {
+            #[cfg(all(target_os = "linux", not(test)))]
+            let (mounts, enforce) = (
+                std::fs::read_to_string("/proc/mounts").unwrap_or_default(),
+                true,
+            );
+            #[cfg(not(all(target_os = "linux", not(test))))]
+            let (mounts, enforce) = (String::new(), false);
+            is_safe_disk_cache_path_with_mounts(&p, &mounts, enforce).ok()
+        });
+
+        let mut pinned = HashSet::new();
+        if let Some(primary) = meta.select_file(None) {
+            let (first, last) = meta.file_piece_range(primary);
+            for idx in first..=(first + 1).min(last) {
+                pinned.insert(idx);
+            }
+            for idx in last.saturating_sub(1)..=last {
+                pinned.insert(idx);
+            }
+        }
+
+        let storage_id = registry.alloc_storage_id();
+        let storage = Arc::new(Self {
+            meta,
+            storage_id,
+            registry: Arc::clone(&registry),
+            inner: StdMutex::new(StorageInner {
+                pieces: HashMap::new(),
+                in_flight_pieces: HashMap::new(),
+                legacy_in_flight: HashSet::new(),
+                active_readers: HashMap::new(),
+                pinned_pieces: pinned,
+                satisfied_pins: HashSet::new(),
+                cached_bytes: 0,
+                in_flight_bytes: 0,
+                max_cache_bytes: max_cache_bytes.max(64 * 1024),
+                touch_seq: 0,
+                next_reader_id: 1,
+                readahead_pieces: readahead_pieces.max(2),
+                verified_total_pieces: 0,
+                disk_dir: verified_disk_dir,
+            }),
+            piece_ready: Notify::new(),
+            work_ready: Notify::new(),
+            closed: AtomicBool::new(false),
+            bytes_downloaded: AtomicUsize::new(0),
+            last_touch_unix: AtomicUsize::new(unix_secs_now()),
+            next_peer_token: AtomicUsize::new(1),
+        });
+        registry.register(&storage);
+        storage
+    }
+
+    pub fn alloc_peer_token(&self) -> usize {
+        let tok = self.next_peer_token.fetch_add(1, Ordering::Relaxed);
+        if tok == 0 { 1 } else { tok }
+    }
+
+    pub fn touch(&self) {
+        self.last_touch_unix
+            .store(unix_secs_now(), Ordering::Relaxed);
+    }
+
+    pub fn last_touch_unix(&self) -> usize {
+        self.last_touch_unix.load(Ordering::Relaxed)
+    }
+
+    pub fn clear_ram_cache(&self) -> usize {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let freed = g.cached_bytes.saturating_add(g.in_flight_bytes);
+        g.pieces.clear();
+        g.pieces.shrink_to_fit();
+        g.in_flight_pieces.clear();
+        g.in_flight_pieces.shrink_to_fit();
+        g.legacy_in_flight.clear();
+        g.cached_bytes = 0;
+        g.in_flight_bytes = 0;
+        drop(g);
+        self.piece_ready.notify_waiters();
+        self.work_ready.notify_waiters();
+        freed
+    }
+
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        let _ = self.clear_ram_cache();
+    }
+
+    pub fn clear_disk_cache(&self) {
+        let disk_dir = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .disk_dir
+            .clone();
+        if let Some(dir) = disk_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    pub fn try_get_verified_piece_bytes(&self, piece_idx: usize) -> Option<Vec<u8>> {
+        let disk_dir = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cp) = g.pieces.get(&piece_idx) {
+                return Some(cp.data.clone());
+            }
+            g.disk_dir.clone()
+        };
+        if let Some(dir) = disk_dir
+            && let Ok(raw) = std::fs::read(dir.join(format!("p_{piece_idx}.bin")))
+            && raw.len() == self.meta.piece_size(piece_idx)
+        {
+            return Some(raw);
+        }
+        None
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    pub fn set_limits(&self, max_cache_bytes: usize, readahead_pieces: usize) {
+        let piece_len = self.meta.piece_length.max(1);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.max_cache_bytes = max_cache_bytes.max(64 * 1024);
+        g.readahead_pieces = readahead_pieces.max(2);
+        let target = g.max_cache_bytes;
+        Self::evict_to_target_locked(&mut g, piece_len, target);
+        drop(g);
+        self.work_ready.notify_waiters();
+    }
+
+    pub fn pin_file_head_and_tail(&self, file_id: Option<usize>) {
+        if let Some(f) = self.meta.select_file(file_id) {
+            let (first, last) = self.meta.file_piece_range(f);
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.pinned_pieces.clear();
+            g.satisfied_pins.clear();
+            for idx in first..=(first + 1).min(last) {
+                g.pinned_pieces.insert(idx);
+            }
+            for idx in last.saturating_sub(1)..=last {
+                g.pinned_pieces.insert(idx);
+            }
+            drop(g);
+            self.work_ready.notify_waiters();
+        }
+    }
+
+    pub fn register_reader(self: &Arc<Self>, initial_piece: usize) -> ReaderLease {
+        self.touch();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let id = g.next_reader_id;
+        g.next_reader_id = g.next_reader_id.wrapping_add(1).max(1);
+        g.active_readers.insert(id, initial_piece);
+        drop(g);
+        self.piece_ready.notify_waiters();
+        self.work_ready.notify_waiters();
+        ReaderLease {
+            storage: Arc::clone(self),
+            reader_id: id,
+        }
+    }
+
+    fn update_reader(&self, reader_id: usize, piece_idx: usize) {
+        self.touch();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = g.active_readers.insert(reader_id, piece_idx);
+        drop(g);
+        if prev != Some(piece_idx) {
+            self.work_ready.notify_waiters();
+        }
+    }
+
+    fn remove_reader(&self, reader_id: usize) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.active_readers.remove(&reader_id);
+    }
+
+    pub fn active_reader_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_readers
+            .len()
+    }
+
+    pub fn downloaded_bytes(&self) -> usize {
+        self.bytes_downloaded.load(Ordering::Relaxed)
+    }
+
+    pub fn cached_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cached_bytes
+    }
+
+    pub fn in_flight_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .in_flight_bytes
+    }
+
+    pub fn ram_usage_bytes(&self) -> usize {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.cached_bytes.saturating_add(g.in_flight_bytes)
+    }
+
+    pub fn evict_to_target(&self, target_bytes: usize) -> usize {
+        let piece_len = self.meta.piece_length.max(1);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let before = g.cached_bytes.saturating_add(g.in_flight_bytes);
+        Self::evict_to_target_locked(&mut g, piece_len, target_bytes);
+        let after = g.cached_bytes.saturating_add(g.in_flight_bytes);
+        before.saturating_sub(after)
+    }
+
+    #[cfg(test)]
+    pub fn has_piece(&self, piece_idx: usize) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.pieces.contains_key(&piece_idx) {
+            return true;
+        }
+        if let Some(ref dir) = g.disk_dir {
+            return dir.join(format!("p_{piece_idx}.bin")).is_file();
+        }
+        false
+    }
+
+    /// Verify SHA-1 hash of a completed piece and store it inside the bounded global cache.
+    pub fn store_verified_piece(
+        &self,
+        piece_idx: usize,
+        data: Vec<u8>,
+    ) -> Result<(), &'static str> {
+        self.store_verified_piece_inner(piece_idx, data, true)
+    }
+
+    fn store_verified_piece_inner(
+        &self,
+        piece_idx: usize,
+        data: Vec<u8>,
+        count_bytes: bool,
+    ) -> Result<(), &'static str> {
+        let Some(&expected_hash) = self.meta.piece_hashes.get(piece_idx) else {
+            return Err("invalid piece index");
+        };
+        let expected_len = self.meta.piece_size(piece_idx);
+        if data.len() != expected_len {
+            return Err("unexpected piece length");
+        }
+        if Sha1::digest(&data) != expected_hash {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.legacy_in_flight.remove(&piece_idx);
+            if let Some(st) = g.in_flight_pieces.remove(&piece_idx) {
+                g.in_flight_bytes = g.in_flight_bytes.saturating_sub(st.buf.len());
+            }
+            drop(g);
+            self.work_ready.notify_waiters();
+            return Err("piece sha1 mismatch");
+        }
+
+        let len = data.len();
+        if count_bytes {
+            self.bytes_downloaded.fetch_add(len, Ordering::Relaxed);
+        }
+        self.touch();
+
+        let disk_target = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.legacy_in_flight.remove(&piece_idx);
+            if let Some(st) = g.in_flight_pieces.remove(&piece_idx) {
+                g.in_flight_bytes = g.in_flight_bytes.saturating_sub(st.buf.len());
+            }
+            if g.pinned_pieces.contains(&piece_idx) {
+                g.satisfied_pins.insert(piece_idx);
+            }
+            g.verified_total_pieces = g.verified_total_pieces.saturating_add(1);
+            g.disk_dir
+                .as_ref()
+                .map(|dir| (dir.join(format!("p_{piece_idx}.bin")), data.clone()))
+        };
+
+        if let Some((path, raw)) = disk_target {
+            let _ = std::fs::write(&path, &raw);
+        }
+
+        if self.is_closed() {
+            return Ok(());
+        }
+
+        // Enforce global RAM ceiling BEFORE locking self.inner.
+        let local_ceiling = self.registry.ensure_headroom(self.storage_id, len);
+        let piece_len = self.meta.piece_length.max(1);
+
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if self.is_closed() {
+                return Ok(());
+            }
+            if let Some(existing) = g.pieces.remove(&piece_idx) {
+                g.cached_bytes = g.cached_bytes.saturating_sub(existing.data.len());
+            }
+            let effective_cap = g.max_cache_bytes.min(local_ceiling);
+            let target_before_insert = effective_cap.saturating_sub(len);
+            Self::evict_to_target_locked(&mut g, piece_len, target_before_insert);
+
+            let is_urgent_reader = g.active_readers.values().any(|&rp| rp == piece_idx);
+            let total_after = g
+                .cached_bytes
+                .saturating_add(g.in_flight_bytes)
+                .saturating_add(len);
+            if total_after <= effective_cap || g.pieces.is_empty() || is_urgent_reader {
+                g.touch_seq = g.touch_seq.wrapping_add(1);
+                let seq = g.touch_seq;
+                g.cached_bytes = g.cached_bytes.saturating_add(len);
+                g.pieces.insert(
+                    piece_idx,
+                    CachedPiece {
+                        data,
+                        last_touch_seq: seq,
+                    },
+                );
+            }
+        }
+
+        self.piece_ready.notify_waiters();
+        self.work_ready.notify_waiters();
+        Ok(())
+    }
+
+    pub fn release_in_flight(&self, piece_idx: usize) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = g.legacy_in_flight.remove(&piece_idx);
+        drop(g);
+        if removed {
+            self.work_ready.notify_waiters();
+        }
+    }
+
+    pub fn release_peer_blocks(&self, peer_token: usize) {
+        let mut released_any = false;
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for state in g.in_flight_pieces.values_mut() {
+            for slot in &mut state.assigned_peer {
+                if slot.is_some_and(|(p, _)| p == peer_token) {
+                    *slot = None;
+                    released_any = true;
+                }
+            }
+            for slot in &mut state.endgame_raced {
+                if slot.is_some_and(|(p, _)| p == peer_token) {
+                    *slot = None;
+                    released_any = true;
+                }
+            }
+        }
+        drop(g);
+        if released_any {
+            self.work_ready.notify_waiters();
+        }
+    }
+
+    fn build_priority_pieces_locked(
+        g: &StorageInner,
+        total: usize,
+        piece_len: usize,
+        local_budget: usize,
+    ) -> Vec<(usize, bool /* is_urgent_reader_head */)> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push = |idx: usize, urgent: bool| {
+            if idx < total && seen.insert(idx) {
+                out.push((idx, urgent));
+            }
+        };
+
+        let mut reader_pieces: Vec<usize> = g.active_readers.values().copied().collect();
+        reader_pieces.sort_unstable();
+        reader_pieces.dedup();
+
+        // 1. Exact pieces currently waited on by active HTTP Range readers (d = 0).
+        for &rp in &reader_pieces {
+            push(rp, true);
+        }
+
+        // 2. Interleaved forward readahead across ALL active readers so concurrent clients
+        // advance in lockstep (rp1+1, rp2+1, rp1+2, rp2+2, ...).
+        let eff_budget = g.max_cache_bytes.min(local_budget);
+        let cache_piece_cap = (eff_budget / piece_len.max(1)).max(1);
+        let max_window = cache_piece_cap.saturating_sub(1).max(1);
+        let window = g.readahead_pieces.min(max_window);
+
+        // Keep immediate next piece (d = 1) ahead of background head/tail pins so active playback
+        // never pauses while background pins finish.
+        for &rp in &reader_pieces {
+            if let Some(next) = rp.checked_add(1) {
+                push(next, false);
+            }
+        }
+
+        // 3. Pinned head and tail pieces (MKV cues / MP4 moov), fetched at most once.
+        let max_bg_pins = if cache_piece_cap <= 3 {
+            2
+        } else {
+            g.pinned_pieces.len()
+        };
+        if g.satisfied_pins.len() < max_bg_pins {
+            let mut pinned: Vec<usize> = g
+                .pinned_pieces
+                .iter()
+                .copied()
+                .filter(|idx| !g.satisfied_pins.contains(idx))
+                .collect();
+            pinned.sort_unstable();
+            for pp in pinned {
+                push(pp, false);
+            }
+        }
+
+        // 4. Remaining interleaved readahead window (d = 2..=window).
+        if window >= 2 && !reader_pieces.is_empty() {
+            for d in 2..=window {
+                for &rp in &reader_pieces {
+                    if let Some(idx) = rp.checked_add(d) {
+                        push(idx, false);
+                    }
+                }
+            }
+        }
+
+        // 5. Fallback sequential preload from start when idle and cache < 75% full.
+        if reader_pieces.is_empty()
+            && g.cached_bytes.saturating_add(g.in_flight_bytes) < (eff_budget * 3 / 4)
+        {
+            for idx in 0..total.min(window.max(4)) {
+                push(idx, false);
+            }
+        }
+
+        out
+    }
+
+    fn max_concurrent_inflight(
+        piece_len: usize,
+        effective_budget: usize,
+        active_readers: usize,
+    ) -> usize {
+        let cap = (effective_budget / piece_len.max(1)).max(1);
+        if cap <= 2 {
+            1
+        } else {
+            let desired = active_readers.clamp(2, 4);
+            (cap / 2).clamp(2, desired)
+        }
+    }
+
+    /// Claim up to `max_blocks` 16 KiB blocks cooperatively across peers for highest-priority pieces.
+    pub fn claim_blocks_for_peer(
+        &self,
+        peer_token: usize,
+        peer_has: &[bool],
+        max_blocks: usize,
+    ) -> Vec<BlockRequest> {
+        let total = self.meta.piece_hashes.len();
+        if total == 0 || max_blocks == 0 || self.is_closed() {
+            return Vec::new();
+        }
+
+        let piece_len = self.meta.piece_length.max(1);
+        let mut claimed = Vec::with_capacity(max_blocks);
+
+        // Up to 4 attempts in case we release the mutex to allocate a new SharedPieceState.
+        for _attempt in 0..4 {
+            let mut need_alloc: Option<(usize, bool)> = None;
+            let now = Instant::now();
+            let local_budget = self.registry.effective_budget_bytes();
+
+            {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if self.is_closed() {
+                    return claimed;
+                }
+                let eff_budget = g.max_cache_bytes.min(local_budget);
+                let max_inflight =
+                    Self::max_concurrent_inflight(piece_len, eff_budget, g.active_readers.len());
+                let priorities =
+                    Self::build_priority_pieces_locked(&g, total, piece_len, eff_budget);
+                let reader_heads: HashSet<usize> = g.active_readers.values().copied().collect();
+
+                for (piece_idx, is_urgent) in &priorities {
+                    if claimed.len() >= max_blocks {
+                        break;
+                    }
+                    let piece_idx = *piece_idx;
+                    if !peer_has.get(piece_idx).copied().unwrap_or(false)
+                        || g.pieces.contains_key(&piece_idx)
+                        || g.legacy_in_flight.contains(&piece_idx)
+                    {
+                        continue;
+                    }
+
+                    if !g.in_flight_pieces.contains_key(&piece_idx) {
+                        if g.in_flight_pieces.len() < max_inflight {
+                            need_alloc = Some((piece_idx, *is_urgent));
+                            break;
+                        }
+                        if *is_urgent {
+                            // Preempt a lower-priority non-reader in-flight piece so seeks never stall.
+                            let victim = g
+                                .in_flight_pieces
+                                .iter()
+                                .filter(|&(&idx, _)| !reader_heads.contains(&idx))
+                                .max_by_key(|&(&idx, st)| {
+                                    let dist = reader_heads
+                                        .iter()
+                                        .map(|&rp| idx.abs_diff(rp))
+                                        .min()
+                                        .unwrap_or(1_000_000);
+                                    (dist, st.remaining_blocks())
+                                })
+                                .map(|(&idx, _)| idx);
+                            if let Some(v_idx) = victim {
+                                if let Some(removed) = g.in_flight_pieces.remove(&v_idx) {
+                                    g.in_flight_bytes =
+                                        g.in_flight_bytes.saturating_sub(removed.buf.len());
+                                }
+                                need_alloc = Some((piece_idx, true));
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+
+                    let Some(state) = g.in_flight_pieces.get_mut(&piece_idx) else {
+                        continue;
+                    };
+                    let total_len = state.buf.len();
+                    let stale_after = if *is_urgent {
+                        BLOCK_STALE_URGENT
+                    } else {
+                        BLOCK_STALE_NORMAL
+                    };
+
+                    // Pass A: Unrequested blocks first.
+                    for b_idx in 0..state.num_blocks {
+                        if claimed.len() >= max_blocks {
+                            break;
+                        }
+                        if !state.received[b_idx] && state.assigned_peer[b_idx].is_none() {
+                            state.assigned_peer[b_idx] = Some((peer_token, now));
+                            let begin = b_idx * STREAM_BLOCK_SIZE;
+                            let len = (total_len - begin).min(STREAM_BLOCK_SIZE);
+                            claimed.push(BlockRequest {
+                                piece_idx,
+                                begin,
+                                len,
+                            });
+                        }
+                    }
+
+                    // Pass B: Take over stale blocks from slow/stalled peers.
+                    if claimed.len() < max_blocks {
+                        for b_idx in 0..state.num_blocks {
+                            if claimed.len() >= max_blocks {
+                                break;
+                            }
+                            if !state.received[b_idx]
+                                && !state.is_assigned_to(b_idx, peer_token)
+                                && state.assigned_peer[b_idx]
+                                    .is_some_and(|(_, ts)| now.duration_since(ts) >= stale_after)
+                            {
+                                state.assigned_peer[b_idx] = Some((peer_token, now));
+                                let begin = b_idx * STREAM_BLOCK_SIZE;
+                                let len = (total_len - begin).min(STREAM_BLOCK_SIZE);
+                                claimed.push(BlockRequest {
+                                    piece_idx,
+                                    begin,
+                                    len,
+                                });
+                            }
+                        }
+                    }
+
+                    // Pass C: Endgame racing on active reader-head pieces with <= 8 blocks left.
+                    if claimed.len() < max_blocks
+                        && *is_urgent
+                        && state.remaining_blocks() <= ENDGAME_REMAINING_THRESHOLD
+                    {
+                        for b_idx in 0..state.num_blocks {
+                            if claimed.len() >= max_blocks {
+                                break;
+                            }
+                            if !state.received[b_idx]
+                                && !state.is_assigned_to(b_idx, peer_token)
+                                && state.assigned_peer[b_idx].is_some_and(|(_, ts)| {
+                                    now.duration_since(ts) >= ENDGAME_RACE_DELAY
+                                })
+                                && state.endgame_raced[b_idx].is_none_or(|(_, ts)| {
+                                    now.duration_since(ts) >= BLOCK_STALE_URGENT
+                                })
+                            {
+                                state.endgame_raced[b_idx] = Some((peer_token, now));
+                                let begin = b_idx * STREAM_BLOCK_SIZE;
+                                let len = (total_len - begin).min(STREAM_BLOCK_SIZE);
+                                claimed.push(BlockRequest {
+                                    piece_idx,
+                                    begin,
+                                    len,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            let Some((alloc_idx, is_urgent)) = need_alloc else {
+                break;
+            };
+            let alloc_len = self.meta.piece_size(alloc_idx);
+            let local_ceiling = self.registry.ensure_headroom(self.storage_id, alloc_len);
+
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if self.is_closed()
+                || g.pieces.contains_key(&alloc_idx)
+                || g.in_flight_pieces.contains_key(&alloc_idx)
+                || g.legacy_in_flight.contains(&alloc_idx)
+            {
+                continue;
+            }
+            let eff_cap = g.max_cache_bytes.min(local_ceiling);
+            let max_inflight =
+                Self::max_concurrent_inflight(piece_len, eff_cap, g.active_readers.len());
+            if g.in_flight_pieces.len() >= max_inflight && !is_urgent {
+                break;
+            }
+            let target_before = eff_cap.saturating_sub(alloc_len);
+            Self::evict_to_target_locked(&mut g, piece_len, target_before);
+            let state = SharedPieceState::new(alloc_len);
+            g.in_flight_bytes = g.in_flight_bytes.saturating_add(state.buf.len());
+            g.in_flight_pieces.insert(alloc_idx, state);
+        }
+
+        claimed
+    }
+
+    /// Submit one downloaded 16 KiB block into the shared piece assembly buffer.
+    /// SHA-1 verification runs outside the storage mutex when the final block completes.
+    pub fn submit_block(
+        &self,
+        peer_token: usize,
+        piece_idx: usize,
+        begin: usize,
+        block: &[u8],
+    ) -> BlockSubmitOutcome {
+        if self.is_closed() || !begin.is_multiple_of(STREAM_BLOCK_SIZE) || block.is_empty() {
+            return BlockSubmitOutcome::Invalid;
+        }
+        let b_idx = begin / STREAM_BLOCK_SIZE;
+
+        let completed_buf: Option<Vec<u8>> = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(state) = g.in_flight_pieces.get_mut(&piece_idx) else {
+                return BlockSubmitOutcome::DuplicateOrStale;
+            };
+            if b_idx >= state.num_blocks || begin.saturating_add(block.len()) > state.buf.len() {
+                return BlockSubmitOutcome::Invalid;
+            }
+            if state.assigned_peer[b_idx].is_some_and(|(p, _)| p == peer_token) {
+                state.assigned_peer[b_idx] = None;
+            }
+            if state.endgame_raced[b_idx].is_some_and(|(p, _)| p == peer_token) {
+                state.endgame_raced[b_idx] = None;
+            }
+            if state.received[b_idx] {
+                return BlockSubmitOutcome::DuplicateOrStale;
+            }
+            state.buf[begin..begin + block.len()].copy_from_slice(block);
+            state.received[b_idx] = true;
+            state.completed_blocks += 1;
+            state.last_progress = Instant::now();
+            self.bytes_downloaded
+                .fetch_add(block.len(), Ordering::Relaxed);
+
+            if state.completed_blocks >= state.num_blocks {
+                if let Some(done) = g.in_flight_pieces.remove(&piece_idx) {
+                    g.in_flight_bytes = g.in_flight_bytes.saturating_sub(done.buf.len());
+                    Some(done.buf)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some(buf) = completed_buf {
+            match self.store_verified_piece_inner(piece_idx, buf, false) {
+                Ok(()) => BlockSubmitOutcome::PieceCompleted,
+                Err(_) => BlockSubmitOutcome::PieceHashMismatch,
+            }
+        } else {
+            BlockSubmitOutcome::Accepted
+        }
+    }
+
+    pub fn has_pending_reader_work(&self, peer_has: &[bool]) -> bool {
+        let total = self.meta.piece_hashes.len();
+        if total == 0 || self.is_closed() {
+            return false;
+        }
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.active_readers.is_empty() {
+            return false;
+        }
+        let window = g
+            .readahead_pieces
+            .min((g.max_cache_bytes / self.meta.piece_length.max(1)).max(1));
+        g.active_readers.values().any(|&rp| {
+            let end = rp.saturating_add(window).min(total.saturating_sub(1));
+            (rp..=end).any(|idx| {
+                peer_has.get(idx).copied().unwrap_or(false) && !g.pieces.contains_key(&idx)
+            })
+        })
+    }
+
+    fn evict_to_target_locked(g: &mut StorageInner, piece_len: usize, target_bytes: usize) {
+        if g.cached_bytes.saturating_add(g.in_flight_bytes) <= target_bytes {
+            return;
+        }
+
+        let reader_positions: Vec<usize> = g.active_readers.values().copied().collect();
+        let approx_cap = (g.max_cache_bytes / piece_len.max(1)).max(1);
+        let eff_window = g.readahead_pieces.min(
+            approx_cap
+                .saturating_sub(reader_positions.len().max(1))
+                .max(1),
+        );
+
+        while g.cached_bytes.saturating_add(g.in_flight_bytes) > target_bytes
+            && !g.pieces.is_empty()
+        {
+            // When there are no active readers and target is 0, flush all cached pieces immediately.
+            if reader_positions.is_empty() && target_bytes == 0 {
+                g.pieces.clear();
+                g.pieces.shrink_to_fit();
+                g.cached_bytes = 0;
+                break;
+            }
+
+            // Protect exact active reader pieces first, then any reader's forward readahead window,
+            // then pinned pieces; evict chunks behind/outside all forward windows first.
+            let candidate = g
+                .pieces
+                .iter()
+                .filter(|&(&idx, _)| !reader_positions.contains(&idx))
+                .max_by_key(|&(&idx, cp)| {
+                    let in_any_forward = reader_positions
+                        .iter()
+                        .any(|&rp| idx > rp && idx <= rp.saturating_add(eff_window));
+                    let is_pinned = !reader_positions.is_empty() && g.pinned_pieces.contains(&idx);
+                    let behind_all =
+                        !reader_positions.is_empty() && reader_positions.iter().all(|&rp| idx < rp);
+                    let dist = reader_positions
+                        .iter()
+                        .map(|&rp| idx.abs_diff(rp))
+                        .min()
+                        .unwrap_or(1_000_000);
+                    let age = g.touch_seq.saturating_sub(cp.last_touch_seq);
+                    (!in_any_forward, !is_pinned, behind_all, dist, age)
+                })
+                .map(|(&idx, _)| idx)
+                .or_else(|| {
+                    if target_bytes == 0 || reader_positions.is_empty() {
+                        g.pieces
+                            .iter()
+                            .min_by_key(|(_, cp)| cp.last_touch_seq)
+                            .map(|(&idx, _)| idx)
+                    } else {
+                        None
+                    }
+                });
+
+            let Some(evict_idx) = candidate else {
+                break;
+            };
+            if let Some(removed) = g.pieces.remove(&evict_idx) {
+                g.cached_bytes = g.cached_bytes.saturating_sub(removed.data.len());
+            } else {
+                break;
+            }
+        }
+
+        // If still above target (e.g. tight MemAvailable or inactive torrent dropped to 0),
+        // evict non-reader in-flight piece buffers farthest from active readers.
+        while g.cached_bytes.saturating_add(g.in_flight_bytes) > target_bytes
+            && !g.in_flight_pieces.is_empty()
+        {
+            let victim = g
+                .in_flight_pieces
+                .iter()
+                .filter(|&(&idx, _)| !reader_positions.contains(&idx))
+                .max_by_key(|&(&idx, st)| {
+                    let dist = reader_positions
+                        .iter()
+                        .map(|&rp| idx.abs_diff(rp))
+                        .min()
+                        .unwrap_or(1_000_000);
+                    (dist, st.remaining_blocks())
+                })
+                .map(|(&idx, _)| idx);
+            let Some(v_idx) = victim else {
+                break;
+            };
+            if let Some(removed) = g.in_flight_pieces.remove(&v_idx) {
+                g.in_flight_bytes = g.in_flight_bytes.saturating_sub(removed.buf.len());
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Pick the highest-priority missing piece that the peer has in its bitfield.
+    pub fn pick_next_piece(&self, peer_has: &[bool]) -> Option<usize> {
+        let total = self.meta.piece_hashes.len();
+        if total == 0 || self.is_closed() {
+            return None;
+        }
+        let piece_len = self.meta.piece_length.max(1);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+
+        let is_eligible = |idx: usize, g: &StorageInner| -> bool {
+            idx < total
+                && peer_has.get(idx).copied().unwrap_or(false)
+                && !g.pieces.contains_key(&idx)
+                && !g.legacy_in_flight.contains(&idx)
+                && !g.in_flight_pieces.contains_key(&idx)
+        };
+
+        // 1. Exact pieces currently waited on by active HTTP Range readers.
+        let mut reader_pieces: Vec<usize> = g.active_readers.values().copied().collect();
+        reader_pieces.sort_unstable();
+        reader_pieces.dedup();
+        for &rp in &reader_pieces {
+            if is_eligible(rp, &g) {
+                g.legacy_in_flight.insert(rp);
+                return Some(rp);
+            }
+        }
+
+        // 2. Pinned head and tail pieces (MKV cues / MP4 moov atom), fetched at most once
+        // in the background so small RAM caches never enter a pin-evict-redownload loop.
+        let cache_piece_cap = (g.max_cache_bytes / piece_len).max(1);
+        let max_bg_pins = if cache_piece_cap <= 3 {
+            2
+        } else {
+            g.pinned_pieces.len()
+        };
+        if g.satisfied_pins.len() < max_bg_pins {
+            let mut pinned: Vec<usize> = g
+                .pinned_pieces
+                .iter()
+                .copied()
+                .filter(|idx| !g.satisfied_pins.contains(idx))
+                .collect();
+            pinned.sort_unstable();
+            for &pp in &pinned {
+                if is_eligible(pp, &g) {
+                    g.legacy_in_flight.insert(pp);
+                    return Some(pp);
+                }
+            }
+        }
+
+        // 3. Interleaved readahead window ahead of active readers.
+        let max_window = cache_piece_cap.saturating_sub(1).max(1);
+        let window = g.readahead_pieces.min(max_window);
+        for d in 1..=window {
+            for &rp in &reader_pieces {
+                if let Some(idx) = rp.checked_add(d)
+                    && is_eligible(idx, &g)
+                {
+                    g.legacy_in_flight.insert(idx);
+                    return Some(idx);
+                }
+            }
+        }
+
+        // 4. Fallback sequential preload from start if cache still has room (<75% full).
+        if reader_pieces.is_empty() && g.cached_bytes < (g.max_cache_bytes * 3 / 4) {
+            for idx in 0..total.min(window.max(4)) {
+                if is_eligible(idx, &g) {
+                    g.legacy_in_flight.insert(idx);
+                    return Some(idx);
+                }
+            }
+        }
+
+        None
+    }
+
+    pub fn try_get_piece_slice(
+        &self,
+        piece_idx: usize,
+        offset: usize,
+        len: usize,
+    ) -> Option<Vec<u8>> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cp) = g.pieces.get(&piece_idx) {
+            let data_slice = cp.data.get(offset..offset.saturating_add(len))?.to_vec();
+            let seq = g.touch_seq.wrapping_add(1);
+            g.touch_seq = seq;
+            if let Some(cp_mut) = g.pieces.get_mut(&piece_idx) {
+                cp_mut.last_touch_seq = seq;
+            }
+            return Some(data_slice);
+        }
+        if let Some(ref dir) = g.disk_dir {
+            let p = dir.join(format!("p_{piece_idx}.bin"));
+            if let Ok(raw) = std::fs::read(p)
+                && let Some(slice) = raw.get(offset..offset.saturating_add(len))
+            {
+                return Some(slice.to_vec());
+            }
+        }
+        None
+    }
+
+    /// Wait for a piece to arrive (updating active reader cursor so scheduler prioritizes it).
+    pub async fn read_piece_slice_blocking(
+        self: &Arc<Self>,
+        lease: &ReaderLease,
+        piece_idx: usize,
+        offset: usize,
+        len: usize,
+        timeout: Duration,
+    ) -> anyhow::Result<Vec<u8>> {
+        lease.set_position(piece_idx);
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let wait_fut = self.piece_ready.notified();
+            tokio::pin!(wait_fut);
+            wait_fut.as_mut().enable();
+            if let Some(bytes) = self.try_get_piece_slice(piece_idx, offset, len) {
+                return Ok(bytes);
+            }
+            if self.is_closed() {
+                anyhow::bail!("torrent stream closed");
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                anyhow::bail!("timed out waiting for piece {piece_idx}");
+            }
+            let _ = tokio::time::timeout(deadline - now, wait_fut).await;
+        }
+    }
+
+    pub fn cache_pieces_snapshot(&self) -> (usize, usize, usize, Vec<CachePieceState>) {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = Vec::new();
+        let total = self.meta.piece_hashes.len();
+        let mut keys: Vec<usize> = g.pieces.keys().copied().collect();
+        keys.sort_unstable();
+        for idx in keys {
+            if let Some(cp) = g.pieces.get(&idx) {
+                list.push(CachePieceState {
+                    id: idx,
+                    length: cp.data.len(),
+                    completed: true,
+                    priority: if g.pinned_pieces.contains(&idx) {
+                        10
+                    } else {
+                        1
+                    },
+                });
+            }
+        }
+        (g.cached_bytes, g.max_cache_bytes, total, list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bencode::{self, BValue};
+    use std::collections::BTreeMap;
+
+    fn make_test_meta(num_pieces: usize, piece_len: usize) -> (Arc<TorrentMeta>, Vec<Vec<u8>>) {
+        let mut pieces_bytes = Vec::new();
+        let mut raw_pieces = Vec::new();
+        for i in 0..num_pieces {
+            let chunk = vec![(i as u8).wrapping_add(1); piece_len];
+            pieces_bytes.extend_from_slice(&Sha1::digest(&chunk));
+            raw_pieces.push(chunk);
+        }
+        let total_size = (num_pieces * piece_len) as u64;
+        let mut info = BTreeMap::new();
+        info.insert(b"length".to_vec(), BValue::Int(total_size as i64));
+        info.insert(b"name".to_vec(), BValue::Bytes(b"video.mkv".to_vec()));
+        info.insert(b"piece length".to_vec(), BValue::Int(piece_len as i64));
+        info.insert(b"pieces".to_vec(), BValue::Bytes(pieces_bytes));
+        let mut root = BTreeMap::new();
+        root.insert(b"info".to_vec(), BValue::Dict(info));
+        let raw = bencode::encode(&BValue::Dict(root));
+        (
+            Arc::new(crate::metainfo::parse_torrent_bytes(&raw).unwrap()),
+            raw_pieces,
+        )
+    }
+
+    #[test]
+    fn nand_guard_rejects_flash_and_accepts_tmpfs_and_ext4() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_stream_nand_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+
+        let flash_mounts = format!(
+            "overlayfs:/overlay {} overlay rw 0 0\n",
+            canonical.display()
+        );
+        let err = is_safe_disk_cache_path_with_mounts(&dir, &flash_mounts, true).unwrap_err();
+        assert!(err.contains("overlay"), "got {err}");
+
+        let usb_mounts = format!(
+            "overlayfs:/overlay / overlay rw 0 0\n/dev/sda1 {} ext4 rw 0 0\n",
+            canonical.display()
+        );
+        let ok = is_safe_disk_cache_path_with_mounts(&dir, &usb_mounts, true).unwrap();
+        assert_eq!(ok, canonical);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scheduler_prioritizes_reader_seek_then_head_tail_and_bounds_ram() {
+        let (meta, raw_pieces) = make_test_meta(10, 64 * 1024);
+        let storage = PieceStorage::new(meta, 3 * 64 * 1024, 3, None);
+        let all_have = vec![true; 10];
+
+        let _lease = storage.register_reader(5);
+        assert_eq!(storage.pick_next_piece(&all_have), Some(5));
+        storage
+            .store_verified_piece(5, raw_pieces[5].clone())
+            .unwrap();
+
+        assert_eq!(storage.pick_next_piece(&all_have), Some(0));
+        storage
+            .store_verified_piece(0, raw_pieces[0].clone())
+            .unwrap();
+        assert_eq!(storage.pick_next_piece(&all_have), Some(1));
+        storage
+            .store_verified_piece(1, raw_pieces[1].clone())
+            .unwrap();
+
+        storage
+            .store_verified_piece(8, raw_pieces[8].clone())
+            .unwrap();
+        assert!(storage.cached_bytes() <= 3 * 64 * 1024);
+        assert!(
+            storage.has_piece(5),
+            "active reader piece 5 must stay cached"
+        );
+
+        let bad = vec![0xff; 64 * 1024];
+        assert!(storage.store_verified_piece(2, bad).is_err());
+        assert!(!storage.has_piece(2));
+    }
+
+    #[test]
+    fn small_cache_with_large_pieces_advances_readahead_without_pin_thrashing() {
+        let (meta, raw_pieces) = make_test_meta(10, 64 * 1024);
+        let storage = PieceStorage::new(meta, 3 * 64 * 1024, 2, None);
+        let all_have = vec![true; 10];
+
+        let _lease = storage.register_reader(3);
+        let mut picked_seq = Vec::new();
+        for _ in 0..7 {
+            if let Some(idx) = storage.pick_next_piece(&all_have) {
+                picked_seq.push(idx);
+                storage
+                    .store_verified_piece(idx, raw_pieces[idx].clone())
+                    .unwrap();
+            }
+        }
+        assert!(
+            picked_seq.contains(&4),
+            "scheduler must reach readahead piece 4 instead of thrashing pinned pieces endlessly, picked: {picked_seq:?}"
+        );
+        assert!(
+            storage.has_piece(3),
+            "active reader piece 3 must remain cached"
+        );
+        assert!(storage.has_piece(4), "readahead piece 4 must remain cached");
+    }
+
+    #[test]
+    fn close_and_clear_ram_cache_immediately_free_all_bytes() {
+        let (meta, raw_pieces) = make_test_meta(6, 64 * 1024);
+        let storage = PieceStorage::new(meta, 512 * 1024, 4, None);
+        let all_have = vec![true; 6];
+        storage
+            .store_verified_piece(0, raw_pieces[0].clone())
+            .unwrap();
+        storage
+            .store_verified_piece(1, raw_pieces[1].clone())
+            .unwrap();
+        let p1 = storage.alloc_peer_token();
+        let reqs = storage.claim_blocks_for_peer(p1, &all_have, 2);
+        assert!(!reqs.is_empty());
+        assert!(storage.cached_bytes() >= 128 * 1024);
+        assert!(storage.in_flight_bytes() >= 64 * 1024);
+
+        storage.close();
+        assert_eq!(storage.cached_bytes(), 0);
+        assert_eq!(storage.in_flight_bytes(), 0);
+        assert_eq!(storage.ram_usage_bytes(), 0);
+    }
+
+    #[test]
+    fn global_budget_evicts_inactive_torrent_first_and_prevents_oom() {
+        let budget = 256 * 1024; // 4 pieces of 64 KiB total across ALL torrents
+        let registry = GlobalCacheRegistry::new(budget);
+        let (meta_a, pieces_a) = make_test_meta(6, 64 * 1024);
+        let (meta_b, pieces_b) = make_test_meta(6, 64 * 1024);
+        let st_a = PieceStorage::new_with_registry(meta_a, budget, 4, None, Arc::clone(&registry));
+        let st_b = PieceStorage::new_with_registry(meta_b, budget, 4, None, Arc::clone(&registry));
+
+        // Torrent A fills all 4 pieces, then becomes inactive (no active readers).
+        for (i, piece) in pieces_a.iter().enumerate().take(4) {
+            st_a.store_verified_piece(i, piece.clone()).unwrap();
+        }
+        assert_eq!(st_a.cached_bytes(), budget);
+
+        // Torrent B becomes active and caches 3 pieces: inactive Torrent A must be evicted first
+        // so total RAM across BOTH torrents never exceeds `budget`.
+        let _lease_b = st_b.register_reader(0);
+        for (i, piece) in pieces_b.iter().enumerate().take(3) {
+            st_b.store_verified_piece(i, piece.clone()).unwrap();
+        }
+        assert!(
+            registry.total_ram_usage_bytes() <= budget,
+            "global RAM {} exceeded budget {budget}",
+            registry.total_ram_usage_bytes()
+        );
+        assert_eq!(
+            st_a.cached_bytes(),
+            0,
+            "inactive torrent A must release its RAM cache first"
+        );
+        assert_eq!(st_b.cached_bytes(), 3 * 64 * 1024);
+    }
+
+    #[test]
+    fn meminfo_pressure_guard_clamps_global_budget_on_256mb_router() {
+        let raw = "MemTotal:         262144 kB\nMemFree:           12000 kB\nMemAvailable:      70000 kB\n";
+        let (tot, avail) = parse_linux_meminfo(raw).unwrap();
+        assert_eq!(tot, 262_144);
+        assert_eq!(avail, 70_000);
+
+        // 256 MiB router with 64 MiB configured cache and 70 MiB MemAvailable + 0 MiB used:
+        // OS reserve is 64 MiB (25% of 256 MiB), so safe headroom is ~4.3 MiB, NOT 64 MiB!
+        let eff = effective_global_budget_bytes(64 * 1024 * 1024, Some(tot), Some(avail), 0);
+        assert!(
+            eff <= 8 * 1024 * 1024,
+            "budget must shrink under memory pressure, got {eff}"
+        );
+
+        // Emergency low memory (< 16 MiB available) clamps to 4 MiB floor.
+        let emergency = effective_global_budget_bytes(
+            64 * 1024 * 1024,
+            Some(tot),
+            Some(6_800),
+            120 * 1024 * 1024,
+        );
+        assert_eq!(emergency, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn cooperative_block_assembly_shares_piece_and_preserves_progress_on_choke() {
+        let piece_len = 64 * 1024; // 4 blocks of 16 KiB
+        let (meta, raw_pieces) = make_test_meta(4, piece_len);
+        let storage = PieceStorage::new(meta, 4 * piece_len, 2, None);
+        let all_have = vec![true; 4];
+        let _lease = storage.register_reader(2);
+
+        let peer1 = storage.alloc_peer_token();
+        let peer2 = storage.alloc_peer_token();
+
+        // Peer 1 claims 2 blocks of piece 2, Peer 2 claims the other 2 blocks of the SAME piece 2!
+        let reqs1 = storage.claim_blocks_for_peer(peer1, &all_have, 2);
+        let reqs2 = storage.claim_blocks_for_peer(peer2, &all_have, 2);
+        assert_eq!(reqs1.len(), 2);
+        assert_eq!(reqs2.len(), 2);
+        assert!(reqs1.iter().all(|r| r.piece_idx == 2));
+        assert!(reqs2.iter().all(|r| r.piece_idx == 2));
+        assert_eq!(
+            storage.in_flight_bytes(),
+            piece_len,
+            "both peers must share ONE single in-flight piece buffer in RAM"
+        );
+
+        // Peer 1 delivers block 0, then gets CHOKED before delivering block 1.
+        let r0 = reqs1[0];
+        assert_eq!(
+            storage.submit_block(
+                peer1,
+                r0.piece_idx,
+                r0.begin,
+                &raw_pieces[2][r0.begin..r0.begin + r0.len]
+            ),
+            BlockSubmitOutcome::Accepted
+        );
+        storage.release_peer_blocks(peer1);
+
+        // Peer 2 delivers its 2 blocks and then takes over ONLY peer 1's unfinished block 1!
+        for r in &reqs2 {
+            assert_eq!(
+                storage.submit_block(
+                    peer2,
+                    r.piece_idx,
+                    r.begin,
+                    &raw_pieces[2][r.begin..r.begin + r.len]
+                ),
+                BlockSubmitOutcome::Accepted
+            );
+        }
+        let takeover = storage.claim_blocks_for_peer(peer2, &all_have, 1);
+        assert_eq!(
+            takeover.len(),
+            1,
+            "only the 1 unfinished block from choked peer1 should be re-requested"
+        );
+        assert_eq!(takeover[0].piece_idx, 2);
+        let last = takeover[0];
+        assert_eq!(
+            storage.submit_block(
+                peer2,
+                last.piece_idx,
+                last.begin,
+                &raw_pieces[2][last.begin..last.begin + last.len]
+            ),
+            BlockSubmitOutcome::PieceCompleted
+        );
+        assert!(storage.has_piece(2));
+        assert_eq!(storage.in_flight_bytes(), 0);
+    }
+
+    #[test]
+    fn multi_reader_scheduling_interleaves_both_clients_fairly() {
+        let piece_len = 32 * 1024;
+        let (meta, raw_pieces) = make_test_meta(20, piece_len);
+        let storage = PieceStorage::new(meta, 12 * piece_len, 4, None);
+        let all_have = vec![true; 20];
+
+        // Device 1 at piece 3, Device 2 at piece 14.
+        let _r1 = storage.register_reader(3);
+        let _r2 = storage.register_reader(14);
+        storage
+            .store_verified_piece(3, raw_pieces[3].clone())
+            .unwrap();
+        storage
+            .store_verified_piece(14, raw_pieces[14].clone())
+            .unwrap();
+
+        let p1 = storage.alloc_peer_token();
+        // Next claimed blocks must include BOTH piece 4 (Device 1) and piece 15 (Device 2),
+        // not exhaust all of Device 1's 4-piece window first.
+        let reqs = storage.claim_blocks_for_peer(p1, &all_have, 4);
+        let pieces: HashSet<usize> = reqs.iter().map(|r| r.piece_idx).collect();
+        assert!(
+            pieces.contains(&4) && pieces.contains(&15),
+            "expected interleaved pieces 4 and 15 for 2 devices, got {pieces:?}"
+        );
+    }
+}

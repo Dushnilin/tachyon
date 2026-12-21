@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
+import { store } from '../../../../services/store.service';
+import { LIGHT_EDITION_CAPABILITIES } from '../../../../helpers/edition';
 
 class MockMutationObserver {
   observe() {}
@@ -120,16 +122,20 @@ globalThis.document = {
 
 let renderSections: any;
 let renderGlobalConfigErrorsBanner: any;
+let resolveSectionEngineMeta: any;
 
 describe('renderSections', () => {
   beforeAll(async () => {
     const mod = await import('../renderSections');
+    const overviewMod = await import('../renderOverviewRow');
     renderSections = mod.renderSections;
     renderGlobalConfigErrorsBanner = mod.renderGlobalConfigErrorsBanner;
+    resolveSectionEngineMeta = overviewMod.resolveSectionEngineMeta;
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
+    store.reset(['diagnosticsSystemInfo']);
   });
 
   it('renders service section without serviceStatus as a clean service card without latency button', () => {
@@ -2002,5 +2008,339 @@ describe('renderSections', () => {
     expect(ev.preventDefault).toHaveBeenCalledTimes(1);
     expect(onRefreshNodeExitCountry).toHaveBeenCalledWith('lv-node-1');
     expect(onChooseOutbound).not.toHaveBeenCalled();
+  });
+
+  it('renders distinct WireGuard, AmneziaWG version, and WARP overview badges', () => {
+    const cases: Array<[string, string]> = [
+      ['WireGuard', 'WireGuard'],
+      ['AmneziaWG', 'AmneziaWG'],
+      ['AmneziaWG 2.0', 'AmneziaWG 2.0'],
+      ['AmneziaWG 3.0', 'AmneziaWG 3.0'],
+      ['AmneziaWG 3.1', 'AmneziaWG 3.1'],
+      ['WARP', 'WARP'],
+      ['WARP (AWG)', 'WARP (AWG)'],
+    ];
+    for (const [protoType, expectedLabel] of cases) {
+      const meta = resolveSectionEngineMeta({
+        sectionName: `sec_${protoType}`,
+        action: 'proxy',
+        outbounds: [
+          {
+            code: `ob_${protoType}`,
+            displayName: protoType,
+            type: protoType,
+            selected: true,
+          },
+        ],
+      });
+      const labels = meta.engineBadges.map((b: any) => b.label);
+      expect(labels).toContain(expectedLabel);
+      expect(labels).not.toContain('AWG / WG');
+    }
+  });
+
+  it('renders subscription guard warning banner with impacted sections in full and omits impacted sections in light', () => {
+    const guardedSection = {
+      code: 'proxy',
+      sectionName: 'proxy',
+      displayName: 'Proxy Section',
+      action: 'connection',
+      withTagSelect: true,
+      subscriptionSourceCount: 1,
+      subscriptionMetadata: [
+        {
+          sourceId: 'sub_main',
+          sourceSection: 'proxy-subscription-1',
+          sourceIndex: 1,
+          title: 'Main Feed',
+          guardStatus: 'kept_lkg_partial_shrink',
+          guardReason:
+            'Kept 8 cached LKG nodes instead of 1 partial/corrupt nodes',
+          impactedSections: ['proxy', 'streaming'],
+        },
+      ],
+      outbounds: [
+        {
+          code: 'n1',
+          displayName: 'Node 1',
+          type: 'vless',
+          latency: 40,
+          selected: true,
+          sourceGroup: 'sub:1',
+        },
+      ],
+    } as any;
+
+    const el = renderSections({
+      loading: false,
+      failed: false,
+      section: guardedSection,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+    });
+
+    const guardAlert = el.querySelector(
+      '.tachyon_dashboard-page__subscription-meta__guard-alert',
+    );
+    expect(guardAlert).not.toBeNull();
+    expect(guardAlert?.textContent).toContain('Kept 8 cached LKG nodes');
+    expect(guardAlert?.textContent).toContain('proxy, streaming');
+
+    store.set({
+      diagnosticsSystemInfo: {
+        ...store.get().diagnosticsSystemInfo,
+        tachyon_edition: 'light',
+        edition_capabilities: LIGHT_EDITION_CAPABILITIES,
+      },
+    });
+    const lightEl = renderSections({
+      loading: false,
+      failed: false,
+      section: guardedSection,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+    });
+    const lightGuardAlert = lightEl.querySelector(
+      '.tachyon_dashboard-page__subscription-meta__guard-alert',
+    );
+    expect(lightGuardAlert).not.toBeNull();
+    expect(lightGuardAlert?.textContent).toContain('Kept 8 cached LKG nodes');
+    expect(lightGuardAlert?.textContent).not.toContain('proxy, streaming');
+
+    store.reset(['diagnosticsSystemInfo']);
+    const healthyEl = renderSections({
+      loading: false,
+      failed: false,
+      section: {
+        code: 'proxy',
+        sectionName: 'proxy',
+        displayName: 'Proxy Section',
+        action: 'connection',
+        withTagSelect: true,
+        subscriptionSourceCount: 1,
+        subscriptionMetadata: [
+          {
+            sourceId: 'sub_main',
+            sourceSection: 'proxy-subscription-1',
+            sourceIndex: 1,
+            title: 'Main Feed',
+          },
+        ],
+        outbounds: [
+          {
+            code: 'n1',
+            displayName: 'Node 1',
+            type: 'vless',
+            latency: 40,
+            selected: true,
+            sourceGroup: 'sub:1',
+          },
+        ],
+      } as any,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+    });
+    expect(
+      healthyEl.querySelector(
+        '.tachyon_dashboard-page__subscription-meta__guard-alert',
+      ),
+    ).toBeNull();
+  });
+
+  it('renders temporary override controls/badges when enabled (Full) and omits them when disabled (Light)', () => {
+    const onSetTempOverride = vi.fn();
+    const onClearTempOverride = vi.fn();
+    const activeTempOverride = {
+      section_id: 'Main',
+      target_tag: 'de-node-2',
+      revert_tag: '',
+      created_at: 1000,
+      expires_at: 1900,
+      remaining_secs: 900,
+      ttl_secs: 900,
+      reason: 'ui',
+    };
+    const section = {
+      code: 'sel-Main',
+      sectionName: 'Main',
+      displayName: 'Main',
+      withTagSelect: true,
+      dashboardSettings: { countryGrouping: 'none' },
+      outbounds: [
+        {
+          code: 'auto-prio',
+          displayName: 'Priority',
+          type: 'urltest',
+          priorityInfo: { outbounds: [] },
+          selected: true,
+        },
+        {
+          code: 'de-node-2',
+          displayName: 'Frankfurt 2',
+          type: 'vless',
+          latency: 60,
+          selected: false,
+        },
+      ],
+    } as any;
+
+    const modalView = renderSections({
+      loading: false,
+      failed: false,
+      hideSectionHeader: true,
+      nodesViewMode: 'tiles',
+      section,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+      activeTempOverride,
+      onSetTempOverride,
+      onClearTempOverride,
+    });
+
+    const banner = modalView.querySelector('.tachyon-temp-override-banner');
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain('de-node-2');
+
+    const revertBtn = modalView.querySelector(
+      '.tachyon-temp-override-pill__revert',
+    );
+    expect(revertBtn).not.toBeNull();
+    revertBtn.click({ stopPropagation: vi.fn() });
+    expect(onClearTempOverride).toHaveBeenCalledWith('Main');
+
+    const tempBtns = modalView
+      .querySelectorAll('button')
+      .filter((b: any) => b['data-action'] === 'temp-override');
+    // Only on leaf node, NOT on Priority auto-group
+    expect(tempBtns).toHaveLength(1);
+    tempBtns[0].click({ stopPropagation: vi.fn() });
+    expect(onSetTempOverride).toHaveBeenCalledWith(
+      'Main',
+      'sel-Main',
+      'de-node-2',
+      'Frankfurt 2',
+    );
+
+    const headerView = renderSections({
+      loading: false,
+      failed: false,
+      hideSectionHeader: false,
+      nodesViewMode: 'table',
+      section,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+      activeTempOverride,
+      onSetTempOverride,
+      onClearTempOverride,
+    });
+    expect(
+      headerView.querySelector('.tachyon-temp-override-pill'),
+    ).not.toBeNull();
+    expect(
+      headerView
+        .querySelectorAll('button')
+        .filter((b: any) => b['data-action'] === 'temp-override'),
+    ).toHaveLength(1);
+
+    const lightView = renderSections({
+      loading: false,
+      failed: false,
+      hideSectionHeader: true,
+      nodesViewMode: 'tiles',
+      section,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+    });
+    expect(lightView.querySelector('.tachyon-temp-override-banner')).toBeNull();
+    expect(lightView.querySelector('.tachyon-temp-override-pill')).toBeNull();
+    expect(
+      lightView
+        .querySelectorAll('button')
+        .filter((b: any) => b['data-action'] === 'temp-override'),
+    ).toHaveLength(0);
+  });
+
+  it('shows hiddenCount badge on subscription header when urltest member nodes are hidden', () => {
+    const el = renderSections({
+      loading: false,
+      failed: false,
+      section: {
+        code: 'Main',
+        sectionName: 'Main',
+        displayName: 'Main',
+        withTagSelect: true,
+        subscriptionSourceCount: 1,
+        subscriptionMetadata: [
+          {
+            title: 'Grouped Sub',
+            sourceIndex: 1,
+            sourceSection: 'Main-subscription-1',
+            sourceId: 'sub_ut',
+            nodeCount: 1,
+            hiddenCount: 4,
+            totalCount: 5,
+          },
+        ],
+        outbounds: [
+          {
+            code: 'Auto',
+            displayName: 'Auto',
+            type: 'urltest',
+            sourceGroup: 'sub:1',
+            sourceId: 'sub_ut',
+          },
+        ],
+      } as any,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+    });
+
+    const header = el.querySelector(
+      '.tachyon_dashboard-page__subscription-meta',
+    ) as HTMLElement | null;
+    expect(header).not.toBeNull();
+    expect(header?.textContent).toContain('+4 hidden');
   });
 });

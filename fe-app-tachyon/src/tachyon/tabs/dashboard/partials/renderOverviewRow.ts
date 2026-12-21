@@ -27,6 +27,11 @@ import {
   openDashboardSectionTypesModal,
 } from '../dashboardLayout';
 import { renderFlagEmojis } from './renderFlagEmojis';
+import {
+  formatRemainingTtl,
+  TempOverrideEntry,
+} from '../../../services/tempOverridesClient';
+import { runtimeClient } from '../../../services/runtimeClient';
 
 export interface KpiRowMetrics {
   activeClients: number;
@@ -38,6 +43,7 @@ export interface KpiRowMetrics {
   upSpeed: number;
   avgLatencyMs: number;
   isLiteMode: boolean;
+  proxyMode?: string;
   clientsHistory: number[];
   sectionsHistory: number[];
   trafficHistory: number[];
@@ -50,11 +56,10 @@ export interface TrafficHistoryPoint {
   up: number;
 }
 
-function buildMiniSparklineSvg(
-  values: number[],
-  strokeVar: string,
-  uid: string,
-): SVGElement {
+function computeMiniSparklinePaths(values: number[]): {
+  linePath: string;
+  areaPath: string;
+} {
   const pts =
     values.length >= 2
       ? values.slice(-20)
@@ -73,6 +78,17 @@ function buildMiniSparklineSvg(
 
   const linePath = `M ${coords.join(' L ')}`;
   const areaPath = `${linePath} L ${w},${h} L 0,${h} Z`;
+  return { linePath, areaPath };
+}
+
+function buildMiniSparklineSvg(
+  values: number[],
+  strokeVar: string,
+  uid: string,
+): SVGElement {
+  const { linePath, areaPath } = computeMiniSparklinePaths(values);
+  const w = 54;
+  const h = 22;
 
   return svgEl(
     'svg',
@@ -82,6 +98,7 @@ function buildMiniSparklineSvg(
       height: String(h),
       class: 'tachyon-kpi-card__spark',
       'aria-hidden': 'true',
+      'data-kpi-spark': uid,
     },
     [
       svgEl('defs', {}, [
@@ -105,6 +122,7 @@ function buildMiniSparklineSvg(
       svgEl('path', {
         d: areaPath,
         fill: `url(#kpi-grad-${uid})`,
+        'data-kpi-spark-area': uid,
       }),
       svgEl('path', {
         d: linePath,
@@ -113,21 +131,37 @@ function buildMiniSparklineSvg(
         'stroke-width': '2',
         'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
+        'data-kpi-spark-line': uid,
       }),
     ],
   );
 }
 
-export function renderKpiRow(
-  metrics: KpiRowMetrics,
-  viewOverride?: string,
-): HTMLElement[] {
-  const viewMode = viewOverride || getWidgetViewMode('kpi') || 'cards';
+interface KpiCardDescriptor {
+  id: 'clients' | 'routes' | 'traffic' | 'latency';
+  title: string;
+  value: string;
+  sub: string;
+  color: string;
+  history: number[];
+  ratio: number;
+  icon: SVGElement[];
+}
+
+function buildKpiCardsData(metrics: KpiRowMetrics): KpiCardDescriptor[] {
   const totalTraffic =
     (metrics.downloadTotal || 0) + (metrics.uploadTotal || 0);
   const totalSpeed = (metrics.downSpeed || 0) + (metrics.upSpeed || 0);
+  const speedRatio = Math.min(
+    100,
+    Math.max(10, Math.round((totalSpeed / (1024 * 1024 * 10)) * 100)),
+  );
+  const latencyRatio =
+    metrics.avgLatencyMs <= 0
+      ? 20
+      : Math.min(100, Math.max(12, 100 - Math.round(metrics.avgLatencyMs / 5)));
 
-  const cards = [
+  return [
     {
       id: 'clients',
       title: tr('Клиенты', 'Clients'),
@@ -135,6 +169,7 @@ export function renderKpiRow(
       sub: `${metrics.activeConnections} ${tr('соединений', 'connections')}`,
       color: '#0a84ff',
       history: metrics.clientsHistory,
+      ratio: Math.min(100, Math.max(8, metrics.activeClients * 12)),
       icon: [
         svgEl('path', { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' }),
         svgEl('circle', { cx: '9', cy: '7', r: '4' }),
@@ -148,9 +183,25 @@ export function renderKpiRow(
       value: String(metrics.activeSections),
       sub: metrics.isLiteMode
         ? tr('Эко-режим Lite', 'Lite Eco Mode')
-        : tr('— стабильно (TProxy)', '— stable (TProxy)'),
+        : (() => {
+            const mode = String(metrics.proxyMode || 'tproxy')
+              .trim()
+              .toLowerCase();
+            const label =
+              mode === 'tun'
+                ? 'TUN'
+                : mode === 'socks'
+                  ? 'SOCKS'
+                  : mode === 'ebpf'
+                    ? 'eBPF'
+                    : mode === 'redirect'
+                      ? 'Redirect'
+                      : 'TProxy';
+            return tr(`— стабильно (${label})`, `— stable (${label})`);
+          })(),
       color: '#0a84ff',
       history: metrics.sectionsHistory,
+      ratio: Math.min(100, Math.max(15, metrics.activeSections * 18)),
       icon: [
         svgEl('circle', { cx: '6', cy: '19', r: '3' }),
         svgEl('path', {
@@ -169,6 +220,7 @@ export function renderKpiRow(
           : `↓ ${prettyBytes(metrics.downloadTotal || 0)} • ↑ ${prettyBytes(metrics.uploadTotal || 0)}`,
       color: '#64d2ff',
       history: metrics.trafficHistory,
+      ratio: speedRatio,
       icon: [
         svgEl('rect', { x: '2', y: '3', width: '20', height: '7', rx: '2' }),
         svgEl('rect', { x: '2', y: '14', width: '20', height: '7', rx: '2' }),
@@ -193,12 +245,21 @@ export function renderKpiRow(
           ? '#ff9f0a'
           : '#30d158',
       history: metrics.latencyHistory,
+      ratio: latencyRatio,
       icon: [
         svgEl('circle', { cx: '12', cy: '12', r: '10' }),
         svgEl('polyline', { points: '12 6 12 12 16 14' }),
       ],
     },
   ];
+}
+
+export function renderKpiRow(
+  metrics: KpiRowMetrics,
+  viewOverride?: string,
+): HTMLElement[] {
+  const viewMode = viewOverride || getWidgetViewMode('kpi') || 'cards';
+  const cards = buildKpiCardsData(metrics);
 
   if (viewMode === 'compact_strip') {
     const stripEl = E(
@@ -218,6 +279,7 @@ export function renderKpiRow(
                 height: '15',
                 fill: 'none',
                 stroke: c.color,
+                'data-kpi-stroke': c.id,
                 'stroke-width': '2',
                 'stroke-linecap': 'round',
                 'stroke-linejoin': 'round',
@@ -228,9 +290,24 @@ export function renderKpiRow(
           E('div', { class: 'tachyon-kpi-strip__content' }, [
             E('div', { class: 'tachyon-kpi-strip__head' }, [
               E('span', { class: 'tachyon-kpi-strip__label' }, c.title),
-              E('strong', { class: 'tachyon-kpi-strip__val' }, c.value),
+              E(
+                'strong',
+                {
+                  class: 'tachyon-kpi-strip__val',
+                  'data-kpi-val': c.id,
+                } as Record<string, unknown>,
+                c.value,
+              ),
             ]),
-            E('div', { class: 'tachyon-kpi-strip__sub' }, c.sub),
+            E(
+              'div',
+              {
+                class: 'tachyon-kpi-strip__sub',
+                'data-kpi-sub': c.id,
+                title: c.sub,
+              } as Record<string, unknown>,
+              c.sub,
+            ),
           ]),
         ]),
       ),
@@ -239,31 +316,8 @@ export function renderKpiRow(
   }
 
   if (viewMode === 'glass_telemetry') {
-    const ratios: Record<string, number> = {
-      clients: Math.min(100, Math.max(8, metrics.activeClients * 12)),
-      routes: Math.min(100, Math.max(15, metrics.activeSections * 18)),
-      traffic: Math.min(
-        100,
-        Math.max(
-          10,
-          Math.round(
-            (((metrics.downSpeed || 0) + (metrics.upSpeed || 0)) /
-              (1024 * 1024 * 10)) *
-              100,
-          ),
-        ),
-      ),
-      latency:
-        metrics.avgLatencyMs <= 0
-          ? 20
-          : Math.min(
-              100,
-              Math.max(12, 100 - Math.round(metrics.avgLatencyMs / 5)),
-            ),
-    };
-    return cards.map((c) => {
-      const pct = ratios[c.id] ?? 50;
-      return E(
+    return cards.map((c) =>
+      E(
         'div',
         {
           class: 'tachyon-kpi-card tachyon-kpi-card--telemetry',
@@ -275,20 +329,37 @@ export function renderKpiRow(
             E('span', { class: 'tachyon-kpi-telemetry__label' }, c.title),
             E('span', {
               class: 'tachyon-kpi-telemetry__pulse',
+              'data-kpi-pulse': c.id,
               style: `background: ${c.color}; box-shadow: 0 0 8px ${c.color};`,
-            }),
+            } as Record<string, unknown>),
           ]),
-          E('div', { class: 'tachyon-kpi-telemetry__val' }, c.value),
+          E(
+            'div',
+            {
+              class: 'tachyon-kpi-telemetry__val',
+              'data-kpi-val': c.id,
+            } as Record<string, unknown>,
+            c.value,
+          ),
           E('div', { class: 'tachyon-kpi-telemetry__bar' }, [
             E('div', {
               class: 'tachyon-kpi-telemetry__bar-fill',
-              style: `width: ${pct}%; background: ${c.color};`,
-            }),
+              'data-kpi-bar': c.id,
+              style: `width: ${c.ratio}%; background: ${c.color};`,
+            } as Record<string, unknown>),
           ]),
-          E('div', { class: 'tachyon-kpi-telemetry__sub' }, c.sub),
+          E(
+            'div',
+            {
+              class: 'tachyon-kpi-telemetry__sub',
+              'data-kpi-sub': c.id,
+              title: c.sub,
+            } as Record<string, unknown>,
+            c.sub,
+          ),
         ],
-      );
-    });
+      ),
+    );
   }
 
   if (viewMode === 'minimal_counters') {
@@ -312,11 +383,21 @@ export function renderKpiRow(
               'strong',
               {
                 class: 'tachyon-kpi-minimal-counters__val',
+                'data-kpi-val': c.id,
+                'data-kpi-color-text': c.id,
                 style: `color: ${c.color};`,
-              },
+              } as Record<string, unknown>,
               c.value,
             ),
-            E('span', { class: 'tachyon-kpi-minimal-counters__sub' }, c.sub),
+            E(
+              'span',
+              {
+                class: 'tachyon-kpi-minimal-counters__sub',
+                'data-kpi-sub': c.id,
+                title: c.sub,
+              } as Record<string, unknown>,
+              c.sub,
+            ),
           ],
         ),
       ),
@@ -336,8 +417,9 @@ export function renderKpiRow(
         [
           E('div', {
             class: 'tachyon-kpi-stat-pill__accent',
+            'data-kpi-accent': c.id,
             style: `background: ${c.color};`,
-          }),
+          } as Record<string, unknown>),
           E('div', { class: 'tachyon-kpi-stat-pill__body' }, [
             E('div', { class: 'tachyon-kpi-stat-pill__head' }, [
               E('span', { class: 'tachyon-kpi-card__title' }, c.title),
@@ -349,6 +431,7 @@ export function renderKpiRow(
                   height: '16',
                   fill: 'none',
                   stroke: c.color,
+                  'data-kpi-stroke': c.id,
                   'stroke-width': '2',
                   'stroke-linecap': 'round',
                   'stroke-linejoin': 'round',
@@ -356,8 +439,23 @@ export function renderKpiRow(
                 c.icon,
               ),
             ]),
-            E('div', { class: 'tachyon-kpi-stat-pill__value' }, c.value),
-            E('div', { class: 'tachyon-kpi-card__sub' }, c.sub),
+            E(
+              'div',
+              {
+                class: 'tachyon-kpi-stat-pill__value',
+                'data-kpi-val': c.id,
+              } as Record<string, unknown>,
+              c.value,
+            ),
+            E(
+              'div',
+              {
+                class: 'tachyon-kpi-card__sub',
+                'data-kpi-sub': c.id,
+                title: c.sub,
+              } as Record<string, unknown>,
+              c.sub,
+            ),
           ]),
         ],
       ),
@@ -367,10 +465,11 @@ export function renderKpiRow(
   return cards.map((c) =>
     E(
       'div',
-      { class: 'tachyon-kpi-card', 'data-kpi': c.id } as Record<
-        string,
-        unknown
-      >,
+      {
+        class: 'tachyon-kpi-card',
+        'data-kpi': c.id,
+        'data-kpi-view': 'cards',
+      } as Record<string, unknown>,
       [
         E('div', { class: 'tachyon-kpi-card__top' }, [
           E('div', { class: 'tachyon-kpi-card__icon-ring' }, [
@@ -382,6 +481,7 @@ export function renderKpiRow(
                 height: '15',
                 fill: 'none',
                 stroke: c.color,
+                'data-kpi-stroke': c.id,
                 'stroke-width': '2',
                 'stroke-linecap': 'round',
                 'stroke-linejoin': 'round',
@@ -396,13 +496,111 @@ export function renderKpiRow(
           ),
         ]),
         E('div', { class: 'tachyon-kpi-card__mid' }, [
-          E('div', { class: 'tachyon-kpi-card__value' }, c.value),
+          E(
+            'div',
+            {
+              class: 'tachyon-kpi-card__value',
+              'data-kpi-val': c.id,
+            } as Record<string, unknown>,
+            c.value,
+          ),
           buildMiniSparklineSvg(c.history, c.color, c.id),
         ]),
-        E('div', { class: 'tachyon-kpi-card__sub', title: c.sub }, c.sub),
+        E(
+          'div',
+          {
+            class: 'tachyon-kpi-card__sub',
+            'data-kpi-sub': c.id,
+            title: c.sub,
+          } as Record<string, unknown>,
+          c.sub,
+        ),
       ],
     ),
   );
+}
+
+export function patchKpiRow(
+  container: HTMLElement,
+  metrics: KpiRowMetrics,
+  viewOverride?: string,
+): boolean {
+  const viewMode = viewOverride || getWidgetViewMode('kpi') || 'cards';
+  const existingView = container
+    .querySelector<HTMLElement>('[data-kpi-view]')
+    ?.getAttribute('data-kpi-view');
+  if (!existingView || existingView !== viewMode) {
+    return false;
+  }
+
+  const cards = buildKpiCardsData(metrics);
+  for (const c of cards) {
+    const valEl = container.querySelector<HTMLElement>(
+      `[data-kpi-val="${c.id}"]`,
+    );
+    const subEl = container.querySelector<HTMLElement>(
+      `[data-kpi-sub="${c.id}"]`,
+    );
+    if (!valEl || !subEl) {
+      return false;
+    }
+    if (valEl.textContent !== c.value) {
+      valEl.textContent = c.value;
+    }
+    if (subEl.textContent !== c.sub) {
+      subEl.textContent = c.sub;
+    }
+    if (subEl.getAttribute('title') !== c.sub) {
+      subEl.setAttribute('title', c.sub);
+    }
+
+    const barEl = container.querySelector<HTMLElement>(
+      `[data-kpi-bar="${c.id}"]`,
+    );
+    if (barEl) {
+      barEl.style.width = `${c.ratio}%`;
+      barEl.style.background = c.color;
+    }
+    const pulseEl = container.querySelector<HTMLElement>(
+      `[data-kpi-pulse="${c.id}"]`,
+    );
+    if (pulseEl) {
+      pulseEl.style.background = c.color;
+      pulseEl.style.boxShadow = `0 0 8px ${c.color}`;
+    }
+    const accentEl = container.querySelector<HTMLElement>(
+      `[data-kpi-accent="${c.id}"]`,
+    );
+    if (accentEl) {
+      accentEl.style.background = c.color;
+    }
+    if (valEl.hasAttribute('data-kpi-color-text')) {
+      valEl.style.color = c.color;
+    }
+    const strokeEl = container.querySelector<SVGElement>(
+      `[data-kpi-stroke="${c.id}"]`,
+    );
+    if (strokeEl && strokeEl.getAttribute('stroke') !== c.color) {
+      strokeEl.setAttribute('stroke', c.color);
+    }
+
+    const sparkArea = container.querySelector<SVGPathElement>(
+      `[data-kpi-spark-area="${c.id}"]`,
+    );
+    const sparkLine = container.querySelector<SVGPathElement>(
+      `[data-kpi-spark-line="${c.id}"]`,
+    );
+    if (sparkArea && sparkLine) {
+      const { linePath, areaPath } = computeMiniSparklinePaths(c.history);
+      if (sparkArea.getAttribute('d') !== areaPath) {
+        sparkArea.setAttribute('d', areaPath);
+      }
+      if (sparkLine.getAttribute('d') !== linePath) {
+        sparkLine.setAttribute('d', linePath);
+      }
+    }
+  }
+  return true;
 }
 
 export function renderTrafficChartCard(
@@ -441,7 +639,7 @@ export function renderTrafficChartCard(
           }),
           E(
             'span',
-            {},
+            { 'data-chart-legend': 'down' } as Record<string, unknown>,
             `${tr('Входящий', 'Downlink')}: ${prettyBytes(currentDown)}/s`,
           ),
         ]),
@@ -452,7 +650,7 @@ export function renderTrafficChartCard(
           }),
           E(
             'span',
-            {},
+            { 'data-chart-legend': 'up' } as Record<string, unknown>,
             `${tr('Исходящий', 'Uplink')}: ${prettyBytes(currentUp)}/s`,
           ),
         ]),
@@ -492,12 +690,18 @@ export function renderTrafficChartCard(
             ]),
             E(
               'div',
-              { class: 'tachyon-traffic-dual-box__value is-down' },
+              {
+                class: 'tachyon-traffic-dual-box__value is-down',
+                'data-chart-val': 'down',
+              } as Record<string, unknown>,
               `${prettyBytes(currentDown)}/s`,
             ),
             E(
               'div',
-              { class: 'tachyon-traffic-dual-box__sub' },
+              {
+                class: 'tachyon-traffic-dual-box__sub',
+                'data-chart-peak': 'down',
+              } as Record<string, unknown>,
               `${tr('Пик сессии', 'Session peak')}: ${prettyBytes(peakDown)}/s`,
             ),
           ]),
@@ -512,12 +716,18 @@ export function renderTrafficChartCard(
             ]),
             E(
               'div',
-              { class: 'tachyon-traffic-dual-box__value is-up' },
+              {
+                class: 'tachyon-traffic-dual-box__value is-up',
+                'data-chart-val': 'up',
+              } as Record<string, unknown>,
               `${prettyBytes(currentUp)}/s`,
             ),
             E(
               'div',
-              { class: 'tachyon-traffic-dual-box__sub' },
+              {
+                class: 'tachyon-traffic-dual-box__sub',
+                'data-chart-peak': 'up',
+              } as Record<string, unknown>,
               `${tr('Пик сессии', 'Session peak')}: ${prettyBytes(peakUp)}/s`,
             ),
           ]),
@@ -549,19 +759,26 @@ export function renderTrafficChartCard(
               ),
               E(
                 'strong',
-                { class: 'tachyon-traffic-gauge-box__val is-down' },
+                {
+                  class: 'tachyon-traffic-gauge-box__val is-down',
+                  'data-chart-val': 'down',
+                } as Record<string, unknown>,
                 `${prettyBytes(currentDown)}/s`,
               ),
             ]),
             E('div', { class: 'tachyon-traffic-gauge-bar' }, [
               E('div', {
                 class: 'tachyon-traffic-gauge-bar__fill is-down',
+                'data-chart-bar': 'down',
                 style: `width: ${Math.max(dlRatio, currentDown > 0 ? 4 : 0)}%;`,
-              }),
+              } as Record<string, unknown>),
             ]),
             E(
               'div',
-              { class: 'tachyon-traffic-gauge-box__foot' },
+              {
+                class: 'tachyon-traffic-gauge-box__foot',
+                'data-chart-peak': 'down',
+              } as Record<string, unknown>,
               `${tr('Пик за сессию', 'Session peak')}: ${prettyBytes(peakDown)}/s`,
             ),
           ]),
@@ -574,19 +791,26 @@ export function renderTrafficChartCard(
               ),
               E(
                 'strong',
-                { class: 'tachyon-traffic-gauge-box__val is-up' },
+                {
+                  class: 'tachyon-traffic-gauge-box__val is-up',
+                  'data-chart-val': 'up',
+                } as Record<string, unknown>,
                 `${prettyBytes(currentUp)}/s`,
               ),
             ]),
             E('div', { class: 'tachyon-traffic-gauge-bar' }, [
               E('div', {
                 class: 'tachyon-traffic-gauge-bar__fill is-up',
+                'data-chart-bar': 'up',
                 style: `width: ${Math.max(ulRatio, currentUp > 0 ? 4 : 0)}%;`,
-              }),
+              } as Record<string, unknown>),
             ]),
             E(
               'div',
-              { class: 'tachyon-traffic-gauge-box__foot' },
+              {
+                class: 'tachyon-traffic-gauge-box__foot',
+                'data-chart-peak': 'up',
+              } as Record<string, unknown>,
               `${tr('Пик за сессию', 'Session peak')}: ${prettyBytes(peakUp)}/s`,
             ),
           ]),
@@ -766,7 +990,11 @@ export function renderTrafficChartCard(
                 'stroke-dasharray': '3,3',
               }),
             ),
-            svgEl('path', { d: downArea, fill: 'url(#tachyon-dl-grad)' }),
+            svgEl('path', {
+              d: downArea,
+              fill: 'url(#tachyon-dl-grad)',
+              'data-chart-dl-area': '1',
+            }),
             svgEl('path', {
               d: downLine,
               fill: 'none',
@@ -774,8 +1002,13 @@ export function renderTrafficChartCard(
               'stroke-width': '2.4',
               'stroke-linecap': 'round',
               'stroke-linejoin': 'round',
+              'data-chart-dl-line': '1',
             }),
-            svgEl('path', { d: upArea, fill: 'url(#tachyon-ul-grad)' }),
+            svgEl('path', {
+              d: upArea,
+              fill: 'url(#tachyon-ul-grad)',
+              'data-chart-ul-area': '1',
+            }),
             svgEl('path', {
               d: upLine,
               fill: 'none',
@@ -783,12 +1016,172 @@ export function renderTrafficChartCard(
               'stroke-width': '2.2',
               'stroke-linecap': 'round',
               'stroke-linejoin': 'round',
+              'data-chart-ul-line': '1',
             }),
           ],
         ),
       ]),
     ],
   );
+}
+
+export function patchTrafficChartCard(
+  container: HTMLElement,
+  history: TrafficHistoryPoint[],
+  currentDown: number,
+  currentUp: number,
+  viewOverride?: string,
+): boolean {
+  const viewMode = viewOverride || getWidgetViewMode('traffic_chart') || 'area';
+  const root = container.querySelector<HTMLElement>('[data-chart-view]');
+  if (!root || root.getAttribute('data-chart-view') !== viewMode) {
+    return false;
+  }
+
+  const downLegend = root.querySelector<HTMLElement>(
+    '[data-chart-legend="down"]',
+  );
+  const upLegend = root.querySelector<HTMLElement>('[data-chart-legend="up"]');
+  if (downLegend) {
+    const next = `${tr('Входящий', 'Downlink')}: ${prettyBytes(currentDown)}/s`;
+    if (downLegend.textContent !== next) downLegend.textContent = next;
+  }
+  if (upLegend) {
+    const next = `${tr('Исходящий', 'Uplink')}: ${prettyBytes(currentUp)}/s`;
+    if (upLegend.textContent !== next) upLegend.textContent = next;
+  }
+
+  const pts =
+    history.length >= 2
+      ? history.slice(-30)
+      : [
+          { ts: Date.now() - 3000, down: 0, up: 0 },
+          { ts: Date.now(), down: currentDown, up: currentUp },
+        ];
+  const peakDown = Math.max(...pts.map((p) => p.down), currentDown, 0);
+  const peakUp = Math.max(...pts.map((p) => p.up), currentUp, 0);
+  const maxSpeed = Math.max(peakDown, peakUp, 1024 * 64);
+
+  if (viewMode === 'dual_telemetry') {
+    const dlVal = root.querySelector<HTMLElement>('[data-chart-val="down"]');
+    const ulVal = root.querySelector<HTMLElement>('[data-chart-val="up"]');
+    const dlPeak = root.querySelector<HTMLElement>('[data-chart-peak="down"]');
+    const ulPeak = root.querySelector<HTMLElement>('[data-chart-peak="up"]');
+    const dlArea = root.querySelector<SVGPathElement>(
+      '[data-kpi-spark-area="dl_tele"]',
+    );
+    const dlLine = root.querySelector<SVGPathElement>(
+      '[data-kpi-spark-line="dl_tele"]',
+    );
+    const ulArea = root.querySelector<SVGPathElement>(
+      '[data-kpi-spark-area="ul_tele"]',
+    );
+    const ulLine = root.querySelector<SVGPathElement>(
+      '[data-kpi-spark-line="ul_tele"]',
+    );
+    if (!dlVal || !ulVal) return false;
+
+    const dlTxt = `${prettyBytes(currentDown)}/s`;
+    const ulTxt = `${prettyBytes(currentUp)}/s`;
+    if (dlVal.textContent !== dlTxt) dlVal.textContent = dlTxt;
+    if (ulVal.textContent !== ulTxt) ulVal.textContent = ulTxt;
+    if (dlPeak) {
+      const next = `${tr('Пик сессии', 'Session peak')}: ${prettyBytes(peakDown)}/s`;
+      if (dlPeak.textContent !== next) dlPeak.textContent = next;
+    }
+    if (ulPeak) {
+      const next = `${tr('Пик сессии', 'Session peak')}: ${prettyBytes(peakUp)}/s`;
+      if (ulPeak.textContent !== next) ulPeak.textContent = next;
+    }
+    if (dlArea && dlLine) {
+      const { linePath, areaPath } = computeMiniSparklinePaths(
+        pts.map((p) => p.down),
+      );
+      if (dlArea.getAttribute('d') !== areaPath)
+        dlArea.setAttribute('d', areaPath);
+      if (dlLine.getAttribute('d') !== linePath)
+        dlLine.setAttribute('d', linePath);
+    }
+    if (ulArea && ulLine) {
+      const { linePath, areaPath } = computeMiniSparklinePaths(
+        pts.map((p) => p.up),
+      );
+      if (ulArea.getAttribute('d') !== areaPath)
+        ulArea.setAttribute('d', areaPath);
+      if (ulLine.getAttribute('d') !== linePath)
+        ulLine.setAttribute('d', linePath);
+    }
+    return true;
+  }
+
+  if (viewMode === 'gauges') {
+    const dlVal = root.querySelector<HTMLElement>('[data-chart-val="down"]');
+    const ulVal = root.querySelector<HTMLElement>('[data-chart-val="up"]');
+    const dlBar = root.querySelector<HTMLElement>('[data-chart-bar="down"]');
+    const ulBar = root.querySelector<HTMLElement>('[data-chart-bar="up"]');
+    const dlPeak = root.querySelector<HTMLElement>('[data-chart-peak="down"]');
+    const ulPeak = root.querySelector<HTMLElement>('[data-chart-peak="up"]');
+    if (!dlVal || !ulVal || !dlBar || !ulBar) return false;
+
+    const dlRatio = Math.min(100, Math.round((currentDown / maxSpeed) * 100));
+    const ulRatio = Math.min(100, Math.round((currentUp / maxSpeed) * 100));
+    const dlTxt = `${prettyBytes(currentDown)}/s`;
+    const ulTxt = `${prettyBytes(currentUp)}/s`;
+    if (dlVal.textContent !== dlTxt) dlVal.textContent = dlTxt;
+    if (ulVal.textContent !== ulTxt) ulVal.textContent = ulTxt;
+    dlBar.style.width = `${Math.max(dlRatio, currentDown > 0 ? 4 : 0)}%`;
+    ulBar.style.width = `${Math.max(ulRatio, currentUp > 0 ? 4 : 0)}%`;
+    if (dlPeak) {
+      const next = `${tr('Пик за сессию', 'Session peak')}: ${prettyBytes(peakDown)}/s`;
+      if (dlPeak.textContent !== next) dlPeak.textContent = next;
+    }
+    if (ulPeak) {
+      const next = `${tr('Пик за сессию', 'Session peak')}: ${prettyBytes(peakUp)}/s`;
+      if (ulPeak.textContent !== next) ulPeak.textContent = next;
+    }
+    return true;
+  }
+
+  if (viewMode === 'bars') {
+    return false;
+  }
+
+  const dlAreaEl = root.querySelector<SVGPathElement>('[data-chart-dl-area]');
+  const dlLineEl = root.querySelector<SVGPathElement>('[data-chart-dl-line]');
+  const ulAreaEl = root.querySelector<SVGPathElement>('[data-chart-ul-area]');
+  const ulLineEl = root.querySelector<SVGPathElement>('[data-chart-ul-line]');
+  if (!dlAreaEl || !dlLineEl || !ulAreaEl || !ulLineEl) {
+    return false;
+  }
+
+  const w = 600;
+  const h = 150;
+  const padLeft = 8;
+  const padRight = 8;
+  const padTop = 12;
+  const padBottom = 18;
+  const plotW = w - padLeft - padRight;
+  const plotH = h - padTop - padBottom;
+  const toCoords = (selector: (p: TrafficHistoryPoint) => number) =>
+    pts.map((p, idx) => {
+      const x = padLeft + (idx / Math.max(pts.length - 1, 1)) * plotW;
+      const ratio = Math.min(1, Math.max(0, selector(p) / maxSpeed));
+      const y = padTop + plotH - ratio * plotH;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+
+  const downLine = `M ${toCoords((p) => p.down).join(' L ')}`;
+  const downArea = `${downLine} L ${padLeft + plotW},${padTop + plotH} L ${padLeft},${padTop + plotH} Z`;
+  const upLine = `M ${toCoords((p) => p.up).join(' L ')}`;
+  const upArea = `${upLine} L ${padLeft + plotW},${padTop + plotH} L ${padLeft},${padTop + plotH} Z`;
+
+  if (dlAreaEl.getAttribute('d') !== downArea)
+    dlAreaEl.setAttribute('d', downArea);
+  if (dlLineEl.getAttribute('d') !== downLine)
+    dlLineEl.setAttribute('d', downLine);
+  if (ulAreaEl.getAttribute('d') !== upArea) ulAreaEl.setAttribute('d', upArea);
+  if (ulLineEl.getAttribute('d') !== upLine) ulLineEl.setAttribute('d', upLine);
+  return true;
 }
 
 /* ==========================================================================
@@ -856,6 +1249,8 @@ export interface RenderDashboardSectionsAndNodesProps {
     moves: PolicySectionMove[],
   ) => Promise<void> | void;
   isMovingPolicySections?: boolean;
+  tempOverrides?: TempOverrideEntry[];
+  onClearTempOverride?: (sectionId: string) => void;
 }
 
 export interface SectionEngineMeta {
@@ -1276,31 +1671,241 @@ function toStringArray(val: unknown): string[] {
 const SAFE_FAVICON_DOMAIN_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
-function normalizeFaviconDomainInput(raw: string): string {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return '';
-  if (trimmed.toLowerCase() === 'svg' || trimmed.toLowerCase() === 'none') {
-    return 'svg';
+function isValidIpv4Host(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  for (let i = 1; i <= 4; i++) {
+    const part = m[i];
+    if (part.length > 1 && part.startsWith('0')) return false;
+    if (Number(part) > 255) return false;
   }
-  const host = trimmed
-    .replace(/^https?:\/\//i, '')
-    .split(/[/?#:]/)[0]
-    .trim()
-    .toLowerCase();
-  if (renderServiceVectorSvg(host) !== null) return host;
-  if (!SAFE_FAVICON_DOMAIN_RE.test(host)) return '';
-  return host;
+  return true;
 }
 
-function buildFaviconCandidateUrls(domainOrUrl: string): string[] {
-  const norm = normalizeFaviconDomainInput(domainOrUrl);
-  if (!norm || norm === 'svg' || !SAFE_FAVICON_DOMAIN_RE.test(norm)) return [];
-  if (renderServiceVectorSvg(norm) !== null) return [];
-  const encoded = encodeURIComponent(norm);
-  return [
-    `https://icons.duckduckgo.com/ip3/${encoded}.ico`,
-    `https://${encoded}/favicon.ico`,
-  ];
+function isValidIpv6Host(host: string): boolean {
+  return (
+    host.startsWith('[') &&
+    host.endsWith(']') &&
+    host.includes(':') &&
+    /^[0-9a-f:.[\]]+$/i.test(host)
+  );
+}
+
+function isPrivateOrLocalHost(host: string): boolean {
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home.arpa') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (isValidIpv4Host(host)) {
+    const [a, b] = host.split('.').map(Number);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (isValidIpv6Host(host)) {
+    const lc = host.toLowerCase();
+    return (
+      lc === '[::1]' ||
+      lc === '[::]' ||
+      /^\[fe[89ab][0-9a-f]:/.test(lc) ||
+      /^\[f[cd][0-9a-f]{2}:/.test(lc)
+    );
+  }
+  return false;
+}
+
+type FaviconTarget =
+  | { kind: 'svg' }
+  | {
+      kind: 'target';
+      normalized: string;
+      host: string;
+      port: string;
+      explicitScheme: 'http:' | 'https:' | null;
+      isIp: boolean;
+      isPrivate: boolean;
+    };
+
+function parseFaviconTarget(raw: string): FaviconTarget | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  if (trimmed.toLowerCase() === 'svg' || trimmed.toLowerCase() === 'none') {
+    return { kind: 'svg' };
+  }
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 32 || code === 127) return null;
+  }
+  if (trimmed.includes('@')) return null;
+
+  let explicitScheme: 'http:' | 'https:' | null = null;
+  let toParse = trimmed;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    if (/^https:\/\//i.test(trimmed)) {
+      explicitScheme = 'https:';
+    } else if (/^http:\/\//i.test(trimmed)) {
+      explicitScheme = 'http:';
+    } else {
+      return null;
+    }
+  } else {
+    const colonIdx = trimmed.indexOf(':');
+    if (
+      colonIdx >= 0 &&
+      !trimmed.startsWith('[') &&
+      !/^\d+(?:[/?#]|$)/.test(trimmed.slice(colonIdx + 1))
+    ) {
+      return null;
+    }
+    toParse = `https://${trimmed.replace(/^\*\./, '')}`;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(toParse);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) return null;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+
+  const host = parsed.hostname.replace(/\.+$/, '').toLowerCase();
+  const port = parsed.port;
+  if (port) {
+    const pNum = Number(port);
+    if (!Number.isInteger(pNum) || pNum < 1 || pNum > 65535) return null;
+  }
+
+  if (
+    !port &&
+    explicitScheme !== 'http:' &&
+    renderServiceVectorSvg(host) !== null
+  ) {
+    return {
+      kind: 'target',
+      normalized: host,
+      host,
+      port: '',
+      explicitScheme,
+      isIp: false,
+      isPrivate: false,
+    };
+  }
+
+  const rawAuthority = (
+    explicitScheme
+      ? trimmed.slice(explicitScheme.length + 2)
+      : trimmed.replace(/^\*\./, '')
+  ).split(/[/?#]/)[0];
+  if (
+    !rawAuthority.includes('.') &&
+    !rawAuthority.includes(':') &&
+    host !== 'localhost'
+  ) {
+    return null;
+  }
+
+  const isIp = isValidIpv4Host(host) || isValidIpv6Host(host);
+  const isDomain =
+    !isIp && (SAFE_FAVICON_DOMAIN_RE.test(host) || host === 'localhost');
+  if (!isIp && !isDomain) return null;
+
+  const isPrivate = isPrivateOrLocalHost(host);
+  const hostPort = port ? `${host}:${port}` : host;
+  const normalized =
+    explicitScheme === 'http:' && (isIp || isPrivate || port)
+      ? `http://${hostPort}`
+      : hostPort;
+
+  return {
+    kind: 'target',
+    normalized,
+    host,
+    port,
+    explicitScheme,
+    isIp,
+    isPrivate,
+  };
+}
+
+export function normalizeFaviconDomainInput(raw: string): string {
+  const target = parseFaviconTarget(raw);
+  if (!target) return '';
+  if (target.kind === 'svg') return 'svg';
+  return target.normalized;
+}
+
+export function buildFaviconCandidateUrls(domainOrUrl: string): string[] {
+  const target = parseFaviconTarget(domainOrUrl);
+  if (!target || target.kind !== 'target') return [];
+  if (
+    !target.port &&
+    !target.isIp &&
+    renderServiceVectorSvg(target.host) !== null
+  ) {
+    return [];
+  }
+
+  const urls: string[] = [];
+  const pushUnique = (u: string) => {
+    if (!urls.includes(u)) urls.push(u);
+  };
+
+  const hostPort = target.port ? `${target.host}:${target.port}` : target.host;
+  const encodedHost = encodeURIComponent(target.host);
+
+  if (target.isPrivate || target.port || target.explicitScheme === 'http:') {
+    if (target.explicitScheme === 'http:') {
+      pushUnique(`http://${hostPort}/favicon.ico`);
+      pushUnique(`http://${hostPort}/favicon.png`);
+      pushUnique(`https://${hostPort}/favicon.ico`);
+    } else {
+      pushUnique(`https://${hostPort}/favicon.ico`);
+      pushUnique(`http://${hostPort}/favicon.ico`);
+      pushUnique(`https://${hostPort}/favicon.png`);
+      pushUnique(`http://${hostPort}/favicon.png`);
+    }
+    if (!target.isPrivate && !target.port) {
+      pushUnique(
+        `https://favicon.yandex.net/favicon/v2/https://${encodedHost}/?size=32`,
+      );
+      pushUnique(
+        `https://www.google.com/s2/favicons?domain=${encodedHost}&sz=64`,
+      );
+    }
+    return urls;
+  }
+
+  if (target.isIp) {
+    pushUnique(`https://${target.host}/favicon.ico`);
+    pushUnique(`http://${target.host}/favicon.ico`);
+    pushUnique(
+      `https://favicon.yandex.net/favicon/v2/https://${encodedHost}/?size=32`,
+    );
+    pushUnique(
+      `https://www.google.com/s2/favicons?domain=${encodedHost}&sz=64`,
+    );
+    return urls;
+  }
+
+  // Yandex v2 returns real 32x32 PNGs and a 1x1 PNG stub on missing domains,
+  // whereas DuckDuckGo returns HTTP 404 with a valid 48x48 placeholder PNG that
+  // triggers `load` instead of `error` and halts fallback progression.
+  pushUnique(
+    `https://favicon.yandex.net/favicon/v2/https://${encodedHost}/?size=32`,
+  );
+  pushUnique(`https://${encodedHost}/favicon.ico`);
+  pushUnique(`https://www.google.com/s2/favicons?domain=${encodedHost}&sz=64`);
+  pushUnique(`https://icons.duckduckgo.com/ip3/${encodedHost}.ico`);
+  return urls;
 }
 
 export function resolveSectionFaviconDomain(
@@ -1394,11 +1999,7 @@ export function resolveSectionFaviconDomain(
 
       for (const d of condDomains) {
         const cleanDom = normalizeFaviconDomainInput(d.replace(/^\*\./, ''));
-        if (
-          cleanDom &&
-          cleanDom !== 'svg' &&
-          /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanDom)
-        ) {
+        if (cleanDom && cleanDom !== 'svg') {
           return cleanDom;
         }
       }
@@ -1440,7 +2041,7 @@ export function renderSectionCustomPrefixBadge(
   }
 }
 
-function createSectionIconContent(
+export function createSectionIconContent(
   section: Tachyon.OutboundGroup,
   visual: { iconNodes: SVGElement[] },
   overrideDomain?: string | null,
@@ -1483,15 +2084,17 @@ function createSectionIconContent(
   }
 
   let urlIndex = 0;
-  const toSafeHttpsUrl = (rawUrl: string): string | null => {
+  const toSafeFaviconUrl = (rawUrl: string): string | null => {
     try {
       const parsed = new URL(rawUrl);
-      return parsed.protocol === 'https:' ? parsed.href : null;
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+        ? parsed.href
+        : null;
     } catch {
       return null;
     }
   };
-  const initialSrc = toSafeHttpsUrl(urls[0]);
+  const initialSrc = toSafeFaviconUrl(urls[0]);
   if (!initialSrc) {
     return E('span', { class: 'tachyon-routing-row__icon-inner' }, [
       svgFallback,
@@ -1505,15 +2108,22 @@ function createSectionIconContent(
     referrerPolicy: 'no-referrer',
   } as any) as HTMLImageElement;
 
-  imgEl.addEventListener('error', () => {
+  const tryNextUrl = () => {
     urlIndex += 1;
     const nextSrc =
-      urlIndex < urls.length ? toSafeHttpsUrl(urls[urlIndex]) : null;
+      urlIndex < urls.length ? toSafeFaviconUrl(urls[urlIndex]) : null;
     if (nextSrc) {
       imgEl.setAttribute('src', nextSrc);
     } else {
       imgEl.style.display = 'none';
       svgFallback.style.display = '';
+    }
+  };
+
+  imgEl.addEventListener('error', tryNextUrl);
+  imgEl.addEventListener('load', () => {
+    if (imgEl.naturalWidth <= 1 || imgEl.naturalHeight <= 1) {
+      tryNextUrl();
     }
   });
 
@@ -2030,14 +2640,27 @@ export function resolveSectionEngineMeta(
     sourceTypes.includes('interface') ||
     sourceTypes.includes('tailscale');
 
+  const hasProxyOrBalancerOutbounds = (section.outbounds || []).some((o) => {
+    if (o.priorityInfo || o.urlTestInfo) return true;
+    const t = (o.type || '').toLowerCase().trim();
+    return Boolean(t && !dpiTypes.has(t) && t !== 'dns' && t !== 'selector');
+  });
+
   let primaryEngine = rawAction;
   if (!dpiTypes.has(primaryEngine)) {
-    if (dpiTypes.has(selectedTypeUpper.toLowerCase()) && !isInterfaceSelected) {
+    if (
+      dpiTypes.has(selectedTypeUpper.toLowerCase()) &&
+      !isInterfaceSelected &&
+      !hasProxyOrBalancerOutbounds &&
+      !selectedOutbound?.priorityInfo &&
+      !selectedOutbound?.urlTestInfo
+    ) {
       primaryEngine = selectedTypeUpper.toLowerCase();
     } else if (
       sourceTypes.length > 0 &&
       sourceTypes.every((st) => dpiTypes.has(st)) &&
-      !isInterfaceSelected
+      !isInterfaceSelected &&
+      !hasProxyOrBalancerOutbounds
     ) {
       primaryEngine = sourceTypes[0];
     }
@@ -2147,12 +2770,13 @@ export function resolveSectionEngineMeta(
         (activeChild?.displayName && o.displayName === activeChild.displayName),
     );
 
-    let protoRaw = (
+    let rawProtoType = (
       activeChild?.type ||
       matchedNode?.type ||
       selectedOutbound?.type ||
       ''
-    ).toUpperCase();
+    ).trim();
+    let protoRaw = rawProtoType.toUpperCase();
 
     if (!protoRaw || groupMetaTypes.has(protoRaw)) {
       const firstRealNode =
@@ -2163,7 +2787,8 @@ export function resolveSectionEngineMeta(
           (o) => o.type && !groupMetaTypes.has(o.type.toUpperCase()),
         );
       if (firstRealNode?.type) {
-        protoRaw = firstRealNode.type.toUpperCase();
+        rawProtoType = firstRealNode.type.trim();
+        protoRaw = rawProtoType.toUpperCase();
       }
     }
 
@@ -2185,18 +2810,35 @@ export function resolveSectionEngineMeta(
           singleSourceType === 'warp' ||
           selectedTypeUpper.includes('WARP')))
     ) {
-      pushBadge('WARP', 'proxy', 'Cloudflare WARP', () => renderCloudIcon(11));
+      if (protoRaw.includes('AWG')) {
+        pushBadge('WARP (AWG)', 'proxy', 'Cloudflare WARP (AmneziaWG)', () =>
+          renderCloudIcon(11),
+        );
+      } else {
+        pushBadge('WARP', 'proxy', 'Cloudflare WARP', () =>
+          renderCloudIcon(11),
+        );
+      }
     } else if (
       protoRaw.includes('AWG') ||
-      protoRaw.includes('WIREGUARD') ||
       protoRaw.includes('AMNEZIA') ||
       (!protoRaw &&
         (rawAction === 'awg' ||
-          singleSourceType === 'amnezia_config' ||
           singleSourceType === 'awg' ||
           selectedTypeUpper.includes('AWG') ||
+          selectedTypeUpper.includes('AMNEZIA')))
+    ) {
+      const verMatch = rawProtoType.match(/\b(1\.0|1\.5|2\.0|3\.0|3\.1)\b/);
+      const awgBadge = verMatch ? `AmneziaWG ${verMatch[1]}` : 'AmneziaWG';
+      pushBadge(awgBadge, 'proxy', awgBadge, () => renderLockIcon(11));
+    } else if (
+      protoRaw.includes('WIREGUARD') ||
+      (!protoRaw &&
+        (singleSourceType === 'wireguard' ||
           selectedTypeUpper.includes('WIREGUARD')))
     ) {
+      pushBadge('WireGuard', 'proxy', 'WireGuard', () => renderLockIcon(11));
+    } else if (!protoRaw && singleSourceType === 'amnezia_config') {
       pushBadge('AWG / WG', 'proxy', 'AmneziaWG / WireGuard', () =>
         renderLockIcon(11),
       );
@@ -2747,8 +3389,29 @@ export function resolveSectionCategory(
   const name = (s.sectionName || s.code || '').toLowerCase().trim();
   const displayName = (s.displayName || '').toLowerCase().trim();
 
-  // A configured proxy connection takes precedence over name-based hints.
-  if (action === 'connection' && !meta.isDpiOnly) {
+  const hasProxyOrBalancerOutbounds = (s.outbounds || []).some((o) => {
+    if (o.priorityInfo || o.urlTestInfo) return true;
+    const t = (o.type || '').toLowerCase().trim();
+    return Boolean(
+      t &&
+        ![
+          'desync',
+          'block',
+          'reject',
+          'bypass',
+          'direct',
+          'dns',
+          'selector',
+        ].includes(t),
+    );
+  });
+
+  // A configured proxy connection or priority/proxy pool takes precedence over
+  // name-based hints or an active Priority Tier 1 direct outbound.
+  if (
+    (action === 'connection' && !meta.isDpiOnly) ||
+    (!meta.isDpiOnly && hasProxyOrBalancerOutbounds)
+  ) {
     return 'proxy';
   }
 
@@ -3212,6 +3875,177 @@ export async function applyPolicySectionPriorityMoves(
   }
 }
 
+export async function confirmAndApplyPolicySectionPriorityMoves(
+  moves: PolicySectionMove[],
+  deps?: {
+    uciObj?: any;
+    uiObj?: any;
+    onSuccess?: () => Promise<void> | void;
+    onNotify?: (message: string, kind: 'success' | 'error') => void;
+    previewSectionReorder?: (
+      moves: PolicySectionMove[],
+    ) => Promise<Tachyon.ConfigPlanReport | null>;
+  },
+): Promise<boolean> {
+  if (!Array.isArray(moves) || moves.length === 0) {
+    return false;
+  }
+
+  const g = globalThis as any;
+  const uiObj = deps?.uiObj ?? (typeof ui !== 'undefined' ? ui : g.ui);
+  const previewFn =
+    deps?.previewSectionReorder ??
+    ((m: PolicySectionMove[]) => runtimeClient.previewSectionReorder(m));
+
+  let plan: Tachyon.ConfigPlanReport | null = null;
+  try {
+    plan = await previewFn(moves);
+  } catch {
+    plan = null;
+  }
+
+  const routeWarnings = Array.isArray(plan?.route_warnings)
+    ? plan.route_warnings
+    : [];
+  const routeRegressions = Array.isArray(plan?.route_regressions)
+    ? plan.route_regressions
+    : [];
+
+  if (
+    (routeWarnings.length > 0 || routeRegressions.length > 0) &&
+    uiObj &&
+    typeof uiObj.showModal === 'function' &&
+    typeof uiObj.hideModal === 'function'
+  ) {
+    const confirmed = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (choice: boolean) => {
+        if (settled) return;
+        settled = true;
+        uiObj.hideModal();
+        resolve(choice);
+      };
+
+      const children: HTMLElement[] = [
+        E(
+          'p',
+          { style: 'margin:0 0 10px 0;font-size:13px;line-height:1.45;' },
+          tr(
+            'Поднятие секций Block/Bypass выше изменит порядок сопоставления правил и может затронуть существующие маршруты:',
+            'Moving Block/Bypass sections above changes rule matching priority and may affect existing routes:',
+          ),
+        ),
+      ];
+
+      if (routeWarnings.length > 0) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-weight:600;font-size:12px;margin:8px 0 4px 0;' },
+            tr('Предупреждения анализатора', 'Preflight warnings'),
+          ),
+          E(
+            'ul',
+            { style: 'margin:0 0 8px 18px;padding:0;font-size:12px;' },
+            routeWarnings
+              .slice(0, 6)
+              .map((w) =>
+                E('li', { style: 'margin-bottom:4px;' }, [
+                  E('strong', {}, w.code ? `[${w.code}] ` : ''),
+                  w.message ||
+                    `${w.section_id || ''} (${w.shadowed_by || ''})`.trim(),
+                ]),
+              ),
+          ),
+        );
+      }
+
+      if (routeRegressions.length > 0) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-weight:600;font-size:12px;margin:8px 0 4px 0;' },
+            tr('Регрессии маршрутов', 'Route regressions'),
+          ),
+          E(
+            'ul',
+            { style: 'margin:0 0 8px 18px;padding:0;font-size:12px;' },
+            routeRegressions.slice(0, 6).map((r) => {
+              const summaryText = `${r.target}: ${r.before_section} (${r.before_outbound}) → ${r.after_section} (${r.after_outbound})`;
+              const nodes: any[] = [E('span', {}, summaryText)];
+              if (r.undetermined) {
+                nodes.push(
+                  E(
+                    'span',
+                    {
+                      class: 'tachyon-badge-undetermined',
+                      style:
+                        'display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;background:#fff3cd;color:#856404;border:1px solid #ffeeba;',
+                    },
+                    'Undetermined',
+                  ),
+                );
+              }
+              if (r.reason) {
+                nodes.push(
+                  E('div', { style: 'font-size:11px;opacity:0.75;' }, r.reason),
+                );
+              }
+              return E('li', { style: 'margin-bottom:4px;' }, nodes);
+            }),
+          ),
+        );
+      }
+
+      children.push(
+        E(
+          'div',
+          {
+            style:
+              'display:flex;justify-content:flex-end;gap:8px;margin-top:14px;',
+          },
+          [
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button',
+                'data-preflight-cancel': '1',
+                click: () => finish(false),
+              } as any,
+              tr('Отмена', 'Cancel'),
+            ),
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button cbi-button-apply',
+                'data-preflight-confirm': '1',
+                click: () => finish(true),
+              } as any,
+              tr('Всё равно поднять выше', 'Move above anyway'),
+            ),
+          ],
+        ),
+      );
+
+      uiObj.showModal(
+        tr(
+          'Возможные конфликты при поднятии секций',
+          'Potential section reorder conflicts',
+        ),
+        children,
+      );
+    });
+
+    if (!confirmed) {
+      return false;
+    }
+  }
+
+  return applyPolicySectionPriorityMoves(moves, deps);
+}
+
 function navigateToRoutingSectionsTab() {
   if (typeof document === 'undefined' || !document.querySelector) {
     return;
@@ -3328,6 +4162,8 @@ export function renderDashboardSectionsAndNodes(
     onToggleShowHidden,
     onMovePolicySectionsAbove,
     isMovingPolicySections = false,
+    tempOverrides,
+    onClearTempOverride,
   } = props;
 
   if (!sections || sections.length === 0) {
@@ -3526,6 +4362,86 @@ export function renderDashboardSectionsAndNodes(
         ),
       ),
     ];
+    const uciRef = getGlobalUci();
+    const sourcePolicyProxyMode = String(
+      uciRef && typeof uciRef.get === 'function'
+        ? (uciRef.get('tachyon', 'settings', 'proxy_mode') ?? '')
+        : '',
+    ).trim();
+    const sourcePolicyRaw =
+      uciRef && typeof uciRef.get === 'function'
+        ? uciRef.get('tachyon', section.sectionName, 'source_policies')
+        : undefined;
+    const hasSourcePolicies = Array.isArray(sourcePolicyRaw)
+      ? sourcePolicyRaw.some((v) => String(v ?? '').trim().length > 0)
+      : typeof sourcePolicyRaw === 'string' &&
+        sourcePolicyRaw.trim().length > 0;
+    if (
+      hasSourcePolicies &&
+      sourcePolicyProxyMode &&
+      sourcePolicyProxyMode.toLowerCase() !== 'tproxy'
+    ) {
+      badgeNodes.unshift(
+        E(
+          'span',
+          {
+            class: 'tachyon-routing-row__status-badge is-warning',
+            title: tr(
+              'Для политик Keenetic требуется proxy_mode=tproxy (сейчас: %s). Фильтрация устройств отключена.',
+              'Keenetic policies require proxy_mode=tproxy (current: %s). Device filtering is disabled.',
+            ).replace('%s', sourcePolicyProxyMode || '—'),
+          },
+          [renderAlertTriangleIcon(11), E('span', {}, ' TProxy')],
+        ),
+      );
+    }
+    const activeTempOverride = (tempOverrides || []).find(
+      (item) =>
+        item.section_id === section.sectionName ||
+        item.section_id === section.code ||
+        `sel-${item.section_id}` === section.code,
+    );
+    const tempOverridePill = activeTempOverride
+      ? E(
+          'span',
+          {
+            class: 'tachyon-temp-override-pill',
+            'data-temp-override-row-pill': activeTempOverride.section_id,
+            title: tr(
+              `Временный маршрут до авто-возврата (${activeTempOverride.revert_tag || 'авто'})`,
+              `Temporary route before auto-revert (${activeTempOverride.revert_tag || 'auto'})`,
+            ),
+          } as any,
+          [
+            E(
+              'span',
+              {},
+              `⏱ ${activeTempOverride.target_tag} · ${formatRemainingTtl(
+                activeTempOverride.remaining_secs,
+              )}`,
+            ),
+            ...(onClearTempOverride
+              ? [
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class:
+                        'btn cbi-button-neutral tachyon-temp-override-pill__revert',
+                      'data-action': 'revert-temp-override',
+                      click: (ev: MouseEvent) => {
+                        ev.stopPropagation();
+                        onClearTempOverride(activeTempOverride.section_id);
+                      },
+                    } as any,
+                    tr('Вернуть', 'Revert'),
+                  ),
+                ]
+              : []),
+          ],
+        )
+      : null;
+
     const allBadgeNodes = section.hidden
       ? [
           E(
@@ -3539,9 +4455,10 @@ export function renderDashboardSectionsAndNodes(
             },
             tr('Скрыто', 'Hidden'),
           ),
+          ...(tempOverridePill ? [tempOverridePill] : []),
           ...badgeNodes,
         ]
-      : badgeNodes;
+      : [...(tempOverridePill ? [tempOverridePill] : []), ...badgeNodes];
 
     const iconBoxNode = E(
       'div',
@@ -4183,7 +5100,7 @@ export function renderDashboardSectionsAndNodes(
                       if (onMovePolicySectionsAbove) {
                         void onMovePolicySectionsAbove(policyPriority.moves);
                       } else {
-                        void applyPolicySectionPriorityMoves(
+                        void confirmAndApplyPolicySectionPriorityMoves(
                           policyPriority.moves,
                         );
                       }

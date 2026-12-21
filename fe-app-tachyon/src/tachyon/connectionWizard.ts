@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { extractWarpAwgFields } from '../helpers/amneziaConfigList';
 import { tr } from './helpers/i18n';
 import { hasEditionFeature } from './helpers/edition';
 import { getIPv6ModeLabel, normalizeIpv6Mode } from './helpers/ipv6Summary';
@@ -30,7 +31,10 @@ import { store } from './services/store.service';
 import { applyUiStateToStore } from './services/uiState.service';
 import { renderStrategyFuzzerModal } from './tabs/diagnostic/partials/renderStrategyFuzzerModal';
 import {
+  compactVpnUri,
+  isAmneziaPremiumVpnKey,
   splitAmneziaTextEntries,
+  validateAmneziaPremiumVpnUrl,
   validateVpnUrl,
 } from '../validators/validateVpnUrl';
 import type { Tachyon } from './types';
@@ -60,6 +64,7 @@ interface OutboundMethodOption {
     | 'subscription'
     | 'proxy_links'
     | 'amnezia_config'
+    | 'amnezia_premium'
     | 'warp'
     | 'desync'
     | 'fptn'
@@ -130,13 +135,23 @@ const OUTBOUND_METHODS: OutboundMethodOption[] = [
     badge: 'FPTN',
   },
   {
+    id: 'amnezia_premium',
+    titleRu: 'Amnezia Premium (Ключ vpn://)',
+    titleEn: 'Amnezia Premium (vpn:// Key)',
+    descRu:
+      'Подписка Amnezia Premium: автоматическое получение локаций, профилей AWG / VLESS и статуса аккаунта по ключу vpn://',
+    descEn:
+      'Amnezia Premium subscription: automatically fetches locations, AWG / VLESS profiles, and account status from a vpn:// key',
+    badge: 'PREMIUM',
+  },
+  {
     id: 'custom_proto',
     titleRu: 'Другой протокол / Интерфейс',
     titleEn: 'Other Protocol / Interface',
     descRu:
-      'Ручная настройка AnyTLS, NaiveProxy, Mieru, Snell, Sudoku, MASQUE, TrustTunnel, TewFai, ShadowTLS, OpenConnect, OpenVPN, Tailscale, Tor или сетевого интерфейса',
+      'Ручная настройка AnyTLS, NaiveProxy, Mieru, Snell, MASQUE, TrustTunnel, TewFai, ShadowTLS, OpenConnect, OpenVPN, Tailscale, Tor или сетевого интерфейса',
     descEn:
-      'Configure AnyTLS, NaiveProxy, Mieru, Snell, Sudoku, MASQUE, TrustTunnel, TewFai, ShadowTLS, OpenConnect, OpenVPN, Tailscale, Tor, or Network Interface',
+      'Configure AnyTLS, NaiveProxy, Mieru, Snell, MASQUE, TrustTunnel, TewFai, ShadowTLS, OpenConnect, OpenVPN, Tailscale, Tor, or Network Interface',
     badge: 'PROTOS',
   },
 ];
@@ -158,11 +173,6 @@ const CUSTOM_PROTO_LIST: Array<{
     defaultPort: '2012-2022',
   },
   { id: 'snell', label: 'Snell (v4–v6 + Obfs)', defaultPort: '443' },
-  {
-    id: 'sudoku',
-    label: 'Sudoku (Polymorphic AEAD + HTTP Mask)',
-    defaultPort: '443',
-  },
   {
     id: 'masque',
     label: 'MASQUE (HTTP/3 QUIC IP/UDP Tunnel)',
@@ -216,7 +226,7 @@ const CUSTOM_PROTO_LIST: Array<{
   },
 ];
 
-const INBOUND_PROTOCOLS: Array<{
+export const INBOUND_PROTOCOLS: Array<{
   id: string;
   title: string;
   badge: string;
@@ -230,19 +240,29 @@ const INBOUND_PROTOCOLS: Array<{
     badge: 'РЕКОМЕНДУЕТСЯ',
     defaultPort: '443',
     descRu:
-      'Максимальная защита от DPI: маскируется под популярный сайт (например microsoft.com), не требует покупки домена',
+      'Защищённая маскировка под популярный сайт (например microsoft.com), не требует покупки домена',
     descEn:
-      'Maximum DPI resistance: camouflages as a popular website (e.g. microsoft.com), no domain required',
+      'Camouflages TLS 1.3 handshake as a popular website (e.g. microsoft.com), no domain required',
   },
   {
     id: 'awg',
-    title: 'AmneziaWG (AWG 3.0)',
-    badge: 'UDP TUNNEL',
+    title: 'AmneziaWG 3.1',
+    badge: 'AWG 3.1 VPN',
     defaultPort: '51820',
     descRu:
-      'Современный защищённый WireGuard с обфускацией пакетов и защитой заголовков',
+      'Новейшая версия с защитой заголовков, случайным паддингом и адаптивными таймерами',
     descEn:
-      'Modern obfuscated WireGuard with packet junk and header protection',
+      'Latest AmneziaWG 3.1 with header protection, content padding, and adaptive timers',
+  },
+  {
+    id: 'awg2',
+    title: 'AmneziaWG 2.0',
+    badge: 'AWG 2.0 VPN',
+    defaultPort: '51820',
+    descRu:
+      'Совместимый режим AWG 2.0 с обфускацией заголовков для клиентов старых версий',
+    descEn:
+      'Compatible AWG 2.0 mode with header and junk obfuscation for legacy clients',
   },
   {
     id: 'hysteria2',
@@ -289,12 +309,61 @@ const INBOUND_PROTOCOLS: Array<{
     descEn: 'Flexible packet padding scheme over TLS',
   },
   {
+    id: 'shadowtls',
+    title: 'ShadowTLS v3',
+    badge: 'TLS CAMOUFLAGE',
+    defaultPort: '443',
+    descRu: 'Маскировка под внешний TLS 1.3 handshake с выбранным SNI',
+    descEn: 'TLS 1.3 handshake camouflage paired with stream cipher',
+  },
+  {
+    id: 'mieru',
+    title: 'Mieru Multi-Port',
+    badge: 'MULTI-PORT',
+    defaultPort: '2012-2022',
+    descRu:
+      'Устойчивый мультипортовый протокол (TCP/UDP) с обфускацией и мультиплексированием',
+    descEn: 'Resilient multi-port TCP/UDP proxy with AEAD obfuscation and mux',
+  },
+  {
     id: 'trusttunnel',
     title: 'TrustTunnel',
     badge: 'HTTP/2 + H3',
     defaultPort: '443',
     descRu: 'Незаметный туннель поверх стандартного HTTPS / HTTP/3',
     descEn: 'Stealth tunnel over standard HTTPS / HTTP/3',
+  },
+  {
+    id: 'naive',
+    title: 'NaiveProxy',
+    badge: 'HTTPS / H3',
+    defaultPort: '443',
+    descRu: 'Прокси поверх стандартного HTTPS с эмуляцией браузерного трафика',
+    descEn: 'Standard HTTPS/HTTP2/HTTP3 proxy with browser-like framing',
+  },
+  {
+    id: 'masque',
+    title: 'MASQUE (Connect-IP)',
+    badge: 'HTTP/3 VPN',
+    defaultPort: '8443',
+    descRu: 'IP/UDP-туннель стандарта RFC 9298/9484 поверх HTTP/3 QUIC',
+    descEn: 'RFC 9298/9484 IP/UDP tunnel over HTTP/3 QUIC',
+  },
+  {
+    id: 'openconnect',
+    title: 'OpenConnect VPN',
+    badge: 'SSL VPN',
+    defaultPort: '443',
+    descRu: 'Поддержка AnyConnect, GlobalProtect, Juniper NC, F5 и Fortinet',
+    descEn: 'AnyConnect, GlobalProtect, Juniper NC, F5, and Fortinet server',
+  },
+  {
+    id: 'fptn',
+    title: 'FPTN',
+    badge: 'PINNED TLS',
+    defaultPort: '443',
+    descRu: 'TLS-туннель с пиннингом сертификата и доступом по токену',
+    descEn: 'TLS tunnel with certificate pinning and token access',
   },
   {
     id: 'trojan',
@@ -305,6 +374,14 @@ const INBOUND_PROTOCOLS: Array<{
     descEn: 'Classic TLS-based proxy protocol supported by all clients',
   },
   {
+    id: 'vmess',
+    title: 'VMess (TLS / WS)',
+    badge: 'WS / GRPC',
+    defaultPort: '443',
+    descRu: 'Универсальный протокол с поддержкой WebSocket, gRPC и XHTTP',
+    descEn: 'Versatile proxy supporting WebSocket, gRPC, and XHTTP',
+  },
+  {
     id: 'shadowsocks',
     title: 'Shadowsocks 2022 / AEAD',
     badge: 'LIGHTWEIGHT',
@@ -313,12 +390,53 @@ const INBOUND_PROTOCOLS: Array<{
     descEn: 'Lightweight and fast AEAD cipher proxy with minimal CPU overhead',
   },
   {
-    id: 'socks',
-    title: 'SOCKS5 / Mixed',
+    id: 'mtproto',
+    title: 'MTProto (Telegram)',
+    badge: 'TELEGRAM',
+    defaultPort: '443',
+    descRu: 'Специализированный прокси-сервер для Telegram с FakeTLS',
+    descEn: 'Dedicated Telegram proxy server with FakeTLS support',
+  },
+  {
+    id: 'mixed',
+    title: 'Mixed (SOCKS5 + HTTP)',
     badge: 'LAN / WAN',
+    defaultPort: '2080',
+    descRu: 'Единый порт SOCKS5 и HTTP/HTTPS-прокси с авторизацией',
+    descEn: 'Combined SOCKS5 and HTTP/HTTPS proxy on a single port',
+  },
+  {
+    id: 'socks',
+    title: 'SOCKS5 Proxy',
+    badge: 'SOCKS5',
     defaultPort: '1080',
-    descRu: 'Универсальный прокси с авторизацией по логину и паролю',
-    descEn: 'Universal proxy with username and password authentication',
+    descRu: 'Универсальный SOCKS5-прокси с авторизацией по логину и паролю',
+    descEn: 'Universal SOCKS5 proxy with username and password auth',
+  },
+  {
+    id: 'http',
+    title: 'HTTP / HTTPS Proxy',
+    badge: 'HTTP',
+    defaultPort: '8080',
+    descRu: 'Классический HTTP CONNECT-прокси для браузеров и приложений',
+    descEn: 'Classic HTTP/HTTPS forward proxy for browsers and apps',
+  },
+  {
+    id: 'tailscale',
+    title: 'Tailscale (Mesh VPN)',
+    badge: 'TAILNET',
+    defaultPort: '',
+    descRu:
+      'Узел Tailscale в вашем tailnet с поддержкой Exit Node и LAN-маршрутов',
+    descEn: 'Tailscale node with Exit Node and LAN subnet routing',
+  },
+  {
+    id: 'json_inbound',
+    title: 'JSON Inbound',
+    badge: 'CUSTOM JSON',
+    defaultPort: '8444',
+    descRu: 'Произвольный входящий инбаунд ядра в формате JSON',
+    descEn: 'Custom raw JSON inbound configuration for the core engine',
   },
 ];
 
@@ -378,8 +496,9 @@ const TRAFFIC_PRESETS: Array<{
   },
   {
     id: 'gaming',
-    labelRu: 'Заблокированные игры (Roblox, Brawl Stars/Supercell, EA, FACEIT)',
-    labelEn: 'Blocked Games (Roblox, Supercell, EA/Origin, FACEIT)',
+    labelRu:
+      'Игры с ограничениями (Roblox, Brawl Stars/Supercell, EA App, FACEIT)',
+    labelEn: 'Restricted Games (Roblox, Supercell, EA App, FACEIT)',
     domains: ['roblox', 'supercell', 'origin', 'faceit'],
   },
   {
@@ -391,7 +510,11 @@ const TRAFFIC_PRESETS: Array<{
       'docker',
       'cloudflare',
       'cloudfront',
+      'aws',
+      'gcp',
+      'akamai',
       'fastly',
+      'cdn_web_assets',
       'hetzner',
       'ovh',
       'digitalocean',
@@ -574,7 +697,11 @@ const TACHYON_LIST_CATEGORIES: Array<{
       'hodca',
       'cloudflare',
       'cloudfront',
+      'aws',
+      'gcp',
+      'akamai',
       'fastly',
+      'cdn_web_assets',
       'hetzner',
       'ovh',
       'digitalocean',
@@ -599,6 +726,9 @@ const TACHYON_LIST_CATEGORIES: Array<{
       'tor',
       'porn',
       'ads_hagezi_pro',
+      'ads_hagezi_ultimate',
+      'ads_hagezi_light',
+      'oisd_big',
       'android_ads_block',
       'telemetry_mobile_block',
       'gambling_block',
@@ -656,8 +786,8 @@ const DIRECT_BYPASS_PRESETS: Array<{
   },
   {
     key: 'origin',
-    labelRu: 'EA / Origin (Apex Legends, Battlefield, EA FC)',
-    labelEn: 'EA / Origin (Apex Legends, Battlefield, EA FC)',
+    labelRu: 'EA App (ex-Origin): Apex Legends, Battlefield, EA FC',
+    labelEn: 'EA App (ex-Origin): Apex Legends, Battlefield, EA FC',
   },
   {
     key: 'faceit',
@@ -686,9 +816,21 @@ const DIRECT_BYPASS_PRESETS: Array<{
     labelEn: 'RU Whitelist (Gosuslugi, Banks, Ozon, WB, Yandex, VK)',
   },
   {
+    key: 'ru_banks_gov',
+    labelRu:
+      'Банки РФ, Госуслуги и маркетплейсы (компактный список для роутеров)',
+    labelEn: 'RU Banks, Gov & Marketplaces (compact router list)',
+  },
+  {
     key: 'ru_only_inside',
     labelRu: 'Строго из РФ (Госпорталы, суды, ЕМИАС, ЖКХ — блок с VPN)',
     labelEn: 'Strictly Inside RU (Gov portals, courts, EMIAS)',
+  },
+  {
+    key: 'kz_inside',
+    labelRu:
+      'Казахстан (внутри): банки Kaspi, Halyk, Freedom, eGov и сервисы РК',
+    labelEn: 'Kazakhstan (inside): Kaspi, Halyk, Freedom, eGov & KZ services',
   },
   {
     key: 'ru_domains',
@@ -704,6 +846,11 @@ const DIRECT_BYPASS_PRESETS: Array<{
     key: 'push',
     labelRu: 'Push-уведомления (Apple APNs, Google FCM, Xiaomi, Huawei)',
     labelEn: 'Push Notifications (Apple APNs, Google FCM, Xiaomi, Huawei)',
+  },
+  {
+    key: 'os_updates_cdn',
+    labelRu: 'Обновления ОС и OTA (Windows Update, Apple, Android напрямую)',
+    labelEn: 'OS Updates & OTA (Windows Update, Apple, Android direct)',
   },
   {
     key: 'captive_ntp_stun',
@@ -727,8 +874,8 @@ const WIZARD_GLOBAL_DNS_PRESETS: Array<{
 }> = [
   {
     id: 'autotune',
-    labelRu: 'Автоподбор лучшего DNS (Smart Auto-Tune & Benchmark)',
-    labelEn: 'Smart DNS Auto-Tune (Benchmark Best Stack)',
+    labelRu: 'Автоподбор лучшего Tachyon DNS (Auto-Tune & Benchmark)',
+    labelEn: 'Tachyon DNS Auto-Tune (Benchmark Best Stack)',
     shortRu: 'Автоподбор DNS',
     shortEn: 'Auto-Tune DNS',
     badge: 'AUTO BEST',
@@ -1124,7 +1271,11 @@ export function shouldAutoCreateWizardBalancer(
   outboundMethod: string,
   expectedNodeCount: number,
 ): boolean {
-  return outboundMethod === 'subscription' || expectedNodeCount >= 2;
+  return (
+    outboundMethod === 'subscription' ||
+    outboundMethod === 'amnezia_premium' ||
+    expectedNodeCount >= 2
+  );
 }
 
 export function detectQuickConnectionInput(
@@ -1159,6 +1310,16 @@ export function detectQuickConnectionInput(
     };
   }
 
+  if (/^vpn:\/\//i.test(firstLine) && isAmneziaPremiumVpnKey(trimmed)) {
+    return {
+      valid: true,
+      method: 'amnezia_premium',
+      count: 1,
+      summaryRu: 'Распознан ключ подписки Amnezia Premium (vpn://)',
+      summaryEn: 'Amnezia Premium subscription key (vpn://) detected',
+    };
+  }
+
   if (
     /^vpn:\/\//i.test(firstLine) ||
     /\[Interface\]/i.test(trimmed) ||
@@ -1174,7 +1335,7 @@ export function detectQuickConnectionInput(
   }
 
   const shareLinkRegex =
-    /^(vless|vmess|trojan|ss|ssr|hysteria2|hy2|hysteria|tuic|anytls|naive\+https|naive\+quic|naive|mierus?|snell|sudoku|masque|trusttunnel|tewfai|csqtt|wdtt|qwdtt|socks5?| socks):\/\//i;
+    /^(vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|naive\+https|naive\+quic|naive|mierus?|snell|masque|trusttunnel|tewfai|csqtt|wdtt|qwdtt|socks5?| socks):\/\//i;
   const matchedLinks = lines.filter((l) => shareLinkRegex.test(l));
   if (matchedLinks.length > 0) {
     return {
@@ -1344,6 +1505,13 @@ export function openConnectionWizardModal(
   let subUrl = '';
   let proxyLinksText = '';
   let amneziaText = '';
+  let amneziaPremiumKey = '';
+  let amneziaPremiumProtocol: 'auto' | 'awg' | 'vless' | 'all' = 'auto';
+  let amneziaPremiumEndpoint = '';
+  let amneziaPremiumPublicKey = '';
+  let amneziaPremiumInspectLoading = false;
+  let amneziaPremiumInspectResult: Record<string, any> | null = null;
+  let amneziaPremiumInspectError = '';
 
   // WARP state
   let warpPrivateKey = '';
@@ -1354,7 +1522,7 @@ export function openConnectionWizardModal(
   let warpServerPort = '2408';
   let warpReserved = '';
   let warpMtu = '1280';
-  let warpFakePackets = '5-10';
+  let warpFakePackets = '';
   const warpAwgOptions: Record<string, string> = {};
   let isGeneratingWarp = false;
 
@@ -1388,28 +1556,13 @@ export function openConnectionWizardModal(
         warpServerPort = m[2];
       }
     }
-    const awgKeys = [
-      'awg_version',
-      'awg_jc',
-      'awg_jmin',
-      'awg_jmax',
-      'awg_s1',
-      'awg_s2',
-      'awg_s3',
-      'awg_s4',
-      'awg_h1',
-      'awg_h2',
-      'awg_h3',
-      'awg_h4',
-      'awg_i1',
-      'awg_i2',
-      'awg_i3',
-      'awg_i4',
-      'awg_i5',
-    ];
-    for (const k of awgKeys) {
-      if (data[k] !== undefined && data[k] !== null && String(data[k]) !== '') {
-        warpAwgOptions[k] = String(data[k]);
+    const extracted = extractWarpAwgFields(data);
+    if (extracted.reserved && !warpReserved) {
+      warpReserved = extracted.reserved;
+    }
+    for (const [k, v] of Object.entries(extracted)) {
+      if (k !== 'reserved') {
+        warpAwgOptions[k] = v;
       }
     }
   };
@@ -1488,12 +1641,6 @@ export function openConnectionWizardModal(
   let snellObfs = 'tls';
   let snellObfsHost = 'www.bing.com';
   let snellUot = true;
-
-  // Sudoku
-  let sudokuAead = 'chacha20-poly1305';
-  let sudokuAscii = 'prefer_entropy';
-  let sudokuHttpMask = true;
-  let sudokuMaskHost = 'www.cloudflare.com';
 
   // MASQUE
   let masquePublicKey = '';
@@ -1645,10 +1792,12 @@ export function openConnectionWizardModal(
 
   const existingSections = (
     uciObj.sections(TACHYON_UCI_PACKAGE, 'section') || []
-  ).map((s: any) => ({
-    id: s['.name'],
-    label: s.label || s.name || s['.name'],
-  }));
+  )
+    .filter((s: any) => Boolean(s && s['.name']))
+    .map((s: any) => ({
+      id: s['.name'],
+      label: s.label || s.name || s['.name'],
+    }));
   if (existingSections.length > 0) {
     targetExistingSection = existingSections[0].id;
     inboundRoutingSection = existingSections[0].id;
@@ -1764,6 +1913,13 @@ export function openConnectionWizardModal(
       amneziaText = trimmed;
       if (!connName.trim()) {
         connName = 'AmneziaWG';
+      }
+    } else if (detected.method === 'amnezia_premium') {
+      amneziaPremiumKey = compactVpnUri(trimmed);
+      amneziaPremiumInspectResult = null;
+      amneziaPremiumInspectError = '';
+      if (!connName.trim()) {
+        connName = 'Amnezia Premium';
       }
     } else if (detected.method === 'fptn') {
       fptnToken = trimmed.split(/\r?\n/)[0].trim();
@@ -2341,6 +2497,286 @@ export function openConnectionWizardModal(
           ),
         ]),
       );
+    } else if (outboundMethod === 'amnezia_premium') {
+      const inspectKeyBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+          style: 'margin-top: 8px;',
+          disabled: amneziaPremiumInspectLoading ? true : undefined,
+          click: async () => {
+            const rawKey = compactVpnUri(amneziaPremiumKey);
+            if (!rawKey) {
+              amneziaPremiumInspectError = tr(
+                'Сначала вставьте ключ Amnezia Premium (vpn://...)',
+                'Please paste an Amnezia Premium key (vpn://...) first',
+              );
+              amneziaPremiumInspectResult = null;
+              rerender();
+              return;
+            }
+            amneziaPremiumInspectLoading = true;
+            amneziaPremiumInspectError = '';
+            rerender();
+            try {
+              const res = await fetch(
+                '/api/outbounds/amnezia-premium/inspect',
+                {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    key: rawKey,
+                    endpoint: amneziaPremiumEndpoint.trim() || undefined,
+                    public_key: amneziaPremiumPublicKey.trim() || undefined,
+                  }),
+                },
+              );
+              const json = await res.json().catch(() => null);
+              if (!res.ok || !json?.ok) {
+                throw new Error(
+                  json?.error ||
+                    tr('Не удалось проверить ключ', 'Failed to inspect key'),
+                );
+              }
+              amneziaPremiumInspectResult = json;
+              amneziaPremiumInspectError = '';
+            } catch (err: any) {
+              amneziaPremiumInspectResult = null;
+              amneziaPremiumInspectError =
+                err?.message ||
+                tr('Ошибка проверки ключа', 'Key inspection failed');
+            } finally {
+              amneziaPremiumInspectLoading = false;
+              rerender();
+            }
+          },
+        },
+        amneziaPremiumInspectLoading
+          ? tr('Проверка ключа...', 'Inspecting key...')
+          : tr('Проверить ключ', 'Inspect key'),
+      );
+
+      let inspectPreviewNode: any = '';
+      if (amneziaPremiumInspectError) {
+        inspectPreviewNode = E(
+          'div',
+          {
+            style:
+              'margin-top: 6px; padding: 8px 10px; border-radius: 6px; font-size: 12px; color: #dc2626; background: rgba(220,38,38,0.08);',
+          },
+          amneziaPremiumInspectError,
+        );
+      } else if (amneziaPremiumInspectResult) {
+        const info = amneziaPremiumInspectResult.info || {};
+        const protos = Array.isArray(
+          amneziaPremiumInspectResult.available_protocols,
+        )
+          ? amneziaPremiumInspectResult.available_protocols
+          : [];
+        const countries = Array.isArray(info.available_countries)
+          ? info.available_countries
+          : [];
+        const countrySummary = countries
+          .slice(0, 8)
+          .map((c: any) =>
+            String(c.country_code || c.code || c.country_name || c.name || '')
+              .trim()
+              .toUpperCase(),
+          )
+          .filter(Boolean)
+          .join(', ');
+        inspectPreviewNode = E(
+          'div',
+          {
+            style:
+              'margin-top: 6px; padding: 8px 10px; border-radius: 6px; font-size: 12px; background: rgba(22,163,74,0.08); border: 1px solid rgba(22,163,74,0.28);',
+          },
+          [
+            E(
+              'div',
+              {
+                style: 'font-weight: 600; color: #16a34a; margin-bottom: 3px;',
+              },
+              tr(
+                'Ключ Amnezia Premium валиден',
+                'Amnezia Premium key is valid',
+              ),
+            ),
+            E(
+              'div',
+              {},
+              `${tr('Сервис', 'Service')}: ${String(info.service_type || 'amnezia-premium')} | ${tr('Шлюз', 'Gateway')}: ${String(info.api_endpoint || '-')}`,
+            ),
+            E(
+              'div',
+              {},
+              `${tr('Протоколы', 'Protocols')}: ${protos.length ? protos.join(', ') : String(info.default_protocol || 'awg')}${countries.length ? ` | ${tr('Локации', 'Countries')}: ${countrySummary}${countries.length > 8 ? ` +${countries.length - 8}` : ''}` : ''}`,
+            ),
+          ],
+        );
+      }
+
+      formFields.push(
+        E('div', { class: 'tachyon-wizard__field' }, [
+          E(
+            'label',
+            { class: 'tachyon-wizard__label' },
+            tr(
+              'Ключ подписки Amnezia Premium (vpn://)',
+              'Amnezia Premium Subscription Key (vpn://)',
+            ),
+          ),
+          E(
+            'textarea',
+            {
+              class: 'cbi-input-textarea tachyon-wizard__textarea',
+              rows: 4,
+              placeholder: 'vpn://...',
+              input: (ev: Event) => {
+                amneziaPremiumKey = (ev.target as HTMLTextAreaElement).value;
+                amneziaPremiumInspectResult = null;
+                amneziaPremiumInspectError = '';
+              },
+            } as any,
+            amneziaPremiumKey,
+          ),
+          inspectKeyBtn,
+          inspectPreviewNode,
+        ]),
+        E('div', { class: 'tachyon-wizard__field' }, [
+          E(
+            'label',
+            { class: 'tachyon-wizard__label' },
+            tr('Протокол Amnezia Premium', 'Amnezia Premium Protocol'),
+          ),
+          E(
+            'select',
+            {
+              class: 'cbi-input-select tachyon-wizard__select',
+              value: amneziaPremiumProtocol,
+              change: (ev: Event) => {
+                amneziaPremiumProtocol = (ev.target as HTMLSelectElement)
+                  .value as 'auto' | 'awg' | 'vless' | 'all';
+              },
+            } as any,
+            [
+              E(
+                'option',
+                {
+                  value: 'auto',
+                  selected:
+                    amneziaPremiumProtocol === 'auto' ? true : undefined,
+                },
+                tr('Авто (по умолчанию из ключа)', 'Auto (from key default)'),
+              ),
+              E(
+                'option',
+                {
+                  value: 'awg',
+                  selected: amneziaPremiumProtocol === 'awg' ? true : undefined,
+                },
+                'AmneziaWG (AWG)',
+              ),
+              E(
+                'option',
+                {
+                  value: 'vless',
+                  selected:
+                    amneziaPremiumProtocol === 'vless' ? true : undefined,
+                },
+                'VLESS / Xray',
+              ),
+              E(
+                'option',
+                {
+                  value: 'all',
+                  selected: amneziaPremiumProtocol === 'all' ? true : undefined,
+                },
+                tr(
+                  'Все доступные (AWG + VLESS)',
+                  'All available (AWG + VLESS)',
+                ),
+              ),
+            ],
+          ),
+        ]),
+        E(
+          'details',
+          {
+            style: 'margin-top: 6px;',
+            open:
+              amneziaPremiumEndpoint.trim() || amneziaPremiumPublicKey.trim()
+                ? true
+                : undefined,
+          },
+          [
+            E(
+              'summary',
+              {
+                style:
+                  'cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text2, #64748b);',
+              },
+              tr(
+                'Дополнительные настройки шлюза (опционально)',
+                'Advanced Gateway Overrides (Optional)',
+              ),
+            ),
+            E(
+              'div',
+              {
+                style:
+                  'margin-top: 8px; display: flex; flex-direction: column; gap: 8px;',
+              },
+              [
+                E('div', { class: 'tachyon-wizard__field' }, [
+                  E(
+                    'label',
+                    { class: 'tachyon-wizard__label' },
+                    tr('URL шлюза API (override)', 'Gateway Endpoint Override'),
+                  ),
+                  E('input', {
+                    type: 'text',
+                    class: 'cbi-input-text tachyon-wizard__input',
+                    placeholder: 'https://gw.example.com',
+                    value: amneziaPremiumEndpoint,
+                    input: (ev: Event) => {
+                      amneziaPremiumEndpoint = (ev.target as HTMLInputElement)
+                        .value;
+                    },
+                  } as any),
+                ]),
+                E('div', { class: 'tachyon-wizard__field' }, [
+                  E(
+                    'label',
+                    { class: 'tachyon-wizard__label' },
+                    tr(
+                      'RSA публичный ключ шлюза (PEM, override)',
+                      'Gateway RSA Public Key (PEM Override)',
+                    ),
+                  ),
+                  E(
+                    'textarea',
+                    {
+                      class: 'cbi-input-textarea tachyon-wizard__textarea',
+                      rows: 3,
+                      placeholder:
+                        '-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----',
+                      input: (ev: Event) => {
+                        amneziaPremiumPublicKey = (
+                          ev.target as HTMLTextAreaElement
+                        ).value;
+                      },
+                    } as any,
+                    amneziaPremiumPublicKey,
+                  ),
+                ]),
+              ],
+            ),
+          ],
+        ),
+      );
     } else if (outboundMethod === 'warp') {
       const genBtn = E(
         'button',
@@ -2372,11 +2808,14 @@ export function openConnectionWizardModal(
                 if (res && res.code === 0 && res.stdout) {
                   const data = JSON.parse(String(res.stdout).trim());
                   applyGeneratedWarpPayload(data);
+                  const epSuffix = data?.endpoint
+                    ? ` (${data.endpoint}${data.rtt_ms != null ? `, ${data.rtt_ms} ms` : ''})`
+                    : '';
                   showToast(
                     tr(
                       'Ключи Cloudflare WARP успешно зарегистрированы!',
                       'Cloudflare WARP keys registered!',
-                    ),
+                    ) + epSuffix,
                     'success',
                   );
                 } else {
@@ -3580,121 +4019,6 @@ export function openConnectionWizardModal(
               'span',
               {},
               tr('Включить UDP over TCP (UoT)', 'Enable UDP over TCP (UoT)'),
-            ),
-          ]),
-        );
-      } else if (customProto === 'sudoku') {
-        formFields.push(
-          renderHostPortRow(),
-          E('div', { class: 'tachyon-wizard__row-2col' }, [
-            E('div', { class: 'tachyon-wizard__field' }, [
-              E(
-                'label',
-                { class: 'tachyon-wizard__label' },
-                tr('Ключ / Пароль Sudoku', 'Sudoku Key / Password'),
-              ),
-              E('input', {
-                type: 'text',
-                class: 'cbi-input-text tachyon-wizard__input',
-                value: customPassword,
-                input: (ev: Event) => {
-                  customPassword = (ev.target as HTMLInputElement).value;
-                },
-              } as any),
-            ]),
-            E('div', { class: 'tachyon-wizard__field' }, [
-              E(
-                'label',
-                { class: 'tachyon-wizard__label' },
-                tr('Шифрование AEAD', 'AEAD Cipher'),
-              ),
-              E(
-                'select',
-                {
-                  class: 'cbi-input-select tachyon-wizard__select',
-                  change: (ev: Event) => {
-                    sudokuAead = (ev.target as HTMLSelectElement).value;
-                  },
-                } as any,
-                [
-                  ['chacha20-poly1305', 'ChaCha20-Poly1305'],
-                  ['aes-128-gcm', 'AES-128-GCM'],
-                  ['none', 'None'],
-                ].map(([val, lbl]) =>
-                  E(
-                    'option',
-                    {
-                      value: val,
-                      selected: val === sudokuAead ? true : undefined,
-                    },
-                    lbl,
-                  ),
-                ),
-              ),
-            ]),
-          ]),
-          E('div', { class: 'tachyon-wizard__row-2col' }, [
-            E('div', { class: 'tachyon-wizard__field' }, [
-              E(
-                'label',
-                { class: 'tachyon-wizard__label' },
-                tr('Полиморфный профиль энтропии', 'Polymorphic Entropy Mode'),
-              ),
-              E(
-                'select',
-                {
-                  class: 'cbi-input-select tachyon-wizard__select',
-                  change: (ev: Event) => {
-                    sudokuAscii = (ev.target as HTMLSelectElement).value;
-                  },
-                } as any,
-                [
-                  ['prefer_entropy', 'Prefer Entropy (Balanced)'],
-                  ['prefer_ascii', 'Prefer ASCII (Text-like)'],
-                ].map(([val, lbl]) =>
-                  E(
-                    'option',
-                    {
-                      value: val,
-                      selected: val === sudokuAscii ? true : undefined,
-                    },
-                    lbl,
-                  ),
-                ),
-              ),
-            ]),
-            E('div', { class: 'tachyon-wizard__field' }, [
-              E(
-                'label',
-                { class: 'tachyon-wizard__label' },
-                tr('Домен HTTP-маскировки (HTTP Mask Host)', 'HTTP Mask Host'),
-              ),
-              E('input', {
-                type: 'text',
-                class: 'cbi-input-text tachyon-wizard__input',
-                placeholder: 'www.cloudflare.com',
-                value: sudokuMaskHost,
-                input: (ev: Event) => {
-                  sudokuMaskHost = (ev.target as HTMLInputElement).value;
-                },
-              } as any),
-            ]),
-          ]),
-          E('label', { class: 'tachyon-wizard__toggle-row' }, [
-            E('input', {
-              type: 'checkbox',
-              checked: sudokuHttpMask ? true : undefined,
-              change: (ev: Event) => {
-                sudokuHttpMask = (ev.target as HTMLInputElement).checked;
-              },
-            } as any),
-            E(
-              'span',
-              {},
-              tr(
-                'Включить маскировку HTTP-заголовков (HTTP Mask)',
-                'Enable HTTP Header Masking',
-              ),
             ),
           ]),
         );
@@ -5468,6 +5792,7 @@ export function openConnectionWizardModal(
   function renderStep3Outbound() {
     const canUseUrlTest =
       outboundMethod === 'subscription' ||
+      outboundMethod === 'amnezia_premium' ||
       outboundMethod === 'proxy_links' ||
       outboundMethod === 'amnezia_config';
 
@@ -5989,7 +6314,7 @@ export function openConnectionWizardModal(
           const fakeip6Range = String(
             uciObj.get(TACHYON_UCI_PACKAGE, 'settings', 'fakeip_inet6_range') ||
               sysInfo?.fakeip_inet6_range ||
-              'fc00::/18',
+              '2001:2::/48',
           );
           const normalizedWizardIpv6Mode = normalizeIpv6Mode(wizardIpv6Mode);
 
@@ -6615,9 +6940,10 @@ export function openConnectionWizardModal(
               tr('Порт прослушивания', 'Listen Port'),
             ),
             E('input', {
-              type: 'number',
+              type: 'text',
               class: 'cbi-input-text tachyon-wizard__input',
               value: inboundPort,
+              placeholder: '443 / 51820 / 2012-2022',
               input: (ev: Event) => {
                 inboundPort = (ev.target as HTMLInputElement).value;
               },
@@ -6932,13 +7258,15 @@ export function openConnectionWizardModal(
           ? tr('Прокси-узлы', 'Proxy Nodes')
           : outboundMethod === 'amnezia_config'
             ? 'AmneziaWG'
-            : outboundMethod === 'warp'
-              ? 'Cloudflare WARP'
-              : outboundMethod === 'desync'
-                ? 'Tachyon Desync'
-                : outboundMethod === 'fptn'
-                  ? 'FPTN VPN'
-                  : customProto.toUpperCase());
+            : outboundMethod === 'amnezia_premium'
+              ? 'Amnezia Premium'
+              : outboundMethod === 'warp'
+                ? 'Cloudflare WARP'
+                : outboundMethod === 'desync'
+                  ? 'Tachyon Desync'
+                  : outboundMethod === 'fptn'
+                    ? 'FPTN VPN'
+                    : customProto.toUpperCase());
 
     if (outboundMethod === 'subscription' && !subUrl.trim()) {
       showToast(
@@ -6964,6 +7292,22 @@ export function openConnectionWizardModal(
         typeof finalName === 'string' ? finalName : undefined,
       );
       if (!parsedAmnezia) return;
+    }
+    if (outboundMethod === 'amnezia_premium') {
+      const vr = validateAmneziaPremiumVpnUrl(amneziaPremiumKey, {
+        hasEndpointOverride: Boolean(amneziaPremiumEndpoint.trim()),
+      });
+      if (!vr.valid) {
+        showToast(
+          vr.message ||
+            tr(
+              'Укажите корректный ключ Amnezia Premium (vpn://)',
+              'Please enter a valid Amnezia Premium key (vpn://)',
+            ),
+          'error',
+        );
+        return;
+      }
     }
 
     const srcId = sanitizeId(finalName, 'src');
@@ -6999,6 +7343,12 @@ export function openConnectionWizardModal(
       unsetUciOpt('amnezia_configs');
       unsetUciOpt('selector_amnezia_configs');
       unsetUciOpt('amnezia_conf_text');
+    }
+    if (actualSourceType !== 'amnezia_premium') {
+      unsetUciOpt('amnezia_premium_key');
+      unsetUciOpt('amnezia_premium_protocol');
+      unsetUciOpt('amnezia_premium_endpoint');
+      unsetUciOpt('amnezia_premium_public_key');
     }
     if (actualSourceType !== 'outbound_json' && actualSourceType !== 'json') {
       unsetUciOpt('outbound_jsons');
@@ -7048,6 +7398,39 @@ export function openConnectionWizardModal(
         } else {
           unsetUciOpt('amnezia_conf_text');
         }
+      }
+    } else if (outboundMethod === 'amnezia_premium') {
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srcId,
+        'amnezia_premium_key',
+        compactVpnUri(amneziaPremiumKey.trim()),
+      );
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srcId,
+        'amnezia_premium_protocol',
+        amneziaPremiumProtocol || 'auto',
+      );
+      if (amneziaPremiumEndpoint.trim()) {
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srcId,
+          'amnezia_premium_endpoint',
+          amneziaPremiumEndpoint.trim(),
+        );
+      } else {
+        unsetUciOpt('amnezia_premium_endpoint');
+      }
+      if (amneziaPremiumPublicKey.trim()) {
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srcId,
+          'amnezia_premium_public_key',
+          amneziaPremiumPublicKey.trim(),
+        );
+      } else {
+        unsetUciOpt('amnezia_premium_public_key');
       }
     } else if (outboundMethod === 'warp') {
       if (!warpPrivateKey.trim()) {
@@ -7552,33 +7935,6 @@ export function openConnectionWizardModal(
             'snell_uot',
             snellUot ? '1' : '0',
           );
-        } else if (customProto === 'sudoku') {
-          uciObj.set(
-            TACHYON_UCI_PACKAGE,
-            srcId,
-            'sudoku_aead',
-            sudokuAead || 'chacha20-poly1305',
-          );
-          uciObj.set(
-            TACHYON_UCI_PACKAGE,
-            srcId,
-            'sudoku_ascii',
-            sudokuAscii || 'prefer_entropy',
-          );
-          uciObj.set(
-            TACHYON_UCI_PACKAGE,
-            srcId,
-            'sudoku_http_mask',
-            sudokuHttpMask ? '1' : '0',
-          );
-          if (sudokuMaskHost.trim()) {
-            uciObj.set(
-              TACHYON_UCI_PACKAGE,
-              srcId,
-              'sudoku_http_mask_host',
-              sudokuMaskHost.trim(),
-            );
-          }
         } else if (customProto === 'masque') {
           if (masquePublicKey.trim()) {
             uciObj.set(
@@ -8424,7 +8780,7 @@ export function openConnectionWizardModal(
 
     // Create URLTest balancer only when subscription or 2+ nodes are configured
     const expectedNodeCount =
-      outboundMethod === 'subscription'
+      outboundMethod === 'subscription' || outboundMethod === 'amnezia_premium'
         ? 2
         : outboundMethod === 'proxy_links'
           ? proxyLinksText
@@ -8478,8 +8834,15 @@ export function openConnectionWizardModal(
   }
 
   async function finishInboundWizard(applyImmediately = false) {
-    const label = inboundName.trim() || `Tachyon ${inboundProto.toUpperCase()}`;
-    const srvId = sanitizeId(label, 'srv');
+    const actualProto = inboundProto === 'awg2' ? 'awg' : inboundProto;
+    const label = inboundName.trim() || `Tachyon ${actualProto.toUpperCase()}`;
+    const baseSrvId = sanitizeId(label, 'srv');
+    let srvId = baseSrvId;
+    let srvSuffix = 1;
+    while (uciObj.get(TACHYON_UCI_PACKAGE, srvId)) {
+      srvSuffix += 1;
+      srvId = `${baseSrvId}_${srvSuffix}`;
+    }
     const certPath = `/etc/tachyon/server-certs/${srvId}.crt`;
     const keyPath = `/etc/tachyon/server-certs/${srvId}.key`;
     const defaultTlsSni =
@@ -8493,14 +8856,16 @@ export function openConnectionWizardModal(
     uciObj.add(TACHYON_UCI_PACKAGE, 'server', srvId);
     uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'enabled', '1');
     uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'label', label);
-    uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'protocol', inboundProto);
+    uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'protocol', actualProto);
     uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'listen', '0.0.0.0');
-    uciObj.set(
-      TACHYON_UCI_PACKAGE,
-      srvId,
-      'listen_port',
-      inboundPort.trim() || '443',
-    );
+    if (actualProto !== 'tailscale' && actualProto !== 'json_inbound') {
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'listen_port',
+        inboundPort.trim() || '443',
+      );
+    }
     uciObj.set(
       TACHYON_UCI_PACKAGE,
       srvId,
@@ -8577,12 +8942,13 @@ export function openConnectionWizardModal(
       } catch {
         // Fallback if shell is unavailable in test environment
       }
-    } else if (inboundProto === 'awg') {
+    } else if (actualProto === 'awg') {
+      const isAwg31 = inboundProto === 'awg';
       const serverSections =
         uciObj.sections(TACHYON_UCI_PACKAGE, 'server') || [];
       const usedSubnets = new Set<string>();
       for (const s of serverSections) {
-        if (s['.name'] === srvId) continue;
+        if (!s || !s['.name'] || s['.name'] === srvId) continue;
         const la = uciObj.get(
           TACHYON_UCI_PACKAGE,
           s['.name'],
@@ -8609,7 +8975,12 @@ export function openConnectionWizardModal(
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_dns', dnsAddr);
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_mtu', '1280');
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_keepalive', '25');
-      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_version', '2.0');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'awg_version',
+        isAwg31 ? '3.1' : '2.0',
+      );
       uciObj.set(
         TACHYON_UCI_PACKAGE,
         srvId,
@@ -8636,8 +9007,42 @@ export function openConnectionWizardModal(
         'awg_s2',
         String(randomIntInRange(15, 45)),
       );
-      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_s3', '0');
-      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_s4', '0');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'awg_s3',
+        isAwg31 ? String(randomIntInRange(15, 45)) : '0',
+      );
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'awg_s4',
+        isAwg31 ? String(randomIntInRange(15, 45)) : '0',
+      );
+      if (isAwg31) {
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srvId,
+          'awg_header_protection_key',
+          generateBase64Key(32),
+        );
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srvId,
+          'awg_content_padding_addition',
+          '38-104',
+        );
+        uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_rekey_after_time', '120');
+        uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_rekey_timeout', '5');
+        uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_reject_after_time', '180');
+        uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_keepalive_timeout', '10');
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srvId,
+          'awg_max_handshake_attempts',
+          '10',
+        );
+      }
       uciObj.set(
         TACHYON_UCI_PACKAGE,
         srvId,
@@ -8863,11 +9268,177 @@ export function openConnectionWizardModal(
         'server_password',
         generateRandomHex(12),
       );
-    } else if (inboundProto === 'vmess') {
-      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
-      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'transport', 'tcp');
+    } else if (actualProto === 'vmess') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'tls');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'transport', 'ws');
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_uuid', generateUuidV4());
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'vmess_alter_id', '0');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', defaultTlsSni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_certificate_path', certPath);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_key_path', keyPath);
+      needsTlsCert = true;
+    } else if (actualProto === 'mieru') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'mieru_transport', 'TCP');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'mieru_multiplexing',
+        'MULTIPLEXING_HIGH',
+      );
+    } else if (actualProto === 'shadowtls') {
+      const sni = inboundSni.trim() || 'www.microsoft.com';
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'shadowtls_version', '3');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', sni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'reality_handshake_server', sni);
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'reality_handshake_server_port',
+        '443',
+      );
+    } else if (actualProto === 'naive') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'tls');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', defaultTlsSni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_alpn', ['h2', 'http/1.1']);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_certificate_path', certPath);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_key_path', keyPath);
+      needsTlsCert = true;
+    } else if (actualProto === 'masque') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'tls');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', defaultTlsSni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_alpn', ['h3']);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_certificate_path', certPath);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_key_path', keyPath);
+      needsTlsCert = true;
+    } else if (actualProto === 'openconnect') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'tls');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'openconnect_cookie',
+        generateRandomHex(16),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', defaultTlsSni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_certificate_path', certPath);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_key_path', keyPath);
+      needsTlsCert = true;
+    } else if (actualProto === 'fptn') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'tls');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', defaultTlsSni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_certificate_path', certPath);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_key_path', keyPath);
+      needsTlsCert = true;
+    } else if (actualProto === 'mtproto') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'mtproto_secret',
+        generateRandomHex(16),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'mtproto_faketls', 'google.com');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'mtproto_telegram_ws', '1');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'mtproto_padding', '1');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'mtproto_domain_fronting_port',
+        '443',
+      );
+    } else if (actualProto === 'mixed' || actualProto === 'http') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+    } else if (actualProto === 'tailscale') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'tailscale_control_url',
+        'https://controlplane.tailscale.com',
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tailscale_hostname', srvId);
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'tailscale_advertise_exit_node',
+        '1',
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tailscale_accept_dns', '1');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'tailscale_accept_default_resolvers',
+        '1',
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tailscale_auto_firewall', '1');
+    } else if (actualProto === 'json_inbound') {
+      const jp = parseInt(inboundPort.trim(), 10) || 8444;
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'inbound_json',
+        JSON.stringify(
+          {
+            type: 'vless',
+            tag: `server-${srvId}-in`,
+            listen: '0.0.0.0',
+            listen_port: jp,
+            users: [{ name: label, uuid: generateUuidV4() }],
+          },
+          null,
+          2,
+        ),
+      );
     } else {
       uciObj.set(
         TACHYON_UCI_PACKAGE,
@@ -9008,6 +9579,22 @@ export function openConnectionWizardModal(
                   )
                 ) {
                   return;
+                }
+                if (outboundMethod === 'amnezia_premium') {
+                  const vr = validateAmneziaPremiumVpnUrl(amneziaPremiumKey, {
+                    hasEndpointOverride: Boolean(amneziaPremiumEndpoint.trim()),
+                  });
+                  if (!vr.valid) {
+                    showToast(
+                      vr.message ||
+                        tr(
+                          'Укажите корректный ключ Amnezia Premium (vpn://)',
+                          'Please enter a valid Amnezia Premium key (vpn://)',
+                        ),
+                      'error',
+                    );
+                    return;
+                  }
                 }
                 if (outboundMethod === 'fptn' && !fptnToken.trim()) {
                   showToast(

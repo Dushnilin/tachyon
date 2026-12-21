@@ -2,6 +2,7 @@ import { callBaseMethod } from '../../../methods/shell/callBaseMethod';
 import { renderButton } from '../../../../partials';
 import { renderZapIcon } from '../../../../icons';
 import { Tachyon } from '../../../types';
+import { tr as translate } from '../../../helpers/i18n';
 
 interface ServiceCheckTarget {
   section: string;
@@ -17,6 +18,8 @@ interface ServiceCheckResult extends ServiceCheckTarget {
   http_ms: number;
   status_class: string;
   success: boolean;
+  warning?: boolean;
+  route_mismatch?: boolean;
 }
 
 /**
@@ -87,6 +90,7 @@ function renderStatusBadge(
   statusClass: string,
   isTesting = false,
   isPending = false,
+  isWarning = false,
 ): HTMLElement {
   const monoFont =
     'font-family: var(--tachyon-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace); font-variant-numeric: tabular-nums;';
@@ -110,6 +114,21 @@ function renderStatusBadge(
   }
 
   const cleanStatus = statusClass || '';
+  const reachableMatch = cleanStatus.match(/^Reachable\s*\((HTTP\s+\d+)\)$/i);
+  if (isWarning || reachableMatch) {
+    const codeLabel = reachableMatch ? reachableMatch[1] : cleanStatus;
+    const label = codeLabel
+      ? `${_('Available')} (${codeLabel})`
+      : _('Available');
+    return E(
+      'span',
+      {
+        style: `display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 11px; line-height: 1.3; padding: 2px 8px; border-radius: 4px; background: rgba(245, 158, 11, 0.14); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.34); text-align: center; ${monoFont}`,
+      },
+      label,
+    );
+  }
+
   const isOk =
     cleanStatus.toUpperCase().includes('OK') ||
     cleanStatus === '200' ||
@@ -131,6 +150,21 @@ function renderStatusBadge(
       style: `display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 11px; line-height: 1.3; padding: 2px 8px; border-radius: 4px; background: rgba(239, 68, 68, 0.12); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.28); text-align: center; ${monoFont}`,
     },
     cleanStatus || _('Unavailable'),
+  );
+}
+
+function renderRouteMismatchBadge(): HTMLElement {
+  return E(
+    'div',
+    {
+      title: translate(
+        'DNS вернул реальный IP вне диапазона FakeIP — трафик, вероятно, идёт мимо прокси',
+        'DNS returned a real IP outside the FakeIP range — traffic may be bypassing the proxy',
+      ),
+      style:
+        'margin-top: 3px; font-size: 10px; font-weight: 600; color: #fbbf24; line-height: 1.2;',
+    },
+    translate('⚠ мимо прокси', '⚠ bypassed proxy'),
   );
 }
 
@@ -306,6 +340,14 @@ export function renderServiceCheckModal() {
           },
           '0',
         );
+        const noResult = translate('Нет результата', 'No result');
+        const missingStatEl = E(
+          'b',
+          {
+            style: `font-size: 18px; font-weight: 600; color: #f59e0b; display: block; margin-top: 4px; ${monoStyle}`,
+          },
+          '0',
+        );
         const latencyStatEl = E(
           'b',
           {
@@ -354,6 +396,7 @@ export function renderServiceCheckModal() {
             createStatCard(_('Total targets'), totalStatEl, '#71717a'),
             createStatCard(_('Available'), passedStatEl, '#10b981'),
             createStatCard(_('Unavailable'), failedStatEl, '#ef4444'),
+            createStatCard(noResult, missingStatEl, '#f59e0b'),
             createStatCard(_('Avg. latency'), latencyStatEl, '#3b82f6'),
           ],
         );
@@ -375,8 +418,7 @@ export function renderServiceCheckModal() {
           'select',
           {
             class: 'cbi-input-select',
-            style:
-              'padding: 4px 8px; font-size: 12px; border-radius: 4px; max-width: 240px;',
+            style: 'max-width: 240px; width: 100%;',
           },
           [
             E(
@@ -524,7 +566,8 @@ export function renderServiceCheckModal() {
         const rowMap: {
           target: ServiceCheckTarget;
           tr: HTMLElement;
-          result?: ServiceCheckResult;
+          // Undefined while pending, null when the RPC returned no measurement.
+          result?: ServiceCheckResult | null;
         }[] = [];
 
         targets.forEach((item, index) => {
@@ -614,10 +657,12 @@ export function renderServiceCheckModal() {
         const updateSummaryStats = () => {
           let passed = 0;
           let failed = 0;
+          let missing = 0;
           let totalLat = 0;
           let countLat = 0;
 
           rowMap.forEach(({ result }) => {
+            if (result === null) missing++;
             if (result) {
               if (result.success) passed++;
               else failed++;
@@ -632,6 +677,7 @@ export function renderServiceCheckModal() {
 
           passedStatEl.textContent = `${passed}`;
           failedStatEl.textContent = `${failed}`;
+          missingStatEl.textContent = `${missing}`;
           latencyStatEl.textContent =
             countLat > 0 ? `${Math.round(totalLat / countLat)} ms` : '-';
         };
@@ -685,7 +731,12 @@ export function renderServiceCheckModal() {
 
                   if (cResults && cResults.length > 0) {
                     const cItem: ServiceCheckResult = cResults[0];
-                    const cBadge = renderStatusBadge(cItem.status_class);
+                    const cBadge = renderStatusBadge(
+                      cItem.status_class,
+                      false,
+                      false,
+                      Boolean(cItem.warning),
+                    );
 
                     const customTr = E('tr', { class: 'tr cbi-rowstyle-1' }, [
                       E(
@@ -719,6 +770,9 @@ export function renderServiceCheckModal() {
                             },
                             formatRouteType(cItem.route_type),
                           ),
+                          ...(cItem.route_mismatch
+                            ? [renderRouteMismatchBadge()]
+                            : []),
                         ],
                       ),
                       E(
@@ -840,6 +894,10 @@ export function renderServiceCheckModal() {
                   const itemObj = targetRows[nextIdx++];
                   const { target, tr } = itemObj;
 
+                  delete itemObj.result;
+                  for (let index = 2; index <= 5; index++) {
+                    (tr.childNodes[index] as HTMLElement).textContent = '-';
+                  }
                   const badgeCell = tr.childNodes[6] as HTMLElement;
                   badgeCell.innerHTML = '';
                   badgeCell.appendChild(renderStatusBadge('', true));
@@ -859,11 +917,37 @@ export function renderServiceCheckModal() {
                           ? JSON.parse(cRes.data)
                           : cRes.data || [];
 
-                      if (cResults && cResults.length > 0) {
+                      if (
+                        Array.isArray(cResults) &&
+                        typeof cResults[0]?.success === 'boolean'
+                      ) {
                         const cItem: ServiceCheckResult = cResults[0];
                         itemObj.result = cItem;
 
-                        const cBadge = renderStatusBadge(cItem.status_class);
+                        const cBadge = renderStatusBadge(
+                          cItem.status_class,
+                          false,
+                          false,
+                          Boolean(cItem.warning),
+                        );
+
+                        const routeCell = tr.childNodes[1] as HTMLElement;
+                        if (routeCell) {
+                          routeCell.innerHTML = '';
+                          routeCell.appendChild(
+                            E(
+                              'span',
+                              {
+                                class: 'badge cbi-value-title',
+                                style: 'font-size: 11px; padding: 2px 6px;',
+                              },
+                              formatRouteType(cItem.route_type),
+                            ),
+                          );
+                          if (cItem.route_mismatch) {
+                            routeCell.appendChild(renderRouteMismatchBadge());
+                          }
+                        }
 
                         (tr.childNodes[2] as HTMLElement).innerHTML = '';
                         (tr.childNodes[2] as HTMLElement).appendChild(
@@ -890,8 +974,12 @@ export function renderServiceCheckModal() {
                       }
                     }
                   } catch (_e) {
+                    itemObj.result = null;
+                  }
+                  if (!itemObj.result) {
+                    itemObj.result = null;
                     badgeCell.innerHTML = '';
-                    badgeCell.appendChild(renderStatusBadge('Failed'));
+                    badgeCell.appendChild(renderStatusBadge(noResult));
                   }
 
                   completedCount++;

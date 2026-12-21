@@ -122,7 +122,7 @@ export function validateCidr(value: string, family?: 4 | 6): ValidationResult {
       valid: false,
       message:
         family === 6
-          ? _('Invalid IPv6 CIDR format (expected prefix, e.g. fc00::/18)')
+          ? _('Invalid IPv6 CIDR format (expected prefix, e.g. 2001:2::/48)')
           : family === 4
             ? _(
                 'Invalid IPv4 CIDR format (expected prefix, e.g. 198.18.0.0/15)',
@@ -135,7 +135,7 @@ export function validateCidr(value: string, family?: 4 | 6): ValidationResult {
       valid: false,
       message:
         family === 6
-          ? _('Expected an IPv6 CIDR (e.g. fc00::/18)')
+          ? _('Expected an IPv6 CIDR (e.g. 2001:2::/48)')
           : _('Expected an IPv4 CIDR (e.g. 198.18.0.0/15)'),
     };
   }

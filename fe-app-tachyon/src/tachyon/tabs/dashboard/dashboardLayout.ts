@@ -46,7 +46,8 @@ export type DashboardWidgetId =
   | 'system_status'
   | 'router_services'
   | 'active_clients'
-  | 'inbounds';
+  | 'inbounds'
+  | 'adblock';
 
 export type DashboardWidgetWidth = 'full' | 'half';
 
@@ -133,6 +134,8 @@ export function getWidgetIconEl(
       return renderUsersIcon(size);
     case 'inbounds':
       return renderShieldIcon(size);
+    case 'adblock':
+      return renderBanIcon(size);
     default:
       return renderLayersIcon(size);
   }
@@ -463,6 +466,48 @@ export const DASHBOARD_WIDGET_CATALOG: DashboardWidgetCatalogEntry[] = [
       },
     ],
   },
+  {
+    id: 'adblock',
+    slotId: 'dashboard-widget-adblock',
+    icon: '',
+    titleRu: 'Блокировка рекламы (Adblock)',
+    titleEn: 'Adblock & DNS Filter',
+    descRu: 'Счётчик заблокированных DNS-запросов, топ доменов и устройств',
+    descEn: 'Blocked DNS counter, top blocked domains and devices',
+    defaultView: 'compact_bar',
+    defaultWidth: 'half',
+    views: [
+      {
+        id: 'compact_bar',
+        labelRu: 'Лаконичная сводка',
+        labelEn: 'Laconic Summary',
+        descRu: 'Счётчики за период и самый частый заблокированный домен',
+        descEn: 'Period counters with top blocked domain highlight',
+      },
+      {
+        id: 'top_domains',
+        labelRu: 'Топ доменов',
+        labelEn: 'Top Domains',
+        descRu:
+          'Сводка и список самых частых заблокированных доменов со шкалами',
+        descEn: 'Counters and top blocked domains with share bars',
+      },
+      {
+        id: 'clients_focus',
+        labelRu: 'По устройствам',
+        labelEn: 'By Devices',
+        descRu: 'Сводка и топ устройств домашней сети по числу блокировок',
+        descEn: 'Counters and top LAN devices by blocked requests',
+      },
+      {
+        id: 'minimal_pill',
+        labelRu: 'Минималистичная плашка',
+        labelEn: 'Minimal Strip',
+        descRu: 'Узкая однострочная карточка с главным счётчиком и периодом',
+        descEn: 'Slim single-row strip with primary counter and period toggle',
+      },
+    ],
+  },
 ];
 
 export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
@@ -483,6 +528,7 @@ export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
       { id: 'system_status', enabled: true, view: 'card', width: 'half' },
       { id: 'router_services', enabled: true, view: 'strip', width: 'full' },
       { id: 'inbounds', enabled: true, view: 'collapsible', width: 'full' },
+      { id: 'adblock', enabled: true, view: 'compact_bar', width: 'full' },
       {
         id: 'active_clients',
         enabled: true,
@@ -509,7 +555,8 @@ export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
       { id: 'traffic_chart', enabled: true, view: 'gauges', width: 'half' },
       { id: 'system_status', enabled: true, view: 'tiles', width: 'half' },
       { id: 'router_services', enabled: true, view: 'minimal', width: 'full' },
-      { id: 'inbounds', enabled: true, view: 'compact_chips', width: 'full' },
+      { id: 'adblock', enabled: true, view: 'compact_bar', width: 'half' },
+      { id: 'inbounds', enabled: true, view: 'compact_chips', width: 'half' },
       {
         id: 'active_clients',
         enabled: true,
@@ -554,8 +601,9 @@ export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
         id: 'system_status',
         enabled: true,
         view: 'cockpit_hud',
-        width: 'full',
+        width: 'half',
       },
+      { id: 'adblock', enabled: true, view: 'top_domains', width: 'half' },
       { id: 'inbounds', enabled: true, view: 'port_matrix', width: 'full' },
     ],
   },
@@ -586,13 +634,14 @@ export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
       },
       { id: 'system_status', enabled: true, view: 'tiles', width: 'half' },
       { id: 'router_services', enabled: true, view: 'cards', width: 'half' },
+      { id: 'adblock', enabled: true, view: 'top_domains', width: 'half' },
       {
         id: 'active_clients',
         enabled: true,
         view: 'domains_focus',
         width: 'half',
       },
-      { id: 'inbounds', enabled: true, view: 'expanded_cards', width: 'full' },
+      { id: 'inbounds', enabled: true, view: 'expanded_cards', width: 'half' },
     ],
   },
   {
@@ -616,6 +665,7 @@ export const DASHBOARD_PRESETS: DashboardPresetDefinition[] = [
       },
       { id: 'system_status', enabled: true, view: 'banner', width: 'half' },
       { id: 'router_services', enabled: true, view: 'minimal', width: 'half' },
+      { id: 'adblock', enabled: true, view: 'minimal_pill', width: 'full' },
       { id: 'traffic_chart', enabled: false, view: 'gauges', width: 'half' },
       {
         id: 'active_clients',
@@ -803,16 +853,43 @@ export function detectMatchingPreset(
 
 let cachedLayoutConfig: DashboardLayoutConfig | null = null;
 
+function cloneLayoutConfig(cfg: DashboardLayoutConfig): DashboardLayoutConfig {
+  return {
+    preset: cfg.preset,
+    widgets: clonePlacements(cfg.widgets),
+    sectionTypes: cloneSectionTypeFilter(cfg.sectionTypes),
+  };
+}
+
 export function getDashboardLayoutConfig(): DashboardLayoutConfig {
   if (cachedLayoutConfig) {
-    return {
-      preset: cachedLayoutConfig.preset,
-      widgets: clonePlacements(cachedLayoutConfig.widgets),
-      sectionTypes: cloneSectionTypeFilter(cachedLayoutConfig.sectionTypes),
-    };
+    return cloneLayoutConfig(cachedLayoutConfig);
   }
 
-  // 1. Try localStorage first for instant zero-latency UI (migrating v1..v4 if needed)
+  // 1. Router UI prefs are authoritative across devices and reloads
+  try {
+    const routerPrefs = getRouterUiPrefs();
+    if (
+      routerPrefs.dashboard_layout &&
+      typeof routerPrefs.dashboard_layout === 'object'
+    ) {
+      cachedLayoutConfig = normalizeDashboardLayoutConfig(
+        routerPrefs.dashboard_layout,
+      );
+      writeLocalStorageIfChanged(
+        STORAGE_KEY,
+        JSON.stringify({
+          ...cachedLayoutConfig,
+          schemaVersion: LAYOUT_SCHEMA_VERSION,
+        }),
+      );
+      return cloneLayoutConfig(cachedLayoutConfig);
+    }
+  } catch {
+    // ignore router prefs read error
+  }
+
+  // 2. Fallback to localStorage (migrating v1..v4 if needed)
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const saved = window.localStorage.getItem(STORAGE_KEY);
@@ -820,13 +897,7 @@ export function getDashboardLayoutConfig(): DashboardLayoutConfig {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
           cachedLayoutConfig = normalizeDashboardLayoutConfig(parsed);
-          return {
-            preset: cachedLayoutConfig.preset,
-            widgets: clonePlacements(cachedLayoutConfig.widgets),
-            sectionTypes: cloneSectionTypeFilter(
-              cachedLayoutConfig.sectionTypes,
-            ),
-          };
+          return cloneLayoutConfig(cachedLayoutConfig);
         }
       }
       for (let i = LEGACY_STORAGE_KEYS.length - 1; i >= 0; i -= 1) {
@@ -854,11 +925,7 @@ export function getDashboardLayoutConfig(): DashboardLayoutConfig {
               }
             });
             setRouterUiPrefs({ dashboard_layout: migratedPayload });
-            return {
-              preset: migrated.preset,
-              widgets: clonePlacements(migrated.widgets),
-              sectionTypes: cloneSectionTypeFilter(migrated.sectionTypes),
-            };
+            return cloneLayoutConfig(migrated);
           }
         } catch {
           // ignore invalid legacy entry
@@ -869,36 +936,8 @@ export function getDashboardLayoutConfig(): DashboardLayoutConfig {
     // ignore storage errors
   }
 
-  // 2. Fallback to router UI prefs (/etc/tachyon/ui-prefs.json) or UCI settings
+  // 3. Fallback to UCI settings
   try {
-    const routerPrefs = getRouterUiPrefs();
-    if (
-      routerPrefs.dashboard_layout &&
-      typeof routerPrefs.dashboard_layout === 'object'
-    ) {
-      cachedLayoutConfig = normalizeDashboardLayoutConfig(
-        routerPrefs.dashboard_layout,
-      );
-      try {
-        if (typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.setItem(
-            STORAGE_KEY,
-            JSON.stringify({
-              ...cachedLayoutConfig,
-              schemaVersion: LAYOUT_SCHEMA_VERSION,
-            }),
-          );
-        }
-      } catch {
-        // ignore
-      }
-      return {
-        preset: cachedLayoutConfig.preset,
-        widgets: clonePlacements(cachedLayoutConfig.widgets),
-        sectionTypes: cloneSectionTypeFilter(cachedLayoutConfig.sectionTypes),
-      };
-    }
-
     const uciObj = (globalThis as any).uci;
     if (uciObj && typeof uciObj.get === 'function') {
       const uciJson =
@@ -908,26 +947,14 @@ export function getDashboardLayoutConfig(): DashboardLayoutConfig {
         const parsed = JSON.parse(String(uciJson));
         if (parsed && typeof parsed === 'object') {
           cachedLayoutConfig = normalizeDashboardLayoutConfig(parsed);
-          try {
-            if (typeof window !== 'undefined' && window.localStorage) {
-              window.localStorage.setItem(
-                STORAGE_KEY,
-                JSON.stringify({
-                  ...cachedLayoutConfig,
-                  schemaVersion: LAYOUT_SCHEMA_VERSION,
-                }),
-              );
-            }
-          } catch {
-            // ignore
-          }
-          return {
-            preset: cachedLayoutConfig.preset,
-            widgets: clonePlacements(cachedLayoutConfig.widgets),
-            sectionTypes: cloneSectionTypeFilter(
-              cachedLayoutConfig.sectionTypes,
-            ),
-          };
+          writeLocalStorageIfChanged(
+            STORAGE_KEY,
+            JSON.stringify({
+              ...cachedLayoutConfig,
+              schemaVersion: LAYOUT_SCHEMA_VERSION,
+            }),
+          );
+          return cloneLayoutConfig(cachedLayoutConfig);
         }
       }
     }
@@ -937,11 +964,35 @@ export function getDashboardLayoutConfig(): DashboardLayoutConfig {
 
   const fallback = normalizeDashboardLayoutConfig(null);
   cachedLayoutConfig = fallback;
-  return {
-    preset: fallback.preset,
-    widgets: clonePlacements(fallback.widgets),
-    sectionTypes: cloneSectionTypeFilter(fallback.sectionTypes),
+  return cloneLayoutConfig(fallback);
+}
+
+export function syncDashboardLayoutFromRouterPrefs(
+  incomingLayout: any,
+): boolean {
+  if (!incomingLayout || typeof incomingLayout !== 'object') {
+    return false;
+  }
+  const normalized = normalizeDashboardLayoutConfig(incomingLayout);
+  if (
+    cachedLayoutConfig &&
+    JSON.stringify(cachedLayoutConfig) === JSON.stringify(normalized)
+  ) {
+    return false;
+  }
+  cachedLayoutConfig = normalized;
+  const payload = {
+    ...normalized,
+    schemaVersion: LAYOUT_SCHEMA_VERSION,
   };
+  writeLocalStorageIfChanged(STORAGE_KEY, JSON.stringify(payload));
+  applyDashboardLayoutToDom(normalized);
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(LAYOUT_CHANGE_EVENT, { detail: normalized }),
+    );
+  }
+  return true;
 }
 
 export function getDashboardSectionTypeFilter(): DashboardSectionTypeFilter {
@@ -1848,6 +1899,21 @@ export function buildDashboardLayoutEditorDom(options?: {
 
   (root as any)._layoutConfig = currentCfg;
   renderEditorContent();
+  let seenConnected = Boolean((root as any).isConnected);
+  const unsubEditorSync = subscribeDashboardLayoutChanges((nextCfg) => {
+    if ((root as any).isConnected) {
+      seenConnected = true;
+    } else if (seenConnected) {
+      unsubEditorSync();
+      return;
+    }
+    if (JSON.stringify(nextCfg) === JSON.stringify(currentCfg)) {
+      return;
+    }
+    currentCfg = cloneLayoutConfig(nextCfg);
+    (root as any)._layoutConfig = currentCfg;
+    renderEditorContent();
+  });
   return root;
 }
 

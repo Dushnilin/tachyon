@@ -22,11 +22,16 @@ export interface ClashConnectionMetadata {
   chains?: string[];
   destinationIP?: string;
   destinationPort?: string | number;
+  dnsMode?: string;
+  dnsResolution?: string;
+  dnsUpstream?: string;
+  fakeIP?: string;
   host?: string;
   inbound?: string;
   network?: string;
   processPath?: string;
   protocol?: string;
+  resolvedIP?: string;
   sniffProtocol?: string;
   sourceIP?: string;
   sourcePort?: string | number;
@@ -463,7 +468,6 @@ export function buildRouteDisplayNames(
     'naive-',
     'anytls-',
     'snell-',
-    'sudoku-',
     'trusttunnel-',
     'tewfai-',
     'masque-',
@@ -924,21 +928,144 @@ export function getSourceCellParts(
   };
 }
 
+export function formatConnectionDnsResolutionLabel(resolution: string): string {
+  switch (resolution) {
+    case 'remote_proxy':
+      return tr('удалённый прокси', 'remote proxy');
+    case 'local':
+      return tr('локально', 'local');
+    case 'direct_ip':
+      return tr('прямой IP', 'direct IP');
+    default:
+      return resolution;
+  }
+}
+
 export function getTargetCellParts(connection: MonitoredConnection): {
   primary: string;
+  destinationIp: string;
+  dnsDetail: string;
+  dnsDetailTooltip: string;
+  port: string;
   searchValue: string;
 } {
   const metadata = connection.metadata || {};
   const host = normalizeString(metadata.host);
-  const destinationIp = normalizeString(metadata.destinationIP);
-  const port = metadata.destinationPort;
-  const primaryTarget = host || destinationIp;
+  const rawDestinationIp = normalizeString(metadata.destinationIP);
+  const fakeIp =
+    normalizeString(metadata.fakeIP) ||
+    (isFakeIpV4(rawDestinationIp) ? rawDestinationIp : '');
+  const rawResolvedIp = normalizeString(metadata.resolvedIP);
+  const resolvedIp =
+    rawResolvedIp ||
+    (rawDestinationIp &&
+    rawDestinationIp !== fakeIp &&
+    !isFakeIpV4(rawDestinationIp) &&
+    rawDestinationIp !== host
+      ? rawDestinationIp
+      : '');
+  const dnsUpstream = normalizeString(metadata.dnsUpstream);
+  const dnsResolution = normalizeString(metadata.dnsResolution);
+  const port = normalizeString(metadata.destinationPort);
+  const primaryTarget = host || rawDestinationIp;
   const primary = primaryTarget ? formatEndpoint(primaryTarget, port) : '-';
+  const destinationIp =
+    host && rawDestinationIp && rawDestinationIp !== host
+      ? isFakeIpV4(rawDestinationIp)
+        ? `${rawDestinationIp} (FakeIP)`
+        : rawDestinationIp
+      : '';
+
+  const dnsParts: string[] = [];
+  if (fakeIp && !destinationIp.includes(fakeIp)) {
+    dnsParts.push(`FakeIP: ${fakeIp}`);
+  }
+  if (dnsUpstream) {
+    dnsParts.push(`DNS: ${dnsUpstream}`);
+  }
+  if (resolvedIp && resolvedIp !== rawDestinationIp) {
+    dnsParts.push(`IP: ${resolvedIp}`);
+  } else if (dnsResolution === 'remote_proxy') {
+    dnsParts.push(tr('DNS: на стороне прокси', 'DNS: remote proxy'));
+  } else if (dnsResolution === 'local' && dnsUpstream) {
+    dnsParts.push(tr('локально', 'local'));
+  }
+
+  const tooltipParts: string[] = [];
+  if (fakeIp) tooltipParts.push(`FakeIP: ${fakeIp}`);
+  if (dnsUpstream) {
+    tooltipParts.push(`${tr('DNS upstream', 'DNS upstream')}: ${dnsUpstream}`);
+  }
+  if (resolvedIp) {
+    tooltipParts.push(`${tr('Реальный IP', 'Resolved IP')}: ${resolvedIp}`);
+  } else if (dnsResolution === 'remote_proxy') {
+    tooltipParts.push(
+      tr(
+        'Передано удалённому прокси — разрешение имени на стороне прокси',
+        'Sent to remote proxy — resolved on the proxy side',
+      ),
+    );
+  }
+  if (dnsResolution) {
+    tooltipParts.push(
+      `${tr('Разрешение DNS', 'DNS resolution')}: ${formatConnectionDnsResolutionLabel(dnsResolution)}`,
+    );
+  }
 
   return {
     primary,
-    searchValue: [primary, host, destinationIp].filter(Boolean).join(' '),
+    destinationIp,
+    dnsDetail: dnsParts.join(' · '),
+    dnsDetailTooltip: tooltipParts.join('\n'),
+    port,
+    searchValue: [
+      primary,
+      host,
+      rawDestinationIp,
+      fakeIp,
+      resolvedIp,
+      dnsUpstream,
+      port,
+    ]
+      .filter(Boolean)
+      .join(' '),
   };
+}
+
+export function getConnectionInterceptionMode(
+  connection: MonitoredConnection,
+): string {
+  if (getConnectionDataSource(connection) === 'conntrack') {
+    return 'direct';
+  }
+  const metadata = connection.metadata || {};
+  const inbound = normalizeString(metadata.inbound).toLowerCase();
+  const metaType = normalizeString(metadata.type).toLowerCase();
+  const dstIp = normalizeString(metadata.destinationIP);
+
+  let mode = '';
+  if (inbound.includes('tproxy') || metaType.includes('tproxy')) {
+    mode = 'TProxy';
+  } else if (inbound.includes('tun') || metaType.includes('tun')) {
+    mode = 'TUN';
+  } else if (inbound.includes('mixed') || metaType.includes('mixed')) {
+    mode = 'Mixed';
+  } else if (inbound.includes('socks') || metaType.includes('socks')) {
+    mode = 'SOCKS';
+  } else if (inbound.includes('http') || metaType.includes('http')) {
+    mode = 'HTTP';
+  } else if (inbound.includes('redir') || metaType.includes('redir')) {
+    mode = 'Redirect';
+  }
+
+  if (isFakeIpV4(dstIp)) {
+    return mode ? `${mode} · FakeIP` : 'FakeIP';
+  }
+  if (mode) {
+    return mode;
+  }
+  const route = getRoute(connection);
+  return route.toLowerCase() === 'direct' ? 'direct' : '';
 }
 
 const GENERIC_ROUTE_TAGS = new Set([
@@ -1076,6 +1203,36 @@ export function formatMatchedRuleSummary(
   return '';
 }
 
+export function getSelectedNodeLabel(
+  connection: MonitoredConnection,
+  routeLabel?: string,
+): string {
+  const resolvedRoute = routeLabel || getRoute(connection);
+  const chains = Array.isArray(connection.chains)
+    ? connection.chains
+    : Array.isArray(connection.metadata?.chains)
+      ? connection.metadata.chains
+      : [];
+  const leafNode = normalizeString(chains[chains.length - 1]);
+  const leafDisplay = getRouteDisplayNameByTag(leafNode);
+  if (
+    leafNode &&
+    leafNode !== resolvedRoute &&
+    leafDisplay !== resolvedRoute &&
+    leafNode !== `${resolvedRoute}-out` &&
+    !leafNode.endsWith('-out') &&
+    !leafNode.startsWith('sel-') &&
+    !leafNode.startsWith('desync-sec-') &&
+    !leafNode.startsWith('tailscale-sec-') &&
+    !GENERIC_ROUTE_TAGS.has(leafNode.toLowerCase())
+  ) {
+    return humanizeRuntimeTag(leafNode, leafDisplay, {
+      directBlockLabels: false,
+    });
+  }
+  return '';
+}
+
 export function getRouteTooltip(
   connection: MonitoredConnection,
   routeLabel?: string,
@@ -1100,28 +1257,9 @@ export function getRouteTooltip(
     }
   }
 
-  const chains = Array.isArray(connection.chains)
-    ? connection.chains
-    : Array.isArray(connection.metadata?.chains)
-      ? connection.metadata.chains
-      : [];
-  const leafNode = normalizeString(chains[chains.length - 1]);
-  const leafDisplay = getRouteDisplayNameByTag(leafNode);
-  if (
-    leafNode &&
-    leafNode !== resolvedRoute &&
-    leafDisplay !== resolvedRoute &&
-    leafNode !== `${resolvedRoute}-out` &&
-    !leafNode.endsWith('-out') &&
-    !leafNode.startsWith('sel-') &&
-    !leafNode.startsWith('desync-sec-') &&
-    !leafNode.startsWith('tailscale-sec-') &&
-    !GENERIC_ROUTE_TAGS.has(leafNode.toLowerCase())
-  ) {
-    const cleanLeaf = humanizeRuntimeTag(leafNode, leafDisplay, {
-      directBlockLabels: false,
-    });
-    lines.push(`${tr('Узел', 'Node')}: ${cleanLeaf}`);
+  const selectedNode = getSelectedNodeLabel(connection, resolvedRoute);
+  if (selectedNode) {
+    lines.push(`${tr('Узел', 'Node')}: ${selectedNode}`);
   }
 
   return lines.join('\n') || resolvedRoute || '-';
@@ -1162,11 +1300,14 @@ export function getSearchValues(
   return [
     connection.id,
     getConnectionDataSource(connection),
+    getConnectionInterceptionMode(connection),
     target.primary,
+    target.destinationIp,
     dstPort,
     net,
     net === 'quic' ? 'udp' : '',
     getRoute(connection),
+    getSelectedNodeLabel(connection),
     // Rule expressions can list unrelated candidate rule sets for this route.
     formatConnectionDuration(connection, pausedAt),
     formatBytes(connection.download),
@@ -1184,6 +1325,8 @@ export interface FilterConnectionsOptions {
   deviceFilters?: Iterable<string>;
   routeFilters?: Iterable<string>;
   networkFilters?: Iterable<string>;
+  sourceIpFilter?: string;
+  destinationFilter?: string;
   hideUnmatchedDirectInCore?: boolean;
   hideInternalRouterConnections?: boolean;
   searchQuery: string;
@@ -1224,6 +1367,8 @@ export function filterVisibleConnections(
     deviceFilters,
     routeFilters,
     networkFilters,
+    sourceIpFilter = '',
+    destinationFilter = '',
     hideUnmatchedDirectInCore = false,
     hideInternalRouterConnections = false,
     searchQuery,
@@ -1264,6 +1409,8 @@ export function filterVisibleConnections(
   const sourceList = tab === 'active' ? activeConnections : closedConnections;
   const sorted = sortConnections(sourceList, tab);
   const normalizedSearch = normalizeSearchValue(searchQuery);
+  const normalizedSourceIpFilter = normalizeSearchValue(sourceIpFilter);
+  const normalizedDestFilter = normalizeSearchValue(destinationFilter);
 
   return sorted.filter((connection) => {
     const sourceKind = getConnectionDataSource(connection);
@@ -1284,6 +1431,42 @@ export function filterVisibleConnections(
     const sourceIp = getConnectionSourceIp(connection);
     const isMatchingDevice =
       activeDeviceSet.size === 0 || activeDeviceSet.has(sourceIp);
+
+    if (normalizedSourceIpFilter) {
+      const sourceParts = getSourceCellParts(
+        connection,
+        allConnections,
+        localDeviceChoices,
+      );
+      const sourceMatches = [
+        sourceIp,
+        sourceParts.primary,
+        sourceParts.ip,
+        sourceParts.searchValue,
+      ].some((v) => normalizeSearchValue(v).includes(normalizedSourceIpFilter));
+      if (!sourceMatches) {
+        return false;
+      }
+    }
+
+    if (normalizedDestFilter) {
+      const targetParts = getTargetCellParts(connection);
+      const dstIp = normalizeString(connection.metadata?.destinationIP);
+      const dstHost = normalizeString(connection.metadata?.host);
+      const dstPort = normalizeString(connection.metadata?.destinationPort);
+      const destMatches = [
+        targetParts.primary,
+        targetParts.destinationIp,
+        dstIp,
+        dstHost,
+        dstPort,
+        dstPort ? `:${dstPort}` : '',
+        dstIp && dstPort ? `${dstIp}:${dstPort}` : '',
+      ].some((v) => normalizeSearchValue(v).includes(normalizedDestFilter));
+      if (!destMatches) {
+        return false;
+      }
+    }
 
     const connRoute = getRoute(connection);
     if (

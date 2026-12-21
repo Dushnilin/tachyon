@@ -486,7 +486,7 @@ function normalizeCidr(raw: unknown, suffix: string): string {
   return s.includes('/') ? s : `${s}${suffix}`;
 }
 
-export function extractPortFromWarpScoutFilename(
+export function extractPortFromMasqueFilename(
   filename: string,
   endpointHost?: string,
 ): number | null {
@@ -753,7 +753,7 @@ export function parseUsqueJsonToMasqueEntry(
   const port =
     epParsed.port ??
     jsonPort.port ??
-    extractPortFromWarpScoutFilename(filename || '', epParsed.host) ??
+    extractPortFromMasqueFilename(filename || '', epParsed.host) ??
     443;
 
   const profile = normalizeMasqueProfile(cfg.profile);

@@ -244,6 +244,7 @@ export interface StoreType {
     tachyon_commit_sha: string;
     tachyon_latest_version: string;
     tachyon_edition?: Tachyon.EditionName;
+    component_update_channel?: string;
     core_edition?: string;
     core_edition_mismatch?: boolean;
     preserved_full_config?: Tachyon.PreservedFullConfig;
@@ -292,6 +293,9 @@ export interface StoreType {
     fakeip_inet4_range?: string;
     fakeip_inet6_range?: string;
     inbound_mode?: string;
+    proxy_mode?: string;
+    tun_stack?: string;
+    tun_interface?: string;
     active_sections_count?: number;
     total_sections_count?: number;
     quarantined_sections_count?: number;
@@ -304,6 +308,7 @@ export interface StoreType {
     wan6_pd?: string[];
     wan6_available?: 0 | 1 | boolean;
     wan6_iface?: string;
+    router_name?: string;
     router_hostname?: string;
     runtime_dns_strategy?: string;
     webrtc_leak_protect?: '0' | '1' | number | boolean;
@@ -332,9 +337,11 @@ export interface StoreType {
     {
       status: 'latest' | 'outdated' | 'dev' | 'outdated_same_release' | null;
       latest_version: string;
+      latest_tag?: string;
       current_version?: string;
       release_url: string;
       release_notes?: string;
+      prerelease?: boolean;
       current_sha?: string;
       latest_sha?: string;
     }

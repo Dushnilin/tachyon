@@ -39,6 +39,7 @@ export function renderCollapsibleInboundsBlock() {}
 export function renderInboundServersDashboardWidget() {}
 export function renderServerTabInboundsOverview() {}
 export function openServerInfoModalForSection() { return false; }
+export function openServerClientsModalForSection() { return false; }
 export function openServerSubscriptionModal() { return false; }
 export function stopServerTabLifecycle() {}
 export function registerServerSectionController() {}
@@ -59,6 +60,13 @@ export function renderAiDoctorModal() {}
     'src/tachyon/tabs/diagnostic/partials/renderAiChatModal': `
 export function renderAiChatModal() {}
 `,
+    'src/tachyon/tabs/diagnostic/checks/dnsPathDoctorPresentation': `
+export function applyDnsPathPresentation(_data, state, description) { return { state, description }; }
+export function getDnsPathDoctorItems() { return []; }
+`,
+    'src/tachyon/tabs/diagnostic/partials/routePreflightGuard': `
+export function mountRoutePreflightGuard() { return null; }
+`,
     'src/tachyon/tabs/monitoring/dnsBlockStatsPanel': `
 export function renderDnsBlockStatsBody() {
   return typeof E === 'function' ? E('div', {}) : null;
@@ -76,6 +84,44 @@ export function renderSwitchEvent() {
   return typeof E === 'function' ? E('div', {}) : null;
 }
 export function openSwitchHistory() {}
+`,
+    'src/helpers/warpAutoServiceUi': `
+export const FALLBACK_SERVICE_CATALOG = [];
+export const WARP_AUTO_DEFAULT_MASQUE_SNI = 'consumer-masque.cloudflareclient.com';
+export const WARP_AUTO_DEFAULT_AWG_I1 = '<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>';
+export const WARP_AUTO_AWG20_DEFAULTS = { jc: '4', jmin: '40', jmax: '70', s1: '0', s2: '0', h1: '1', h2: '2', h3: '3', h4: '4', mtu: '1280' };
+export const WARP_AUTO_AWG31_DEFAULTS = { jc: '16', jmin: '40', jmax: '120', s1: '0', s2: '0', s3: '0', s4: '0', h1: '1', h2: '2', h3: '3', h4: '4', mtu: '1280', i1: WARP_AUTO_DEFAULT_AWG_I1, content_padding_addition: '16-128', random_trailers: true };
+export const WARP_AUTO_OVERRIDE_OPTION_KEYS = [];
+export function parseServiceCsv() { return []; }
+export function formatServiceCsv() { return ''; }
+export function filterServiceCatalog() { return []; }
+export function classifyServiceBadge() { return { label: '', tone: 'muted' }; }
+export function summarizePoolServiceMatches() {
+  return { qualified: 0, partial: 0, stale: 0, untested: 0 };
+}
+export function formatWarpAutoErrorBanner(raw) {
+  return { title: String(raw || ''), details: '' };
+}
+export function buildDeployPayload() { return {}; }
+export function normalizeWarpAutoProtocol(v) { return String(v || 'auto'); }
+export function getWarpAutoTransportVisibility() { return { protocol: 'auto', showMasque: false, showAwgBase: false, showAwg31: false, showDualSeparator: false }; }
+export function getWarpAutoAwgPlaceholders() { return WARP_AUTO_AWG31_DEFAULTS; }
+export function formatWarpAutoAwgDefaultsSummary() { return ''; }
+export function validateWarpAutoOverrideInt() { return true; }
+export function validateWarpAutoAwgHInput() { return true; }
+export function validateWarpAutoHostname() { return true; }
+`,
+    'src/tachyon/services/tempOverridesClient': `
+export const TEMP_OVERRIDE_PRESETS = [];
+export function isTempOverridesSupported() { return false; }
+export function formatRemainingTtl() { return ''; }
+export async function fetchTempOverrides() { return []; }
+export async function setTempOverride() {
+  return { ok: false, error: 'Temporary routing overrides require Tachyon Full edition' };
+}
+export async function clearTempOverride() {
+  return { ok: false, error: 'Temporary routing overrides require Tachyon Full edition' };
+}
 `,
 };
 

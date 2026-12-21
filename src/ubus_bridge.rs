@@ -31,10 +31,92 @@ static TRANSLATIONS_RU_ETAG: OnceLock<String> = OnceLock::new();
 static PURE_UCI_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static JSON_SECTIONS_STORE: OnceLock<RwLock<Map<String, Value>>> = OnceLock::new();
 static LAST_UCI_MTIME_NS: PortableAtomicU64 = PortableAtomicU64::new(0);
+static LAST_SYNCED_STORE_GEN: PortableAtomicU64 = PortableAtomicU64::new(0);
 static DAEMON_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PENDING_CORE_RELOAD: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static PENDING_SUB_REFRESH_IDS: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    OnceLock::new();
 static JOB_SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
+
+fn pending_sub_refresh_ids() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    PENDING_SUB_REFRESH_IDS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn queue_pending_sub_refresh_ids(ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = pending_sub_refresh_ids().lock() {
+        for id in ids {
+            guard.insert(id.clone());
+        }
+    }
+}
+
+fn drain_pending_sub_refresh_ids() -> Vec<String> {
+    if let Ok(mut guard) = pending_sub_refresh_ids().lock() {
+        guard.drain().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+fn clear_pending_sub_refresh_ids() {
+    if let Ok(mut guard) = pending_sub_refresh_ids().lock() {
+        guard.clear();
+    }
+}
+
+fn collect_changed_subscription_ids(
+    prev_subs: &std::collections::HashMap<String, crate::store::OutboundSource>,
+    candidate: &crate::store::RouterStoreData,
+) -> Vec<String> {
+    candidate
+        .outbound_sources
+        .iter()
+        .filter(|cur| {
+            cur.enabled
+                && cur.source_type == "subscription"
+                && !cur.subscription_urls.is_empty()
+                && prev_subs.get(&cur.id).is_some_and(|prev| {
+                    crate::store::subscription_fetch_settings_changed(prev, cur)
+                })
+        })
+        .map(|cur| cur.id.clone())
+        .collect()
+}
+
+fn collect_subscription_refresh_ids(
+    store: &crate::store::RouterStoreData,
+    extra_ids: Vec<String>,
+) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for src in &store.outbound_sources {
+        let is_empty_due = src.enabled
+            && ((src.source_type == "subscription" && !src.subscription_urls.is_empty())
+                || (src.source_type == "amnezia_premium"
+                    && !src.amnezia_premium_key.trim().is_empty()))
+            && src.cached_nodes.is_empty();
+        if is_empty_due && seen.insert(src.id.clone()) {
+            ids.push(src.id.clone());
+        }
+    }
+    for id in extra_ids {
+        let valid = store.outbound_sources.iter().any(|s| {
+            s.id == id
+                && s.enabled
+                && ((s.source_type == "subscription" && !s.subscription_urls.is_empty())
+                    || (s.source_type == "amnezia_premium"
+                        && !s.amnezia_premium_key.trim().is_empty()))
+        });
+        if valid && seen.insert(id.clone()) {
+            ids.push(id);
+        }
+    }
+    ids
+}
 
 pub fn mark_daemon_mode() {
     DAEMON_MODE.store(true, std::sync::atomic::Ordering::Release);
@@ -120,6 +202,12 @@ fn json_sections_path() -> PathBuf {
         .join("config_sections.json")
 }
 
+fn is_yaml_store_active() -> bool {
+    json_sections_path()
+        .with_file_name("tachyon.yaml")
+        .is_file()
+}
+
 fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
     let is_entware = crate::platform::is_entware();
     let lock = JSON_SECTIONS_STORE.get_or_init(|| {
@@ -168,13 +256,15 @@ fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
             );
             m
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if !is_yaml_store_active() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(initial_map.clone()));
         }
-        let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(initial_map.clone()));
         RwLock::new(initial_map)
     });
-    if !is_entware {
+    if !is_entware && !is_yaml_store_active() {
         let legacy_path = Path::new("/etc/config/tachyon");
         if legacy_path.exists() {
             let cur_mtime = file_mtime_ns(legacy_path);
@@ -189,8 +279,10 @@ fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
                 {
                     *guard = parsed.clone();
                     LAST_UCI_MTIME_NS.store(cur_mtime, std::sync::atomic::Ordering::Relaxed);
-                    let path = json_sections_path();
-                    let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(parsed));
+                    if !is_yaml_store_active() {
+                        let path = json_sections_path();
+                        let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(parsed));
+                    }
                 }
             }
         }
@@ -199,16 +291,26 @@ fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
 }
 
 fn persist_json_sections(map: &Map<String, Value>) {
+    sync_legacy_uci_mirror_if_exists(map);
+    if is_yaml_store_active() {
+        return;
+    }
     let path = json_sections_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(map.clone()));
+}
+
+fn sync_legacy_uci_mirror_if_exists(map: &Map<String, Value>) {
     if cfg!(target_os = "linux")
         && !crate::platform::is_entware()
         && Path::new("/etc/config").exists()
     {
         let legacy_path = Path::new("/etc/config/tachyon");
+        if is_yaml_store_active() && !legacy_path.exists() {
+            return;
+        }
         let uci_text = serialize_json_sections_to_uci(map);
         let _ = crypto_gen::write_file_if_changed(legacy_path, uci_text.as_bytes());
         LAST_UCI_MTIME_NS.store(
@@ -272,7 +374,9 @@ fn apply_telegram_config_to_sections_map(
         .join(",");
     let b = |v: bool| if v { "1" } else { "0" };
     let poll_str = tg.poll_interval.to_string();
-    let pairs: [(&str, &str); 26] = [
+    let report_hour_str = tg.daily_report_hour.min(23).to_string();
+    let cooldown_str = tg.alert_cooldown_secs.to_string();
+    let pairs: [(&str, &str); 33] = [
         ("enabled", b(tg.enabled)),
         ("bot_token", tg.bot_token.as_str()),
         ("admin_ids", admins_csv.as_str()),
@@ -280,7 +384,16 @@ fn apply_telegram_config_to_sections_map(
         ("poll_interval", poll_str.as_str()),
         ("bot_proxy_section", tg.bot_proxy_section.as_str()),
         ("bot_direct_fallback", b(tg.bot_direct_fallback)),
+        ("fallback_socks", tg.fallback_socks.as_str()),
+        ("daily_report_enabled", b(tg.daily_report_enabled)),
+        ("daily_report_hour", report_hour_str.as_str()),
+        ("alert_cooldown_secs", cooldown_str.as_str()),
+        (
+            "quiet_hours_critical_bypass",
+            b(tg.quiet_hours_critical_bypass),
+        ),
         ("language", tg.language.as_str()),
+        ("marker_style", tg.marker_style.as_str()),
         ("notify_crash", b(tg.notify_crash)),
         ("notify_restart", b(tg.notify_restart)),
         ("notify_server_switch", b(tg.notify_server_switch)),
@@ -295,6 +408,7 @@ fn apply_telegram_config_to_sections_map(
         ("notify_wan", b(tg.notify_wan)),
         ("notify_update_available", b(tg.notify_update_available)),
         ("notify_route_alert", b(tg.notify_route_alert)),
+        ("notify_fleet", b(tg.notify_fleet)),
         ("quiet_hours_enabled", b(tg.quiet_hours_enabled)),
         ("quiet_hours_start", tg.quiet_hours_start.as_str()),
         ("quiet_hours_end", tg.quiet_hours_end.as_str()),
@@ -672,10 +786,44 @@ const TACHYON_BG_LAYER_HTML: &str = r##"<div class="tachyon-bg-layer" aria-hidde
     </svg>
   </div>"##;
 
+fn escape_html_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn format_html_title_tag(router_name: &str, version: &str) -> String {
+    let clean = router_name.trim();
+    if clean.is_empty() {
+        format!("Tachyon v{version}")
+    } else {
+        format!("{} — Tachyon v{version}", escape_html_text(clean))
+    }
+}
+
+#[cfg(test)]
 pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
+    serve_login_page_with_router_name(ui_lang, auth_mode, "")
+}
+
+pub fn serve_login_page_with_router_name(
+    ui_lang: &str,
+    auth_mode: &str,
+    router_name: &str,
+) -> String {
     let is_en = ui_lang.trim().eq_ignore_ascii_case("en");
     let lang = if is_en { "en" } else { "ru" };
     let is_luci = auth_mode.trim().eq_ignore_ascii_case("luci");
+    let title_text = format_html_title_tag(router_name, crate::store::TACHYON_VERSION);
     let version = crate::store::TACHYON_VERSION;
     let default_user = if is_luci { "root" } else { "" };
     let (
@@ -698,7 +846,7 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
                 "Sign in to control panel"
             },
             "Username",
-            "root",
+            if is_luci { "root" } else { "admin" },
             "Password",
             "Enter password",
             "Sign in",
@@ -720,7 +868,7 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
                 "Вход в панель управления"
             },
             "Логин",
-            "root",
+            if is_luci { "root" } else { "admin" },
             "Пароль",
             "Введите пароль",
             "Войти",
@@ -741,7 +889,7 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Tachyon v{version}</title>
+  <title>{title_text}</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v={version}">
   <style>
     :root {{
@@ -1029,7 +1177,17 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
     )
 }
 
+#[cfg(test)]
 pub fn serve_luci_shell(subview: Option<&str>, ui_lang: &str) -> String {
+    serve_luci_shell_with_router_name(subview, ui_lang, "")
+}
+
+pub fn serve_luci_shell_with_router_name(
+    subview: Option<&str>,
+    ui_lang: &str,
+    router_name: &str,
+) -> String {
+    let title_text = format_html_title_tag(router_name, crate::store::TACHYON_VERSION);
     let lang = if ui_lang.trim().eq_ignore_ascii_case("en") {
         "en"
     } else {
@@ -1076,7 +1234,7 @@ pub fn serve_luci_shell(subview: Option<&str>, ui_lang: &str) -> String {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Tachyon v{version}</title>
+  <title>{title_text}</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v={version}">
   <link rel="stylesheet" href="/luci-static/bootstrap/cascade.css?v={rev}">
   <link rel="stylesheet" media="only screen and (max-width: 854px)" href="/luci-static/bootstrap/mobile.css?v={rev}">
@@ -1228,6 +1386,34 @@ pub fn serve_luci_shell(subview: Option<&str>, ui_lang: &str) -> String {
       display: inline-flex !important;
       align-items: center !important;
       gap: 8px !important;
+      cursor: pointer;
+    }}
+    .toast-text {{
+      flex: 1 1 auto;
+      min-width: 0;
+      word-break: break-word;
+    }}
+    .toast-close {{
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      margin-left: 4px;
+      padding: 0 2px;
+      background: transparent;
+      border: none;
+      border-radius: 6px;
+      color: inherit;
+      font-size: 16px;
+      line-height: 1;
+      opacity: 0.7;
+      cursor: pointer;
+    }}
+    .toast-close:hover {{
+      opacity: 1;
+      background: rgba(255, 255, 255, 0.1);
     }}
     .tachyon-boot-loader {{
       display: flex;
@@ -1713,7 +1899,9 @@ pub async fn handle_ubus_post(
                             });
                         if !is_explicit_uci_apply_or_revert {
                             let _guard = uci_mutex().lock().await;
-                            let _ = sync_uci_to_rust_store_inner(state, core, false, false).await;
+                            let _ =
+                                Box::pin(sync_uci_to_rust_store_inner(state, core, false, false))
+                                    .await;
                         }
                         pending_tachyon_uci_sync = false;
                     }
@@ -1726,7 +1914,7 @@ pub async fn handle_ubus_post(
                 }
                 if pending_tachyon_uci_sync {
                     let _guard = uci_mutex().lock().await;
-                    let _ = sync_uci_to_rust_store_inner(state, core, false, false).await;
+                    let _ = Box::pin(sync_uci_to_rust_store_inner(state, core, false, false)).await;
                 }
                 return Value::Array(out);
             }
@@ -1799,14 +1987,14 @@ async fn handle_single_ubus_rpc_with_sync(
     let empty_args = json!({});
     let args = params.get(3).unwrap_or(&empty_args);
 
-    let result = dispatch_ubus_call_with_sync(
+    let result = Box::pin(dispatch_ubus_call_with_sync(
         object,
         rpc_method,
         args,
         state,
         core,
         sync_after_uci_mutation,
-    )
+    ))
     .await;
     json!({
         "jsonrpc": "2.0",
@@ -1901,21 +2089,37 @@ async fn dispatch_ubus_call_with_sync(
         ("file", "remove") => handle_file_remove(args),
         ("file", "exec") => handle_file_exec(args, state, core).await,
         ("uci", uci_method) => {
-            handle_uci_call_with_sync(uci_method, args, state, core, sync_after_uci_mutation).await
+            Box::pin(handle_uci_call_with_sync(
+                uci_method,
+                args,
+                state,
+                core,
+                sync_after_uci_mutation,
+            ))
+            .await
         }
         ("luci-rpc", _) | ("network.interface", _) | ("network", _) => {
             if should_forward_router_ubus_call(object, method)
-                && let Some(res) = call_router_ubus_cli(object, method, args).await
+                && let Some(mut res) = call_router_ubus_cli(object, method, args).await
             {
+                if object == "luci-rpc" && method == "getHostHints" {
+                    let store_snap = Box::new(state.data.read().await.clone());
+                    enrich_host_hints_with_offline_rules(&mut res, &store_snap);
+                }
                 return res;
             }
-            handle_fallback_system_ubus(object, method).await
+            let store_snap = if object == "luci-rpc" && method == "getHostHints" {
+                Some(Box::new(state.data.read().await.clone()))
+            } else {
+                None
+            };
+            handle_fallback_system_ubus(object, method, store_snap).await
         }
         _ => {
             if let Some(res) = call_router_ubus_cli(object, method, args).await {
                 return res;
             }
-            handle_fallback_system_ubus(object, method).await
+            handle_fallback_system_ubus(object, method, None).await
         }
     }
 }
@@ -2147,7 +2351,7 @@ fn is_allowed_bridge_exec(bin: &str, args: &[String]) -> bool {
     {
         return matches!(
             args.first().map(String::as_str),
-            Some("version" | "check" | "rule-set" | "fptn")
+            Some("version" | "check" | "rule-set" | "fptn" | "probe-tls")
         );
     }
     match bin {
@@ -2704,7 +2908,7 @@ async fn execute_pure_rust_uci_cli(
                 }
                 persist_json_sections(&store);
             }
-            let _ = sync_uci_to_rust_store_inner(state, core, false, false).await;
+            let _ = Box::pin(sync_uci_to_rust_store_inner(state, core, false, false)).await;
             (0, String::new(), String::new())
         }
         "commit" | "apply" => {
@@ -2768,13 +2972,17 @@ pub fn cli_help_text() -> &'static str {
         "Service & Engine:\n",
         "  daemon | serve               Start control plane daemon and panel server\n",
         "  start | stop                 Start or stop tachyon-core\n",
-        "  reload | restart             Reload tachyon.json (if edited externally) and apply to core\n",
+        "  reload | restart             Reload tachyon.yaml / tachyon.json and apply to core\n",
+        "  --overlay <path>             Merge user YAML/JSON overlay over generated core config\n",
         "  engine_status                Show tachyon-core runtime status and digest state\n",
         "  engine_apply | engine_reload Sync store and apply configuration to tachyon-core\n\n",
         "Configuration & Validation:\n",
-        "  config_import [path]         Import & validate tachyon.json (or path) and apply\n",
+        "  config_import [path]         Import & validate YAML/JSON store and apply\n",
         "  config_validate              Validate store plan and compiled core config\n",
         "  config_plan                  Print dry-run execution plan\n",
+        "  get_keenetic_policies [refresh]  Inspect local policies and access status\n",
+        "  keenetic-token [--generate]     Configure RCI in the local terminal\n",
+        "  core_reload_plan             Query core zero-downtime reload-plan dry-run\n",
         "  compile_config               Print compiled tachyon-core JSON config\n",
         "  compile_nft                  Print compiled nftables ruleset\n",
         "  rollback                     Roll back to last known_good snapshot\n\n",
@@ -2782,6 +2990,12 @@ pub fn cli_help_text() -> &'static str {
         "  status | diagnose_json       Run doctor diagnostics and output JSON report\n",
         "  explain <host> [client_ip]   Explain routing decision with engine simulation\n",
         "  route_explain <ip> <host>    Trace packet route rule by rule\n",
+        "  probe-tls <host[:port]>      Probe TLS/HTTP node or donor via tachyon-core probe-tls\n",
+        "  subscription benchmark <id>  Benchmark subscription nodes via tachyon-core\n",
+        "  core_metrics                 Print Prometheus metrics from tachyon-core (/metrics)\n",
+        "  get_clash_mode / set_clash_mode <slug>  Inspect or switch active clash_mode\n",
+        "  get_proxy_link <tag>         Fetch live share URI from core (/proxies/{name}/link)\n",
+        "  tailscale_ping <ep> <ip>     Ping Tailscale peer via core (/tailscale/{name}/ping)\n",
         "  dns_block_stats [period]     Show blocked domain/IP stats (1h|24h|7d|all)\n",
         "  dns_block_stats_clear        Clear accumulated blocked domain/IP stats\n",
         "  fuzzer_start <engine> <target>  Start strategy check (e.g. desync youtube_suite)\n",
@@ -3142,6 +3356,9 @@ async fn try_fast_pure_rust_method(
     if let Some(res) = try_fast_core_and_crypto_boxed(method, rest, state, core).await {
         return Some(res);
     }
+    if let Some(res) = try_fast_core_extended_boxed(method, rest, state, core).await {
+        return Some(res);
+    }
     try_fast_diag_and_ruleset_boxed(method, rest, state, core).await
 }
 
@@ -3163,6 +3380,16 @@ fn try_fast_core_and_crypto_boxed<'a>(
     core: &'a Arc<CoreManager>,
 ) -> BoxedCliFuture<'a, Option<CliExecOutput>> {
     Box::pin(try_fast_core_and_crypto(method, rest, state, core))
+}
+
+#[inline(never)]
+fn try_fast_core_extended_boxed<'a>(
+    method: &'a str,
+    rest: &'a [String],
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+) -> BoxedCliFuture<'a, Option<CliExecOutput>> {
+    Box::pin(try_fast_core_extended(method, rest, state, core))
 }
 
 #[inline(never)]
@@ -3452,11 +3679,7 @@ fn format_mixed_proxy_url_from_inbound(inb: &Value) -> Option<String> {
     if !matches!(ty, "mixed" | "http" | "socks") {
         return None;
     }
-    let port = inb
-        .get("listen_port")
-        .and_then(Value::as_u64)
-        .and_then(|p| u16::try_from(p).ok())
-        .filter(|&p| p > 0)?;
+    let port = crate::yaml_codec::extract_inbound_port(inb)?;
     let scheme = if ty == "socks" { "socks5h" } else { "http" };
     if let Some(user) = inb
         .get("users")
@@ -3484,11 +3707,14 @@ fn resolve_section_mixed_proxy_url_from_raw(
     }
     let expected_tag = format!("mixed-sec-{}", section_id.trim());
     if let Some(raw) = raw_cfg
-        && let Ok(val) = serde_json::from_str::<Value>(raw)
-        && let Some(inbounds) = val.get("inbounds").and_then(Value::as_array)
+        && let Some(val) = crate::yaml_codec::parse_json_or_yaml(raw)
+        && let Some(inbounds) = val
+            .get("inbounds")
+            .or_else(|| val.get("listeners"))
+            .and_then(Value::as_array)
         && let Some(inb) = inbounds
             .iter()
-            .find(|inb| inb.get("tag").and_then(Value::as_str) == Some(expected_tag.as_str()))
+            .find(|inb| crate::yaml_codec::extract_inbound_tag(inb) == expected_tag.as_str())
         && let Some(url) = format_mixed_proxy_url_from_inbound(inb)
     {
         return Some(url);
@@ -3513,16 +3739,11 @@ fn resolve_section_mixed_proxy_url(
     d: &crate::store::RouterStoreData,
     section_id: &str,
 ) -> Option<String> {
-    let cfg_path = if d.settings.core_config_path.trim().is_empty() {
-        crate::platform::paths()
-            .core_config_dir
-            .join("config.json")
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        d.settings.core_config_path.clone()
-    };
-    let raw = std::fs::read_to_string(&cfg_path).ok();
+    let raw = crate::core_mgr::CoreManager::candidate_runtime_core_config_paths(
+        &d.settings.core_config_path,
+    )
+    .into_iter()
+    .find_map(|p| std::fs::read_to_string(p).ok());
     resolve_section_mixed_proxy_url_from_raw(d, raw.as_deref(), section_id)
 }
 
@@ -3602,19 +3823,18 @@ fn resolve_primary_exit_section_id(
 }
 
 fn resolve_local_proxy_url_from_core_config(d: &crate::store::RouterStoreData) -> Option<String> {
-    // 1. Inspect core config JSON for local mixed/http/socks inbounds
-    let cfg_path = if d.settings.core_config_path.trim().is_empty() {
-        crate::platform::paths()
-            .core_config_dir
-            .join("config.json")
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        d.settings.core_config_path.clone()
-    };
-    if let Ok(raw) = std::fs::read_to_string(&cfg_path)
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
-        && let Some(inbounds) = val.get("inbounds").and_then(Value::as_array)
+    // 1. Inspect core config (YAML or JSON) for local mixed/http/socks inbounds
+    let raw_opt = crate::core_mgr::CoreManager::candidate_runtime_core_config_paths(
+        &d.settings.core_config_path,
+    )
+    .into_iter()
+    .find_map(|p| std::fs::read_to_string(p).ok());
+    if let Some(raw) = raw_opt
+        && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw)
+        && let Some(inbounds) = val
+            .get("inbounds")
+            .or_else(|| val.get("listeners"))
+            .and_then(Value::as_array)
     {
         let mut preferred: Option<(&str, u16)> = None;
         let mut fallback: Option<(&str, u16)> = None;
@@ -3623,15 +3843,10 @@ fn resolve_local_proxy_url_from_core_config(d: &crate::store::RouterStoreData) -
             if !matches!(ty, "mixed" | "http" | "socks") {
                 continue;
             }
-            let Some(port) = inb
-                .get("listen_port")
-                .and_then(Value::as_u64)
-                .and_then(|p| u16::try_from(p).ok())
-                .filter(|&p| p > 0)
-            else {
+            let Some(port) = crate::yaml_codec::extract_inbound_port(inb) else {
                 continue;
             };
-            let tag = inb.get("tag").and_then(Value::as_str).unwrap_or("");
+            let tag = crate::yaml_codec::extract_inbound_tag(inb);
             if matches!(tag, "service-mixed-in" | "client-mixed-in" | "mixed-in") {
                 preferred = Some((ty, port));
                 break;
@@ -3718,7 +3933,7 @@ async fn resolve_active_exit_node_tag(
 }
 
 async fn run_exit_country_curl_probe(url: &str, proxy_url: Option<&str>) -> Result<String, String> {
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(crate::diagnostics::resolve_curl_bin().await);
     cmd.args(["--silent", "--show-error", "--max-time", "4"]);
     if let Some(proxy) = proxy_url.filter(|s| !s.trim().is_empty()) {
         cmd.args(["-x", proxy]);
@@ -3994,6 +4209,15 @@ async fn try_fast_ui_and_settings(
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
+        "get_keenetic_policies" => {
+            let settings = state.data.read().await.settings.clone();
+            let result = crate::keenetic_policy::diagnostics(
+                &settings,
+                rest.first().is_some_and(|s| s == "refresh"),
+            )
+            .await;
+            Some((0, format!("{result}\n"), String::new()))
+        }
         "get_system_info" => {
             state.touch_telemetry_access();
             if state.live.read().await.core_edition.is_empty() {
@@ -4162,7 +4386,213 @@ async fn try_fast_ui_and_settings(
         }
         "component_update_check_cache" => {
             let core_ver = state.live.read().await.core_version.clone();
-            let val = read_pure_rust_component_update_cache(Some(&core_ver));
+            let update_channel = state
+                .data
+                .read()
+                .await
+                .settings
+                .component_update_channel
+                .clone();
+            let val = read_pure_rust_component_update_cache(Some(&core_ver), &update_channel);
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        _ => None,
+    }
+}
+
+async fn try_fast_core_extended(
+    method: &str,
+    rest: &[String],
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> Option<(i32, String, String)> {
+    match method {
+        "core_reload_plan" => {
+            let snap = Box::new(state.data.read().await.clone());
+            let val = Box::pin(core.preview_reload_plan_for_store(&snap)).await;
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "core_metrics" => {
+            let val = match Box::pin(core.get_core_metrics()).await {
+                Ok(metrics) => json!({ "success": true, "ok": true, "metrics": metrics }),
+                Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "get_clash_mode" => {
+            let mut val = Box::pin(core.get_clash_mode_info()).await;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("success".into(), json!(true));
+            }
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "set_clash_mode" => {
+            let mode = rest.first().map(String::as_str).unwrap_or("");
+            let val = match Box::pin(core.set_clash_mode(mode)).await {
+                Ok(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("success".into(), json!(true));
+                    }
+                    v
+                }
+                Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "get_proxy_link" => {
+            let tag = rest.first().map(String::as_str).unwrap_or("");
+            let val = match Box::pin(core.get_proxy_link(tag)).await {
+                Ok(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("success".into(), json!(true));
+                        obj.insert("ok".into(), json!(true));
+                    }
+                    v
+                }
+                Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "tailscale_ping" => {
+            let (endpoint, address, timeout_ms) =
+                if rest.len() >= 2 && !rest[1].chars().all(|c| c.is_ascii_digit()) {
+                    let to = rest
+                        .get(2)
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(5000);
+                    (rest[0].as_str(), rest[1].as_str(), to)
+                } else {
+                    let to = rest
+                        .get(1)
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(5000);
+                    ("", rest.first().map(String::as_str).unwrap_or(""), to)
+                };
+            let val = match Box::pin(core.ping_tailscale_peer(endpoint, address, timeout_ms)).await
+            {
+                Ok(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("success".into(), json!(true));
+                    }
+                    v
+                }
+                Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "probe_tls" => {
+            let first = rest.first().map(String::as_str).unwrap_or("");
+            let val = if first.trim_start().starts_with('{')
+                && let Ok(parsed) = serde_json::from_str::<Value>(first)
+            {
+                let target = parsed
+                    .get("target")
+                    .or_else(|| parsed.get("host"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let ip = parsed.get("ip").and_then(Value::as_str);
+                let sni = parsed.get("sni").and_then(Value::as_str);
+                let port = parsed.get("port").and_then(Value::as_u64).map(|p| p as u16);
+                let fp = parsed.get("fingerprint").and_then(Value::as_str);
+                let http_get = parsed.get("http_get").and_then(Value::as_str);
+                let mark = parsed.get("routing_mark").and_then(Value::as_str);
+                let timeout_ms = parsed.get("timeout_ms").and_then(Value::as_u64);
+                Box::pin(diagnostics::run_probe_tls_with_core(
+                    core, target, ip, sni, port, fp, http_get, mark, timeout_ms,
+                ))
+                .await
+            } else {
+                let sni = rest.get(1).map(String::as_str).filter(|s| !s.is_empty());
+                let fp = rest.get(2).map(String::as_str).filter(|s| !s.is_empty());
+                let http_get = rest.get(3).map(String::as_str).filter(|s| !s.is_empty());
+                let mark = rest.get(4).map(String::as_str).filter(|s| !s.is_empty());
+                let timeout_ms = rest.get(5).and_then(|s| s.parse::<u64>().ok());
+                Box::pin(diagnostics::run_probe_tls_with_core(
+                    core, first, None, sni, None, fp, http_get, mark, timeout_ms,
+                ))
+                .await
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "subscription_benchmark" => {
+            let first = rest.first().map(String::as_str).unwrap_or("");
+            let (
+                target,
+                probe_url,
+                rounds,
+                timeout_ms,
+                concurrency,
+                download_url,
+                download_bytes,
+                top,
+            ) = if first.trim_start().starts_with('{')
+                && let Ok(v) = serde_json::from_str::<Value>(first)
+            {
+                (
+                    v.get("id")
+                        .or_else(|| v.get("url"))
+                        .or_else(|| v.get("target"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    v.get("probe_url").and_then(Value::as_str).map(String::from),
+                    v.get("rounds").and_then(Value::as_u64).map(|n| n as u32),
+                    v.get("timeout_ms").and_then(Value::as_u64),
+                    v.get("concurrency")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as u32),
+                    v.get("download_url")
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    v.get("download_bytes").and_then(Value::as_u64),
+                    v.get("top").and_then(Value::as_u64).map(|n| n as u32),
+                )
+            } else {
+                (
+                    first.to_string(),
+                    rest.get(1)
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
+                    rest.get(2).and_then(|s| s.parse::<u32>().ok()),
+                    rest.get(3).and_then(|s| s.parse::<u64>().ok()),
+                    rest.get(4).and_then(|s| s.parse::<u32>().ok()),
+                    rest.get(5)
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
+                    rest.get(6).and_then(|s| s.parse::<u64>().ok()),
+                    rest.get(7).and_then(|s| s.parse::<u32>().ok()),
+                )
+            };
+            let val = match Box::pin(core.benchmark_subscription_cli_json(
+                &target,
+                probe_url.as_deref(),
+                rounds,
+                timeout_ms,
+                concurrency,
+                download_url.as_deref(),
+                download_bytes,
+                top,
+            ))
+            .await
+            {
+                Ok(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("success".into(), json!(true));
+                    }
+                    v
+                }
+                Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
+            };
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
@@ -4217,22 +4647,13 @@ async fn try_fast_core_and_crypto(
             Some((0, format!("{s}\n"), String::new()))
         }
         "core_failover_restore" => {
-            let out = match core
-                .clash_request(
-                    "POST",
-                    "/tachyon/failover/restore",
-                    Some("{\"probe\":true}"),
-                )
-                .await
-            {
-                Ok(mut val) => {
-                    if let Some(obj) = val.as_object_mut() {
-                        obj.insert("success".to_string(), json!(true));
-                    }
-                    val
-                }
-                Err(e) => json!({ "success": false, "error": e.to_string() }),
-            };
+            let mut out = core.restore_core_failover("").await;
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("success".to_string(), json!(true));
+                let any_backup =
+                    crate::diagnostics::has_true_failover_backup(Some(&Value::Object(obj.clone())));
+                obj.insert("any_on_backup".to_string(), json!(any_backup));
+            }
             let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
@@ -4321,34 +4742,65 @@ async fn try_fast_core_and_crypto(
         }
         "show_config" => {
             let want_raw = rest.iter().any(|a| a == "raw" || a == "--raw");
-            let s = Box::pin(build_show_config_payload(state, want_raw)).await;
+            let want_json = rest.iter().any(|a| a == "json" || a == "--json");
+            let s = if want_json {
+                Box::pin(build_show_config_payload(state, want_raw)).await
+            } else {
+                Box::pin(build_show_config_yaml_payload(state, want_raw)).await
+            };
             Some((0, format!("{s}\n"), String::new()))
         }
         "show_sing_box_config" | "show_tachyon_core_config" => {
             let want_raw = rest.iter().any(|a| a == "raw" || a == "--raw");
-            let cfg_path = {
+            let want_json = rest.iter().any(|a| a == "json" || a == "--json");
+            let (cfg_path, yaml_store) = {
                 let d = state.data.read().await;
-                if d.settings.core_config_path.trim().is_empty() {
-                    crate::platform::paths().core_config_dir.join("config.json")
-                } else {
-                    PathBuf::from(d.settings.core_config_path.trim())
-                }
+                (
+                    crate::core_mgr::CoreManager::effective_core_config_path_for(
+                        state,
+                        &d.settings,
+                    ),
+                    crate::store::is_yaml_store_path(&state.path),
+                )
             };
-            let val = if let Ok(raw) = std::fs::read_to_string(&cfg_path)
-                && !raw.trim().is_empty()
-                && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+            let raw_disk = std::fs::read_to_string(&cfg_path)
+                .ok()
+                .filter(|r| !r.trim().is_empty());
+            let val = if let Some(ref raw) = raw_disk
+                && let Some(parsed) = crate::yaml_codec::parse_json_or_yaml(raw)
             {
                 parsed
             } else {
                 let d = state.data.read().await;
-                config_gen::compile_core_config(&d).unwrap_or_else(|_| json!({}))
+                if yaml_store {
+                    config_gen::compile_core_config_v1_yaml(&d).unwrap_or_else(|_| json!({}))
+                } else {
+                    config_gen::compile_core_config(&d).unwrap_or_else(|_| json!({}))
+                }
             };
-            let out_val = if want_raw {
-                val
+            let s = if want_json {
+                let out_val = if want_raw {
+                    val
+                } else {
+                    crypto_gen::redact_json_value(&val)
+                };
+                serde_json::to_string_pretty(&out_val).unwrap_or_else(|_| "{}".to_string())
+            } else if want_raw {
+                if let Some(raw) = raw_disk
+                    && !raw.trim_start().starts_with('{')
+                {
+                    raw.trim_end().to_string()
+                } else {
+                    crate::yaml_codec::to_yaml_string(&val)
+                        .trim_end()
+                        .to_string()
+                }
             } else {
-                crypto_gen::redact_json_value(&val)
+                let masked = crypto_gen::redact_json_value_stars(&val);
+                crate::yaml_codec::to_yaml_string(&masked)
+                    .trim_end()
+                    .to_string()
             };
-            let s = serde_json::to_string_pretty(&out_val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
         "generate_reality_keypair" => {
@@ -4486,6 +4938,262 @@ async fn try_fast_core_and_crypto(
                 Some((1, format!("{s}\n"), format!("{msg}\n")))
             }
         },
+        "warp_auto_status" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id_opt = rest.first().map(|s| s.trim()).filter(|s| !s.is_empty());
+                let payload = crate::warp_auto::get_public_status(state, id_opt).await;
+                let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+        }
+        "warp_auto_scan" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id = rest.first().map(|s| s.trim()).unwrap_or("");
+                let force = rest.get(1).is_some_and(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "force"
+                    )
+                });
+                let async_mode = rest.get(2).is_some_and(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "async"
+                    )
+                });
+                if async_mode {
+                    let payload =
+                        crate::warp_auto::start_warp_auto_scan_async(core, id, force).await;
+                    let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                    let code = if payload.get("ok").and_then(Value::as_bool) == Some(true) {
+                        0
+                    } else {
+                        1
+                    };
+                    return Some((code, format!("{s}\n"), String::new()));
+                }
+                match Box::pin(crate::warp_auto::run_warp_auto_scan_target(core, id, force)).await {
+                    Ok(payload) => {
+                        {
+                            let d_now = state.data.read().await;
+                            sync_section_cache(&d_now);
+                        }
+                        let s =
+                            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                        Some((0, format!("{s}\n"), String::new()))
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let s = serde_json::to_string(&json!({
+                            "success": false,
+                            "ok": false,
+                            "error": msg,
+                        }))
+                        .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                        Some((1, format!("{s}\n"), format!("{msg}\n")))
+                    }
+                }
+            }
+        }
+        "warp_auto_cancel" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id = rest.first().map(|s| s.trim()).unwrap_or("");
+                let cancelled = crate::warp_auto::cancel_warp_auto_scan(id);
+                let s = serde_json::to_string(&json!({
+                    "success": true,
+                    "ok": true,
+                    "cancelled": cancelled,
+                    "source_id": id,
+                }))
+                .unwrap_or_else(|_| "{\"ok\":true}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+        }
+        "warp_auto_reset" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id = rest.first().map(|s| s.trim()).unwrap_or("");
+                match Box::pin(crate::warp_auto::reset_warp_auto_scan_results(core, id)).await {
+                    Ok(payload) => {
+                        let s =
+                            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                        Some((0, format!("{s}\n"), String::new()))
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let s = serde_json::to_string(&json!({
+                            "success": false,
+                            "ok": false,
+                            "error": msg,
+                        }))
+                        .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                        Some((1, format!("{s}\n"), format!("{msg}\n")))
+                    }
+                }
+            }
+        }
+        "warp_auto_pin_slot" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id = rest.first().map(|s| s.trim()).unwrap_or("");
+                let slot: u8 = rest.get(1).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                let pinned = rest.get(2).is_none_or(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    )
+                });
+                if id.is_empty() || slot == 0 {
+                    let s = serde_json::to_string(&json!({
+                        "success": false,
+                        "ok": false,
+                        "error": "Usage: warp_auto_pin_slot <source_id> <slot> [1|0]",
+                    }))
+                    .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                    Some((1, format!("{s}\n"), String::new()))
+                } else {
+                    match Box::pin(crate::warp_auto::set_slot_pinned(core, id, slot, pinned)).await
+                    {
+                        Ok(st) => {
+                            {
+                                let d_now = state.data.read().await;
+                                sync_section_cache(&d_now);
+                            }
+                            let s = serde_json::to_string(&json!({
+                                "success": true,
+                                "ok": true,
+                                "source": st,
+                            }))
+                            .unwrap_or_else(|_| "{}".to_string());
+                            Some((0, format!("{s}\n"), String::new()))
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            let s = serde_json::to_string(&json!({
+                                "success": false,
+                                "ok": false,
+                                "error": msg,
+                            }))
+                            .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                            Some((1, format!("{s}\n"), format!("{msg}\n")))
+                        }
+                    }
+                }
+            }
+        }
+        "warp_auto_services" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let refresh = rest.first().is_some_and(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "refresh"
+                    )
+                });
+                let payload =
+                    Box::pin(crate::warp_auto::get_services_catalog_json(state, refresh)).await;
+                let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+        }
+        "warp_auto_deploy" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let raw_json = rest.first().map(|s| s.trim()).unwrap_or("{}");
+                let val = serde_json::from_str::<Value>(raw_json).unwrap_or_else(|_| json!({}));
+                match Box::pin(crate::warp_auto::deploy_warp_auto_slots(core, &val)).await {
+                    Ok(payload) => {
+                        let s =
+                            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                        Some((0, format!("{s}\n"), String::new()))
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let s = serde_json::to_string(&json!({
+                            "success": false,
+                            "ok": false,
+                            "error": msg,
+                        }))
+                        .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                        Some((1, format!("{s}\n"), format!("{msg}\n")))
+                    }
+                }
+            }
+        }
+        "warp_auto_export" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id = rest.first().map(|s| s.trim()).unwrap_or("");
+                match Box::pin(crate::warp_auto::export_warp_auto_source(state, id)).await {
+                    Ok(payload) => {
+                        let s =
+                            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                        Some((0, format!("{s}\n"), String::new()))
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let s = serde_json::to_string(&json!({
+                            "success": false,
+                            "ok": false,
+                            "error": msg,
+                        }))
+                        .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                        Some((1, format!("{s}\n"), format!("{msg}\n")))
+                    }
+                }
+            }
+        }
         _ => None,
     }
 }
@@ -4505,14 +5213,24 @@ async fn try_fast_diag_and_ruleset(
             }
         }
         "get_router_network_env" => {
-            let (ip_res, ip6_res, host_res) = tokio::join!(
+            let (ip_res, ip6_res, host_res, ports_res, ddns_res) = tokio::join!(
                 tokio::task::spawn_blocking(sys_info::detect_router_ips),
                 tokio::task::spawn_blocking(sys_info::detect_router_ipv6_ips),
                 tokio::task::spawn_blocking(sys_info::read_router_hostname),
+                tokio::task::spawn_blocking(detect_busy_listen_ports),
+                tokio::task::spawn_blocking(detect_openwrt_ddns_domain),
             );
             let (lan_ip, wan_ip) = ip_res.unwrap_or_default();
             let (lan_ipv6, wan_ipv6, wan6_prefixes) = ip6_res.unwrap_or_default();
             let wan6_prefix = wan6_prefixes.first().cloned().unwrap_or_default();
+            let (busy_tcp_ports, busy_udp_ports) = ports_res.unwrap_or_default();
+            let ddns_domain = ddns_res.unwrap_or_default();
+            let wan_ip_for_ext = wan_ip.clone();
+            let cached_external_ip =
+                tokio::task::spawn_blocking(move || detect_external_wan_ip_cached(&wan_ip_for_ext))
+                    .await
+                    .unwrap_or_default();
+            let recommended_ports = choose_recommended_ports(&busy_tcp_ports, &busy_udp_ports);
             let mut wan_ips = Vec::new();
             if !wan_ip.is_empty() {
                 wan_ips.push(wan_ip.clone());
@@ -4520,6 +5238,19 @@ async fn try_fast_diag_and_ruleset(
             if !wan_ipv6.is_empty() {
                 wan_ips.push(wan_ipv6.clone());
             }
+            let wan_v4_public = !wan_ip.is_empty() && is_public_routable_ip(&wan_ip);
+            let wan_v6_public = !wan_ipv6.is_empty() && is_public_routable_ip(&wan_ipv6);
+            let public_host = if !ddns_domain.is_empty() {
+                ddns_domain.clone()
+            } else if !cached_external_ip.is_empty() {
+                cached_external_ip.clone()
+            } else if wan_v4_public {
+                wan_ip.clone()
+            } else if wan_v6_public {
+                wan_ipv6.clone()
+            } else {
+                wan_ip.clone()
+            };
             let hostname = host_res.unwrap_or_default();
             let s = serde_json::to_string(&json!({
                 "success": true,
@@ -4529,9 +5260,16 @@ async fn try_fast_diag_and_ruleset(
                 "lan_ipv6": lan_ipv6,
                 "wan6_prefix": wan6_prefix,
                 "wan_ips": wan_ips,
-                "public_ip": wan_ip,
+                "has_ddns": !ddns_domain.is_empty(),
+                "ddns_domain": ddns_domain,
+                "cached_external_ip": cached_external_ip,
+                "public_host": public_host,
+                "public_ip": if !cached_external_ip.is_empty() { &cached_external_ip } else { &wan_ip },
                 "hostname": hostname,
                 "router_hostname": hostname,
+                "busy_tcp_ports": busy_tcp_ports,
+                "busy_udp_ports": busy_udp_ports,
+                "recommended_ports": recommended_ports,
             }))
             .unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
@@ -4549,15 +5287,39 @@ async fn try_fast_diag_and_ruleset(
             Some((0, format!("{s}\n"), String::new()))
         }
         "config_plan" => {
-            let d = state.data.read().await;
-            let plan = transaction::analyze_config_plan(&d);
+            let d = Box::new(state.data.read().await.clone());
+            let mut plan = transaction::analyze_config_plan(&d);
+            crate::keenetic_policy::plan(&d, &mut plan).await;
             let s = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "preview_section_reorder" => {
+            let raw = rest.first().map(String::as_str).unwrap_or("[]");
+            let moves: Vec<transaction::SectionMove> =
+                serde_json::from_str::<Vec<transaction::SectionMove>>(raw)
+                    .or_else(|_| {
+                        serde_json::from_str::<Value>(raw).map(|v| {
+                            v.get("moves")
+                                .cloned()
+                                .and_then(|m| serde_json::from_value(m).ok())
+                                .unwrap_or_default()
+                        })
+                    })
+                    .unwrap_or_default();
+            let d = state.data.read().await;
+            let plan = transaction::preview_section_reorder(&d, &moves);
+            let s = serde_json::to_string(&json!({ "plan": plan }))
+                .unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
         "support_bundle" => {
             let bundle = Box::pin(diagnostics::build_support_bundle_with_core(state, core)).await;
             let s = serde_json::to_string(&bundle).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
+        }
+        "bug_report" | "bugreport" => {
+            let yaml = Box::pin(diagnostics::build_bugreport_yaml(state, core)).await;
+            Some((0, yaml, String::new()))
         }
         _ => None,
     }
@@ -4579,22 +5341,53 @@ async fn handle_fast_diag_doctor(
     let do_fix = rest.iter().any(|a| a == "--fix" || a == "fix");
     let mut doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
     let mut fixed_count = 0usize;
+    let mut fix_results: Vec<Value> = Vec::new();
+    let mut fix_report_lines: Vec<String> = Vec::new();
     if do_fix && !doc.findings.is_empty() {
+        let mut seen_fixes = std::collections::HashSet::new();
         for f in &doc.findings {
-            if f.suppressed_by.is_none()
-                && !f.quick_fix_id.is_empty()
-                && diagnostics::quick_fix_risk_tier(&f.quick_fix_id) != "config_change"
-                && let Ok(res) = Box::pin(diagnostics::apply_quick_fix_verified(
-                    state,
-                    core,
-                    &f.quick_fix_id,
-                    false,
-                    false,
-                ))
-                .await
-                && res.ok
+            if f.suppressed_by.is_some()
+                || f.quick_fix_id.is_empty()
+                || diagnostics::quick_fix_risk_tier(&f.quick_fix_id) == "config_change"
+                || !seen_fixes.insert(f.quick_fix_id.clone())
             {
-                fixed_count += 1;
+                continue;
+            }
+            match Box::pin(diagnostics::apply_quick_fix_verified(
+                state,
+                core,
+                &f.quick_fix_id,
+                false,
+                true,
+            ))
+            .await
+            {
+                Ok(res) => {
+                    if res.ok {
+                        fixed_count += 1;
+                        fix_report_lines.push(format!("- [OK] {}: {}", res.fix_id, res.message));
+                    } else {
+                        fix_report_lines.push(format!("- [FAIL] {}: {}", res.fix_id, res.message));
+                    }
+                    fix_results.push(json!({
+                        "fix_id": res.fix_id,
+                        "ok": res.ok,
+                        "message": res.message,
+                        "cooldown_blocked": res.cooldown_blocked,
+                        "rolled_back": res.rolled_back,
+                    }));
+                }
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    fix_report_lines.push(format!("- [FAIL] {}: {msg}", f.quick_fix_id));
+                    fix_results.push(json!({
+                        "fix_id": f.quick_fix_id,
+                        "ok": false,
+                        "message": msg,
+                        "cooldown_blocked": false,
+                        "rolled_back": false,
+                    }));
+                }
             }
         }
         doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
@@ -4605,7 +5398,23 @@ async fn handle_fast_diag_doctor(
         let status = sub.get("status").and_then(Value::as_str).unwrap_or("ok");
         let detail = sub.get("detail").and_then(Value::as_str).unwrap_or("");
         let tag = if status == "ok" { "[OK]" } else { "[WARN]" };
-        report_lines.push(format!("{tag} {name} — {detail}"));
+        report_lines.push(format!("{tag} {name}: {detail}"));
+    }
+    #[cfg(feature = "monitoring-full")]
+    if let Some(ref dp) = doc.dns_path {
+        let local_cls = dp
+            .local_probe
+            .as_ref()
+            .map(|p| p.classification.as_str())
+            .unwrap_or("skipped");
+        report_lines.push(format!(
+            "[DNS] {} (verdict={}, probe={})",
+            dp.verdict_summary_ru, dp.verdict, local_cls
+        ));
+    }
+    if !fix_report_lines.is_empty() {
+        report_lines.push("\nРезультаты восстановления:".to_string());
+        report_lines.extend(fix_report_lines);
     }
     if !doc.findings.is_empty() {
         report_lines.push("\nОбнаруженные замечания:".to_string());
@@ -4625,6 +5434,7 @@ async fn handle_fast_diag_doctor(
         obj.insert("report".to_string(), json!(report_text));
         obj.insert("issues".to_string(), json!(doc.findings.len()));
         obj.insert("fixed".to_string(), json!(fixed_count));
+        obj.insert("fix_results".to_string(), json!(fix_results));
     }
     let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
     (0, format!("{s}\n"), String::new())
@@ -4655,7 +5465,11 @@ fn build_capabilities_json_from_parts(
     let installed = i32::from(tachyon_core_binary_installed());
     let ext_tailscaled_running =
         embedded_tailscale && sys_info::find_running_process_by_name("tailscaled").is_some();
+    let keenetic_policies = crate::platform::is_keenetic()
+        && crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
     json!({
+        "keenetic_policies": keenetic_policies,
+        "keenetic_ebpf_supported": keenetic_policies.then(|| crate::net_stack::probe_ebpf_tc_support().supported),
         "tachyon_core_installed": installed,
         "tachyon_core_fptn": 0,
         "tachyon_core_tailscale": 1,
@@ -4696,17 +5510,19 @@ fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -
     )
 }
 
-fn entware_has_conflicting_core_init(init_dir: &Path) -> bool {
+fn entware_core_init_candidates(init_dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(init_dir) else {
-        return false;
+        return Vec::new();
     };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with('S') || name == "S99tachyon" {
-            return false;
-        }
-        name.contains("tachyon-core") || name.contains("sing-box")
-    })
+    let mut scripts: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.starts_with('S') && (name.contains("tachyon-core") || name.contains("sing-box"))
+        })
+        .collect();
+    scripts.sort_unstable();
+    scripts
 }
 
 fn build_core_health_check_payload(
@@ -4731,32 +5547,31 @@ fn build_core_health_check_payload(
     let service_exist = Path::new(&core_init_path).exists() || plat.init_script.exists();
     let mut missing_ports: Vec<String> = Vec::new();
     let mut active_ports: Vec<String> = Vec::new();
-    let cfg_path = std::env::var("TACHYON_CORE_CONFIG_PATH")
+    let cfg_raw = std::env::var("TACHYON_CORE_CONFIG_PATH")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if d.settings.core_config_path.trim().is_empty() {
-                plat.core_config_dir
-                    .join("config.json")
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                d.settings.core_config_path.clone()
-            }
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(
+            crate::core_mgr::CoreManager::candidate_runtime_core_config_paths(
+                &d.settings.core_config_path,
+            ),
+        )
+        .find_map(|p| {
+            std::fs::read_to_string(p)
+                .ok()
+                .and_then(|s| crate::yaml_codec::parse_json_or_yaml(&s))
         });
-    let cfg_raw = std::fs::read_to_string(&cfg_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
     if let Some(inbounds) = cfg_raw
         .as_ref()
-        .and_then(|v| v.get("inbounds"))
+        .and_then(|v| v.get("inbounds").or_else(|| v.get("listeners")))
         .and_then(Value::as_array)
     {
         for ib in inbounds {
             let ib_type = ib.get("type").and_then(Value::as_str).unwrap_or("");
-            let ib_tag = ib.get("tag").and_then(Value::as_str).unwrap_or("");
-            let port = ib.get("listen_port").and_then(Value::as_u64).unwrap_or(0) as u16;
+            let ib_tag = crate::yaml_codec::extract_inbound_tag(ib);
+            let port = crate::yaml_codec::extract_inbound_port(ib).unwrap_or(0);
             if ib_type == "tun" || ib_tag == "tun-in" {
                 let tun_if = ib
                     .get("interface_name")
@@ -4831,11 +5646,14 @@ fn build_core_health_check_payload(
     if !missing_ports.is_empty() {
         listen_ports_str.push_str(&format!(" (missing: {})", missing_ports.join(", ")));
     }
+    let mut init_candidates = Vec::new();
     let autostart_disabled = if crate::platform::is_entware() {
-        !plat
+        init_candidates = plat
             .init_script
             .parent()
-            .is_some_and(entware_has_conflicting_core_init)
+            .map(entware_core_init_candidates)
+            .unwrap_or_default();
+        init_candidates.is_empty()
     } else {
         !std::fs::read_dir("/etc/rc.d")
             .ok()
@@ -4850,6 +5668,7 @@ fn build_core_health_check_payload(
         "tachyon_core_version_ok": i32::from(version_ok),
         "tachyon_core_service_exist": i32::from(service_exist),
         "tachyon_core_autostart_disabled": i32::from(autostart_disabled),
+        "tachyon_core_init_candidates": init_candidates,
         "tachyon_core_process_running": i32::from(live.core_running),
         "tachyon_core_ports_listening": i32::from(ports_listening),
         "tachyon_core_tailscale": 1,
@@ -4956,12 +5775,14 @@ fn build_preserved_full_config_json(d: &crate::store::RouterStoreData) -> Value 
     let guest_mode_enabled = d.is_guest_mode_enabled();
     let telegram_enabled = d.is_telegram_enabled();
     let hosts_lists = d.settings.hosts_list_urls.len();
+    let (warp_auto_sources, enabled_warp_auto_sources) = d.preserved_warp_auto_sources_counts();
     let total_items = servers
         + profiles
         + schedules
         + usize::from(guest_mode_enabled)
         + usize::from(telegram_enabled)
-        + hosts_lists;
+        + hosts_lists
+        + warp_auto_sources;
     json!({
         "has_preserved": total_items > 0,
         "servers": servers,
@@ -4971,6 +5792,8 @@ fn build_preserved_full_config_json(d: &crate::store::RouterStoreData) -> Value 
         "guest_mode_enabled": guest_mode_enabled,
         "telegram_enabled": telegram_enabled,
         "hosts_lists": hosts_lists,
+        "warp_auto_sources": warp_auto_sources,
+        "enabled_warp_auto_sources": enabled_warp_auto_sources,
     })
 }
 
@@ -5258,7 +6081,7 @@ fn populate_system_info_network_fields(
         d.settings.fakeip_inet4_range.trim()
     };
     let fakeip6 = if d.settings.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         d.settings.fakeip_inet6_range.trim()
     };
@@ -5302,6 +6125,17 @@ fn populate_system_info_network_fields(
         "webrtc_leak_protect".to_string(),
         json!(i32::from(crate::store::effective_webrtc_leak_protect(d))),
     );
+    let proxy_mode = d.settings.proxy_mode.trim();
+    let inbound_mode = if proxy_mode.is_empty() {
+        "tproxy"
+    } else {
+        proxy_mode
+    };
+    obj.insert("proxy_mode".to_string(), json!(inbound_mode));
+    obj.insert("inbound_mode".to_string(), json!(inbound_mode));
+    obj.insert("tun_stack".to_string(), json!(d.settings.tun_stack));
+    obj.insert("tun_interface".to_string(), json!(d.settings.tun_interface));
+    obj.insert("dns_type".to_string(), json!(d.settings.dns_type));
 }
 
 async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
@@ -5358,10 +6192,15 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
     let data_dir = crate::snapshots::data_dir_for_state(state);
     let tachyon_bak = crate::snapshots::read_backup_meta(&data_dir, "tachyon");
     let core_bak = crate::snapshots::read_backup_meta(&data_dir, "tachyon-core");
+    let update_channel = {
+        let ch = &state.data.read().await.settings.component_update_channel;
+        crate::updater::normalize_update_channel(ch)
+    };
     let check_cache = crate::updater::read_component_check_cache_for(
         crate::store::TACHYON_VERSION,
         crate::store::TACHYON_COMMIT_SHA,
         Some(&core_version),
+        update_channel,
     );
     let cached_for = |comp: &str| -> Option<&Value> {
         check_cache
@@ -5487,6 +6326,14 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
         obj.insert("byedpi_installed".to_string(), json!(0));
         obj.insert("wdtt_installed".to_string(), json!(0));
         obj.insert("olcrtc_installed".to_string(), json!(0));
+        #[cfg(feature = "warp-auto")]
+        {
+            obj.insert("warp_scanner_installed".to_string(), json!(1));
+            obj.insert(
+                "warp_scanner_version".to_string(),
+                json!(crate::store::TACHYON_VERSION),
+            );
+        }
         obj.insert("ram_total_mb".to_string(), json!(sys.memory_total_mb));
         obj.insert(
             "ram_free_mb".to_string(),
@@ -5499,6 +6346,14 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
             obj.insert(
                 "tachyon_edition".to_string(),
                 json!(crate::store::TACHYON_EDITION),
+            );
+            obj.insert(
+                "router_name".to_string(),
+                json!(d.effective_custom_router_name()),
+            );
+            obj.insert(
+                "component_update_channel".to_string(),
+                json!(update_channel),
             );
             obj.insert("core_edition".to_string(), json!(core_edition));
             obj.insert(
@@ -5746,10 +6601,11 @@ fn collect_section_sources_with_owner<'a>(
         // Proxy/group section with no explicit refs falls back to the enabled source pool
         if depth == 0
             && result.len() == before
-            && matches!(
+            && (matches!(
                 sec.connection_type.as_str(),
                 "proxy" | "group" | "auto" | "urltest" | "selector"
-            )
+            ) || (sec.connection_type.is_empty()
+                && matches!(sec.action.as_str(), "proxy" | "connection")))
             && sec.outbound_source_refs.is_empty()
             && sec.outbound_group_ref.is_empty()
             && sec.outbound_group_refs.is_empty()
@@ -6007,6 +6863,76 @@ fn build_outbound_metadata_and_links(
     build_outbound_metadata_and_links_with_prepared(store, section, include_links, &prepared)
 }
 
+/// Classify WireGuard-family outbounds into canonical protocol id and display label
+/// without guessing AmneziaWG versions when none were configured or detected.
+pub(crate) fn classify_wireguard_family_protocol(
+    src: &crate::store::OutboundSource,
+    out_val: &Value,
+) -> (&'static str, String) {
+    let has_v31 = out_val.get("random_trailers").and_then(Value::as_bool) == Some(true)
+        || out_val.get("disable_cookies").and_then(Value::as_bool) == Some(true)
+        || [
+            "rekey_after_time",
+            "rekey_timeout",
+            "reject_after_time",
+            "keepalive_timeout",
+            "max_handshake_attempts",
+        ]
+        .iter()
+        .any(|k| out_val.get(*k).is_some_and(|v| !v.is_null()));
+
+    let has_v30 = out_val
+        .get("header_protection_key")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || out_val
+            .get("content_padding_addition")
+            .is_some_and(|v| !v.is_null());
+
+    let has_any_awg = has_v31
+        || has_v30
+        || [
+            "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3",
+            "i4", "i5", "j1", "j2", "j3", "itime",
+        ]
+        .iter()
+        .any(|k| out_val.get(*k).is_some_and(|v| !v.is_null()));
+
+    let st = src.source_type.trim().to_ascii_lowercase();
+    if st == "warp" {
+        let label = if has_any_awg {
+            "WARP (AWG)".to_string()
+        } else {
+            "WARP".to_string()
+        };
+        return ("warp", label);
+    }
+
+    if st == "awg" {
+        let ver = src.awg_version.trim();
+        let label = if has_v31 || ver == "3.1" {
+            "AmneziaWG 3.1".to_string()
+        } else if has_v30 || ver == "3.0" {
+            "AmneziaWG 3.0".to_string()
+        } else if !ver.is_empty() {
+            format!("AmneziaWG {ver}")
+        } else {
+            "AmneziaWG".to_string()
+        };
+        return ("amneziawg", label);
+    }
+
+    if has_v31 {
+        ("amneziawg", "AmneziaWG 3.1".to_string())
+    } else if has_v30 {
+        ("amneziawg", "AmneziaWG 3.0".to_string())
+    } else if has_any_awg {
+        ("amneziawg", "AmneziaWG".to_string())
+    } else {
+        ("wireguard", "WireGuard".to_string())
+    }
+}
+
 fn build_outbound_metadata_and_links_with_prepared(
     store: &crate::store::RouterStoreData,
     section: &str,
@@ -6017,6 +6943,7 @@ fn build_outbound_metadata_and_links_with_prepared(
     let mut countries = Map::new();
     let mut transports = Map::new();
     let mut protocols = Map::new();
+    let mut protocol_labels = Map::new();
     let mut securities = Map::new();
     let mut prefixes = Map::new();
     let mut ports = Map::new();
@@ -6069,13 +6996,10 @@ fn build_outbound_metadata_and_links_with_prepared(
             std::collections::HashMap::new();
         if include_links {
             for node in &src.cached_nodes {
-                if !node.raw_uri.trim().is_empty() {
-                    uri_by_tag.insert(node.tag.clone(), node.raw_uri.clone());
+                if let Some(link) = crate::config_gen::effective_node_copy_uri(node) {
+                    uri_by_tag.insert(node.tag.clone(), link.clone());
                     if !src.node_prefix.trim().is_empty() {
-                        uri_by_tag.insert(
-                            format!("{}{}", src.node_prefix, node.tag),
-                            node.raw_uri.clone(),
-                        );
+                        uri_by_tag.insert(format!("{}{}", src.node_prefix, node.tag), link);
                     }
                 }
             }
@@ -6118,17 +7042,63 @@ fn build_outbound_metadata_and_links_with_prepared(
             } else {
                 names.entry(tag.clone()).or_insert_with(|| json!(tag));
             }
-            let cc = crate::config_gen::detect_country_code(tag);
+            let cached_match = if src.source_type == "warp_auto" {
+                src.cached_nodes.iter().find(|n| {
+                    n.tag == *tag
+                        || (!src.node_prefix.trim().is_empty()
+                            && format!("{}{}", src.node_prefix, n.tag) == *tag)
+                })
+            } else {
+                None
+            };
+            let cc = cached_match
+                .map(|n| n.country.trim().to_ascii_uppercase())
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| crate::config_gen::detect_country_code(tag));
             if !cc.is_empty() {
                 countries.entry(tag.clone()).or_insert_with(|| json!(cc));
             }
             if src.source_type == "interface" {
                 let detected_proto = detect_openwrt_interface_protocol(&src.interface_name);
+                let label = match detected_proto.as_str() {
+                    "amneziawg" => "AmneziaWG",
+                    "wireguard" => "WireGuard",
+                    other => other,
+                };
                 protocols
                     .entry(tag.clone())
                     .or_insert_with(|| json!(detected_proto));
+                protocol_labels
+                    .entry(tag.clone())
+                    .or_insert_with(|| json!(label));
+            } else if let Some(node) = cached_match
+                && src.source_type == "warp_auto"
+            {
+                let proto_label = match node.protocol.as_str() {
+                    "awg20" | "awg31" => "amneziawg",
+                    "masque-h2" => "masque",
+                    "wg" => "wireguard",
+                    other if !other.is_empty() => other,
+                    _ => out_val
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("warp"),
+                };
+                protocols
+                    .entry(tag.clone())
+                    .or_insert_with(|| json!(proto_label));
             } else if let Some(proto) = out_val.get("type").and_then(Value::as_str) {
-                protocols.entry(tag.clone()).or_insert_with(|| json!(proto));
+                if proto == "wireguard" {
+                    let (canonical, label) = classify_wireguard_family_protocol(src, out_val);
+                    protocols
+                        .entry(tag.clone())
+                        .or_insert_with(|| json!(canonical));
+                    protocol_labels
+                        .entry(tag.clone())
+                        .or_insert_with(|| json!(label));
+                } else {
+                    protocols.entry(tag.clone()).or_insert_with(|| json!(proto));
+                }
             }
             if let Some(tr) = out_val.pointer("/transport/type").and_then(Value::as_str)
                 && !tr.is_empty()
@@ -6156,7 +7126,13 @@ fn build_outbound_metadata_and_links_with_prepared(
             if let Some(port) = out_val.get("server_port").and_then(Value::as_u64) {
                 ports.entry(tag.clone()).or_insert_with(|| json!(port));
             }
-            if let Some(raw_uri) = lookup_uri_by_tag(&uri_by_tag, tag) {
+            if let Some(raw_uri) = lookup_uri_by_tag(&uri_by_tag, tag)
+                .filter(|u| crate::config_gen::is_copyable_share_uri(u))
+                .map(str::to_string)
+                .or_else(|| {
+                    crate::config_gen::synthesize_share_uri_from_outbound_json(tag, out_val)
+                })
+            {
                 links.insert(tag.clone(), json!(raw_uri));
             }
             source_ids.insert(tag.clone(), json!(src.id));
@@ -6176,6 +7152,7 @@ fn build_outbound_metadata_and_links_with_prepared(
         "countries": countries,
         "transports": transports,
         "protocols": protocols,
+        "protocol_labels": protocol_labels,
         "securities": securities,
         "prefixes": prefixes,
         "ports": ports,
@@ -6336,6 +7313,69 @@ fn read_pure_rust_outbound_metadata(store: &crate::store::RouterStoreData, secti
     meta_val
 }
 
+/// Resolve enabled routing section IDs referencing `source_id` directly or through merged subscriptions.
+#[cfg(feature = "monitoring-full")]
+pub(crate) fn collect_impacted_sections_for_source(
+    store: &crate::store::RouterStoreData,
+    source_id: &str,
+) -> Vec<String> {
+    if source_id.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut matching_source_ids: std::collections::HashSet<&str> =
+        std::collections::HashSet::from([source_id]);
+    loop {
+        let mut added = false;
+        for src in &store.outbound_sources {
+            if !matching_source_ids.contains(src.id.as_str())
+                && src
+                    .merged_subscription_ids
+                    .iter()
+                    .any(|dep| matching_source_ids.contains(dep.as_str()))
+            {
+                matching_source_ids.insert(src.id.as_str());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    let mut impacted = Vec::new();
+    for sec in &store.sections {
+        if !sec.enabled {
+            continue;
+        }
+        let used = collect_section_sources_with_owner(store, &sec.id)
+            .into_iter()
+            .any(|(_, src, _)| matching_source_ids.contains(src.id.as_str()));
+        if used {
+            impacted.push(sec.id.clone());
+        }
+    }
+    impacted
+}
+
+fn append_subscription_guard_fields(
+    obj: &mut Map<String, Value>,
+    src: &crate::store::OutboundSource,
+) {
+    if !src.sub_last_error.is_empty() {
+        obj.insert("lastError".into(), json!(src.sub_last_error));
+    }
+    if !src.sub_guard_status.is_empty() {
+        obj.insert("guardStatus".into(), json!(src.sub_guard_status));
+    }
+    if !src.sub_guard_reason.is_empty() {
+        obj.insert("guardReason".into(), json!(src.sub_guard_reason));
+    }
+    #[cfg(feature = "monitoring-full")]
+    if !src.sub_impacted_sections.is_empty() {
+        obj.insert("impactedSections".into(), json!(src.sub_impacted_sections));
+    }
+}
+
 fn read_pure_rust_subscription_metadata(
     store: &crate::store::RouterStoreData,
     section: &str,
@@ -6411,13 +7451,17 @@ fn read_pure_rust_subscription_metadata_with_prepared(
             owned_built.as_slice()
         };
         let visible_count = built.iter().filter(|(_, _, vis)| *vis).count();
-        let effective_node_count =
+        let (effective_node_count, hidden_count, total_count) =
             if !src.enabled && built.is_empty() && !src.cached_nodes.is_empty() {
-                src.cached_nodes.len()
+                let total = src.cached_nodes.len();
+                (total, 0, total)
             } else {
-                visible_count
+                let total = built.len();
+                (visible_count, total.saturating_sub(visible_count), total)
             };
         obj.insert("nodeCount".into(), json!(effective_node_count));
+        obj.insert("hiddenCount".into(), json!(hidden_count));
+        obj.insert("totalCount".into(), json!(total_count));
         if src.last_updated_unix > 0 {
             obj.insert("updatedAt".into(), json!(src.last_updated_unix));
         }
@@ -6447,9 +7491,7 @@ fn read_pure_rust_subscription_metadata_with_prepared(
                 json!(crate::store::decode_sub_header_value(&src.sub_announce)),
             );
         }
-        if !src.sub_last_error.is_empty() {
-            obj.insert("lastError".into(), json!(src.sub_last_error));
-        }
+        append_subscription_guard_fields(&mut obj, src);
         if is_hidden {
             obj.insert("hidden".into(), json!(true));
         }
@@ -6558,15 +7600,11 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
         let mut link_by_tag: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         for node in &src.cached_nodes {
-            let trimmed = node.raw_uri.trim();
-            if !trimmed.is_empty() {
-                raw_links.push(trimmed.to_string());
-                link_by_tag.insert(node.tag.clone(), trimmed.to_string());
+            if let Some(link) = crate::config_gen::effective_node_copy_uri(node) {
+                raw_links.push(link.clone());
+                link_by_tag.insert(node.tag.clone(), link.clone());
                 if !src.node_prefix.trim().is_empty() {
-                    link_by_tag.insert(
-                        format!("{}{}", src.node_prefix, node.tag),
-                        trimmed.to_string(),
-                    );
+                    link_by_tag.insert(format!("{}{}", src.node_prefix, node.tag), link);
                 }
             }
         }
@@ -6584,14 +7622,21 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
                     .or_insert_with(|| trimmed.to_string());
             }
         }
-        for (tag, ob_val, visible) in all_built.get(&src.id).map(Vec::as_slice).unwrap_or(&[]) {
+        let built_slice = all_built.get(&src.id).map(Vec::as_slice).unwrap_or(&[]);
+        for (tag, ob_val, visible) in built_slice {
             if !*visible {
                 continue;
             }
             let mut ob_val = ob_val.clone();
+            let resolved_link = lookup_uri_by_tag(&link_by_tag, tag)
+                .filter(|u| crate::config_gen::is_copyable_share_uri(u))
+                .map(str::to_string)
+                .or_else(|| {
+                    crate::config_gen::synthesize_share_uri_from_outbound_json(tag, &ob_val)
+                });
             if let Some(obj) = ob_val.as_object_mut() {
                 obj.entry("tag").or_insert_with(|| json!(tag));
-                if let Some(lnk) = lookup_uri_by_tag(&link_by_tag, tag) {
+                if let Some(lnk) = resolved_link {
                     obj.insert("share_link".into(), json!(lnk));
                 }
             }
@@ -6601,10 +7646,14 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
         if !src.enabled && outbounds_arr.is_empty() {
             for node in &src.cached_nodes {
                 let mut ob = node.outbound_json.clone();
+                let copy_uri = crate::config_gen::effective_node_copy_uri(node);
                 if let Some(obj) = ob.as_object_mut() {
                     obj.entry("tag").or_insert_with(|| json!(node.tag));
-                    if !node.raw_uri.trim().is_empty() {
-                        obj.insert("share_link".into(), json!(node.raw_uri.trim()));
+                    if let Some(lnk) = copy_uri {
+                        obj.insert("share_link".into(), json!(lnk));
+                    } else {
+                        obj.remove("share_link");
+                        obj.remove("link");
                     }
                 }
                 outbounds_arr.push(ob);
@@ -6656,7 +7705,17 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
             meta_obj.insert("url".into(), json!(u));
         }
         meta_obj.insert("urls".into(), json!(src.subscription_urls));
-        meta_obj.insert("nodeCount".into(), json!(outbounds_arr.len()));
+        let visible_count = outbounds_arr.len();
+        let (total_count, hidden_count) =
+            if !src.enabled && built_slice.is_empty() && !src.cached_nodes.is_empty() {
+                (visible_count, 0)
+            } else {
+                let total = built_slice.len().max(visible_count);
+                (total, total.saturating_sub(visible_count))
+            };
+        meta_obj.insert("nodeCount".into(), json!(visible_count));
+        meta_obj.insert("hiddenCount".into(), json!(hidden_count));
+        meta_obj.insert("totalCount".into(), json!(total_count));
         if src.last_updated_unix > 0 {
             meta_obj.insert("updatedAt".into(), json!(src.last_updated_unix));
         }
@@ -6686,9 +7745,7 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
                 json!(crate::store::decode_sub_header_value(&src.sub_announce)),
             );
         }
-        if !src.sub_last_error.is_empty() {
-            meta_obj.insert("lastError".into(), json!(src.sub_last_error));
-        }
+        append_subscription_guard_fields(&mut meta_obj, src);
         let _ =
             crypto_gen::write_json_if_changed(sub_dir.join(&meta_name), &Value::Object(meta_obj));
         active_pool_files.insert(meta_name);
@@ -6708,11 +7765,12 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
     }
 }
 
-fn read_pure_rust_component_update_cache(core_ver: Option<&str>) -> Value {
+fn read_pure_rust_component_update_cache(core_ver: Option<&str>, update_channel: &str) -> Value {
     crate::updater::read_component_check_cache_for(
         crate::store::TACHYON_VERSION,
         crate::store::TACHYON_COMMIT_SHA,
         core_ver,
+        update_channel,
     )
 }
 
@@ -6767,7 +7825,7 @@ static LAST_CLASH_PROXIES_DISK_WRITE_MS: PortableAtomicU64 = PortableAtomicU64::
 static CLASH_PROXIES_DISK_WRITE_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-fn invalidate_clash_proxies_mem_cache() {
+pub(crate) fn invalidate_clash_proxies_mem_cache() {
     if let Some(cache) = CLASH_PROXIES_MEM_CACHE.get()
         && let Ok(mut guard) = cache.write()
     {
@@ -7167,111 +8225,124 @@ async fn handle_clash_set_group_proxy(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> Option<(i32, String, String)> {
-    let group = rest.get(1).map(String::as_str).unwrap_or("");
-    let proxy = rest.get(2).map(String::as_str).unwrap_or("");
-    if group.is_empty() || proxy.is_empty() {
-        let s = serde_json::to_string(&json!({
-            "success": false,
-            "error": "Missing group or proxy"
-        }))
-        .unwrap_or_default();
-        return Some((1, format!("{s}\n"), String::new()));
-    }
-    let d_snap = state.data.read().await.clone();
-    let proxies_val = core.clash_request("GET", "/proxies", None).await.ok();
-    let proxies_map = proxies_val
-        .as_ref()
-        .and_then(|v| v.get("proxies"))
-        .and_then(Value::as_object);
-    let mut effective_group = resolve_clash_group_for_target(&d_snap, proxies_map, group);
-    if let Some(map) = proxies_map
-        && let Some(entry) = map.get(&effective_group)
-        && entry.get("type").and_then(Value::as_str) != Some("Selector")
-    {
-        let sec_match = d_snap.sections.iter().find(|s| {
-            effective_group == s.id
-                || effective_group == format!("sel-{}", s.id)
-                || effective_group == format!("{}-out", s.id)
-                || effective_group.starts_with(&format!("bal-{}-", s.id))
-        });
-        if let Some(sec) = sec_match {
-            for cand in [format!("sel-{}", sec.id), format!("{}-out", sec.id)] {
-                if map
-                    .get(&cand)
-                    .and_then(|v| v.get("type"))
-                    .and_then(Value::as_str)
-                    == Some("Selector")
+    Box::pin(async move {
+        let group = rest.get(1).map(String::as_str).unwrap_or("");
+        let proxy = rest.get(2).map(String::as_str).unwrap_or("");
+        if group.is_empty() || proxy.is_empty() {
+            let s = serde_json::to_string(&json!({
+                "success": false,
+                "error": "Missing group or proxy"
+            }))
+            .unwrap_or_default();
+            return Some((1, format!("{s}\n"), String::new()));
+        }
+        #[cfg(feature = "monitoring-full")]
+        let _op_guard = core.selector_op_lock.lock().await;
+        let d_snap = Box::new(state.data.read().await.clone());
+        let proxies_val = core.clash_request("GET", "/proxies", None).await.ok();
+        let proxies_map = proxies_val
+            .as_ref()
+            .and_then(|v| v.get("proxies"))
+            .and_then(Value::as_object);
+        let mut effective_group = resolve_clash_group_for_target(&d_snap, proxies_map, group);
+        if let Some(map) = proxies_map
+            && let Some(entry) = map.get(&effective_group)
+            && entry.get("type").and_then(Value::as_str) != Some("Selector")
+        {
+            let sec_match = d_snap.sections.iter().find(|s| {
+                effective_group == s.id
+                    || effective_group == format!("sel-{}", s.id)
+                    || effective_group == format!("{}-out", s.id)
+                    || effective_group.starts_with(&format!("bal-{}-", s.id))
+            });
+            if let Some(sec) = sec_match {
+                for cand in [format!("sel-{}", sec.id), format!("{}-out", sec.id)] {
+                    if map
+                        .get(&cand)
+                        .and_then(|v| v.get("type"))
+                        .and_then(Value::as_str)
+                        == Some("Selector")
+                    {
+                        effective_group = cand;
+                        break;
+                    }
+                }
+            }
+            if map
+                .get(&effective_group)
+                .and_then(|v| v.get("type"))
+                .and_then(Value::as_str)
+                != Some("Selector")
+            {
+                let has_member = |entry: &Value, target: &str| {
+                    entry
+                        .get("all")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(target)))
+                };
+                if let Some((cand, _)) = map
+                    .iter()
+                    .find(|(_, v)| {
+                        v.get("type").and_then(Value::as_str) == Some("Selector")
+                            && has_member(v, &effective_group)
+                            && has_member(v, proxy)
+                    })
+                    .or_else(|| {
+                        map.iter().find(|(_, v)| {
+                            v.get("type").and_then(Value::as_str) == Some("Selector")
+                                && has_member(v, proxy)
+                        })
+                    })
                 {
-                    effective_group = cand;
-                    break;
+                    effective_group = cand.clone();
                 }
             }
         }
-        if map
-            .get(&effective_group)
-            .and_then(|v| v.get("type"))
-            .and_then(Value::as_str)
-            != Some("Selector")
+        let encoded = url_encode_component(&effective_group);
+        let body = serde_json::to_string(&json!({ "name": proxy })).unwrap_or_default();
+        if let Err(e) = core
+            .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&body))
+            .await
         {
-            let has_member = |entry: &Value, target: &str| {
-                entry
-                    .get("all")
-                    .and_then(Value::as_array)
-                    .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(target)))
-            };
-            if let Some((cand, _)) = map
-                .iter()
-                .find(|(_, v)| {
-                    v.get("type").and_then(Value::as_str) == Some("Selector")
-                        && has_member(v, &effective_group)
-                        && has_member(v, proxy)
-                })
-                .or_else(|| {
-                    map.iter().find(|(_, v)| {
-                        v.get("type").and_then(Value::as_str) == Some("Selector")
-                            && has_member(v, proxy)
-                    })
-                })
-            {
-                effective_group = cand.clone();
+            let s = serde_json::to_string(&json!({
+                "success": false,
+                "group": effective_group,
+                "error": format!("{e:#}")
+            }))
+            .unwrap_or_default();
+            return Some((1, format!("{s}\n"), String::new()));
+        }
+        invalidate_clash_proxies_mem_cache();
+        CoreManager::save_selector_choice(&effective_group, proxy);
+        {
+            let mut d = state.data.write().await;
+            let base_id = group
+                .strip_prefix("sel-")
+                .or_else(|| group.strip_suffix("-out"))
+                .unwrap_or(group);
+            let mut matched_sec_id: Option<String> = None;
+            if let Some(sec) = d.sections.iter_mut().find(|s| {
+                s.id == group
+                    || s.id == base_id
+                    || format!("sel-{}", s.id) == effective_group
+                    || effective_group.starts_with(&format!("bal-{}-", s.id))
+            }) {
+                sec.active_selected_tag = proxy.to_string();
+                matched_sec_id = Some(sec.id.clone());
             }
+            #[cfg(feature = "monitoring-full")]
+            {
+                let cancel_id = matched_sec_id.as_deref().unwrap_or(base_id);
+                let _ = crate::temp_overrides::cancel_override_for_state(state, cancel_id);
+            }
+            let _ = matched_sec_id;
         }
-    }
-    let encoded = url_encode_component(&effective_group);
-    let body = serde_json::to_string(&json!({ "name": proxy })).unwrap_or_default();
-    if let Err(e) = core
-        .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&body))
-        .await
-    {
-        let s = serde_json::to_string(&json!({
-            "success": false,
-            "group": effective_group,
-            "error": format!("{e:#}")
-        }))
-        .unwrap_or_default();
-        return Some((1, format!("{s}\n"), String::new()));
-    }
-    invalidate_clash_proxies_mem_cache();
-    CoreManager::save_selector_choice(&effective_group, proxy);
-    {
-        let mut d = state.data.write().await;
-        let base_id = group
-            .strip_prefix("sel-")
-            .or_else(|| group.strip_suffix("-out"))
-            .unwrap_or(group);
-        if let Some(sec) = d.sections.iter_mut().find(|s| {
-            s.id == group
-                || s.id == base_id
-                || format!("sel-{}", s.id) == effective_group
-                || effective_group.starts_with(&format!("bal-{}-", s.id))
-        }) {
-            sec.active_selected_tag = proxy.to_string();
-        }
-    }
-    let _ = state.save().await;
-    let d_updated = state.data.read().await.clone();
-    sync_from_store_to_json_and_cache(&d_updated);
-    Some((0, "{\"success\":true}\n".to_string(), String::new()))
+        let _ = state.save().await;
+        let d_updated = Box::new(state.data.read().await.clone());
+        sync_from_store_to_json_and_cache(&d_updated);
+        Some((0, "{\"success\":true}\n".to_string(), String::new()))
+    })
+    .await
 }
 
 async fn handle_clash_get_latency(
@@ -7518,7 +8589,105 @@ async fn handle_clash_get_proxy_latencies(
     ))
 }
 
+#[cfg(feature = "monitoring-full")]
+async fn handle_clash_get_temp_overrides(state: &Arc<AppState>) -> Option<(i32, String, String)> {
+    let overrides = crate::temp_overrides::list_active_overrides(state).await;
+    let body = serde_json::to_string(&json!({
+        "success": true,
+        "overrides": overrides
+    }))
+    .unwrap_or_else(|_| "{\"success\":true,\"overrides\":[]}".to_string());
+    Some((0, format!("{body}\n"), String::new()))
+}
+
+#[cfg(feature = "monitoring-full")]
+async fn handle_clash_set_temp_override(
+    rest: &[String],
+    core: &Arc<CoreManager>,
+) -> Option<(i32, String, String)> {
+    let section_id = rest.get(1).map(String::as_str).unwrap_or("").trim();
+    let target_tag = rest.get(2).map(String::as_str).unwrap_or("").trim();
+    let ttl_secs = match crate::temp_overrides::parse_ttl_secs_arg(rest.get(3).map(String::as_str))
+    {
+        Ok(v) => v,
+        Err(err) => {
+            let body = serde_json::to_string(&json!({
+                "success": false,
+                "error": err
+            }))
+            .unwrap_or_default();
+            return Some((1, format!("{body}\n"), String::new()));
+        }
+    };
+    let reason = rest
+        .get(4)
+        .map(String::as_str)
+        .unwrap_or("cli_temp_override");
+    match crate::temp_overrides::set_temp_override(core, section_id, target_tag, ttl_secs, reason)
+        .await
+    {
+        Ok(view) => {
+            let body = serde_json::to_string(&json!({
+                "success": true,
+                "override": view
+            }))
+            .unwrap_or_default();
+            Some((0, format!("{body}\n"), String::new()))
+        }
+        Err(err) => {
+            let body = serde_json::to_string(&json!({
+                "success": false,
+                "error": format!("{err:#}")
+            }))
+            .unwrap_or_default();
+            Some((1, format!("{body}\n"), String::new()))
+        }
+    }
+}
+
+#[cfg(feature = "monitoring-full")]
+async fn handle_clash_clear_temp_override(
+    rest: &[String],
+    core: &Arc<CoreManager>,
+) -> Option<(i32, String, String)> {
+    let section_id = rest.get(1).map(String::as_str).unwrap_or("").trim();
+    if section_id.is_empty() {
+        let body = serde_json::to_string(&json!({
+            "success": false,
+            "error": "Missing section_id"
+        }))
+        .unwrap_or_default();
+        return Some((1, format!("{body}\n"), String::new()));
+    }
+    match crate::temp_overrides::clear_and_revert_temp_override(core, section_id).await {
+        Ok(reverted_to) => {
+            let body = serde_json::to_string(&json!({
+                "success": true,
+                "reverted_to": reverted_to
+            }))
+            .unwrap_or_default();
+            Some((0, format!("{body}\n"), String::new()))
+        }
+        Err(err) => {
+            let body = serde_json::to_string(&json!({
+                "success": false,
+                "error": format!("{err:#}")
+            }))
+            .unwrap_or_default();
+            Some((1, format!("{body}\n"), String::new()))
+        }
+    }
+}
+
 async fn handle_pure_rust_clash_api(
+    rest: &[String],
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> Option<(i32, String, String)> {
+    Box::pin(handle_pure_rust_clash_api_inner(rest, state, core)).await
+}
+
+async fn handle_pure_rust_clash_api_inner(
     rest: &[String],
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -7526,6 +8695,12 @@ async fn handle_pure_rust_clash_api(
     let action = rest.first().map(String::as_str).unwrap_or("");
     match action {
         "get_switch_history" => Box::pin(handle_clash_get_switch_history(rest, state, core)).await,
+        #[cfg(feature = "monitoring-full")]
+        "get_temp_overrides" => Box::pin(handle_clash_get_temp_overrides(state)).await,
+        #[cfg(feature = "monitoring-full")]
+        "set_temp_override" => Box::pin(handle_clash_set_temp_override(rest, core)).await,
+        #[cfg(feature = "monitoring-full")]
+        "clear_temp_override" => Box::pin(handle_clash_clear_temp_override(rest, core)).await,
         "get_proxies" => Box::pin(handle_clash_get_proxies(core)).await,
         "get_connections" => Box::pin(handle_clash_get_connections(rest, state, core)).await,
         "set_group_proxy" => Box::pin(handle_clash_set_group_proxy(rest, state, core)).await,
@@ -7547,6 +8722,65 @@ async fn handle_pure_rust_clash_api(
         }
         "get_proxy_latencies" => {
             Box::pin(handle_clash_get_proxy_latencies(rest, state, core)).await
+        }
+        "get_configs" | "get_mode" => {
+            let val = Box::pin(core.get_clash_mode_info()).await;
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "set_mode" | "patch_configs" => {
+            let mode = rest.get(1).map(String::as_str).unwrap_or("");
+            let val = match Box::pin(core.set_clash_mode(mode)).await {
+                Ok(v) => v,
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "get_proxy_link" => {
+            let tag = rest.get(1).map(String::as_str).unwrap_or("");
+            let val = match Box::pin(core.get_proxy_link(tag)).await {
+                Ok(v) => v,
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "get_metrics" => {
+            let val = match Box::pin(core.get_core_metrics()).await {
+                Ok(metrics) => json!({ "ok": true, "metrics": metrics }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "reload_plan" => {
+            let snap = state.data.read().await.clone();
+            let val = Box::pin(core.preview_reload_plan_for_store(&snap)).await;
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "tailscale_ping" => {
+            let (ep, addr, to) = if rest.len() >= 3 && !rest[2].chars().all(|c| c.is_ascii_digit())
+            {
+                let to = rest
+                    .get(3)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(5000);
+                (rest[1].as_str(), rest[2].as_str(), to)
+            } else {
+                let to = rest
+                    .get(2)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(5000);
+                ("", rest.get(1).map(String::as_str).unwrap_or(""), to)
+            };
+            let val = match Box::pin(core.ping_tailscale_peer(ep, addr, to)).await {
+                Ok(v) => v,
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
         }
         _ => None,
     }
@@ -8094,7 +9328,6 @@ pub(crate) fn build_telemetry_tag_display_map(
         "naive-",
         "anytls-",
         "snell-",
-        "sudoku-",
         "trusttunnel-",
         "tewfai-",
         "masque-",
@@ -8196,15 +9429,26 @@ pub(crate) fn build_telemetry_tag_display_map(
             map.insert(format!("{pfx}{src_id}"), src_label.clone());
             map.insert(format!("{pfx}{src_id}-0"), src_label.clone());
         }
-        if src.source_type == "custom_json"
-            && let Ok(parsed) = serde_json::from_str::<Value>(&src.custom_json)
-            && let Some(custom_tag) = parsed
-                .get("tag")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-        {
-            map.insert(custom_tag.to_string(), src_label.clone());
+        if matches!(
+            src.source_type.trim().to_ascii_lowercase().as_str(),
+            "outbound_json" | "json" | "custom_json"
+        ) {
+            for raw in src
+                .outbound_jsons
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(src.custom_json.as_str()))
+            {
+                if let Ok(parsed) = serde_json::from_str::<Value>(raw)
+                    && let Some(custom_tag) = parsed
+                        .get("tag")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                {
+                    map.insert(custom_tag.to_string(), src_label.clone());
+                }
+            }
         }
         map.entry(src_id.to_string()).or_insert(src_label);
     }
@@ -8705,6 +9949,24 @@ fn aggregate_connection_and_flight_stats(
     }
 }
 
+fn lookup_proxy_delay_ms(
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+    tag: &str,
+) -> Option<u64> {
+    let pmap = proxies_map?;
+    let key = tag.trim();
+    if key.is_empty() {
+        return None;
+    }
+    pmap.get(key)
+        .and_then(|o| o.get("history"))
+        .and_then(Value::as_array)
+        .and_then(|h| h.last())
+        .and_then(|entry| entry.get("delay"))
+        .and_then(Value::as_u64)
+        .filter(|&d| d > 0)
+}
+
 fn collect_failover_and_balancer_groups(
     fo_val: Option<&Value>,
     proxies_val: Option<&Value>,
@@ -8712,50 +9974,49 @@ fn collect_failover_and_balancer_groups(
     tag_display_map: &std::collections::HashMap<String, String>,
     tag_cache: &mut std::collections::HashMap<String, String>,
 ) -> (bool, Vec<Value>) {
-    let mut failover_any_backup = false;
-    let mut failover_groups = Vec::new();
-    let mut covered_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Some(fo_val) = fo_val {
-        failover_any_backup = fo_val
-            .get("any_on_backup")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if let Some(groups) = fo_val.get("groups").and_then(Value::as_array) {
-            for g in groups {
-                let member_count = g
-                    .get("members")
-                    .and_then(Value::as_array)
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                let raw_tag = g.get("tag").and_then(Value::as_str).unwrap_or("");
-                let raw_primary = g.get("primary").and_then(Value::as_str).unwrap_or("");
-                let raw_current = g.get("current").and_then(Value::as_str).unwrap_or("");
-                if !raw_tag.is_empty() {
-                    covered_tags.insert(raw_tag.to_ascii_lowercase());
-                }
-                failover_groups.push(json!({
-                    "tag": raw_tag,
-                    "display_name": resolve_telemetry_tag_cached(raw_tag, tag_display_map, store_snap, tag_cache),
-                    "type": g.get("type").and_then(Value::as_str).unwrap_or(""),
-                    "mode": g.get("mode").and_then(Value::as_str).unwrap_or(""),
-                    "primary": raw_primary,
-                    "primary_display_name": resolve_telemetry_tag_cached(raw_primary, tag_display_map, store_snap, tag_cache),
-                    "current": raw_current,
-                    "current_display_name": resolve_telemetry_tag_cached(raw_current, tag_display_map, store_snap, tag_cache),
-                    "on_backup": g.get("on_backup").and_then(Value::as_bool).unwrap_or(false),
-                    "primary_healthy": g.get("primary_healthy").and_then(Value::as_bool).unwrap_or(true),
-                    "primary_rtt_ms": g.get("primary_rtt_ms").and_then(Value::as_u64),
-                    "primary_failures": g.get("primary_failures").and_then(Value::as_u64).unwrap_or(0),
-                    "primary_quarantine_rem_s": g.get("primary_quarantine_rem_s").and_then(Value::as_u64).unwrap_or(0),
-                    "member_count": member_count,
-                }));
-            }
-        }
-    }
-
     let proxies_map = proxies_val
         .and_then(|v| v.get("proxies"))
         .and_then(Value::as_object);
+    let mut failover_any_backup = crate::diagnostics::has_true_failover_backup(fo_val);
+    let mut failover_groups = Vec::new();
+    let mut covered_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some(fo_val) = fo_val
+        && let Some(groups) = fo_val.get("groups").and_then(Value::as_array)
+    {
+        for g in groups {
+            let member_count = g
+                .get("members")
+                .and_then(Value::as_array)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let raw_tag = g.get("tag").and_then(Value::as_str).unwrap_or("");
+            let raw_primary = g.get("primary").and_then(Value::as_str).unwrap_or("");
+            let raw_current = g.get("current").and_then(Value::as_str).unwrap_or("");
+            if !raw_tag.is_empty() {
+                covered_tags.insert(raw_tag.to_ascii_lowercase());
+            }
+            let current_rtt_ms = lookup_proxy_delay_ms(proxies_map, raw_current)
+                .or_else(|| lookup_proxy_delay_ms(proxies_map, raw_tag));
+            failover_groups.push(json!({
+                "tag": raw_tag,
+                "display_name": resolve_telemetry_tag_cached(raw_tag, tag_display_map, store_snap, tag_cache),
+                "type": g.get("type").and_then(Value::as_str).unwrap_or(""),
+                "mode": g.get("mode").and_then(Value::as_str).unwrap_or(""),
+                "primary": raw_primary,
+                "primary_display_name": resolve_telemetry_tag_cached(raw_primary, tag_display_map, store_snap, tag_cache),
+                "current": raw_current,
+                "current_display_name": resolve_telemetry_tag_cached(raw_current, tag_display_map, store_snap, tag_cache),
+                "on_backup": g.get("on_backup").and_then(Value::as_bool).unwrap_or(false),
+                "primary_healthy": g.get("primary_healthy").and_then(Value::as_bool).unwrap_or(true),
+                "primary_rtt_ms": g.get("primary_rtt_ms").and_then(Value::as_u64),
+                "current_rtt_ms": current_rtt_ms,
+                "primary_failures": g.get("primary_failures").and_then(Value::as_u64).unwrap_or(0),
+                "primary_quarantine_rem_s": g.get("primary_quarantine_rem_s").and_then(Value::as_u64).unwrap_or(0),
+                "member_count": member_count,
+            }));
+        }
+    }
+
     for bal in &store_snap.balancers {
         let bal_id = bal.id.trim();
         if !bal.enabled || bal_id.is_empty() {
@@ -8797,15 +10058,8 @@ fn collect_failover_and_balancer_groups(
                 } else {
                     ptag.as_str()
                 };
-                let rtt_ms = pmap
-                    .get(rtt_lookup_tag)
-                    .or(Some(pobj))
-                    .and_then(|o| o.get("history"))
-                    .and_then(Value::as_array)
-                    .and_then(|h| h.last())
-                    .and_then(|entry| entry.get("delay"))
-                    .and_then(Value::as_u64)
-                    .filter(|&d| d > 0);
+                let rtt_ms = lookup_proxy_delay_ms(proxies_map, rtt_lookup_tag)
+                    .or_else(|| lookup_proxy_delay_ms(proxies_map, ptag));
                 let ptype = pobj.get("type").and_then(Value::as_str).unwrap_or_else(|| {
                     if bal.balancer_type.trim().is_empty() {
                         "urltest"
@@ -8813,6 +10067,16 @@ fn collect_failover_and_balancer_groups(
                         bal.balancer_type.trim()
                     }
                 });
+                let on_backup = !raw_primary.is_empty()
+                    && !raw_current.is_empty()
+                    && raw_primary != raw_current
+                    && matches!(
+                        bal.mode.trim().to_ascii_lowercase().as_str(),
+                        "failover" | "priority" | "fallback"
+                    );
+                if on_backup {
+                    failover_any_backup = true;
+                }
                 failover_groups.push(json!({
                     "tag": ptag,
                     "display_name": resolve_telemetry_tag_cached(ptag, tag_display_map, store_snap, tag_cache),
@@ -8822,9 +10086,10 @@ fn collect_failover_and_balancer_groups(
                     "primary_display_name": resolve_telemetry_tag_cached(raw_primary, tag_display_map, store_snap, tag_cache),
                     "current": raw_current,
                     "current_display_name": resolve_telemetry_tag_cached(raw_current, tag_display_map, store_snap, tag_cache),
-                    "on_backup": ptype.eq_ignore_ascii_case("urltest"),
+                    "on_backup": on_backup,
                     "primary_healthy": true,
                     "primary_rtt_ms": rtt_ms,
+                    "current_rtt_ms": rtt_ms,
                     "primary_failures": 0,
                     "primary_quarantine_rem_s": 0,
                     "member_count": member_count,
@@ -8865,9 +10130,10 @@ fn collect_failover_and_balancer_groups(
                 "primary_display_name": "",
                 "current": "",
                 "current_display_name": "",
-                "on_backup": bal_type.eq_ignore_ascii_case("urltest"),
+                "on_backup": false,
                 "primary_healthy": true,
                 "primary_rtt_ms": Value::Null,
+                "current_rtt_ms": Value::Null,
                 "primary_failures": 0,
                 "primary_quarantine_rem_s": 0,
                 "member_count": est_members,
@@ -8914,6 +10180,36 @@ fn enrich_leak_telemetry(
     leak
 }
 
+/// Fill `system_available_bytes` (and `total_ram_mb`) from `/proc/meminfo` fallback
+/// when `tachyon-core` returns `0` (for example on Linux < 3.14 without `MemAvailable:`).
+pub(crate) fn enrich_core_memory_fallback(memory: &mut Value) {
+    let Some(obj) = memory.as_object_mut() else {
+        return;
+    };
+    let cur_avail = obj
+        .get("system_available_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cur_total_mb = obj.get("total_ram_mb").and_then(Value::as_u64).unwrap_or(0);
+    if cur_avail > 0 && cur_total_mb > 0 {
+        return;
+    }
+    let (total_bytes, avail_bytes_opt) =
+        crate::sys_info::read_system_memory_total_and_available_bytes();
+    if cur_avail == 0
+        && let Some(avail_bytes) = avail_bytes_opt
+        && avail_bytes > 0
+    {
+        obj.insert("system_available_bytes".to_string(), json!(avail_bytes));
+    }
+    if cur_total_mb == 0 && total_bytes > 0 {
+        obj.insert(
+            "total_ram_mb".to_string(),
+            json!(total_bytes / (1024 * 1024)),
+        );
+    }
+}
+
 async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let store_snap = state.data.read().await.clone();
     let tag_display_map = build_telemetry_tag_display_map(&store_snap);
@@ -8954,7 +10250,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
     #[cfg(not(feature = "adguard-hosts"))]
     let _ = &live_logs_snap;
 
-    let memory = mem_res.unwrap_or_else(|_| {
+    let mut memory = mem_res.unwrap_or_else(|_| {
         json!({
             "rss_bytes": 0,
             "vm_bytes": 0,
@@ -8975,6 +10271,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
             }
         })
     });
+    enrich_core_memory_fallback(&mut memory);
 
     let dev_stats = aggregate_device_traffic_and_history(dev_res.as_ref().ok());
     let cf_stats = aggregate_connection_and_flight_stats(
@@ -9086,6 +10383,8 @@ fn proc_net_listen_ports(proto: &str) -> Vec<(String, u16)> {
             } else if is_v6 && hex_ip.len() == 32 {
                 if hex_ip == "00000000000000000000000000000000" {
                     "::".to_string()
+                } else if hex_ip == "00000000000000000000000001000000" {
+                    "::1".to_string()
                 } else {
                     hex_ip.to_string()
                 }
@@ -9105,15 +10404,20 @@ fn check_proc_port_listening(listen: &str, port: u16, required_proto: &str) -> i
     if port == 0 {
         return -1;
     }
+    let listen_norm = match listen.trim() {
+        "[::1]" => "::1",
+        other => other,
+    };
     for proto in required_proto.split_whitespace() {
         let listeners = proc_net_listen_ports(proto);
         let found = listeners.iter().any(|(addr, p)| {
             *p == port
                 && (addr == "0.0.0.0"
                     || addr == "::"
-                    || listen == "0.0.0.0"
-                    || listen == "::"
-                    || addr == listen)
+                    || listen_norm == "0.0.0.0"
+                    || listen_norm == "::"
+                    || (listen_norm == "localhost" && (addr == "127.0.0.1" || addr == "::1"))
+                    || addr == listen_norm)
         });
         if !found {
             return 0;
@@ -9127,7 +10431,7 @@ fn check_proc_port_listening(_listen: &str, _port: u16, _required_proto: &str) -
     -1
 }
 
-#[cfg(any(all(target_os = "linux", feature = "server-inbounds"), test))]
+#[cfg(any(feature = "server-inbounds", test))]
 fn collect_local_router_ips(
     wan_ip: &str,
     wan_ipv6: &str,
@@ -9680,17 +10984,45 @@ fn assess_inbound_firewall(
     listen: &str,
     listen_port: u16,
     open_firewall_port: bool,
+    behind_reverse_proxy: bool,
+    public_port: u16,
     required_proto: &str,
     fw4_in: &str,
     fw4_dstnat: &str,
     uci_fw: &str,
     local_ips: &[String],
 ) -> (i32, i32, String, &'static str) {
+    if is_ts || protocol == "json_inbound" || listen_port == 0 {
+        return (0, -1, String::new(), "");
+    }
+    if behind_reverse_proxy {
+        if public_port > 0 {
+            let fw_open = check_fw4_port_open_with_redirects(
+                fw4_in,
+                fw4_dstnat,
+                uci_fw,
+                public_port,
+                required_proto,
+                local_ips,
+            );
+            let dnat_summary = detect_firewall_dnat_summary(
+                fw4_dstnat,
+                uci_fw,
+                public_port,
+                required_proto,
+                local_ips,
+            )
+            .unwrap_or_default();
+            if fw_open == 1 {
+                return (0, 1, dnat_summary, "reverse_proxy");
+            }
+        }
+        return (0, -1, String::new(), "reverse_proxy");
+    }
     let listen_t = listen.trim();
     let is_loopback = matches!(listen_t, "127.0.0.1" | "::1" | "[::1]" | "localhost");
-    if is_ts || protocol == "json_inbound" || listen_port == 0 || is_loopback {
-        let reason = if is_loopback { "local_listen" } else { "" };
-        return (0, -1, String::new(), reason);
+    if is_loopback {
+        return (0, -1, String::new(), "local_listen");
     }
     let fw_open = check_fw4_port_open_with_redirects(
         fw4_in,
@@ -9761,25 +11093,54 @@ fn inbound_expected_type(protocol: &str) -> &str {
 fn inbound_required_proto(srv: &crate::store::InboundServer) -> &'static str {
     match srv.protocol.as_str() {
         "tailscale" => "",
-        "awg" | "wireguard" | "hysteria2" | "hysteria" | "tuic" | "masque" => "udp",
+        "awg" | "wireguard" | "hysteria2" | "tuic" | "masque" => "udp",
         "trusttunnel" if srv.trusttunnel_quic => "udp",
         _ => "tcp",
     }
 }
 
 #[cfg(feature = "server-inbounds")]
-fn has_route_rule_for_inbound(sb_config: Option<&Value>, tag: &str) -> bool {
-    let Some(rules) = sb_config
-        .and_then(|c| c.get("route"))
-        .and_then(|r| r.get("rules"))
+fn route_rules_slice(sb_config: Option<&Value>) -> Option<&[Value]> {
+    sb_config
+        .and_then(|c| {
+            c.pointer("/route/rules")
+                .or_else(|| c.pointer("/routing/rules"))
+        })
         .and_then(Value::as_array)
-    else {
+        .map(Vec::as_slice)
+}
+
+#[cfg(feature = "server-inbounds")]
+fn v1_dsl_rule_matches_inbound(dsl: &str, tag: &str) -> bool {
+    let lhs = dsl.split_once("->").map(|(l, _)| l).unwrap_or(dsl);
+    for cond in lhs.split('&') {
+        let tok = cond.trim();
+        let list = tok
+            .strip_prefix("listener:")
+            .or_else(|| tok.strip_prefix("inbound:"));
+        if let Some(raw_list) = list
+            && raw_list.split(',').any(|item| item.trim() == tag)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(feature = "server-inbounds")]
+fn has_route_rule_for_inbound(sb_config: Option<&Value>, tag: &str) -> bool {
+    let Some(rules) = route_rules_slice(sb_config) else {
         return false;
     };
-    rules.iter().any(|rule| match rule.get("inbound") {
-        Some(Value::String(s)) => s == tag,
-        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(tag)),
-        _ => false,
+    rules.iter().any(|rule| {
+        if let Some(dsl) = rule.as_str() {
+            return v1_dsl_rule_matches_inbound(dsl, tag);
+        }
+        match rule.get("inbound").or_else(|| rule.get("listener")) {
+            Some(Value::String(s)) => s == tag,
+            Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(tag)),
+            _ => false,
+        }
     })
 }
 
@@ -9803,7 +11164,8 @@ fn is_fakeip_addr(ip_str: &str, fakeip4_cidr: &str, fakeip6_cidr: &str) -> bool 
     if !f6.is_empty() && crate::store::ip_in_cidr(ip, f6) {
         return true;
     }
-    crate::store::ip_in_cidr(ip, "fc00::/18")
+    crate::store::ip_in_cidr(ip, crate::store::DEFAULT_FAKEIP_V6)
+        || crate::store::ip_in_cidr(ip, crate::store::LEGACY_FAKEIP_V6)
 }
 
 #[cfg(feature = "server-inbounds")]
@@ -10088,20 +11450,27 @@ fn parse_nft_table_summary(text: &str) -> NftTableSummary {
 
 #[cfg(feature = "server-inbounds")]
 fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
-    let config_path = if d.settings.core_config_path.trim().is_empty() {
-        crate::platform::paths()
-            .core_config_dir
-            .join("config.json")
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        d.settings.core_config_path.clone()
-    };
-    let sb_config: Option<Value> = std::fs::read_to_string(&config_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok());
-    let (_lan_ip, wan_ip) = sys_info::detect_router_ips();
-    let (_lan_ipv6, wan_ipv6, _) = sys_info::detect_router_ipv6_ips();
+    let candidates = crate::core_mgr::CoreManager::candidate_runtime_core_config_paths(
+        &d.settings.core_config_path,
+    );
+    let mut config_path = candidates
+        .first()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| d.settings.core_config_path.clone());
+    let mut sb_config: Option<Value> = None;
+    for p in candidates {
+        if let Ok(raw) = std::fs::read_to_string(&p)
+            && let Some(parsed) = crate::yaml_codec::parse_json_or_yaml(&raw)
+        {
+            config_path = p.to_string_lossy().into_owned();
+            sb_config = Some(parsed);
+            break;
+        }
+    }
+    let (lan_ip, wan_ip) = sys_info::detect_router_ips();
+    let (lan_ipv6, wan_ipv6, _) = sys_info::detect_router_ipv6_ips();
+    let ddns_domain = detect_openwrt_ddns_domain();
+    let external_ip = detect_external_wan_ip_cached(&wan_ip);
     let wan_ipv6_public = i32::from(!wan_ipv6.is_empty() && is_public_routable_ip(&wan_ipv6));
     let wan_public =
         i32::from((!wan_ip.is_empty() && is_public_routable_ip(&wan_ip)) || wan_ipv6_public == 1);
@@ -10122,7 +11491,7 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let ip_out = std::process::Command::new("ip")
+        let ip_out = crate::net_stack::std_ip_command()
             .args(["-o", "addr", "show"])
             .output()
             .ok()
@@ -10137,6 +11506,10 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
     };
     #[cfg(target_os = "linux")]
     let mut uci_fw_cache: Option<String> = None;
+
+    #[cfg(not(target_os = "linux"))]
+    let ip_addr_out = String::new();
+    let router_owned_ips = collect_local_router_ips(&wan_ip, &wan_ipv6, &lan_ip, &ip_addr_out);
 
     let mut items = Vec::new();
     let mut enabled_count = 0usize;
@@ -10187,19 +11560,19 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
             runtime_exists = 1;
             runtime_type = expected_type.clone();
         } else {
-            let section_key = if matches!(srv.protocol.as_str(), "tailscale" | "awg" | "wireguard")
-            {
-                "endpoints"
-            } else {
-                "inbounds"
-            };
+            let (primary_key, alt_key) =
+                if matches!(srv.protocol.as_str(), "tailscale" | "awg" | "wireguard") {
+                    ("endpoints", "upstreams")
+                } else {
+                    ("inbounds", "listeners")
+                };
             if let Some(arr) = sb_config
                 .as_ref()
-                .and_then(|c| c.get(section_key))
+                .and_then(|c| c.get(primary_key).or_else(|| c.get(alt_key)))
                 .and_then(Value::as_array)
                 && let Some(entry) = arr
                     .iter()
-                    .find(|item| item.get("tag").and_then(Value::as_str) == Some(tag.as_str()))
+                    .find(|item| crate::yaml_codec::extract_inbound_tag(item) == tag.as_str())
             {
                 runtime_exists = 1;
                 runtime_type = entry
@@ -10207,15 +11580,21 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                runtime_listen = entry
+                let raw_listen = entry
                     .get("listen")
                     .and_then(Value::as_str)
                     .unwrap_or("")
-                    .to_string();
-                runtime_port = entry
-                    .get("listen_port")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                    .trim();
+                runtime_listen = if let Some((h, p)) = raw_listen.rsplit_once(':')
+                    && p.parse::<u16>().is_ok()
+                    && (!h.contains(':') || h.starts_with('['))
+                {
+                    h.trim_start_matches('[').trim_end_matches(']').to_string()
+                } else {
+                    raw_listen.to_string()
+                };
+                runtime_port =
+                    u64::from(crate::yaml_codec::extract_inbound_port(entry).unwrap_or(0));
             }
         }
 
@@ -10246,20 +11625,29 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
         let firewall_skip_precheck = is_ts
             || srv.protocol == "json_inbound"
             || listen_port == 0
-            || matches!(listen.trim(), "127.0.0.1" | "::1" | "[::1]" | "localhost");
+            || (!srv.behind_reverse_proxy && srv.is_loopback_listen());
         #[cfg(target_os = "linux")]
         let (firewall_required, firewall_open, firewall_dnat, firewall_skip_reason) =
             if !firewall_skip_precheck {
                 let local_ips = collect_local_router_ips(&wan_ip, &wan_ipv6, &listen, &ip_addr_out);
-                let quick = check_fw4_port_open_with_redirects(
-                    &fw4_in,
-                    &fw4_dstnat,
-                    "",
-                    listen_port,
-                    &required_proto,
-                    &local_ips,
-                );
-                let uci_fw = if quick == 1 {
+                let check_port = if srv.behind_reverse_proxy {
+                    srv.public_port
+                } else {
+                    listen_port
+                };
+                let quick = if check_port > 0 {
+                    check_fw4_port_open_with_redirects(
+                        &fw4_in,
+                        &fw4_dstnat,
+                        "",
+                        check_port,
+                        &required_proto,
+                        &local_ips,
+                    )
+                } else {
+                    -1
+                };
+                let uci_fw = if quick == 1 || (srv.behind_reverse_proxy && srv.public_port == 0) {
                     ""
                 } else {
                     uci_fw_cache
@@ -10280,6 +11668,8 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                     &listen,
                     listen_port,
                     srv.open_firewall_port,
+                    srv.behind_reverse_proxy,
+                    srv.public_port,
                     &required_proto,
                     &fw4_in,
                     &fw4_dstnat,
@@ -10287,8 +11677,9 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                     &local_ips,
                 )
             } else {
-                let reason = if matches!(listen.trim(), "127.0.0.1" | "::1" | "[::1]" | "localhost")
-                {
+                let reason = if srv.behind_reverse_proxy {
+                    "reverse_proxy"
+                } else if srv.is_loopback_listen() {
                     "local_listen"
                 } else {
                     ""
@@ -10298,13 +11689,16 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
         #[cfg(not(target_os = "linux"))]
         let (firewall_required, firewall_open, firewall_dnat, firewall_skip_reason) =
             if firewall_skip_precheck {
-                let reason = if matches!(listen.trim(), "127.0.0.1" | "::1" | "[::1]" | "localhost")
-                {
+                let reason = if srv.behind_reverse_proxy {
+                    "reverse_proxy"
+                } else if srv.is_loopback_listen() {
                     "local_listen"
                 } else {
                     ""
                 };
                 (0, -1, String::new(), reason)
+            } else if srv.behind_reverse_proxy {
+                (0, -1, String::new(), "reverse_proxy")
             } else if !srv.open_firewall_port {
                 (0, -1, String::new(), "auto_open_disabled")
             } else {
@@ -10316,11 +11710,7 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
         } else if routing_mode == "rules" {
             i32::from(
                 runtime_exists == 1
-                    && sb_config
-                        .as_ref()
-                        .and_then(|c| c.pointer("/route/rules"))
-                        .and_then(Value::as_array)
-                        .is_some_and(|r| !r.is_empty()),
+                    && route_rules_slice(sb_config.as_ref()).is_some_and(|r| !r.is_empty()),
             )
         } else {
             let route_tag = if srv.protocol == "shadowtls" {
@@ -10336,7 +11726,8 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
 
         let public_host = srv.public_host.trim().to_string();
         let mut public_host_ips_vec = Vec::new();
-        let (mut resolved, mut public_ip, mut matches_wan) = (-1i32, -1i32, -1i32);
+        let (mut resolved, mut public_ip, mut matches_wan, mut public_host_local) =
+            (-1i32, -1i32, -1i32, 0i32);
         if srv.protocol != "json_inbound"
             && !(is_ts && public_host.is_empty())
             && !public_host.is_empty()
@@ -10364,10 +11755,21 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                         .iter()
                         .all(|ip| is_public_routable_ip(ip)),
                 );
-                if wan_public == 1 {
+                if public_ip == 0 {
+                    public_host_local = i32::from(evaluate_public_host_locality(
+                        &public_host_ips_vec,
+                        &router_owned_ips,
+                        &lan_ip,
+                        &lan_ipv6,
+                        &wan_ip,
+                        &wan_ipv6,
+                    ));
+                }
+                if wan_public == 1 || (public_ip == 1 && !external_ip.is_empty()) {
                     matches_wan = i32::from(public_host_ips_vec.iter().any(|ip| {
                         (!wan_ip.is_empty() && ip == &wan_ip)
                             || (!wan_ipv6.is_empty() && ip == &wan_ipv6)
+                            || (!external_ip.is_empty() && ip == &external_ip)
                     }));
                 }
             }
@@ -10382,6 +11784,9 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
             "listen": listen,
             "listen_port": listen_port,
             "public_host": public_host,
+            "public_port": srv.public_port,
+            "effective_public_port": srv.effective_public_port(),
+            "behind_reverse_proxy": i32::from(srv.behind_reverse_proxy),
             "public_host_ips": public_host_ips_vec.join(" "),
             "expected_type": expected_type,
             "required_proto": required_proto,
@@ -10402,6 +11807,7 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
             "public_host_resolved": resolved,
             "public_host_public": public_ip,
             "public_host_matches_wan": matches_wan,
+            "public_host_local": public_host_local,
         }));
     }
 
@@ -10410,6 +11816,9 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
         "enabled_count": enabled_count,
         "config_path": config_path,
         "wan_ip": wan_ip,
+        "lan_ip": lan_ip,
+        "external_ip": external_ip,
+        "ddns_domain": ddns_domain,
         "wan_ipv6": wan_ipv6,
         "wan_ipv6_public": wan_ipv6_public,
         "wan_public": wan_public,
@@ -10441,6 +11850,210 @@ fn is_public_routable_ip(ip_str: &str) -> bool {
             let seg0 = v6.segments()[0];
             !((seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80)
         }
+    }
+}
+
+#[cfg(feature = "server-inbounds")]
+fn evaluate_public_host_locality(
+    resolved_ips: &[String],
+    router_owned_ips: &[String],
+    lan_ip: &str,
+    lan_ipv6: &str,
+    wan_ip: &str,
+    wan_ipv6: &str,
+) -> bool {
+    !resolved_ips.is_empty()
+        && resolved_ips.iter().all(|ip| {
+            (!wan_ip.is_empty() && ip == wan_ip)
+                || (!lan_ip.is_empty() && ip == lan_ip)
+                || (!wan_ipv6.is_empty() && ip == wan_ipv6)
+                || (!lan_ipv6.is_empty() && ip == lan_ipv6)
+                || router_owned_ips.iter().any(|owned| owned == ip)
+        })
+}
+
+#[cfg_attr(not(all(target_os = "linux", not(test))), allow(dead_code))]
+fn parse_openwrt_ddns_domain_from_uci(raw: &str) -> String {
+    let mut in_service = false;
+    let mut enabled = false;
+    let mut lookup_host = String::new();
+    let mut domain = String::new();
+
+    let flush_section = |in_srv: bool, en: bool, lh: &str, dom: &str| -> Option<String> {
+        if !in_srv || !en {
+            return None;
+        }
+        let candidate = if !lh.is_empty() { lh } else { dom }.trim();
+        if candidate.is_empty()
+            || !candidate.contains('.')
+            || candidate.eq_ignore_ascii_case("yourhost.example.com")
+            || candidate.ends_with(".example.com")
+        {
+            return None;
+        }
+        Some(candidate.to_string())
+    };
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("config ") {
+            if let Some(found) = flush_section(in_service, enabled, &lookup_host, &domain) {
+                return found;
+            }
+            let kind = rest.split_whitespace().next().unwrap_or("");
+            in_service = kind == "service";
+            enabled = false;
+            lookup_host.clear();
+            domain.clear();
+            continue;
+        }
+        if !in_service {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("option ") {
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let key = parts.next().unwrap_or("").trim();
+            let val = parts
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('\'')
+                .trim_matches('"')
+                .trim();
+            match key {
+                "enabled" => enabled = val == "1" || val.eq_ignore_ascii_case("true"),
+                "lookup_host" => lookup_host = val.to_string(),
+                "domain" => domain = val.to_string(),
+                _ => {}
+            }
+        }
+    }
+    flush_section(in_service, enabled, &lookup_host, &domain).unwrap_or_default()
+}
+
+fn detect_openwrt_ddns_domain() -> String {
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        for p in ["/etc/config/ddns", "/opt/etc/config/ddns"] {
+            if let Ok(raw) = std::fs::read_to_string(p) {
+                let d = parse_openwrt_ddns_domain_from_uci(&raw);
+                if !d.is_empty() {
+                    return d;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+#[cfg_attr(not(all(target_os = "linux", not(test))), allow(dead_code))]
+fn parse_cloudflare_trace_ip(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        if let Some(ip) = line.trim().strip_prefix("ip=") {
+            let trimmed = ip.trim();
+            if is_public_routable_ip(trimmed) {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn detect_external_wan_ip_cached(wan_ip: &str) -> String {
+    let wan_trimmed = wan_ip.trim();
+    if !wan_trimmed.is_empty() && is_public_routable_ip(wan_trimmed) {
+        return wan_trimmed.to_string();
+    }
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let cache_path = crate::store::runtime_state_dir().join("external-wan-ip.json");
+        if let Ok(raw) = std::fs::read_to_string(&cache_path)
+            && let Ok(cached) = serde_json::from_str::<Value>(&raw)
+            && cached.get("wan_ip").and_then(Value::as_str) == Some(wan_trimmed)
+        {
+            let ts = cached.get("ts").and_then(Value::as_u64).unwrap_or(0);
+            let ext = cached
+                .get("external_ip")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let ttl = if ext.is_empty() { 60 } else { 300 };
+            if now.saturating_sub(ts) < ttl {
+                return ext.to_string();
+            }
+        }
+
+        let mut detected = String::new();
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+        {
+            detected = rt.block_on(async {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                for target in ["1.1.1.1:80", "1.0.0.1:80"] {
+                    let Ok(addr) = target.parse::<std::net::SocketAddr>() else {
+                        continue;
+                    };
+                    let Ok(Ok(mut stream)) = tokio::time::timeout(
+                        Duration::from_millis(1200),
+                        crate::net_stack::connect_tcp_bypass(addr),
+                    )
+                    .await
+                    else {
+                        continue;
+                    };
+                    let host = addr.ip();
+                    let req = format!(
+                        "GET /cdn-cgi/trace HTTP/1.1\r\nHost: {host}\r\nUser-Agent: tachyon\r\nConnection: close\r\n\r\n"
+                    );
+                    let io_res = tokio::time::timeout(Duration::from_millis(1200), async {
+                        stream.write_all(req.as_bytes()).await?;
+                        let mut buf = [0u8; 2048];
+                        let mut total = 0usize;
+                        while total < buf.len() {
+                            match stream.read(&mut buf[total..]).await {
+                                Ok(0) => break,
+                                Ok(n) => total += n,
+                                Err(_) => break,
+                            }
+                        }
+                        Ok::<String, std::io::Error>(
+                            String::from_utf8_lossy(&buf[..total]).into_owned(),
+                        )
+                    })
+                    .await;
+                    if let Ok(Ok(body)) = io_res
+                        && let Some(ip) = parse_cloudflare_trace_ip(&body)
+                    {
+                        return ip;
+                    }
+                }
+                String::new()
+            });
+        }
+
+        let _ = std::fs::create_dir_all(crate::store::runtime_state_dir());
+        let _ = std::fs::write(
+            &cache_path,
+            serde_json::to_string(&json!({
+                "wan_ip": wan_trimmed,
+                "external_ip": detected,
+                "ts": now,
+            }))
+            .unwrap_or_default(),
+        );
+        detected
+    }
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    {
+        String::new()
     }
 }
 
@@ -10833,7 +12446,7 @@ fn parse_conntrack_connections_text_with_infra(
         {
             continue;
         }
-        let is_infra_mark = (mark_val & 0x5c00_0000) != 0
+        let is_infra_mark = (mark_val & 0x7c00_0000) != 0
             || mark_val == 0x2022
             || (mark_val & 0x0008_0000) != 0
             || (mark_val & 0x00ff_0000) == 0x0030_0000;
@@ -10971,7 +12584,32 @@ pub(crate) async fn read_filtered_conntrack_for_state(
 
 use crate::store::url_encode_component;
 
+fn ui_prefs_file_path() -> PathBuf {
+    json_sections_path()
+        .parent()
+        .map(|p| p.join("ui-prefs.json"))
+        .unwrap_or_else(|| crate::platform::paths().data_dir.join("ui-prefs.json"))
+}
+
+fn read_ui_prefs_from_path(path: &Path) -> Option<Value> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val = serde_json::from_str::<Value>(&raw).ok()?;
+    val.is_object().then_some(val)
+}
+
+fn write_ui_prefs_to_path(path: &Path, val: &Value) {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = crypto_gen::write_json_if_changed(path, val);
+}
+
 fn read_uci_ui_prefs() -> Value {
+    if let Some(val) = read_ui_prefs_from_path(&ui_prefs_file_path()) {
+        return val;
+    }
     if let Ok(store) = json_sections_store().read()
         && let Some(raw) = store
             .get("settings")
@@ -10992,6 +12630,7 @@ fn write_uci_ui_prefs(patch: &Value) -> Value {
             cur_obj.insert(k.clone(), v.clone());
         }
     }
+    write_ui_prefs_to_path(&ui_prefs_file_path(), &current);
     let serialized = serde_json::to_string(&current).unwrap_or_else(|_| "{}".to_string());
     if let Ok(mut store) = json_sections_store().write() {
         let next_idx = next_section_index(&store);
@@ -11044,6 +12683,141 @@ fn extract_ai_doctor_query(rest: &[String]) -> Option<&str> {
         .find(|s| !s.is_empty() && !s.starts_with("--"))
 }
 
+#[cfg(feature = "ai-doctor")]
+const AI_DOCTOR_JOB_STALE_SECS: u64 = 360;
+
+#[cfg(feature = "ai-doctor")]
+#[derive(Default)]
+struct AiDoctorJobState {
+    job_id: String,
+    running: bool,
+    started_at: u64,
+    result: Option<Value>,
+}
+
+#[cfg(feature = "ai-doctor")]
+fn ai_doctor_job_state() -> &'static std::sync::Mutex<AiDoctorJobState> {
+    static AI_DOCTOR_JOB: std::sync::OnceLock<std::sync::Mutex<AiDoctorJobState>> =
+        std::sync::OnceLock::new();
+    AI_DOCTOR_JOB.get_or_init(|| std::sync::Mutex::new(AiDoctorJobState::default()))
+}
+
+#[cfg(feature = "ai-doctor")]
+fn next_ai_doctor_job_id() -> String {
+    static SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("rust-ai-doc-{}-{seq}", crate::store::unix_now_u64())
+}
+
+#[cfg(feature = "ai-doctor")]
+async fn compute_ubus_ai_doctor_payload(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    query: Option<&str>,
+    job_id: &str,
+) -> Value {
+    let cache_path_buf = crate::store::runtime_state_dir()
+        .join("ui-state")
+        .join("ai-doctor-last.json");
+    let cache_path = cache_path_buf.as_path();
+
+    let (ai_res, doc) = Box::pin(crate::ai_doctor::run_ai_doctor_v4_with_report(
+        state, core, query, None,
+    ))
+    .await;
+    let score = ((doc.checks_passed * 100) / doc.checks_total.max(1)) as u32;
+
+    let wan_status = map_pipeline_node_status(&doc, "wan");
+    let dns_status = map_pipeline_node_status(&doc, "dns_fakeip");
+    let out_status = map_pipeline_node_status(&doc, "outbounds");
+    let core_status = [
+        "core_process",
+        "config_sync",
+        "nftables",
+        "resources",
+        "binary",
+        "clock",
+    ]
+    .iter()
+    .map(|id| map_pipeline_node_status(&doc, id))
+    .max_by_key(|st| status_severity_rank(st))
+    .unwrap_or("OK");
+
+    let nodes = json!([
+        { "name": "WAN", "status": wan_status },
+        { "name": "DNS", "status": dns_status },
+        { "name": "Core", "status": core_status },
+        { "name": "Outbound", "status": out_status },
+    ]);
+
+    let mut quick_fixes: Vec<String> = Vec::new();
+    if let Some(plan) = ai_res.get("remediation_plan").and_then(Value::as_array) {
+        for item in plan {
+            if item.get("advisory_only").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if let Some(fix_id) = item
+                .get("fix_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !quick_fixes.iter().any(|existing| existing == fix_id)
+            {
+                quick_fixes.push(fix_id.to_string());
+            }
+        }
+    }
+    if quick_fixes.is_empty() {
+        for f in &doc.findings {
+            if f.suppressed_by.is_none() {
+                let fix_id = f.quick_fix_id.trim();
+                if !fix_id.is_empty() && !quick_fixes.iter().any(|existing| existing == fix_id) {
+                    quick_fixes.push(fix_id.to_string());
+                }
+            }
+        }
+    }
+
+    let report = ai_res
+        .get("analysis")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&doc.summary);
+
+    let payload = json!({
+        "success": true,
+        "async": false,
+        "running": false,
+        "completed": true,
+        "status": "completed",
+        "job_id": job_id,
+        "score": score,
+        "report": report,
+        "quick_fixes": quick_fixes,
+        "nodes": nodes,
+        "mode": ai_res.get("mode").cloned().unwrap_or(Value::Null),
+        "provider": ai_res.get("provider").cloned().unwrap_or(Value::Null),
+        "model": ai_res.get("model").cloned().unwrap_or(Value::Null),
+        "root_cause": ai_res.get("root_cause").cloned().unwrap_or(Value::Null),
+        "confidence": ai_res.get("confidence").cloned().unwrap_or(Value::Null),
+        "tool_trace": ai_res.get("tool_trace").cloned().unwrap_or_else(|| json!([])),
+        "rag_docs": ai_res.get("rag_docs").cloned().unwrap_or_else(|| json!([])),
+        "remediation_plan": ai_res.get("remediation_plan").cloned().unwrap_or_else(|| json!([])),
+        "similar_incidents": ai_res.get("similar_incidents").cloned().unwrap_or_else(|| json!([])),
+        "pipeline_nodes": doc.pipeline_nodes,
+        "llm_error": ai_res.get("llm_error").cloned().unwrap_or(Value::Null),
+    });
+
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(raw) = serde_json::to_string(&payload) {
+        let _ = crypto_gen::write_file_if_changed(cache_path, raw.as_bytes());
+    }
+    payload
+}
+
 async fn build_ubus_ai_doctor_payload(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -11069,100 +12843,125 @@ async fn build_ubus_ai_doctor_payload(
             return cached;
         }
 
+        let is_status = rest.iter().any(|s| s.trim() == "--status");
+        let is_async = rest.iter().any(|s| s.trim() == "--async");
+        let now = crate::store::unix_now_u64();
+
+        if is_status {
+            let job_snapshot = {
+                let mut st = ai_doctor_job_state()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if st.running && now.saturating_sub(st.started_at) < AI_DOCTOR_JOB_STALE_SECS {
+                    Some(json!({
+                        "success": true,
+                        "async": true,
+                        "running": true,
+                        "completed": false,
+                        "status": "running",
+                        "job_id": st.job_id,
+                    }))
+                } else {
+                    if st.running {
+                        st.running = false;
+                    }
+                    st.result.clone()
+                }
+            };
+            if let Some(val) = job_snapshot {
+                return val;
+            }
+            if let Ok(raw) = tokio::fs::read_to_string(cache_path).await
+                && let Ok(cached) = serde_json::from_str::<Value>(&raw)
+                && cached.is_object()
+            {
+                return cached;
+            }
+            return json!({
+                "success": false,
+                "async": true,
+                "running": false,
+                "completed": false,
+                "status": "idle",
+                "error": "Нет активной или завершённой задачи AI Doctor",
+            });
+        }
+
         let query = extract_ai_doctor_query(rest);
 
-        let ai_res = Box::pin(crate::ai_doctor::run_ai_doctor_v4(state, core, query)).await;
-        let doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
-        let score = ((doc.checks_passed * 100) / doc.checks_total.max(1)) as u32;
-
-        let wan_status = map_pipeline_node_status(&doc, "wan");
-        let dns_status = map_pipeline_node_status(&doc, "dns_fakeip");
-        let out_status = map_pipeline_node_status(&doc, "outbounds");
-        let core_status = [
-            "core_process",
-            "config_sync",
-            "nftables",
-            "resources",
-            "binary",
-            "clock",
-        ]
-        .iter()
-        .map(|id| map_pipeline_node_status(&doc, id))
-        .max_by_key(|st| status_severity_rank(st))
-        .unwrap_or("OK");
-
-        let nodes = json!([
-            { "name": "WAN", "status": wan_status },
-            { "name": "DNS", "status": dns_status },
-            { "name": "Core", "status": core_status },
-            { "name": "Outbound", "status": out_status },
-        ]);
-
-        let mut quick_fixes: Vec<String> = Vec::new();
-        if let Some(plan) = ai_res.get("remediation_plan").and_then(Value::as_array) {
-            for item in plan {
-                if item.get("advisory_only").and_then(Value::as_bool) == Some(true) {
-                    continue;
+        if is_async {
+            let new_job_id = {
+                let mut st = ai_doctor_job_state()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if st.running && now.saturating_sub(st.started_at) < AI_DOCTOR_JOB_STALE_SECS {
+                    return json!({
+                        "success": true,
+                        "async": true,
+                        "running": true,
+                        "completed": false,
+                        "status": "running",
+                        "job_id": st.job_id,
+                    });
                 }
-                if let Some(fix_id) = item
-                    .get("fix_id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    && !quick_fixes.iter().any(|existing| existing == fix_id)
-                {
-                    quick_fixes.push(fix_id.to_string());
+                let job_id = next_ai_doctor_job_id();
+                st.job_id = job_id.clone();
+                st.running = true;
+                st.started_at = now;
+                st.result = None;
+                job_id
+            };
+
+            let state_bg = Arc::clone(state);
+            let core_bg = Arc::clone(core);
+            let query_bg = query.map(str::to_string);
+            let job_id_bg = new_job_id.clone();
+            tokio::spawn(async move {
+                let payload = Box::pin(compute_ubus_ai_doctor_payload(
+                    &state_bg,
+                    &core_bg,
+                    query_bg.as_deref(),
+                    &job_id_bg,
+                ))
+                .await;
+                let mut st = ai_doctor_job_state()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if st.job_id == job_id_bg {
+                    st.running = false;
+                    st.result = Some(payload);
                 }
+            });
+
+            return json!({
+                "success": true,
+                "async": true,
+                "running": true,
+                "completed": false,
+                "status": "running",
+                "job_id": new_job_id,
+            });
+        }
+
+        let job_id = next_ai_doctor_job_id();
+        {
+            let mut st = ai_doctor_job_state()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.job_id = job_id.clone();
+            st.running = true;
+            st.started_at = now;
+            st.result = None;
+        }
+        let payload = Box::pin(compute_ubus_ai_doctor_payload(state, core, query, &job_id)).await;
+        {
+            let mut st = ai_doctor_job_state()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if st.job_id == job_id {
+                st.running = false;
+                st.result = Some(payload.clone());
             }
-        }
-        if quick_fixes.is_empty() {
-            for f in &doc.findings {
-                if f.suppressed_by.is_none() {
-                    let fix_id = f.quick_fix_id.trim();
-                    if !fix_id.is_empty() && !quick_fixes.iter().any(|existing| existing == fix_id)
-                    {
-                        quick_fixes.push(fix_id.to_string());
-                    }
-                }
-            }
-        }
-
-        let report = ai_res
-            .get("analysis")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&doc.summary);
-
-        let payload = json!({
-            "success": true,
-            "async": false,
-            "running": false,
-            "completed": true,
-            "status": "completed",
-            "job_id": "rust-ai-doc-1",
-            "score": score,
-            "report": report,
-            "quick_fixes": quick_fixes,
-            "nodes": nodes,
-            "mode": ai_res.get("mode").cloned().unwrap_or(Value::Null),
-            "provider": ai_res.get("provider").cloned().unwrap_or(Value::Null),
-            "model": ai_res.get("model").cloned().unwrap_or(Value::Null),
-            "root_cause": ai_res.get("root_cause").cloned().unwrap_or(Value::Null),
-            "confidence": ai_res.get("confidence").cloned().unwrap_or(Value::Null),
-            "tool_trace": ai_res.get("tool_trace").cloned().unwrap_or_else(|| json!([])),
-            "rag_docs": ai_res.get("rag_docs").cloned().unwrap_or_else(|| json!([])),
-            "remediation_plan": ai_res.get("remediation_plan").cloned().unwrap_or_else(|| json!([])),
-            "similar_incidents": ai_res.get("similar_incidents").cloned().unwrap_or_else(|| json!([])),
-            "pipeline_nodes": doc.pipeline_nodes,
-            "llm_error": ai_res.get("llm_error").cloned().unwrap_or(Value::Null),
-        });
-
-        if let Some(parent) = cache_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(raw) = serde_json::to_string(&payload) {
-            let _ = crypto_gen::write_file_if_changed(cache_path, raw.as_bytes());
         }
         payload
     }
@@ -11290,7 +13089,7 @@ fn execute_cli_part_routes_state_boxed<'a>(
     ))
 }
 
-fn read_log_tail(path: &Path, max_bytes: u64) -> String {
+pub(crate) fn read_log_tail(path: &Path, max_bytes: u64) -> String {
     use std::io::{Read as _, Seek as _, SeekFrom};
 
     let Ok(meta) = std::fs::metadata(path) else {
@@ -11320,7 +13119,7 @@ fn read_log_tail(path: &Path, max_bytes: u64) -> String {
     text
 }
 
-fn core_log_file_path(state: &Arc<AppState>) -> PathBuf {
+pub(crate) fn core_log_file_path(state: &Arc<AppState>) -> PathBuf {
     if cfg!(all(target_os = "linux", not(test))) {
         PathBuf::from("/tmp/tachyon-core/tachyon-core.log")
     } else {
@@ -11332,7 +13131,7 @@ fn core_log_file_path(state: &Arc<AppState>) -> PathBuf {
     }
 }
 
-fn panel_log_file_path() -> PathBuf {
+pub(crate) fn panel_log_file_path() -> PathBuf {
     crate::store::runtime_state_dir().join("daemon.log")
 }
 
@@ -11406,7 +13205,7 @@ fn build_ui_logs_text(
 
 /// `logread` is part of the router image but is absent on dev hosts; call it
 /// through a short timeout so a hung syslog never blocks the UI.
-async fn read_syslog_tachyon_lines() -> String {
+pub(crate) async fn read_syslog_tachyon_lines() -> String {
     let bin = if Path::new("/sbin/logread").exists() {
         "/sbin/logread"
     } else if Path::new("/usr/sbin/logread").exists() {
@@ -11579,6 +13378,42 @@ async fn execute_cli_part_early(
                 "dont_touch_dhcp": i32::from(d.settings.dont_touch_dhcp || (is_entware && normalize_entware_dns_mode(&d.settings.entware_dns_mode) == "manual")),
                 "probe": dns_probe,
             });
+            #[cfg(feature = "monitoring-full")]
+            {
+                let local_dns_addr = diagnostics::local_dns_probe_addr_for(
+                    crate::platform::detect_platform(),
+                    &d.settings,
+                );
+                let dns_path_report = crate::dns_doctor::run_dns_path_audit(
+                    local_dns_addr,
+                    &d.settings,
+                    live.core_running,
+                    live.wan_healthy,
+                    live.dns_upstream_errors,
+                    false,
+                )
+                .await;
+                let local_cls = dns_path_report
+                    .local_probe
+                    .as_ref()
+                    .map(|p| p.classification.clone())
+                    .unwrap_or_else(|| "unknown".to_string());
+                let tcp_fb_ok = dns_path_report
+                    .local_probe
+                    .as_ref()
+                    .and_then(|p| p.tcp_fallback_ok);
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("dns_path_classification".into(), json!(local_cls));
+                    obj.insert("dns_path_verdict".into(), json!(dns_path_report.verdict));
+                    obj.insert(
+                        "fakeip_collision".into(),
+                        json!(dns_path_report.fakeip_cidr_collision),
+                    );
+                    if let Some(fb) = tcp_fb_ok {
+                        obj.insert("dns_path_tcp_fallback_ok".into(), json!(fb));
+                    }
+                }
+            }
             if let Some(obj) = payload.as_object_mut() {
                 if let Some(lbl) = dns_router_label {
                     obj.insert("dns_router_label".into(), json!(lbl));
@@ -11619,7 +13454,11 @@ async fn execute_cli_part_early(
                 crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
             let nft_installed =
                 Path::new("/usr/sbin/nft").exists() || Path::new("/sbin/nft").exists();
-            if d.settings.proxy_mode == "tun" || d.settings.proxy_mode == "socks" {
+            if d.settings.proxy_mode == "tun"
+                || d.settings.proxy_mode == "socks"
+                || (d.settings.proxy_mode == "ebpf"
+                    && net_stack::effective_proxy_mode_for_runtime(d) == "ebpf")
+            {
                 json!({
                     "not_applicable": 1,
                     "installed": if use_iptables { true } else { nft_installed || table_active },
@@ -11640,6 +13479,10 @@ async fn execute_cli_part_early(
                     rules_mangle_output_exist || (!output_has_marking && rules_mangle_exist);
                 let rules_proxy_exist = table_active && ipt.has_proxy && ipt.proxy_rules_count > 0;
                 let rules_proxy_counters = rules_proxy_exist;
+                let mut preview = Box::new((*d).clone());
+                if preview.settings.selected_policies() {
+                    preview.settings.keenetic_scope = crate::keenetic_policy::current().await;
+                }
                 json!({
                     "installed": table_active || ipt.has_mangle,
                     "table_present": table_active,
@@ -11658,7 +13501,7 @@ async fn execute_cli_part_early(
                     "proxy_rules_count": ipt.proxy_rules_count,
                     "proxy_packets": ipt.proxy_packets,
                     "rules_other_mark_exist": 0,
-                    "rules": crate::net_stack_iptables::compile_iptables_preview(d),
+                    "rules": crate::net_stack_iptables::compile_iptables_preview(&preview),
                 })
             } else {
                 let mut summary = NftTableSummary::default();
@@ -11787,13 +13630,18 @@ async fn execute_cli_part_early(
         "get_tailscale_peers" | "get_tailscale_status" => {
             let ts = Box::pin(core.get_tailscale_status()).await;
             let enabled = net_stack::is_tailscale_enabled(d);
+            let normalized = normalize_tailscale_peers_payload(&ts, enabled);
             json!({
                 "success": true,
                 "enabled": enabled,
                 "native": net_stack::native_tailscale_enabled(d),
                 "running": live.core_running && enabled,
+                "configured": normalized["configured"],
+                "backend_state": normalized["backend_state"],
+                "endpoint_tag": normalized["endpoint_tag"],
+                "self": normalized["self"],
+                "peers": normalized["peers"],
                 "status": ts,
-                "peers": ts.get("peers").cloned().unwrap_or_else(|| json!([])),
             })
         }
         "get_engine_info" | "engine_info" => json!({
@@ -12156,7 +14004,12 @@ fn load_and_parse_import_store(src_path: &Path, state_path: &Path) -> ImportPars
     let raw = std::fs::read_to_string(src_path)
         .map_err(|e| format!("Не удалось прочитать {}: {e}", src_path.display()))?;
     let (candidate_val, normalized_aliases) = crate::store::parse_store_from_str_tolerant(&raw)
-        .map_err(|e| format!("Невалидный JSON хранилища {}: {e:#}", src_path.display()))?;
+        .map_err(|e| {
+            format!(
+                "Невалидный YAML/JSON конфигурации {}: {e:#}",
+                src_path.display()
+            )
+        })?;
     let mut candidate = Box::new(candidate_val);
     let _ = crate::store::normalize_loaded_store_data(&mut candidate, &raw, state_path);
     let counts = (
@@ -12236,6 +14089,18 @@ async fn handle_config_import(
 }
 
 async fn handle_reload_with_disk_sync(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
+    handle_core_lifecycle_with_disk_sync(state, core, false).await
+}
+
+async fn handle_restart_with_disk_sync(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
+    handle_core_lifecycle_with_disk_sync(state, core, true).await
+}
+
+async fn handle_core_lifecycle_with_disk_sync(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    cold_restart: bool,
+) -> Value {
     let mut reloaded_from_disk = false;
     if state.is_disk_modified_externally() {
         if let Err(e) = state.reload_from_disk().await {
@@ -12250,16 +14115,28 @@ async fn handle_reload_with_disk_sync(state: &Arc<AppState>, core: &Arc<CoreMana
         let d_now = state.data.read().await;
         sync_from_store_to_json_and_cache(&d_now);
     }
-    match Box::pin(core.apply_or_reload()).await {
+    let res = if cold_restart {
+        Box::pin(core.restart()).await
+    } else {
+        Box::pin(core.apply_or_reload()).await
+    };
+    match res {
         Ok(()) => {
             {
                 let d_now = state.data.read().await;
                 sync_from_store_to_json_and_cache(&d_now);
             }
+            let daemon_restart_scheduled =
+                if cold_restart && crate::updater::is_self_binary_replaced_on_disk() {
+                    crate::updater::schedule_tachyon_service_restart().is_ok()
+                } else {
+                    false
+                };
             let live = state.live.read().await;
             json!({
                 "success": true,
                 "reloaded_from_disk": reloaded_from_disk,
+                "daemon_restart_scheduled": daemon_restart_scheduled,
                 "config_drift": live.config_drift,
                 "desired_config_digest": live.desired_config_digest,
                 "applied_config_digest": live.applied_config_digest,
@@ -12269,13 +14146,21 @@ async fn handle_reload_with_disk_sync(state: &Arc<AppState>, core: &Arc<CoreMana
     }
 }
 
+struct StoreValidationResult {
+    errors: Vec<String>,
+    warnings: Vec<String>,
+    #[cfg(feature = "monitoring-full")]
+    route_warnings: Vec<crate::route_guard::RouteGuardFinding>,
+    compiled: Option<Value>,
+}
+
 #[inline(never)]
-fn validate_and_compile_store_sync(
-    d: &crate::store::RouterStoreData,
-) -> (Vec<String>, Vec<String>, Option<Value>) {
+fn validate_and_compile_store_sync(d: &crate::store::RouterStoreData) -> StoreValidationResult {
     let plan = transaction::analyze_config_plan(d);
     let mut errors = plan.errors;
     let warnings = plan.warnings;
+    #[cfg(feature = "monitoring-full")]
+    let route_warnings = plan.route_warnings;
     for cond in &d.conditions {
         let raw_tw = cond.time_window.trim();
         if !raw_tw.is_empty()
@@ -12294,10 +14179,128 @@ fn validate_and_compile_store_sync(
             None
         }
     };
-    (errors, warnings, compiled)
+    StoreValidationResult {
+        errors,
+        warnings,
+        #[cfg(feature = "monitoring-full")]
+        route_warnings,
+        compiled,
+    }
 }
 
 /// Balancer outbounds actually materialized in the compiled core config
+fn normalize_tailscale_peer_obj(raw: &Value, endpoint_tag: Option<&str>) -> Value {
+    let name = raw
+        .get("name")
+        .or_else(|| raw.get("host_name"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let dns_name = raw
+        .get("dns_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let ips: Vec<Value> = raw
+        .get("ips")
+        .or_else(|| raw.get("tailscale_ips"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let online = raw.get("online").and_then(Value::as_bool).unwrap_or(false);
+    let mut obj = Map::new();
+    obj.insert("name".into(), json!(name));
+    obj.insert("dns_name".into(), json!(dns_name));
+    obj.insert("ips".into(), Value::Array(ips));
+    obj.insert("online".into(), json!(online));
+    if let Some(active) = raw.get("active").and_then(Value::as_bool) {
+        obj.insert("active".into(), json!(active));
+        obj.insert("direct".into(), json!(active));
+    } else if let Some(direct) = raw.get("direct").and_then(Value::as_bool) {
+        obj.insert("active".into(), json!(direct));
+        obj.insert("direct".into(), json!(direct));
+    }
+    if let Some(derp) = raw
+        .get("derp")
+        .or_else(|| raw.get("relay"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("derp".into(), json!(derp));
+    }
+    if let Some(cur_addr) = raw
+        .get("cur_addr")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("cur_addr".into(), json!(cur_addr));
+    }
+    if let Some(ep_tag) = endpoint_tag.filter(|s| !s.is_empty()) {
+        obj.insert("endpoint_tag".into(), json!(ep_tag));
+    }
+    if let Some(rx) = raw.get("rx_bytes").and_then(Value::as_u64) {
+        obj.insert("rx_bytes".into(), json!(rx));
+    }
+    if let Some(tx) = raw.get("tx_bytes").and_then(Value::as_u64) {
+        obj.insert("tx_bytes".into(), json!(tx));
+    }
+    Value::Object(obj)
+}
+
+fn normalize_tailscale_peers_payload(ts: &Value, enabled: bool) -> Value {
+    let endpoints = ts.get("endpoints").and_then(Value::as_array);
+    let first_ep = endpoints.and_then(|arr| arr.first());
+    let ep_tag = first_ep
+        .and_then(|e| e.get("tag").and_then(Value::as_str))
+        .or_else(|| ts.get("tag").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    let backend_state = first_ep
+        .and_then(|e| {
+            e.get("backend_state")
+                .or_else(|| e.get("state"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            ts.get("backend_state")
+                .or_else(|| ts.get("state"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or(if enabled { "Starting" } else { "Stopped" })
+        .to_string();
+    let self_node = first_ep
+        .and_then(|e| e.get("self"))
+        .or_else(|| ts.get("self"))
+        .filter(|v| v.is_object())
+        .map(|v| normalize_tailscale_peer_obj(v, Some(&ep_tag)))
+        .unwrap_or(Value::Null);
+
+    let mut peers = Vec::new();
+    if let Some(eps) = endpoints {
+        for ep in eps {
+            let tag = ep.get("tag").and_then(Value::as_str);
+            if let Some(arr) = ep.get("peers").and_then(Value::as_array) {
+                for p in arr {
+                    peers.push(normalize_tailscale_peer_obj(p, tag));
+                }
+            }
+        }
+    } else if let Some(arr) = ts.get("peers").and_then(Value::as_array) {
+        for p in arr {
+            peers.push(normalize_tailscale_peer_obj(p, Some(&ep_tag)));
+        }
+    }
+
+    let configured = enabled || !ep_tag.is_empty() || !peers.is_empty() || !self_node.is_null();
+    json!({
+        "configured": configured,
+        "backend_state": backend_state,
+        "endpoint_tag": ep_tag,
+        "self": self_node,
+        "peers": peers,
+    })
+}
+
 /// (`bal-*` tags). Store-level balancer entries may be enabled while no
 /// section references them, so the store count diverges from the config.
 fn count_generated_balancer_outbounds(cfg: &Value) -> usize {
@@ -12317,26 +14320,41 @@ fn count_generated_balancer_outbounds(cfg: &Value) -> usize {
 
 async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let d = Box::new(state.data.read().await.clone());
+    let policy_error = if d.settings.selected_policies() {
+        crate::keenetic_policy::preflight(&d).await.err()
+    } else {
+        None
+    };
     let (sections_len, outbounds_len, conditions_len) = (
         d.sections.len(),
         d.outbound_sources.len(),
         d.conditions.len(),
     );
-    let (mut errors, mut warnings, compiled) =
-        tokio::task::spawn_blocking(move || validate_and_compile_store_sync(&d))
-            .await
-            .unwrap_or_else(|e| {
-                (
-                    vec![format!("config_validate task join error: {e}")],
-                    Vec::new(),
-                    None,
-                )
-            });
+    let validation = tokio::task::spawn_blocking(move || validate_and_compile_store_sync(&d))
+        .await
+        .unwrap_or_else(|e| StoreValidationResult {
+            errors: vec![format!("config_validate task join error: {e}")],
+            warnings: Vec::new(),
+            #[cfg(feature = "monitoring-full")]
+            route_warnings: Vec::new(),
+            compiled: None,
+        });
+    let mut errors = validation.errors;
+    if let Some(err) = policy_error {
+        let message = err.to_string();
+        if !errors.contains(&message) {
+            errors.push(message);
+        }
+    }
+    let mut warnings = validation.warnings;
+    #[cfg(feature = "monitoring-full")]
+    let route_warnings = validation.route_warnings;
 
-    let balancers_len = compiled
+    let balancers_len = validation
+        .compiled
         .as_ref()
         .map_or(0, count_generated_balancer_outbounds);
-    if let Some(cfg) = compiled {
+    if let Some(cfg) = validation.compiled {
         let bin_path = core.resolve_bin_path().await;
         if cfg!(target_os = "linux") && !bin_path.is_empty() && Path::new(&bin_path).exists() {
             if let Err(err) = Box::pin(CoreManager::run_core_check_on_value(&bin_path, &cfg)).await
@@ -12350,7 +14368,7 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
         }
     }
 
-    json!({
+    let payload = json!({
         "success": errors.is_empty(),
         "valid": errors.is_empty(),
         "errors": errors,
@@ -12359,7 +14377,16 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
         "outbounds": outbounds_len,
         "conditions": conditions_len,
         "balancers": balancers_len,
-    })
+    });
+    #[cfg(feature = "monitoring-full")]
+    let payload = {
+        let mut p = payload;
+        if let Some(obj) = p.as_object_mut() {
+            obj.insert("route_warnings".to_string(), json!(route_warnings));
+        }
+        p
+    };
+    payload
 }
 
 async fn handle_engine_status(state: &Arc<AppState>) -> Value {
@@ -12549,6 +14576,49 @@ async fn execute_cli_part_components(
                     .await;
                 }
                 job_payload
+            } else if act == "set_update_channel"
+                && let Some(raw_ch) = variant
+            {
+                let channel = crate::updater::normalize_update_channel(raw_ch);
+                {
+                    let mut d = state.data.write().await;
+                    d.settings.component_update_channel = channel.to_string();
+                }
+                let _ = state.save().await;
+                if let Ok(mut store) = json_sections_store().write() {
+                    if let Some(sec) = store.get_mut("settings").and_then(Value::as_object_mut) {
+                        sec.insert("component_update_channel".to_string(), json!(channel));
+                    }
+                    persist_json_sections(&store);
+                }
+                crate::updater::invalidate_all_update_caches();
+                let job_id = format!("rust-channel-{channel}");
+                let job_payload = json!({
+                    "success": true,
+                    "job_id": job_id,
+                    "status": "completed",
+                    "phase": "completed",
+                    "running": false,
+                    "completed": true,
+                    "component": comp,
+                    "action": act,
+                    "update_channel": channel,
+                    "changed": true,
+                    "exit_code": 0,
+                    "message": match channel {
+                        "beta" => "Канал обновлений: Beta и RC",
+                        "stable" => "Канал обновлений: только стабильные",
+                        _ => "Канал обновлений: Авто",
+                    }
+                });
+                let action_dir = crate::store::runtime_state_dir().join("component-actions");
+                if std::fs::create_dir_all(&action_dir).is_ok() {
+                    let _ = crypto_gen::write_json_if_changed(
+                        action_dir.join(format!("{job_id}.json")),
+                        &job_payload,
+                    );
+                }
+                job_payload
             } else if method != "component_action"
                 || matches!(
                     act,
@@ -12611,6 +14681,26 @@ async fn execute_cli_part_components(
                     "exit_code": 0,
                     "message": if lang == "en" { "Interface language updated" } else { "Язык интерфейса обновлён" }
                 })
+            } else if let Some(raw_ch) = raw_job.strip_prefix("rust-channel-") {
+                let channel = crate::updater::normalize_update_channel(raw_ch);
+                json!({
+                    "success": true,
+                    "job_id": raw_job,
+                    "component": "tachyon",
+                    "action": "set_update_channel",
+                    "update_channel": channel,
+                    "status": "completed",
+                    "phase": "completed",
+                    "running": false,
+                    "completed": true,
+                    "changed": true,
+                    "exit_code": 0,
+                    "message": match channel {
+                        "beta" => "Канал обновлений: Beta и RC",
+                        "stable" => "Канал обновлений: только стабильные",
+                        _ => "Канал обновлений: Авто",
+                    }
+                })
             } else {
                 crate::updater::read_job_status(raw_job)
             }
@@ -12638,6 +14728,9 @@ async fn execute_cli_part_components(
             Box::pin(crate::updater::start_list_update_if_due_async(core)).await
         }
         "list_update_status" => crate::updater::read_list_update_status(),
+        "safe_update_status" => crate::updater::safe_update_status(state).await,
+        "safe_update_confirm" => crate::updater::safe_update_confirm(state).await,
+        "safe_update_rollback" => Box::pin(crate::updater::safe_update_rollback(state, core)).await,
         "subscription_update" => {
             let target = rest.first().map(String::as_str).unwrap_or("");
             let selector = rest.get(1).map(String::as_str).unwrap_or("");
@@ -12828,7 +14921,23 @@ async fn execute_cli_part_components(
             Ok(()) => json!({ "success": true }),
             Err(e) => json!({ "success": false, "error": format!("{e:#}") }),
         },
-        "restart" | "reload" => Box::pin(handle_reload_with_disk_sync(state, core)).await,
+        "restart" => Box::pin(handle_restart_with_disk_sync(state, core)).await,
+        "reload" => {
+            let mut out = Box::pin(handle_reload_with_disk_sync(state, core)).await;
+            let reason = rest.first().map(String::as_str).unwrap_or("").trim();
+            let reason_lc = reason.to_ascii_lowercase();
+            if out.get("success").and_then(Value::as_bool) == Some(true)
+                && (reason_lc.contains("wan")
+                    || reason_lc.contains("ifup")
+                    || reason_lc.contains("uplink"))
+            {
+                let uplink_res = Box::pin(core.reconcile_uplink_routes(reason)).await;
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("uplink_reconcile".to_string(), uplink_res);
+                }
+            }
+            out
+        }
         "enable" | "disable" => {
             let init_script = &crate::platform::paths().init_script;
             if cfg!(target_os = "linux") && !crate::platform::is_entware() && init_script.is_file()
@@ -12927,7 +15036,21 @@ async fn execute_cli_part_components(
                     }
                     let socks_proxy = (d.settings.proxy_mode == "socks" && route_type != "direct")
                         .then(|| "socks5h://127.0.0.1:1080".to_string());
-                    let res = probe_service_target(section, route_type, domain, socks_proxy).await;
+                    let fakeip_ranges =
+                        (d.settings.fakeip_enabled && socks_proxy.is_none()).then(|| {
+                            (
+                                d.settings.fakeip_inet4_range.clone(),
+                                d.settings.fakeip_inet6_range.clone(),
+                            )
+                        });
+                    let res = probe_service_target(
+                        section,
+                        route_type,
+                        domain,
+                        socks_proxy,
+                        fakeip_ranges,
+                    )
+                    .await;
                     Value::Array(vec![res])
                 }
                 "check-batch" | "run" => {
@@ -12939,6 +15062,12 @@ async fn execute_cli_part_components(
                         is_all,
                     );
                     let is_socks_mode = d.settings.proxy_mode == "socks";
+                    let fakeip_cfg = d.settings.fakeip_enabled.then(|| {
+                        (
+                            d.settings.fakeip_inet4_range.clone(),
+                            d.settings.fakeip_inet6_range.clone(),
+                        )
+                    });
                     let mut results = vec![Value::Null; targets.len()];
                     let mut set = tokio::task::JoinSet::new();
                     let mut next_idx = 0usize;
@@ -12964,8 +15093,17 @@ async fn execute_cli_part_components(
                                 .to_string();
                             let socks_proxy = (is_socks_mode && rt != "direct")
                                 .then(|| "socks5h://127.0.0.1:1080".to_string());
+                            let fakeip_ranges = if socks_proxy.is_none() {
+                                fakeip_cfg.clone()
+                            } else {
+                                None
+                            };
                             set.spawn(async move {
-                                (idx, probe_service_target(sec, rt, dom, socks_proxy).await)
+                                (
+                                    idx,
+                                    probe_service_target(sec, rt, dom, socks_proxy, fakeip_ranges)
+                                        .await,
+                                )
                             });
                         }
                         if let Some(Ok((idx, val))) = set.join_next().await
@@ -13095,6 +15233,222 @@ pub(crate) fn normalize_fuzzer_start_args<'a>(arg0: &'a str, arg1: &'a str) -> (
             if a1.is_empty() { "youtube_suite" } else { a1 },
         )
     }
+}
+
+fn extract_non_empty_string_list(val: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    let push_unique = |out: &mut Vec<String>, s: &str| {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    };
+    match val {
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    push_unique(&mut out, s);
+                }
+            }
+        }
+        Some(Value::String(s)) => {
+            for part in s.split([',', ';', '\n']) {
+                push_unique(&mut out, part);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn resolve_dns_benchmark_apply_recommendation(
+    cache_path: &Path,
+    dtype_arg: Option<&str>,
+    daddr_arg: Option<&str>,
+) -> Value {
+    let arg_rec = dtype_arg
+        .map(str::trim)
+        .filter(|s| s.starts_with('{'))
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter(Value::is_object);
+    let effective_dtype_arg = if arg_rec.is_some() { None } else { dtype_arg };
+
+    let cached_rec = std::fs::read_to_string(cache_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("recommendation").cloned());
+
+    let rec_str = |key: &str| -> Option<String> {
+        arg_rec
+            .as_ref()
+            .and_then(|r| r.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                cached_rec
+                    .as_ref()
+                    .and_then(|r| r.get(key))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+    };
+
+    let dtype = effective_dtype_arg
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| rec_str("dns_type"))
+        .unwrap_or_else(|| "doh".to_string());
+
+    let upstream_mode = rec_str("dns_upstream_mode").unwrap_or_else(|| "parallel".to_string());
+
+    let dns_servers = if let Some(addr) = daddr_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        vec![addr.to_string()]
+    } else {
+        let from_arg =
+            extract_non_empty_string_list(arg_rec.as_ref().and_then(|r| r.get("dns_server")));
+        let from_cache =
+            extract_non_empty_string_list(cached_rec.as_ref().and_then(|r| r.get("dns_server")));
+        if !from_arg.is_empty() {
+            from_arg
+        } else if !from_cache.is_empty() {
+            from_cache
+        } else {
+            vec![
+                "common.dot.dns.yandex.net/dns-query".to_string(),
+                "dns.quad9.net/dns-query".to_string(),
+            ]
+        }
+    };
+
+    let bootstrap_servers = {
+        let from_arg = extract_non_empty_string_list(
+            arg_rec.as_ref().and_then(|r| r.get("bootstrap_dns_server")),
+        );
+        let from_cache = extract_non_empty_string_list(
+            cached_rec
+                .as_ref()
+                .and_then(|r| r.get("bootstrap_dns_server")),
+        );
+        if !from_arg.is_empty() {
+            from_arg
+        } else if !from_cache.is_empty() {
+            from_cache
+        } else {
+            vec!["77.88.8.8".to_string(), "9.9.9.9".to_string()]
+        }
+    };
+
+    let fallback_servers = {
+        let from_arg = extract_non_empty_string_list(
+            arg_rec.as_ref().and_then(|r| r.get("dns_fallback_server")),
+        );
+        let from_cache = extract_non_empty_string_list(
+            cached_rec
+                .as_ref()
+                .and_then(|r| r.get("dns_fallback_server")),
+        );
+        if !from_arg.is_empty() {
+            from_arg
+        } else if !from_cache.is_empty() {
+            from_cache
+        } else {
+            bootstrap_servers.clone()
+        }
+    };
+
+    let reason = rec_str("reason").unwrap_or_else(|| {
+        "Отобраны резолверы с наименьшей измеренной задержкой отклика".to_string()
+    });
+
+    json!({
+        "dns_type": dtype,
+        "dns_upstream_mode": upstream_mode,
+        "dns_server": dns_servers,
+        "bootstrap_dns_server": bootstrap_servers,
+        "dns_fallback_server": fallback_servers,
+        "reason": reason
+    })
+}
+
+fn apply_dns_benchmark_recommendation_to_section(sec: &mut Map<String, Value>, rec: &Value) {
+    if let Some(dtype) = rec.get("dns_type").and_then(Value::as_str) {
+        sec.insert("dns_type".to_string(), json!(dtype));
+    }
+    if let Some(mode) = rec.get("dns_upstream_mode").and_then(Value::as_str) {
+        sec.insert("dns_upstream_mode".to_string(), json!(mode));
+    }
+    if let Some(servers) = rec.get("dns_server").filter(|v| v.is_array()) {
+        sec.insert("dns_server".to_string(), servers.clone());
+    }
+    if let Some(boot) = rec.get("bootstrap_dns_server").filter(|v| v.is_array()) {
+        sec.insert("bootstrap_dns_server".to_string(), boot.clone());
+    }
+    if let Some(fb) = rec.get("dns_fallback_server").filter(|v| v.is_array()) {
+        sec.insert("dns_fallback_server".to_string(), fb.clone());
+    }
+    // Clear legacy single-value fallback so GlobalSettings::default() ("1.0.0.1")
+    // does not leak into compiled dns-fallback servers.
+    sec.insert("fallback_dns_server".to_string(), json!(""));
+}
+
+fn apply_dns_benchmark_recommendation_to_settings(
+    settings: &mut crate::store::GlobalSettings,
+    rec: &Value,
+) {
+    if let Some(dtype) = rec.get("dns_type").and_then(Value::as_str) {
+        let trimmed = dtype.trim();
+        if !trimmed.is_empty() {
+            settings.dns_type = trimmed.to_string();
+        }
+    }
+    if let Some(mode) = rec.get("dns_upstream_mode").and_then(Value::as_str) {
+        let trimmed = mode.trim();
+        if !trimmed.is_empty() {
+            settings.dns_upstream_mode = trimmed.to_string();
+        }
+    }
+    if let Some(servers) = rec.get("dns_server").and_then(Value::as_array) {
+        let list: Vec<String> = servers
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !list.is_empty() {
+            settings.dns_servers = list;
+        }
+    }
+    if let Some(boot) = rec.get("bootstrap_dns_server").and_then(Value::as_array) {
+        let list: Vec<String> = boot
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !list.is_empty() {
+            settings.bootstrap_dns_servers = list;
+        }
+    }
+    if let Some(fb) = rec.get("dns_fallback_server").and_then(Value::as_array) {
+        let list: Vec<String> = fb
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !list.is_empty() {
+            settings.dns_fallback_servers = list;
+        }
+    }
+    settings.fallback_dns_server.clear();
 }
 
 async fn execute_cli_part_dns_fuzzer(
@@ -13512,17 +15866,18 @@ async fn execute_cli_part_dns_fuzzer(
                 }
                 let rec_doh = if fastest_doh.is_empty() {
                     vec![
-                        "cloudflare-dns.com/dns-query".to_string(),
-                        "dns.google/dns-query".to_string(),
+                        "common.dot.dns.yandex.net/dns-query".to_string(),
+                        "dns.quad9.net/dns-query".to_string(),
                     ]
                 } else {
                     fastest_doh
                 };
                 let rec_udp = if fastest_udp.is_empty() {
-                    vec!["1.1.1.1".to_string(), "8.8.8.8".to_string()]
+                    vec!["77.88.8.8".to_string(), "9.9.9.9".to_string()]
                 } else {
                     fastest_udp
                 };
+                let rec_fallback = rec_udp.clone();
                 let resp = json!({
                     "success": true,
                     "message": "Бенчмарк DNS выполнен",
@@ -13541,7 +15896,7 @@ async fn execute_cli_part_dns_fuzzer(
                         "dns_upstream_mode": "parallel",
                         "dns_server": rec_doh,
                         "bootstrap_dns_server": rec_udp,
-                        "dns_fallback_server": ["77.88.8.8", "9.9.9.9"],
+                        "dns_fallback_server": rec_fallback,
                         "reason": "Отобраны резолверы с наименьшей измеренной задержкой отклика"
                     }
                 });
@@ -13757,45 +16112,60 @@ async fn execute_cli_part_dns_fuzzer(
             "stopped": true
         }),
         "dns_benchmark_apply" => {
-            let dtype = rest.first().map(String::as_str).unwrap_or("doh");
-            let daddr = rest
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or("cloudflare-dns.com/dns-query");
-            let rec = json!({
-                "dns_type": dtype,
-                "dns_upstream_mode": "parallel",
-                "dns_server": [daddr, "dns.google/dns-query"],
-                "bootstrap_dns_server": ["1.1.1.1", "8.8.8.8"],
-                "dns_fallback_server": ["77.88.8.8", "9.9.9.9"],
-                "reason": "Минимальная задержка отклика и 0% потерь пакетов при прямой проверке с роутера"
-            });
+            let cache_path = crate::store::runtime_state_dir().join("dns-benchmark-cache.json");
+            let dtype_arg = rest.first().map(|s| s.trim()).filter(|s| !s.is_empty());
+            let daddr_arg = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty());
+            let rec = resolve_dns_benchmark_apply_recommendation(&cache_path, dtype_arg, daddr_arg);
+            let dtype = rec
+                .get("dns_type")
+                .and_then(Value::as_str)
+                .unwrap_or("doh")
+                .to_string();
+            let primary_addr = rec
+                .get("dns_server")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if let Ok(mut store) = json_sections_store().write() {
                 if let Some(sec) = store.get_mut("settings").and_then(Value::as_object_mut) {
-                    sec.insert("dns_type".to_string(), json!(dtype));
-                    sec.insert("dns_upstream_mode".to_string(), json!("parallel"));
-                    sec.insert(
-                        "dns_server".to_string(),
-                        json!([daddr, "dns.google/dns-query"]),
-                    );
-                    sec.insert(
-                        "bootstrap_dns_server".to_string(),
-                        json!(["1.1.1.1", "8.8.8.8"]),
-                    );
+                    apply_dns_benchmark_recommendation_to_section(sec, &rec);
                 }
                 persist_json_sections(&store);
             }
-            if let Err(err) = Box::pin(sync_uci_to_rust_store(state, core)).await {
+            let mut candidate = state.data.read().await.clone();
+            apply_dns_benchmark_recommendation_to_settings(&mut candidate.settings, &rec);
+            if let Err(err) = transaction::commit_transaction(state, candidate).await {
                 json!({
                     "success": false,
-                    "error": err
+                    "error": format!("{err:#}")
                 })
             } else {
+                {
+                    let committed = state.data.read().await;
+                    sync_from_store_to_json_and_cache(&committed);
+                }
+                LAST_SYNCED_STORE_GEN.store(
+                    state.store_generation(),
+                    std::sync::atomic::Ordering::Release,
+                );
+                sync_legacy_uci_mirror_if_exists(&get_json_sections_snapshot());
+                if !core.is_manually_stopped() {
+                    if is_daemon_mode() {
+                        let core_bg = Arc::clone(core);
+                        tokio::spawn(async move {
+                            let _ = core_bg.apply_or_reload().await;
+                        });
+                    } else {
+                        let _ = Box::pin(core.apply_or_reload()).await;
+                    }
+                }
                 json!({
                     "success": true,
                     "message": "Рекомендованная конфигурация DNS применена",
                     "dns_type": dtype,
-                    "dns_server": daddr,
+                    "dns_server": primary_addr,
                     "recommendation": rec
                 })
             }
@@ -13837,8 +16207,9 @@ async fn execute_cli_part_dns_fuzzer(
                 let mode = rest.get(5).map(String::as_str).unwrap_or("presets");
                 let timeout_secs =
                     crate::fuzzer::parse_fuzzer_timeout_secs(rest.get(6).map(String::as_str), 2700);
+                let device_profile = rest.get(7).map(String::as_str).unwrap_or("auto");
                 let bin_path = core.resolve_bin_path().await;
-                Box::pin(crate::fuzzer::start_benchmark(
+                Box::pin(crate::fuzzer::start_benchmark_with_profile(
                     bin_path,
                     engine,
                     target,
@@ -13847,6 +16218,7 @@ async fn execute_cli_part_dns_fuzzer(
                     custom_file,
                     mode,
                     timeout_secs,
+                    device_profile,
                 ))
                 .await
             }
@@ -13915,6 +16287,73 @@ async fn execute_cli_part_dns_fuzzer(
                         "Применён клиентский билет переноса конфигурации",
                     );
                     response
+                }
+            }
+        }
+        "fuzzer_device_profiles" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::get_device_profiles_catalog()
+        }
+        "fuzzer_apply_device" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                let _ = rest;
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            {
+                let raw_json = rest.first().map(String::as_str).unwrap_or("{}");
+                let Ok(payload) = serde_json::from_str::<Value>(raw_json) else {
+                    return Some((
+                        0,
+                        json!({
+                            "success": false,
+                            "error": "Некорректный JSON параметров привязки стратегии к устройству"
+                        })
+                        .to_string(),
+                        String::new(),
+                    ));
+                };
+                let _uci_guard = uci_mutex().lock().await;
+                let apply_res = {
+                    if let Ok(mut store) = json_sections_store().write() {
+                        let res = apply_device_desync_strategy_to_store(&mut store, &payload);
+                        if res.is_ok() {
+                            persist_json_sections(&store);
+                        }
+                        res
+                    } else {
+                        Err("Внутренняя блокировка хранилища секций".to_string())
+                    }
+                };
+                drop(_uci_guard);
+
+                match apply_res {
+                    Ok((sec_id, sec_label)) => {
+                        if let Err(err) = Box::pin(sync_uci_to_rust_store(state, core)).await {
+                            json!({
+                                "success": false,
+                                "error": err
+                            })
+                        } else {
+                            let _ = Box::pin(core.apply_or_reload()).await;
+                            json!({
+                                "success": true,
+                                "applied": true,
+                                "section_id": sec_id,
+                                "label": sec_label,
+                                "message": format!("Создана или обновлена приоритетная секция «{sec_label}»")
+                            })
+                        }
+                    }
+                    Err(err) => json!({
+                        "success": false,
+                        "error": err
+                    }),
                 }
             }
         }
@@ -14117,6 +16556,62 @@ async fn execute_cli_part_dns_fuzzer(
             }
             #[cfg(feature = "fuzzer")]
             crate::fuzzer::clear_history()
+        }
+        "fuzzer_inspect_start" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                let _ = rest;
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            {
+                let target = rest.first().map(String::as_str).unwrap_or("youtube_suite");
+                let custom_targets = rest.get(1).map(String::as_str).unwrap_or("");
+                let brute = rest
+                    .get(2)
+                    .map(|s| {
+                        s == "1"
+                            || s.eq_ignore_ascii_case("true")
+                            || s.eq_ignore_ascii_case("brute")
+                    })
+                    .unwrap_or(false);
+                let verify_kb = rest
+                    .get(3)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(64);
+                let probe_protocols = rest
+                    .get(4)
+                    .map(|s| !(s == "0" || s.eq_ignore_ascii_case("false")))
+                    .unwrap_or(true);
+                let bin_path = core.resolve_bin_path().await;
+                let proxy_mode = { state.data.read().await.settings.proxy_mode.clone() };
+                Box::pin(crate::fuzzer::start_inspect_audit(
+                    bin_path,
+                    target,
+                    custom_targets,
+                    brute,
+                    verify_kb,
+                    probe_protocols,
+                    &proxy_mode,
+                ))
+                .await
+            }
+        }
+        "fuzzer_inspect_status" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::get_inspect_status()
+        }
+        "fuzzer_inspect_stop" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::stop_inspect().await
         }
         _ => return None,
     };
@@ -14462,12 +16957,10 @@ async fn execute_cli_part_routes_state(
 
                 match tg_action {
                     "telegram_status" => {
-                        if crate::tg_bot::is_bot_effectively_running(d) {
-                            return (
-                                0,
-                                format!("running (pid {})\n", std::process::id()),
-                                String::new(),
-                            );
+                        if crate::tg_bot::is_bot_effectively_running(d)
+                            && let Some(pid) = crate::tg_bot::read_live_bot_pid()
+                        {
+                            return (0, format!("running (pid {pid})\n"), String::new());
                         }
                         return (0, "stopped\n".to_string(), String::new());
                     }
@@ -14539,10 +17032,25 @@ async fn execute_cli_part_routes_state(
                             let run = crate::tg_bot::is_bot_effectively_running(&effective);
                             let cfgd = !effective.telegram.bot_token.trim().is_empty()
                                 && !effective.telegram.admin_ids.is_empty();
-                            let _ = Box::pin(transaction::commit_transaction_boxed(
+                            if let Err(e) = Box::pin(transaction::commit_transaction_boxed(
                                 state, effective, "save",
                             ))
-                            .await;
+                            .await
+                            {
+                                return (
+                                    1,
+                                    format!(
+                                        "{}\n",
+                                        serde_json::to_string(&json!({
+                                            "success": false,
+                                            "ok": false,
+                                            "error": format!("{e}"),
+                                        }))
+                                        .unwrap_or_default()
+                                    ),
+                                    String::new(),
+                                );
+                            }
                             sync_telegram_section_to_json(&tg_copy);
                             (run, cfgd)
                         } else {
@@ -14623,10 +17131,22 @@ async fn execute_cli_part_routes_state(
         }
         "snapshot_import" => {
             let cur_secs = get_json_sections_snapshot();
-            match Box::pin(crate::snapshots::snapshot_import(
+            let preserve_subscriptions = rest.get(1).and_then(|s| match s.trim() {
+                "preserve" | "preserve=true" | "preserve_subscriptions=true" | "true" | "1" => {
+                    Some(true)
+                }
+                "no-preserve"
+                | "preserve=false"
+                | "preserve_subscriptions=false"
+                | "false"
+                | "0" => Some(false),
+                _ => None,
+            });
+            match Box::pin(crate::snapshots::snapshot_import_with_options(
                 state,
                 &cur_secs,
                 rest.first().map(String::as_str),
+                preserve_subscriptions,
             ))
             .await
             {
@@ -15038,7 +17558,7 @@ async fn execute_cli_part_routes_state(
                         }
                         let ms_opt = live.node_latencies_ms.get(tag).copied();
                         let ms = ms_opt.unwrap_or(0);
-                        let proto = out_val
+                        let raw_type = out_val
                             .get("type")
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
@@ -15048,8 +17568,14 @@ async fn execute_cli_part_routes_state(
                                 } else {
                                     &src.source_type
                                 }
-                            })
-                            .to_string();
+                            });
+                        let (proto, protocol_label) = if raw_type == "wireguard" {
+                            let (canonical, label) =
+                                classify_wireguard_family_protocol(src, out_val);
+                            (canonical.to_string(), Some(label))
+                        } else {
+                            (raw_type.to_string(), None)
+                        };
                         if ms > 0 {
                             sum_lat += u64::from(ms);
                             measured_cnt += 1;
@@ -15076,7 +17602,7 @@ async fn execute_cli_part_routes_state(
                                 .unwrap_or(0)
                                 + 1
                         );
-                        entries.push(json!({
+                        let mut entry = json!({
                             "tag": tag,
                             "name": tag,
                             "type": proto,
@@ -15094,7 +17620,11 @@ async fn execute_cli_part_routes_state(
                             "max_latency": ms,
                             "jitter": 0,
                             "success_rate": if ms > 0 { 100 } else { 0 }
-                        }));
+                        });
+                        if let (Some(lbl), Some(obj)) = (protocol_label, entry.as_object_mut()) {
+                            obj.insert("protocol_label".to_string(), json!(lbl));
+                        }
+                        entries.push(entry);
                     }
                 }
             }
@@ -15278,8 +17808,10 @@ async fn execute_cli_part_routes_state(
             } else {
                 "critical"
             };
-            if method == "stability_status" {
-                json!({
+            #[cfg_attr(not(feature = "monitoring-full"), allow(unused_mut))]
+            let mut out = if method == "stability_status" {
+                #[allow(unused_mut)]
+                let mut res = json!({
                     "timestamp": now,
                     "score": score,
                     "grade": grade,
@@ -15294,7 +17826,16 @@ async fn execute_cli_part_routes_state(
                     "healthy_servers": healthy_srv,
                     "total_servers": total_srv,
                     "avg_latency_ms": avg_lat
-                })
+                });
+                #[cfg(feature = "monitoring-full")]
+                if let Some(map) = res.as_object_mut() {
+                    map.insert("service_health".to_string(), json!(live.service_health));
+                    map.insert(
+                        "adaptive_probes".to_string(),
+                        json!(live.adaptive_probe_stats),
+                    );
+                }
+                res
             } else {
                 let mut sec_counts = Map::new();
                 for sec in &d.sections {
@@ -15379,7 +17920,8 @@ async fn execute_cli_part_routes_state(
                     );
                 }
 
-                json!({
+                #[allow(unused_mut)]
+                let mut report = json!({
                     "timestamp": now,
                     "health": {
                         "score": score,
@@ -15448,8 +17990,27 @@ async fn execute_cli_part_routes_state(
                         "sections": sec_counts
                     },
                     "recent_incidents": recent_incidents
-                })
+                });
+                #[cfg(feature = "monitoring-full")]
+                if let Some(map) = report.as_object_mut() {
+                    map.insert("service_health".to_string(), json!(live.service_health));
+                    map.insert(
+                        "adaptive_probes".to_string(),
+                        json!(live.adaptive_probe_stats),
+                    );
+                }
+                report
+            };
+            #[cfg(feature = "monitoring-full")]
+            if let Some(obj) = out.as_object_mut() {
+                let views = crate::temp_overrides::list_views_in(
+                    &crate::temp_overrides::temp_overrides_dir_for_state(state),
+                    d,
+                    now,
+                );
+                obj.insert("temp_overrides".to_string(), json!(views));
             }
+            out
         }
         _ => json!({
             "success": false,
@@ -15497,6 +18058,7 @@ fn clear_uci_rollback_baseline() {
 }
 
 async fn revert_uci_rollback_baseline(state: &Arc<AppState>, core: &Arc<CoreManager>) -> bool {
+    clear_pending_sub_refresh_ids();
     let saved = uci_rollback_slot().lock().ok().and_then(|mut g| g.take());
     if let Some((_token, pre_sections, pre_store)) = saved {
         set_json_sections_snapshot(pre_sections);
@@ -15535,14 +18097,9 @@ pub async fn handle_uci_http_action(
             if let Err(err) = sync_uci_to_rust_store_with_reload(state, core, false).await {
                 return (400, Some(json!({ "success": false, "error": err })));
             }
-            let has_empty_sub = {
+            let refresh_sub_ids = {
                 let d_now = state.data.read().await;
-                d_now.outbound_sources.iter().any(|s| {
-                    s.enabled
-                        && s.source_type == "subscription"
-                        && !s.subscription_urls.is_empty()
-                        && s.cached_nodes.is_empty()
-                })
+                collect_subscription_refresh_ids(&d_now, drain_pending_sub_refresh_ids())
             };
             drop(guard);
             PENDING_CORE_RELOAD.store(false, std::sync::atomic::Ordering::Release);
@@ -15556,11 +18113,13 @@ pub async fn handle_uci_http_action(
                     Ok(Ok(())) => {
                         let d_now = state.data.read().await.clone();
                         sync_section_cache(&d_now);
-                        if has_empty_sub {
+                        if !refresh_sub_ids.is_empty() {
                             let core_clone = Arc::clone(core);
                             tokio::spawn(async move {
                                 if !core_clone.is_manually_stopped() {
-                                    let _ = core_clone.refresh_all_subscriptions().await;
+                                    for sid in refresh_sub_ids {
+                                        let _ = core_clone.refresh_subscription_source(&sid).await;
+                                    }
                                 }
                             });
                         }
@@ -15615,6 +18174,7 @@ async fn handle_service_action_async(
         match act.as_str() {
             "stop" => core.stop().await.map_err(|e| format!("{e:#}")),
             "start" => core.start().await.map_err(|e| format!("{e:#}")),
+            "restart" => core.restart().await.map_err(|e| format!("{e:#}")),
             _ => core.apply_or_reload().await.map_err(|e| format!("{e:#}")),
         }
     };
@@ -15812,6 +18372,11 @@ pub(crate) fn format_show_config_value(
             for key in [
                 "hwid",
                 "amnezia_conf_text",
+                "amnezia_premium_key",
+                "amnezia_premium_public_key",
+                "amnezia_wg_privkey",
+                "amnezia_xray_uuid",
+                "amnezia_device_uuid",
                 "proxy_links_text",
                 "outbound_json",
                 "masque_private_key",
@@ -15869,12 +18434,38 @@ async fn build_show_config_payload(state: &Arc<AppState>, want_raw: bool) -> Str
     serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string())
 }
 
+#[inline(never)]
+async fn build_show_config_yaml_payload(state: &Arc<AppState>, want_raw: bool) -> String {
+    let snapshot = { state.data.read().await.clone() };
+    let val = if want_raw {
+        format_show_config_value(&snapshot, true)
+    } else {
+        let mut raw = format_show_config_value(&snapshot, true);
+        if let Some(sources) = raw
+            .get_mut("outbound_sources")
+            .and_then(Value::as_array_mut)
+        {
+            for src_val in sources.iter_mut() {
+                if let Some(src_obj) = src_val.as_object_mut()
+                    && let Some(Value::Array(nodes)) = src_obj.remove("cached_nodes")
+                {
+                    src_obj.insert("cached_nodes_count".into(), json!(nodes.len()));
+                }
+            }
+        }
+        crypto_gen::redact_json_value_stars(&raw)
+    };
+    crate::yaml_codec::to_yaml_string(&val)
+        .trim_end()
+        .to_string()
+}
+
 /// Synchronize pure-Rust JSON sections (`config_sections.json`) into `TachyonStore` (`tachyon.json`) and reload core.
 pub async fn sync_uci_to_rust_store(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> Result<(), String> {
-    sync_uci_to_rust_store_inner(state, core, true, true).await
+    Box::pin(sync_uci_to_rust_store_inner(state, core, true, true)).await
 }
 
 pub async fn sync_uci_to_rust_store_with_reload(
@@ -15882,7 +18473,13 @@ pub async fn sync_uci_to_rust_store_with_reload(
     core: &Arc<CoreManager>,
     trigger_reload: bool,
 ) -> Result<(), String> {
-    sync_uci_to_rust_store_inner(state, core, trigger_reload, true).await
+    Box::pin(sync_uci_to_rust_store_inner(
+        state,
+        core,
+        trigger_reload,
+        true,
+    ))
+    .await
 }
 
 fn apply_entware_dns_from_json_sections(
@@ -15903,6 +18500,30 @@ fn apply_entware_dns_from_json_sections(
         };
         if let Some(p) = parsed.filter(|&p| p >= 1) {
             candidate.settings.entware_dns_port = p;
+        }
+    }
+    if let Some(enabled_val) = settings_obj.get("stream_enabled") {
+        let parsed = match enabled_val {
+            Value::Bool(b) => Some(*b),
+            Value::Number(n) => n.as_u64().map(|v| v != 0),
+            Value::String(s) => Some(matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )),
+            _ => None,
+        };
+        if let Some(en) = parsed {
+            candidate.settings.stream_enabled = en;
+        }
+    }
+    if let Some(port_val) = settings_obj.get("stream_port") {
+        let parsed = match port_val {
+            Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
+            Value::String(s) => s.trim().parse::<u16>().ok(),
+            _ => None,
+        };
+        if let Some(p) = parsed.filter(|&p| p >= 1) {
+            candidate.settings.stream_port = p;
         }
     }
 }
@@ -15926,10 +18547,26 @@ async fn sync_uci_to_rust_store_inner(
             .collect();
         #[cfg(feature = "tg-bot")]
         let old_telegram = candidate.telegram.clone();
+        let prev_launcher = (
+            candidate.settings.listen_port,
+            candidate.settings.web_base_path.clone(),
+            candidate.settings.luci_launcher_url.clone(),
+            candidate.settings.luci_launcher_auto_open,
+        );
+        let prev_update_channel =
+            crate::updater::normalize_update_channel(&candidate.settings.component_update_channel);
+        let prev_subs: std::collections::HashMap<String, crate::store::OutboundSource> = candidate
+            .outbound_sources
+            .iter()
+            .filter(|s| s.source_type == "subscription")
+            .map(|s| (s.id.clone(), s.clone()))
+            .collect();
         let imported = candidate.import_from_json_sections(&snapshot);
         apply_entware_dns_from_json_sections(&snapshot, &mut candidate);
         drop(snapshot);
+        crate::keenetic_policy::apply_cached(&mut candidate, &state.path);
         if imported > 0 {
+            let changed_sub_ids = collect_changed_subscription_ids(&prev_subs, &candidate);
             let unchanged = current_val
                 .as_ref()
                 .zip(serde_json::to_value(&candidate).ok())
@@ -15940,12 +18577,9 @@ async fn sync_uci_to_rust_store_inner(
                     && PENDING_CORE_RELOAD.swap(false, std::sync::atomic::Ordering::AcqRel)
                     && !core.is_manually_stopped()
                 {
-                    let has_empty_sub = candidate.outbound_sources.iter().any(|s| {
-                        s.enabled
-                            && s.source_type == "subscription"
-                            && !s.subscription_urls.is_empty()
-                            && s.cached_nodes.is_empty()
-                    });
+                    let mut extra = drain_pending_sub_refresh_ids();
+                    extra.extend(changed_sub_ids);
+                    let refresh_sub_ids = collect_subscription_refresh_ids(&candidate, extra);
                     let core_clone = Arc::clone(core);
                     tokio::spawn(async move {
                         if !core_clone.is_manually_stopped()
@@ -15953,8 +18587,10 @@ async fn sync_uci_to_rust_store_inner(
                         {
                             eprintln!("[tachyon] apply_or_reload after uci sync failed: {e:#}");
                         }
-                        if has_empty_sub && !core_clone.is_manually_stopped() {
-                            let _ = core_clone.refresh_all_subscriptions().await;
+                        if !refresh_sub_ids.is_empty() && !core_clone.is_manually_stopped() {
+                            for sid in refresh_sub_ids {
+                                let _ = core_clone.refresh_subscription_source(&sid).await;
+                            }
                         }
                     });
                 }
@@ -15968,12 +18604,6 @@ async fn sync_uci_to_rust_store_inner(
             };
             #[cfg(not(feature = "tg-bot"))]
             let tg_changed = false;
-            let has_empty_sub = candidate.outbound_sources.iter().any(|s| {
-                s.enabled
-                    && s.source_type == "subscription"
-                    && !s.subscription_urls.is_empty()
-                    && s.cached_nodes.is_empty()
-            });
             if let Err(e) = transaction::commit_transaction(state, candidate.clone()).await {
                 let msg = format!("{e:#}");
                 if log_on_err {
@@ -15994,9 +18624,15 @@ async fn sync_uci_to_rust_store_inner(
                     .get(&sec.id)
                     .map(String::as_str)
                     .unwrap_or("");
-                if !next_sel.is_empty() && next_sel != prev_sel {
-                    CoreManager::save_selector_choice(&format!("sel-{}", sec.id), next_sel);
-                    updated_active_tags.push((sec.id.as_str(), next_sel));
+                if next_sel != prev_sel {
+                    #[cfg(feature = "monitoring-full")]
+                    {
+                        let _ = crate::temp_overrides::cancel_override_for_state(state, &sec.id);
+                    }
+                    if !next_sel.is_empty() {
+                        CoreManager::save_selector_choice(&format!("sel-{}", sec.id), next_sel);
+                        updated_active_tags.push((sec.id.as_str(), next_sel));
+                    }
                 }
             }
             if !updated_active_tags.is_empty()
@@ -16021,7 +18657,30 @@ async fn sync_uci_to_rust_store_inner(
                     persist_json_sections(&store);
                 }
             }
+            #[cfg(feature = "warp-auto")]
+            crate::warp_auto::prune_orphan_state_files(state, &candidate);
             sync_section_cache(&candidate);
+            let next_update_channel = crate::updater::normalize_update_channel(
+                &candidate.settings.component_update_channel,
+            );
+            if next_update_channel != prev_update_channel {
+                crate::updater::invalidate_all_update_caches();
+            }
+            let next_launcher = (
+                candidate.settings.listen_port,
+                candidate.settings.web_base_path.clone(),
+                candidate.settings.luci_launcher_url.clone(),
+                candidate.settings.luci_launcher_auto_open,
+            );
+            if next_launcher != prev_launcher && !crate::platform::is_entware() {
+                sync_router_luci_launcher(
+                    next_launcher.0,
+                    &next_launcher.1,
+                    &next_launcher.2,
+                    next_launcher.3,
+                )
+                .await;
+            }
             #[cfg(feature = "tg-bot")]
             if tg_changed {
                 crate::tg_bot::set_runtime_override(None);
@@ -16031,6 +18690,9 @@ async fn sync_uci_to_rust_store_inner(
             let _ = tg_changed;
             if trigger_reload {
                 PENDING_CORE_RELOAD.store(false, std::sync::atomic::Ordering::Release);
+                let mut extra = drain_pending_sub_refresh_ids();
+                extra.extend(changed_sub_ids);
+                let refresh_sub_ids = collect_subscription_refresh_ids(&candidate, extra);
                 if !core.is_manually_stopped() {
                     let core_clone = Arc::clone(core);
                     tokio::spawn(async move {
@@ -16039,12 +18701,15 @@ async fn sync_uci_to_rust_store_inner(
                         {
                             eprintln!("[tachyon] apply_or_reload after uci sync failed: {e:#}");
                         }
-                        if has_empty_sub && !core_clone.is_manually_stopped() {
-                            let _ = core_clone.refresh_all_subscriptions().await;
+                        if !refresh_sub_ids.is_empty() && !core_clone.is_manually_stopped() {
+                            for sid in refresh_sub_ids {
+                                let _ = core_clone.refresh_subscription_source(&sid).await;
+                            }
                         }
                     });
                 }
             } else {
+                queue_pending_sub_refresh_ids(&changed_sub_ids);
                 PENDING_CORE_RELOAD.store(true, std::sync::atomic::Ordering::Release);
             }
         }
@@ -16111,32 +18776,103 @@ async fn call_router_ubus_cli(object: &str, method: &str, args: &Value) -> Optio
     }
 }
 
-async fn handle_fallback_system_ubus(object: &str, method: &str) -> Value {
-    let obj = object.to_string();
-    let meth = method.to_string();
-    tokio::task::spawn_blocking(move || handle_fallback_system_ubus_sync(&obj, &meth))
-        .await
-        .unwrap_or_else(|_| json!([0, {}]))
+fn enrich_host_hints_with_offline_rules(
+    ubus_res: &mut Value,
+    store: &crate::store::RouterStoreData,
+) {
+    let Some(arr) = ubus_res.as_array_mut() else {
+        return;
+    };
+    if arr.len() < 2 {
+        return;
+    }
+    let Some(map) = arr[1].as_object_mut() else {
+        return;
+    };
+    let mut existing_macs: std::collections::HashSet<String> = map
+        .keys()
+        .map(|k| k.replace('-', ":").to_ascii_uppercase())
+        .collect();
+    let mut configured = Vec::new();
+    sys_info::merge_configured_offline_devices(&mut configured, store);
+    for c in configured {
+        let mac_key = c.mac.trim().replace('-', ":").to_ascii_uppercase();
+        if mac_key.is_empty() || existing_macs.contains(&mac_key) {
+            continue;
+        }
+        existing_macs.insert(mac_key.clone());
+        let name = if !c.custom_name.is_empty() {
+            c.custom_name
+        } else {
+            c.hostname
+        };
+        let ipaddrs: Vec<String> = if c.ip.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![c.ip]
+        };
+        map.insert(
+            mac_key,
+            json!({
+                "name": name,
+                "ipaddrs": ipaddrs,
+                "ip6addrs": [],
+                "offline": true,
+            }),
+        );
+    }
 }
 
-fn handle_fallback_system_ubus_sync(object: &str, method: &str) -> Value {
+async fn handle_fallback_system_ubus(
+    object: &str,
+    method: &str,
+    store_snap: Option<Box<crate::store::RouterStoreData>>,
+) -> Value {
+    let obj = object.to_string();
+    let meth = method.to_string();
+    tokio::task::spawn_blocking(move || {
+        handle_fallback_system_ubus_sync(&obj, &meth, store_snap.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| json!([0, {}]))
+}
+
+fn handle_fallback_system_ubus_sync(
+    object: &str,
+    method: &str,
+    store_snap: Option<&crate::store::RouterStoreData>,
+) -> Value {
     match (object, method) {
         ("luci-rpc", "getHostHints") => {
             let mut map = Map::new();
-            for c in sys_info::discover_lan_devices() {
+            let mut devices = sys_info::discover_lan_devices();
+            if let Some(store) = store_snap {
+                sys_info::merge_configured_offline_devices(&mut devices, store);
+            }
+            for c in devices {
                 let key = if c.mac.is_empty() {
                     c.ip.clone()
                 } else {
                     c.mac.to_uppercase()
                 };
-                map.insert(
-                    key,
-                    json!({
-                        "name": c.hostname,
-                        "ipaddrs": [c.ip],
-                        "ip6addrs": [],
-                    }),
-                );
+                let name = if !c.custom_name.is_empty() {
+                    c.custom_name.clone()
+                } else {
+                    c.hostname.clone()
+                };
+                let ipaddrs: Vec<String> = if c.ip.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![c.ip]
+                };
+                let mut entry = serde_json::Map::new();
+                entry.insert("name".to_string(), json!(name));
+                entry.insert("ipaddrs".to_string(), json!(ipaddrs));
+                entry.insert("ip6addrs".to_string(), json!([]));
+                if c.offline_rule {
+                    entry.insert("offline".to_string(), json!(true));
+                }
+                map.insert(key, Value::Object(entry));
             }
             json!([0, Value::Object(map)])
         }
@@ -16175,7 +18911,7 @@ fn handle_fallback_system_ubus_sync(object: &str, method: &str) -> Value {
                     .to_ascii_lowercase();
                 let up = oper == "up" || oper == "unknown";
                 let mut ipaddrs = Vec::new();
-                if let Ok(out) = std::process::Command::new("ip")
+                if let Ok(out) = crate::net_stack::std_ip_command()
                     .args(["-o", "-4", "addr", "show", "dev", &ifname])
                     .output()
                     && out.status.success()
@@ -16235,7 +18971,7 @@ fn handle_fallback_system_ubus_sync(object: &str, method: &str) -> Value {
                     .to_ascii_lowercase();
                 let up = oper == "up" || oper == "unknown";
                 let mut v4_arr = Vec::new();
-                if let Ok(out) = std::process::Command::new("ip")
+                if let Ok(out) = crate::net_stack::std_ip_command()
                     .args(["-o", "-4", "addr", "show", "dev", &ifname])
                     .output()
                     && out.status.success()
@@ -16253,7 +18989,7 @@ fn handle_fallback_system_ubus_sync(object: &str, method: &str) -> Value {
                     }
                 }
                 let mut v6_arr = Vec::new();
-                if let Ok(out) = std::process::Command::new("ip")
+                if let Ok(out) = crate::net_stack::std_ip_command()
                     .args(["-o", "-6", "addr", "show", "dev", &ifname])
                     .output()
                     && out.status.success()
@@ -16476,7 +19212,12 @@ async fn handle_pure_rust_uci_with_sync(
 
     match uci_method {
         "get" => {
-            let need_resync = {
+            let _ = state.reload_from_disk().await;
+            let cur_gen = state.store_generation();
+            let prev_gen = LAST_SYNCED_STORE_GEN.load(std::sync::atomic::Ordering::Acquire);
+            let need_resync = if prev_gen != cur_gen {
+                true
+            } else {
                 let d = state.data.read().await;
                 json_sections_store()
                     .read()
@@ -16486,6 +19227,7 @@ async fn handle_pure_rust_uci_with_sync(
             if need_resync {
                 let d = state.data.read().await.clone();
                 sync_from_store_to_json_and_cache(&d);
+                LAST_SYNCED_STORE_GEN.store(cur_gen, std::sync::atomic::Ordering::Release);
             }
             let rt_tags = {
                 let d = state.data.read().await;
@@ -17137,7 +19879,25 @@ fn build_service_health_targets(
     targets
 }
 
-/// Classify the completed HTTPS probe shown in the service availability modal.
+/// Known HTTPS probe endpoints and non-2xx status codes that confirm the
+/// target service itself is reachable (e.g. REST API auth challenge or WS gateway).
+fn known_service_probe_spec(host: &str) -> Option<(&'static str, &'static [u16])> {
+    match host {
+        "www.youtube.com"
+        | "cp.cloudflare.com"
+        | "www.gstatic.com"
+        | "connectivitycheck.gstatic.com"
+        | "i.ytimg.com"
+        | "storage.googleapis.com"
+        | "www.googleapis.com" => Some(("/generate_204", &[204])),
+        "api.openai.com" => Some(("/v1/models", &[401])),
+        "gateway.discord.gg" => Some(("/", &[400, 404])),
+        "registry-1.docker.io" => Some(("/v2/", &[401])),
+        _ => None,
+    }
+}
+
+/// Classify the completed HTTPS probe shown in the service availability modal (strict 2xx).
 fn service_http_outcome(http_code: u16, exit_code: i32) -> (bool, String) {
     if exit_code == 0 && (200..300).contains(&http_code) {
         return (true, format!("OK {http_code}"));
@@ -17154,6 +19914,93 @@ fn service_http_outcome(http_code: u16, exit_code: i32) -> (bool, String) {
         _ => "HTTP probe failed",
     };
     (false, reason.to_string())
+}
+
+/// Classify the HTTPS probe for a specific target host:
+/// - Known hosts in `known_service_probe_spec` require 2xx or one of their expected codes.
+/// - Custom/other hosts treat any complete post-TLS HTTP response (except 451) as reachable
+///   with a warning (`warning = true`) instead of a hard connectivity failure.
+/// - Transport, DNS, TLS, timeout, and incomplete-transfer errors always fail.
+fn service_http_outcome_for_host(
+    host: &str,
+    http_code: u16,
+    exit_code: i32,
+) -> (bool, bool, String) {
+    if exit_code == 0 && (200..300).contains(&http_code) {
+        return (true, false, format!("OK {http_code}"));
+    }
+    if let Some((_, expected_codes)) = known_service_probe_spec(host) {
+        if exit_code == 0 && expected_codes.contains(&http_code) {
+            return (true, false, format!("OK {http_code}"));
+        }
+        let (ok, label) = service_http_outcome(http_code, exit_code);
+        return (ok, false, label);
+    }
+    if exit_code == 0 && http_code != 0 && http_code != 451 {
+        return (true, true, format!("Reachable (HTTP {http_code})"));
+    }
+    let (ok, label) = service_http_outcome(http_code, exit_code);
+    (ok, false, label)
+}
+
+fn ip_in_cidr(ip: std::net::IpAddr, cidr: &str) -> bool {
+    let Some((net_str, prefix_str)) = cidr.trim().split_once('/') else {
+        return false;
+    };
+    let Ok(net_ip) = net_str.trim().parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix_str.trim().parse::<u32>() else {
+        return false;
+    };
+    match (ip, net_ip) {
+        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) if prefix <= 32 => {
+            let mask = if prefix == 0 {
+                0u32
+            } else {
+                !0u32 << (32 - prefix)
+            };
+            (u32::from(a) & mask) == (u32::from(b) & mask)
+        }
+        (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) if prefix <= 128 => {
+            let mask = if prefix == 0 {
+                0u128
+            } else {
+                !0u128 << (128 - prefix)
+            };
+            (u128::from(a) & mask) == (u128::from(b) & mask)
+        }
+        _ => false,
+    }
+}
+
+fn detect_fakeip_route_mismatch(
+    route_type: &str,
+    remote_ip: &str,
+    fakeip_v4: &str,
+    fakeip_v6: &str,
+) -> bool {
+    let rt = route_type.trim().to_ascii_lowercase();
+    if !matches!(rt.as_str(), "connection" | "proxy" | "outbound") {
+        return false;
+    }
+    let Ok(ip) = remote_ip.trim().parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    if ip.is_loopback() {
+        return false;
+    }
+    let cidr = match ip {
+        std::net::IpAddr::V4(_) => {
+            let r = fakeip_v4.trim();
+            if r.is_empty() { "198.18.0.0/15" } else { r }
+        }
+        std::net::IpAddr::V6(_) => {
+            let r = fakeip_v6.trim();
+            if r.is_empty() { "fc00::/18" } else { r }
+        }
+    };
+    !ip_in_cidr(ip, cidr)
 }
 
 #[cfg(test)]
@@ -17223,6 +20070,105 @@ mod service_http_outcome_tests {
         for code in [6, 7, 18, 28, 35, 51, 58, 60, 63] {
             assert!(!service_http_outcome(200, code).0, "{code}");
         }
+    }
+
+    #[test]
+    fn known_service_targets_use_service_paths_and_expected_status_codes() {
+        assert_eq!(
+            super::known_service_probe_spec("i.ytimg.com").map(|(p, _)| p),
+            Some("/generate_204")
+        );
+        assert_eq!(
+            super::known_service_probe_spec("storage.googleapis.com").map(|(p, _)| p),
+            Some("/generate_204")
+        );
+        assert_eq!(
+            super::known_service_probe_spec("api.openai.com").map(|(p, _)| p),
+            Some("/v1/models")
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("api.openai.com", 401, 0),
+            (true, false, "OK 401".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("gateway.discord.gg", 404, 0),
+            (true, false, "OK 404".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("gateway.discord.gg", 400, 0),
+            (true, false, "OK 400".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("i.ytimg.com", 204, 0),
+            (true, false, "OK 204".to_string())
+        );
+        // Known targets stay strict on unexpected HTTP error codes.
+        assert_eq!(
+            super::service_http_outcome_for_host("i.ytimg.com", 403, 0),
+            (false, false, "HTTP 403".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("api.openai.com", 429, 0),
+            (false, false, "HTTP 429".to_string())
+        );
+    }
+
+    #[test]
+    fn custom_domains_mark_complete_non_2xx_http_as_reachable_warning_while_keeping_errors_red() {
+        assert_eq!(
+            super::service_http_outcome_for_host("googleapis.com", 404, 0),
+            (true, true, "Reachable (HTTP 404)".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("custom.example.org", 403, 0),
+            (true, true, "Reachable (HTTP 403)".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("custom.example.org", 451, 0),
+            (false, false, "HTTP 451".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("custom.example.org", 0, 28),
+            (false, false, "Timeout".to_string())
+        );
+        assert_eq!(
+            super::service_http_outcome_for_host("custom.example.org", 404, 35),
+            (false, false, "TLS Handshake Error".to_string())
+        );
+    }
+
+    #[test]
+    fn fakeip_route_mismatch_flags_real_ip_on_proxy_route_only() {
+        assert!(super::detect_fakeip_route_mismatch(
+            "connection",
+            "142.250.74.46",
+            "198.18.0.0/15",
+            "fc00::/18"
+        ));
+        assert!(!super::detect_fakeip_route_mismatch(
+            "connection",
+            "198.18.0.42",
+            "198.18.0.0/15",
+            "fc00::/18"
+        ));
+        assert!(!super::detect_fakeip_route_mismatch(
+            "direct",
+            "142.250.74.46",
+            "198.18.0.0/15",
+            "fc00::/18"
+        ));
+        assert!(!super::detect_fakeip_route_mismatch(
+            "desync",
+            "142.250.74.46",
+            "198.18.0.0/15",
+            "fc00::/18"
+        ));
+        assert!(!super::detect_fakeip_route_mismatch(
+            "connection",
+            "127.0.0.1",
+            "198.18.0.0/15",
+            "fc00::/18"
+        ));
     }
 }
 
@@ -17461,6 +20407,7 @@ async fn probe_service_target(
     route_type: String,
     raw_domain: String,
     socks_proxy: Option<String>,
+    fakeip_ranges: Option<(String, String)>,
 ) -> Value {
     let Some(clean_domain) = sanitize_probe_host(&raw_domain) else {
         return json!({
@@ -17474,26 +20421,25 @@ async fn probe_service_target(
             "http_ms": 0,
             "status_class": "Invalid Host",
             "success": false,
+            "warning": false,
+            "route_mismatch": false,
         });
     };
 
-    let path = match clean_domain.as_str() {
-        "www.youtube.com"
-        | "cp.cloudflare.com"
-        | "www.gstatic.com"
-        | "connectivitycheck.gstatic.com" => "/generate_204",
-        _ => "/",
-    };
+    let path = known_service_probe_spec(clean_domain.as_str())
+        .map(|(p, _)| p)
+        .unwrap_or("/");
     let url = format!("https://{clean_domain}{path}");
 
     let args = service_probe_curl_args(&url, socks_proxy.as_deref());
-    let mut curl_cmd = Command::new("curl");
+    let curl_bin = crate::diagnostics::resolve_curl_bin().await;
+    let mut curl_cmd = Command::new(&curl_bin);
 
     let mut last_out = None;
     for attempt in 0..2u8 {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            curl_cmd = Command::new("curl");
+            curl_cmd = Command::new(&curl_bin);
         }
         curl_cmd
             .args(&args)
@@ -17572,7 +20518,15 @@ async fn probe_service_target(
             };
 
             let exit_code = out.status.code().unwrap_or(-1);
-            let (success, status_class) = service_http_outcome(http_code, exit_code);
+            let (success, warning, status_class) =
+                service_http_outcome_for_host(clean_domain.as_str(), http_code, exit_code);
+            let route_mismatch = if socks_proxy.is_none()
+                && let Some((ref f4, ref f6)) = fakeip_ranges
+            {
+                detect_fakeip_route_mismatch(&route_type, remote_ip, f4, f6)
+            } else {
+                false
+            };
 
             json!({
                 "section": section,
@@ -17585,6 +20539,8 @@ async fn probe_service_target(
                 "http_ms": http_ms,
                 "status_class": status_class,
                 "success": success,
+                "warning": warning,
+                "route_mismatch": route_mismatch,
             })
         }
         Ok(Err(_)) if socks_proxy.is_some() => json!({
@@ -17713,7 +20669,12 @@ fn write_file_if_changed(path: &Path, content: &str) -> std::io::Result<bool> {
     Ok(true)
 }
 
-fn render_luci_launcher_js(port: u16, web_base_path: &str) -> String {
+fn render_luci_launcher_js(
+    port: u16,
+    web_base_path: &str,
+    custom_url: &str,
+    auto_open: bool,
+) -> String {
     let norm_path = {
         let trimmed = web_base_path.trim();
         if trimmed.is_empty() || trimmed == "/" {
@@ -17726,9 +20687,14 @@ fn render_luci_launcher_js(port: u16, web_base_path: &str) -> String {
     };
     let port_json = port.to_string();
     let path_json = serde_json::to_string(&norm_path).unwrap_or_else(|_| "\"/\"".to_string());
+    let norm_custom_url = crate::store::normalize_luci_launcher_url(custom_url);
+    let custom_url_json =
+        serde_json::to_string(&norm_custom_url).unwrap_or_else(|_| "\"\"".to_string());
+    let auto_open_json = if auto_open { "true" } else { "false" };
 
     format!(
-        r#"'use strict';
+        r#"// Managed by Tachyon (settings: luci_launcher_url, luci_launcher_auto_open)
+'use strict';
 'require view';
 
 return view.extend({{
@@ -17739,22 +20705,26 @@ return view.extend({{
 	render: function() {{
 		var port = {port_json};
 		var basePath = {path_json};
+		var customUrl = {custom_url_json};
+		var autoOpen = {auto_open_json};
 		var rawHost = window.location.hostname || '192.168.1.1';
 		var host = rawHost.indexOf(':') !== -1 && rawHost.charAt(0) !== '['
 			? '[' + rawHost + ']'
 			: rawHost;
-		var targetUrl = 'http://' + host + ':' + port + basePath;
+		var targetUrl = customUrl ? customUrl : ('http://' + host + ':' + port + basePath);
 		var isRu = (document.documentElement.lang || navigator.language || '')
 			.toLowerCase()
 			.indexOf('ru') === 0;
 
 		var popupOpened = false;
-		try {{
-			var win = window.open(targetUrl, '_blank', 'noopener,noreferrer');
-			if (win) {{
-				popupOpened = true;
-			}}
-		}} catch (e) {{}}
+		if (autoOpen) {{
+			try {{
+				var win = window.open(targetUrl, '_blank', 'noopener,noreferrer');
+				if (win) {{
+					popupOpened = true;
+				}}
+			}} catch (e) {{}}
+		}}
 
 		var titleText = 'Tachyon';
 		var descText = popupOpened
@@ -17812,6 +20782,8 @@ pub async fn ensure_luci_launcher_installed_in(
     root: &Path,
     port: u16,
     web_base_path: &str,
+    custom_url: &str,
+    auto_open: bool,
 ) -> bool {
     let menu_dir = root.join("usr/share/luci/menu.d");
     let acl_dir = root.join("usr/share/rpcd/acl.d");
@@ -17846,7 +20818,7 @@ pub async fn ensure_luci_launcher_installed_in(
 }
 "#;
 
-    let launcher_js = render_luci_launcher_js(port, web_base_path);
+    let launcher_js = render_luci_launcher_js(port, web_base_path, custom_url, auto_open);
 
     let menu_path = menu_dir.join("tachyon-launcher.json");
     let acl_path = acl_dir.join("tachyon-launcher.json");
@@ -17859,17 +20831,32 @@ pub async fn ensure_luci_launcher_installed_in(
     if let Ok(true) = write_file_if_changed(&acl_path, acl_json) {
         changed = true;
     }
-    if let Ok(true) = write_file_if_changed(&view_path, &launcher_js) {
+    let preserve_custom_js = std::fs::read_to_string(&view_path)
+        .map(|raw| raw.contains("// tachyon:no-overwrite"))
+        .unwrap_or(false);
+    if !preserve_custom_js && let Ok(true) = write_file_if_changed(&view_path, &launcher_js) {
         changed = true;
     }
     changed
 }
 
-pub async fn sync_router_luci_launcher(port: u16, web_base_path: &str) {
+pub async fn sync_router_luci_launcher(
+    port: u16,
+    web_base_path: &str,
+    custom_url: &str,
+    auto_open: bool,
+) {
     if !cfg!(target_os = "linux") || crate::platform::is_entware() {
         return;
     }
-    let changed = ensure_luci_launcher_installed_in(Path::new("/"), port, web_base_path).await;
+    let changed = ensure_luci_launcher_installed_in(
+        Path::new("/"),
+        port,
+        web_base_path,
+        custom_url,
+        auto_open,
+    )
+    .await;
     if changed {
         if let Ok(entries) = std::fs::read_dir("/tmp") {
             for entry in entries.flatten() {
@@ -17998,6 +20985,157 @@ fn apply_desync_strategy_to_store(
     Err(format!(
         "Секция '{trimmed}' использует действие '{cur_action}', несовместимое с desync"
     ))
+}
+
+#[cfg(feature = "fuzzer")]
+fn sanitize_device_section_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_us = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_us = false;
+        } else if !last_us && !out.is_empty() {
+            out.push('_');
+            last_us = true;
+        }
+        if out.len() >= 28 {
+            break;
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+#[cfg(feature = "fuzzer")]
+fn apply_device_desync_strategy_to_store(
+    store: &mut Map<String, Value>,
+    payload: &Value,
+) -> Result<(String, String), String> {
+    let args_str = payload
+        .get("args")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("preset=auto");
+    let device_label = payload
+        .get("device_label")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let raw_profile = crate::fuzzer::normalize_device_profile(
+        payload
+            .get("device_profile")
+            .and_then(Value::as_str)
+            .unwrap_or("auto"),
+    );
+    let profile = if raw_profile == "auto" && !device_label.is_empty() {
+        crate::fuzzer::infer_device_profile_from_hint(device_label, "", "")
+    } else {
+        raw_profile
+    };
+    let target = payload
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or("youtube_suite")
+        .trim();
+    let base_section_id = payload
+        .get("base_section_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+
+    let source_ips = extract_string_list(payload.get("source_ips"));
+    let source_macs = extract_string_list(payload.get("source_macs"));
+    if source_ips.is_empty() && source_macs.is_empty() {
+        return Err(
+            "Выберите хотя бы одно устройство (IP или MAC) для привязки стратегии".to_string(),
+        );
+    }
+
+    let seed = if !device_label.is_empty() {
+        format!("{profile}_{device_label}")
+    } else if let Some(mac) = source_macs.first() {
+        format!("{profile}_{mac}")
+    } else if let Some(ip) = source_ips.first() {
+        format!("{profile}_{ip}")
+    } else {
+        profile.to_string()
+    };
+    let slug = sanitize_device_section_slug(&seed);
+    let sec_id = if slug.is_empty() {
+        format!("desync_dev_{profile}")
+    } else {
+        format!("desync_dev_{slug}")
+    };
+
+    let target_human = if target.contains("youtube") {
+        "YouTube"
+    } else {
+        "Desync"
+    };
+    let dev_human = if !device_label.is_empty() {
+        device_label.to_string()
+    } else {
+        profile.to_string()
+    };
+    let label = format!("{target_human} ({dev_human})");
+
+    let mut sec_obj = store
+        .get(&sec_id)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    sec_obj.insert(".type".into(), json!("section"));
+    sec_obj.insert(".name".into(), json!(sec_id));
+    sec_obj.insert("enabled".into(), json!("1"));
+    sec_obj.insert("action".into(), json!("desync"));
+    sec_obj.insert("connection_type".into(), json!("desync"));
+    sec_obj.insert("label".into(), json!(label));
+    sec_obj.insert("match_all".into(), json!("0"));
+    if !source_ips.is_empty() {
+        sec_obj.insert("source_ip_cidr".into(), json!(source_ips));
+    } else {
+        sec_obj.remove("source_ip_cidr");
+    }
+    if !source_macs.is_empty() {
+        sec_obj.insert("source_macs".into(), json!(source_macs));
+    } else {
+        sec_obj.remove("source_macs");
+    }
+
+    let target_keys = [
+        "community_lists",
+        "domains",
+        "user_domains",
+        "rule_set",
+        "geosite_codes",
+        "ports",
+    ];
+    if !base_section_id.is_empty()
+        && let Some(base_obj) = store.get(base_section_id).and_then(Value::as_object)
+    {
+        for key in target_keys {
+            if !sec_obj.contains_key(key)
+                && let Some(v) = base_obj.get(key)
+            {
+                sec_obj.insert(key.into(), v.clone());
+            }
+        }
+    }
+    let has_any_domain_target = target_keys
+        .iter()
+        .any(|k| !extract_string_list(sec_obj.get(*k)).is_empty());
+    if !has_any_domain_target && target.to_ascii_lowercase().contains("youtube") {
+        sec_obj.insert("community_lists".into(), json!(["youtube"]));
+    }
+
+    crate::fuzzer::apply_desync_args_to_section_map(&mut sec_obj, args_str);
+    if matches!(profile, "smart_tv" | "console") {
+        sec_obj.insert("desync_block_quic".into(), json!("1"));
+    }
+
+    store.insert(sec_id.clone(), Value::Object(sec_obj));
+    Ok((sec_id, label))
 }
 
 #[cfg(feature = "fuzzer")]
@@ -18498,39 +21636,78 @@ async fn probe_udp_dns_rtt_ms(target: &str, domain: &str) -> Result<f64, String>
     Ok((t0.elapsed().as_secs_f64() * 1000.0).max(0.5))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LeakCheckSettingsSnapshot {
+    fakeip_inet4_range: String,
+    fakeip_enabled: bool,
+    lang: String,
+    dns_type: String,
+    dns_server: String,
+}
+
+impl LeakCheckSettingsSnapshot {
+    fn from_store(store: &crate::store::RouterStoreData) -> Self {
+        let settings = &store.settings;
+        Self {
+            fakeip_inet4_range: settings.fakeip_inet4_range.clone(),
+            fakeip_enabled: settings.fakeip_enabled,
+            lang: settings.lang.clone(),
+            dns_type: settings.dns_type.clone(),
+            dns_server: settings
+                .dns_servers
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "1.1.1.1".to_string()),
+        }
+    }
+}
+
+fn first_dns_address(dns_probe: &Value) -> String {
+    dns_probe
+        .get("addresses")
+        .and_then(Value::as_array)
+        .and_then(|addresses| addresses.first())
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_ubus_leak_check_payload(
     base_report: Value,
-    d: &crate::store::RouterStoreData,
+    settings: &LeakCheckSettingsSnapshot,
     wan_ip: &str,
     exit_ip: &str,
     exit_country: &str,
     exit_org: &str,
-    dns_srv: &str,
     resolved_first: &str,
     core_running: bool,
 ) -> Value {
+    let mut out = match base_report {
+        Value::Object(object) => object,
+        _ => Map::new(),
+    };
     let ip_leaked = !wan_ip.is_empty() && !exit_ip.is_empty() && wan_ip == exit_ip;
-    let dns_reachable = base_report
+    let dns_reachable = out
         .get("dns_listener_reachable")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let fakeip_v4 = if d.settings.fakeip_inet4_range.trim().is_empty() {
+    let fakeip_v4 = if settings.fakeip_inet4_range.trim().is_empty() {
         "198.18.0.0/15"
     } else {
-        d.settings.fakeip_inet4_range.trim()
+        settings.fakeip_inet4_range.trim()
     };
-    let ipv6_leaked = base_report
+    let ipv6_leaked = out
         .get("ipv6_leaked")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let dns_leaked = !dns_reachable
-        || (d.settings.fakeip_enabled
+        || (settings.fakeip_enabled
             && !resolved_first.is_empty()
             && !resolved_first.starts_with("198.18.")
             && !resolved_first.starts_with("198.19."));
 
-    let en = d.settings.lang.trim().eq_ignore_ascii_case("en");
+    let en = settings.lang.trim().eq_ignore_ascii_case("en");
     let mut warnings = Vec::new();
     if !core_running {
         warnings.push(if en {
@@ -18566,7 +21743,6 @@ fn finalize_ubus_leak_check_payload(
     } else {
         "safe"
     };
-    let mut out = base_report.as_object().cloned().unwrap_or_default();
     out.insert(
         "ip_leak".to_string(),
         json!({
@@ -18603,12 +21779,12 @@ fn finalize_ubus_leak_check_payload(
         "dns_leak".to_string(),
         json!({
             "leaked": dns_leaked,
-            "fakeip_working": d.settings.fakeip_enabled && dns_reachable,
-            "fakeip_enabled": d.settings.fakeip_enabled,
+            "fakeip_working": settings.fakeip_enabled && dns_reachable,
+            "fakeip_enabled": settings.fakeip_enabled,
             "fakeip_subnet": fakeip_v4,
             "resolved_ip": resolved_first,
             "dns_through_tunnel": dns_reachable && core_running,
-            "dns_servers": [{ "ip": dns_srv, "type": d.settings.dns_type }],
+            "dns_servers": [{ "ip": settings.dns_server.as_str(), "type": settings.dns_type.as_str() }],
             "router_dns_servers": [{ "ip": "127.0.0.42#53", "organization": "Tachyon Core DNS" }],
             "details": [out.get("verdict").and_then(Value::as_str).unwrap_or("")]
         }),
@@ -18626,29 +21802,36 @@ fn finalize_ubus_leak_check_payload(
 
 async fn run_full_ubus_leak_check(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let base_report = diagnostics::run_leak_check(state, Some(core)).await;
-    let d = state.data.read().await.clone();
-    let live = state.live.read().await.clone();
 
     let (_lan_ip, wan_ip) = tokio::task::spawn_blocking(sys_info::detect_router_ips)
         .await
         .unwrap_or_default();
     let dns_probe = diagnostics::run_dns_check_with_engine(core, "www.youtube.com").await;
+    let proxies_val = core.clash_request("GET", "/proxies", None).await.ok();
+    let proxies_map = proxies_val
+        .as_ref()
+        .and_then(|value| value.get("proxies"))
+        .and_then(Value::as_object);
 
-    let mut exit_tag = resolve_clash_group_for_target(&d, None, "Main");
-    if let Ok(proxies_val) = core.clash_request("GET", "/proxies", None).await
-        && let Some(proxies_map) = proxies_val.get("proxies").and_then(Value::as_object)
-    {
-        exit_tag = resolve_clash_group_for_target(&d, Some(proxies_map), "Main");
-        if let Some(now_node) = proxies_map
+    let (mut exit_tag, settings) = {
+        let store = state.data.read().await;
+        let exit_tag = resolve_clash_group_for_target(&store, proxies_map, "Main");
+        let settings = LeakCheckSettingsSnapshot::from_store(&store);
+        (exit_tag, settings)
+    };
+    let core_running = { state.live.read().await.core_running };
+
+    if let Some(map) = proxies_map
+        && let Some(now_node) = map
             .get(&exit_tag)
-            .and_then(|v| v.get("now"))
+            .and_then(|value| value.get("now"))
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            exit_tag = now_node.to_string();
-        }
+            .filter(|value| !value.is_empty())
+    {
+        exit_tag = now_node.to_string();
     }
-    let exit_info = if live.core_running && !exit_tag.is_empty() {
+
+    let exit_info = if core_running && !exit_tag.is_empty() {
         core.probe_node_exit_ip(&exit_tag).await
     } else {
         json!({ "ok": false })
@@ -18670,34 +21853,17 @@ async fn run_full_ubus_leak_check(state: &Arc<AppState>, core: &Arc<CoreManager>
         .and_then(Value::as_str)
         .unwrap_or(exit_tag.as_str())
         .to_string();
-
-    let resolved_ips = dns_probe
-        .get("addresses")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let resolved_first = resolved_ips
-        .first()
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let dns_srv = d
-        .settings
-        .dns_servers
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "1.1.1.1".to_string());
+    let resolved_first = first_dns_address(&dns_probe);
 
     finalize_ubus_leak_check_payload(
         base_report,
-        &d,
+        &settings,
         &wan_ip,
         &exit_ip,
         &exit_country,
         &exit_org,
-        &dns_srv,
         &resolved_first,
-        live.core_running,
+        core_running,
     )
 }
 
@@ -18829,27 +21995,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
 
         // Without LuCI dirs present, nothing should be created
-        assert!(!ensure_luci_launcher_installed_in(&tmp, 1680, "/").await);
+        assert!(!ensure_luci_launcher_installed_in(&tmp, 1680, "/", "", true).await);
         assert!(!tmp.exists());
 
         // With LuCI menu.d and rpcd acl.d present, first sync creates files
         std::fs::create_dir_all(tmp.join("usr/share/luci/menu.d")).unwrap();
         std::fs::create_dir_all(tmp.join("usr/share/rpcd/acl.d")).unwrap();
-        assert!(ensure_luci_launcher_installed_in(&tmp, 1680, "/").await);
+        assert!(ensure_luci_launcher_installed_in(&tmp, 1680, "/", "", true).await);
 
         let js_path = tmp.join("www/luci-static/resources/view/tachyon/launcher.js");
         let js_raw = std::fs::read_to_string(&js_path).unwrap();
         assert!(js_raw.contains("var port = 1680;"));
+        assert!(js_raw.contains("var autoOpen = true;"));
         assert!(js_raw.contains("window.open(targetUrl, '_blank'"));
 
         // Second sync with identical port & path must be a no-op (zero flash wear)
-        assert!(!ensure_luci_launcher_installed_in(&tmp, 1680, "/").await);
+        assert!(!ensure_luci_launcher_installed_in(&tmp, 1680, "/", "", true).await);
 
         // Changing port updates launcher.js
-        assert!(ensure_luci_launcher_installed_in(&tmp, 1880, "/panel").await);
+        assert!(ensure_luci_launcher_installed_in(&tmp, 1880, "/panel", "", true).await);
         let js_updated = std::fs::read_to_string(&js_path).unwrap();
         assert!(js_updated.contains("var port = 1880;"));
         assert!(js_updated.contains("\"/panel\""));
+
+        // Custom HTTPS URL + disabled auto-open are persisted into launcher.js
+        assert!(
+            ensure_luci_launcher_installed_in(&tmp, 1680, "/", "HTTPS://panel.example.com/", false)
+                .await
+        );
+        let js_custom = std::fs::read_to_string(&js_path).unwrap();
+        assert!(js_custom.contains("var customUrl = \"https://panel.example.com/\";"));
+        assert!(js_custom.contains("var autoOpen = false;"));
+        assert!(js_custom.contains("if (autoOpen)"));
+
+        // User override marker prevents overwriting manual launcher.js
+        let manual_js = "// tachyon:no-overwrite\n'use strict';\n";
+        std::fs::write(&js_path, manual_js).unwrap();
+        assert!(!ensure_luci_launcher_installed_in(&tmp, 1680, "/", "", true).await);
+        assert_eq!(std::fs::read_to_string(&js_path).unwrap(), manual_js);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -18926,6 +22109,62 @@ mod tests {
         assert_eq!(store["mod_dpi_sec"]["desync_mode"], "tlsrec");
     }
 
+    #[cfg(feature = "fuzzer")]
+    #[test]
+    fn apply_device_desync_strategy_creates_reuses_and_inherits_targets() {
+        let mut store = Map::new();
+        store.insert(
+            "yt_main".into(),
+            json!({
+                ".type": "section",
+                "action": "desync",
+                "community_lists": ["youtube"],
+                "user_domains": ["youtube.com"]
+            }),
+        );
+
+        let err_res = apply_device_desync_strategy_to_store(
+            &mut store,
+            &json!({ "args": "mode=tlsrec", "device_profile": "smart_tv" }),
+        );
+        assert!(err_res.is_err());
+
+        let (sec_id, label) = apply_device_desync_strategy_to_store(
+            &mut store,
+            &json!({
+                "args": "mode=tlsrec split_pos=midsld",
+                "device_profile": "smart_tv",
+                "device_label": "LG WebOS OLED",
+                "source_ips": ["192.168.1.55"],
+                "source_macs": ["aa:bb:cc:dd:ee:ff"],
+                "target": "youtube_suite",
+                "base_section_id": "yt_main"
+            }),
+        )
+        .expect("apply device desync should succeed");
+
+        assert!(sec_id.starts_with("desync_dev_smart_tv"));
+        assert!(label.contains("YouTube"));
+        assert_eq!(store[&sec_id]["desync_mode"], "tlsrec");
+        assert_eq!(store[&sec_id]["desync_block_quic"], "1");
+        assert_eq!(store[&sec_id]["community_lists"], json!(["youtube"]));
+        assert_eq!(store[&sec_id]["source_ip_cidr"], json!(["192.168.1.55"]));
+
+        // Idempotent reuse when updated with new strategy
+        let (sec_id_2, _) = apply_device_desync_strategy_to_store(
+            &mut store,
+            &json!({
+                "args": "mode=fake_split split_pos=sni",
+                "device_profile": "smart_tv",
+                "device_label": "LG WebOS OLED",
+                "source_ips": ["192.168.1.55"]
+            }),
+        )
+        .expect("reapply should reuse existing section");
+        assert_eq!(sec_id_2, sec_id);
+        assert_eq!(store[&sec_id]["desync_mode"], "fake_split");
+    }
+
     #[cfg(feature = "tg-bot")]
     #[test]
     fn sync_telegram_section_skips_unchanged_and_roundtrips() {
@@ -18938,19 +22177,33 @@ mod tests {
             poll_interval: 10,
             bot_proxy_section: "Main".to_string(),
             bot_direct_fallback: false,
+            fallback_socks: "127.0.0.1:1080".to_string(),
+            daily_report_enabled: true,
+            daily_report_hour: 21,
+            notify_fleet: false,
+            alert_cooldown_secs: 600,
+            quiet_hours_critical_bypass: false,
             language: "en".to_string(),
             quiet_hours_enabled: true,
             quiet_hours_start: "22:30".to_string(),
             quiet_hours_end: "06:30".to_string(),
             webhook_secret: "wh-sec".to_string(),
+            marker_style: "emoji".to_string(),
             ..Default::default()
         };
 
         assert!(apply_telegram_config_to_sections_map(&mut sections, &tg));
+        assert_eq!(sections["telegram"]["marker_style"], "emoji");
         assert_eq!(sections["telegram"]["enabled"], "1");
         assert_eq!(sections["telegram"]["admin_ids"], "111,-222");
         assert_eq!(sections["telegram"]["poll_interval"], "10");
         assert_eq!(sections["telegram"]["bot_direct_fallback"], "0");
+        assert_eq!(sections["telegram"]["fallback_socks"], "127.0.0.1:1080");
+        assert_eq!(sections["telegram"]["daily_report_enabled"], "1");
+        assert_eq!(sections["telegram"]["daily_report_hour"], "21");
+        assert_eq!(sections["telegram"]["notify_fleet"], "0");
+        assert_eq!(sections["telegram"]["alert_cooldown_secs"], "600");
+        assert_eq!(sections["telegram"]["quiet_hours_critical_bypass"], "0");
         assert_eq!(sections["telegram"]["quiet_hours_enabled"], "1");
         assert_eq!(sections["telegram"]["quiet_hours_start"], "22:30");
         assert_eq!(sections["telegram"]["quiet_hours_end"], "06:30");
@@ -19071,7 +22324,7 @@ mod tests {
             &json!({"engine": {"ok": false, "addresses": []}})
         ));
 
-        let nft_sample = "table inet TachyonTable {\n\tchain prerouting {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n\t\tiifname \"br-lan\" ct direction reply counter packets 0 bytes 0 return comment \"tachyon-inbound-reply\"\n\t\tmeta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602 meta mark set 0x04000000 counter packets 150 bytes 12000 accept\n\t}\n\tchain mangle_output {\n\t\ttype route hook output priority mangle; policy accept;\n\t\tip daddr 198.18.0.0/15 meta l4proto { tcp, udp } meta mark set 0x10000000 counter packets 7 bytes 420 accept\n\t}\n}\n";
+        let nft_sample = "table inet TachyonTable {\n\tchain prerouting {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n\t\tiifname \"br-lan\" ct direction reply counter packets 0 bytes 0 return comment \"tachyon-inbound-reply\"\n\t\tmeta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602 meta mark set 0x20000000 counter packets 150 bytes 12000 accept\n\t}\n\tchain mangle_output {\n\t\ttype route hook output priority mangle; policy accept;\n\t\tip daddr 198.18.0.0/15 meta l4proto { tcp, udp } meta mark set 0x10000000 counter packets 7 bytes 420 accept\n\t}\n}\n";
         let summary = parse_nft_table_summary(nft_sample);
         assert!(summary.has_mangle);
         assert!(summary.has_output);
@@ -19086,7 +22339,7 @@ mod tests {
         assert_eq!(summary.proxy_counter_rules, 1);
         assert_eq!(summary.proxy_packets, 150);
 
-        let nft_no_counters = "table inet TachyonTable {\n\tchain prerouting {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n\t\tmeta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602 meta mark set 0x04000000 accept\n\t}\n\tchain mangle_output {\n\t\ttype route hook output priority mangle; policy accept;\n\t\tip daddr 198.18.0.0/15 meta l4proto { tcp, udp } meta mark set 0x10000000 accept\n\t}\n}\n";
+        let nft_no_counters = "table inet TachyonTable {\n\tchain prerouting {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n\t\tmeta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602 meta mark set 0x20000000 accept\n\t}\n\tchain mangle_output {\n\t\ttype route hook output priority mangle; policy accept;\n\t\tip daddr 198.18.0.0/15 meta l4proto { tcp, udp } meta mark set 0x10000000 accept\n\t}\n}\n";
         let summary_no_cnt = parse_nft_table_summary(nft_no_counters);
         assert!(summary_no_cnt.has_mangle);
         assert!(summary_no_cnt.has_output);
@@ -19189,6 +22442,8 @@ mod tests {
                     "::",
                     10443,
                     false,
+                    false,
+                    0,
                     "tcp",
                     "",
                     "\t\ttcp dport 443 dnat ip to 192.168.1.1:10443",
@@ -19199,7 +22454,7 @@ mod tests {
             );
             assert_eq!(
                 assess_inbound_firewall(
-                    false, "vless", "::", 10443, false, "tcp", "", "", "", &local_ips
+                    false, "vless", "::", 10443, false, false, 0, "tcp", "", "", "", &local_ips
                 ),
                 (0, -1, String::new(), "auto_open_disabled")
             );
@@ -19210,6 +22465,8 @@ mod tests {
                     "127.0.0.1",
                     10443,
                     false,
+                    false,
+                    0,
                     "tcp",
                     "",
                     "",
@@ -19218,7 +22475,108 @@ mod tests {
                 ),
                 (0, -1, String::new(), "local_listen")
             );
+            assert_eq!(
+                assess_inbound_firewall(
+                    false,
+                    "vless",
+                    "127.0.0.1",
+                    9443,
+                    false,
+                    true,
+                    443,
+                    "tcp",
+                    "\t\ttcp dport 443 accept",
+                    "",
+                    "",
+                    &local_ips
+                ),
+                (0, 1, String::new(), "reverse_proxy")
+            );
+            assert_eq!(
+                assess_inbound_firewall(
+                    false,
+                    "vless",
+                    "127.0.0.1",
+                    9443,
+                    false,
+                    true,
+                    443,
+                    "tcp",
+                    "",
+                    "",
+                    "",
+                    &local_ips
+                ),
+                (0, -1, String::new(), "reverse_proxy")
+            );
         }
+    }
+
+    #[test]
+    fn leak_check_settings_snapshot_copies_only_finalizer_inputs() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.settings.fakeip_inet4_range = "203.0.113.0/24".to_string();
+        store.settings.fakeip_enabled = false;
+        store.settings.lang = "en".to_string();
+        store.settings.dns_type = "tls".to_string();
+        store.settings.dns_servers = vec!["9.9.9.9".to_string(), "1.1.1.1".to_string()];
+
+        let snapshot = LeakCheckSettingsSnapshot::from_store(&store);
+        assert_eq!(snapshot.fakeip_inet4_range, "203.0.113.0/24");
+        assert!(!snapshot.fakeip_enabled);
+        assert_eq!(snapshot.lang, "en");
+        assert_eq!(snapshot.dns_type, "tls");
+        assert_eq!(snapshot.dns_server, "9.9.9.9");
+    }
+
+    #[test]
+    fn first_dns_address_reads_only_the_first_string() {
+        assert_eq!(
+            first_dns_address(&json!({"addresses": ["198.18.0.1", "1.1.1.1"]})),
+            "198.18.0.1"
+        );
+        assert_eq!(first_dns_address(&json!({"addresses": []})), "");
+        assert_eq!(first_dns_address(&json!({"addresses": [7, "1.1.1.1"]})), "");
+        assert_eq!(first_dns_address(&json!({})), "");
+    }
+
+    #[test]
+    fn leak_check_main_route_resolver_preserves_store_leaf_fallback() {
+        let store = crate::store::RouterStoreData {
+            sections: vec![RoutingSection {
+                id: "Main".to_string(),
+                outbound_source_refs: vec!["links".to_string()],
+                ..Default::default()
+            }],
+            outbound_sources: vec![OutboundSource {
+                id: "links".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-4111-8111-111111111111@198.51.100.1:443#Fallback%20Node"
+                        .to_string(),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let proxies = json!({
+            "Fallback Node": { "type": "VLESS" }
+        });
+
+        assert_eq!(
+            resolve_clash_group_for_target(&store, proxies.as_object(), "Main"),
+            "Fallback Node"
+        );
+    }
+
+    #[test]
+    fn leak_check_settings_snapshot_uses_default_dns_server_when_missing() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.settings.dns_servers.clear();
+
+        let snapshot = LeakCheckSettingsSnapshot::from_store(&store);
+        assert_eq!(snapshot.dns_server, "1.1.1.1");
     }
 
     #[test]
@@ -19240,19 +22598,27 @@ mod tests {
             "direct_ipv6": "2001:4860::1",
             "ipv6_leaked": ipv6_leak["ipv6_leaked"],
             "ipv6_leak": ipv6_leak,
+            "base_marker": { "preserved": true },
         });
+        store.settings.dns_servers = vec!["1.1.1.1".to_string()];
+        let settings = LeakCheckSettingsSnapshot::from_store(&store);
         let payload = finalize_ubus_leak_check_payload(
             base_report,
-            &store,
+            &settings,
             "203.0.113.2",
             "198.51.100.9",
             "DE",
             "Node",
-            "1.1.1.1",
             "198.18.0.25",
             true,
         );
         assert_eq!(payload["direct_ipv6"], "2001:4860::1");
+        assert_eq!(payload["base_marker"]["preserved"], true);
+        assert_eq!(payload["dns_leak"]["dns_servers"][0]["ip"], "1.1.1.1");
+        assert_eq!(
+            payload["dns_leak"]["dns_servers"][0]["type"].as_str(),
+            Some(store.settings.dns_type.as_str())
+        );
         assert_eq!(payload["ipv6_leaked"], true);
         assert_eq!(payload["ipv6_leak"]["direct_ipv6"], "2001:4860::1");
         assert_eq!(payload["ipv6_leak"]["ipv6_leaked"], true);
@@ -19470,6 +22836,12 @@ mod tests {
         assert!(html_ru.contains("<html lang=\"ru\""));
         assert!(html_ru.contains("lang: \"ru\","));
         assert!(!html_ru.contains("window.TR = {}; window.TR_RAW = {};"));
+
+        let html_named = serve_luci_shell_with_router_name(None, "ru", "Home <Router> & Lab");
+        assert!(html_named.contains(&format!(
+            "<title>Home &lt;Router&gt; &amp; Lab — Tachyon v{}</title>",
+            crate::store::TACHYON_VERSION
+        )));
     }
 
     #[test]
@@ -19784,10 +23156,15 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create dir");
         std::fs::write(dir.join("S99tachyon"), "#!/bin/sh\n").unwrap();
         std::fs::write(dir.join("S50nginx"), "#!/bin/sh\n").unwrap();
-        assert!(!entware_has_conflicting_core_init(&dir));
+        assert!(entware_core_init_candidates(&dir).is_empty());
 
         std::fs::write(dir.join("S98tachyon-core"), "#!/bin/sh\n").unwrap();
-        assert!(entware_has_conflicting_core_init(&dir));
+        std::fs::write(dir.join("S99sing-box"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("K99sing-box"), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            entware_core_init_candidates(&dir),
+            ["S98tachyon-core", "S99sing-box"]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -19933,7 +23310,8 @@ mod tests {
         let raw = "\
 ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=198.18.0.42 sport=51111 dport=443 packets=5 bytes=1200 src=198.18.0.42 dst=203.0.113.10 sport=443 dport=51111 packets=5 bytes=3400 [ASSURED] mark=0 use=1
 ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.34 sport=54321 dport=443 packets=5 bytes=100 src=93.184.216.34 dst=203.0.113.10 sport=443 dport=54321 packets=5 bytes=200 [ASSURED] mark=0 use=1
-ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=8.8.4.4 sport=52222 dport=443 packets=5 bytes=100 src=8.8.4.4 dst=203.0.113.10 sport=443 dport=52222 packets=5 bytes=200 [ASSURED] mark=0x04000000 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=8.8.4.4 sport=52222 dport=443 packets=5 bytes=100 src=8.8.4.4 dst=203.0.113.10 sport=443 dport=52222 packets=5 bytes=200 [ASSURED] mark=0x20000000 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=8.8.4.5 sport=52221 dport=443 packets=5 bytes=100 src=8.8.4.5 dst=203.0.113.10 sport=443 dport=52221 packets=5 bytes=200 [ASSURED] mark=0x04000000 use=1
 ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=9.9.9.9 sport=52223 dport=443 packets=5 bytes=100 src=9.9.9.9 dst=203.0.113.10 sport=443 dport=52223 packets=5 bytes=200 [ASSURED] mark=0x10000000 use=1
 ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=4.2.2.1 sport=52224 dport=443 packets=5 bytes=100 src=4.2.2.1 dst=203.0.113.10 sport=443 dport=52224 packets=5 bytes=200 [ASSURED] mark=0x40000000 use=1
 ipv4 2 udp 17 120 src=192.168.1.50 dst=1.1.1.1 sport=60123 dport=443 packets=3 bytes=300 src=1.1.1.1 dst=203.0.113.10 sport=443 dport=60123 packets=3 bytes=900 [ASSURED] mark=0 use=1
@@ -19985,7 +23363,7 @@ ipv4 2 udp 17 120 src=192.168.1.50 dst=1.1.1.1 sport=60123 dport=443 packets=3 b
 ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.34 sport=41000 dport=443 packets=5 bytes=100 src=93.184.216.34 dst=203.0.113.5 sport=443 dport=41000 packets=5 bytes=200 [ASSURED] mark=0 use=1
 ipv4 2 tcp 6 431999 ESTABLISHED src=203.0.113.5 dst=93.184.216.35 sport=41001 dport=443 packets=5 bytes=100 src=93.184.216.35 dst=203.0.113.5 sport=443 dport=41001 packets=5 bytes=200 [ASSURED] mark=0 use=1
 ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.1 dst=93.184.216.36 sport=41002 dport=443 packets=5 bytes=100 src=93.184.216.36 dst=192.168.1.1 sport=443 dport=41002 packets=5 bytes=200 [ASSURED] mark=0 use=1
-ipv4 2 tcp 6 431999 ESTABLISHED src=203.0.113.5 dst=8.8.8.8 sport=41003 dport=443 packets=5 bytes=100 src=8.8.8.8 dst=203.0.113.5 sport=443 dport=41003 packets=5 bytes=200 [ASSURED] mark=0x04000000 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=203.0.113.5 dst=8.8.8.8 sport=41003 dport=443 packets=5 bytes=100 src=8.8.8.8 dst=203.0.113.5 sport=443 dport=41003 packets=5 bytes=200 [ASSURED] mark=0x20000000 use=1
 ipv4 2 tcp 6 431999 ESTABLISHED src=203.0.113.5 dst=1.1.1.1 sport=41004 dport=443 packets=5 bytes=100 src=1.1.1.1 dst=203.0.113.5 sport=443 dport=41004 packets=5 bytes=200 [ASSURED] mark=0 use=1
 ";
         let ip_host_map = std::collections::HashMap::new();
@@ -20264,7 +23642,10 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
     fn test_is_fakeip_addr_default_and_custom_ranges() {
         assert!(is_fakeip_addr("198.18.0.238", "", ""));
         assert!(is_fakeip_addr("198.19.255.1", "", ""));
+        assert!(is_fakeip_addr("2001:2::1234", "", ""));
         assert!(is_fakeip_addr("fc00::1234", "", ""));
+        assert!(is_fakeip_addr("2001:2::5678", "", "fc00::/18"));
+        assert!(is_fakeip_addr("fc00::5678", "", "2001:2::/48"));
         assert!(is_fakeip_addr(
             "198.18.12.34",
             "198.18.0.0/16",
@@ -20386,6 +23767,51 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
             extract_ai_doctor_query(&["  --status  ".to_string(), "".to_string()]),
             None
         );
+    }
+
+    #[cfg(feature = "ai-doctor")]
+    #[tokio::test]
+    async fn test_ai_doctor_async_start_and_status_lifecycle() {
+        let dir = std::env::temp_dir().join(format!("tachyon-ai-async-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        let core = CoreManager::new(Arc::clone(&state));
+
+        let started = Box::pin(build_ubus_ai_doctor_payload(
+            &state,
+            &core,
+            "ai_doctor",
+            &["--async".to_string(), "DNS check".to_string()],
+        ))
+        .await;
+        assert_eq!(started["success"], true);
+        assert_eq!(started["async"], true);
+        assert_eq!(started["running"], true);
+        let job_id = started["job_id"].as_str().unwrap_or("").to_string();
+        assert!(!job_id.is_empty());
+
+        let mut finished = None;
+        for _ in 0..80 {
+            let status_res = Box::pin(build_ubus_ai_doctor_payload(
+                &state,
+                &core,
+                "ai_doctor",
+                &["--status".to_string()],
+            ))
+            .await;
+            if status_res["running"] == false {
+                finished = Some(status_res);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        let res = finished.expect("async AI Doctor job should finish");
+        assert_eq!(res["success"], true);
+        assert_eq!(res["completed"], true);
+        assert_eq!(res["running"], false);
+        assert!(res["report"].as_str().is_some_and(|s| !s.is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -20745,6 +24171,7 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
         ));
         assert!(!is_allowed_bridge_read_path("/etc/shadow"));
         assert!(!is_allowed_bridge_read_path("/etc/tachyon/tachyon.json"));
+        assert!(!is_allowed_bridge_read_path("/etc/tachyon/tachyon.yaml"));
         assert!(!is_allowed_bridge_read_path(
             "/var/run/tachyon/../etc/shadow"
         ));
@@ -22040,9 +25467,17 @@ tls=TLSv1.3
         }
     }
 
-    #[tokio::test]
-    async fn ubus_batch_uci_set_coalesces_sync_and_skips_noop_transactions() {
-        Box::pin(async move {
+    #[test]
+    fn ubus_batch_uci_set_coalesces_sync_and_skips_noop_transactions() {
+        std::thread::Builder::new()
+            .name("ubus-batch-uci-test".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(Box::pin(async move {
             let _test_uci_guard = test_uci_snapshot_lock().lock().await;
         let dir =
             std::env::temp_dir().join(format!("tachyon_ubus_batch_test_{}", std::process::id()));
@@ -22199,121 +25634,137 @@ tls=TLSv1.3
         let _ = std::fs::remove_file(core.manual_stop_marker_path());
 
         let _ = std::fs::remove_dir_all(&dir);
-        })
-        .await;
+        }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
-    #[tokio::test]
-    async fn masque_node_rename_persists_active_selected_tag_across_save_and_apply_sync() {
+    #[test]
+    fn masque_node_rename_persists_active_selected_tag_across_save_and_apply_sync() {
         const PRIV1: &str = "MHcCAQEEIOd1qcwKASKZvJb1uDMVnmaIysWqdGoALfrCSnbKcuDIoAoGCCqGSM49AwEHoUQDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
         const PUB1: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
         const PRIV2: &str = "MHcCAQEEIMNOrLCYlFD7TROC2drDrarmI6DnrLDCzqJJ7zYlIBGcoAoGCCqGSM49AwEHoUQDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
         const PUB2: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
 
-        Box::pin(async move {
-            let _test_uci_guard = test_uci_snapshot_lock().lock().await;
-            let dir = std::env::temp_dir().join(format!(
-                "tachyon_mq_rename_sync_test_{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("create temp dir");
-            let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
-            let core = CoreManager::new(Arc::clone(&state));
+        std::thread::Builder::new()
+            .name("ubus-mq-rename-sync-test".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(Box::pin(async move {
+                    let _test_uci_guard = test_uci_snapshot_lock().lock().await;
+                    let dir = std::env::temp_dir().join(format!(
+                        "tachyon_mq_rename_sync_test_{}",
+                        std::process::id()
+                    ));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    std::fs::create_dir_all(&dir).expect("create temp dir");
+                    let state =
+                        AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+                    let core = CoreManager::new(Arc::clone(&state));
 
-            let mk_entry = |name: &str, ip: &str, port: u16, priv_k: &str, pub_k: &str| {
-                json!({
-                    "name": name,
-                    "server": ip,
-                    "server_port": port,
-                    "profile": "cloudflare",
-                    "private_key": priv_k,
-                    "public_key": pub_k,
-                    "ip": "172.16.0.2/32",
-                    "mtu": 1280,
-                    "vhttp": "auto"
-                })
-                .to_string()
-            };
+                    let mk_entry = |name: &str, ip: &str, port: u16, priv_k: &str, pub_k: &str| {
+                        json!({
+                            "name": name,
+                            "server": ip,
+                            "server_port": port,
+                            "profile": "cloudflare",
+                            "private_key": priv_k,
+                            "public_key": pub_k,
+                            "ip": "172.16.0.2/32",
+                            "mtu": 1280,
+                            "vhttp": "auto"
+                        })
+                        .to_string()
+                    };
 
-            {
-                let mut d = state.data.write().await;
-                d.outbound_sources.retain(|s| s.id != "src_mq");
-                d.outbound_sources.push(crate::store::OutboundSource {
-                    id: "src_mq".to_string(),
-                    enabled: true,
-                    name: "MASQUE".to_string(),
-                    source_type: "masque".to_string(),
-                    masque_configs: vec![
-                        mk_entry("SingleScalar", "162.159.198.10", 443, PRIV1, PUB1),
-                        mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
-                    ],
-                    ..Default::default()
-                });
-                if let Some(sec) = d.sections.iter_mut().find(|s| s.id == "Main") {
-                    sec.enabled = true;
-                    sec.action = "proxy".to_string();
-                    sec.outbound_source_refs = vec!["src_mq".to_string()];
-                    sec.active_selected_tag = "SingleScalar".to_string();
-                } else {
-                    d.sections.push(crate::store::RoutingSection {
-                        id: "Main".to_string(),
-                        enabled: true,
-                        action: "proxy".to_string(),
-                        outbound_source_refs: vec!["src_mq".to_string()],
-                        active_selected_tag: "SingleScalar".to_string(),
-                        ..Default::default()
-                    });
-                }
-            }
-            state.save().await.expect("save initial store");
+                    {
+                        let mut d = state.data.write().await;
+                        d.outbound_sources.retain(|s| s.id != "src_mq");
+                        d.outbound_sources.push(crate::store::OutboundSource {
+                            id: "src_mq".to_string(),
+                            enabled: true,
+                            name: "MASQUE".to_string(),
+                            source_type: "masque".to_string(),
+                            masque_configs: vec![
+                                mk_entry("SingleScalar", "162.159.198.10", 443, PRIV1, PUB1),
+                                mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
+                            ],
+                            ..Default::default()
+                        });
+                        if let Some(sec) = d.sections.iter_mut().find(|s| s.id == "Main") {
+                            sec.enabled = true;
+                            sec.action = "proxy".to_string();
+                            sec.outbound_source_refs = vec!["src_mq".to_string()];
+                            sec.active_selected_tag = "SingleScalar".to_string();
+                        } else {
+                            d.sections.push(crate::store::RoutingSection {
+                                id: "Main".to_string(),
+                                enabled: true,
+                                action: "proxy".to_string(),
+                                outbound_source_refs: vec!["src_mq".to_string()],
+                                active_selected_tag: "SingleScalar".to_string(),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    state.save().await.expect("save initial store");
 
-            {
-                let d = state.data.read().await.clone();
-                set_json_sections_snapshot(Map::new());
-                sync_from_store_to_json_and_cache(&d);
-            }
-            assert_eq!(
-                get_json_sections_snapshot()["Main"]["active_selected_tag"],
-                "SingleScalar"
-            );
+                    {
+                        let d = state.data.read().await.clone();
+                        set_json_sections_snapshot(Map::new());
+                        sync_from_store_to_json_and_cache(&d);
+                    }
+                    assert_eq!(
+                        get_json_sections_snapshot()["Main"]["active_selected_tag"],
+                        "SingleScalar"
+                    );
 
-            // Simulate Outbounds UCI save renaming SingleScalar -> Edge-AMS-Renamed (and changing port)
-            // while Main.active_selected_tag in json_sections_store still holds "SingleScalar".
-            if let Ok(mut store) = json_sections_store().write()
-                && let Some(src_obj) = store.get_mut("src_mq").and_then(Value::as_object_mut)
-            {
-                src_obj.insert(
-                    "masque_configs".to_string(),
-                    json!([
-                        mk_entry("Edge-AMS-Renamed", "162.159.198.10", 4444, PRIV1, PUB1),
-                        mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
-                    ]),
-                );
-                persist_json_sections(&store);
-            }
+                    // Simulate Outbounds UCI save renaming SingleScalar -> Edge-AMS-Renamed (and changing port)
+                    // while Main.active_selected_tag in json_sections_store still holds "SingleScalar".
+                    if let Ok(mut store) = json_sections_store().write()
+                        && let Some(src_obj) =
+                            store.get_mut("src_mq").and_then(Value::as_object_mut)
+                    {
+                        src_obj.insert(
+                            "masque_configs".to_string(),
+                            json!([
+                                mk_entry("Edge-AMS-Renamed", "162.159.198.10", 4444, PRIV1, PUB1),
+                                mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
+                            ]),
+                        );
+                        persist_json_sections(&store);
+                    }
 
-            // 1. First sync (uci.save batch): reconciles rename and writes back to json_sections_store.
-            sync_uci_to_rust_store_inner(&state, &core, false, false)
-                .await
-                .expect("save sync");
-            // 2. Second sync (apply_unchecked): must NOT revert to stale "SingleScalar".
-            sync_uci_to_rust_store_inner(&state, &core, false, false)
-                .await
-                .expect("apply sync");
+                    // 1. First sync (uci.save batch): reconciles rename and writes back to json_sections_store.
+                    sync_uci_to_rust_store_inner(&state, &core, false, false)
+                        .await
+                        .expect("save sync");
+                    // 2. Second sync (apply_unchecked): must NOT revert to stale "SingleScalar".
+                    sync_uci_to_rust_store_inner(&state, &core, false, false)
+                        .await
+                        .expect("apply sync");
 
-            {
-                let d = state.data.read().await;
-                let sec = d.sections.iter().find(|s| s.id == "Main").expect("Main");
-                assert_eq!(sec.active_selected_tag, "Edge-AMS-Renamed");
-            }
-            assert_eq!(
-                get_json_sections_snapshot()["Main"]["active_selected_tag"],
-                "Edge-AMS-Renamed"
-            );
-            let _ = std::fs::remove_dir_all(&dir);
-        })
-        .await;
+                    {
+                        let d = state.data.read().await;
+                        let sec = d.sections.iter().find(|s| s.id == "Main").expect("Main");
+                        assert_eq!(sec.active_selected_tag, "Edge-AMS-Renamed");
+                    }
+                    assert_eq!(
+                        get_json_sections_snapshot()["Main"]["active_selected_tag"],
+                        "Edge-AMS-Renamed"
+                    );
+                    let _ = std::fs::remove_dir_all(&dir);
+                }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
@@ -22541,6 +25992,8 @@ tls=TLSv1.3
 
     #[tokio::test]
     async fn test_get_proxies_ttl_cache_avoids_redundant_clash_requests_and_invalidates() {
+        let _uci_guard = test_uci_snapshot_lock().lock().await;
+        let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -22883,6 +26336,7 @@ tls=TLSv1.3
             dirty: std::sync::atomic::AtomicBool::new(false),
             last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
             last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
         });
@@ -22934,6 +26388,7 @@ tls=TLSv1.3
             dirty: std::sync::atomic::AtomicBool::new(false),
             last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
             last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
         });
@@ -22971,6 +26426,7 @@ tls=TLSv1.3
             dirty: std::sync::atomic::AtomicBool::new(false),
             last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
             last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
         });
@@ -23155,6 +26611,40 @@ tls=TLSv1.3
             build_capabilities_json(&d, ui["ui_prefs"].clone())
         };
         assert_eq!(ui["capabilities"], direct_caps);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ui_prefs_file_persistence_preserves_dashboard_layout_and_section_types() {
+        let tmp = std::env::temp_dir().join(format!(
+            "tachyon_ui_prefs_disk_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let prefs_path = tmp.join("ui-prefs.json");
+        assert!(read_ui_prefs_from_path(&prefs_path).is_none());
+
+        let payload = json!({
+            "ui_mode": "advanced",
+            "dashboard_layout": {
+                "preset": "custom",
+                "sectionTypes": { "direct": true, "dns": true, "reject": true },
+                "widgets": [{ "id": "traffic_chart", "enabled": false }]
+            }
+        });
+        write_ui_prefs_to_path(&prefs_path, &payload);
+        let reloaded = read_ui_prefs_from_path(&prefs_path).expect("persisted ui-prefs.json");
+        assert_eq!(reloaded["dashboard_layout"]["preset"], json!("custom"));
+        assert_eq!(
+            reloaded["dashboard_layout"]["sectionTypes"]["direct"],
+            json!(true)
+        );
+        assert_eq!(
+            reloaded["dashboard_layout"]["widgets"][0]["enabled"],
+            json!(false)
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -23537,5 +27027,1133 @@ tls=TLSv1.3
         assert_eq!(sn_meta["nodeCount"], json!(2));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_dashboard_metadata_maps_awg_and_warp_protocol_types() {
+        let store = crate::store::RouterStoreData {
+            outbound_sources: vec![
+                crate::store::OutboundSource {
+                    id: "src_awg".to_string(),
+                    enabled: true,
+                    name: "AWG Node".to_string(),
+                    source_type: "awg".to_string(),
+                    wg_endpoint: "198.51.100.10:51820".to_string(),
+                    wg_private_key: "AWG_PRIV==".to_string(),
+                    wg_peer_public_key: "AWG_PUB==".to_string(),
+                    wg_local_address: "172.16.0.2/32, 2606:4700:110:8a36::1/128".to_string(),
+                    ..Default::default()
+                },
+                crate::store::OutboundSource {
+                    id: "src_warp".to_string(),
+                    enabled: true,
+                    name: "Cloudflare WARP".to_string(),
+                    source_type: "warp".to_string(),
+                    warp_server: "162.159.192.1".to_string(),
+                    warp_server_port: 2408,
+                    warp_private_key: "WARP_PRIV==".to_string(),
+                    warp_peer_public_key: "WARP_PUB==".to_string(),
+                    warp_ipv4: "172.16.0.2/32".to_string(),
+                    warp_ipv6: "2606:4700:110:8a36::2/128".to_string(),
+                    ..Default::default()
+                },
+            ],
+            sections: vec![crate::store::RoutingSection {
+                id: "FINAL".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["src_awg".to_string(), "src_warp".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let (meta, _, _) = build_outbound_metadata_and_links(&store, "FINAL", false);
+        assert_eq!(meta["protocols"]["wg-src_awg"], json!("amneziawg"));
+        assert_eq!(meta["protocols"]["warp-src_warp"], json!("warp"));
+    }
+
+    #[test]
+    fn test_dns_benchmark_apply_uses_cached_recommendation_without_blocked_defaults() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_dns_bench_apply_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cache_path = dir.join("dns-benchmark-cache.json");
+        let cached = json!({
+            "recommendation": {
+                "dns_type": "doh",
+                "dns_upstream_mode": "parallel",
+                "dns_server": [
+                    "common.dot.dns.yandex.net/dns-query",
+                    "dns.adguard-dns.com/dns-query"
+                ],
+                "bootstrap_dns_server": ["77.88.8.8", "94.140.14.14"],
+                "dns_fallback_server": ["77.88.8.8", "9.9.9.9"],
+                "reason": "test"
+            }
+        });
+        std::fs::write(&cache_path, serde_json::to_string(&cached).unwrap()).unwrap();
+
+        let rec = resolve_dns_benchmark_apply_recommendation(&cache_path, None, None);
+        let mut sec = Map::new();
+        sec.insert("fallback_dns_server".to_string(), json!("1.0.0.1"));
+        apply_dns_benchmark_recommendation_to_section(&mut sec, &rec);
+
+        assert_eq!(sec["dns_type"], json!("doh"));
+        assert_eq!(sec["dns_upstream_mode"], json!("parallel"));
+        assert_eq!(
+            sec["dns_server"],
+            json!([
+                "common.dot.dns.yandex.net/dns-query",
+                "dns.adguard-dns.com/dns-query"
+            ])
+        );
+        assert_eq!(
+            sec["bootstrap_dns_server"],
+            json!(["77.88.8.8", "94.140.14.14"])
+        );
+        assert_eq!(sec["dns_fallback_server"], json!(["77.88.8.8", "9.9.9.9"]));
+        assert_eq!(sec["fallback_dns_server"], json!(""));
+
+        // Explicit target address must not append hardcoded dns.google or 1.1.1.1/8.8.8.8.
+        let rec_explicit = resolve_dns_benchmark_apply_recommendation(
+            &dir.join("missing.json"),
+            Some("doh"),
+            Some("dns.quad9.net/dns-query"),
+        );
+        assert_eq!(
+            rec_explicit["dns_server"],
+            json!(["dns.quad9.net/dns-query"])
+        );
+        assert_eq!(
+            rec_explicit["bootstrap_dns_server"],
+            json!(["77.88.8.8", "9.9.9.9"])
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_dns_benchmark_apply_to_settings_preserves_other_fields() {
+        let mut settings = crate::store::GlobalSettings {
+            proxy_mode: "tun".to_string(),
+            stream_port: 8095,
+            fallback_dns_server: "1.0.0.1".to_string(),
+            mwan3_compat: true,
+            ..Default::default()
+        };
+        let rec = json!({
+            "dns_type": "doh",
+            "dns_upstream_mode": "parallel",
+            "dns_server": ["common.dot.dns.yandex.net/dns-query"],
+            "bootstrap_dns_server": ["77.88.8.8", "94.140.14.14"],
+            "dns_fallback_server": ["77.88.8.8", "9.9.9.9"]
+        });
+
+        apply_dns_benchmark_recommendation_to_settings(&mut settings, &rec);
+
+        assert_eq!(settings.dns_type, "doh");
+        assert_eq!(settings.dns_upstream_mode, "parallel");
+        assert_eq!(
+            settings.dns_servers,
+            vec!["common.dot.dns.yandex.net/dns-query"]
+        );
+        assert_eq!(
+            settings.bootstrap_dns_servers,
+            vec!["77.88.8.8", "94.140.14.14"]
+        );
+        assert_eq!(settings.dns_fallback_servers, vec!["77.88.8.8", "9.9.9.9"]);
+        assert!(settings.fallback_dns_server.is_empty());
+        assert_eq!(settings.proxy_mode, "tun");
+        assert_eq!(settings.stream_port, 8095);
+        assert!(settings.mwan3_compat);
+    }
+
+    #[test]
+    fn test_dns_benchmark_apply_accepts_inline_json_recommendation_payload() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_dns_bench_inline_json_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache_path = dir.join("missing-cache.json");
+
+        let payload = json!({
+            "dns_type": "doh",
+            "dns_upstream_mode": "parallel",
+            "dns_server": [
+                "common.dot.dns.yandex.net/dns-query",
+                "cloudflare-dns.com/dns-query"
+            ],
+            "bootstrap_dns_server": ["1.0.0.1", "77.88.8.1"],
+            "dns_fallback_server": ["77.88.8.8", "9.9.9.9"]
+        })
+        .to_string();
+
+        let rec = resolve_dns_benchmark_apply_recommendation(&cache_path, Some(&payload), None);
+        assert_eq!(rec["dns_type"], json!("doh"));
+        assert_eq!(rec["dns_upstream_mode"], json!("parallel"));
+        assert_eq!(
+            rec["dns_server"],
+            json!([
+                "common.dot.dns.yandex.net/dns-query",
+                "cloudflare-dns.com/dns-query"
+            ])
+        );
+        assert_eq!(rec["bootstrap_dns_server"], json!(["1.0.0.1", "77.88.8.1"]));
+        assert_eq!(rec["dns_fallback_server"], json!(["77.88.8.8", "9.9.9.9"]));
+
+        let mut settings = crate::store::GlobalSettings::default();
+        apply_dns_benchmark_recommendation_to_settings(&mut settings, &rec);
+        assert_eq!(settings.dns_type, "doh");
+        assert_eq!(
+            settings.dns_servers,
+            vec![
+                "common.dot.dns.yandex.net/dns-query",
+                "cloudflare-dns.com/dns-query"
+            ]
+        );
+        assert_eq!(settings.bootstrap_dns_servers, vec!["1.0.0.1", "77.88.8.1"]);
+        assert_eq!(settings.dns_fallback_servers, vec!["77.88.8.8", "9.9.9.9"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_populate_system_info_exposes_tun_mode_and_stack() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.settings.proxy_mode = "tun".to_string();
+        store.settings.tun_stack = "mixed".to_string();
+        store.settings.tun_interface = "tun0".to_string();
+        store.settings.dns_type = "doh".to_string();
+
+        let cache = crate::store::RuntimeIpv6Cache::default();
+        let mut obj = Map::new();
+        populate_system_info_network_fields(
+            &mut obj,
+            &store,
+            "203.0.113.10",
+            "192.168.1.1",
+            &cache,
+            "",
+        );
+
+        assert_eq!(obj["proxy_mode"], json!("tun"));
+        assert_eq!(obj["inbound_mode"], json!("tun"));
+        assert_eq!(obj["tun_stack"], json!("mixed"));
+        assert_eq!(obj["tun_interface"], json!("tun0"));
+        assert_eq!(obj["dns_type"], json!("doh"));
+    }
+
+    fn build_issue689_protocol_label_store() -> Box<crate::store::RouterStoreData> {
+        let mut store = Box::new(crate::store::RouterStoreData::default());
+        store.outbound_sources.clear();
+        store.sections.clear();
+
+        let mk_key = "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=".to_string();
+        let mk_pub = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=".to_string();
+        let hpk = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=".to_string();
+
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_wg".to_string(),
+            enabled: true,
+            name: "Plain WG".to_string(),
+            source_type: "wireguard".to_string(),
+            wg_endpoint: "198.51.100.1:51820".to_string(),
+            wg_private_key: mk_key.clone(),
+            wg_peer_public_key: mk_pub.clone(),
+            wg_local_address: "10.8.0.2/32".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_awg_unspec".to_string(),
+            enabled: true,
+            name: "AWG Unspec".to_string(),
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.2:51820".to_string(),
+            wg_private_key: mk_key.clone(),
+            wg_peer_public_key: mk_pub.clone(),
+            wg_local_address: "10.8.0.3/32".to_string(),
+            awg_jc: 4,
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_awg_20".to_string(),
+            enabled: true,
+            name: "AWG 2.0 Explicit".to_string(),
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.3:51820".to_string(),
+            wg_private_key: mk_key.clone(),
+            wg_peer_public_key: mk_pub.clone(),
+            wg_local_address: "10.8.0.4/32".to_string(),
+            awg_version: "2.0".to_string(),
+            awg_jc: 4,
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_awg_30".to_string(),
+            enabled: true,
+            name: "AWG 3.0 HPK".to_string(),
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.4:51820".to_string(),
+            wg_private_key: mk_key.clone(),
+            wg_peer_public_key: mk_pub.clone(),
+            wg_local_address: "10.8.0.5/32".to_string(),
+            awg_header_protection_key: hpk.clone(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_awg_31".to_string(),
+            enabled: true,
+            name: "AWG 3.1 RT".to_string(),
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.5:51820".to_string(),
+            wg_private_key: mk_key.clone(),
+            wg_peer_public_key: mk_pub.clone(),
+            wg_local_address: "10.8.0.6/32".to_string(),
+            awg_random_trailers: true,
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_warp_awg".to_string(),
+            enabled: true,
+            name: "WARP AWG".to_string(),
+            source_type: "warp".to_string(),
+            warp_private_key: mk_key.clone(),
+            warp_peer_public_key: mk_pub.clone(),
+            warp_local_address: "172.16.0.3/32".to_string(),
+            awg_jc: 4,
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_mix".to_string(),
+            enabled: true,
+            name: "Mixed Confs".to_string(),
+            source_type: "amnezia_config".to_string(),
+            amnezia_configs: vec![
+                serde_json::json!({
+                    "name": "Mixed Plain WG",
+                    "config": format!(
+                        "[Interface]\nPrivateKey = {mk_key}\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = {mk_pub}\nEndpoint = 198.51.100.6:51820"
+                    )
+                })
+                .to_string(),
+                serde_json::json!({
+                    "name": "Mixed AWG 3.0",
+                    "config": format!(
+                        "[Interface]\nPrivateKey = {mk_key}\nAddress = 10.9.0.3/32\nHeaderProtectionKey = {hpk}\n[Peer]\nPublicKey = {mk_pub}\nEndpoint = 198.51.100.7:51820"
+                    )
+                })
+                .to_string(),
+            ],
+            ..Default::default()
+        });
+
+        store.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec![
+                "s_wg".to_string(),
+                "s_awg_unspec".to_string(),
+                "s_awg_20".to_string(),
+                "s_awg_30".to_string(),
+                "s_awg_31".to_string(),
+                "s_warp_awg".to_string(),
+                "s_mix".to_string(),
+            ],
+            ..Default::default()
+        });
+        store
+    }
+
+    #[test]
+    fn test_issue689_wireguard_family_protocol_metadata_classification() {
+        let store = build_issue689_protocol_label_store();
+
+        let (proto_wg, lbl_wg) = classify_wireguard_family_protocol(
+            &store.outbound_sources[0],
+            &json!({ "type": "wireguard", "tag": "wg-s_wg" }),
+        );
+        assert_eq!((proto_wg, lbl_wg.as_str()), ("wireguard", "WireGuard"));
+
+        let (proto_warp_plain, lbl_warp_plain) = classify_wireguard_family_protocol(
+            &store.outbound_sources[5],
+            &json!({ "type": "wireguard", "tag": "warp-plain" }),
+        );
+        assert_eq!(
+            (proto_warp_plain, lbl_warp_plain.as_str()),
+            ("warp", "WARP")
+        );
+
+        let meta = read_pure_rust_outbound_metadata(&store, "Main");
+        assert_eq!(meta["protocols"]["wg-s_wg"], json!("wireguard"));
+        assert_eq!(meta["protocol_labels"]["wg-s_wg"], json!("WireGuard"));
+
+        assert_eq!(meta["protocols"]["wg-s_awg_unspec"], json!("amneziawg"));
+        assert_eq!(
+            meta["protocol_labels"]["wg-s_awg_unspec"],
+            json!("AmneziaWG")
+        );
+
+        assert_eq!(meta["protocols"]["wg-s_awg_20"], json!("amneziawg"));
+        assert_eq!(
+            meta["protocol_labels"]["wg-s_awg_20"],
+            json!("AmneziaWG 2.0")
+        );
+
+        assert_eq!(meta["protocols"]["wg-s_awg_30"], json!("amneziawg"));
+        assert_eq!(
+            meta["protocol_labels"]["wg-s_awg_30"],
+            json!("AmneziaWG 3.0")
+        );
+
+        assert_eq!(meta["protocols"]["wg-s_awg_31"], json!("amneziawg"));
+        assert_eq!(
+            meta["protocol_labels"]["wg-s_awg_31"],
+            json!("AmneziaWG 3.1")
+        );
+
+        assert_eq!(meta["protocols"]["warp-s_warp_awg"], json!("warp"));
+        assert_eq!(
+            meta["protocol_labels"]["warp-s_warp_awg"],
+            json!("WARP (AWG)")
+        );
+
+        assert_eq!(
+            meta["protocol_labels"]["Mixed Plain WG"],
+            json!("WireGuard")
+        );
+        assert_eq!(
+            meta["protocol_labels"]["Mixed AWG 3.0"],
+            json!("AmneziaWG 3.0")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_issue689_wireguard_family_protocol_summary_cli() {
+        let _test_uci_guard = test_uci_snapshot_lock().lock().await;
+        tokio::spawn(async move {
+            let store = build_issue689_protocol_label_store();
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_issue689_server_stats_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let store_path = dir.join("tachyon.json");
+            let state = AppState::load_or_create(&store_path).unwrap();
+            {
+                let mut d = state.data.write().await;
+                *d = (*store).clone();
+            }
+            let core = CoreManager::new(Arc::clone(&state));
+            let (code, stdout, stderr) = Box::pin(execute_tachyon_cli(
+                &["server_stats".to_string()],
+                &state,
+                &core,
+            ))
+            .await;
+            assert_eq!(code, 0, "stderr: {stderr}");
+            let stats: Value = serde_json::from_str(stdout.trim()).unwrap();
+            let servers = stats["servers"].as_array().expect("servers array");
+            let find_srv = |tag: &str| {
+                servers
+                    .iter()
+                    .find(|s| s["tag"] == tag)
+                    .unwrap_or_else(|| panic!("missing server {tag}"))
+            };
+            assert_eq!(find_srv("wg-s_wg")["protocol_label"], json!("WireGuard"));
+            assert_eq!(find_srv("wg-s_wg")["type"], json!("wireguard"));
+            assert_eq!(
+                find_srv("wg-s_awg_31")["protocol_label"],
+                json!("AmneziaWG 3.1")
+            );
+            assert_eq!(find_srv("wg-s_awg_31")["type"], json!("amneziawg"));
+            assert_eq!(
+                find_srv("warp-s_warp_awg")["protocol_label"],
+                json!("WARP (AWG)")
+            );
+            assert_eq!(find_srv("warp-s_warp_awg")["type"], json!("warp"));
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await
+        .expect("join protocol summary task");
+    }
+
+    #[test]
+    fn test_subscription_guard_fields_and_impacted_sections_edition_gating() {
+        let store = crate::store::RouterStoreData {
+            outbound_sources: vec![
+                crate::store::OutboundSource {
+                    id: "sub_leaf".to_string(),
+                    enabled: true,
+                    source_type: "subscription".to_string(),
+                    sub_last_error: "HTTP 502".to_string(),
+                    sub_guard_status: "kept_lkg_empty".to_string(),
+                    sub_guard_reason: "Kept 4 cached LKG nodes".to_string(),
+                    sub_impacted_sections: vec!["DirectSec".to_string(), "MergedSec".to_string()],
+                    ..Default::default()
+                },
+                crate::store::OutboundSource {
+                    id: "sub_merged".to_string(),
+                    enabled: true,
+                    source_type: "subscription".to_string(),
+                    merged_subscription_ids: vec!["sub_leaf".to_string()],
+                    ..Default::default()
+                },
+            ],
+            sections: vec![
+                crate::store::RoutingSection {
+                    id: "DirectSec".to_string(),
+                    enabled: true,
+                    action: "proxy".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["sub_leaf".to_string()],
+                    ..Default::default()
+                },
+                crate::store::RoutingSection {
+                    id: "MergedSec".to_string(),
+                    enabled: true,
+                    action: "proxy".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["sub_merged".to_string()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let meta = read_pure_rust_subscription_metadata(&store, "DirectSec");
+        let arr = meta.as_array().expect("metadata array");
+        let leaf_entry = arr
+            .iter()
+            .find(|item| item["sourceId"] == "sub_leaf")
+            .expect("leaf metadata");
+        assert_eq!(leaf_entry["lastError"], json!("HTTP 502"));
+        assert_eq!(leaf_entry["guardStatus"], json!("kept_lkg_empty"));
+        assert_eq!(leaf_entry["guardReason"], json!("Kept 4 cached LKG nodes"));
+        #[cfg(feature = "monitoring-full")]
+        {
+            assert_eq!(
+                leaf_entry["impactedSections"],
+                json!(["DirectSec", "MergedSec"])
+            );
+            assert_eq!(
+                collect_impacted_sections_for_source(&store, "sub_leaf"),
+                vec!["DirectSec".to_string(), "MergedSec".to_string()]
+            );
+        }
+        #[cfg(not(feature = "monitoring-full"))]
+        assert!(leaf_entry.get("impactedSections").is_none());
+    }
+
+    #[test]
+    fn test_clash_api_temp_overrides_full_vs_light_contract() {
+        std::thread::Builder::new()
+            .name("ubus-temp-ov-test".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(Box::pin(async {
+            let _test_uci_guard = test_uci_snapshot_lock().lock().await;
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_ubus_temp_ov_test_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let sec_id = format!(
+                "ubus_ov_{}_{:06x}",
+                std::process::id(),
+                rand::random::<u32>()
+            );
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock clash");
+            let port = listener.local_addr().unwrap().port();
+            let active_now = Arc::new(std::sync::Mutex::new("Node-Base".to_string()));
+            let active_srv = Arc::clone(&active_now);
+            let sec_srv = sec_id.clone();
+            let srv = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let active_srv = Arc::clone(&active_srv);
+                    let sec_srv = sec_srv.clone();
+                    tokio::spawn(async move {
+                        let mut raw = Vec::with_capacity(1024);
+                        let mut tmp = [0u8; 1024];
+                        let Some(hdr_end) = (loop {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break Some(pos + 4);
+                            }
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break None;
+                            };
+                            if n == 0 || raw.len() > 65536 {
+                                break None;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }) else {
+                            return;
+                        };
+                        let (method, path, content_len) = {
+                            let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]);
+                            let first = hdr_str.lines().next().unwrap_or("");
+                            let mut parts = first.split_whitespace();
+                            let method = parts.next().unwrap_or("").to_string();
+                            let path = parts.next().unwrap_or("").to_string();
+                            let content_len = hdr_str
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            (method, path, content_len)
+                        };
+                        while raw.len() < hdr_end + content_len {
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }
+                        let raw_body = String::from_utf8_lossy(
+                            &raw[hdr_end..raw.len().min(hdr_end + content_len)],
+                        );
+                        if method == "GET" && path.starts_with("/proxies") {
+                            let cur = active_srv.lock().unwrap().clone();
+                            let body = json!({
+                                "proxies": {
+                                    format!("sel-{sec_srv}"): {
+                                        "type": "Selector",
+                                        "now": cur,
+                                        "all": ["Node-Base", "Node-JP", "Node-US"],
+                                        "default": "Node-Base"
+                                    }
+                                }
+                            })
+                            .to_string();
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        } else if method == "PUT" && path.starts_with("/proxies/") {
+                            if let Ok(v) = serde_json::from_str::<Value>(&raw_body)
+                                && let Some(next_name) = v.get("name").and_then(Value::as_str)
+                            {
+                                *active_srv.lock().unwrap() = next_name.to_string();
+                            }
+                            let _ = sock
+                                .write_all(
+                                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                        } else {
+                            let _ = sock
+                                .write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                        }
+                    });
+                }
+            });
+
+            let cfg_file = dir.join("core-cfg.json");
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{port}"),
+                            "secret": ""
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("write mock core cfg");
+            let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+                d.settings.clash_api_secret.clear();
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.outbound_sources = vec![OutboundSource {
+                    id: "src_ubus".to_string(),
+                    enabled: true,
+                    name: "UbusTest".to_string(),
+                    source_type: "proxy_links".to_string(),
+                    proxy_links: vec![
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.10:443#Node-Base"
+                            .to_string(),
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.11:443#Node-JP"
+                            .to_string(),
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.12:443#Node-US"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                }];
+                d.sections = vec![RoutingSection {
+                    id: sec_id.clone(),
+                    enabled: true,
+                    label: "UbusSec".to_string(),
+                    action: "proxy".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["src_ubus".to_string()],
+                    active_selected_tag: "Node-Base".to_string(),
+                    ..Default::default()
+                }];
+            }
+            state.live.write().await.core_running = true;
+            CoreManager::invalidate_clash_cred_cache();
+            let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+
+            #[cfg(not(feature = "monitoring-full"))]
+            {
+                assert!(
+                    handle_pure_rust_clash_api(&["get_temp_overrides".to_string()], &state, &core)
+                        .await
+                        .is_none()
+                );
+                assert!(
+                    handle_pure_rust_clash_api(
+                        &[
+                            "set_temp_override".to_string(),
+                            sec_id.clone(),
+                            "Node-JP".to_string(),
+                            "300".to_string(),
+                        ],
+                        &state,
+                        &core,
+                    )
+                    .await
+                    .is_none()
+                );
+                assert!(
+                    handle_pure_rust_clash_api(
+                        &["clear_temp_override".to_string(), sec_id.clone()],
+                        &state,
+                        &core,
+                    )
+                    .await
+                    .is_none()
+                );
+            }
+
+            #[cfg(feature = "monitoring-full")]
+            {
+                let bad_ttl = handle_pure_rust_clash_api(
+                    &[
+                        "set_temp_override".to_string(),
+                        sec_id.clone(),
+                        "Node-JP".to_string(),
+                        "30".to_string(),
+                    ],
+                    &state,
+                    &core,
+                )
+                .await
+                .expect("bad ttl response");
+                assert_eq!(bad_ttl.0, 1);
+
+                let bad_arg = handle_pure_rust_clash_api(
+                    &[
+                        "set_temp_override".to_string(),
+                        sec_id.clone(),
+                        "Node-JP".to_string(),
+                        "not_a_number".to_string(),
+                    ],
+                    &state,
+                    &core,
+                )
+                .await
+                .expect("bad arg response");
+                assert_eq!(bad_arg.0, 1);
+
+                let ok_set = handle_pure_rust_clash_api(
+                    &[
+                        "set_temp_override".to_string(),
+                        sec_id.clone(),
+                        "Node-JP".to_string(),
+                        "300".to_string(),
+                        "ubus_test".to_string(),
+                    ],
+                    &state,
+                    &core,
+                )
+                .await
+                .expect("ok set");
+                assert_eq!(ok_set.0, 0, "stderr/out: {:?}", ok_set);
+                assert_eq!(*active_now.lock().unwrap(), "Node-JP");
+                assert_eq!(
+                    state.data.read().await.sections[0].active_selected_tag,
+                    "Node-Base"
+                );
+
+                let listed =
+                    handle_pure_rust_clash_api(&["get_temp_overrides".to_string()], &state, &core)
+                        .await
+                        .expect("get_temp_overrides");
+                assert_eq!(listed.0, 0);
+                assert!(listed.1.contains(&sec_id));
+                assert!(listed.1.contains("Node-JP"));
+
+                // Manual CLI proxy switch via set_group_proxy supersedes & cancels temp override.
+                let manual = handle_pure_rust_clash_api(
+                    &[
+                        "set_group_proxy".to_string(),
+                        format!("sel-{sec_id}"),
+                        "Node-US".to_string(),
+                    ],
+                    &state,
+                    &core,
+                )
+                .await
+                .expect("manual switch");
+                assert_eq!(manual.0, 0);
+                assert_eq!(*active_now.lock().unwrap(), "Node-US");
+                assert_eq!(
+                    state.data.read().await.sections[0].active_selected_tag,
+                    "Node-US"
+                );
+                assert!(
+                    crate::temp_overrides::list_active_overrides(&state)
+                        .await
+                        .into_iter()
+                        .all(|ov| ov.section_id != sec_id)
+                );
+                let _ = crate::temp_overrides::cancel_override_for_state(&state, &sec_id);
+            }
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+                }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn test_serve_login_page_uses_admin_placeholder_in_custom_mode() {
+        let custom_html = serve_login_page("ru", "custom");
+        assert!(custom_html.contains(r#"placeholder="admin""#));
+        assert!(custom_html.contains(r#"value="""#));
+        assert!(!custom_html.contains(r#"value="root""#));
+        assert!(!custom_html.contains(r#"placeholder="root""#));
+
+        let luci_html = serve_login_page("ru", "luci");
+        assert!(luci_html.contains(r#"value="root""#));
+        assert!(luci_html.contains(r#"placeholder="root""#));
+    }
+
+    #[test]
+    fn test_choose_recommended_ports_avoids_busy_ports() {
+        let free = choose_recommended_ports(&[], &[]);
+        assert_eq!(free["vless"], 443);
+        assert_eq!(free["awg"], 51820);
+        assert_eq!(free["hysteria2"], 443);
+
+        // When uhttpd/nginx occupies 443 TCP and an existing tunnel occupies 51820 UDP
+        let busy = choose_recommended_ports(&[80, 443], &[53, 51820]);
+        assert_eq!(busy["vless"], 8443);
+        assert_eq!(busy["trojan"], 8443);
+        assert_eq!(busy["shadowtls"], 8443);
+        assert_eq!(busy["awg"], 51821);
+        assert_eq!(busy["hysteria2"], 443); // 443 UDP is still free
+
+        let busy_both = choose_recommended_ports(&[443, 8443], &[443, 51820, 51821]);
+        assert_eq!(busy_both["vless"], 2053);
+        assert_eq!(busy_both["hysteria2"], 8443);
+        assert_eq!(busy_both["awg"], 4500);
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_check_inbounds_recognizes_tachyon_v1_routing_rules() {
+        let yaml_raw = r#"
+schema: tachyon/v1
+routing:
+  rules:
+    - listener:srv-tailscale-flint2 & port:53 -> hijack-dns
+    - "listener:srv-tailscale-flint2 & cidr:127.0.0.0/8,::1/128 -> lo-direct-out"
+    - listener:srv-tailscale-flint2 -> sel-MAIN
+  default: direct
+"#;
+        let parsed = crate::yaml_codec::parse_json_or_yaml(yaml_raw).expect("parse v1 yaml");
+        assert!(
+            has_route_rule_for_inbound(Some(&parsed), "srv-tailscale-flint2"),
+            "has_route_rule_for_inbound must match listener:<tag> in tachyon/v1 routing.rules"
+        );
+        assert!(
+            !has_route_rule_for_inbound(Some(&parsed), "srv-other"),
+            "unrelated tag must not match"
+        );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_check_inbounds_router_local_public_host_and_ddns_parser() {
+        let (_lan_ip, wan_ip) = sys_info::detect_router_ips();
+        let tmp_dir =
+            std::env::temp_dir().join(format!("tachyon_chk_inb_nat_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let cfg_path = tmp_dir.join("tachyon.yaml");
+        std::fs::write(
+            &cfg_path,
+            "schema: tachyon/v1\nupstreams:\n  - id: srv-srv_Tachyon_AmneziaWG\n    type: wireguard\n    listen_port: 51820\nrouting:\n  default: direct\n  rules:\n    - action: sniff\n",
+        )
+        .expect("write tachyon.yaml");
+
+        let mut store = crate::store::RouterStoreData::factory_defaults();
+        store.settings.core_config_path = cfg_path.to_string_lossy().into_owned();
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_Tachyon_AmneziaWG".to_string(),
+            enabled: true,
+            label: "Tachyon AmneziaWG".to_string(),
+            protocol: "awg".to_string(),
+            routing_mode: "rules".to_string(),
+            listen: "::".to_string(),
+            listen_port: 51820,
+            public_host: wan_ip.clone(),
+            ..Default::default()
+        });
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_foreign_priv".to_string(),
+            enabled: true,
+            label: "Foreign Private".to_string(),
+            protocol: "awg".to_string(),
+            routing_mode: "rules".to_string(),
+            listen: "::".to_string(),
+            listen_port: 51821,
+            public_host: "10.254.253.252".to_string(),
+            ..Default::default()
+        });
+
+        let res = build_check_inbounds_result(&store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        assert_eq!(res["items"][0]["routes_configured"], 1);
+        assert_eq!(
+            res["items"][0]["public_host_local"], 1,
+            "public_host matching router WAN/LAN IP must set public_host_local=1: {res}"
+        );
+        assert_eq!(
+            res["items"][1]["public_host_local"], 0,
+            "foreign private IP not owned by router must set public_host_local=0: {res}"
+        );
+    }
+
+    #[test]
+    fn test_openwrt_ddns_and_cloudflare_trace_parsers() {
+        let ddns_uci = "\
+config service 'myddns_ipv4'
+\toption enabled '0'
+\toption lookup_host 'yourhost.example.com'
+
+config service 'home_ddns'
+\toption enabled '1'
+\toption lookup_host 'router.myhome.net'
+";
+        assert_eq!(
+            parse_openwrt_ddns_domain_from_uci(ddns_uci),
+            "router.myhome.net"
+        );
+        assert_eq!(
+            parse_cloudflare_trace_ip("fl=21f1\nh=1.1.1.1\nip=85.140.10.20\nts=123\n"),
+            Some("85.140.10.20".to_string())
+        );
+        assert_eq!(parse_cloudflare_trace_ip("ip=10.121.160.41\n"), None);
+    }
+
+    #[test]
+    fn test_subscription_metadata_reports_hidden_and_total_counts_for_urltest_groups() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            outbound_source_refs: vec!["sub_ut".to_string()],
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "sub_ut".to_string(),
+            enabled: true,
+            name: "GroupSub".to_string(),
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.com/sub".to_string()],
+            include_urltest_groups: true,
+            hide_urltest_group_outbounds: true,
+            cached_nodes: vec![
+                crate::store::ParsedProxyNode {
+                    tag: "Auto".to_string(),
+                    protocol: "urltest".to_string(),
+                    raw_uri: "json:urltest".to_string(),
+                    outbound_json: json!({
+                        "type": "urltest",
+                        "tag": "Auto",
+                        "outbounds": ["DE-1", "NL-2"]
+                    }),
+                    ..Default::default()
+                },
+                crate::store::ParsedProxyNode {
+                    tag: "DE-1".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "de1.example.com".to_string(),
+                    server_port: 443,
+                    raw_uri: "json:hidden".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "DE-1",
+                        "server": "de1.example.com",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-4111-8111-111111111111"
+                    }),
+                    ..Default::default()
+                },
+                crate::store::ParsedProxyNode {
+                    tag: "NL-2".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "nl2.example.com".to_string(),
+                    server_port: 443,
+                    raw_uri: "json:hidden".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "NL-2",
+                        "server": "nl2.example.com",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-4111-8111-111111111112"
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+
+        let meta_hidden = read_pure_rust_subscription_metadata(&store, "Main");
+        let arr_hidden = meta_hidden.as_array().expect("metadata array");
+        assert_eq!(arr_hidden[0]["nodeCount"], json!(1));
+        assert_eq!(arr_hidden[0]["hiddenCount"], json!(2));
+        assert_eq!(arr_hidden[0]["totalCount"], json!(3));
+
+        store
+            .outbound_sources
+            .iter_mut()
+            .find(|s| s.id == "sub_ut")
+            .expect("sub_ut source")
+            .hide_urltest_group_outbounds = false;
+        let meta_shown = read_pure_rust_subscription_metadata(&store, "Main");
+        let arr_shown = meta_shown.as_array().expect("metadata array");
+        assert_eq!(arr_shown[0]["nodeCount"], json!(3));
+        assert_eq!(arr_shown[0]["hiddenCount"], json!(0));
+        assert_eq!(arr_shown[0]["totalCount"], json!(3));
+    }
+
+    #[test]
+    fn test_collect_changed_subscription_ids_queues_non_empty_cached_sub_on_ua_change() {
+        let prev_src = crate::store::OutboundSource {
+            id: "sub_cached".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.com/sub".to_string()],
+            auto_user_agent: true,
+            sub_preferred_user_agent: "Happ/4.6.2".to_string(),
+            cached_nodes: vec![crate::store::ParsedProxyNode {
+                tag: "node-1".to_string(),
+                protocol: "vless".to_string(),
+                server: "1.example.com".to_string(),
+                server_port: 443,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut prev_subs = std::collections::HashMap::new();
+        prev_subs.insert(prev_src.id.clone(), prev_src.clone());
+
+        let mut next_src = prev_src;
+        next_src.auto_user_agent = false;
+        next_src.user_agent = "tachyon-core/2.0".to_string();
+        next_src.sub_preferred_user_agent.clear();
+
+        let mut candidate = crate::store::RouterStoreData::default();
+        candidate.outbound_sources.push(next_src);
+
+        let changed = collect_changed_subscription_ids(&prev_subs, &candidate);
+        assert_eq!(changed, vec!["sub_cached".to_string()]);
+        let refresh_ids = collect_subscription_refresh_ids(&candidate, changed);
+        assert_eq!(refresh_ids, vec!["sub_cached".to_string()]);
+    }
+}
+
+fn pick_first_free_port(candidates: &[u16], busy: &[u16]) -> u16 {
+    candidates
+        .iter()
+        .copied()
+        .find(|p| !busy.contains(p))
+        .unwrap_or_else(|| candidates.first().copied().unwrap_or(443))
+}
+
+fn choose_recommended_ports(busy_tcp: &[u16], busy_udp: &[u16]) -> Value {
+    json!({
+        "vless": pick_first_free_port(&[443, 8443, 2053, 2083, 2087, 2096, 4443], busy_tcp),
+        "trojan": pick_first_free_port(&[443, 8443, 2053, 2083, 2087, 2096, 4443], busy_tcp),
+        "shadowtls": pick_first_free_port(&[443, 8443, 2053, 2083, 2087, 2096, 4443], busy_tcp),
+        "naive": pick_first_free_port(&[443, 8443, 9443, 4443], busy_tcp),
+        "trusttunnel": pick_first_free_port(&[9443, 8443, 443, 10443], busy_tcp),
+        "openconnect": pick_first_free_port(&[12443, 4443, 8443, 443], busy_tcp),
+        "fptn": pick_first_free_port(&[443, 8443, 4443], busy_tcp),
+        "hysteria2": pick_first_free_port(&[443, 8443, 2053, 2083, 4443], busy_udp),
+        "tuic": pick_first_free_port(&[8443, 443, 4443, 2053], busy_udp),
+        "awg": pick_first_free_port(&[51820, 51821, 4500, 1194, 51822], busy_udp),
+        "masque": pick_first_free_port(&[11443, 8443, 4443], busy_udp),
+        "wdtt": pick_first_free_port(&[46000, 46001, 46002], busy_udp),
+    })
+}
+
+fn detect_busy_listen_ports() -> (Vec<u16>, Vec<u16>) {
+    #[cfg(target_os = "linux")]
+    {
+        let mut tcp: Vec<u16> = proc_net_listen_ports("tcp")
+            .into_iter()
+            .filter(|(addr, _)| !addr.starts_with("127.") && addr != "::1")
+            .map(|(_, port)| port)
+            .collect();
+        tcp.sort_unstable();
+        tcp.dedup();
+
+        let mut udp: Vec<u16> = proc_net_listen_ports("udp")
+            .into_iter()
+            .filter(|(addr, _)| !addr.starts_with("127.") && addr != "::1")
+            .map(|(_, port)| port)
+            .collect();
+        udp.sort_unstable();
+        udp.dedup();
+
+        (tcp, udp)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (Vec::new(), Vec::new())
     }
 }

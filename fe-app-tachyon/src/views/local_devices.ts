@@ -13,6 +13,7 @@ interface HostHintEntry {
   ipv4?: string | string[];
   ipv6?: string | string[];
   name?: string;
+  offline?: boolean;
 }
 
 interface DhcpLeaseEntry {
@@ -74,18 +75,29 @@ function addLocalDeviceChoice(
   ip: unknown,
   name: unknown,
   mac: unknown,
+  offline = false,
+  offlineLabel = '',
 ): void {
   const normalizedIp = `${ip || ''}`.trim();
   const normalizedMac = `${mac || ''}`.trim().toLowerCase();
   const normalizedName = normalizeLocalDeviceName(name);
+  const offlineSuffix = offline && offlineLabel ? ` (${offlineLabel})` : '';
+  const ipValid =
+    normalizedIp &&
+    typeof main !== 'undefined' &&
+    main &&
+    typeof main.validateIP === 'function' &&
+    main.validateIP(normalizedIp).valid;
 
-  if (normalizedIp && main.validateIP(normalizedIp).valid) {
+  if (ipValid) {
     if (normalizedName) {
-      choices[normalizedIp] = `IP: ${normalizedIp} — ${normalizedName}`;
+      choices[normalizedIp] =
+        `IP: ${normalizedIp} — ${normalizedName}${offlineSuffix}`;
     } else if (normalizedMac) {
-      choices[normalizedIp] = `IP: ${normalizedIp} — ${normalizedMac}`;
+      choices[normalizedIp] =
+        `IP: ${normalizedIp} — ${normalizedMac}${offlineSuffix}`;
     } else if (!choices[normalizedIp]) {
-      choices[normalizedIp] = `IP: ${normalizedIp}`;
+      choices[normalizedIp] = `IP: ${normalizedIp}${offlineSuffix}`;
     }
   }
 
@@ -95,11 +107,13 @@ function addLocalDeviceChoice(
   ) {
     const formattedMac = normalizedMac.replace(/-/g, ':');
     if (normalizedName) {
-      choices[formattedMac] = `MAC: ${formattedMac} — ${normalizedName}`;
-    } else if (normalizedIp) {
-      choices[formattedMac] = `MAC: ${formattedMac} — ${normalizedIp}`;
+      choices[formattedMac] =
+        `MAC: ${formattedMac} — ${normalizedName}${offlineSuffix}`;
+    } else if (ipValid) {
+      choices[formattedMac] =
+        `MAC: ${formattedMac} — ${normalizedIp}${offlineSuffix}`;
     } else if (!choices[formattedMac]) {
-      choices[formattedMac] = `MAC: ${formattedMac}`;
+      choices[formattedMac] = `MAC: ${formattedMac}${offlineSuffix}`;
     }
   }
 }
@@ -148,6 +162,10 @@ function buildRouterIpMap(networkInterfaces: unknown): Record<string, boolean> {
   return routerIps;
 }
 
+function getOfflineLabel(): string {
+  return typeof _ === 'function' ? _('not seen now') : 'not seen now';
+}
+
 function buildLocalDeviceChoices(
   hostHints: Record<string, HostHintEntry> | null | undefined,
   dhcpLeases: { dhcp_leases?: DhcpLeaseEntry[] } | null | undefined,
@@ -156,6 +174,7 @@ function buildLocalDeviceChoices(
 ): Record<string, string> {
   const choices: Record<string, string> = {};
   const routerIps = buildRouterIpMap(networkInterfaces);
+  const offlineLabel = getOfflineLabel();
 
   if (hostHints && typeof hostHints === 'object') {
     Object.entries(hostHints).forEach(([mac, hint]) => {
@@ -163,13 +182,33 @@ function buildLocalDeviceChoices(
         return;
       }
 
-      [
+      const hintIps = [
         ...normalizeOptionValues(hint.ipaddrs),
         ...normalizeOptionValues(hint.ipv4),
         ...normalizeOptionValues(hint.ipv6),
-      ].forEach((ip) => {
-        addLocalDeviceChoice(choices, ip, hint.name, mac);
-      });
+      ];
+      const isOffline = Boolean(hint.offline);
+      if (hintIps.length > 0) {
+        hintIps.forEach((ip) => {
+          addLocalDeviceChoice(
+            choices,
+            ip,
+            hint.name,
+            mac,
+            isOffline,
+            offlineLabel,
+          );
+        });
+      } else {
+        addLocalDeviceChoice(
+          choices,
+          '',
+          hint.name,
+          mac,
+          isOffline,
+          offlineLabel,
+        );
+      }
     });
   }
 
@@ -241,12 +280,51 @@ function sortLocalDeviceChoiceValues(
   });
 }
 
+function isPlainIpAddress(val: string): boolean {
+  if (!val) {
+    return false;
+  }
+  if (
+    typeof main !== 'undefined' &&
+    main &&
+    typeof main.validateIP === 'function'
+  ) {
+    return Boolean(main.validateIP(val).valid);
+  }
+  return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(val) || val.includes(':');
+}
+
 function isIpOrMac(value: unknown): boolean {
   const val = `${value || ''}`.trim();
   return (
-    main.validateIP(val).valid ||
-    /^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(val)
+    isPlainIpAddress(val) || /^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(val)
   );
+}
+
+function mergeSavedValuesIntoDeviceChoices(
+  choices: Record<string, string>,
+  values: unknown,
+  offlineLabel = getOfflineLabel(),
+): Record<string, string> {
+  const merged: Record<string, string> = { ...(choices || {}) };
+  const suffix = offlineLabel ? ` — ${offlineLabel}` : '';
+  for (const raw of normalizeOptionValues(values)) {
+    const val = raw.trim();
+    if (!val) {
+      continue;
+    }
+    if (/^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(val)) {
+      const formattedMac = val.toLowerCase().replace(/-/g, ':');
+      if (!merged[val] && !merged[formattedMac]) {
+        merged[formattedMac] = `MAC: ${formattedMac}${suffix}`;
+      }
+      continue;
+    }
+    if (isPlainIpAddress(val) && !merged[val]) {
+      merged[val] = `IP: ${val}${suffix}`;
+    }
+  }
+  return merged;
 }
 
 function hasSingleIpValue(values: unknown): boolean {
@@ -276,7 +354,12 @@ function createLocalDeviceDynamicListWidget(
       ? loadLocalDeviceChoices()
       : Promise.resolve({} as Record<string, string>)
   ).then((initialChoices) => {
-    const choices = localDeviceChoicesCache || initialChoices || {};
+    const offlineLabel = getOfflineLabel();
+    const choices = mergeSavedValuesIntoDeviceChoices(
+      localDeviceChoicesCache || initialChoices || {},
+      values,
+      offlineLabel,
+    );
     const DynamicListCtor = ui.DynamicList!;
     const widget = new DynamicListCtor(values, choices, {
       id: option.cbid(section_id),
@@ -306,14 +389,19 @@ function createLocalDeviceDynamicListWidget(
       choicesLoading = true;
       loadLocalDeviceChoices()
         .then((loadedChoices) => {
+          const mergedChoices = mergeSavedValuesIntoDeviceChoices(
+            loadedChoices,
+            values,
+            offlineLabel,
+          );
           widget.clearChoices();
-          const sortedKeys = sortLocalDeviceChoiceValues(loadedChoices);
-          widget.addChoices(sortedKeys, loadedChoices);
+          const sortedKeys = sortLocalDeviceChoiceValues(mergedChoices);
+          widget.addChoices(sortedKeys, mergedChoices);
           choicesLoaded = true;
           msHandle?.refreshChoices(
             sortedKeys.map((key) => ({
               value: key,
-              label: loadedChoices[key] || key,
+              label: mergedChoices[key] || key,
             })),
           );
         })
@@ -356,9 +444,11 @@ function createLocalDeviceDynamicListWidget(
 }
 
 const EntryPoint = {
+  buildLocalDeviceChoices,
   createLocalDeviceDynamicListWidget,
   hasSingleIpValue,
   loadLocalDeviceChoices,
+  mergeSavedValuesIntoDeviceChoices,
   normalizeOptionValues,
   preloadLocalDeviceChoicesForValues,
 };

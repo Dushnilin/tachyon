@@ -23,6 +23,7 @@
 | `tachyon doctor` | `[--fix]` | Полная диагностика (`16` проверок); с `--fix` автоматически применяет безопасные исправления |
 | `tachyon diag` | `[--raw]` | Сводная диагностика состояния (включая необработанный вывод с флагом `--raw`) |
 | `tachyon nodes-status` (`outbound-status`) | — | Статус и текущие задержки исходящих узлов и балансировщиков |
+| `tachyon profile` *(с `2.0.3` / `v2.0.3-beta.8+`)* | `list` \| `set <slug\|auto>` \| `mwan3-event <act> <iface>` | Просмотр и мгновенное переключение сценариев маршрутизации или передача события от `mwan3` *(ядро `>= 0.7.5`, Full и Light)* |
 | `tachyon explain` | `<target> [client_ip]` | Объясняет маршрут до цели через живое ядро (`www.youtube.com` / `192.168.1.100` по умолчанию) |
 | `tachyon route_explain` | `[client_ip] [target] [port] [protocol]` | Симуляция прохождения правил по секциям и условиям (`192.168.1.100 www.youtube.com 443 tcp` по умолчанию) |
 | `tachyon config_plan` | — | Проверяет текущую конфигурацию на коллизии правил и выводит план валидации в JSON |
@@ -32,6 +33,8 @@
 | `tachyon dns-selftest` (`dns selftest`) | `[--seconds N] [--domain D]` | Локальная самопроверка DNS-резолвера с трассировкой |
 | `tachyon quick_fix` | `[fix_id]` | Применяет верифицированное исправление по идентификатору (по умолчанию `restart_core`) |
 | `tachyon rollback` | — | Откатывает конфигурацию к последнему известному рабочему состоянию (`rollback_known_good`) |
+| `tachyon update-lists` (`update_lists`) | — | Синхронно обновляет удалённые списки правил `.trs` и выводит JSON-отчёт в stdout |
+| `tachyon warp-scan` *(Full)* | `scan [--protocol wg\|awg] [--count N]` | Встроенный Pure-Rust сканер эндпоинтов WARP/AWG/QUIC/TLS (`--json` для скриптов) |
 | `tachyon import-legacy` (`import_legacy`) | `[uci_path] [sub_cache_dir]` | Импортирует устаревший UCI-конфиг `/etc/config/tachyon` в `/etc/tachyon/tachyon.json` |
 | `tachyon support_bundle` | — | Собирает обезличенный отладочный пакет `support_bundle` в JSON |
 | `tachyon mcp` | — | Запускает MCP-сервер в режиме JSON-RPC 2.0 поверх `stdio` (для локальных ИИ-агентов) |
@@ -60,8 +63,8 @@
 
 | Ключ | Назначение |
 |---|---|
-| `settings` | Глобальные параметры (`GlobalSettings`: режим перехвата, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, каналы обновлений, `preferred_edition`, `preferred_core_edition`, SQM/TCP, Tailscale, ИИ-диагностика, Web UI, `entware_dns_mode`) |
-| `sections` | Список секций маршрутизации (`RoutingSection`: порядок, `action`, ссылки на `condition_refs`, `outbound_source_refs`, `balancer_refs`, `fail_policy`, `anycast_ip_overrides`, `priority_level`) |
+| `settings` | Глобальные параметры (`GlobalSettings`: режим перехвата, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, каналы обновлений, `preferred_edition`, `preferred_core_edition`, SQM/TCP, `mwan3_compat`, `routing_profiles`, `routing_profile_mode`, `active_routing_profile`, `stream_port`, Tailscale, ИИ-диагностика, Web UI, `entware_dns_mode`) |
+| `sections` | Список секций маршрутизации (`RoutingSection`: порядок, `action`, ссылки на `condition_refs`, `outbound_source_refs`, `balancer_refs`, `fail_policy`, `anycast_ip_overrides`, `mode_overrides`, `priority_level`) |
 | `conditions` | Атомарные и составные булевы условия отбора трафика (`TrafficCondition`, включая `expression`) |
 | `outbound_sources` | Глобальный пул подключений первого уровня (`OutboundSource`: подписки, share-ссылки, `amnezia_config`, `awg`, `warp`, `fptn`, `tewfai`, `csqtt`/`wdtt`, `tor`, `tailscale`, `outbound_json`, `desync` и др.) |
 | `balancers` | Политики балансировки и резервирования (`BalancerConfig`: `balancer_type`, `mode`, URL проверок, интервалы, уровни) |
@@ -78,6 +81,31 @@
 - **`config_sections.json`** — синхронизированный срез секций для представлений UI (на OpenWrt и Entware относительно `data_dir`).
 - **`core_config_dir/config.json`** — автоматически компилируемый конфиг для `tachyon-core` (не редактируйте вручную — перезаписывается при каждом `reload`).
 - **`rulesets/`**, **`subscription-cache/`**, **`hosts-lists/`**, **`snapshots/`**, **`backups/`**, **`server-certs/`**, **`backup-pre-2.0/`** — кэшированные `.trs`, подписки, списки hosts, снимки, резервные копии и TLS-сертификаты серверов.
+
+### Политики Keenetic (`source_policies`, только Entware/Keenetic)
+
+Условия (`TrafficCondition`) и секции (`RoutingSection`) могут отбирать трафик не только по явным MAC-адресам (`source_macs`), но и по политикам Keenetic через список `source_policies`:
+
+- В UCI (legacy-формат `/etc/config/tachyon`, импортируется через `tachyon import-legacy`) ключ задаётся повтором `list source_policies` — по одной строке на политику, одинаково для условия и секции:
+
+  ```
+  config condition
+      option name 'Kids devices'
+      list source_policies 'Policy1'
+      list source_policies 'Kids'
+
+  config section
+      option name 'Direct for Kids'
+      list source_policies 'Kids'
+  ```
+
+- В `tachyon.json` это массив строк `source_policies: ["Policy1", "Kids"]`. Идентификаторы сопоставляются с политиками Keenetic **без учёта регистра** по `id` (`Policy1`, `Policy2`, …) или по `description` (названию, заданному в веб-интерфейсе Keenetic).
+
+Фоном демон раз в ~60 секунд опрашивает локальный RCI роутера (`/rci/show/ip/policy` + `/rci/show/ip/hotspot`), резолвит каждую политику в набор MAC-адресов и складывает результат в кэш `keenetic-policy-macs.json` внутри `data_dir`. Резолв применяется при загрузке конфигурации, импорте, UCI-синке и каждом цикле поллера; при фактическом изменении набора MAC выполняется `reconcile-net` + перезагрузка ядра.
+
+Резолв даёт два runtime-поля, которые **не сериализуются** в `tachyon.json`: `resolved_policy_macs` (разрешённые MAC) и `unresolved_source_policies` (политики, которые не удалось разрешить). Итоговый MAC-набор условия/секции — объединение `source_macs` и `resolved_policy_macs`.
+
+**Fail-closed семантика.** Если у условия или секции задан непустой `source_policies`, но резолв пуст (нет токена RCI, ошибка RCI, политика не найдена) или хотя бы одна политика осталась неразрешённой — такое условие/секция **не эмитит правила вовсе**: оно не расширяется до catch-all, а OR-секция с fail-closed условием пропускается целиком. Это исключает сценарий, при котором сбой резолва случайно захватил бы трафик всех устройств.
 
 ### Оперативное состояние (`runtime_dir` и `/tmp/`, RAM / tmpfs)
 

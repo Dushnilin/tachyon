@@ -80,7 +80,7 @@ describe('updates notifications helpers', () => {
       ),
     ).toBe('0.2.5');
 
-    // Non-install actions without targetVersion return undefined
+    // Non-install actions (including reinstall) without targetVersion return undefined
     expect(
       getExpectedLatestVersionForAction(
         {
@@ -89,6 +89,18 @@ describe('updates notifications helpers', () => {
         },
         {
           'tachyon-core': { latest_version: '0.2.5' },
+        },
+      ),
+    ).toBeUndefined();
+
+    expect(
+      getExpectedLatestVersionForAction(
+        {
+          component: 'tachyon',
+          action: 'reinstall',
+        },
+        {
+          tachyon: { latest_version: '2.5.0' },
         },
       ),
     ).toBeUndefined();

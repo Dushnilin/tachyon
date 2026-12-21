@@ -258,4 +258,45 @@ describe('monitoring initController', () => {
     expect(routes).not.toContain('YandexDns');
     expect(routes).not.toContain('dns-ai');
   });
+
+  it('highlights only the active QoS preset and formats boost countdown & trace outbounds', async () => {
+    const {
+      formatBoostRemainingCountdown,
+      formatDeviceTraceOutbound,
+      isQosPresetActive,
+    } = await import('../initController');
+
+    expect(isQosPresetActive('boost', 0, 0, 'boost', 0)).toBe(true);
+    expect(isQosPresetActive('boost', 0, 0, 'boost', 15)).toBe(false);
+    expect(isQosPresetActive('boost', 15, 600, 'boost', 0)).toBe(false);
+    expect(isQosPresetActive('boost', 15, 600, 'boost', 15)).toBe(true);
+    expect(isQosPresetActive('boost', 15, 600, 'boost', 30)).toBe(false);
+    expect(isQosPresetActive('bulk', 0, 0, 'bulk', 0)).toBe(true);
+    expect(isQosPresetActive('bulk', 0, 0, 'boost', 0)).toBe(false);
+
+    expect(formatBoostRemainingCountdown(125)).toBe('02:05');
+    expect(formatBoostRemainingCountdown(0)).toBe('00:00');
+
+    expect(
+      formatDeviceTraceOutbound({
+        outbound: 'src-eu1',
+        outbound_label: 'Основной VPN',
+        final_node: 'Нидерланды 01',
+        chains: ['tproxy-in', 'bal-main-fast', 'src-eu1'],
+      }),
+    ).toEqual({
+      primary: 'Основной VPN → Нидерланды 01',
+      title: 'tproxy-in → bal-main-fast → src-eu1',
+    });
+
+    expect(
+      formatDeviceTraceOutbound({
+        outbound: 'direct-out',
+        outbound_label: 'Direct',
+      }),
+    ).toEqual({
+      primary: 'Direct',
+      title: 'direct-out',
+    });
+  });
 });

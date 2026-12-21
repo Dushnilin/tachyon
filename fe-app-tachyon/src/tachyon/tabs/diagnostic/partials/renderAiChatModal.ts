@@ -29,6 +29,55 @@ function appendChatMessage(msg: ChatMessage) {
   }
 }
 
+export interface AiChatResponseLike {
+  success?: boolean;
+  data?: unknown;
+  error?: string;
+}
+
+export function extractAiChatAnswer(
+  res: AiChatResponseLike | null | undefined,
+): string {
+  const baseErr = _('Failed to receive response from AI service.');
+  if (!res || !res.success) {
+    const dataObj =
+      typeof res?.data === 'object' && res.data !== null
+        ? (res.data as Record<string, unknown>)
+        : null;
+    const rawDetail =
+      res?.error ?? dataObj?.error ?? dataObj?.message ?? undefined;
+    const detail =
+      typeof rawDetail === 'string' && rawDetail.trim() ? rawDetail.trim() : '';
+    return detail ? `${baseErr}: ${detail}` : baseErr;
+  }
+
+  let parsedObj: Record<string, unknown> | null = null;
+  let answerText = baseErr;
+  const d = res.data as Record<string, unknown> | string | null;
+  if (typeof d === 'object' && d !== null) {
+    parsedObj = d;
+    answerText = String(
+      d.report ?? d.summary ?? d.message ?? d.raw ?? JSON.stringify(d),
+    );
+  } else if (typeof d === 'string') {
+    try {
+      const parsed = JSON.parse(d) as Record<string, unknown>;
+      parsedObj = parsed;
+      answerText = String(
+        parsed.report ?? parsed.summary ?? parsed.message ?? parsed.raw ?? d,
+      );
+    } catch (_e) {
+      answerText = d;
+    }
+  }
+
+  const llmErr =
+    typeof parsedObj?.llm_error === 'string' && parsedObj.llm_error.trim()
+      ? parsedObj.llm_error.trim()
+      : '';
+  return llmErr ? `⚠️ LLM: ${llmErr}\n\n${answerText}` : answerText;
+}
+
 export function renderAiChatModal() {
   const messageListContainer = E('div', {
     style:
@@ -112,34 +161,12 @@ export function renderAiChatModal() {
     renderMessages();
 
     try {
-      const res = (await TachyonShellMethods.aiDoctor(text)) as {
-        success?: boolean;
-        data?: unknown;
-      };
+      const res = (await TachyonShellMethods.aiDoctor(
+        text,
+      )) as AiChatResponseLike;
       chatHistory.pop();
 
-      let answerText = _('Failed to receive response from AI service.');
-      if (res && res.success) {
-        const d = res.data as Record<string, unknown> | string | null;
-        if (typeof d === 'object' && d !== null) {
-          answerText = String(
-            d.report ?? d.summary ?? d.message ?? d.raw ?? JSON.stringify(d),
-          );
-        } else if (typeof d === 'string') {
-          try {
-            const parsed = JSON.parse(d) as Record<string, unknown>;
-            answerText = String(
-              parsed.report ??
-                parsed.summary ??
-                parsed.message ??
-                parsed.raw ??
-                d,
-            );
-          } catch (_e) {
-            answerText = d;
-          }
-        }
-      }
+      const answerText = extractAiChatAnswer(res);
 
       appendChatMessage({
         sender: 'assistant',

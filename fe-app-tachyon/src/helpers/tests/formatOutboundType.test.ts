@@ -98,4 +98,34 @@ describe('formatOutboundType', () => {
       { label: 'Transport', value: 'TCP' },
     ]);
   });
+
+  it('normalizes amneziawg/awg to AmneziaWG and warp to WARP (#689)', () => {
+    expect(formatOutboundType('amneziawg')).toBe('AmneziaWG');
+    expect(formatOutboundType('awg')).toBe('AmneziaWG');
+    expect(formatOutboundType('AWG')).toBe('AmneziaWG');
+    expect(formatOutboundType('warp')).toBe('WARP');
+    expect(formatOutboundType('WARP', 'udp')).toBe('WARP (UDP)');
+
+    const { rows: amneziaRows } = parseNodeProtocolBreakdown('amneziawg');
+    expect(amneziaRows).toEqual([
+      { label: 'Protocol', value: 'AMNEZIAWG' },
+      { label: 'Transport', value: 'UDP' },
+    ]);
+
+    const { rows: warpRows } = parseNodeProtocolBreakdown('warp');
+    expect(warpRows).toEqual([
+      { label: 'Protocol', value: 'WARP' },
+      { label: 'Transport', value: 'UDP' },
+    ]);
+  });
+
+  it('recognizes kcp/mkcp and quic transports in breakdown', () => {
+    expect(formatOutboundType('VLESS', 'kcp')).toBe('VLESS (KCP)');
+    expect(formatOutboundType('VLESS', 'quic')).toBe('VLESS (QUIC)');
+    const { rows: kcpRows } = parseNodeProtocolBreakdown('VLESS', 'kcp', 'kcp');
+    expect(kcpRows).toEqual([
+      { label: 'Protocol', value: 'VLESS' },
+      { label: 'Transport', value: 'kcp' },
+    ]);
+  });
 });

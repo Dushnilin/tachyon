@@ -70,12 +70,26 @@ function createEl(
   }
   for (const child of children) {
     if (child == null) continue;
-    if (typeof child === 'string') {
-      node.appendChild(document.createTextNode(child));
-    } else {
+    if (typeof child === 'string' || typeof child === 'number') {
+      node.appendChild(document.createTextNode(String(child)));
+    } else if (
+      typeof child === 'object' &&
+      typeof (child as { nodeType?: unknown }).nodeType === 'number'
+    ) {
       node.appendChild(child);
     }
   }
+  return node;
+}
+
+function createTextEl(
+  tag: string,
+  className: string,
+  text: string,
+): HTMLElement {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = String(text);
   return node;
 }
 
@@ -426,17 +440,9 @@ export function openCustomThemeModal(
       ? createEl('div', { class: 'tachyon-theme-json-panel' }, [
           jsonArea,
           ...(importStatusErr
-            ? [
-                createEl('div', { class: 'tachyon-theme-json-err' }, [
-                  importStatusErr,
-                ]),
-              ]
+            ? [createTextEl('div', 'tachyon-theme-json-err', importStatusErr)]
             : importStatusText
-              ? [
-                  createEl('div', { class: 'tachyon-theme-json-ok' }, [
-                    importStatusText,
-                  ]),
-                ]
+              ? [createTextEl('div', 'tachyon-theme-json-ok', importStatusText)]
               : []),
           createEl('div', { class: 'tachyon-theme-json-actions' }, [
             fileInput,

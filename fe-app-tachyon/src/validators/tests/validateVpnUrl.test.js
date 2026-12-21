@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { deflateSync } from 'node:zlib';
 import {
   compactVpnUri,
+  isAmneziaPremiumVpnKey,
   splitAmneziaTextEntries,
   supportsVpnUrl,
+  validateAmneziaPremiumVpnUrl,
   validateVpnUrl,
 } from '../validateVpnUrl';
 import { validateProxyUrl } from '../validateProxyUrl';
@@ -211,11 +213,87 @@ describe('vpn:// import', () => {
       { api_config: 'https://api.example.com/v1', api_key: 'tok-123' },
       { api_config: { endpoint: 'https://api.example.com/v1' } },
       { api_key: 'tok-456' },
+      { cloud_api_key: 'cloud-tok-789', protocol: 'cloud' },
+      { api_endpoint: 'https://gw.example.com', auth_data: { api_key: 'k' } },
     ]) {
+      expect(isAmneziaPremiumVpnKey(encode(JSON.stringify(cloudObj)))).toBe(
+        true,
+      );
       const res = validateVpnUrl(encode(JSON.stringify(cloudObj)));
       expect(res.valid).toBe(false);
       expect(res.message).toContain('Amnezia Cloud API');
+      expect(res.message).toContain('Amnezia Premium');
     }
+  });
+  it('validates Amnezia Premium vpn:// keys (v1 and v2) and rejects static configs', () => {
+    const v2Key = encode(
+      JSON.stringify({
+        api_config: {
+          api_endpoint: 'https://gw.example.invalid/v1',
+          gateway_public_key:
+            '-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----',
+        },
+        auth_data: { api_key: 'prem-key-v2' },
+        service_type: 'amnezia-premium',
+        available_countries: [
+          {
+            country_code: 'DE',
+            country_name: 'Germany',
+            protocols: ['awg', 'xray'],
+          },
+        ],
+      }),
+    );
+    expect(isAmneziaPremiumVpnKey(v2Key)).toBe(true);
+    expect(validateAmneziaPremiumVpnUrl(v2Key).valid).toBe(true);
+
+    // Multiline wrapped and compressed 0x000000FF envelope
+    const header = Buffer.from([0x00, 0x00, 0x00, 0xff]);
+    const v2Json = JSON.stringify({
+      api_endpoint: 'https://gw.example.invalid',
+      auth_data: { api_key: 'prem-compressed' },
+    });
+    const compressed =
+      'vpn://' +
+      Buffer.concat([header, deflateSync(Buffer.from(v2Json))]).toString(
+        'base64url',
+      );
+    const splitAt = Math.floor(compressed.length / 2);
+    const wrapped = `${compressed.slice(0, splitAt)}\n  ${compressed.slice(splitAt)}#MyPremium`;
+    expect(isAmneziaPremiumVpnKey(wrapped)).toBe(true);
+    expect(validateAmneziaPremiumVpnUrl(wrapped).valid).toBe(true);
+
+    // Keys without embedded api_endpoint fall back to the built-in Amnezia gateway
+    const v1Key = encode(
+      JSON.stringify({
+        cloud_api_key: 'legacy-cloud-key',
+        protocol: 'cloud',
+        name: 'Legacy Cloud',
+      }),
+    );
+    expect(isAmneziaPremiumVpnKey(v1Key)).toBe(true);
+    expect(validateAmneziaPremiumVpnUrl(v1Key).valid).toBe(true);
+    expect(
+      validateAmneziaPremiumVpnUrl(v1Key, { hasEndpointOverride: true }).valid,
+    ).toBe(true);
+
+    // Static AWG configs are not Amnezia Premium keys
+    expect(isAmneziaPremiumVpnKey(encode(conf))).toBe(false);
+    expect(validateAmneziaPremiumVpnUrl(encode(conf)).valid).toBe(false);
+    expect(validateAmneziaPremiumVpnUrl('').valid).toBe(false);
+    expect(validateAmneziaPremiumVpnUrl('https://example.com').valid).toBe(
+      false,
+    );
+    expect(
+      validateAmneziaPremiumVpnUrl(
+        encode(
+          JSON.stringify({
+            api_endpoint: 'ftp://bad',
+            auth_data: { api_key: 'k' },
+          }),
+        ),
+      ).valid,
+    ).toBe(false);
   });
   it('splits wrapped multiline vpn:// links and .conf blocks via splitAmneziaTextEntries', () => {
     const full1 = encode(conf);

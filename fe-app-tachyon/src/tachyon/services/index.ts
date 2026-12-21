@@ -1,5 +1,6 @@
 export * from './tab.service';
 export * from './core.service';
+export * from './corePanelApi.service';
 export * from './socket.service';
 export * from './store.service';
 export * from './logger.service';
@@ -11,3 +12,4 @@ export * from './eventClient';
 export * from './runtimeClient';
 export * from './serverStatsClient';
 export * from './stabilityClient';
+export * from './tempOverridesClient';

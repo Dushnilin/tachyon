@@ -17,6 +17,7 @@ use crate::config_gen;
 use crate::config_history;
 use crate::core_mgr::CoreManager;
 use crate::crypto_gen;
+use crate::device_enroll;
 use crate::diagnostics;
 #[cfg(feature = "mcp")]
 use crate::mcp;
@@ -150,16 +151,19 @@ fn parse_exit_country_query(query: &str) -> (bool, Option<String>) {
     (refresh, node)
 }
 
-async fn bind_panel_listener(
-    listen_addr: &str,
-    port: u16,
-) -> anyhow::Result<(TcpListener, String)> {
+pub(crate) fn panel_prefers_dual_stack(listen_addr: &str) -> bool {
     #[cfg(target_os = "linux")]
     let bindv6only = std::fs::read_to_string("/proc/sys/net/ipv6/bindv6only").ok();
     #[cfg(not(target_os = "linux"))]
     let bindv6only: Option<String> = None;
+    should_use_dual_stack_v6_bind(listen_addr, bindv6only.as_deref())
+}
 
-    if should_use_dual_stack_v6_bind(listen_addr, bindv6only.as_deref()) {
+async fn bind_panel_listener(
+    listen_addr: &str,
+    port: u16,
+) -> anyhow::Result<(TcpListener, String)> {
+    if panel_prefers_dual_stack(listen_addr) {
         let v6_addr = format!("[::]:{port}");
         if let Ok(listener) = TcpListener::bind(&v6_addr).await {
             return Ok((listener, v6_addr));
@@ -171,12 +175,31 @@ async fn bind_panel_listener(
     Ok((listener, addr))
 }
 
+const PANEL_BIND_MAX_ATTEMPTS: usize = 30;
+const PANEL_BIND_RETRY_DELAY: Duration = Duration::from_millis(500);
+
 pub async fn bind_panel_listener_with_retry(
     listen_addr: &str,
     port: u16,
 ) -> anyhow::Result<(TcpListener, String)> {
+    bind_panel_listener_with_retry_config(
+        listen_addr,
+        port,
+        PANEL_BIND_MAX_ATTEMPTS,
+        PANEL_BIND_RETRY_DELAY,
+    )
+    .await
+}
+
+async fn bind_panel_listener_with_retry_config(
+    listen_addr: &str,
+    port: u16,
+    max_attempts: usize,
+    retry_delay: Duration,
+) -> anyhow::Result<(TcpListener, String)> {
+    let attempts = max_attempts.max(1);
     let mut last_err: Option<std::io::Error> = None;
-    for attempt in 0..10 {
+    for attempt in 0..attempts {
         match bind_panel_listener(listen_addr, port).await {
             Ok(v) => return Ok(v),
             Err(e) => {
@@ -187,9 +210,15 @@ pub async fn bind_panel_listener_with_retry(
                     io_err.as_ref().map(|(k, _)| k),
                     Some(std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::AddrInUse)
                 );
-                if retryable && attempt < 9 {
+                if retryable && attempt + 1 < attempts {
+                    if attempt == 0 || attempt == 9 {
+                        eprintln!(
+                            "[tachyon] waiting for panel socket {listen_addr}:{port} ({e:#}); retry {}/{attempts}",
+                            attempt + 1
+                        );
+                    }
                     last_err = Some(std::io::Error::other(e.to_string()));
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    tokio::time::sleep(retry_delay).await;
                     continue;
                 }
                 if !matches!(listen_addr.trim(), "0.0.0.0" | "::" | "[::]" | "")
@@ -222,15 +251,33 @@ pub async fn run_server_on_listener(
 ) -> anyhow::Result<()> {
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(1680);
     if !crate::platform::is_entware() {
-        ubus_bridge::sync_router_luci_launcher(port, &base_path).await;
+        let (launcher_url, launcher_auto_open) = {
+            let d = state.data.read().await;
+            (
+                d.settings.luci_launcher_url.clone(),
+                d.settings.luci_launcher_auto_open,
+            )
+        };
+        ubus_bridge::sync_router_luci_launcher(port, &base_path, &launcher_url, launcher_auto_open)
+            .await;
     }
     eprintln!("[tachyon] Router Panel listening on http://{bound_addr}{base_path}");
     let conn_sem = Arc::new(tokio::sync::Semaphore::new(256));
+    let mut last_accept_err_log: Option<std::time::Instant> = None;
 
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(err) => {
+                let should_log =
+                    last_accept_err_log.is_none_or(|ts| ts.elapsed() >= Duration::from_secs(10));
+                if should_log {
+                    eprintln!("[tachyon] panel accept error: {err}");
+                    last_accept_err_log = Some(std::time::Instant::now());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
         };
         let Ok(permit) = Arc::clone(&conn_sem).acquire_owned().await else {
             continue;
@@ -266,6 +313,10 @@ pub async fn run_server(state: Arc<AppState>, core: Arc<CoreManager>) -> anyhow:
 }
 
 fn discovery_router_name(d: &RouterStoreData) -> Option<String> {
+    let custom = d.settings.router_name.trim();
+    if !custom.is_empty() {
+        return Some(custom.to_string());
+    }
     let telegram_name = d.preserved_telegram_router_name();
     if !telegram_name.is_empty() {
         return Some(telegram_name);
@@ -407,27 +458,51 @@ async fn handle_conn(
         }
     }
 
-    let token = extract_token(&head_str);
+    let mut token = extract_token(&head_str);
+    let is_ws_upgrade = method == "GET"
+        && parse_header(&head_str, "upgrade")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"));
+    let query_token = if token.is_empty() && is_ws_upgrade {
+        query.split('&').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            if k == "token" && !v.trim().is_empty() {
+                Some(percent_decode_query_val(v))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    if let Some(ref qt) = query_token {
+        token = qt.as_str();
+    }
     let local_ipc_hdr = parse_header(&head_str, "x-tachyon-local-token").unwrap_or_default();
 
     // Serve 1:1 TypeScript LuCI SPA (`fe-app-tachyon`) or login page at `/`, `/tachyon*`, and `/cgi-bin/luci/admin/services/tachyon*`
     if method == "GET" {
         if let Some(sub) = extract_luci_shell_subview(path) {
-            let (ui_lang, auth_enabled, auth_mode) = {
+            let (ui_lang, auth_enabled, auth_mode, custom_router_name) = {
                 let d = state.data.read().await;
                 (
                     d.settings.lang.clone(),
                     d.settings.panel_auth_enabled,
-                    d.settings.panel_auth_mode.clone(),
+                    crate::store::effective_panel_auth_mode(&d.settings.panel_auth_mode),
+                    d.effective_custom_router_name(),
                 )
             };
             if auth_enabled
                 && !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await
             {
-                let html = ubus_bridge::serve_login_page(&ui_lang, &auth_mode);
+                let html = ubus_bridge::serve_login_page_with_router_name(
+                    &ui_lang,
+                    &auth_mode,
+                    &custom_router_name,
+                );
                 return send_html(&mut stream, &html).await;
             }
-            let html = ubus_bridge::serve_luci_shell(sub, &ui_lang);
+            let html =
+                ubus_bridge::serve_luci_shell_with_router_name(sub, &ui_lang, &custom_router_name);
             return send_html(&mut stream, &html).await;
         }
         if path == "/favicon.svg" || path == "/favicon.ico" {
@@ -594,17 +669,25 @@ async fn handle_conn(
         }
     }
 
-    // Public Router Subscription Endpoint (`/sub/:token`, `/cgi-bin/tachyon-sub/:token`, or `/cgi-bin/tachyon-sub?token=:token`)
+    // Public Router Subscription Endpoint (`/sub/:token`, `/sub/:token/:client_sub_id`, `/cgi-bin/tachyon-sub/:token`, or `/cgi-bin/tachyon-sub?token=:token`)
     if method == "GET"
-        && let Some(sub_tok) = extract_router_sub_token(path, query)
+        && let Some((sub_tok, client_sub_opt)) = extract_router_sub_parts(path, query)
     {
         #[cfg(not(feature = "server-inbounds"))]
         {
-            let _ = sub_tok;
+            let _ = (sub_tok, client_sub_opt);
             return send_requires_full(&mut stream).await;
         }
         #[cfg(feature = "server-inbounds")]
         {
+            if is_router_sub_rate_limited() {
+                return send_json(
+                    &mut stream,
+                    429,
+                    &json!({"error": "too many invalid subscription requests"}),
+                )
+                .await;
+            }
             let d = state.data.read().await;
             if !d.settings.server_subscription_enabled {
                 return send_json(
@@ -615,6 +698,7 @@ async fn handle_conn(
                 .await;
             }
             if !is_router_sub_authorized(sub_tok, &d.settings.server_subscription_token) {
+                record_router_sub_auth_failure();
                 return send_json(
                     &mut stream,
                     401,
@@ -628,6 +712,22 @@ async fn handle_conn(
             });
             let fmt = app_param.unwrap_or(&d.settings.server_subscription_format);
             let eff_host = resolve_effective_sub_host(&d, host_hdr);
+            if let Some(client_sub_id) = client_sub_opt {
+                if let Some(payload) = config_gen::build_client_subscription_payload(
+                    &d,
+                    client_sub_id,
+                    eff_host.as_deref(),
+                    fmt,
+                ) {
+                    return send_plain(&mut stream, &payload).await;
+                }
+                return send_json(
+                    &mut stream,
+                    404,
+                    &json!({"error": "client subscription not found or inactive"}),
+                )
+                .await;
+            }
             let payload =
                 config_gen::build_router_subscription_payload(&d, eff_host.as_deref(), fmt);
             return send_plain(&mut stream, &payload).await;
@@ -661,6 +761,7 @@ async fn handle_conn(
                 "fakeip_inet6_range": fakeip_inet6_range,
                 "lan_ip": lan_ip,
                 "listen_port": listen_port,
+                "ticket_endpoint": "/api/ticket/export",
             }),
         )
         .await;
@@ -734,6 +835,26 @@ async fn handle_conn(
         return send_bytes(&mut stream, status, "text/plain; charset=utf-8", b"").await;
     }
 
+    // WebSocket reverse-proxy to local `tachyon-core` Clash API (`/traffic`, `/connections`, `/logs`)
+    if is_ws_upgrade
+        && let Some(upstream_ws_path) = match path {
+            "/api/core/ws/traffic" => Some("/traffic"),
+            "/api/core/ws/connections" => Some("/connections"),
+            "/api/core/ws/logs" => Some("/logs"),
+            _ => None,
+        }
+    {
+        return proxy_clash_websocket(
+            stream,
+            core,
+            &head_str,
+            upstream_ws_path,
+            query,
+            &buf[header_end..total],
+        )
+        .await;
+    }
+
     // Direct CGI helpers (`fs.exec_direct` / `fs.read_direct`)
     if method == "POST" && (path == "/cgi-bin/cgi-exec" || path == "/cgi-bin/cgi-download") {
         let (status, mime, out_bytes) =
@@ -754,7 +875,7 @@ async fn handle_conn(
     .await
 }
 
-async fn commit_and_sync(
+pub(crate) async fn commit_and_sync(
     state: &Arc<AppState>,
     candidate: RouterStoreData,
 ) -> anyhow::Result<transaction::ConfigPlanReport> {
@@ -828,6 +949,103 @@ async fn run_route_trace(state: &Arc<AppState>, core: &Arc<CoreManager>, body: &
     res
 }
 
+fn fuzzer_response(results: &[diagnostics::FuzzerStrategyResult]) -> Value {
+    let best = results
+        .iter()
+        .filter(|result| result.success)
+        .min_by_key(|result| result.latency_ms);
+    json!({
+        "recommended_preset": best.map(|result| result.preset.as_str()),
+        "best_latency_ms": best.map(|result| result.latency_ms),
+        "strategies": results,
+        "results": results,
+    })
+}
+
+#[cfg(feature = "monitoring-full")]
+fn parse_config_plan_candidate(
+    method: &str,
+    body: &[u8],
+) -> Result<Option<crate::store::RouterStoreData>, ()> {
+    if method != "POST" || body.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(candidate) = serde_json::from_slice::<crate::store::RouterStoreData>(body) {
+        return Ok(Some(candidate));
+    }
+    let mut value: Value = serde_json::from_slice(body).map_err(|_| ())?;
+    if value.as_object().is_some_and(|object| object.is_empty()) {
+        return Ok(None);
+    }
+    let candidate = value.get_mut("candidate").map(Value::take).ok_or(())?;
+    serde_json::from_value(candidate).map(Some).map_err(|_| ())
+}
+
+async fn handle_config_plan(
+    stream: &mut TcpStream,
+    state: &Arc<AppState>,
+    method: &str,
+    body: &[u8],
+) -> anyhow::Result<()> {
+    #[cfg(feature = "monitoring-full")]
+    let candidate_opt = match parse_config_plan_candidate(method, body) {
+        Ok(candidate) => candidate,
+        Err(()) => {
+            return send_json(
+                stream,
+                400,
+                &json!({"error": "invalid configuration candidate"}),
+            )
+            .await;
+        }
+    };
+    #[cfg(not(feature = "monitoring-full"))]
+    let _ = (method, body);
+    let (mut plan, compiled_core, mut snapshot) = {
+        let d = state.data.read().await;
+        let current = || {
+            let (p, c) = transaction::analyze_config_plan_with_compiled(&d);
+            (p, c, Box::new(d.clone()))
+        };
+        #[cfg(feature = "monitoring-full")]
+        if let Some(cand) = candidate_opt {
+            let (p, c) = transaction::analyze_config_plan_with_diff(&d, &cand);
+            (p, c, Box::new(cand))
+        } else {
+            current()
+        }
+        #[cfg(not(feature = "monitoring-full"))]
+        {
+            current()
+        }
+    };
+    let nft_txt = if snapshot.settings.selected_policies() {
+        String::new()
+    } else {
+        net_stack::compile_nftables_ruleset(&snapshot)
+    };
+    let iptables = if let Some(scope) = crate::keenetic_policy::plan(&snapshot, &mut plan).await {
+        snapshot.settings.keenetic_scope = Some(scope);
+        Some(crate::net_stack_iptables::compile_iptables_preview(
+            &snapshot,
+        ))
+    } else {
+        None
+    };
+    let core_cfg = compiled_core.unwrap_or_else(|| json!({}));
+    send_json(
+        stream,
+        200,
+        &json!({
+            "plan": plan,
+            "compiled_core_config": crypto_gen::redact_json_value(&core_cfg),
+            "compiled_nftables": nft_txt,
+            "compiled_iptables": iptables,
+        }),
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 async fn dispatch_api(
@@ -843,12 +1061,14 @@ async fn dispatch_api(
     match (method, path) {
         ("GET", "/api/bootstrap") => {
             state.touch_telemetry_access();
-            let (store, live) = {
-                let d_guard = state.data.read().await;
-                let l_guard = state.live.read().await;
-                (Box::new(d_guard.clone()), Box::new(l_guard.clone()))
+            let redacted_store = {
+                let store = state.data.read().await;
+                redact_store_for_bootstrap(&store)
             };
-            let redacted_store = redact_store_for_bootstrap(&store);
+            let live = {
+                let live = state.live.read().await;
+                json!(&*live)
+            };
             let (sys_res, doctor, updates) = tokio::join!(
                 tokio::task::spawn_blocking(sys_info::collect_host_info),
                 Box::pin(diagnostics::run_local_doctor_with_core(state, core)),
@@ -861,7 +1081,7 @@ async fn dispatch_api(
                 &json!({
                     "system": sys,
                     "store": redacted_store,
-                    "live": &*live,
+                    "live": live,
                     "doctor": doctor,
                     "updates": updates,
                 }),
@@ -898,6 +1118,83 @@ async fn dispatch_api(
             .await;
             send_json(stream, 200, &res).await
         }
+        ("GET", "/api/keenetic/policies") => {
+            let cache_path = crate::keenetic_policy::cache_path_for_store_path(&state.path);
+            let value = crate::keenetic_policy::build_keenetic_policies_payload(&cache_path).await;
+            send_json(stream, 200, &value).await
+        }
+        ("GET", "/api/keenetic/rci-token") => {
+            if !crate::platform::is_keenetic() {
+                send_json(
+                    stream,
+                    200,
+                    &json!({"ok": false, "keenetic": false, "error": "not_keenetic"}),
+                )
+                .await
+            } else {
+                let st = crate::platform_keenetic::rci_token_status().await;
+                send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "keenetic": true,
+                        "has_token": st.present,
+                        "valid": st.valid,
+                        "error": null
+                    }),
+                )
+                .await
+            }
+        }
+        ("POST", "/api/keenetic/rci-token") => {
+            if !crate::platform::is_keenetic() {
+                send_json(
+                    stream,
+                    200,
+                    &json!({"ok": false, "keenetic": false, "error": "not_keenetic"}),
+                )
+                .await
+            } else {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let explicit_remove = val.get("remove").and_then(Value::as_bool).unwrap_or(false);
+                let (token, token_present) = match val.get("token") {
+                    Some(Value::String(s)) => (s.clone(), true),
+                    Some(_) => {
+                        return send_json(stream, 200, &json!({"ok": false, "error": "malformed"}))
+                            .await;
+                    }
+                    None => (String::new(), false),
+                };
+                // Delete only on an explicit `remove:true` or an explicitly-empty string
+                // token. A missing `token` key with no `remove` is a no-op (return status).
+                let remove = explicit_remove || (token_present && token.trim().is_empty());
+                if !remove && !token_present {
+                    let st = crate::platform_keenetic::rci_token_status().await;
+                    return send_json(
+                        stream,
+                        200,
+                        &json!({"ok": true, "has_token": st.present, "valid": st.valid}),
+                    )
+                    .await;
+                }
+                let token_arg: &str = if remove { "" } else { token.as_str() };
+                match crate::platform_keenetic::write_rci_token(token_arg).await {
+                    Ok(()) => {
+                        let st = crate::platform_keenetic::rci_token_status().await;
+                        send_json(
+                            stream,
+                            200,
+                            &json!({"ok": true, "has_token": st.present, "valid": st.valid}),
+                        )
+                        .await
+                    }
+                    Err(e) => {
+                        send_json(stream, 200, &json!({"ok": false, "error": e.as_code()})).await
+                    }
+                }
+            }
+        }
         ("POST", "/api/core/start") => match core.start().await {
             Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
             Err(e) => send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await,
@@ -906,13 +1203,249 @@ async fn dispatch_api(
             Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
             Err(e) => send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await,
         },
-        ("POST", "/api/core/reload")
-        | ("POST", "/api/core/restart")
-        | ("POST", "/api/agent/v1/reload")
-        | ("POST", "/api/agent/v1/restart") => match core.apply_or_reload().await {
-            Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
-            Err(e) => send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await,
+        ("POST", "/api/core/reload") | ("POST", "/api/agent/v1/reload") => {
+            match core.apply_or_reload().await {
+                Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
+                Err(e) => {
+                    send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/core/restart") | ("POST", "/api/agent/v1/restart") => {
+            match core.restart().await {
+                Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
+                Err(e) => {
+                    send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/core/reload-plan") | ("GET", "/api/core/reload-plan") => {
+            let candidate = Box::new(state.data.read().await.clone());
+            let plan = Box::pin(core.preview_reload_plan_for_store(&candidate)).await;
+            send_json(stream, 200, &plan).await
+        }
+        ("GET", "/api/core/mode") => {
+            let info = core.get_clash_mode_info().await;
+            send_json(stream, 200, &info).await
+        }
+        ("GET", "/api/ebpf/status") => {
+            let res = match core
+                .clash_request("GET", "/tachyon/ebpf/status", None)
+                .await
+            {
+                Ok(v) => v,
+                Err(_) => json!({
+                    "active": false,
+                    "fallback_active": false,
+                    "backend": "stopped",
+                    "kernel": crate::net_stack::probe_ebpf_tc_support(),
+                }),
+            };
+            send_json(stream, 200, &res).await
+        }
+        ("GET", "/api/ebpf/stats") => {
+            match core.clash_request("GET", "/tachyon/ebpf/stats", None).await {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("DELETE", "/api/ebpf/stats") => {
+            match core
+                .clash_request("DELETE", "/tachyon/ebpf/stats", None)
+                .await
+            {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("GET", "/api/ebpf/policy") => {
+            match core
+                .clash_request("GET", "/tachyon/ebpf/policy", None)
+                .await
+            {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("PUT", "/api/ebpf/policy") | ("POST", "/api/ebpf/policy") => {
+            let payload = String::from_utf8_lossy(body).to_string();
+            match core
+                .clash_request("PUT", "/tachyon/ebpf/policy", Some(&payload))
+                .await
+            {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("GET", "/api/ebpf/dscp") => {
+            match core.clash_request("GET", "/tachyon/ebpf/dscp", None).await {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("PUT", "/api/ebpf/dscp") | ("POST", "/api/ebpf/dscp") => {
+            let payload = String::from_utf8_lossy(body).to_string();
+            match core
+                .clash_request("PUT", "/tachyon/ebpf/dscp", Some(&payload))
+                .await
+            {
+                Ok(v) => send_json(stream, 200, &v).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/core/mode") | ("PATCH", "/api/core/mode") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let mode = val.get("mode").and_then(Value::as_str).unwrap_or("");
+            match core.set_clash_mode(mode).await {
+                Ok(res) => send_json(stream, 200, &res).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("GET", "/api/routing-profiles") => {
+            let overview = crate::routing_profiles::build_routing_profiles_overview(core).await;
+            send_json(stream, 200, &overview).await
+        }
+        ("POST", "/api/routing-profiles/save") => {
+            match crate::routing_profiles::save_routing_profiles_payload(core, body).await {
+                Ok(res) => send_json(stream, 200, &res).await,
+                Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+            }
+        }
+        ("POST", "/api/routing-profiles/activate") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let raw_profile = val
+                .get("profile")
+                .or_else(|| val.get("mode"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if raw_profile.eq_ignore_ascii_case("auto") {
+                {
+                    let mut d = core.state.data.write().await;
+                    d.settings.routing_profile_mode = "auto".to_string();
+                }
+                let _ = core.state.save().await;
+                let _ = crate::routing_profiles::evaluate_and_apply_auto_profile(
+                    core,
+                    "manual_auto",
+                    None,
+                    None,
+                )
+                .await;
+                let overview = crate::routing_profiles::build_routing_profiles_overview(core).await;
+                send_json(stream, 200, &overview).await
+            } else {
+                let target = if raw_profile.is_empty() {
+                    "rule"
+                } else {
+                    raw_profile
+                };
+                match crate::routing_profiles::apply_routing_profile(
+                    core,
+                    target,
+                    Some("manual"),
+                    "manual",
+                    true,
+                )
+                .await
+                {
+                    Ok(_) => {
+                        let overview =
+                            crate::routing_profiles::build_routing_profiles_overview(core).await;
+                        send_json(stream, 200, &overview).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("POST", "/api/routing-profiles/mwan3-hook") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let enable = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let res = if enable {
+                crate::routing_profiles::install_mwan3_hook()
+            } else {
+                crate::routing_profiles::remove_mwan3_hook()
+            };
+            match res {
+                Ok(()) => {
+                    let overview =
+                        crate::routing_profiles::build_routing_profiles_overview(core).await;
+                    send_json(stream, 200, &overview).await
+                }
+                Err(e) => {
+                    send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/routing-profiles/mwan3-event") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let action = val.get("action").and_then(Value::as_str).unwrap_or("");
+            let iface = val
+                .get("interface")
+                .or_else(|| val.get("iface"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let res = crate::routing_profiles::evaluate_and_apply_auto_profile(
+                core,
+                "mwan3_hook",
+                Some(action),
+                Some(iface),
+            )
+            .await;
+            send_json(stream, 200, &res).await
+        }
+        ("GET", "/api/core/metrics") => match core.get_core_metrics().await {
+            Ok(prom) => {
+                send_bytes(
+                    stream,
+                    200,
+                    "text/plain; version=0.0.4; charset=utf-8",
+                    prom.as_bytes(),
+                )
+                .await
+            }
+            Err(e) => send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await,
         },
+        ("GET", "/api/proxies/link") => {
+            let name = query
+                .split('&')
+                .find_map(|pair| {
+                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                    if k == "name" || k == "tag" {
+                        Some(percent_decode_query_val(v))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
+            match core.get_proxy_link(&name).await {
+                Ok(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.entry("ok".to_string()).or_insert_with(|| json!(true));
+                    }
+                    send_json(stream, 200, &val).await
+                }
+                Err(e) => {
+                    send_json(stream, 404, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
         ("POST", "/api/core/memory-trim") => {
             let _ = core
                 .clash_request("POST", "/tachyon/memory/trim", Some("{}"))
@@ -944,6 +1477,11 @@ async fn dispatch_api(
                         "dst_ip": meta.get("destinationIP").and_then(Value::as_str).unwrap_or(""),
                         "dst_port": meta.get("destinationPort").and_then(Value::as_str).and_then(|s| s.parse::<u16>().ok()).unwrap_or(443),
                         "host": meta.get("host").and_then(Value::as_str).unwrap_or(""),
+                        "fake_ip": meta.get("fakeIP").and_then(Value::as_str).unwrap_or(""),
+                        "dns_upstream": meta.get("dnsUpstream").and_then(Value::as_str).unwrap_or(""),
+                        "resolved_ip": meta.get("resolvedIP").and_then(Value::as_str).unwrap_or(""),
+                        "dns_resolution": meta.get("dnsResolution").and_then(Value::as_str).unwrap_or(""),
+                        "dns_mode": meta.get("dnsMode").and_then(Value::as_str).unwrap_or(""),
                         "outbound": c.get("chains").and_then(Value::as_array).and_then(|ch| ch.first()).and_then(Value::as_str).unwrap_or("direct"),
                         "rule": c.get("rule").and_then(Value::as_str).unwrap_or(""),
                         "upload": c.get("upload").and_then(Value::as_u64).unwrap_or(0),
@@ -1018,6 +1556,422 @@ async fn dispatch_api(
             let _ = core.clash_request("DELETE", &target, None).await;
             send_json(stream, 200, &json!({"ok": true})).await
         }
+        ("POST", "/api/core/connections/close-filtered") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let client_ip = val
+                .get("client_ip")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let host = val
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let outbound = val
+                .get("outbound")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let section = val
+                .get("section")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let dry_run = val.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            if client_ip.is_empty() && host.is_empty() && outbound.is_empty() && section.is_empty()
+            {
+                return send_json(
+                    stream,
+                    400,
+                    &json!({
+                        "ok": false,
+                        "error": "At least one filter (client_ip, host, outbound, section) is required"
+                    }),
+                )
+                .await;
+            }
+            let parsed = match core.clash_request("GET", "/connections", None).await {
+                Ok(v) => v,
+                Err(e) => {
+                    return send_json(
+                        stream,
+                        502,
+                        &json!({"ok": false, "error": format!("Failed to read active connections: {e}")}),
+                    )
+                    .await;
+                }
+            };
+            let conns = parsed
+                .get("connections")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut matched_ids = Vec::new();
+            let mut sample = Vec::new();
+            for conn in &conns {
+                if matches_connection_filter(conn, &client_ip, &host, &outbound, &section) {
+                    let id = conn
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if is_safe_clash_connection_id(&id) {
+                        if sample.len() < 15 {
+                            let meta = conn.get("metadata").and_then(Value::as_object);
+                            let dst_host = meta
+                                .and_then(|m| m.get("host").and_then(Value::as_str))
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| {
+                                    meta.and_then(|m| {
+                                        m.get("destinationIP").and_then(Value::as_str)
+                                    })
+                                })
+                                .unwrap_or("");
+                            let src_ip = meta
+                                .and_then(|m| m.get("sourceIP").and_then(Value::as_str))
+                                .unwrap_or("");
+                            let chain = conn
+                                .get("chains")
+                                .and_then(Value::as_array)
+                                .and_then(|arr| arr.last())
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let rule = conn.get("rule").and_then(Value::as_str).unwrap_or("");
+                            sample.push(json!({
+                                "id": id,
+                                "source_ip": src_ip,
+                                "host": dst_host,
+                                "outbound": chain,
+                                "rule": rule,
+                            }));
+                        }
+                        matched_ids.push(id);
+                    }
+                }
+            }
+            let matched = matched_ids.len();
+            if dry_run {
+                return send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "dry_run": true,
+                        "matched": matched,
+                        "closed": 0,
+                        "sample": sample,
+                    }),
+                )
+                .await;
+            }
+            let mut closed = 0usize;
+            let mut failed = 0usize;
+            for id in &matched_ids {
+                let target = format!("/connections/{id}");
+                if core.clash_request("DELETE", &target, None).await.is_ok() {
+                    closed += 1;
+                } else {
+                    failed += 1;
+                }
+            }
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "dry_run": false,
+                    "matched": matched,
+                    "closed": closed,
+                    "failed": failed,
+                }),
+            )
+            .await
+        }
+        ("GET", "/api/diagnostics/device-trace") => {
+            let ip_raw = extract_single_query_param(query, "ip").unwrap_or_default();
+            let ip_trimmed = ip_raw.trim();
+            if ip_trimmed.parse::<std::net::IpAddr>().is_err() {
+                return send_json(
+                    stream,
+                    400,
+                    &json!({"ok": false, "error": "Invalid or missing 'ip' query parameter"}),
+                )
+                .await;
+            }
+            let data_snap = state.data.read().await.clone();
+            let stored_meta = data_snap.device_registry.get(ip_trimmed).cloned();
+            let need_lan_lookup = stored_meta
+                .as_ref()
+                .is_none_or(|m| m.mac.trim().is_empty() || m.custom_name.trim().is_empty());
+            let lan_dev = if need_lan_lookup {
+                crate::sys_info::discover_lan_devices_async()
+                    .await
+                    .into_iter()
+                    .find(|d| d.ip.eq_ignore_ascii_case(ip_trimmed))
+            } else {
+                None
+            };
+            let device_meta =
+                resolve_device_trace_meta(stored_meta.as_ref(), lan_dev.as_ref(), ip_trimmed);
+            let matched_sections =
+                build_device_trace_sections(&data_snap, ip_trimmed, device_meta.as_ref());
+            let mut tcp_count = 0usize;
+            let mut udp_count = 0usize;
+            let mut by_outbound: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            let mut by_outbound_labels: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            let mut active_sample = Vec::new();
+            let mut total_active = 0usize;
+            let mut clash_error: Option<String> = None;
+            match core.clash_request("GET", "/connections", None).await {
+                Ok(parsed) => {
+                    if let Some(conns) = parsed.get("connections").and_then(Value::as_array) {
+                        for conn in conns {
+                            let meta = conn.get("metadata").and_then(Value::as_object);
+                            let src_ip = meta
+                                .and_then(|m| m.get("sourceIP").and_then(Value::as_str))
+                                .unwrap_or("");
+                            if !src_ip.eq_ignore_ascii_case(ip_trimmed) {
+                                continue;
+                            }
+                            total_active += 1;
+                            let net = meta
+                                .and_then(|m| m.get("network").and_then(Value::as_str))
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            if net == "udp" {
+                                udp_count += 1;
+                            } else {
+                                tcp_count += 1;
+                            }
+                            let chains: Vec<String> = conn
+                                .get("chains")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(String::from)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let (outbound, outbound_label, final_node) =
+                                extract_trace_connection_labels(&data_snap, &chains);
+                            *by_outbound.entry(outbound.clone()).or_insert(0) += 1;
+                            by_outbound_labels
+                                .entry(outbound.clone())
+                                .or_insert_with(|| resolve_outbound_label(&data_snap, &outbound));
+                            if active_sample.len() < 25 {
+                                let dst_host = meta
+                                    .and_then(|m| m.get("host").and_then(Value::as_str))
+                                    .filter(|s| !s.is_empty())
+                                    .or_else(|| {
+                                        meta.and_then(|m| {
+                                            m.get("destinationIP").and_then(Value::as_str)
+                                        })
+                                    })
+                                    .unwrap_or("");
+                                let dst_port = meta
+                                    .and_then(|m| m.get("destinationPort"))
+                                    .and_then(|p| {
+                                        p.as_str()
+                                            .map(String::from)
+                                            .or_else(|| p.as_u64().map(|n| n.to_string()))
+                                    })
+                                    .unwrap_or_default();
+                                let rule = conn.get("rule").and_then(Value::as_str).unwrap_or("");
+                                let fake_ip = meta
+                                    .and_then(|m| m.get("fakeIP").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                let dns_upstream = meta
+                                    .and_then(|m| m.get("dnsUpstream").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                let resolved_ip = meta
+                                    .and_then(|m| m.get("resolvedIP").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                let dns_resolution = meta
+                                    .and_then(|m| m.get("dnsResolution").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                let dst_ip = meta
+                                    .and_then(|m| m.get("destinationIP").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                active_sample.push(json!({
+                                    "id": conn.get("id").and_then(Value::as_str).unwrap_or(""),
+                                    "network": net,
+                                    "host": dst_host,
+                                    "port": dst_port,
+                                    "dst_ip": dst_ip,
+                                    "fake_ip": fake_ip,
+                                    "dns_upstream": dns_upstream,
+                                    "resolved_ip": resolved_ip,
+                                    "dns_resolution": dns_resolution,
+                                    "outbound": outbound,
+                                    "outbound_label": outbound_label,
+                                    "final_node": final_node,
+                                    "chains": chains,
+                                    "rule": rule,
+                                }));
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    clash_error = Some(e.to_string());
+                }
+            }
+            let now_unix = crate::store::unix_now_secs();
+            let qos_runtime = crate::net_stack::probe_qos_runtime_status(&data_snap);
+            let qos_info = build_device_qos_info(device_meta.as_ref(), now_unix, qos_runtime);
+            let mac_lower = device_meta
+                .as_ref()
+                .map(|m| m.mac.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let name_lower = device_meta
+                .as_ref()
+                .map(|m| m.custom_name.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let events: Vec<Value> = {
+                let live = state.live.read().await;
+                let mut matched_ev: Vec<Value> = live
+                    .events
+                    .iter()
+                    .rev()
+                    .filter(|ev| {
+                        let txt = ev.message.to_ascii_lowercase();
+                        txt.contains(&ip_trimmed.to_ascii_lowercase())
+                            || (!mac_lower.is_empty() && txt.contains(&mac_lower))
+                            || (!name_lower.is_empty() && txt.contains(&name_lower))
+                    })
+                    .take(20)
+                    .filter_map(|ev| serde_json::to_value(ev).ok())
+                    .collect();
+                if matched_ev.is_empty() {
+                    matched_ev = live
+                        .events
+                        .iter()
+                        .rev()
+                        .take(10)
+                        .filter_map(|ev| serde_json::to_value(ev).ok())
+                        .collect();
+                }
+                matched_ev
+            };
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "ip": ip_trimmed,
+                    "device": device_meta,
+                    "qos": qos_info,
+                    "matched_sections": matched_sections,
+                    "connections": {
+                        "total": total_active,
+                        "tcp_count": tcp_count,
+                        "udp_count": udp_count,
+                        "by_outbound": by_outbound,
+                        "by_outbound_labels": by_outbound_labels,
+                        "sample": active_sample,
+                        "error": clash_error,
+                    },
+                    "events": events,
+                }),
+            )
+            .await
+        }
+        ("GET", "/api/recovery/bundle") | ("POST", "/api/recovery/bundle") => {
+            let (include_secrets, save_path_opt) = if method == "GET" {
+                let inc = matches!(
+                    extract_single_query_param(query, "include_secrets")
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "1" | "true" | "yes" | "on"
+                );
+                (inc, None)
+            } else {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let inc = val
+                    .get("include_secrets")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let sp = val
+                    .get("save_path")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                (inc, sp)
+            };
+            let bundle = {
+                let d = state.data.read().await;
+                build_recovery_bundle_payload(&d, &state.path, include_secrets)
+            };
+            if let Some(raw_save) = save_path_opt {
+                let validated = match validate_recovery_save_path(&raw_save) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return send_json(stream, 400, &json!({"ok": false, "error": e})).await;
+                    }
+                };
+                if let Some(parent) = validated.parent()
+                    && let Err(e) = std::fs::create_dir_all(parent)
+                {
+                    return send_json(
+                        stream,
+                        500,
+                        &json!({"ok": false, "error": format!("Failed to prepare target dir: {e}")}),
+                    )
+                    .await;
+                }
+                let encoded = match serde_json::to_string_pretty(&bundle) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return send_json(
+                            stream,
+                            500,
+                            &json!({"ok": false, "error": format!("Failed to encode bundle: {e}")}),
+                        )
+                        .await;
+                    }
+                };
+                if let Err(e) = crypto_gen::write_file_if_changed(&validated, encoded.as_bytes()) {
+                    return send_json(
+                        stream,
+                        500,
+                        &json!({"ok": false, "error": format!("Failed to save recovery bundle: {e}")}),
+                    )
+                    .await;
+                }
+                return send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "saved_path": validated.to_string_lossy(),
+                        "bundle": bundle,
+                    }),
+                )
+                .await;
+            }
+            send_json(stream, 200, &json!({"ok": true, "bundle": bundle})).await
+        }
+        ("POST", "/api/recovery/verify") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            let res = verify_recovery_bundle_payload(&val);
+            send_json(stream, 200, &res).await
+        }
         ("POST", "/api/core/route-domain") | ("POST", "/api/agent/v1/domain/add") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid json"})).await;
@@ -1072,13 +2026,141 @@ async fn dispatch_api(
                 }
             }
         }
+        ("GET", "/api/config/yaml") => {
+            let yaml = if crate::store::is_yaml_store_path(&state.path)
+                && let Ok(raw) = std::fs::read_to_string(&state.path)
+            {
+                raw
+            } else {
+                let d = state.data.read().await;
+                let map = crate::store::build_unified_tachyon_yaml_map(&d);
+                crate::yaml_codec::to_yaml_string(&Value::Object(map))
+            };
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "path": state.path.to_string_lossy(),
+                    "yaml": yaml,
+                }),
+            )
+            .await
+        }
+        ("POST", "/api/config/yaml/validate") => {
+            let raw_yaml = match serde_json::from_slice::<Value>(body) {
+                Ok(v) => v
+                    .get("yaml")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                Err(_) => String::from_utf8_lossy(body).into_owned(),
+            };
+            match crate::store::parse_store_from_str_tolerant(&raw_yaml) {
+                Ok((parsed, _)) => {
+                    let bin = core.resolve_bin_path().await;
+                    if std::path::Path::new(&bin).exists()
+                        && let Ok(ir) = crate::config_gen::compile_core_config(&parsed)
+                        && let Err(err) =
+                            crate::core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &ir)
+                                .await
+                    {
+                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    }
+                    send_json(stream, 200, &json!({"ok": true})).await
+                }
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("PUT", "/api/config/yaml") => {
+            let raw_yaml = match serde_json::from_slice::<Value>(body) {
+                Ok(v) => v
+                    .get("yaml")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                Err(_) => String::from_utf8_lossy(body).into_owned(),
+            };
+            let (mut candidate, _) = match crate::store::parse_store_from_str_tolerant(&raw_yaml) {
+                Ok(res) => res,
+                Err(e) => {
+                    return send_json(stream, 400, &json!({"ok": false, "error": e.to_string()}))
+                        .await;
+                }
+            };
+            let _ =
+                crate::store::normalize_loaded_store_data(&mut candidate, &raw_yaml, &state.path);
+            let bin = core.resolve_bin_path().await;
+            if std::path::Path::new(&bin).exists()
+                && let Ok(ir) = crate::config_gen::compile_core_config(&candidate)
+                && let Err(err) =
+                    crate::core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &ir).await
+            {
+                return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+            }
+            if crate::store::is_yaml_store_path(&state.path) {
+                // Preserve comments written directly into the submitted YAML
+                let _ = crate::crypto_gen::write_bytes_with_mode_if_changed(
+                    &state.path,
+                    raw_yaml.as_bytes(),
+                    0o600,
+                );
+            }
+            match commit_and_sync(state, candidate).await {
+                Ok(plan) => {
+                    let _ = core.apply_or_reload().await;
+                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                }
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
         ("PUT", "/api/store") | ("POST", "/api/wizard/apply") => {
             let Ok(mut candidate) = serde_json::from_slice::<RouterStoreData>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid store schema"})).await;
             };
+            let prev_sources: std::collections::HashMap<String, OutboundSource> = {
+                let cur = state.data.read().await;
+                cur.outbound_sources
+                    .iter()
+                    .map(|s| (s.id.clone(), s.clone()))
+                    .collect()
+            };
             let mut subs_to_refresh = Vec::new();
             let mut inline_links_to_parse: Vec<(usize, Vec<String>)> = Vec::new();
             for (src_idx, src) in candidate.outbound_sources.iter_mut().enumerate() {
+                #[cfg(feature = "warp-auto")]
+                if src.source_type == "warp_auto" {
+                    let raw_custom = src.warp_auto_check_custom_url.trim();
+                    if !raw_custom.is_empty()
+                        && let Err(err) = crate::warp_auto::validate_custom_probe_url(raw_custom)
+                    {
+                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    }
+                    if let Err(err) = crate::warp_auto::validate_warp_auto_overrides(src) {
+                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    }
+                }
+                if src.source_type == "amnezia_premium" {
+                    let prev_opt = prev_sources.get(&src.id);
+                    preserve_redacted_amnezia_fields(src, prev_opt);
+                    crate::amnezia_premium::ensure_amnezia_credentials(src);
+                    let key_changed = prev_opt.is_some_and(|p| {
+                        p.amnezia_premium_key.trim() != src.amnezia_premium_key.trim()
+                            || p.amnezia_premium_protocol.trim()
+                                != src.amnezia_premium_protocol.trim()
+                            || p.amnezia_premium_endpoint.trim()
+                                != src.amnezia_premium_endpoint.trim()
+                    });
+                    if !src.amnezia_premium_key.trim().is_empty()
+                        && (src.cached_nodes.is_empty() || key_changed)
+                    {
+                        subs_to_refresh.push(src.id.clone());
+                    }
+                }
                 if !src.proxy_links.is_empty() {
                     if let Err(err) = validate_source_proxy_links(&src.proxy_links) {
                         return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
@@ -1086,11 +2168,20 @@ async fn dispatch_api(
                     if src.cached_nodes.is_empty() {
                         inline_links_to_parse.push((src_idx, src.proxy_links.clone()));
                     }
-                } else if src.source_type == "subscription"
-                    && !src.subscription_urls.is_empty()
-                    && src.cached_nodes.is_empty()
-                {
-                    subs_to_refresh.push(src.id.clone());
+                } else if src.source_type == "subscription" {
+                    let prev_opt = prev_sources.get(&src.id);
+                    let fetch_changed = prev_opt.is_some_and(|prev| {
+                        crate::store::subscription_fetch_settings_changed(prev, src)
+                    });
+                    if !src.auto_user_agent || fetch_changed {
+                        src.sub_preferred_user_agent.clear();
+                    }
+                    if src.enabled
+                        && !src.subscription_urls.is_empty()
+                        && (src.cached_nodes.is_empty() || fetch_changed)
+                    {
+                        subs_to_refresh.push(src.id.clone());
+                    }
                 }
             }
             for (src_idx, links) in inline_links_to_parse {
@@ -1108,6 +2199,11 @@ async fn dispatch_api(
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    #[cfg(feature = "warp-auto")]
+                    {
+                        let d_now = state.data.read().await;
+                        crate::warp_auto::prune_orphan_state_files(state, &d_now);
+                    }
                     for sid in &subs_to_refresh {
                         let _ = core.refresh_subscription_source(sid).await;
                     }
@@ -1124,6 +2220,9 @@ async fn dispatch_api(
                 return send_json(stream, 400, &json!({"error": "invalid json"})).await;
             };
             let mut candidate = state.data.read().await.clone();
+            let prev_update_channel = crate::updater::normalize_update_channel(
+                &candidate.settings.component_update_channel,
+            );
             match apply_settings_save_payload(&candidate.settings, &val) {
                 Ok(updated) => candidate.settings = updated,
                 Err(err) => {
@@ -1132,10 +2231,32 @@ async fn dispatch_api(
             }
             let new_port = candidate.settings.listen_port;
             let new_base = candidate.settings.web_base_path.clone();
+            let new_launcher_url = candidate.settings.luci_launcher_url.clone();
+            let new_launcher_auto_open = candidate.settings.luci_launcher_auto_open;
+            let next_update_channel = crate::updater::normalize_update_channel(
+                &candidate.settings.component_update_channel,
+            );
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    if next_update_channel != prev_update_channel {
+                        crate::updater::invalidate_all_update_caches();
+                    }
+                    #[cfg(feature = "monitoring-full")]
+                    {
+                        let _ = crate::temp_overrides::process_watchdog_sweep(
+                            core,
+                            crate::store::unix_now_secs(),
+                        )
+                        .await;
+                    }
                     if !crate::platform::is_entware() {
-                        ubus_bridge::sync_router_luci_launcher(new_port, &new_base).await;
+                        ubus_bridge::sync_router_luci_launcher(
+                            new_port,
+                            &new_base,
+                            &new_launcher_url,
+                            new_launcher_auto_open,
+                        )
+                        .await;
                     }
                     let _ = core.apply_or_reload().await;
                     send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
@@ -1151,12 +2272,22 @@ async fn dispatch_api(
                 .ok()
                 .and_then(|v| v.get("id").and_then(Value::as_str).map(String::from))
                 .and_then(|id| candidate.sections.iter().find(|s| s.id == id).cloned());
+            #[cfg(feature = "monitoring-full")]
+            let prev_active_tag = existing
+                .as_ref()
+                .map(|s| s.active_selected_tag.trim().to_string());
             let sec = match apply_section_save_payload(existing.as_ref(), body) {
                 Ok(s) => s,
                 Err(err) => {
                     return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
                 }
             };
+            #[cfg(feature = "monitoring-full")]
+            let saved_sec_id = sec.id.clone();
+            #[cfg(feature = "monitoring-full")]
+            let active_changed = prev_active_tag
+                .as_deref()
+                .is_some_and(|prev| prev != sec.active_selected_tag.trim());
             if let Some(slot) = candidate.sections.iter_mut().find(|s| s.id == sec.id) {
                 *slot = sec;
             } else {
@@ -1164,6 +2295,20 @@ async fn dispatch_api(
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    #[cfg(feature = "monitoring-full")]
+                    {
+                        if active_changed {
+                            let _ = crate::temp_overrides::cancel_override_for_state(
+                                state,
+                                &saved_sec_id,
+                            );
+                        }
+                        let _ = crate::temp_overrides::process_watchdog_sweep(
+                            core,
+                            crate::store::unix_now_secs(),
+                        )
+                        .await;
+                    }
                     let _ = core.apply_or_reload().await;
                     send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
                 }
@@ -1179,8 +2324,13 @@ async fn dispatch_api(
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
             candidate.sections.retain(|s| s.id != id);
+            candidate.cleanup_dangling_section_refs(id);
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    #[cfg(feature = "monitoring-full")]
+                    {
+                        let _ = crate::temp_overrides::cancel_override_for_state(state, id);
+                    }
                     let _ = core.apply_or_reload().await;
                     send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
                 }
@@ -1204,6 +2354,82 @@ async fn dispatch_api(
                     let cur = state.data.read().await.clone();
                     ubus_bridge::sync_from_store_to_json_and_cache(&cur);
                     send_json(stream, 200, &json!({"ok": true})).await
+                }
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        #[cfg(feature = "monitoring-full")]
+        ("GET", "/api/routing/temp-overrides") => {
+            let list = crate::temp_overrides::list_active_overrides(state).await;
+            send_json(stream, 200, &json!({"ok": true, "overrides": list})).await
+        }
+        #[cfg(feature = "monitoring-full")]
+        ("POST", "/api/routing/temp-overrides") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            let section_id = val
+                .get("section_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let target_tag = val
+                .get("target_tag")
+                .or_else(|| val.get("tag"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let ttl_secs = match crate::temp_overrides::parse_ttl_secs_json(val.get("ttl_secs")) {
+                Ok(v) => v,
+                Err(err) => {
+                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                }
+            };
+            let reason = val
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("panel_temp_override");
+            match crate::temp_overrides::set_temp_override(
+                core, section_id, target_tag, ttl_secs, reason,
+            )
+            .await
+            {
+                Ok(view) => send_json(stream, 200, &json!({"ok": true, "override": view})).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        #[cfg(feature = "monitoring-full")]
+        ("POST", "/api/routing/temp-overrides/clear") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            let section_id = val
+                .get("section_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if section_id.is_empty() {
+                return send_json(
+                    stream,
+                    400,
+                    &json!({"ok": false, "error": "section_id is required"}),
+                )
+                .await;
+            }
+            match crate::temp_overrides::clear_and_revert_temp_override(core, section_id).await {
+                Ok(reverted_to) => {
+                    send_json(
+                        stream,
+                        200,
+                        &json!({"ok": true, "reverted_to": reverted_to}),
+                    )
+                    .await
                 }
                 Err(e) => {
                     send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
@@ -1254,6 +2480,14 @@ async fn dispatch_api(
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    #[cfg(feature = "monitoring-full")]
+                    {
+                        let _ = crate::temp_overrides::process_watchdog_sweep(
+                            core,
+                            crate::store::unix_now_secs(),
+                        )
+                        .await;
+                    }
                     let _ = core.apply_or_reload().await;
                     send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
                 }
@@ -1306,6 +2540,18 @@ async fn dispatch_api(
             let Ok(mut src) = serde_json::from_slice::<OutboundSource>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid source"})).await;
             };
+            #[cfg(feature = "warp-auto")]
+            if src.source_type == "warp_auto" {
+                let raw_custom = src.warp_auto_check_custom_url.trim();
+                if !raw_custom.is_empty()
+                    && let Err(err) = crate::warp_auto::validate_custom_probe_url(raw_custom)
+                {
+                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                }
+                if let Err(err) = crate::warp_auto::validate_warp_auto_overrides(&src) {
+                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                }
+            }
             if !src.proxy_links.is_empty() {
                 if let Err(err) = validate_source_proxy_links(&src.proxy_links) {
                     return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
@@ -1322,25 +2568,67 @@ async fn dispatch_api(
                     }
                 }
             }
-            src.last_updated_unix = unix_now_secs();
+            if src.source_type == "subscription" && !src.auto_user_agent {
+                src.sub_preferred_user_agent.clear();
+            }
+            let mut sub_needs_refresh = src.enabled
+                && src.source_type == "subscription"
+                && !src.subscription_urls.is_empty()
+                && src.cached_nodes.is_empty();
             let src_id = src.id.clone();
-            let is_sub = src.source_type == "subscription" && src.cached_nodes.is_empty();
             let mut candidate = state.data.read().await.clone();
+            let mut amnezia_needs_sync = false;
             if let Some(existing) = candidate
                 .outbound_sources
                 .iter_mut()
                 .find(|s| s.id == src.id)
             {
+                if src.source_type == "amnezia_premium" {
+                    preserve_redacted_amnezia_fields(&mut src, Some(existing));
+                    crate::amnezia_premium::ensure_amnezia_credentials(&mut src);
+                    let cfg_changed = existing.amnezia_premium_key.trim()
+                        != src.amnezia_premium_key.trim()
+                        || existing.amnezia_premium_protocol.trim()
+                            != src.amnezia_premium_protocol.trim()
+                        || existing.amnezia_premium_endpoint.trim()
+                            != src.amnezia_premium_endpoint.trim();
+                    if src.amnezia_premium_meta.is_none() && !cfg_changed {
+                        src.amnezia_premium_meta = existing.amnezia_premium_meta.clone();
+                    }
+                    amnezia_needs_sync = !src.amnezia_premium_key.trim().is_empty()
+                        && (cfg_changed
+                            || (src.cached_nodes.is_empty() && existing.cached_nodes.is_empty()));
+                } else if src.source_type == "subscription" {
+                    let fetch_changed =
+                        crate::store::subscription_fetch_settings_changed(existing, &src);
+                    if fetch_changed || !src.auto_user_agent {
+                        src.sub_preferred_user_agent.clear();
+                    }
+                    if src.enabled && !src.subscription_urls.is_empty() && fetch_changed {
+                        sub_needs_refresh = true;
+                    }
+                }
                 if src.cached_nodes.is_empty() && !existing.cached_nodes.is_empty() {
                     src.cached_nodes = existing.cached_nodes.clone();
                 }
+                if !sub_needs_refresh && !amnezia_needs_sync {
+                    src.last_updated_unix = unix_now_secs();
+                }
                 *existing = src;
             } else {
+                if src.source_type == "amnezia_premium" {
+                    crate::amnezia_premium::ensure_amnezia_credentials(&mut src);
+                    amnezia_needs_sync =
+                        !src.amnezia_premium_key.trim().is_empty() && src.cached_nodes.is_empty();
+                }
+                if !sub_needs_refresh && !amnezia_needs_sync {
+                    src.last_updated_unix = unix_now_secs();
+                }
                 candidate.outbound_sources.push(src);
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
-                    if is_sub {
+                    if sub_needs_refresh || amnezia_needs_sync {
                         let _ = core.refresh_subscription_source(&src_id).await;
                     }
                     let _ = core.apply_or_reload().await;
@@ -1357,12 +2645,36 @@ async fn dispatch_api(
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
+            let deleted_amnezia: Vec<OutboundSource> = candidate
+                .outbound_sources
+                .iter()
+                .filter(|s| {
+                    s.id == id
+                        && s.source_type == "amnezia_premium"
+                        && !s.amnezia_premium_key.trim().is_empty()
+                        && !s.amnezia_device_uuid.trim().is_empty()
+                })
+                .cloned()
+                .collect();
             candidate.outbound_sources.retain(|s| s.id != id);
             for sec in &mut candidate.sections {
                 sec.outbound_source_refs.retain(|r| r != id);
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    if !deleted_amnezia.is_empty() {
+                        let core_clone = Arc::clone(core);
+                        tokio::spawn(async move {
+                            for ds in deleted_amnezia {
+                                let _ = core_clone.revoke_amnezia_premium_source(&ds).await;
+                            }
+                        });
+                    }
+                    #[cfg(feature = "warp-auto")]
+                    {
+                        crate::warp_auto::cancel_warp_auto_scan(id);
+                        crate::warp_auto::delete_warp_auto_state(state, id);
+                    }
                     let _ = core.apply_or_reload().await;
                     send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
                 }
@@ -1376,12 +2688,62 @@ async fn dispatch_api(
                 .ok()
                 .and_then(|v| v.get("id").and_then(Value::as_str).map(String::from))
                 .unwrap_or_default();
-            match core.refresh_subscription_source(&id).await {
-                Ok(cnt) => {
+            match core.refresh_subscription_source_with_stats(&id).await {
+                Ok(stats) => {
                     let cur = state.data.read().await.clone();
                     ubus_bridge::sync_from_store_to_json_and_cache(&cur);
-                    send_json(stream, 200, &json!({"ok": true, "updated": cnt})).await
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "updated": stats.updated_sources,
+                            "accepted": stats.accepted,
+                            "skipped": stats.skipped
+                        }),
+                    )
+                    .await
                 }
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/sources/benchmark") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let target = val
+                .get("id")
+                .or_else(|| val.get("url"))
+                .or_else(|| val.get("target"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let probe_url = val
+                .get("probe_url")
+                .or_else(|| val.get("url_probe"))
+                .and_then(Value::as_str);
+            let rounds = val.get("rounds").and_then(Value::as_u64).map(|n| n as u32);
+            let timeout_ms = val.get("timeout_ms").and_then(Value::as_u64);
+            let concurrency = val
+                .get("concurrency")
+                .and_then(Value::as_u64)
+                .map(|n| n as u32);
+            let download_url = val.get("download_url").and_then(Value::as_str);
+            let download_bytes = val.get("download_bytes").and_then(Value::as_u64);
+            let top = val.get("top").and_then(Value::as_u64).map(|n| n as u32);
+            match core
+                .benchmark_subscription_cli_json(
+                    target,
+                    probe_url,
+                    rounds,
+                    timeout_ms,
+                    concurrency,
+                    download_url,
+                    download_bytes,
+                    top,
+                )
+                .await
+            {
+                Ok(rep) => send_json(stream, 200, &rep).await,
                 Err(e) => {
                     send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
                 }
@@ -1395,6 +2757,607 @@ async fn dispatch_api(
             }
             Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await,
         },
+        ("POST", "/api/outbounds/amnezia-premium/inspect") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            let raw_key = val
+                .get("key")
+                .or_else(|| val.get("amnezia_premium_key"))
+                .or_else(|| val.get("uri"))
+                .or_else(|| val.get("vpn_uri"))
+                .or_else(|| val.get("raw"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let endpoint_ov = val
+                .get("endpoint")
+                .or_else(|| val.get("amnezia_premium_endpoint"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let pubkey_ov = val
+                .get("public_key")
+                .or_else(|| val.get("amnezia_premium_public_key"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let fetch_account = val
+                .get("fetch_account")
+                .or_else(|| val.get("live"))
+                .or_else(|| val.get("query_account"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let insecure = val
+                .get("insecure")
+                .or_else(|| val.get("subscription_insecure"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let res = if fetch_account {
+                crate::amnezia_premium::fetch_live_account_preview(
+                    core,
+                    raw_key,
+                    endpoint_ov,
+                    pubkey_ov,
+                    None,
+                    None,
+                    insecure,
+                )
+                .await
+            } else {
+                crate::amnezia_premium::inspect_amnezia_premium_key(raw_key, endpoint_ov, pubkey_ov)
+            };
+            match res {
+                Ok(out) => send_json(stream, 200, &out).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/outbounds/amnezia-premium/sync") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let req_id = val
+                .get("id")
+                .or_else(|| val.get("source_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let rotate_device = val
+                .get("rotate_device")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            if req_id.is_empty() {
+                let target_ids: Vec<String> = {
+                    let d = state.data.read().await;
+                    d.outbound_sources
+                        .iter()
+                        .filter(|s| s.enabled && s.source_type == "amnezia_premium")
+                        .map(|s| s.id.clone())
+                        .collect()
+                };
+                if target_ids.is_empty() {
+                    return send_json(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": "no enabled amnezia_premium sources found"}),
+                    )
+                    .await;
+                }
+                let mut reports = Vec::new();
+                let mut errors = Vec::new();
+                for sid in target_ids {
+                    match core.sync_amnezia_premium_source_by_id(&sid).await {
+                        Ok(rep) => reports.push(rep),
+                        Err(e) => errors.push(json!({"source_id": sid, "error": e.to_string()})),
+                    }
+                }
+                let status = if reports.is_empty() { 400 } else { 200 };
+                return send_json(
+                    stream,
+                    status,
+                    &json!({
+                        "ok": !reports.is_empty(),
+                        "synced": reports,
+                        "errors": errors,
+                    }),
+                )
+                .await;
+            }
+
+            let old_for_revoke = {
+                let mut candidate = state.data.read().await.clone();
+                let Some(slot) = candidate
+                    .outbound_sources
+                    .iter_mut()
+                    .find(|s| s.id == req_id)
+                else {
+                    return send_json(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": format!("Source '{req_id}' not found")}),
+                    )
+                    .await;
+                };
+                if slot.source_type != "amnezia_premium" {
+                    return send_json(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": format!("Source '{req_id}' is not amnezia_premium")}),
+                    )
+                    .await;
+                }
+                let prev_clone = slot.clone();
+                let mut changed = false;
+                if let Some(k) = val
+                    .get("key")
+                    .or_else(|| val.get("amnezia_premium_key"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "[REDACTED]")
+                {
+                    slot.amnezia_premium_key = k.to_string();
+                    changed = true;
+                }
+                if let Some(p) = val
+                    .get("protocol")
+                    .or_else(|| val.get("amnezia_premium_protocol"))
+                    .and_then(Value::as_str)
+                {
+                    slot.amnezia_premium_protocol = p.trim().to_string();
+                    changed = true;
+                }
+                if let Some(ep) = val
+                    .get("endpoint")
+                    .or_else(|| val.get("amnezia_premium_endpoint"))
+                    .and_then(Value::as_str)
+                {
+                    slot.amnezia_premium_endpoint = ep.trim().to_string();
+                    changed = true;
+                }
+                if let Some(pk) = val
+                    .get("public_key")
+                    .or_else(|| val.get("amnezia_premium_public_key"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| *s != "[REDACTED]")
+                {
+                    slot.amnezia_premium_public_key = pk.to_string();
+                    changed = true;
+                }
+                if rotate_device {
+                    slot.amnezia_device_uuid.clear();
+                    slot.amnezia_wg_privkey.clear();
+                    slot.amnezia_xray_uuid.clear();
+                    changed = true;
+                }
+                if changed && let Err(e) = commit_and_sync(state, candidate).await {
+                    return send_json(stream, 400, &json!({"ok": false, "error": e.to_string()}))
+                        .await;
+                }
+                rotate_device.then_some(prev_clone)
+            };
+
+            if let Some(prev_src) = old_for_revoke
+                && !prev_src.amnezia_device_uuid.trim().is_empty()
+                && !prev_src.amnezia_premium_key.trim().is_empty()
+            {
+                let _ = core.revoke_amnezia_premium_source(&prev_src).await;
+            }
+
+            match core.sync_amnezia_premium_source_by_id(&req_id).await {
+                Ok(report) => {
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "source_id": report.source_id,
+                            "node_count": report.node_count,
+                            "locations": report.locations,
+                            "protocols": report.protocols,
+                            "account": {
+                                "subscription_status": report.meta.subscription_status,
+                                "end_date": report.meta.end_date,
+                                "expire_unix": report.meta.expire_unix,
+                                "active_device_count": report.meta.active_device_count,
+                                "max_device_count": report.meta.max_device_count,
+                            },
+                            "meta": report.meta,
+                            "warnings": report.warnings,
+                        }),
+                    )
+                    .await
+                }
+                Err(e) => {
+                    let meta = {
+                        let d = state.data.read().await;
+                        d.outbound_sources
+                            .iter()
+                            .find(|s| s.id == req_id)
+                            .and_then(|s| s.amnezia_premium_meta.clone())
+                    };
+                    send_json(
+                        stream,
+                        400,
+                        &json!({
+                            "ok": false,
+                            "error": e.to_string(),
+                            "meta": meta,
+                        }),
+                    )
+                    .await
+                }
+            }
+        }
+        ("GET", "/api/warp-auto/status") => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = query;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let source_id = query.split('&').find_map(|pair| {
+                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                    if k == "id" {
+                        let dec = percent_decode_query_val(v);
+                        let trimmed = dec.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                    } else {
+                        None
+                    }
+                });
+                let res = crate::warp_auto::get_public_status(state, source_id.as_deref()).await;
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("POST", "/api/warp-auto/scan") => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let id = val
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let force = val.get("force").and_then(Value::as_bool).unwrap_or(false);
+                let async_mode = val.get("async").and_then(Value::as_bool).unwrap_or(false);
+                if async_mode {
+                    let res = crate::warp_auto::start_warp_auto_scan_async(core, &id, force).await;
+                    let code = if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                        200
+                    } else {
+                        400
+                    };
+                    return send_json(stream, code, &res).await;
+                }
+                match Box::pin(crate::warp_auto::run_warp_auto_scan_target(
+                    core, &id, force,
+                ))
+                .await
+                {
+                    Ok(res) => {
+                        {
+                            let cur = state.data.read().await;
+                            ubus_bridge::sync_from_store_to_json_and_cache(&cur);
+                        }
+                        send_json(stream, 200, &res).await
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let status = if msg.contains("already in progress") {
+                            409
+                        } else {
+                            400
+                        };
+                        send_json(stream, status, &json!({"ok": false, "error": msg})).await
+                    }
+                }
+            }
+        }
+        ("POST", "/api/warp-auto/cancel") => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                let cancelled = crate::warp_auto::cancel_warp_auto_scan(id);
+                send_json(
+                    stream,
+                    200,
+                    &json!({"ok": true, "success": true, "cancelled": cancelled, "source_id": id}),
+                )
+                .await
+            }
+        }
+        ("POST", "/api/warp-auto/reset") => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                match Box::pin(crate::warp_auto::reset_warp_auto_scan_results(core, id)).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => {
+                        send_json(
+                            stream,
+                            400,
+                            &json!({"ok": false, "success": false, "error": e.to_string()}),
+                        )
+                        .await
+                    }
+                }
+            }
+        }
+        ("POST", "/api/warp-auto/pin") => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                let slot_raw = val.get("slot").and_then(Value::as_u64).unwrap_or(0);
+                let pinned = val.get("pinned").and_then(Value::as_bool).unwrap_or(true);
+                let Ok(slot) = u8::try_from(slot_raw) else {
+                    return send_json(stream, 400, &json!({"error": "invalid slot"})).await;
+                };
+                if id.is_empty() || slot == 0 {
+                    return send_json(stream, 400, &json!({"error": "id and slot required"})).await;
+                }
+                match Box::pin(crate::warp_auto::set_slot_pinned(core, id, slot, pinned)).await {
+                    Ok(st) => {
+                        {
+                            let cur = state.data.read().await;
+                            ubus_bridge::sync_from_store_to_json_and_cache(&cur);
+                        }
+                        send_json(stream, 200, &json!({"ok": true, "source": st})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("GET", "/api/warp-auto/services") => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = query;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let refresh = query.split('&').any(|pair| {
+                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                    k == "refresh" && matches!(v.trim(), "1" | "true" | "yes")
+                });
+                let res =
+                    Box::pin(crate::warp_auto::get_services_catalog_json(state, refresh)).await;
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("POST", "/api/warp-auto/deploy") => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                        .await;
+                };
+                match Box::pin(crate::warp_auto::deploy_warp_auto_slots(core, &val)).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("GET", "/api/warp-auto/export") => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = query;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let source_id = query
+                    .split('&')
+                    .find_map(|pair| {
+                        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                        (k == "id").then(|| percent_decode_query_val(v))
+                    })
+                    .unwrap_or_default();
+                match Box::pin(crate::warp_auto::export_warp_auto_source(state, &source_id)).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("GET", "/api/stream/status") => {
+            #[cfg(not(feature = "stream"))]
+            {
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "stream")]
+            {
+                let res = crate::stream_mgr::get_stream_status(state).await;
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("POST", "/api/stream/action") => {
+            #[cfg(not(feature = "stream"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "stream")]
+            {
+                let action = serde_json::from_slice::<Value>(body)
+                    .ok()
+                    .and_then(|v| v.get("action").and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_default();
+                match crate::stream_mgr::run_stream_service_action(state, &action).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("GET", "/api/stream/settings") => {
+            #[cfg(not(feature = "stream"))]
+            {
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "stream")]
+            {
+                let res = crate::stream_mgr::get_stream_settings(state).await;
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("POST", "/api/stream/settings") => {
+            #[cfg(not(feature = "stream"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "stream")]
+            {
+                let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                match crate::stream_mgr::save_stream_settings(state, core, &parsed).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("GET", "/api/tv-skip/status") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let res = crate::tv_skip::get_status(state).await;
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("POST", "/api/tv-skip/action") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let action = serde_json::from_slice::<Value>(body)
+                    .ok()
+                    .and_then(|v| v.get("action").and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_default();
+                match crate::tv_skip::run_action(state, &action).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("POST", "/api/tv-skip/settings") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                match crate::tv_skip::save_settings(state, &parsed).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("GET", "/api/tv-skip/discover") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let res = crate::tv_skip::discover_devices().await;
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("POST", "/api/tv-skip/pair") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                match crate::tv_skip::pair_device(state, &parsed).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("POST", "/api/tv-skip/devices/toggle") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let id = parsed.get("id").and_then(Value::as_str).unwrap_or("");
+                let en = parsed
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                match crate::tv_skip::toggle_device(state, id, en).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("POST", "/api/tv-skip/devices/delete") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let id = parsed.get("id").and_then(Value::as_str).unwrap_or("");
+                match crate::tv_skip::delete_device(state, id).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
         ("POST", "/api/balancers/save") => {
             let Ok(bal) = serde_json::from_slice::<BalancerConfig>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid balancer"})).await;
@@ -1501,12 +3464,31 @@ async fn dispatch_api(
             }
             #[cfg(feature = "server-inbounds")]
             {
-                let Ok(srv) = serde_json::from_slice::<InboundServer>(body) else {
+                let Ok(mut srv) = serde_json::from_slice::<InboundServer>(body) else {
                     return send_json(stream, 400, &json!({"error": "invalid inbound server"}))
                         .await;
                 };
                 let mut candidate = state.data.read().await.clone();
                 if let Some(existing) = candidate.servers.iter_mut().find(|s| s.id == srv.id) {
+                    if !srv.clients_managed
+                        && srv.clients.is_empty()
+                        && (existing.clients_managed || !existing.clients.is_empty())
+                    {
+                        srv.clients_managed = existing.clients_managed;
+                        srv.clients = existing.clients.clone();
+                    }
+                    // Drop stale Mieru port-range when the primary listen_port moves outside it.
+                    if srv.protocol.eq_ignore_ascii_case("mieru")
+                        && srv.listen_port > 0
+                        && !srv.listen_port_range.trim().is_empty()
+                        && srv.listen_port_range.trim() == existing.listen_port_range.trim()
+                        && !crate::store::port_in_range_spec(
+                            srv.listen_port,
+                            &srv.listen_port_range,
+                        )
+                    {
+                        srv.listen_port_range.clear();
+                    }
                     *existing = srv;
                 } else {
                     candidate.servers.push(srv);
@@ -1564,9 +3546,14 @@ async fn dispatch_api(
                     return send_json(stream, 404, &json!({"error": "server not found"})).await;
                 };
                 let eff_host = resolve_effective_sub_host(&d, host_hdr);
-                let uri = config_gen::build_server_share_uri(srv, eff_host.as_deref());
+                let host_for_srv = if srv.public_host.trim().is_empty() {
+                    eff_host.as_deref()
+                } else {
+                    None
+                };
+                let uri = config_gen::build_server_share_uri(srv, host_for_srv);
                 let wg_conf = if srv.protocol == "awg" || srv.protocol == "wireguard" {
-                    config_gen::build_server_wg_conf(srv, eff_host.as_deref())
+                    config_gen::build_server_wg_conf(srv, host_for_srv)
                 } else {
                     String::new()
                 };
@@ -1601,6 +3588,574 @@ async fn dispatch_api(
                     .unwrap_or("vless");
                 let res = crypto_gen::auto_configure_server(proto);
                 send_json(stream, 200, &res).await
+            }
+        }
+        ("GET", "/api/servers/clients") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (query, state, host_hdr);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let srv_id = query
+                    .split('&')
+                    .find_map(|p| {
+                        p.strip_prefix("server_id=")
+                            .or_else(|| p.strip_prefix("id="))
+                    })
+                    .unwrap_or("");
+                core.sync_inbound_client_traffic_from_core(false).await;
+                let d = state.data.read().await;
+                let Some(srv) = d.servers.iter().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                let traffic_accounting_supported =
+                    crate::core_mgr::CoreManager::server_protocol_supports_client_traffic(
+                        &srv.protocol,
+                    );
+                let eff_host = resolve_effective_sub_host(&d, host_hdr);
+                let host_for_srv = if srv.public_host.trim().is_empty() {
+                    eff_host.as_deref()
+                } else {
+                    None
+                };
+                let sub_tok = d.settings.server_subscription_token.trim();
+                let is_wg = matches!(srv.protocol.as_str(), "awg" | "wireguard");
+                let now_secs = crate::store::unix_now_secs();
+                let now_ms = now_secs.saturating_mul(1000);
+                let mut active_count = 0usize;
+                let clients: Vec<Value> = srv
+                    .clients
+                    .iter()
+                    .map(|c| {
+                        let expired = c.expiry_time > 0
+                            && if c.expiry_time > 100_000_000_000 {
+                                now_ms >= c.expiry_time
+                            } else {
+                                now_secs >= c.expiry_time
+                            };
+                        let quota_exceeded = c.total_limit_bytes > 0
+                            && c.up.saturating_add(c.down) >= c.total_limit_bytes;
+                        let status = if !c.enabled {
+                            "disabled"
+                        } else if expired {
+                            "expired"
+                        } else if quota_exceeded {
+                            "quota_exceeded"
+                        } else {
+                            active_count += 1;
+                            "active"
+                        };
+                        let uri = config_gen::build_client_share_uri(srv, c, host_for_srv);
+                        let wg_conf = if is_wg {
+                            config_gen::build_client_wg_conf(srv, c, host_for_srv)
+                        } else {
+                            String::new()
+                        };
+                        let sub_url = if !sub_tok.is_empty() && !c.sub_id.trim().is_empty() {
+                            format!("/sub/{}/{}", sub_tok, c.sub_id.trim())
+                        } else {
+                            String::new()
+                        };
+                        json!({
+                            "id": c.id,
+                            "name": c.name,
+                            "enabled": c.enabled,
+                            "status": status,
+                            "uuid": c.uuid,
+                            "password": c.password,
+                            "flow": c.flow,
+                            "sub_id": c.sub_id,
+                            "up": c.up,
+                            "down": c.down,
+                            "traffic_accounting_supported": traffic_accounting_supported,
+                            "total_limit_bytes": c.total_limit_bytes,
+                            "expiry_time": c.expiry_time,
+                            "ip_limit": c.ip_limit,
+                            "wg_public_key": c.wg_public_key,
+                            "wg_private_key": c.wg_private_key,
+                            "wg_client_ip": c.wg_client_ip,
+                            "wg_has_private_key": !c.wg_private_key.trim().is_empty(),
+                            "wg_conf": wg_conf,
+                            "uri": uri,
+                            "sub_url": sub_url,
+                        })
+                    })
+                    .collect();
+                send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "server_id": srv.id,
+                        "label": srv.label,
+                        "protocol": srv.protocol,
+                        "traffic_accounting_supported": traffic_accounting_supported,
+                        "awg_local_address": srv.awg_local_address,
+                        "clients_managed": srv.clients_managed,
+                        "active_count": active_count,
+                        "clients": clients,
+                    }),
+                )
+                .await
+            }
+        }
+        ("POST", "/api/servers/clients") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let srv_id = val
+                    .get("server_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let mut candidate = state.data.read().await.clone();
+                let eff_host = resolve_effective_sub_host(&candidate, host_hdr);
+                let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                let is_wg = matches!(srv.protocol.as_str(), "awg" | "wireguard");
+                if is_wg
+                    && !srv.clients_managed
+                    && srv.clients.is_empty()
+                    && !srv.awg_peer_public_key.trim().is_empty()
+                {
+                    let legacy_ip = normalize_wg_client_ip(&srv.awg_client_address)
+                        .unwrap_or_else(|_| "10.8.0.2/32".to_string());
+                    srv.clients.push(crate::store::InboundClient {
+                        id: "peer-1".to_string(),
+                        name: "Default Peer".to_string(),
+                        enabled: true,
+                        sub_id: crypto_gen::generate_hex(8),
+                        wg_public_key: srv.awg_peer_public_key.trim().to_string(),
+                        wg_private_key: srv.awg_client_private_key.trim().to_string(),
+                        wg_client_ip: legacy_ip,
+                        ..Default::default()
+                    });
+                }
+                let client_val = val.get("client").cloned().unwrap_or_else(|| val.clone());
+                let raw_id = client_val
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let client_id = if raw_id.is_empty() {
+                    format!("cli_{}", crate::store::unix_now_secs())
+                } else {
+                    raw_id
+                };
+                let existing = srv.clients.iter().find(|c| c.id == client_id).cloned();
+                let mut next = existing.unwrap_or_else(|| crate::store::InboundClient {
+                    id: client_id.clone(),
+                    enabled: true,
+                    ..Default::default()
+                });
+                next.id = client_id;
+                if let Some(n) = client_val.get("name").and_then(Value::as_str) {
+                    next.name = n.trim().to_string();
+                }
+                if let Some(en) = client_val.get("enabled").and_then(Value::as_bool) {
+                    next.enabled = en;
+                }
+                if let Some(u) = client_val.get("uuid").and_then(Value::as_str) {
+                    next.uuid = u.trim().to_string();
+                } else if next.uuid.is_empty()
+                    && matches!(srv.protocol.as_str(), "vless" | "vmess" | "tuic" | "tewfai")
+                {
+                    next.uuid = crypto_gen::generate_uuid_v4();
+                }
+                if let Some(p) = client_val.get("password").and_then(Value::as_str) {
+                    next.password = p.to_string();
+                } else if next.password.is_empty()
+                    && !matches!(
+                        srv.protocol.as_str(),
+                        "vless" | "vmess" | "awg" | "wireguard"
+                    )
+                {
+                    next.password = crypto_gen::generate_hex(12);
+                }
+                if let Some(fl) = client_val.get("flow").and_then(Value::as_str) {
+                    next.flow = fl.trim().to_string();
+                }
+                if let Some(sid) = client_val.get("sub_id").and_then(Value::as_str) {
+                    let clean_sid: String = sid
+                        .trim()
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                        .collect();
+                    next.sub_id = clean_sid;
+                }
+                if next.sub_id.trim().is_empty() {
+                    next.sub_id = crypto_gen::generate_hex(8);
+                }
+                if let Some(lim) = client_val.get("total_limit_bytes").and_then(Value::as_u64) {
+                    next.total_limit_bytes = lim;
+                }
+                if let Some(exp) = client_val.get("expiry_time").and_then(Value::as_i64) {
+                    next.expiry_time = exp;
+                }
+                if let Some(ipl) = client_val.get("ip_limit").and_then(Value::as_u64) {
+                    next.ip_limit = ipl as u32;
+                }
+                if is_wg {
+                    let priv_in = client_val
+                        .get("wg_private_key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let pub_in = client_val
+                        .get("wg_public_key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+
+                    match (priv_in, pub_in) {
+                        (Some(priv_k), maybe_pub) => {
+                            let Some(derived_pub) = crypto_gen::derive_wg_public_key(priv_k) else {
+                                return send_json(
+                                    stream,
+                                    400,
+                                    &json!({"ok": false, "error": "invalid wg_private_key (expected 32-byte base64 key)"}),
+                                )
+                                .await;
+                            };
+                            if let Some(pub_k) = maybe_pub
+                                && pub_k != derived_pub
+                            {
+                                return send_json(
+                                    stream,
+                                    400,
+                                    &json!({"ok": false, "error": "wg_public_key does not match wg_private_key"}),
+                                )
+                                .await;
+                            }
+                            next.wg_private_key = priv_k.to_string();
+                            next.wg_public_key = derived_pub;
+                        }
+                        (None, Some(pub_k)) => {
+                            if !crypto_gen::is_valid_wg_key(pub_k) {
+                                return send_json(
+                                    stream,
+                                    400,
+                                    &json!({"ok": false, "error": "invalid wg_public_key (expected 32-byte base64 key)"}),
+                                )
+                                .await;
+                            }
+                            if next.wg_public_key != pub_k {
+                                next.wg_private_key.clear();
+                            }
+                            next.wg_public_key = pub_k.to_string();
+                        }
+                        (None, None) => {
+                            if next.wg_public_key.trim().is_empty() {
+                                let kp = crypto_gen::generate_wg_keypair();
+                                next.wg_private_key = kp.private_key;
+                                next.wg_public_key = kp.public_key;
+                            }
+                        }
+                    }
+
+                    let dup_key = srv.clients.iter().any(|c| {
+                        c.id != next.id && c.wg_public_key.trim() == next.wg_public_key.trim()
+                    }) || (!srv.awg_server_public_key.trim().is_empty()
+                        && srv.awg_server_public_key.trim() == next.wg_public_key.trim());
+                    if dup_key {
+                        return send_json(
+                            stream,
+                            400,
+                            &json!({"ok": false, "error": "peer public key already exists on this server"}),
+                        )
+                        .await;
+                    }
+
+                    let used_ips: Vec<String> = srv
+                        .clients
+                        .iter()
+                        .filter(|c| c.id != next.id)
+                        .map(|c| c.wg_client_ip.clone())
+                        .collect();
+                    let ip_in = client_val
+                        .get("wg_client_ip")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(raw_ip) = ip_in {
+                        let normalized = match normalize_wg_client_ip(raw_ip) {
+                            Ok(v) => v,
+                            Err(msg) => {
+                                return send_json(stream, 400, &json!({"ok": false, "error": msg}))
+                                    .await;
+                            }
+                        };
+                        if let Some(v4) = extract_ipv4_host(&normalized) {
+                            let server_v4 = extract_ipv4_host(&srv.awg_local_address);
+                            if server_v4 == Some(v4) {
+                                return send_json(
+                                    stream,
+                                    400,
+                                    &json!({"ok": false, "error": "wg_client_ip conflicts with server tunnel IP"}),
+                                )
+                                .await;
+                            }
+                            if used_ips
+                                .iter()
+                                .filter_map(|u| extract_ipv4_host(u))
+                                .any(|u| u == v4)
+                            {
+                                return send_json(
+                                    stream,
+                                    400,
+                                    &json!({"ok": false, "error": "wg_client_ip is already assigned to another peer"}),
+                                )
+                                .await;
+                            }
+                        }
+                        next.wg_client_ip = normalized;
+                    } else if next.wg_client_ip.trim().is_empty() {
+                        match allocate_next_wg_client_ip(&srv.awg_local_address, &used_ips) {
+                            Ok(ip) => next.wg_client_ip = ip,
+                            Err(msg) => {
+                                return send_json(stream, 400, &json!({"ok": false, "error": msg}))
+                                    .await;
+                            }
+                        }
+                    }
+                }
+                let host_for_srv = if srv.public_host.trim().is_empty() {
+                    eff_host.as_deref()
+                } else {
+                    None
+                };
+                let wg_conf = if is_wg {
+                    config_gen::build_client_wg_conf(srv, &next, host_for_srv)
+                } else {
+                    String::new()
+                };
+                srv.clients_managed = true;
+                if let Some(slot) = srv.clients.iter_mut().find(|c| c.id == next.id) {
+                    *slot = next.clone();
+                } else {
+                    srv.clients.push(next.clone());
+                }
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(
+                            stream,
+                            200,
+                            &json!({"ok": true, "client": next, "wg_conf": wg_conf, "plan": plan}),
+                        )
+                        .await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("POST", "/api/servers/clients/delete") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let srv_id = val.get("server_id").and_then(Value::as_str).unwrap_or("");
+                let cli_id = val.get("client_id").and_then(Value::as_str).unwrap_or("");
+                let mut candidate = state.data.read().await.clone();
+                let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                srv.clients_managed = true;
+                srv.clients.retain(|c| c.id != cli_id);
+                let remaining = srv.clients.len();
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(
+                            stream,
+                            200,
+                            &json!({"ok": true, "remaining": remaining, "clients_managed": true, "plan": plan}),
+                        )
+                        .await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("POST", "/api/servers/clients/toggle") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let srv_id = val.get("server_id").and_then(Value::as_str).unwrap_or("");
+                let cli_id = val.get("client_id").and_then(Value::as_str).unwrap_or("");
+                let mut candidate = state.data.read().await.clone();
+                let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                srv.clients_managed = true;
+                let Some(cli) = srv.clients.iter_mut().find(|c| c.id == cli_id) else {
+                    return send_json(stream, 404, &json!({"error": "client not found"})).await;
+                };
+                cli.enabled = val
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!cli.enabled);
+                let next_enabled = cli.enabled;
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(
+                            stream,
+                            200,
+                            &json!({"ok": true, "enabled": next_enabled, "plan": plan}),
+                        )
+                        .await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("POST", "/api/servers/clients/reset-traffic") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let srv_id = val.get("server_id").and_then(Value::as_str).unwrap_or("");
+                let cli_id = val.get("client_id").and_then(Value::as_str).unwrap_or("");
+                core.sync_inbound_client_traffic_from_core(false).await;
+                let mut candidate = state.data.read().await.clone();
+                let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                let Some(cli) = srv.clients.iter_mut().find(|c| c.id == cli_id) else {
+                    return send_json(stream, 404, &json!({"error": "client not found"})).await;
+                };
+                cli.up = 0;
+                cli.down = 0;
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("GET", "/api/servers/sub-wan/status") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = state;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let d = state.data.read().await;
+                let report = crate::sub_wan::check_sub_wan_preflight(&d, cfg!(target_os = "linux"));
+                send_json(stream, 200, &json!({"ok": true, "sub_wan": report})).await
+            }
+        }
+        ("POST", "/api/servers/sub-wan/apply") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                        .await;
+                };
+                let mut candidate = state.data.read().await.clone();
+                if let Some(en) = val.get("enabled").and_then(Value::as_bool) {
+                    candidate.settings.server_sub_wan_enabled = en;
+                }
+                if let Some(p) = val
+                    .get("port")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u16::try_from(n).ok())
+                {
+                    candidate.settings.server_sub_wan_port = p;
+                }
+                if let Some(dom) = val.get("domain").and_then(Value::as_str) {
+                    candidate.settings.server_sub_wan_domain = dom.trim().to_string();
+                }
+                if let Some(cert) = val.get("cert_path").and_then(Value::as_str) {
+                    candidate.settings.server_sub_wan_cert = cert.trim().to_string();
+                }
+                if let Some(key) = val.get("key_path").and_then(Value::as_str) {
+                    candidate.settings.server_sub_wan_key = key.trim().to_string();
+                }
+                if candidate.settings.server_sub_wan_enabled {
+                    let report = crate::sub_wan::check_sub_wan_preflight(
+                        &candidate,
+                        cfg!(target_os = "linux"),
+                    );
+                    if !report.ready {
+                        return send_json(
+                            stream,
+                            400,
+                            &json!({
+                                "ok": false,
+                                "error": report.issues.join("; "),
+                                "sub_wan": report,
+                            }),
+                        )
+                        .await;
+                    }
+                }
+                let snap = candidate.clone();
+                match commit_and_sync(state, candidate).await {
+                    Ok(_) => {
+                        if let Err(err) = crate::sub_wan::sync_openwrt_sub_wan_uhttpd(&snap).await {
+                            return send_json(stream, 500, &json!({"ok": false, "error": err}))
+                                .await;
+                        }
+                        crate::net_stack::sync_openwrt_firewall_rules(&snap).await;
+                        let report = crate::sub_wan::check_sub_wan_preflight(
+                            &snap,
+                            cfg!(target_os = "linux"),
+                        );
+                        send_json(stream, 200, &json!({"ok": true, "sub_wan": report})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
             }
         }
         ("POST", "/api/profiles/save") => {
@@ -1781,11 +4336,13 @@ async fn dispatch_api(
             }
             #[cfg(feature = "tg-bot")]
             {
-                let Ok(tg) = serde_json::from_slice::<TgBotConfig>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid telegram config"}))
-                        .await;
-                };
                 let mut candidate = state.data.read().await.clone();
+                let tg = match prepare_telegram_save_config(&candidate.telegram, body) {
+                    Ok(cfg) => cfg,
+                    Err(msg) => {
+                        return send_json(stream, 400, &json!({"ok": false, "error": msg})).await;
+                    }
+                };
                 let proxy_changed =
                     candidate.telegram.bot_proxy_section.trim() != tg.bot_proxy_section.trim();
                 candidate.telegram = tg;
@@ -1864,15 +4421,11 @@ async fn dispatch_api(
         | ("POST", "/api/agent/v1/ai-doctor/fix")
         | ("POST", "/api/agent/v1/heal") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let fix_id = val
-                .get("fix_id")
-                .or_else(|| val.get("code"))
-                .and_then(Value::as_str)
-                .unwrap_or("heal_network_stack");
+            let fix_id = extract_quick_fix_id(&val);
             let dry_run = val.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
             let force = val.get("force").and_then(Value::as_bool).unwrap_or(false);
             match Box::pin(diagnostics::apply_quick_fix_verified(
-                state, core, fix_id, dry_run, force,
+                state, core, &fix_id, dry_run, force,
             ))
             .await
             {
@@ -2026,6 +4579,61 @@ async fn dispatch_api(
                 .await
                 .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
             send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/diagnostics/desync/diagnose") | ("POST", "/api/desync/diagnose") => {
+            let body_str = std::str::from_utf8(body).unwrap_or("{}");
+            let req_body = if body_str.trim().is_empty() {
+                "{}"
+            } else {
+                body_str
+            };
+            let res = core
+                .clash_request("POST", "/tachyon/desync/diagnose", Some(req_body))
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/diagnostics/desync/probe") | ("POST", "/api/desync/probe") => {
+            let body_str = std::str::from_utf8(body).unwrap_or("{}");
+            let req_body = if body_str.trim().is_empty() {
+                "{}"
+            } else {
+                body_str
+            };
+            let res = core
+                .clash_request("POST", "/tachyon/desync/probe", Some(req_body))
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/diagnostics/desync/calibrate-ttl")
+        | ("POST", "/api/desync/calibrate-ttl") => {
+            let body_str = std::str::from_utf8(body).unwrap_or("{}");
+            let req_body = if body_str.trim().is_empty() {
+                "{}"
+            } else {
+                body_str
+            };
+            let res = core
+                .clash_request("POST", "/tachyon/desync/calibrate-ttl", Some(req_body))
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+            send_json(stream, 200, &res).await
+        }
+        ("GET", "/api/desync/checkpoint/status")
+        | ("GET", "/api/diagnostics/desync/checkpoint/status") => {
+            let res = crate::adaptive_checkpoints::get_adaptive_checkpoint_status(core).await;
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/desync/checkpoint/save")
+        | ("POST", "/api/diagnostics/desync/checkpoint/save") => {
+            let res = crate::adaptive_checkpoints::sync_adaptive_checkpoint(core, true).await;
+            let status = if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                200
+            } else {
+                400
+            };
+            send_json(stream, status, &res).await
         }
         ("GET", "/api/diagnostics/flight-failures") => {
             let outbound = query.split('&').find_map(|p| p.strip_prefix("outbound="));
@@ -2228,7 +4836,8 @@ async fn dispatch_api(
             send_json(stream, 200, &res).await
         }
         ("GET", "/api/core/memory") => {
-            let res = core.get_core_memory().await;
+            let mut res = core.get_core_memory().await;
+            crate::ubus_bridge::enrich_core_memory_fallback(&mut res);
             send_json(stream, 200, &res).await
         }
         ("GET", "/api/core/stats") | ("POST", "/api/core/stats") => {
@@ -2268,6 +4877,66 @@ async fn dispatch_api(
             let res = core.get_tailscale_status().await;
             send_json(stream, 200, &res).await
         }
+        ("GET", "/api/tailscale/ping") | ("POST", "/api/tailscale/ping") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let q_param = |key: &str| -> Option<String> {
+                query.split('&').find_map(|pair| {
+                    let (k, v) = pair.split_once('=')?;
+                    (k == key).then(|| percent_decode_query_val(v))
+                })
+            };
+            let endpoint = q_param("endpoint")
+                .or_else(|| {
+                    val.get("endpoint")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                })
+                .unwrap_or_default();
+            let address = q_param("address")
+                .or_else(|| val.get("address").and_then(Value::as_str).map(String::from))
+                .unwrap_or_default();
+            let timeout_ms = q_param("timeout")
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| val.get("timeout_ms").and_then(Value::as_u64))
+                .unwrap_or(5000);
+            match core
+                .ping_tailscale_peer(&endpoint, &address, timeout_ms)
+                .await
+            {
+                Ok(res) => send_json(stream, 200, &res).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/diagnostics/probe-tls") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let target = val
+                .get("target")
+                .or_else(|| val.get("host"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let ip = val.get("ip").and_then(Value::as_str);
+            let sni = val.get("sni").and_then(Value::as_str);
+            let port = val.get("port").and_then(Value::as_u64).map(|n| n as u16);
+            let fingerprint = val.get("fingerprint").and_then(Value::as_str);
+            let http_get = val.get("http_get").and_then(Value::as_str);
+            let routing_mark = val.get("routing_mark").and_then(Value::as_str);
+            let timeout_ms = val.get("timeout_ms").and_then(Value::as_u64);
+            let rep = diagnostics::run_probe_tls_with_core(
+                core,
+                target,
+                ip,
+                sni,
+                port,
+                fingerprint,
+                http_get,
+                routing_mark,
+                timeout_ms,
+            )
+            .await;
+            send_json(stream, 200, &rep).await
+        }
         ("POST", "/api/diagnostics/fuzzer") | ("POST", "/api/diagnostics/desync-fuzzer") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
             let target = val
@@ -2276,19 +4945,7 @@ async fn dispatch_api(
                 .and_then(Value::as_str)
                 .unwrap_or("www.youtube.com");
             let res = diagnostics::run_desync_fuzzer(target).await;
-            let best_preset = res.first().map(|r| r.preset.as_str()).unwrap_or("adaptive");
-            let best_lat = res.first().map(|r| r.latency_ms).unwrap_or(28);
-            send_json(
-                stream,
-                200,
-                &json!({
-                    "recommended_preset": best_preset,
-                    "best_latency_ms": best_lat,
-                    "strategies": res,
-                    "results": res,
-                }),
-            )
-            .await
+            send_json(stream, 200, &fuzzer_response(&res)).await
         }
         ("POST", "/api/diagnostics/sni-scan") | ("POST", "/api/diagnostics/sni-scanner") => {
             let custom = serde_json::from_slice::<Value>(body)
@@ -2302,7 +4959,7 @@ async fn dispatch_api(
                     })
                 })
                 .unwrap_or_default();
-            let results = diagnostics::scan_sni_domains(custom).await;
+            let results = diagnostics::scan_sni_domains_with_core(Some(core), custom).await;
             let best_sni = results
                 .first()
                 .map(|r| r.domain.as_str())
@@ -2336,25 +4993,70 @@ async fn dispatch_api(
             let res = core.probe_all_nodes_rtt().await;
             send_json(stream, 200, &json!({"latencies": res})).await
         }
-        ("GET", "/api/diagnostics/config-plan") | ("POST", "/api/agent/v1/config/plan") => {
-            let d = state.data.read().await;
-            let (plan, compiled_core) = transaction::analyze_config_plan_with_compiled(&d);
-            let core_cfg = compiled_core.unwrap_or_else(|| json!({}));
-            let nft_txt = net_stack::compile_nftables_ruleset(&d);
+        ("GET", "/api/uplink-cache") => {
+            let current_uplink = crate::uplink_route_cache::detect_current_uplink_key();
+            let cache_path = crate::uplink_route_cache::cache_path_for_state(state);
+            let cache = crate::uplink_route_cache::load_uplink_cache(&cache_path);
             send_json(
                 stream,
                 200,
                 &json!({
-                    "plan": plan,
-                    "compiled_core_config": crypto_gen::redact_json_value(&core_cfg),
-                    "compiled_nftables": nft_txt,
+                    "ok": true,
+                    "current_uplink": current_uplink,
+                    "cache": cache,
                 }),
             )
             .await
         }
+        ("POST", "/api/uplink-cache/reconcile") => {
+            let res = Box::pin(core.reconcile_uplink_routes("manual")).await;
+            send_json(stream, 200, &res).await
+        }
+        ("GET", "/api/diagnostics/config-plan") | ("POST", "/api/agent/v1/config/plan") => {
+            handle_config_plan(stream, state, method, body).await
+        }
+        ("POST", "/api/diagnostics/preview-section-reorder") => {
+            let moves: Vec<transaction::SectionMove> =
+                serde_json::from_slice::<Vec<transaction::SectionMove>>(body)
+                    .or_else(|_| {
+                        serde_json::from_slice::<Value>(body).map(|v| {
+                            v.get("moves")
+                                .cloned()
+                                .and_then(|m| serde_json::from_value(m).ok())
+                                .unwrap_or_default()
+                        })
+                    })
+                    .unwrap_or_default();
+            let plan = {
+                let d = state.data.read().await;
+                transaction::preview_section_reorder(&d, &moves)
+            };
+            send_json(stream, 200, &json!({ "plan": plan })).await
+        }
+        #[cfg(feature = "monitoring-full")]
+        ("POST", "/api/diagnostics/config-plan") => {
+            handle_config_plan(stream, state, method, body).await
+        }
         ("GET", "/api/diagnostics/support-bundle") | ("GET", "/api/agent/v1/support-bundle") => {
-            let bundle = diagnostics::build_support_bundle_with_core(state, core).await;
+            let bundle = Box::pin(diagnostics::build_support_bundle_with_core(state, core)).await;
             send_json(stream, 200, &bundle).await
+        }
+        ("GET", "/api/diagnostics/bugreport") | ("GET", "/api/diagnostics/bug-report") => {
+            let yaml = Box::pin(diagnostics::build_bugreport_yaml(state, core)).await;
+            send_yaml_attachment(stream, &yaml, "tachyon-bugreport.yaml").await
+        }
+        #[cfg(feature = "monitoring-full")]
+        ("GET", "/api/diagnostics/service-health") => {
+            let live = state.live.read().await;
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "service_health": live.service_health,
+                    "adaptive_probes": live.adaptive_probe_stats,
+                }),
+            )
+            .await
         }
         ("GET", "/api/diagnostics/known-good") | ("GET", "/api/agent/v1/known-good") => {
             let exists = state.lkg_path.exists();
@@ -2426,15 +5128,27 @@ async fn dispatch_api(
         ("GET", "/api/updates/check")
         | ("GET", "/api/components/status")
         | ("GET", "/api/releases") => {
-            let info = core.check_updates().await;
+            let info = Box::pin(core.check_updates()).await;
             send_json(stream, 200, &info).await
         }
         ("GET", "/api/updates/status") => {
             let st = crate::updater::read_list_update_status();
             send_json(stream, 200, &st).await
         }
+        ("GET", "/api/updates/safe-update/status") => {
+            let st = crate::updater::safe_update_status(state).await;
+            send_json(stream, 200, &st).await
+        }
+        ("POST", "/api/updates/safe-update/confirm") => {
+            let st = crate::updater::safe_update_confirm(state).await;
+            send_json(stream, 200, &st).await
+        }
+        ("POST", "/api/updates/safe-update/rollback") => {
+            let st = Box::pin(crate::updater::safe_update_rollback(state, core)).await;
+            send_json(stream, 200, &st).await
+        }
         ("POST", "/api/updates/lists") => {
-            let res = core.run_update_job("lists").await;
+            let res = Box::pin(core.run_update_job("lists")).await;
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/updates/run") => {
@@ -2442,7 +5156,7 @@ async fn dispatch_api(
                 .ok()
                 .and_then(|v| v.get("target").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| "lists".to_string());
-            let res = core.run_update_job(&target).await;
+            let res = Box::pin(core.run_update_job(&target)).await;
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/components/action") => {
@@ -2457,13 +5171,13 @@ async fn dispatch_api(
                 .and_then(Value::as_str)
                 .unwrap_or("update");
             let variant = val.get("variant").and_then(Value::as_str);
-            let res = core.component_action(component, action, variant).await;
+            let res = Box::pin(core.component_action(component, action, variant)).await;
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/wizard/preview") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
             let input = val.get("input").and_then(Value::as_str).unwrap_or("");
-            let res = core.preview_wizard_input(input).await;
+            let res = Box::pin(core.preview_wizard_input(input)).await;
             send_json(stream, 200, &res).await
         }
         ("GET", "/api/jobs") => {
@@ -2505,7 +5219,7 @@ async fn dispatch_api(
             if let Ok(prof) = serde_json::from_slice::<snapshots::TachyonProfileV1>(body)
                 && prof.format == snapshots::PROFILE_FORMAT
             {
-                let mut candidate = prof.store_data;
+                let mut candidate = *prof.store_data;
                 if !prof.config_sections.is_empty() {
                     candidate.import_from_json_sections(&prof.config_sections);
                     ubus_bridge::set_json_sections_snapshot(prof.config_sections);
@@ -2602,13 +5316,35 @@ async fn dispatch_api(
         }
         ("POST", "/api/snapshots/export") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let target = val
+            let is_template = val
+                .get("template")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || val.get("scope").and_then(Value::as_str) == Some("template");
+            let raw_target = val
                 .get("target")
                 .or_else(|| val.get("mode"))
                 .or_else(|| val.get("file"))
+                .or_else(|| val.get("scope"))
                 .and_then(Value::as_str);
+            let target_owned;
+            let effective_target = if is_template {
+                match raw_target {
+                    Some("code")
+                    | Some("code:routes")
+                    | Some("code:full")
+                    | Some("code:template") => Some("code:template"),
+                    Some(t) if t != "template" && !t.starts_with("template:") => {
+                        target_owned = format!("template:{t}");
+                        Some(target_owned.as_str())
+                    }
+                    _ => Some("template"),
+                }
+            } else {
+                raw_target
+            };
             let cur_secs = ubus_bridge::get_json_sections_snapshot();
-            let res = snapshots::snapshot_export(state, &cur_secs, target).await;
+            let res = snapshots::snapshot_export(state, &cur_secs, effective_target).await;
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/snapshots/import") => {
@@ -2617,8 +5353,16 @@ async fn dispatch_api(
                 .get("spec")
                 .or_else(|| val.get("code"))
                 .and_then(Value::as_str);
+            let preserve_subscriptions = val.get("preserve_subscriptions").and_then(Value::as_bool);
             let cur_secs = ubus_bridge::get_json_sections_snapshot();
-            match snapshots::snapshot_import(state, &cur_secs, spec).await {
+            match snapshots::snapshot_import_with_options(
+                state,
+                &cur_secs,
+                spec,
+                preserve_subscriptions,
+            )
+            .await
+            {
                 snapshots::ImportOutcome::ResponseOnly(v) => send_json(stream, 200, &v).await,
                 snapshots::ImportOutcome::AppliedState {
                     response,
@@ -2657,6 +5401,46 @@ async fn dispatch_api(
                     send_json(stream, 200, &response).await
                 }
             }
+        }
+        ("GET", "/api/device-enroll/status") => {
+            let auth_path = device_enroll::resolve_device_auth_path(state);
+            let enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+            let resp = device_enroll::build_status_json(&enroll_state, unix_now_secs());
+            send_json(stream, 200, &resp).await
+        }
+        ("POST", "/api/device-enroll/start") => {
+            let (status, resp) = device_enroll_start_boxed(state, core, body).await;
+            send_json(stream, status, &resp).await
+        }
+        ("POST", "/api/device-enroll/poll") => {
+            let (status, resp) = device_enroll_poll_boxed(state, core).await;
+            send_json(stream, status, &resp).await
+        }
+        ("POST", "/api/device-enroll/sync") => {
+            let (status, resp) = device_enroll_sync_boxed(state, core).await;
+            send_json(stream, status, &resp).await
+        }
+        ("POST", "/api/device-enroll/offline-request") => {
+            let (status, resp) = device_enroll_offline_request_boxed(state, body).await;
+            send_json(stream, status, &resp).await
+        }
+        ("POST", "/api/device-enroll/import-bundle") => {
+            let (status, resp) = device_enroll_import_bundle_boxed(state, core, body).await;
+            send_json(stream, status, &resp).await
+        }
+        ("DELETE", "/api/device-enroll") => {
+            let auth_path = device_enroll::resolve_device_auth_path(state);
+            if auth_path.exists() {
+                let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+                enroll_state.clear_enrollment_session();
+                if let Err(e) =
+                    device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
+                {
+                    return send_json(stream, 500, &json!({"ok": false, "error": e.to_string()}))
+                        .await;
+                }
+            }
+            send_json(stream, 200, &json!({"ok": true, "unlinked": true})).await
         }
         ("GET", "/api/config/history") => {
             #[cfg(feature = "config-history")]
@@ -2797,6 +5581,125 @@ async fn dispatch_api(
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => send_json(stream, 200, &json!({"ok": true, "plan": plan})).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("GET", "/api/devices/qos") => {
+            let d = state.data.read().await;
+            let now_unix = crate::store::unix_now_secs();
+            let runtime = crate::net_stack::probe_qos_runtime_status(&d);
+            let mut devices: Vec<Value> = d
+                .device_registry
+                .iter()
+                .map(|(ip, meta)| {
+                    let (
+                        eff_profile,
+                        base_profile,
+                        boost_until,
+                        boost_duration_mins,
+                        remaining_secs,
+                    ) = effective_device_qos_fields(meta, now_unix);
+                    json!({
+                        "ip": ip,
+                        "custom_name": meta.custom_name,
+                        "mac": meta.mac,
+                        "qos_profile": eff_profile,
+                        "base_profile": base_profile,
+                        "qos_boost_until": boost_until,
+                        "boost_duration_mins": boost_duration_mins,
+                        "remaining_secs": remaining_secs,
+                    })
+                })
+                .collect();
+            devices.sort_by(|a, b| {
+                a.get("ip")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .cmp(b.get("ip").and_then(Value::as_str).unwrap_or(""))
+            });
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "settings": {
+                        "smart_queue": d.settings.smart_queue,
+                        "qos_cake_diffserv": d.settings.qos_cake_diffserv,
+                        "qos_inbound_limit_kbps": d.settings.qos_inbound_limit_kbps,
+                        "sqm_download_kbps": d.settings.sqm_download_kbps,
+                        "sqm_upload_kbps": d.settings.sqm_upload_kbps,
+                        "sqm_interface": d.settings.sqm_interface,
+                    },
+                    "runtime": runtime,
+                    "devices": devices,
+                }),
+            )
+            .await
+        }
+        ("POST", "/api/devices/qos") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            let ip = val
+                .get("ip")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if ip.parse::<std::net::IpAddr>().is_err() {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid ip"})).await;
+            }
+            let raw_profile = val
+                .get("profile")
+                .or_else(|| val.get("qos_profile"))
+                .and_then(Value::as_str)
+                .unwrap_or("normal");
+            let profile = match validate_qos_profile(raw_profile) {
+                Ok(p) => p,
+                Err(e) => {
+                    return send_json(stream, 400, &json!({"ok": false, "error": e})).await;
+                }
+            };
+            let raw_duration = val
+                .get("duration_minutes")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let duration_mins = match parse_qos_duration_minutes(profile, raw_duration) {
+                Ok(m) => m,
+                Err(e) => {
+                    return send_json(stream, 400, &json!({"ok": false, "error": e})).await;
+                }
+            };
+            let now_unix = crate::store::unix_now_secs();
+            let mut candidate = state.data.read().await.clone();
+            let entry = candidate.device_registry.entry(ip.clone()).or_default();
+            let boost_until =
+                apply_device_qos_mutation(entry, &ip, profile, duration_mins, now_unix);
+            let saved_base = entry.qos_base_profile.clone();
+            let saved_dur = entry.qos_boost_duration_mins;
+            match commit_and_sync(state, candidate).await {
+                Ok(_) => {
+                    let updated = state.data.read().await.clone();
+                    crate::net_stack::apply_device_qos_stack(&updated).await;
+                    let runtime = crate::net_stack::probe_qos_runtime_status(&updated);
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "ip": ip,
+                            "qos_profile": profile,
+                            "base_profile": saved_base,
+                            "qos_boost_until": boost_until,
+                            "boost_duration_mins": saved_dur,
+                            "runtime": runtime,
+                        }),
+                    )
+                    .await
+                }
                 Err(e) => {
                     send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
                 }
@@ -2999,7 +5902,7 @@ async fn dispatch_api(
             .await
         }
         ("GET", "/api/agent/v1/snapshot") => {
-            let bundle = diagnostics::build_support_bundle_with_core(state, core).await;
+            let bundle = Box::pin(diagnostics::build_support_bundle_with_core(state, core)).await;
             send_json(stream, 200, &bundle).await
         }
         ("GET", "/api/dns/block-stats") => {
@@ -3405,7 +6308,7 @@ async fn verify_panel_credentials(state: &Arc<AppState>, username: &str, passwor
     let (mode, expected_user, pass_hash, pass_salt) = {
         let d = state.data.read().await;
         (
-            crate::store::normalize_panel_auth_mode(&d.settings.panel_auth_mode),
+            crate::store::effective_panel_auth_mode(&d.settings.panel_auth_mode),
             d.settings.admin_user.clone(),
             d.settings.admin_pass_hash.clone(),
             d.settings.admin_pass_salt.clone(),
@@ -3419,6 +6322,9 @@ async fn verify_panel_credentials(state: &Arc<AppState>, username: &str, passwor
             }
             Err(_) => return false,
         }
+    }
+    if pass_hash.trim().is_empty() || pass_salt.trim().is_empty() {
+        return false;
     }
     crypto_gen::constant_time_eq(username.trim(), &expected_user)
         && crypto_gen::verify_password(password, &pass_salt, &pass_hash)
@@ -3437,7 +6343,7 @@ async fn handle_auth_status(
         let d = state.data.read().await;
         (
             d.settings.panel_auth_enabled,
-            crate::store::normalize_panel_auth_mode(&d.settings.panel_auth_mode),
+            crate::store::effective_panel_auth_mode(&d.settings.panel_auth_mode),
             d.settings.admin_user.clone(),
         )
     };
@@ -3520,7 +6426,7 @@ async fn handle_update_credentials(
         let d = state.data.read().await;
         (
             d.settings.panel_auth_enabled,
-            crate::store::normalize_panel_auth_mode(&d.settings.panel_auth_mode),
+            crate::store::effective_panel_auth_mode(&d.settings.panel_auth_mode),
             d.settings.admin_user.clone(),
         )
     };
@@ -3559,6 +6465,15 @@ async fn handle_update_credentials(
         }
     }
 
+    if crate::platform::is_entware() && requested_mode.as_deref() == Some("luci") {
+        return send_json(
+            stream,
+            400,
+            &json!({"ok": false, "error": "LuCI authentication is not available on Entware"}),
+        )
+        .await;
+    }
+
     let target_mode = requested_mode.unwrap_or(cur_mode.clone());
     if target_mode == "custom" {
         if let Some(ref u) = requested_user
@@ -3581,7 +6496,17 @@ async fn handle_update_credentials(
             )
             .await;
         }
-        if cur_mode != "custom" && (requested_user.is_none() || requested_new_pass.is_none()) {
+        let empty_stored_hash = state
+            .data
+            .read()
+            .await
+            .settings
+            .admin_pass_hash
+            .trim()
+            .is_empty();
+        if (cur_mode != "custom" && (requested_user.is_none() || requested_new_pass.is_none()))
+            || (empty_stored_hash && requested_new_pass.is_none())
+        {
             return send_json(
                 stream,
                 400,
@@ -3797,9 +6722,7 @@ fn peer_matches_device_list(
     peer_addr: Option<std::net::IpAddr>,
     peer_mac: Option<&str>,
 ) -> bool {
-    let mac_lower = peer_mac
-        .map(|m| m.trim().to_ascii_lowercase())
-        .filter(|m| !m.is_empty());
+    let mac_lower = peer_mac.and_then(crate::store::normalize_lladdr);
     let norm_peer = peer_addr.map(normalize_ip_addr);
     let peer_ip_str = norm_peer.map(|ip| ip.to_string());
 
@@ -3808,8 +6731,8 @@ fn peer_matches_device_list(
         if entry.is_empty() {
             continue;
         }
-        if crate::store::is_mac_address(entry) {
-            if mac_lower.as_deref() == Some(entry.to_ascii_lowercase().as_str()) {
+        if let Some(entry_mac) = crate::store::normalize_lladdr(entry) {
+            if mac_lower.as_deref() == Some(entry_mac.as_str()) {
                 return true;
             }
         } else if entry.contains('/') {
@@ -3884,33 +6807,32 @@ fn resolve_peer_mac_from_tables(
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 4
             && parts[2] != "0x0"
-            && parts[3] != "00:00:00:00:00:00"
-            && crate::store::is_mac_address(parts[3])
+            && let Some(mac) = crate::store::normalize_lladdr(parts[3])
+            && mac != "00:00:00:00:00:00"
             && parse_peer_ip(parts[0]).map(normalize_ip_addr) == Some(target_ip)
         {
-            return Some(parts[3].to_ascii_lowercase());
+            return Some(mac);
         }
     }
 
     for line in leases_raw.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 3
-            && crate::store::is_mac_address(parts[1])
+            && let Some(mac) = crate::store::normalize_lladdr(parts[1])
             && parse_peer_ip(parts[2]).map(normalize_ip_addr) == Some(target_ip)
         {
-            return Some(parts[1].to_ascii_lowercase());
+            return Some(mac);
         }
     }
 
     for (key_ip, meta) in device_registry {
-        let mac = meta.mac.trim();
-        if !crate::store::is_mac_address(mac) {
+        let Some(mac) = crate::store::normalize_lladdr(&meta.mac) else {
             continue;
-        }
+        };
         let matches = parse_peer_ip(key_ip).map(normalize_ip_addr) == Some(target_ip)
             || parse_peer_ip(&meta.ip).map(normalize_ip_addr) == Some(target_ip);
         if matches {
-            return Some(mac.to_ascii_lowercase());
+            return Some(mac);
         }
     }
 
@@ -3942,7 +6864,7 @@ async fn resolve_peer_mac_if_needed(
     if let Some(std::net::IpAddr::V6(v6)) = parse_peer_ip(peer_ip).map(normalize_ip_addr)
         && let Ok(Ok(out)) = tokio::time::timeout(
             Duration::from_millis(400),
-            tokio::process::Command::new("ip")
+            crate::net_stack::tokio_ip_command()
                 .args(["-6", "neigh", "show", &v6.to_string()])
                 .output(),
         )
@@ -3953,8 +6875,10 @@ async fn resolve_peer_mac_if_needed(
         for line in stdout.lines() {
             let tokens: Vec<&str> = line.split_whitespace().collect();
             for win in tokens.windows(2) {
-                if win[0] == "lladdr" && crate::store::is_mac_address(win[1]) {
-                    return Some(win[1].to_ascii_lowercase());
+                if win[0] == "lladdr"
+                    && let Some(mac) = crate::store::normalize_lladdr(win[1])
+                {
+                    return Some(mac);
                 }
             }
         }
@@ -4273,12 +7197,43 @@ async fn send_html(stream: &mut TcpStream, html: &str) -> anyhow::Result<()> {
 async fn send_plain(stream: &mut TcpStream, text: &str) -> anyhow::Result<()> {
     let bytes = text.as_bytes();
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nProfile-Update-Interval: 6\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nProfile-Update-Interval: 6\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     stream.write_all(head.as_bytes()).await?;
     stream.write_all(bytes).await?;
     Ok(())
+}
+
+#[cfg(feature = "server-inbounds")]
+fn router_sub_fail_window() -> &'static std::sync::Mutex<(u64, u32)> {
+    static WIN: std::sync::OnceLock<std::sync::Mutex<(u64, u32)>> = std::sync::OnceLock::new();
+    WIN.get_or_init(|| std::sync::Mutex::new((0, 0)))
+}
+
+#[cfg(feature = "server-inbounds")]
+fn is_router_sub_rate_limited() -> bool {
+    let now = crate::store::unix_now_secs().max(0) as u64;
+    let Ok(mut guard) = router_sub_fail_window().lock() else {
+        return false;
+    };
+    if now.saturating_sub(guard.0) >= 60 {
+        *guard = (now, 0);
+        return false;
+    }
+    guard.1 >= 20
+}
+
+#[cfg(feature = "server-inbounds")]
+fn record_router_sub_auth_failure() {
+    let now = crate::store::unix_now_secs().max(0) as u64;
+    if let Ok(mut guard) = router_sub_fail_window().lock() {
+        if now.saturating_sub(guard.0) >= 60 {
+            *guard = (now, 1);
+        } else {
+            guard.1 = guard.1.saturating_add(1);
+        }
+    }
 }
 
 async fn send_empty_cors(stream: &mut TcpStream, cors_origin: Option<&str>) -> anyhow::Result<()> {
@@ -4310,6 +7265,20 @@ fn format_response_head(status: u16, reason: &str, content_type: &str, body_len:
     )
 }
 
+async fn send_yaml_attachment(
+    stream: &mut TcpStream,
+    yaml: &str,
+    filename: &str,
+) -> anyhow::Result<()> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/yaml; charset=utf-8\r\nContent-Disposition: attachment; filename=\"{filename}\"\r\nContent-Length: {}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nConnection: close\r\n\r\n",
+        yaml.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(yaml.as_bytes()).await?;
+    Ok(())
+}
+
 async fn send_bytes(
     stream: &mut TcpStream,
     status: u16,
@@ -4323,6 +7292,7 @@ async fn send_bytes(
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let head = format_response_head(status, reason, content_type, bytes.len());
@@ -4393,21 +7363,121 @@ fn is_usable_external_host(raw: &str) -> bool {
         )
 }
 
-fn extract_router_sub_token<'a>(path: &'a str, query: &'a str) -> Option<&'a str> {
+fn extract_router_sub_parts<'a>(
+    path: &'a str,
+    query: &'a str,
+) -> Option<(&'a str, Option<&'a str>)> {
     if let Some(sub_rest) = path.strip_prefix("/sub/") {
-        return Some(sub_rest.split('/').next().unwrap_or(sub_rest));
+        let mut it = sub_rest.split('/');
+        let tok = it.next().unwrap_or(sub_rest);
+        let cli = it.next().map(str::trim).filter(|s| !s.is_empty());
+        return Some((tok, cli));
     }
     if let Some(cgi_rest) = path.strip_prefix("/cgi-bin/tachyon-sub/") {
-        return Some(cgi_rest.split('/').next().unwrap_or(cgi_rest));
+        let mut it = cgi_rest.split('/');
+        let tok = it.next().unwrap_or(cgi_rest);
+        let cli = it.next().map(str::trim).filter(|s| !s.is_empty());
+        return Some((tok, cli));
     }
     if path == "/cgi-bin/tachyon-sub" {
         let tok = query
             .split('&')
             .find_map(|kv| kv.strip_prefix("token="))
             .unwrap_or("");
-        return Some(tok);
+        let cli = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("client="))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        return Some((tok, cli));
     }
     None
+}
+
+#[cfg(test)]
+fn extract_router_sub_token<'a>(path: &'a str, query: &'a str) -> Option<&'a str> {
+    extract_router_sub_parts(path, query).map(|(tok, _)| tok)
+}
+
+#[cfg(feature = "server-inbounds")]
+fn extract_ipv4_host(cidr_or_ip: &str) -> Option<std::net::Ipv4Addr> {
+    let first = cidr_or_ip.split(',').next()?.trim();
+    let bare = first.split('/').next().unwrap_or("").trim();
+    bare.parse::<std::net::Ipv4Addr>().ok()
+}
+
+#[cfg(feature = "server-inbounds")]
+fn normalize_wg_client_ip(raw: &str) -> Result<String, String> {
+    let entry = raw.split(',').next().unwrap_or("").trim();
+    if entry.is_empty() {
+        return Err("wg_client_ip cannot be empty".to_string());
+    }
+    if let Some((ip_part, prefix_part)) = entry.split_once('/') {
+        let ip = ip_part
+            .trim()
+            .parse::<std::net::IpAddr>()
+            .map_err(|_| format!("invalid wg_client_ip address: {entry}"))?;
+        let prefix = prefix_part
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| format!("invalid wg_client_ip prefix: {entry}"))?;
+        let max_prefix = match ip {
+            std::net::IpAddr::V4(_) => 32,
+            std::net::IpAddr::V6(_) => 128,
+        };
+        if prefix > max_prefix {
+            return Err(format!("invalid wg_client_ip prefix length: {prefix}"));
+        }
+        Ok(format!("{ip}/{prefix}"))
+    } else {
+        let ip = entry
+            .parse::<std::net::IpAddr>()
+            .map_err(|_| format!("invalid wg_client_ip address: {entry}"))?;
+        let prefix = match ip {
+            std::net::IpAddr::V4(_) => 32,
+            std::net::IpAddr::V6(_) => 128,
+        };
+        Ok(format!("{ip}/{prefix}"))
+    }
+}
+
+#[cfg(feature = "server-inbounds")]
+fn allocate_next_wg_client_ip(local_address: &str, used_ips: &[String]) -> Result<String, String> {
+    let entry = local_address
+        .split(',')
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or("10.8.0.1/24");
+    let (ip_str, prefix_opt) = match entry.split_once('/') {
+        Some((ip, pref)) => (ip.trim(), Some(pref.trim())),
+        None => (entry.trim(), None),
+    };
+    let server_ip = ip_str
+        .parse::<std::net::Ipv4Addr>()
+        .unwrap_or(std::net::Ipv4Addr::new(10, 8, 0, 1));
+    let raw_prefix = prefix_opt.and_then(|p| p.parse::<u8>().ok()).unwrap_or(24);
+    let prefix = if (16..=30).contains(&raw_prefix) {
+        raw_prefix
+    } else {
+        24
+    };
+    let mask: u32 = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+    let srv_u32 = u32::from(server_ip);
+    let net_u32 = srv_u32 & mask;
+    let bcast_u32 = net_u32 | !mask;
+
+    let mut taken: std::collections::HashSet<u32> = used_ips
+        .iter()
+        .filter_map(|u| extract_ipv4_host(u).map(u32::from))
+        .collect();
+    taken.insert(srv_u32);
+
+    for host_u32 in (net_u32.saturating_add(1))..bcast_u32 {
+        if !taken.contains(&host_u32) {
+            return Ok(format!("{}/32", std::net::Ipv4Addr::from(host_u32)));
+        }
+    }
+    Err("No free IP addresses left in tunnel subnet".to_string())
 }
 
 #[cfg(feature = "server-inbounds")]
@@ -4491,6 +7561,15 @@ fn apply_settings_save_payload(
         }
     }
 
+    let validated_launcher_url = if let Some(url_val) = src.get("luci_launcher_url") {
+        let raw_url = url_val.as_str().ok_or_else(|| {
+            "Invalid luci_launcher_url: expected an http:// or https:// URL string.".to_string()
+        })?;
+        Some(crate::store::validate_luci_launcher_url(raw_url)?)
+    } else {
+        None
+    };
+
     if let Some(raw_ent_mode) = src.get("entware_dns_mode").and_then(Value::as_str) {
         let lower = raw_ent_mode.trim().to_ascii_lowercase();
         if !lower.is_empty() && !matches!(lower.as_str(), "redirect" | "override") {
@@ -4517,6 +7596,31 @@ fn apply_settings_save_payload(
             _ => {
                 return Err(
                     "Invalid entware_dns_port: expected an integer in range 1..=65535.".to_string(),
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    let parsed_stream_port = if let Some(port_val) = src.get("stream_port") {
+        let parsed = match port_val {
+            Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
+            Value::String(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    Some(8090)
+                } else {
+                    t.parse::<u16>().ok()
+                }
+            }
+            _ => None,
+        };
+        match parsed {
+            Some(p) if p >= 1 => Some(p),
+            _ => {
+                return Err(
+                    "Invalid stream_port: expected an integer in range 1..=65535.".to_string(),
                 );
             }
         }
@@ -4575,9 +7679,17 @@ fn apply_settings_save_payload(
                     dst.insert("admin_pass_salt".to_string(), json!(salt));
                     dst.insert("admin_pass_hash".to_string(), json!(hash));
                 }
+            } else if k == "luci_launcher_url" {
+                if let Some(url) = &validated_launcher_url {
+                    dst.insert("luci_launcher_url".to_string(), json!(url));
+                }
             } else if k == "entware_dns_port" {
                 if let Some(p) = parsed_entware_dns_port {
                     dst.insert("entware_dns_port".to_string(), json!(p));
+                }
+            } else if k == "stream_port" {
+                if let Some(p) = parsed_stream_port {
+                    dst.insert("stream_port".to_string(), json!(p));
                 }
             } else if k == "disable_quic" && quic_pair.is_some() {
                 // Normalized after the merge: the explicit enum wins over a stale mode.
@@ -4599,12 +7711,21 @@ fn apply_settings_save_payload(
                     | "ai_persistent_smart_detect"
                     | "ai_proxy_health_enabled"
                     | "ai_dns_continuous_enabled"
+                    | "enable_ai_doctor"
                     | "enable_rag"
                     | "honeypot_enabled"
                     | "enable_badwan_interface_monitoring"
                     | "wan_failover_enabled"
+                    | "adaptive_probes_enabled"
                     | "tailscale_enabled"
                     | "download_all_presets"
+                    | "luci_launcher_auto_open"
+                    | "smart_queue"
+                    | "qos_cake_diffserv"
+                    | "priority_desync_degradation_failover"
+                    | "stream_enabled"
+                    | "torrserver_direct_enabled"
+                    | "dns_reverse_mapping"
             ) && v.is_string()
             {
                 let parsed = matches!(
@@ -4616,6 +7737,30 @@ fn apply_settings_save_payload(
                     "1" | "true" | "yes" | "on"
                 );
                 dst.insert(k.clone(), json!(parsed));
+            } else if matches!(
+                k.as_str(),
+                "qos_inbound_limit_kbps" | "sqm_download_kbps" | "sqm_upload_kbps"
+            ) {
+                let parsed = match v {
+                    Value::Number(n) => n.as_u64().and_then(|u| u32::try_from(u).ok()),
+                    Value::String(s) => {
+                        let t = s.trim();
+                        if t.is_empty() {
+                            Some(0)
+                        } else {
+                            t.parse::<u32>().ok()
+                        }
+                    }
+                    _ => None,
+                };
+                match parsed {
+                    Some(n) => {
+                        dst.insert(k.clone(), json!(n));
+                    }
+                    None => {
+                        return Err(format!("Invalid {k}: expected a non-negative integer."));
+                    }
+                }
             } else {
                 dst.insert(k.clone(), v.clone());
             }
@@ -4639,6 +7784,10 @@ fn apply_settings_save_payload(
         serde_json::from_value(cur_json).map_err(|_| "invalid settings schema".to_string())?;
     updated.ui_mode = crate::store::normalize_ui_mode(&updated.ui_mode);
     updated.log_level = crate::store::normalize_core_log_level(&updated.log_level).to_string();
+    updated.component_update_channel =
+        crate::updater::normalize_update_channel(&updated.component_update_channel).to_string();
+    updated.safe_update_confirm_mins =
+        crate::store::normalize_safe_update_confirm_mins(updated.safe_update_confirm_mins);
     updated.ipv6_mode = crate::store::normalize_ipv6_mode(&updated.ipv6_mode);
     if sent_enable_ipv6 && !sent_ipv6_mode {
         updated.ipv6_mode = if updated.enable_ipv6 {
@@ -4656,6 +7805,9 @@ fn apply_settings_save_payload(
     if updated.entware_dns_port == 0 {
         updated.entware_dns_port = 1053;
     }
+    if updated.stream_port == 0 {
+        updated.stream_port = 8090;
+    }
     updated.subscription_engine = "core".to_string();
     updated.cache_path = crate::store::sanitize_cache_path(&updated.cache_path);
     updated.fakeip_inet4_range = if updated.fakeip_inet4_range.trim().is_empty() {
@@ -4664,7 +7816,7 @@ fn apply_settings_save_payload(
         updated.fakeip_inet4_range.trim().to_string()
     };
     updated.fakeip_inet6_range = if updated.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18".to_string()
+        crate::store::DEFAULT_FAKEIP_V6.to_string()
     } else {
         updated.fakeip_inet6_range.trim().to_string()
     };
@@ -4721,6 +7873,7 @@ fn apply_section_save_payload(
     let has_ipv6_support_key = obj.is_some_and(|o| o.contains_key("ipv6_support"));
     let has_active_selected_tag_key = obj.is_some_and(|o| o.contains_key("active_selected_tag"));
     let has_balancer_settings_key = obj.is_some_and(|o| o.contains_key("balancer_settings"));
+    let has_mode_overrides_key = obj.is_some_and(|o| o.contains_key("mode_overrides"));
     let mut sec: RoutingSection =
         serde_json::from_value(raw_val).map_err(|_| "invalid section".to_string())?;
     if !has_active_selected_tag_key && let Some(prev) = existing {
@@ -4728,6 +7881,11 @@ fn apply_section_save_payload(
     }
     if !has_balancer_settings_key && let Some(prev) = existing {
         sec.balancer_settings = prev.balancer_settings.clone();
+    }
+    if !has_mode_overrides_key && let Some(prev) = existing {
+        sec.mode_overrides = prev.mode_overrides.clone();
+    } else {
+        sec.mode_overrides = crate::store::normalize_section_mode_overrides(sec.mode_overrides);
     }
     if !has_ipv6_support_key && let Some(prev) = existing {
         sec.ipv6_support = prev.ipv6_support.clone();
@@ -4748,6 +7906,47 @@ fn apply_section_save_payload(
         sec.ipv6_support = lower;
     }
     Ok(sec)
+}
+
+#[cfg(feature = "tg-bot")]
+fn prepare_telegram_save_config(prev: &TgBotConfig, body: &[u8]) -> Result<TgBotConfig, String> {
+    let mut tg = serde_json::from_slice::<TgBotConfig>(body)
+        .map_err(|_| "invalid telegram config".to_string())?;
+    if (!tg.quiet_hours_start.trim().is_empty() || tg.quiet_hours_enabled)
+        && tg_bot::parse_hhmm(&tg.quiet_hours_start).is_none()
+    {
+        return Err("invalid quiet_hours_start (expected HH:MM)".to_string());
+    }
+    if (!tg.quiet_hours_end.trim().is_empty() || tg.quiet_hours_enabled)
+        && tg_bot::parse_hhmm(&tg.quiet_hours_end).is_none()
+    {
+        return Err("invalid quiet_hours_end (expected HH:MM)".to_string());
+    }
+    tg.fallback_socks =
+        tg_bot::validate_fallback_socks(&tg.fallback_socks).map_err(str::to_string)?;
+    tg.admin_ids = crate::store::dedup_admin_ids(tg.admin_ids);
+    if tg.bot_token.trim() == "[REDACTED]" {
+        tg.bot_token = prev.bot_token.clone();
+    }
+    if tg.webhook_secret.trim() == "[REDACTED]" {
+        tg.webhook_secret = prev.webhook_secret.clone();
+    }
+    for mr in &mut tg.managed_routers {
+        if mr.api_token.trim() == "[REDACTED]" {
+            let preserved = prev
+                .managed_routers
+                .iter()
+                .find(|old| {
+                    (!mr.id.trim().is_empty() && old.id == mr.id)
+                        || (!mr.url.trim().is_empty()
+                            && old.url.trim().eq_ignore_ascii_case(mr.url.trim()))
+                })
+                .map(|old| old.api_token.clone())
+                .unwrap_or_default();
+            mr.api_token = preserved;
+        }
+    }
+    Ok(tg)
 }
 
 #[cfg(feature = "parental")]
@@ -4818,6 +8017,27 @@ fn validate_source_proxy_links(proxy_links: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn preserve_redacted_amnezia_fields(src: &mut OutboundSource, prev: Option<&OutboundSource>) {
+    let Some(old) = prev else {
+        return;
+    };
+    if src.amnezia_premium_key.trim() == "[REDACTED]" {
+        src.amnezia_premium_key = old.amnezia_premium_key.clone();
+    }
+    if src.amnezia_premium_public_key.trim() == "[REDACTED]" {
+        src.amnezia_premium_public_key = old.amnezia_premium_public_key.clone();
+    }
+    if src.amnezia_wg_privkey.trim().is_empty() || src.amnezia_wg_privkey.trim() == "[REDACTED]" {
+        src.amnezia_wg_privkey = old.amnezia_wg_privkey.clone();
+    }
+    if src.amnezia_xray_uuid.trim().is_empty() || src.amnezia_xray_uuid.trim() == "[REDACTED]" {
+        src.amnezia_xray_uuid = old.amnezia_xray_uuid.clone();
+    }
+    if src.amnezia_device_uuid.trim().is_empty() || src.amnezia_device_uuid.trim() == "[REDACTED]" {
+        src.amnezia_device_uuid = old.amnezia_device_uuid.clone();
+    }
 }
 
 #[inline(never)]
@@ -5005,6 +8225,1479 @@ fn rollback_config_history_boxed<'a>(
     })
 }
 
+#[inline(never)]
+fn device_enroll_default_name<'a>(
+    state: &'a Arc<AppState>,
+    requested: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 'a>> {
+    Box::pin(async move {
+        let trimmed = requested.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+        let custom = {
+            let d = state.data.read().await;
+            discovery_router_name(&d)
+        };
+        custom.unwrap_or_else(sys_info::read_router_model)
+    })
+}
+
+#[inline(never)]
+fn apply_and_reload_device_profile_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    profile: &'a Value,
+    source_label: Option<&'a str>,
+) -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = anyhow::Result<device_enroll::AppliedProfileSummary>>
+            + Send
+            + 'a,
+    >,
+> {
+    Box::pin(async move {
+        let mut candidate = Box::new(state.data.read().await.clone());
+        let summary =
+            device_enroll::apply_router_device_profile(&mut candidate, profile, source_label)?;
+        let _plan =
+            transaction::commit_transaction_with_source(state, *candidate, "device_enroll").await?;
+        {
+            let committed = state.data.read().await.clone();
+            ubus_bridge::sync_from_store_to_json_and_cache(&committed);
+        }
+        if !core.is_manually_stopped() {
+            core.apply_or_reload().await?;
+        }
+        Ok(summary)
+    })
+}
+
+#[inline(never)]
+fn device_enroll_start_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    body: &'a [u8],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+        let raw_invite = val
+            .get("invite_uri")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let raw_panel = val
+            .get("panel_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let raw_name = val.get("device_name").and_then(Value::as_str).unwrap_or("");
+        let device_name = device_enroll_default_name(state, raw_name).await;
+
+        let (panel_url, invite_token, pinned_pub, pinned_fp, pinned_bot) = if !raw_invite.is_empty()
+        {
+            if raw_invite.starts_with("tachyon://invite/")
+                || raw_invite.starts_with("tachyon://invite?")
+                || raw_invite.starts_with("tachyon://enroll/")
+                || raw_invite.starts_with("tachyon://enroll?")
+            {
+                match device_enroll::parse_enrollment_uri(raw_invite) {
+                    Ok(parsed) => (
+                        parsed.panel_url,
+                        (!parsed.token.is_empty()).then_some(parsed.token),
+                        (!parsed.panel_pub_key.is_empty()).then_some(parsed.panel_pub_key),
+                        (!parsed.panel_fp.is_empty()).then_some(parsed.panel_fp),
+                        (!parsed.bot_username.is_empty()).then_some(parsed.bot_username),
+                    ),
+                    Err(e) => {
+                        return (400, json!({"ok": false, "error": e.to_string()}));
+                    }
+                }
+            } else if raw_invite.starts_with("https://") || raw_invite.starts_with("http://") {
+                (raw_invite.to_string(), None, None, None, None)
+            } else {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": "Ожидается ссылка tachyon://invite/..., tachyon://enroll/... или URL панели"
+                    }),
+                );
+            }
+        } else if !raw_panel.is_empty() {
+            (raw_panel.to_string(), None, None, None, None)
+        } else {
+            return (
+                400,
+                json!({"ok": false, "error": "Укажите panel_url или invite_uri"}),
+            );
+        };
+
+        let auth_path = device_enroll::resolve_device_auth_path(state);
+        let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+        match device_enroll::start_online_enrollment(
+            core,
+            &mut enroll_state,
+            &panel_url,
+            invite_token.as_deref(),
+            pinned_pub.as_deref(),
+            pinned_fp.as_deref(),
+            pinned_bot.as_deref(),
+            &device_name,
+        )
+        .await
+        {
+            Ok(started) => {
+                if let Err(e) =
+                    device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
+                {
+                    return (500, json!({"ok": false, "error": e.to_string()}));
+                }
+                (
+                    200,
+                    json!({
+                        "ok": true,
+                        "request_id": started.request_id,
+                        "user_code": device_enroll::format_user_code(&started.user_code),
+                        "deep_link_tg": started.tg_deep_link,
+                        "panel_fp": enroll_state.panel_fp,
+                        "panel_pub_key": enroll_state.panel_pub_key,
+                        "bot_username": enroll_state.bot_username,
+                        "expires_at": started.expires_at,
+                    }),
+                )
+            }
+            Err(e) => (400, json!({"ok": false, "error": e.to_string()})),
+        }
+    })
+}
+
+#[inline(never)]
+fn device_enroll_poll_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let auth_path = device_enroll::resolve_device_auth_path(state);
+        let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+        let prev_snapshot = serde_json::to_vec(&enroll_state).unwrap_or_default();
+
+        let poll_res = device_enroll::poll_online_enrollment(core, &mut enroll_state).await;
+        match poll_res {
+            Ok(device_enroll::EnrollPollOutcome::Pending { status }) => (
+                200,
+                json!({"ok": true, "status": status, "enrolled": false}),
+            ),
+            Ok(device_enroll::EnrollPollOutcome::Completed {
+                device_id,
+                sub_id,
+                delivery_mode,
+                panel_fp,
+                ..
+            }) => {
+                if let Err(e) =
+                    device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
+                {
+                    return (500, json!({"ok": false, "error": e.to_string()}));
+                }
+                let now = unix_now_secs();
+                let mut applied_summary: Option<device_enroll::AppliedProfileSummary> = None;
+                match device_enroll::fetch_device_profile(core, &enroll_state, now).await {
+                    Ok(device_enroll::DeviceProfileFetchOutcome::Updated { bundle, opened }) => {
+                        let remark = (!bundle.header.sub_remark.trim().is_empty())
+                            .then_some(bundle.header.sub_remark.as_str());
+                        match apply_and_reload_device_profile_boxed(
+                            state,
+                            core,
+                            &opened.payload,
+                            remark,
+                        )
+                        .await
+                        {
+                            Ok(summary) => {
+                                enroll_state.installed_version = opened.header.profile_version;
+                                enroll_state.last_sync_at = now;
+                                enroll_state.last_sync_channel = "https".to_string();
+                                enroll_state.last_error.clear();
+                                let _ = device_enroll::save_device_auth_state_if_changed(
+                                    &auth_path,
+                                    &enroll_state,
+                                );
+                                let _ = device_enroll::send_device_ack(
+                                    core,
+                                    &enroll_state,
+                                    enroll_state.installed_version,
+                                    "https",
+                                    unix_now_secs(),
+                                )
+                                .await;
+                                applied_summary = Some(summary);
+                            }
+                            Err(e) => {
+                                enroll_state.last_error = e.to_string();
+                                let _ = device_enroll::save_device_auth_state_if_changed(
+                                    &auth_path,
+                                    &enroll_state,
+                                );
+                                return (500, json!({"ok": false, "error": e.to_string()}));
+                            }
+                        }
+                    }
+                    Ok(device_enroll::DeviceProfileFetchOutcome::UpToDate) => {}
+                    Err(e) => {
+                        enroll_state.last_error = e.to_string();
+                        let _ = device_enroll::save_device_auth_state_if_changed(
+                            &auth_path,
+                            &enroll_state,
+                        );
+                        return (502, json!({"ok": false, "error": e.to_string()}));
+                    }
+                }
+                (
+                    200,
+                    json!({
+                        "ok": true,
+                        "status": "completed",
+                        "enrolled": true,
+                        "device_id": device_id,
+                        "sub_id": sub_id,
+                        "delivery_mode": delivery_mode,
+                        "panel_fp": panel_fp,
+                        "installed_version": enroll_state.installed_version,
+                        "applied": applied_summary,
+                    }),
+                )
+            }
+            Err(e) => {
+                let next_snapshot = serde_json::to_vec(&enroll_state).unwrap_or_default();
+                if next_snapshot != prev_snapshot {
+                    let _ =
+                        device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state);
+                }
+                (400, json!({"ok": false, "error": e.to_string()}))
+            }
+        }
+    })
+}
+
+#[inline(never)]
+fn device_enroll_sync_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let auth_path = device_enroll::resolve_device_auth_path(state);
+        let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+        if !enroll_state.is_enrolled() {
+            return (
+                400,
+                json!({"ok": false, "error": "Устройство ещё не привязано"}),
+            );
+        }
+        let now = unix_now_secs();
+        match device_enroll::fetch_device_profile(core, &enroll_state, now).await {
+            Ok(device_enroll::DeviceProfileFetchOutcome::UpToDate) => (
+                200,
+                json!({
+                    "ok": true,
+                    "up_to_date": true,
+                    "installed_version": enroll_state.installed_version,
+                }),
+            ),
+            Ok(device_enroll::DeviceProfileFetchOutcome::Updated { bundle, opened }) => {
+                let remark = (!bundle.header.sub_remark.trim().is_empty())
+                    .then_some(bundle.header.sub_remark.as_str());
+                match apply_and_reload_device_profile_boxed(state, core, &opened.payload, remark)
+                    .await
+                {
+                    Ok(summary) => {
+                        enroll_state.installed_version = opened.header.profile_version;
+                        enroll_state.last_sync_at = now;
+                        enroll_state.last_sync_channel = "https".to_string();
+                        enroll_state.last_error.clear();
+                        if let Err(e) = device_enroll::save_device_auth_state_if_changed(
+                            &auth_path,
+                            &enroll_state,
+                        ) {
+                            return (500, json!({"ok": false, "error": e.to_string()}));
+                        }
+                        let ack_ok = device_enroll::send_device_ack(
+                            core,
+                            &enroll_state,
+                            enroll_state.installed_version,
+                            "https",
+                            unix_now_secs(),
+                        )
+                        .await
+                        .is_ok();
+                        (
+                            200,
+                            json!({
+                                "ok": true,
+                                "up_to_date": false,
+                                "installed_version": enroll_state.installed_version,
+                                "ack_sent": ack_ok,
+                                "applied": summary,
+                            }),
+                        )
+                    }
+                    Err(e) => {
+                        enroll_state.last_error = e.to_string();
+                        let _ = device_enroll::save_device_auth_state_if_changed(
+                            &auth_path,
+                            &enroll_state,
+                        );
+                        (500, json!({"ok": false, "error": e.to_string()}))
+                    }
+                }
+            }
+            Err(e) => {
+                enroll_state.last_error = e.to_string();
+                let _ = device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state);
+                (502, json!({"ok": false, "error": e.to_string()}))
+            }
+        }
+    })
+}
+
+#[inline(never)]
+fn device_enroll_offline_request_boxed<'a>(
+    state: &'a Arc<AppState>,
+    body: &'a [u8],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+        let raw_name = val.get("device_name").and_then(Value::as_str).unwrap_or("");
+        let device_name = device_enroll_default_name(state, raw_name).await;
+
+        let auth_path = device_enroll::resolve_device_auth_path(state);
+        let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+        let raw_invite = val
+            .get("invite_uri")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !raw_invite.is_empty() {
+            match device_enroll::parse_enrollment_uri(raw_invite) {
+                Ok(parsed) => {
+                    if !parsed.panel_pub_key.is_empty() && !parsed.panel_fp.is_empty() {
+                        enroll_state.panel_pub_key = parsed.panel_pub_key;
+                        enroll_state.panel_fp = parsed.panel_fp;
+                    }
+                    if !parsed.panel_url.is_empty() {
+                        enroll_state.panel_url = parsed.panel_url;
+                    }
+                    if !parsed.bot_username.is_empty() {
+                        enroll_state.bot_username = parsed.bot_username;
+                    }
+                }
+                Err(e) => {
+                    return (400, json!({"ok": false, "error": e.to_string()}));
+                }
+            }
+        }
+
+        let now = unix_now_secs();
+        match device_enroll::build_offline_enroll_request(&mut enroll_state, &device_name, now) {
+            Ok(artifact) => {
+                if let Err(e) =
+                    device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
+                {
+                    return (500, json!({"ok": false, "error": e.to_string()}));
+                }
+                (
+                    200,
+                    json!({
+                        "ok": true,
+                        "request_id": artifact.request_id,
+                        "user_code": artifact.user_code,
+                        "request_uri": artifact.request_uri,
+                        "request_json": artifact.request_json,
+                        "sign_pub_b64": artifact.sign_pub_b64,
+                        "enc_pub_b64": artifact.enc_pub_b64,
+                        "expires_at": artifact.expires_at,
+                    }),
+                )
+            }
+            Err(e) => (500, json!({"ok": false, "error": e.to_string()})),
+        }
+    })
+}
+
+#[inline(never)]
+fn device_enroll_import_bundle_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    body: &'a [u8],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let val = match serde_json::from_slice::<Value>(body) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    400,
+                    json!({"ok": false, "error": format!("invalid json: {e}")}),
+                );
+            }
+        };
+        let bundle_val = match val.get("bundle") {
+            Some(Value::String(s)) => match serde_json::from_str::<Value>(s.trim()) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    return (
+                        400,
+                        json!({"ok": false, "error": format!("invalid bundle JSON string: {e}")}),
+                    );
+                }
+            },
+            Some(other) => other.clone(),
+            None => {
+                return (400, json!({"ok": false, "error": "missing bundle payload"}));
+            }
+        };
+        let bundle: device_enroll::TachyonEncryptedBundle = match serde_json::from_value(bundle_val)
+        {
+            Ok(b) => b,
+            Err(e) => {
+                return (
+                    400,
+                    json!({"ok": false, "error": format!("malformed bundle structure: {e}"), "reason": "invalid_format"}),
+                );
+            }
+        };
+
+        let auth_path = device_enroll::resolve_device_auth_path(state);
+        let mut enroll_state = device_enroll::load_device_auth_state_readonly(&auth_path);
+
+        let req_fp = val
+            .get("expected_panel_fp")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let expected_fp = match req_fp {
+            Some(fp) => {
+                if !enroll_state.panel_fp.trim().is_empty()
+                    && !crypto_gen::constant_time_eq(&enroll_state.panel_fp, &fp)
+                {
+                    return (
+                        400,
+                        json!({
+                            "ok": false,
+                            "error": "Отпечаток панели не совпадает с ранее закреплённым ключом",
+                            "reason": "untrusted_panel_fingerprint"
+                        }),
+                    );
+                }
+                fp
+            }
+            None if !enroll_state.panel_fp.trim().is_empty() => enroll_state.panel_fp.clone(),
+            None => {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": "Укажите ожидаемый отпечаток панели (expected_panel_fp)",
+                        "reason": "untrusted_panel_fingerprint"
+                    }),
+                );
+            }
+        };
+
+        let trusted_pub = val
+            .get("trusted_panel_pub_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| enroll_state.panel_pub_key.clone());
+
+        let x_priv_bytes = match device_enroll::decode_b64_url_or_std(
+            &enroll_state.x25519_private_b64,
+        )
+        .ok()
+        .and_then(|v| <[u8; 32]>::try_from(v).ok())
+        {
+            Some(b) if b.iter().any(|&x| x != 0) => b,
+            _ => {
+                return (
+                    400,
+                    json!({"ok": false, "error": "Локальные ключи устройства не инициализированы: сначала создайте офлайн-запрос"}),
+                );
+            }
+        };
+
+        let expected_nonce = if bundle.header.kind == "offline_enroll_response"
+            && !enroll_state.pending_nonce_b64.trim().is_empty()
+        {
+            Some(enroll_state.pending_nonce_b64.as_str())
+        } else {
+            None
+        };
+
+        let now = unix_now_secs();
+        let opened = match device_enroll::open_encrypted_bundle(
+            &bundle,
+            &x_priv_bytes,
+            &enroll_state.sign_pub_b64,
+            &trusted_pub,
+            &expected_fp,
+            enroll_state.installed_version,
+            expected_nonce,
+            now,
+        ) {
+            Ok(ok) => ok,
+            Err(reason) => {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": format!("Проверка пакета отклонена: {}", reason.as_str()),
+                        "reason": reason.as_str(),
+                    }),
+                );
+            }
+        };
+
+        let remark = (!opened.header.sub_remark.trim().is_empty())
+            .then_some(opened.header.sub_remark.as_str());
+        let summary = match apply_and_reload_device_profile_boxed(
+            state,
+            core,
+            &opened.payload,
+            remark,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": format!("Не удалось применить профиль (рабочая конфигурация сохранена): {e}"),
+                    }),
+                );
+            }
+        };
+
+        enroll_state.device_id = opened.header.device_id.clone();
+        enroll_state.sub_id = opened.header.sub_id.clone();
+        if !opened.header.device_name.trim().is_empty() {
+            enroll_state.device_name = opened.header.device_name.clone();
+        }
+        enroll_state.delivery_mode = opened.header.delivery_mode.clone();
+        enroll_state.panel_pub_key = trusted_pub;
+        enroll_state.panel_fp = expected_fp;
+        enroll_state.installed_version = opened.header.profile_version;
+        enroll_state.last_sync_at = now;
+        enroll_state.last_sync_channel = "offline_file".to_string();
+        enroll_state.last_error.clear();
+        if opened.header.kind == "offline_enroll_response" {
+            enroll_state.clear_pending();
+        }
+
+        if let Err(e) = device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
+        {
+            return (500, json!({"ok": false, "error": e.to_string()}));
+        }
+
+        let ack_res = device_enroll::build_offline_version_ack(
+            &enroll_state,
+            &opened.header.device_id,
+            opened.header.profile_version,
+            &opened.header.bundle_id,
+            now,
+        );
+        match ack_res {
+            Ok(ack) => (
+                200,
+                json!({
+                    "ok": true,
+                    "device_id": enroll_state.device_id,
+                    "sub_id": enroll_state.sub_id,
+                    "installed_version": enroll_state.installed_version,
+                    "bundle_id": opened.header.bundle_id,
+                    "ack_uri": ack.ack_uri,
+                    "ack_json": ack.ack_json,
+                    "applied": summary,
+                }),
+            ),
+            Err(e) => (500, json!({"ok": false, "error": e.to_string()})),
+        }
+    })
+}
+
+pub(crate) fn extract_quick_fix_id(val: &Value) -> String {
+    fn parse_fix_value(v: &Value) -> Option<String> {
+        match v {
+            Value::String(s) => {
+                let clean = s.trim();
+                if clean.is_empty() {
+                    None
+                } else {
+                    Some(clean.to_string())
+                }
+            }
+            Value::Array(items) => {
+                let joined: Vec<&str> = items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if joined.is_empty() {
+                    None
+                } else {
+                    Some(joined.join(","))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    for key in ["fix_id", "code", "codes"] {
+        if let Some(v) = val.get(key)
+            && let Some(parsed) = parse_fix_value(v)
+        {
+            return parsed;
+        }
+    }
+    "heal_network_stack".to_string()
+}
+
+fn extract_single_query_param(query: &str, key: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == key {
+            Some(percent_decode_query_val(v))
+        } else {
+            None
+        }
+    })
+}
+
+fn validate_qos_profile(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "normal" => Ok("normal"),
+        "gaming" => Ok("gaming"),
+        "bulk" => Ok("bulk"),
+        "boost" => Ok("boost"),
+        other => Err(format!(
+            "Unsupported QoS profile '{other}'. Expected normal, gaming, bulk, or boost."
+        )),
+    }
+}
+
+fn parse_qos_duration_minutes(profile: &str, duration_minutes: i64) -> Result<i64, String> {
+    if profile != "boost" {
+        return Ok(0);
+    }
+    match duration_minutes {
+        0 | 15 | 30 | 60 => Ok(duration_minutes),
+        other => Err(format!(
+            "Unsupported boost duration '{other}'. Expected 0 (permanent), 15, 30, or 60 minutes."
+        )),
+    }
+}
+
+fn validate_recovery_save_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 || trimmed.contains('\0') {
+        return Err("Invalid save_path: empty, too long, or contains null bytes".to_string());
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.ends_with('/') {
+        return Err("Invalid save_path: must point to a file, not a directory".to_string());
+    }
+    if !(normalized.starts_with("/mnt/") || normalized.starts_with("/tmp/")) {
+        return Err("Invalid save_path: must reside under /mnt/ or /tmp/".to_string());
+    }
+    let path = std::path::Path::new(&normalized);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Invalid save_path: parent directory traversal is forbidden".to_string());
+    }
+    if std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("Invalid save_path: symbolic links are not permitted".to_string());
+    }
+    if let Some(parent) = path.parent()
+        && std::fs::symlink_metadata(parent)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+    {
+        return Err("Invalid save_path: parent directory cannot be a symbolic link".to_string());
+    }
+    Ok(path.to_path_buf())
+}
+
+fn is_sensitive_recovery_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "include_secrets" | "public_key" | "token_ttl" | "secret_mode" | "auth_required"
+    ) {
+        return false;
+    }
+    [
+        "password",
+        "passwd",
+        "pass_hash",
+        "pass_salt",
+        "secret",
+        "api_key",
+        "apikey",
+        "bot_token",
+        "private_key",
+        "privkey",
+        "amnezia_premium_key",
+        "psk",
+        "uuid",
+        "bearer_token",
+        "agent_api_token",
+        "server_subscription_token",
+        "auth_key",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn redact_recovery_json(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if is_sensitive_recovery_key(k) {
+                    if !matches!(v, Value::Null)
+                        && v.as_str().map(|s| !s.is_empty()).unwrap_or(true)
+                    {
+                        *v = Value::String("[REDACTED]".to_string());
+                    }
+                } else {
+                    redact_recovery_json(v);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                redact_recovery_json(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_recovery_yaml(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let mut redacted = false;
+        if let Some((lhs, rhs)) = line.split_once(':') {
+            let clean_key = lhs.trim().trim_start_matches('-').trim();
+            let rhs_trim = rhs.trim();
+            if !clean_key.is_empty()
+                && !rhs_trim.is_empty()
+                && !matches!(rhs_trim, "|" | ">" | "{}" | "[]")
+                && is_sensitive_recovery_key(clean_key)
+            {
+                out.push_str(lhs);
+                out.push_str(": \"[REDACTED]\"\n");
+                redacted = true;
+            }
+        }
+        if !redacted {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn redact_recovery_uci(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("option ") {
+            let mut parts = rest.split_whitespace();
+            if let Some(key) = parts.next()
+                && is_sensitive_recovery_key(key)
+            {
+                let indent_len = line.len() - trimmed.len();
+                out.push_str(&line[..indent_len]);
+                out.push_str("option ");
+                out.push_str(key);
+                out.push_str(" '[REDACTED]'\n");
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+fn compute_recovery_manifest_hash(files: &[Value]) -> String {
+    let mut material = String::from("schema_version=1\n");
+    for f in files {
+        let path = f.get("path").and_then(Value::as_str).unwrap_or("");
+        let size = f.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
+        let sha = f.get("sha256").and_then(Value::as_str).unwrap_or("");
+        material.push_str(&format!("{path}:{size}:{sha}\n"));
+    }
+    crypto_gen::sha256_bytes_hex(material.as_bytes())
+}
+
+fn build_recovery_bundle_payload(
+    data: &crate::store::RouterStoreData,
+    store_path: &std::path::Path,
+    include_secrets: bool,
+) -> Value {
+    let mut files: Vec<Value> = Vec::new();
+    let mut push_file = |path: &str, content: String| {
+        let sha256 = crypto_gen::sha256_bytes_hex(content.as_bytes());
+        let size_bytes = content.len();
+        files.push(json!({
+            "path": path,
+            "sha256": sha256,
+            "size_bytes": size_bytes,
+            "encoding": "utf8",
+            "content": content,
+        }));
+    };
+
+    let raw_yaml = if crate::store::is_yaml_store_path(store_path)
+        && let Ok(raw) = std::fs::read_to_string(store_path)
+    {
+        raw
+    } else {
+        let map = crate::store::build_unified_tachyon_yaml_map(data);
+        crate::yaml_codec::to_yaml_string(&Value::Object(map))
+    };
+    let final_yaml = if include_secrets {
+        raw_yaml
+    } else {
+        redact_recovery_yaml(&raw_yaml)
+    };
+    push_file("/etc/tachyon/tachyon.yaml", final_yaml);
+
+    if let Ok(mut store_val) = serde_json::to_value(data) {
+        if !include_secrets {
+            redact_recovery_json(&mut store_val);
+        }
+        if let Ok(store_json) = serde_json::to_string_pretty(&store_val) {
+            push_file("store.json", store_json);
+        }
+    }
+
+    if let Ok(uci_raw) = std::fs::read_to_string("/etc/config/tachyon") {
+        let final_uci = if include_secrets {
+            uci_raw
+        } else {
+            redact_recovery_uci(&uci_raw)
+        };
+        push_file("/etc/config/tachyon", final_uci);
+    }
+
+    if let Ok(core_raw) = std::fs::read_to_string("/etc/tachyon-core/config.json") {
+        let final_core = if include_secrets {
+            core_raw
+        } else if let Ok(mut parsed) = serde_json::from_str::<Value>(&core_raw) {
+            redact_recovery_json(&mut parsed);
+            serde_json::to_string_pretty(&parsed).unwrap_or(core_raw)
+        } else {
+            core_raw
+        };
+        push_file("/etc/tachyon-core/config.json", final_core);
+    }
+
+    let manifest_sha256 = compute_recovery_manifest_hash(&files);
+    json!({
+        "schema_version": 1,
+        "created_at": crate::store::unix_now_secs(),
+        "edition": crate::store::TACHYON_EDITION,
+        "include_secrets": include_secrets,
+        "files": files,
+        "manifest_sha256": manifest_sha256,
+    })
+}
+
+fn verify_recovery_bundle_payload(raw: &Value) -> Value {
+    let bundle = raw.get("bundle").unwrap_or(raw);
+    let mut errors: Vec<String> = Vec::new();
+    let schema = bundle
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if schema != 1 {
+        errors.push(format!("Unsupported schema_version '{schema}'"));
+    }
+    let files = bundle
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if files.is_empty() {
+        errors.push("Bundle contains no files".to_string());
+    }
+    for (idx, file) in files.iter().enumerate() {
+        let path = file.get("path").and_then(Value::as_str).unwrap_or("");
+        if path.is_empty() {
+            errors.push(format!("File #{idx}: missing path"));
+        }
+        let Some(content) = file.get("content").and_then(Value::as_str) else {
+            errors.push(format!("File '{path}': missing utf8 content"));
+            continue;
+        };
+        let claimed_size = file.get("size_bytes").and_then(Value::as_u64);
+        let actual_size = content.len() as u64;
+        if claimed_size != Some(actual_size) {
+            errors.push(format!(
+                "File '{path}': size mismatch (claimed {claimed_size:?}, actual {actual_size})"
+            ));
+        }
+        let claimed_sha = file.get("sha256").and_then(Value::as_str).unwrap_or("");
+        let actual_sha = crypto_gen::sha256_bytes_hex(content.as_bytes());
+        if !claimed_sha.eq_ignore_ascii_case(&actual_sha) {
+            errors.push(format!("File '{path}': sha256 mismatch"));
+        }
+    }
+    let expected_manifest = compute_recovery_manifest_hash(&files);
+    let claimed_manifest = bundle
+        .get("manifest_sha256")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let manifest_valid =
+        !claimed_manifest.is_empty() && claimed_manifest.eq_ignore_ascii_case(&expected_manifest);
+    if !manifest_valid {
+        errors.push("manifest_sha256 mismatch".to_string());
+    }
+    let valid = errors.is_empty();
+    json!({
+        "ok": true,
+        "valid": valid,
+        "checked_files": files.len(),
+        "manifest_valid": manifest_valid,
+        "errors": errors,
+    })
+}
+
+fn matches_connection_filter(
+    conn: &Value,
+    client_ip: &str,
+    host: &str,
+    outbound: &str,
+    section: &str,
+) -> bool {
+    let meta = conn.get("metadata").and_then(Value::as_object);
+    if !client_ip.is_empty() {
+        let src_ip = meta
+            .and_then(|m| m.get("sourceIP").and_then(Value::as_str))
+            .unwrap_or("");
+        if !src_ip.eq_ignore_ascii_case(client_ip) {
+            return false;
+        }
+    }
+    if !host.is_empty() {
+        let host_needle = host.to_ascii_lowercase();
+        let meta_host = meta
+            .and_then(|m| m.get("host").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let sniff_host = meta
+            .and_then(|m| m.get("sniffHost").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let dst_ip = meta
+            .and_then(|m| m.get("destinationIP").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !meta_host.contains(&host_needle)
+            && !sniff_host.contains(&host_needle)
+            && !dst_ip.contains(&host_needle)
+        {
+            return false;
+        }
+    }
+    if !outbound.is_empty() {
+        let out_needle = outbound.to_ascii_lowercase();
+        let chains = conn.get("chains").and_then(Value::as_array);
+        let matched_chain = chains.is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|c| c.to_ascii_lowercase().contains(&out_needle))
+        });
+        if !matched_chain {
+            return false;
+        }
+    }
+    if !section.is_empty() {
+        let sec_needle = section.to_ascii_lowercase();
+        let rule = conn
+            .get("rule")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let rule_payload = conn
+            .get("rulePayload")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let chains = conn.get("chains").and_then(Value::as_array);
+        let in_chains = chains.is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|c| c.to_ascii_lowercase().contains(&sec_needle))
+        });
+        if !rule.contains(&sec_needle) && !rule_payload.contains(&sec_needle) && !in_chains {
+            return false;
+        }
+    }
+    true
+}
+
+fn ip_or_mac_token_matches(token: &str, target_ip: &str, target_mac_opt: Option<&str>) -> bool {
+    let clean = token.trim();
+    if clean.is_empty() {
+        return false;
+    }
+    if clean.eq_ignore_ascii_case(target_ip) {
+        return true;
+    }
+    if let Some(mac) = target_mac_opt
+        && !mac.is_empty()
+        && clean.eq_ignore_ascii_case(mac)
+    {
+        return true;
+    }
+    if let (Ok(ip), Some(cidr)) = (
+        target_ip.parse::<std::net::Ipv4Addr>(),
+        crate::store::parse_ipv4_cidr(clean),
+    ) {
+        let ip_u32 = u32::from(ip);
+        let (net, prefix_len) = cidr;
+        let mask = if prefix_len == 0 {
+            0
+        } else if prefix_len >= 32 {
+            u32::MAX
+        } else {
+            u32::MAX << (32 - prefix_len)
+        };
+        return (ip_u32 & mask) == (net & mask);
+    }
+    false
+}
+
+fn build_device_trace_sections(
+    data: &crate::store::RouterStoreData,
+    target_ip: &str,
+    device_meta: Option<&crate::store::DeviceMeta>,
+) -> Vec<Value> {
+    let target_mac = device_meta.map(|m| m.mac.trim()).filter(|s| !s.is_empty());
+    let mut out = Vec::new();
+    for sec in &data.sections {
+        if !sec.enabled {
+            continue;
+        }
+        let excluded_directly = sec
+            .excluded_ips
+            .iter()
+            .any(|t| ip_or_mac_token_matches(t, target_ip, target_mac));
+        if excluded_directly {
+            continue;
+        }
+        let mut excluded_by_cond = false;
+        let sec_eff = sec.effective_source_macs();
+        let mut targeted = sec
+            .source_ip_cidr
+            .iter()
+            .chain(sec.fully_routed_ips.iter())
+            .chain(sec_eff.iter())
+            .any(|t| ip_or_mac_token_matches(t, target_ip, target_mac));
+        let mut has_client_restriction = !sec.source_ip_cidr.is_empty()
+            || !sec.fully_routed_ips.is_empty()
+            || !sec.source_policies.is_empty();
+
+        for cond_id in &sec.condition_refs {
+            if let Some(cond) = data.conditions.iter().find(|c| &c.id == cond_id) {
+                if cond
+                    .exclude_client_ips
+                    .iter()
+                    .any(|t| ip_or_mac_token_matches(t, target_ip, target_mac))
+                {
+                    excluded_by_cond = true;
+                    break;
+                }
+                if !cond.client_ips.is_empty()
+                    || !cond.source_macs.is_empty()
+                    || !cond.source_policies.is_empty()
+                {
+                    has_client_restriction = true;
+                }
+                let cond_eff = cond.effective_source_macs();
+                if cond
+                    .client_ips
+                    .iter()
+                    .chain(cond_eff.iter())
+                    .any(|t| ip_or_mac_token_matches(t, target_ip, target_mac))
+                {
+                    targeted = true;
+                }
+            }
+        }
+        if excluded_by_cond {
+            continue;
+        }
+        if has_client_restriction && !targeted {
+            continue;
+        }
+        let scope = if targeted { "targeted" } else { "global" };
+        let label = if sec.label.trim().is_empty() {
+            sec.id.as_str()
+        } else {
+            sec.label.as_str()
+        };
+        out.push(json!({
+            "id": sec.id,
+            "label": label,
+            "action": sec.action,
+            "connection_type": sec.connection_type,
+            "scope": scope,
+            "outbound_source_refs": sec.outbound_source_refs,
+            "outbound_group_ref": sec.outbound_group_ref,
+        }));
+    }
+    out
+}
+
+fn resolve_device_trace_meta(
+    existing: Option<&crate::store::DeviceMeta>,
+    lan_dev: Option<&crate::sys_info::LanDevice>,
+    target_ip: &str,
+) -> Option<crate::store::DeviceMeta> {
+    match (existing, lan_dev) {
+        (Some(meta), dev_opt) => {
+            let mut out = meta.clone();
+            if out.ip.trim().is_empty() {
+                out.ip = target_ip.to_string();
+            }
+            if let Some(dev) = dev_opt {
+                if out.mac.trim().is_empty() && !dev.mac.trim().is_empty() {
+                    out.mac = dev.mac.trim().to_string();
+                }
+                if out.custom_name.trim().is_empty() {
+                    if !dev.custom_name.trim().is_empty() {
+                        out.custom_name = dev.custom_name.trim().to_string();
+                    } else if !dev.hostname.trim().is_empty() {
+                        out.custom_name = dev.hostname.trim().to_string();
+                    }
+                }
+            }
+            Some(out)
+        }
+        (None, Some(dev)) => {
+            let name = if !dev.custom_name.trim().is_empty() {
+                dev.custom_name.trim().to_string()
+            } else {
+                dev.hostname.trim().to_string()
+            };
+            Some(crate::store::DeviceMeta {
+                ip: target_ip.to_string(),
+                mac: dev.mac.trim().to_string(),
+                custom_name: name,
+                qos_profile: "normal".to_string(),
+                ..Default::default()
+            })
+        }
+        (None, None) => None,
+    }
+}
+
+fn match_by_id_or_prefix<'a, T, F>(
+    items: &'a [T],
+    rest: &'a str,
+    get_id: F,
+) -> Option<(&'a T, &'a str)>
+where
+    F: Fn(&T) -> &str,
+{
+    let mut best: Option<(&'a T, usize, &'a str)> = None;
+    for item in items {
+        let id = get_id(item);
+        if id.is_empty() {
+            continue;
+        }
+        let tail_opt = if rest == id {
+            Some("")
+        } else {
+            rest.strip_prefix(id).and_then(|s| s.strip_prefix('-'))
+        };
+        if let Some(tail) = tail_opt
+            && best.is_none_or(|(_, len, _)| id.len() > len)
+        {
+            best = Some((item, id.len(), tail));
+        }
+    }
+    best.map(|(item, _, tail)| (item, tail))
+}
+
+fn resolve_outbound_label(data: &crate::store::RouterStoreData, tag: &str) -> String {
+    let trimmed = tag.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "direct" | "direct-out" => return "Direct".to_string(),
+        "block" | "reject" | "block-out" => return "Block".to_string(),
+        "dns" | "dns-out" => return "DNS".to_string(),
+        _ => {}
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("sec-")
+        && let Some((sec, _)) = match_by_id_or_prefix(&data.sections, rest, |s| s.id.as_str())
+    {
+        return if sec.label.trim().is_empty() {
+            sec.id.clone()
+        } else {
+            sec.label.trim().to_string()
+        };
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("bal-") {
+        if let Some((sec, bal_part)) =
+            match_by_id_or_prefix(&data.sections, rest, |s| s.id.as_str())
+        {
+            let sec_label = if sec.label.trim().is_empty() {
+                sec.id.as_str()
+            } else {
+                sec.label.trim()
+            };
+            if bal_part == "auto-failover" {
+                return format!("{sec_label} (Auto)");
+            }
+            if let Some((bal, _)) =
+                match_by_id_or_prefix(&data.balancers, bal_part, |b| b.id.as_str())
+            {
+                let bal_name = if bal.name.trim().is_empty() {
+                    bal.id.as_str()
+                } else {
+                    bal.name.trim()
+                };
+                return format!("{sec_label} · {bal_name}");
+            }
+            return sec_label.to_string();
+        }
+        if let Some((bal, _)) = match_by_id_or_prefix(&data.balancers, rest, |b| b.id.as_str()) {
+            return if bal.name.trim().is_empty() {
+                bal.id.clone()
+            } else {
+                bal.name.trim().to_string()
+            };
+        }
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("grp-")
+        && let Some((grp, _)) =
+            match_by_id_or_prefix(&data.outbound_groups, rest, |g| g.id.as_str())
+    {
+        return if grp.name.trim().is_empty() {
+            grp.id.clone()
+        } else {
+            grp.name.trim().to_string()
+        };
+    }
+
+    for pfx in [
+        "srv-",
+        "src-",
+        "wg-",
+        "awg-",
+        "warp-",
+        "wdtt-",
+        "fptn-",
+        "tailscale-",
+        "mtproto-",
+        "tor-",
+        "iface-",
+        "desync-",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(pfx)
+            && let Some((src, _)) =
+                match_by_id_or_prefix(&data.outbound_sources, rest, |s| s.id.as_str())
+        {
+            return if src.name.trim().is_empty() {
+                src.id.clone()
+            } else {
+                src.name.trim().to_string()
+            };
+        }
+    }
+
+    if let Some(src) = data.outbound_sources.iter().find(|s| {
+        s.id == trimmed
+            || (!s.source_type.trim().is_empty()
+                && trimmed == format!("{}-{}", s.source_type.trim(), s.id))
+    }) {
+        return if src.name.trim().is_empty() {
+            src.id.clone()
+        } else {
+            src.name.trim().to_string()
+        };
+    }
+    if let Some(grp) = data
+        .outbound_groups
+        .iter()
+        .find(|g| g.id == trimmed || g.name == trimmed)
+    {
+        return if grp.name.trim().is_empty() {
+            grp.id.clone()
+        } else {
+            grp.name.trim().to_string()
+        };
+    }
+
+    trimmed.to_string()
+}
+
+fn is_trace_inbound_chain_tag(tag: &str) -> bool {
+    tag.starts_with("tproxy-")
+        || tag.starts_with("tun-")
+        || tag.starts_with("mixed-")
+        || tag.starts_with("redirect-")
+        || tag.starts_with("srv-")
+        || tag.ends_with("-in")
+}
+
+fn extract_trace_connection_labels(
+    data: &crate::store::RouterStoreData,
+    chains: &[String],
+) -> (String, String, String) {
+    let outbound = chains
+        .last()
+        .cloned()
+        .unwrap_or_else(|| "DIRECT".to_string());
+    if chains.len() > 1 {
+        let route_tag = chains
+            .iter()
+            .find(|c| !is_trace_inbound_chain_tag(c))
+            .cloned()
+            .unwrap_or_else(|| outbound.clone());
+        let outbound_label = resolve_outbound_label(data, &route_tag);
+        let final_node = if route_tag != outbound {
+            resolve_outbound_label(data, &outbound)
+        } else {
+            String::new()
+        };
+        (outbound, outbound_label, final_node)
+    } else {
+        let outbound_label = resolve_outbound_label(data, &outbound);
+        (outbound, outbound_label, String::new())
+    }
+}
+
+fn effective_device_qos_fields(
+    meta: &crate::store::DeviceMeta,
+    now_unix: i64,
+) -> (String, String, i64, u32, i64) {
+    let raw_profile = if meta.qos_profile.trim().is_empty() {
+        "normal".to_string()
+    } else {
+        meta.qos_profile.trim().to_ascii_lowercase()
+    };
+    let raw_base = meta.qos_base_profile.trim().to_ascii_lowercase();
+    if raw_profile == "boost" {
+        if meta.qos_boost_until == 0 {
+            return ("boost".to_string(), raw_base, 0, 0, 0);
+        }
+        if meta.qos_boost_until > now_unix {
+            return (
+                "boost".to_string(),
+                raw_base,
+                meta.qos_boost_until,
+                meta.qos_boost_duration_mins,
+                meta.qos_boost_until - now_unix,
+            );
+        }
+        let restored = if !raw_base.is_empty()
+            && raw_base != "boost"
+            && matches!(raw_base.as_str(), "normal" | "gaming" | "bulk")
+        {
+            raw_base
+        } else {
+            "normal".to_string()
+        };
+        return (restored, String::new(), 0, 0, 0);
+    }
+    (raw_profile, String::new(), 0, 0, 0)
+}
+
+fn build_device_qos_info(
+    device_meta: Option<&crate::store::DeviceMeta>,
+    now_unix: i64,
+    runtime: Value,
+) -> Value {
+    match device_meta {
+        Some(meta) => {
+            let (profile, base_profile, boost_until, boost_duration_mins, remaining_secs) =
+                effective_device_qos_fields(meta, now_unix);
+            json!({
+                "profile": profile,
+                "base_profile": base_profile,
+                "boost_until": boost_until,
+                "boost_duration_mins": boost_duration_mins,
+                "remaining_secs": remaining_secs,
+                "runtime": runtime,
+            })
+        }
+        None => json!({
+            "profile": "normal",
+            "base_profile": "",
+            "boost_until": 0,
+            "boost_duration_mins": 0,
+            "remaining_secs": 0,
+            "runtime": runtime,
+        }),
+    }
+}
+
+fn apply_device_qos_mutation(
+    entry: &mut crate::store::DeviceMeta,
+    ip: &str,
+    profile: &str,
+    duration_mins: i64,
+    now_unix: i64,
+) -> i64 {
+    entry.ip = ip.to_string();
+    if profile == "boost" {
+        if !entry.qos_profile.eq_ignore_ascii_case("boost") {
+            let prev = entry.qos_profile.trim().to_ascii_lowercase();
+            entry.qos_base_profile = if matches!(prev.as_str(), "normal" | "gaming" | "bulk") {
+                prev
+            } else {
+                "normal".to_string()
+            };
+        } else if entry.qos_base_profile.trim().is_empty() {
+            entry.qos_base_profile = "normal".to_string();
+        }
+        entry.qos_profile = "boost".to_string();
+        entry.qos_boost_duration_mins = duration_mins.max(0) as u32;
+        entry.qos_boost_until = if duration_mins > 0 {
+            now_unix.saturating_add(duration_mins * 60)
+        } else {
+            0
+        };
+        entry.qos_boost_until
+    } else {
+        entry.qos_profile = profile.to_string();
+        entry.qos_base_profile.clear();
+        entry.qos_boost_duration_mins = 0;
+        entry.qos_boost_until = 0;
+        0
+    }
+}
+
 #[cfg(test)]
 mod p5_api_contract_tests {
     use super::*;
@@ -5028,6 +9721,91 @@ mod p5_api_contract_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe_result(
+        preset: &str,
+        success: bool,
+        latency_ms: u32,
+    ) -> diagnostics::FuzzerStrategyResult {
+        diagnostics::FuzzerStrategyResult {
+            preset: preset.to_owned(),
+            label: preset.to_owned(),
+            success,
+            latency_ms,
+        }
+    }
+
+    #[test]
+    fn test_fuzzer_response_no_success() {
+        for results in [vec![], vec![probe_result("adaptive", false, 0)]] {
+            let data = fuzzer_response(&results);
+            assert_eq!(data.get("recommended_preset"), Some(&Value::Null));
+            assert_eq!(data.get("best_latency_ms"), Some(&Value::Null));
+            assert_eq!(data["results"], json!(results));
+            assert_eq!(data["strategies"], data["results"]);
+        }
+    }
+
+    #[test]
+    fn test_fuzzer_response_best_success_preserves_order() {
+        let results = [
+            probe_result("adaptive", false, 0),
+            probe_result("tls_split", true, 60),
+            probe_result("multisplit", true, 12),
+            probe_result("disorder", true, 12),
+        ];
+        let data = fuzzer_response(&results);
+        assert_eq!(data["recommended_preset"], "multisplit");
+        assert_eq!(data["best_latency_ms"], 12);
+        assert_eq!(data["results"], json!(results));
+        assert_eq!(data["strategies"], data["results"]);
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn test_config_plan_candidate_current_queries() {
+        for (method, body) in [
+            ("GET", b"ignored".as_slice()),
+            ("POST", b""),
+            ("POST", b"{}"),
+        ] {
+            assert!(parse_config_plan_candidate(method, body).unwrap().is_none());
+        }
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn test_config_plan_candidate_rejects_malformed_input() {
+        for body in [
+            b"{".as_slice(),
+            b"null",
+            b"[]",
+            b"{\"candidate\":null}",
+            b"{\"candidate\":{}}",
+            b"{\"sections\":[]}",
+        ] {
+            assert!(parse_config_plan_candidate("POST", body).is_err());
+        }
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn test_config_plan_candidate_preserves_raw_and_wrapped_store() {
+        let mut store = RouterStoreData::default();
+        store.settings.listen_port = 11999;
+        let value = serde_json::to_value(&store).unwrap();
+        let mut raw_with_extra_field = value.clone();
+        raw_with_extra_field["candidate"] = Value::Null;
+        for input in [
+            value.clone(),
+            json!({"candidate": value}),
+            raw_with_extra_field,
+        ] {
+            let body = serde_json::to_vec(&input).unwrap();
+            let parsed = parse_config_plan_candidate("POST", &body).unwrap().unwrap();
+            assert_eq!(parsed.settings.listen_port, 11999);
+        }
+    }
 
     fn set_telegram_router_name(store: &mut RouterStoreData, name: &str) {
         #[cfg(feature = "tg-bot")]
@@ -5274,6 +10052,14 @@ mod tests {
 
     #[test]
     fn test_cgi_tachyon_sub_route_and_host_resolution() {
+        assert_eq!(
+            extract_router_sub_parts("/sub/tok123/client1", ""),
+            Some(("tok123", Some("client1")))
+        );
+        assert_eq!(
+            extract_router_sub_parts("/sub/tok123", ""),
+            Some(("tok123", None))
+        );
         assert_eq!(
             extract_router_sub_token("/sub/tok123/client1", ""),
             Some("tok123")
@@ -5627,6 +10413,22 @@ mod tests {
         assert!(!should_use_dual_stack_v6_bind("192.168.1.1", Some("0\n")));
     }
 
+    #[tokio::test]
+    async fn test_bind_panel_listener_retries_until_port_released() {
+        let initial = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = initial.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            drop(initial);
+        });
+        let (rebound, addr) =
+            bind_panel_listener_with_retry_config("127.0.0.1", port, 10, Duration::from_millis(40))
+                .await
+                .expect("rebind should succeed once port is released");
+        assert_eq!(rebound.local_addr().unwrap().port(), port);
+        assert_eq!(addr, format!("127.0.0.1:{port}"));
+    }
+
     #[cfg(feature = "adguard-hosts")]
     #[test]
     fn test_dns_block_stats_endpoint_requires_auth_and_filters_period() {
@@ -5639,6 +10441,8 @@ mod tests {
                     .build()
                     .unwrap();
                 rt.block_on(Box::pin(async move {
+                    let _test_uci_guard =
+                        crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
                     let dir = std::env::temp_dir()
@@ -5888,6 +10692,59 @@ mod tests {
         assert_eq!(updated.ai_doctor_api_key, "keep-me");
     }
 
+    #[cfg(feature = "tg-bot")]
+    #[test]
+    fn test_telegram_save_preserves_redacted_secrets_and_validates_fields() {
+        let prev = TgBotConfig {
+            bot_token: "123456:real-bot-secret".to_string(),
+            webhook_secret: "wh-real-secret".to_string(),
+            managed_routers: vec![crate::store::ManagedRouter {
+                id: "r1".to_string(),
+                name: "Main".to_string(),
+                url: "http://192.168.1.2:1680".to_string(),
+                api_token: "router-real-tok".to_string(),
+                enabled: true,
+            }],
+            ..Default::default()
+        };
+
+        let payload = json!({
+            "enabled": true,
+            "bot_token": "[REDACTED]",
+            "webhook_secret": "[REDACTED]",
+            "admin_ids": [101, 101, 0, 202],
+            "quiet_hours_enabled": true,
+            "quiet_hours_start": "23:00",
+            "quiet_hours_end": "07:30",
+            "fallback_socks": "socks5h://user:pass@10.0.0.2:1080",
+            "managed_routers": [{
+                "id": "r1",
+                "name": "Main",
+                "url": "http://192.168.1.2:1680",
+                "api_token": "[REDACTED]",
+                "enabled": true
+            }]
+        });
+        let saved = prepare_telegram_save_config(&prev, payload.to_string().as_bytes())
+            .expect("valid redacted save succeeds");
+        assert_eq!(saved.bot_token, "123456:real-bot-secret");
+        assert_eq!(saved.webhook_secret, "wh-real-secret");
+        assert_eq!(saved.admin_ids, vec![101, 202]);
+        assert_eq!(saved.managed_routers[0].api_token, "router-real-tok");
+
+        let bad_quiet = json!({
+            "quiet_hours_enabled": true,
+            "quiet_hours_start": "25:99",
+            "quiet_hours_end": "07:00"
+        });
+        assert!(prepare_telegram_save_config(&prev, bad_quiet.to_string().as_bytes()).is_err());
+
+        let bad_socks = json!({
+            "fallback_socks": "127.0.0.1:0\nbad"
+        });
+        assert!(prepare_telegram_save_config(&prev, bad_socks.to_string().as_bytes()).is_err());
+    }
+
     #[test]
     fn test_login_rate_limiter_blocks_after_five_failures() {
         let map = std::sync::Mutex::new(std::collections::HashMap::new());
@@ -5931,6 +10788,8 @@ mod tests {
                     .build()
                     .unwrap();
                 rt.block_on(Box::pin(async move {
+                    let _test_uci_guard =
+                        crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
                     let dir = std::env::temp_dir().join(format!(
@@ -6199,4 +11058,1164 @@ mod tests {
 
         assert_eq!(extract_token("GET / HTTP/1.1"), "");
     }
+
+    #[tokio::test]
+    async fn test_quick_fix_extracts_codes_string_and_array_for_fix_dnsmasq() {
+        assert_eq!(
+            extract_quick_fix_id(&json!({"codes": "fix_dnsmasq"})),
+            "fix_dnsmasq"
+        );
+        assert_eq!(
+            extract_quick_fix_id(&json!({"codes": ["fix_dnsmasq"]})),
+            "fix_dnsmasq"
+        );
+        assert_eq!(
+            extract_quick_fix_id(&json!({"codes": ["fix_dnsmasq", "fix_resolv_symlink"]})),
+            "fix_dnsmasq,fix_resolv_symlink"
+        );
+        assert_eq!(
+            extract_quick_fix_id(&json!({"code": "fix_dnsmasq"})),
+            "fix_dnsmasq"
+        );
+        assert_eq!(
+            extract_quick_fix_id(&json!({"fix_id": "fix_dnsmasq"})),
+            "fix_dnsmasq"
+        );
+        assert_eq!(extract_quick_fix_id(&json!({})), "heal_network_stack");
+
+        assert!(diagnostics::is_known_quick_fix("fix_dnsmasq"));
+        assert!(diagnostics::is_known_quick_fix(
+            "fix_dnsmasq,fix_resolv_symlink"
+        ));
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-test-quick-fix-codes-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        let core = CoreManager::new(Arc::clone(&state));
+        let fix_id = extract_quick_fix_id(&json!({"codes": "fix_dnsmasq"}));
+        let res = diagnostics::apply_quick_fix_verified(&state, &core, &fix_id, true, true)
+            .await
+            .expect("dry_run fix_dnsmasq must succeed");
+        assert!(res.ok);
+        assert_eq!(res.fix_id, "fix_dnsmasq");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_settings_save_luci_launcher_url_and_auto_open_validation() {
+        let base = crate::store::GlobalSettings::default();
+        let saved = apply_settings_save_payload(
+            &base,
+            &json!({
+                "luci_launcher_url": "HTTPS://panel.example.com/tachyon",
+                "luci_launcher_auto_open": false
+            }),
+        )
+        .expect("valid HTTPS LuCI launcher settings must be accepted");
+        assert_eq!(saved.luci_launcher_url, "https://panel.example.com/tachyon");
+        assert!(!saved.luci_launcher_auto_open);
+
+        let saved_str_flag = apply_settings_save_payload(
+            &saved,
+            &json!({
+                "luci_launcher_url": "",
+                "luci_launcher_auto_open": "1"
+            }),
+        )
+        .expect("empty launcher URL and string boolean flag must be accepted");
+        assert_eq!(saved_str_flag.luci_launcher_url, "");
+        assert!(saved_str_flag.luci_launcher_auto_open);
+
+        assert!(
+            apply_settings_save_payload(
+                &base,
+                &json!({ "luci_launcher_url": "javascript:alert(1)" })
+            )
+            .is_err()
+        );
+        assert!(
+            apply_settings_save_payload(
+                &base,
+                &json!({ "luci_launcher_url": "https://bad host.com" })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn test_api_temp_overrides_routes_full_vs_light() {
+        std::thread::Builder::new()
+            .name("api-temp-ov-test".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(Box::pin(async move {
+                    let _test_uci_guard =
+                        crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+                    let dir = std::env::temp_dir().join(format!(
+                        "tachyon-api-temp-ov-{}-{:08x}",
+                        std::process::id(),
+                        rand::random::<u32>()
+                    ));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let sec_id =
+                        format!("api_ov_{}_{:06x}", std::process::id(), rand::random::<u32>());
+
+                    let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                    {
+                        let mut d = state.data.write().await;
+                        d.settings.panel_auth_enabled = false;
+                        d.outbound_sources = vec![crate::store::OutboundSource {
+                            id: "src_api".to_string(),
+                            enabled: true,
+                            name: "ApiNodes".to_string(),
+                            source_type: "proxy_links".to_string(),
+                            proxy_links: vec![
+                                "vless://11111111-2222-4333-8444-555555555555@198.51.100.10:443#Node-Base".to_string(),
+                                "vless://11111111-2222-4333-8444-555555555555@198.51.100.11:443#Node-JP".to_string(),
+                            ],
+                            ..Default::default()
+                        }];
+                        d.sections = vec![crate::store::RoutingSection {
+                            id: sec_id.clone(),
+                            enabled: true,
+                            label: "ApiSec".to_string(),
+                            action: "proxy".to_string(),
+                            connection_type: "proxy".to_string(),
+                            outbound_source_refs: vec!["src_api".to_string()],
+                            active_selected_tag: "Node-Base".to_string(),
+                            ..Default::default()
+                        }];
+                    }
+                    let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                    let (listener, _bound) =
+                        bind_panel_listener_with_retry("127.0.0.1", 0).await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+
+                    let send_req = |method: &str, path: &str, body: &str| {
+                        let st = Arc::clone(&state);
+                        let cr = Arc::clone(&core);
+                        let l_ref = &listener;
+                        let req = format!(
+                            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        async move {
+                            let (srv_res, cli_res) =
+                                tokio::join!(l_ref.accept(), tokio::net::TcpStream::connect(addr));
+                            let (srv_stream, _) = srv_res.unwrap();
+                            let mut cli_stream = cli_res.unwrap();
+                            let h = tokio::task::spawn_local(Box::pin(async move {
+                                let _ = Box::pin(handle_conn(
+                                    srv_stream,
+                                    &st,
+                                    &cr,
+                                    "127.0.0.1",
+                                    None,
+                                ))
+                                .await;
+                            }));
+                            cli_stream.write_all(req.as_bytes()).await.unwrap();
+                            cli_stream.shutdown().await.unwrap();
+                            let mut buf = Vec::new();
+                            cli_stream.read_to_end(&mut buf).await.unwrap();
+                            let _ = h.await;
+                            String::from_utf8_lossy(&buf).into_owned()
+                        }
+                    };
+
+                    #[cfg(feature = "monitoring-full")]
+                    let state_chk = Arc::clone(&state);
+                    let local = tokio::task::LocalSet::new();
+                    local
+                        .run_until(async {
+                            #[cfg(not(feature = "monitoring-full"))]
+                            {
+                                let r_get = send_req("GET", "/api/routing/temp-overrides", "").await;
+                                assert!(r_get.starts_with("HTTP/1.1 404 "), "{r_get}");
+                                let r_post =
+                                    send_req("POST", "/api/routing/temp-overrides", "{}").await;
+                                assert!(r_post.starts_with("HTTP/1.1 404 "), "{r_post}");
+                                let r_clr =
+                                    send_req("POST", "/api/routing/temp-overrides/clear", "{}")
+                                        .await;
+                                assert!(r_clr.starts_with("HTTP/1.1 404 "), "{r_clr}");
+                            }
+
+                            #[cfg(feature = "monitoring-full")]
+                            {
+                                let bad_json = send_req(
+                                    "POST",
+                                    "/api/routing/temp-overrides",
+                                    &format!(r#"{{"section_id":"{sec_id}","target_tag":"Node-JP","ttl_secs":"bad"}}"#),
+                                )
+                                .await;
+                                assert!(bad_json.starts_with("HTTP/1.1 400 "), "{bad_json}");
+
+                                let low_ttl = send_req(
+                                    "POST",
+                                    "/api/routing/temp-overrides",
+                                    &format!(r#"{{"section_id":"{sec_id}","target_tag":"Node-JP","ttl_secs":59}}"#),
+                                )
+                                .await;
+                                assert!(low_ttl.starts_with("HTTP/1.1 400 "), "{low_ttl}");
+
+                                let ok_set = send_req(
+                                    "POST",
+                                    "/api/routing/temp-overrides",
+                                    &format!(r#"{{"section_id":"{sec_id}","target_tag":"Node-JP","ttl_secs":300,"reason":"api_test"}}"#),
+                                )
+                                .await;
+                                assert!(ok_set.starts_with("HTTP/1.1 200 "), "{ok_set}");
+                                assert!(ok_set.contains("Node-JP"));
+                                assert_eq!(
+                                    state_chk.data.read().await.sections[0].active_selected_tag,
+                                    "Node-Base"
+                                );
+
+                                let got = send_req("GET", "/api/routing/temp-overrides", "").await;
+                                assert!(got.starts_with("HTTP/1.1 200 "), "{got}");
+                                assert!(got.contains(&sec_id));
+
+                                let cleared = send_req(
+                                    "POST",
+                                    "/api/routing/temp-overrides/clear",
+                                    &format!(r#"{{"section_id":"{sec_id}"}}"#),
+                                )
+                                .await;
+                                assert!(cleared.starts_with("HTTP/1.1 200 "), "{cleared}");
+                                let _ = crate::temp_overrides::cancel_override_for_state(
+                                    &state_chk, &sec_id,
+                                );
+                            }
+                        })
+                        .await;
+
+                    let _ = std::fs::remove_dir_all(&dir);
+                }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn test_recovery_bundle_export_redact_and_verify_tamper() {
+        let mut store = RouterStoreData::default();
+        store.settings.admin_pass_hash = "superhash".to_string();
+        store.settings.admin_pass_salt = "supersalt".to_string();
+        store.settings.ai_doctor_api_key = "sk-test-secret-123".to_string();
+
+        let redacted = build_recovery_bundle_payload(
+            &store,
+            std::path::Path::new("/nonexistent/tachyon.yaml"),
+            false,
+        );
+        let serialized_redacted = serde_json::to_string(&redacted).unwrap();
+        assert!(!serialized_redacted.contains("superhash"));
+        assert!(!serialized_redacted.contains("sk-test-secret-123"));
+        assert!(serialized_redacted.contains("[REDACTED]"));
+
+        let verified = verify_recovery_bundle_payload(&redacted);
+        assert_eq!(verified["valid"], Value::Bool(true));
+        assert_eq!(verified["manifest_valid"], Value::Bool(true));
+
+        let mut tampered = redacted.clone();
+        tampered["files"][0]["content"] = json!("tampered-content");
+        let verified_tampered = verify_recovery_bundle_payload(&tampered);
+        assert_eq!(verified_tampered["valid"], Value::Bool(false));
+
+        let with_secrets = build_recovery_bundle_payload(
+            &store,
+            std::path::Path::new("/nonexistent/tachyon.yaml"),
+            true,
+        );
+        let serialized_with_secrets = serde_json::to_string(&with_secrets).unwrap();
+        assert!(serialized_with_secrets.contains("sk-test-secret-123"));
+
+        assert!(validate_recovery_save_path("/mnt/sda1/recovery.json").is_ok());
+        assert!(validate_recovery_save_path("/tmp/backup.json").is_ok());
+        assert!(validate_recovery_save_path("/etc/passwd").is_err());
+        assert!(validate_recovery_save_path("/mnt/sda1/../../etc/shadow").is_err());
+        assert!(validate_recovery_save_path("/mnt/sda1/").is_err());
+    }
+
+    #[test]
+    fn test_connection_filter_matches_and_requires_criteria() {
+        let conn = json!({
+            "id": "c-1",
+            "metadata": {
+                "sourceIP": "192.168.1.42",
+                "host": "video.example.org",
+                "destinationIP": "93.184.216.34",
+                "network": "tcp"
+            },
+            "chains": ["sel-main", "proxy-node-1"],
+            "rule": "RuleSet",
+            "rulePayload": "streaming"
+        });
+        assert!(matches_connection_filter(&conn, "192.168.1.42", "", "", ""));
+        assert!(matches_connection_filter(
+            &conn,
+            "",
+            "example.org",
+            "proxy-node",
+            "streaming"
+        ));
+        assert!(!matches_connection_filter(
+            &conn,
+            "192.168.1.99",
+            "",
+            "",
+            ""
+        ));
+        assert!(!matches_connection_filter(&conn, "", "other.net", "", ""));
+        assert!(!matches_connection_filter(&conn, "", "", "direct", ""));
+    }
+
+    #[test]
+    fn test_device_qos_validation_and_settings_save() {
+        assert_eq!(validate_qos_profile("gaming").unwrap(), "gaming");
+        assert_eq!(validate_qos_profile("BOOST").unwrap(), "boost");
+        assert!(validate_qos_profile("turbo").is_err());
+
+        assert_eq!(parse_qos_duration_minutes("boost", 0).unwrap(), 0);
+        assert_eq!(parse_qos_duration_minutes("boost", 60).unwrap(), 60);
+        assert!(parse_qos_duration_minutes("boost", 45).is_err());
+        assert_eq!(parse_qos_duration_minutes("gaming", 60).unwrap(), 0);
+
+        let mut meta = crate::store::DeviceMeta {
+            ip: "192.168.1.50".into(),
+            qos_profile: "bulk".into(),
+            ..Default::default()
+        };
+        let until_15 = apply_device_qos_mutation(&mut meta, "192.168.1.50", "boost", 15, 1000);
+        assert_eq!(meta.qos_profile, "boost");
+        assert_eq!(meta.qos_base_profile, "bulk");
+        assert_eq!(meta.qos_boost_duration_mins, 15);
+        assert_eq!(until_15, 1900);
+
+        let (eff_active, base_active, _, dur_active, rem_active) =
+            effective_device_qos_fields(&meta, 1300);
+        assert_eq!(eff_active, "boost");
+        assert_eq!(base_active, "bulk");
+        assert_eq!(dur_active, 15);
+        assert_eq!(rem_active, 600);
+
+        let (eff_expired, base_expired, until_expired, dur_expired, rem_expired) =
+            effective_device_qos_fields(&meta, 2000);
+        assert_eq!(eff_expired, "bulk");
+        assert!(base_expired.is_empty());
+        assert_eq!(until_expired, 0);
+        assert_eq!(dur_expired, 0);
+        assert_eq!(rem_expired, 0);
+
+        let until_perm = apply_device_qos_mutation(&mut meta, "192.168.1.50", "boost", 0, 2100);
+        assert_eq!(until_perm, 0);
+        assert_eq!(meta.qos_boost_duration_mins, 0);
+        assert_eq!(meta.qos_base_profile, "bulk");
+
+        let base = crate::store::GlobalSettings::default();
+        let saved = apply_settings_save_payload(
+            &base,
+            &json!({
+                "smart_queue": "1",
+                "qos_cake_diffserv": "1",
+                "qos_inbound_limit_kbps": "50000"
+            }),
+        )
+        .expect("qos settings save must succeed");
+        assert!(saved.smart_queue);
+        assert!(saved.qos_cake_diffserv);
+        assert_eq!(saved.qos_inbound_limit_kbps, 50000);
+        assert!(
+            apply_settings_save_payload(&base, &json!({"qos_inbound_limit_kbps": "abc"})).is_err()
+        );
+
+        let desync_on = apply_settings_save_payload(
+            &base,
+            &json!({"priority_desync_degradation_failover": "1"}),
+        )
+        .expect("string boolean for priority_desync_degradation_failover must save");
+        assert!(desync_on.priority_desync_degradation_failover);
+        let desync_off = apply_settings_save_payload(
+            &desync_on,
+            &json!({"priority_desync_degradation_failover": "0"}),
+        )
+        .expect("string '0' must disable priority_desync_degradation_failover");
+        assert!(!desync_off.priority_desync_degradation_failover);
+    }
+
+    #[test]
+    fn test_device_trace_outbound_label_and_device_enrichment() {
+        let mut data = crate::store::RouterStoreData::default();
+        data.sections.push(crate::store::RoutingSection {
+            id: "main".into(),
+            label: "Основной VPN".into(),
+            ..Default::default()
+        });
+        data.balancers.push(crate::store::BalancerConfig {
+            id: "fast".into(),
+            name: "Быстрый выбор".into(),
+            ..Default::default()
+        });
+        data.outbound_groups.push(crate::store::OutboundGroup {
+            id: "streaming".into(),
+            name: "Стриминг".into(),
+            ..Default::default()
+        });
+        data.outbound_sources.push(crate::store::OutboundSource {
+            id: "eu1".into(),
+            name: "Нидерланды 01".into(),
+            source_type: "vless".into(),
+            ..Default::default()
+        });
+
+        assert_eq!(resolve_outbound_label(&data, "direct-out"), "Direct");
+        assert_eq!(resolve_outbound_label(&data, "sec-main"), "Основной VPN");
+        assert_eq!(
+            resolve_outbound_label(&data, "bal-main-fast"),
+            "Основной VPN · Быстрый выбор"
+        );
+        assert_eq!(
+            resolve_outbound_label(&data, "bal-main-auto-failover"),
+            "Основной VPN (Auto)"
+        );
+        assert_eq!(resolve_outbound_label(&data, "grp-streaming"), "Стриминг");
+        assert_eq!(resolve_outbound_label(&data, "src-eu1"), "Нидерланды 01");
+
+        let (raw, label, final_node) = extract_trace_connection_labels(
+            &data,
+            &["tproxy-in".into(), "bal-main-fast".into(), "src-eu1".into()],
+        );
+        assert_eq!(raw, "src-eu1");
+        assert_eq!(label, "Основной VPN · Быстрый выбор");
+        assert_eq!(final_node, "Нидерланды 01");
+
+        let lan = crate::sys_info::LanDevice {
+            ip: "192.168.1.44".into(),
+            mac: "aa:bb:cc:dd:ee:ff".into(),
+            hostname: "apple-tv".into(),
+            ..Default::default()
+        };
+        let resolved = resolve_device_trace_meta(None, Some(&lan), "192.168.1.44").unwrap();
+        assert_eq!(resolved.mac, "aa:bb:cc:dd:ee:ff");
+        assert_eq!(resolved.custom_name, "apple-tv");
+    }
+
+    #[test]
+    fn test_proxy_clash_websocket_upgrades_and_relays_frames() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build rt");
+        rt.block_on(async {
+            let _clash_guard = crate::core_mgr::CoreManager::test_clash_cred_lock()
+                .lock()
+                .await;
+            let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock ws");
+            let up_port = upstream_listener.local_addr().unwrap().port();
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_ws_proxy_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let cfg_file = dir.join("config.json");
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{up_port}"),
+                            "secret": "topsecret"
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+            {
+                let mut d = state.data.write().await;
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.settings.clash_api_addr = format!("127.0.0.1:{up_port}");
+                d.settings.clash_api_secret = "topsecret".to_string();
+            }
+            let core = CoreManager::new(Arc::clone(&state));
+            CoreManager::invalidate_clash_cred_cache();
+
+            let up_srv = tokio::spawn(async move {
+                let (mut s, _) = upstream_listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let n = s.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with("GET /traffic?token=topsecret HTTP/1.1"));
+                assert!(req.contains("Authorization: Bearer topsecret"));
+                assert!(req.contains("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="));
+                s.write_all(
+                    b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n{\"up\":10,\"down\":20}",
+                )
+                .await
+                .unwrap();
+                let mut echo = [0u8; 16];
+                let m = s.read(&mut echo).await.unwrap();
+                s.write_all(&echo[..m]).await.unwrap();
+            });
+
+            let client_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let cli_addr = client_listener.local_addr().unwrap();
+            let core_proxy = Arc::clone(&core);
+            let proxy_task = tokio::spawn(async move {
+                let (srv_stream, _) = client_listener.accept().await.unwrap();
+                let head = "GET /api/core/ws/traffic?token=sessiontok HTTP/1.1\r\nHost: router\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+                proxy_clash_websocket(srv_stream, &core_proxy, head, "/traffic", "token=sessiontok", b"")
+                    .await
+                    .unwrap();
+            });
+
+            let mut cli = TcpStream::connect(cli_addr).await.unwrap();
+            let mut got = vec![0u8; 512];
+            let n = cli.read(&mut got).await.unwrap();
+            let resp = String::from_utf8_lossy(&got[..n]);
+            assert!(resp.contains("101 Switching Protocols"));
+            assert!(resp.contains("{\"up\":10,\"down\":20}"));
+            cli.write_all(b"ping").await.unwrap();
+            let mut back = [0u8; 16];
+            let m = cli.read(&mut back).await.unwrap();
+            assert_eq!(&back[..m], b"ping");
+
+            drop(cli);
+            let _ = proxy_task.await;
+            up_srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_wg_client_ip_normalization_and_subnet_allocation() {
+        assert_eq!(normalize_wg_client_ip("10.8.0.5").unwrap(), "10.8.0.5/32");
+        assert_eq!(
+            normalize_wg_client_ip("10.8.0.5/32").unwrap(),
+            "10.8.0.5/32"
+        );
+        assert_eq!(normalize_wg_client_ip("fd00::2").unwrap(), "fd00::2/128");
+        assert!(normalize_wg_client_ip("not-an-ip").is_err());
+        assert!(normalize_wg_client_ip("10.8.0.5/33").is_err());
+
+        let first = allocate_next_wg_client_ip("10.8.0.1/24", &[]).unwrap();
+        assert_eq!(first, "10.8.0.2/32");
+        let used = vec!["10.8.0.2/32".to_string(), "10.8.0.4/32".to_string()];
+        let next = allocate_next_wg_client_ip("10.8.0.1/24", &used).unwrap();
+        assert_eq!(next, "10.8.0.3/32");
+
+        // /30 has .1 (server), .2, .3 (broadcast) -> .2 only free host
+        let p2p = allocate_next_wg_client_ip("10.8.0.1/30", &[]).unwrap();
+        assert_eq!(p2p, "10.8.0.2/32");
+        let full = allocate_next_wg_client_ip("10.8.0.1/30", &["10.8.0.2/32".to_string()]);
+        assert!(full.is_err());
+    }
+
+    async fn call_test_dispatch_api(
+        state: &Arc<AppState>,
+        core: &Arc<CoreManager>,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: &[u8],
+        host_hdr: Option<&str>,
+    ) -> Value {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test api listener");
+        let addr = listener.local_addr().expect("local addr");
+        let cli_fut = TcpStream::connect(addr);
+        let acc_fut = listener.accept();
+        let (cli_res, acc_res) = tokio::join!(cli_fut, acc_fut);
+        let mut cli = cli_res.expect("connect test api client");
+        let (mut srv_stream, _) = acc_res.expect("accept test api server");
+
+        Box::pin(dispatch_api(
+            &mut srv_stream,
+            state,
+            core,
+            method,
+            path,
+            query,
+            body,
+            host_hdr,
+        ))
+        .await
+        .expect("dispatch_api ok");
+        drop(srv_stream);
+
+        let mut raw = Vec::new();
+        cli.read_to_end(&mut raw).await.expect("read api response");
+        let pos = find_header_end(&raw).expect("http header separator");
+        serde_json::from_slice(&raw[pos..]).expect("json response body")
+    }
+
+    fn run_api_test_with_large_stack<F>(fut: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        std::thread::Builder::new()
+            .name("api-test-16m".to_string())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build tokio current-thread runtime");
+                rt.block_on(fut);
+            })
+            .expect("spawn api-test-16m")
+            .join()
+            .expect("api-test-16m panicked");
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_server_share_and_clients_preserve_public_host_and_fallback_to_eff_host() {
+        run_api_test_with_large_stack(async move {
+            let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon-api-share-host-{}-{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+            let core = CoreManager::new(Arc::clone(&state));
+            core.set_manual_stop(true);
+
+            let srv_kp = crypto_gen::generate_wg_keypair();
+            let cli_kp = crypto_gen::generate_wg_keypair();
+            {
+                let mut d = state.data.write().await;
+                d.settings.server_subscription_host.clear();
+                d.servers = vec![
+                    InboundServer {
+                        id: "srv_vless".to_string(),
+                        enabled: true,
+                        label: "Edge VLESS".to_string(),
+                        protocol: "vless".to_string(),
+                        listen_port: 8443,
+                        public_host: "vpn.example.com".to_string(),
+                        security: "none".to_string(),
+                        server_uuid: "11111111-1111-4111-8111-111111111111".to_string(),
+                        clients_managed: true,
+                        clients: vec![crate::store::InboundClient {
+                            id: "cli_1".to_string(),
+                            name: "Alice".to_string(),
+                            enabled: true,
+                            uuid: "22222222-2222-4222-8222-222222222222".to_string(),
+                            sub_id: "subalice1".to_string(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    InboundServer {
+                        id: "srv_awg".to_string(),
+                        enabled: true,
+                        label: "Edge AWG".to_string(),
+                        protocol: "awg".to_string(),
+                        listen_port: 51820,
+                        public_host: "vpn.example.com".to_string(),
+                        awg_local_address: "10.8.0.1/24".to_string(),
+                        awg_private_key: srv_kp.private_key.clone(),
+                        awg_server_public_key: srv_kp.public_key.clone(),
+                        awg_client_private_key: cli_kp.private_key.clone(),
+                        awg_peer_public_key: cli_kp.public_key.clone(),
+                        awg_client_address: "10.8.0.2/32".to_string(),
+                        clients_managed: true,
+                        clients: vec![crate::store::InboundClient {
+                            id: "peer_1".to_string(),
+                            name: "Laptop".to_string(),
+                            enabled: true,
+                            sub_id: "subpeer1".to_string(),
+                            wg_public_key: cli_kp.public_key.clone(),
+                            wg_private_key: cli_kp.private_key.clone(),
+                            wg_client_ip: "10.8.0.2/32".to_string(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ];
+            }
+
+            // Configured public_host must win over LAN Host header across share & client endpoints.
+            let share_vless = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/share",
+                "id=srv_vless",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                share_vless["uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("@vpn.example.com:8443"),
+                "share URI must preserve public_host: {share_vless}"
+            );
+
+            let share_awg = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/share",
+                "id=srv_awg",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                share_awg["wg_conf"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Endpoint = vpn.example.com:51820"),
+                "share wg_conf must preserve public_host: {share_awg}"
+            );
+
+            let clients_vless = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/clients",
+                "server_id=srv_vless",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                clients_vless["clients"][0]["uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("@vpn.example.com:8443"),
+                "client share URI must preserve public_host: {clients_vless}"
+            );
+
+            let clients_awg = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/clients",
+                "server_id=srv_awg",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                clients_awg["clients"][0]["wg_conf"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Endpoint = vpn.example.com:51820"),
+                "client wg_conf must preserve public_host: {clients_awg}"
+            );
+
+            let post_body = serde_json::to_vec(&json!({
+                "server_id": "srv_awg",
+                "client": { "id": "peer_2", "name": "Phone" }
+            }))
+            .unwrap();
+            let created_awg = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/servers/clients",
+                "",
+                &post_body,
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                created_awg["wg_conf"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Endpoint = vpn.example.com:51820"),
+                "POST /api/servers/clients wg_conf must preserve public_host: {created_awg}"
+            );
+
+            // Empty public_host must fall back to eff_host from Host header.
+            {
+                let mut d = state.data.write().await;
+                for s in &mut d.servers {
+                    s.public_host.clear();
+                }
+            }
+
+            let share_vless_lan = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/share",
+                "id=srv_vless",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                share_vless_lan["uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("@192.168.10.1:8443"),
+                "empty public_host must fall back to eff_host: {share_vless_lan}"
+            );
+
+            let clients_vless_lan = call_test_dispatch_api(
+                &state,
+                &core,
+                "GET",
+                "/api/servers/clients",
+                "server_id=srv_vless",
+                b"",
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                clients_vless_lan["clients"][0]["uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("@192.168.10.1:8443"),
+                "client URI with empty public_host must fall back to eff_host: {clients_vless_lan}"
+            );
+
+            let post_body_lan = serde_json::to_vec(&json!({
+                "server_id": "srv_awg",
+                "client": { "id": "peer_3", "name": "Tablet" }
+            }))
+            .unwrap();
+            let created_awg_lan = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/servers/clients",
+                "",
+                &post_body_lan,
+                Some("192.168.10.1"),
+            )
+            .await;
+            assert!(
+                created_awg_lan["wg_conf"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Endpoint = 192.168.10.1:51820"),
+                "POST client wg_conf with empty public_host must fall back to eff_host: {created_awg_lan}"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_server_save_clears_stale_mieru_port_range_even_on_resave() {
+        run_api_test_with_large_stack(async move {
+            let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon-api-mieru-save-{}-{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+            let core = CoreManager::new(Arc::clone(&state));
+            core.set_manual_stop(true);
+
+            // 1) Existing server already has changed listen_port (8443) + stale listen_port_range ("2012-2022").
+            let stale_srv = InboundServer {
+                id: "srv_mieru".to_string(),
+                enabled: true,
+                label: "Mieru Edge".to_string(),
+                protocol: "mieru".to_string(),
+                listen_port: 8443,
+                listen_port_range: "2012-2022".to_string(),
+                server_username: "alice".to_string(),
+                password: "secretpassword".to_string(),
+                mieru_transport: "TCP".to_string(),
+                ..Default::default()
+            };
+            {
+                let mut d = state.data.write().await;
+                d.servers = vec![stale_srv.clone()];
+            }
+
+            let save_body = serde_json::to_vec(&stale_srv).unwrap();
+            let resp = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/servers/save",
+                "",
+                &save_body,
+                None,
+            )
+            .await;
+            assert_eq!(resp["ok"], true, "save failed: {resp}");
+            {
+                let d = state.data.read().await;
+                assert_eq!(d.servers[0].listen_port, 8443);
+                assert_eq!(
+                    d.servers[0].listen_port_range, "",
+                    "re-saving an already-changed port outside stale range must clear listen_port_range"
+                );
+            }
+
+            // 2) Active port inside valid range must keep listen_port_range intact.
+            let in_range_srv = InboundServer {
+                listen_port: 2012,
+                listen_port_range: "2012-2022".to_string(),
+                ..stale_srv
+            };
+            {
+                let mut d = state.data.write().await;
+                d.servers = vec![in_range_srv.clone()];
+            }
+            let in_range_body = serde_json::to_vec(&in_range_srv).unwrap();
+            let resp2 = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/servers/save",
+                "",
+                &in_range_body,
+                None,
+            )
+            .await;
+            assert_eq!(resp2["ok"], true, "in-range save failed: {resp2}");
+            {
+                let d = state.data.read().await;
+                assert_eq!(d.servers[0].listen_port, 2012);
+                assert_eq!(d.servers[0].listen_port_range, "2012-2022");
+            }
+
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn test_amnezia_premium_inspect_and_recovery_redaction() {
+        run_api_test_with_large_stack(async move {
+            use base64::Engine as _;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_api_amz_prem_{}",
+                crate::crypto_gen::generate_hex(4)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+            let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+            let initial_sources_len = state.data.read().await.outbound_sources.len();
+
+            let key_json = json!({
+                "api_endpoint": "https://gw.example.invalid",
+                "auth_data": { "api_key": "super-secret-amz-key" },
+                "service_type": "amnezia-premium",
+                "service_protocol": "awg",
+                "description": "Test Plan",
+                "subscription": {
+                    "status": "active",
+                    "end_date": "2030-01-01T00:00:00Z"
+                },
+                "available_countries": [{
+                    "server_country_code": "DE",
+                    "server_country_name": "Germany",
+                    "available_protocols": ["awg", "xray"]
+                }]
+            });
+            let uri = format!(
+                "vpn://{}",
+                base64::engine::general_purpose::STANDARD
+                    .encode(serde_json::to_vec(&key_json).unwrap())
+            );
+            let body = serde_json::to_vec(&json!({ "key": uri })).unwrap();
+            let resp = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/outbounds/amnezia-premium/inspect",
+                "",
+                &body,
+                None,
+            )
+            .await;
+            assert_eq!(resp["ok"], true, "inspect failed: {resp}");
+            assert_eq!(resp["info"]["api_endpoint"], "https://gw.example.invalid");
+            assert_eq!(resp["info"]["has_api_key"], true);
+            assert_eq!(resp["available_protocols"], json!(["awg", "xray"]));
+            assert!(
+                !resp.to_string().contains("super-secret-amz-key"),
+                "inspect must never leak api_key"
+            );
+            let after_sources = &state.data.read().await.outbound_sources;
+            assert_eq!(
+                after_sources.len(),
+                initial_sources_len,
+                "inspect must not persist any source"
+            );
+            assert!(
+                !after_sources
+                    .iter()
+                    .any(|s| s.source_type == "amnezia_premium"),
+                "inspect must not create an amnezia_premium source"
+            );
+
+            // Bad key returns error.
+            let bad_body = serde_json::to_vec(&json!({ "key": "vpn://!!!" })).unwrap();
+            let bad_resp = call_test_dispatch_api(
+                &state,
+                &core,
+                "POST",
+                "/api/outbounds/amnezia-premium/inspect",
+                "",
+                &bad_body,
+                None,
+            )
+            .await;
+            assert_eq!(bad_resp["ok"], false);
+
+            // Recovery JSON redaction masks amnezia_premium_key and amnezia_wg_privkey.
+            let mut rec_val = json!({
+                "amnezia_premium_key": "vpn://secret",
+                "amnezia_wg_privkey": "wg-secret",
+                "amnezia_xray_uuid": "uuid-secret",
+                "amnezia_device_uuid": "dev-secret"
+            });
+            redact_recovery_json(&mut rec_val);
+            assert_eq!(rec_val["amnezia_premium_key"], "[REDACTED]");
+            assert_eq!(rec_val["amnezia_wg_privkey"], "[REDACTED]");
+            assert_eq!(rec_val["amnezia_xray_uuid"], "[REDACTED]");
+            assert_eq!(rec_val["amnezia_device_uuid"], "[REDACTED]");
+
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+}
+
+async fn proxy_clash_websocket(
+    mut client: TcpStream,
+    core: &Arc<CoreManager>,
+    client_head: &str,
+    upstream_path: &str,
+    raw_query: &str,
+    client_trailing: &[u8],
+) -> anyhow::Result<()> {
+    let ws_key = parse_header(client_head, "sec-websocket-key").unwrap_or("");
+    let ws_ver = parse_header(client_head, "sec-websocket-version").unwrap_or("13");
+    if ws_key.is_empty() {
+        return send_json(
+            &mut client,
+            400,
+            &json!({"ok": false, "error": "missing Sec-WebSocket-Key"}),
+        )
+        .await;
+    }
+    let (clash_addr, clash_secret) = core.resolve_clash_endpoint().await;
+    let Ok(Ok(mut upstream)) =
+        tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(&clash_addr)).await
+    else {
+        return send_json(
+            &mut client,
+            503,
+            &json!({"ok": false, "error": "tachyon-core websocket endpoint unavailable"}),
+        )
+        .await;
+    };
+    let _ = upstream.set_nodelay(true);
+    let _ = client.set_nodelay(true);
+
+    let mut q_parts: Vec<String> = raw_query
+        .split('&')
+        .filter(|kv| {
+            let k = kv.split_once('=').map(|(k, _)| k).unwrap_or(kv);
+            !k.is_empty() && k != "token"
+        })
+        .map(String::from)
+        .collect();
+    if !clash_secret.is_empty() {
+        q_parts.push(format!(
+            "token={}",
+            crate::store::url_encode_component(&clash_secret)
+        ));
+    }
+    let up_uri = if q_parts.is_empty() {
+        upstream_path.to_string()
+    } else {
+        format!("{upstream_path}?{}", q_parts.join("&"))
+    };
+    let auth_hdr = if clash_secret.is_empty() {
+        String::new()
+    } else {
+        format!("Authorization: Bearer {clash_secret}\r\n")
+    };
+    let upgrade_req = format!(
+        "GET {up_uri} HTTP/1.1\r\nHost: {clash_addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: {ws_ver}\r\n{auth_hdr}\r\n"
+    );
+    upstream.write_all(upgrade_req.as_bytes()).await?;
+
+    let mut up_buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let up_hdr_end = loop {
+        let n = tokio::time::timeout(Duration::from_secs(3), upstream.read(&mut chunk))
+            .await
+            .map_err(|_| anyhow::anyhow!("upstream websocket handshake timed out"))??;
+        if n == 0 {
+            return send_json(
+                &mut client,
+                503,
+                &json!({"ok": false, "error": "upstream closed websocket handshake"}),
+            )
+            .await;
+        }
+        up_buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = find_header_end(&up_buf) {
+            break pos;
+        }
+        if up_buf.len() > 8192 {
+            return send_json(
+                &mut client,
+                503,
+                &json!({"ok": false, "error": "upstream websocket headers too large"}),
+            )
+            .await;
+        }
+    };
+    let up_head = String::from_utf8_lossy(&up_buf[..up_hdr_end]);
+    let status_ok = up_head
+        .lines()
+        .next()
+        .is_some_and(|line| line.contains(" 101 "));
+    if !status_ok {
+        return send_json(
+            &mut client,
+            503,
+            &json!({"ok": false, "error": "upstream refused websocket upgrade"}),
+        )
+        .await;
+    }
+
+    client.write_all(&up_buf).await?;
+    if !client_trailing.is_empty() {
+        upstream.write_all(client_trailing).await?;
+    }
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    Ok(())
 }

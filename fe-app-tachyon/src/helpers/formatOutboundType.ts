@@ -358,7 +358,14 @@ export function openPrefixColorPickerModal(prefix: string, event?: MouseEvent) {
 }
 
 export function formatOutboundType(type?: string, transport?: string): string {
-  const cleanType = (type || '').trim();
+  const rawType = (type || '').trim();
+  const lowType = rawType.toLowerCase();
+  const cleanType =
+    lowType === 'amneziawg' || lowType === 'awg'
+      ? 'AmneziaWG'
+      : lowType === 'warp'
+        ? 'WARP'
+        : rawType;
   const cleanTransport = (transport || '').trim().toUpperCase();
 
   if (!cleanType) {
@@ -414,6 +421,8 @@ export function parseNodeProtocolBreakdown(
       low === 'http' ||
       low === 'httpupgrade' ||
       low === 'quic' ||
+      low === 'kcp' ||
+      low === 'mkcp' ||
       low === 'tcp'
     ) {
       hasTransportRow = true;
@@ -450,12 +459,15 @@ export function parseNodeProtocolBreakdown(
     transport.toLowerCase() !== proto.toLowerCase()
   ) {
     rows.push({ label: _('Transport'), value: transport.toUpperCase() });
+  } else if (!hasTransportRow && (proto === 'HYSTERIA2' || proto === 'TUIC')) {
+    rows.push({ label: _('Transport'), value: 'UDP / QUIC' });
   } else if (
     !hasTransportRow &&
-    (proto === 'HYSTERIA2' || proto === 'HYSTERIA' || proto === 'TUIC')
+    (proto === 'WIREGUARD' ||
+      proto === 'AWG' ||
+      proto.startsWith('AMNEZIAWG') ||
+      proto.startsWith('WARP'))
   ) {
-    rows.push({ label: _('Transport'), value: 'UDP / QUIC' });
-  } else if (!hasTransportRow && (proto === 'WIREGUARD' || proto === 'AWG')) {
     rows.push({ label: _('Transport'), value: 'UDP' });
   }
   return { base, rows };

@@ -78,6 +78,19 @@ Key query parameters:
 - `media`: signaling/media backend (`vk` or compatible).
 - `vk_auth_mode`: authentication mode (`cookie`, `vk_client_ids`, etc.).
 
+#### Where to Paste Links / Subscriptions and How to Configure VLESS + XHTTP
+
+1. Open **`Routing -> Nodes & Sources`** (or link an outbound source directly from a routing section):
+   - For a **remote subscription URL** (`http://`, `https://`, `happ://`), add a source with type **`subscription`** and paste the subscription URL.
+   - For **single or batch share URIs** (`vless://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `wg://`, `awg://`), add a source with type **`proxy_links`** and paste one URI per line into the links list field.
+2. **XHTTP (`splithttp`)** parameters on `vless://` URIs are parsed automatically from query parameters (no manual JSON editing needed):
+
+```text
+vless://<uuid>@example.com:443?encryption=none&security=tls&type=xhttp&mode=packet-up&host=cdn.example.com&path=%2Fxhttp#Node-XHTTP
+```
+
+Supported `mode` values: `auto` (default), `packet-up`, `stream-up`, `stream-one`. The compiler also recognizes `path`, `host`, and a URL-encoded `extra` JSON object (including `xPaddingBytes`, `noGRPCHeader`, `noSSEHeader`, `scMaxEachPostBytes`, `scMinPostsIntervalMs`, and `xmux`).
+
 #### AmneziaWG (`awg` 2.0 / 3.0 / 3.1) and Cloudflare WARP
 
 - **WireGuard / AmneziaWG**: standard WireGuard parameters (`wg_endpoint`, `wg_local_address`, `wg_peer_public_key`, `wg_private_key`, `wg_preshared_key`, `wg_mtu`) plus AmneziaWG obfuscation versions `2.0`, `3.0`, and `3.1` (`awg_jc`, `awg_jmin`, `awg_jmax`, `awg_s1`–`awg_s4`, `awg_h1`–`awg_h4`, `awg_i1`–`awg_i5`, `awg_j1`–`awg_j3`, `awg_itime`, `awg_header_protection_key`, `awg_random_trailers`, `awg_disable_cookies`, `awg_content_padding_addition`, `awg_keepalive`, `awg_rekey_*`).

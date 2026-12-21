@@ -4,7 +4,7 @@
 //! `routing_mark = 0x40000000` (`1073741824`, matching `BYPASS_FWMARK`) so probes
 //! traverse the real WAN path without mutating `nftables` or interrupting active LAN sessions.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Stdio;
@@ -22,7 +22,16 @@ use tokio::process::Command;
 use crate::crypto_gen;
 use crate::store::{PortableAtomicU64, unix_now_secs};
 
-const SANDBOX_ROUTING_MARK: u32 = crate::net_stack::BYPASS_FWMARK_U32; // 1_073_741_824 — matches net_stack::BYPASS_FWMARK
+const SANDBOX_ROUTING_MARK: u32 = crate::net_stack::BYPASS_FWMARK_U32; // 1_073_741_824 (matches net_stack::BYPASS_FWMARK)
+pub const TUN_BYPASS_ROUTING_MARK: u32 = 8226; // 0x2022 (matches TUN default_mark)
+
+pub fn inspect_routing_mark_for_proxy_mode(proxy_mode: &str) -> u32 {
+    if proxy_mode.trim().eq_ignore_ascii_case("tun") {
+        TUN_BYPASS_ROUTING_MARK
+    } else {
+        SANDBOX_ROUTING_MARK
+    }
+}
 fn state_file() -> std::path::PathBuf {
     crate::store::runtime_state_dir().join("fuzzer-state.json")
 }
@@ -377,7 +386,7 @@ pub fn default_patterns_config() -> Value {
             "ipfrags": ["24"]
         },
         "desync": {
-            "modes": ["fake_disorder", "fake_split", "tlsrec", "disorder", "split", "oob"],
+            "modes": ["fake_disorder", "fake_split", "fakedsplit", "fakeddisorder", "firstbyte", "tlsrec", "disorder", "split", "oob"],
             "split_poses": ["sni", "midsld", "1,sni", "sni,endhost-1", 1, 2],
             "fake_ttls": [4, 5, 6, 8],
             "fake_snis": ["www.google.com", "ozon.ru", "rzd.ru", "ya.ru", "dl.google.com"],
@@ -605,6 +614,42 @@ pub fn builtin_desync_strategies() -> Vec<StrategySpec> {
             "Fake + Disorder @ MidSLD (BadSum, repeats=2)",
             "mode=fake_disorder split_pos=midsld fooling=badsum repeats=2",
             "Дозированная десинхронизация с повреждённой контрольной суммой (2 повтора)",
+        ),
+        (
+            "ds_fakedsplit_seqovl384",
+            "FakedSplit + Deep SeqOvl 384B (MD5 + RST Shield)",
+            "mode=fakedsplit split_pos=midsld fooling=md5 tlsrec_first=true fake_sni=vk.com seqovl=384 rst_shield=true",
+            "Раздвоенное перекрытие последовательности до 384 Б с защитой от инъекции RST",
+        ),
+        (
+            "ds_fakeddisorder_seqovl512",
+            "FakedDisorder + Deep SeqOvl 512B (MD5+BadAck)",
+            "mode=fakeddisorder split_pos=midsld fooling=md5_badack fake_sni=www.google.com seqovl=512 rst_shield=true",
+            "Глубокий out-of-order overlap до 512 Б со щитом приёма RST",
+        ),
+        (
+            "ds_firstbyte_tlsminor",
+            "FirstByte 1B Pacing + TLS Minor Version",
+            "mode=firstbyte split_pos=sni firstbyte_delay_ms=35 tls_minor=3",
+            "Отправка первого байта без PSH с микропаузой и мягкой модификацией версии TLS-записи",
+        ),
+        (
+            "ds_tcbteardown_multidisorder",
+            "TcbTeardown + 7-Point Multi-Disorder",
+            "mode=multidisorder split_pos=1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1 fooling=tcb_teardown fake_sni=max.ru",
+            "Предварительный сброс состояния транзитного парсера и 7-точечный обратный порядок сегментов",
+        ),
+        (
+            "ds_fakesplit_pastseq",
+            "FakeSplit + PastSeq Window Fooling (IP-ID Seq)",
+            "mode=fake_split split_pos=sni fooling=pastseq fake_sni=gosuslugi.ru repeats=2 ip_id=seq",
+            "Изолированная доставка ложных пакетов за счёт смещения sequence назад от текущего окна",
+        ),
+        (
+            "ds_tls12_cert_breaker",
+            "TLS 1.2 Cert-Stage Breaker (WS1/6 + SeqOvl=64)",
+            "mode=fake_disorder split_pos=sni fooling=md5_badack tlsrec_first=true wsize=1 wscale=6 seqovl=64 fake_sni=rzd.ru rst_shield=true",
+            "Защита этапа проверки сертификата TLS 1.2 через зажатое TCP-окно и 64B seqovl",
         ),
     ];
 
@@ -841,6 +886,263 @@ pub fn filter_strategies_for_target(
     list.into_iter()
         .filter(|s| !is_pure_udp_strategy(s))
         .collect()
+}
+
+pub fn normalize_device_profile(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "desktop" | "pc" | "windows" | "macos" | "linux" | "browser" => "desktop",
+        "mobile_android" | "android" => "mobile_android",
+        "mobile_ios" | "ios" | "iphone" | "ipad" => "mobile_ios",
+        "smart_tv" | "tv" | "webos" | "tizen" | "android_tv" | "apple_tv" => "smart_tv",
+        "console" | "ps" | "ps4" | "ps5" | "xbox" | "switch" => "console",
+        _ => "auto",
+    }
+}
+
+pub fn infer_device_profile_from_hint(name: &str, vendor: &str, _mac: &str) -> &'static str {
+    let hay = format!("{} {}", name.trim(), vendor.trim()).to_ascii_lowercase();
+    if hay.trim().is_empty() {
+        return "auto";
+    }
+    if [
+        "playstation",
+        "ps4",
+        "ps5",
+        "xbox",
+        "nintendo",
+        "switch",
+        "steamdeck",
+        "steam deck",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+    {
+        return "console";
+    }
+    if [
+        "smart tv",
+        "smart-tv",
+        "webos",
+        "tizen",
+        "bravia",
+        "appletv",
+        "apple tv",
+        "apple-tv",
+        "mibox",
+        "mi box",
+        "mi tv",
+        "shield",
+        "firetv",
+        "fire tv",
+        "roku",
+        "chromecast",
+        "hisense",
+        "tcl",
+        "lg tv",
+        "lgtv",
+        "oled",
+        "qled",
+        "androidtv",
+        "android tv",
+        "kodi",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+        || hay
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| matches!(tok, "tv" | "lg" | "bravia" | "webos" | "tizen"))
+    {
+        return "smart_tv";
+    }
+    if ["iphone", "ipad", "ipod", "ios"]
+        .iter()
+        .any(|kw| hay.contains(kw))
+    {
+        return "mobile_ios";
+    }
+    if [
+        "android", "pixel", "galaxy", "xiaomi", "redmi", "poco", "oneplus", "honor", "huawei",
+        "realme", "vivo", "oppo", "nothing",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+    {
+        return "mobile_android";
+    }
+    if [
+        "windows",
+        "win10",
+        "win11",
+        "workstation",
+        "desktop",
+        "laptop",
+        "macbook",
+        "imac",
+        "mac-mini",
+        "mac mini",
+        "linux",
+        "ubuntu",
+        "debian",
+        "arch",
+        "thinkpad",
+        "zenbook",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+        || hay
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| matches!(tok, "pc" | "mac"))
+    {
+        return "desktop";
+    }
+    "auto"
+}
+
+pub fn get_device_profiles_catalog() -> Value {
+    json!({
+        "success": true,
+        "profiles": [
+            {
+                "id": "auto",
+                "name": "Общий / Авто (все устройства)",
+                "name_en": "Auto / All Devices",
+                "quic_policy": "optional",
+                "description": "Универсальный профиль: проверка Web TLS + потоковый CDN + опциональный QUIC/HTTP3"
+            },
+            {
+                "id": "desktop",
+                "name": "ПК / Браузер (Chrome, Firefox, macOS/Linux)",
+                "name_en": "Desktop / Browser",
+                "quic_policy": "preferred",
+                "description": "Приоритет гибридным стратегиям и сегментации крупных TLS ClientHello (sniext+1 / tlsrec / hostfakesplit)"
+            },
+            {
+                "id": "mobile_android",
+                "name": "Android (телефон / планшет)",
+                "name_en": "Android Mobile",
+                "quic_policy": "required",
+                "description": "Упор на мобильный клиент YouTube: TLS + YouTube API + обязательная проверка QUIC UDP 443"
+            },
+            {
+                "id": "mobile_ios",
+                "name": "iPhone / iPad (iOS)",
+                "name_en": "iPhone / iPad (iOS)",
+                "quic_policy": "preferred",
+                "description": "Оптимизация под iOS NetworkExtension/QUIC и чистую TCP-сегментацию без агрессивных OOB-флагов"
+            },
+            {
+                "id": "smart_tv",
+                "name": "Smart TV (LG WebOS, Samsung Tizen, Android TV, Apple TV)",
+                "name_en": "Smart TV",
+                "quic_policy": "block",
+                "description": "TCP-приоритет и отключение нестабильных OOB/SYN-Data флагов, на ТВ-клиентах обычно отключается QUIC на 443/UDP"
+            },
+            {
+                "id": "console",
+                "name": "Игровая консоль (PS4/PS5, Xbox, Nintendo Switch)",
+                "name_en": "Gaming Console",
+                "quic_policy": "block",
+                "description": "Строгий TCP TLS-обход без модификации TCP-окна и OOB для максимальной совместимости со стеком консоли"
+            }
+        ]
+    })
+}
+
+fn strategy_device_priority(args: &str, profile: &str) -> (bool, i32) {
+    let low = args.to_ascii_lowercase();
+    let uses_oob_or_syndata = low.contains("mode=oob")
+        || low.contains("mode=disoob")
+        || low.contains("preset=oob")
+        || low.contains("syndata=true")
+        || low.contains("wsize=1");
+    let uses_quic_burst = low.contains("udp_fake=true") || low.contains("quic_fake=true");
+    let uses_clean_split = low.contains("mode=tlsrec")
+        || low.contains("mode=fake_split")
+        || low.contains("mode=hostfakesplit")
+        || low.contains("mode=multidisorder")
+        || low.contains("mode=disorder");
+
+    match normalize_device_profile(profile) {
+        "smart_tv" | "console" => {
+            if uses_oob_or_syndata {
+                return (false, -100);
+            }
+            let mut rank = 0;
+            if low.contains("mode=tlsrec")
+                || low.contains("mode=fake_split")
+                || low.contains("mode=hostfakesplit")
+            {
+                rank += 20;
+            }
+            if !uses_quic_burst {
+                rank += 10;
+            }
+            (true, rank)
+        }
+        "mobile_android" => {
+            let mut rank = 0;
+            if uses_quic_burst {
+                rank += 30;
+            }
+            if uses_clean_split {
+                rank += 10;
+            }
+            (true, rank)
+        }
+        "mobile_ios" => {
+            if uses_oob_or_syndata {
+                return (true, -40);
+            }
+            let mut rank = 0;
+            if uses_quic_burst {
+                rank += 20;
+            }
+            if low.contains("mode=tlsrec") || low.contains("mode=fake_split") {
+                rank += 15;
+            }
+            (true, rank)
+        }
+        "desktop" => {
+            let mut rank = 0;
+            if low.contains("sniext")
+                || low.contains("mode=tlsrec")
+                || low.contains("hostfakesplit")
+            {
+                rank += 20;
+            }
+            if uses_quic_burst {
+                rank += 15;
+            }
+            (true, rank)
+        }
+        _ => (true, 0),
+    }
+}
+
+pub fn filter_and_rank_strategies_for_device_profile(
+    list: Vec<StrategySpec>,
+    target: &str,
+    custom_url: &str,
+    device_profile: &str,
+) -> Vec<StrategySpec> {
+    let base = filter_strategies_for_target(list, target, custom_url);
+    let profile = normalize_device_profile(device_profile);
+    if profile == "auto" {
+        return base;
+    }
+
+    let mut weighted: Vec<(i32, usize, StrategySpec)> = Vec::new();
+    for (idx, s) in base.iter().cloned().enumerate() {
+        let (keep, weight) = strategy_device_priority(&s.args, profile);
+        if keep {
+            weighted.push((weight, idx, s));
+        }
+    }
+    if weighted.is_empty() {
+        return base;
+    }
+    weighted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    weighted.into_iter().map(|(_, _, s)| s).collect()
 }
 
 #[cfg(test)]
@@ -1346,6 +1648,15 @@ fn is_streaming_url(url: &str) -> bool {
 }
 
 fn resolve_suite_endpoints(target: &str, custom_url: &str) -> Vec<ProbeEndpoint> {
+    resolve_target_endpoints_for_profile(target, custom_url, "auto")
+}
+
+fn resolve_target_endpoints_for_profile(
+    target: &str,
+    custom_url: &str,
+    device_profile: &str,
+) -> Vec<ProbeEndpoint> {
+    let profile = normalize_device_profile(device_profile);
     let mut endpoints: Vec<ProbeEndpoint> = Vec::new();
     let custom_trimmed = custom_url.trim();
     let target_trimmed = target.trim();
@@ -1383,12 +1694,13 @@ fn resolve_suite_endpoints(target: &str, custom_url: &str) -> Vec<ProbeEndpoint>
                     Some("tls_http"),
                     false,
                 );
-                push_unique_endpoint(
+                push_endpoint_with_opts(
                     &mut endpoints,
                     "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
                     Some("i.ytimg.com"),
                     Some("tls_http"),
                     false,
+                    true,
                 );
                 push_unique_endpoint(
                     &mut endpoints,
@@ -1397,14 +1709,30 @@ fn resolve_suite_endpoints(target: &str, custom_url: &str) -> Vec<ProbeEndpoint>
                     Some("streaming"),
                     true,
                 );
-                push_endpoint_with_opts(
-                    &mut endpoints,
-                    "quic://www.youtube.com:443",
-                    Some("www.youtube.com (QUIC)"),
-                    Some("udp_quic"),
-                    true,
-                    true,
-                );
+                if matches!(
+                    profile,
+                    "mobile_android" | "mobile_ios" | "smart_tv" | "console"
+                ) {
+                    push_endpoint_with_opts(
+                        &mut endpoints,
+                        "https://youtubei.googleapis.com/generate_204",
+                        Some("youtubei.googleapis.com"),
+                        Some("tls_http"),
+                        true,
+                        false,
+                    );
+                }
+                if !matches!(profile, "smart_tv" | "console") {
+                    let quic_optional = !matches!(profile, "mobile_android");
+                    push_endpoint_with_opts(
+                        &mut endpoints,
+                        "quic://www.youtube.com:443",
+                        Some("www.youtube.com (QUIC)"),
+                        Some("udp_quic"),
+                        true,
+                        quic_optional,
+                    );
+                }
             }
             "discord" | "discord_suite" => {
                 push_unique_endpoint(
@@ -1650,15 +1978,19 @@ fn is_usable_wan_ip(ip: IpAddr) -> bool {
                 || is_fakeipv4)
         }
         IpAddr::V6(v6) => {
-            let seg0 = v6.segments()[0];
+            let seg = v6.segments();
+            let seg0 = seg[0];
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            // ULA fc00::/7 includes FakeIPv6 fc00::/18
+            // ULA fc00::/7 includes legacy FakeIPv6 fc00::/18
             let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            // RFC 5180 benchmarking 2001:2::/48 (default FakeIPv6)
+            let is_fakeipv6 = seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0x0000;
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || is_link_local
-                || is_ula)
+                || is_ula
+                || is_fakeipv6)
         }
     }
 }
@@ -1896,11 +2228,73 @@ async fn lookup_usable_host_ip(host: &str, port: u16) -> Option<IpAddr> {
     picked_v6
 }
 
+fn collect_fuzzer_anycast_overrides_from_sections(
+    sections: &Map<String, Value>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for val in sections.values() {
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        if obj.get(".type").and_then(Value::as_str) != Some("section") {
+            continue;
+        }
+        let enabled = match obj.get("enabled") {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => !matches!(s.trim(), "0" | "false" | "no" | "off"),
+            _ => true,
+        };
+        if !enabled {
+            continue;
+        }
+        let Some(raw_val) = obj.get("anycast_ip_overrides") else {
+            continue;
+        };
+        let mut push_entry = |raw: &str| {
+            if let Some((dom, ip)) = crate::config_gen::parse_anycast_ip_override(raw) {
+                let bucket = out.entry(dom.to_ascii_lowercase()).or_default();
+                if !bucket.contains(&ip) {
+                    bucket.push(ip);
+                }
+            }
+        };
+        match raw_val {
+            Value::String(s) => {
+                for line in s.lines() {
+                    push_entry(line);
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        push_entry(s);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn load_fuzzer_anycast_overrides() -> BTreeMap<String, Vec<String>> {
+    let sections = crate::ubus_bridge::get_json_sections_snapshot();
+    collect_fuzzer_anycast_overrides_from_sections(&sections)
+}
+
 async fn resolve_host_for_fuzzer(
     host: &str,
     port: u16,
     isp_nameservers: &[IpAddr],
 ) -> Option<IpAddr> {
+    let host_key = host.trim().to_ascii_lowercase();
+    if let Some(ips) = load_fuzzer_anycast_overrides().get(&host_key) {
+        for raw_ip in ips {
+            if let Ok(ip) = raw_ip.parse::<IpAddr>() {
+                return Some(ip);
+            }
+        }
+    }
     if is_googlevideo_host(host) {
         for &ns in isp_nameservers.iter().take(3) {
             if let Some(ip) = query_dns_a_udp(ns, host).await
@@ -2533,45 +2927,99 @@ async fn run_curl_via_socks(
     run_curl_cmd(ep, &socks_remote, None, cto, mto).await
 }
 
+#[cfg(test)]
 fn build_fuzzer_sandbox_config(port: u16, outbound_obj: Value) -> Value {
+    build_fuzzer_sandbox_config_with_hosts(port, outbound_obj, &BTreeMap::new())
+}
+
+fn build_fuzzer_sandbox_config_with_hosts(
+    port: u16,
+    outbound_obj: Value,
+    hosts: &BTreeMap<String, Vec<String>>,
+) -> Value {
+    let mut dns_servers = vec![
+        json!({
+            "tag": "dns-direct",
+            "type": "https",
+            "server": "8.8.8.8",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": {
+                "enabled": true,
+                "server_name": "dns.google"
+            },
+            "detour": "direct-wan"
+        }),
+        json!({
+            "tag": "dns-cf",
+            "type": "https",
+            "server": "1.1.1.1",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": {
+                "enabled": true,
+                "server_name": "cloudflare-dns.com"
+            },
+            "detour": "direct-wan"
+        }),
+        json!({
+            "tag": "dns-fallback",
+            "type": "udp",
+            "server": "8.8.8.8",
+            "server_port": 53,
+            "detour": "direct-wan"
+        }),
+    ];
+
+    let mut predefined = Map::new();
+    let mut override_domains = Vec::new();
+    for (dom, ips) in hosts {
+        if !ips.is_empty() {
+            override_domains.push(dom.clone());
+            predefined.insert(dom.clone(), json!(ips));
+        }
+    }
+
+    if !override_domains.is_empty() {
+        dns_servers.push(json!({
+            "type": "hosts",
+            "tag": "dns-custom-hosts",
+            "predefined": Value::Object(predefined),
+        }));
+    }
+
+    let mut dns_obj = json!({
+        "servers": dns_servers,
+        "final": "dns-direct"
+    });
+    let mut route_obj = json!({
+        "default_mark": SANDBOX_ROUTING_MARK,
+        "default_domain_resolver": "dns-direct",
+        "final": "fuzzer-out"
+    });
+
+    if !override_domains.is_empty() {
+        dns_obj.as_object_mut().expect("dns object").insert(
+            "rules".to_string(),
+            json!([{
+                "domain": override_domains,
+                "action": "route",
+                "server": "dns-custom-hosts",
+            }]),
+        );
+        route_obj.as_object_mut().expect("route object").insert(
+            "rules".to_string(),
+            json!([{
+                "domain": override_domains,
+                "action": "resolve",
+                "server": "dns-custom-hosts",
+            }]),
+        );
+    }
+
     json!({
         "log": { "level": "error" },
-        "dns": {
-            "servers": [
-                {
-                    "tag": "dns-direct",
-                    "type": "https",
-                    "server": "8.8.8.8",
-                    "server_port": 443,
-                    "path": "/dns-query",
-                    "tls": {
-                        "enabled": true,
-                        "server_name": "dns.google"
-                    },
-                    "detour": "direct-wan"
-                },
-                {
-                    "tag": "dns-cf",
-                    "type": "https",
-                    "server": "1.1.1.1",
-                    "server_port": 443,
-                    "path": "/dns-query",
-                    "tls": {
-                        "enabled": true,
-                        "server_name": "cloudflare-dns.com"
-                    },
-                    "detour": "direct-wan"
-                },
-                {
-                    "tag": "dns-fallback",
-                    "type": "udp",
-                    "server": "8.8.8.8",
-                    "server_port": 53,
-                    "detour": "direct-wan"
-                }
-            ],
-            "final": "dns-direct"
-        },
+        "dns": dns_obj,
         "inbounds": [
             {
                 "type": "mixed",
@@ -2588,11 +3036,7 @@ fn build_fuzzer_sandbox_config(port: u16, outbound_obj: Value) -> Value {
                 "routing_mark": SANDBOX_ROUTING_MARK
             }
         ],
-        "route": {
-            "default_mark": SANDBOX_ROUTING_MARK,
-            "default_domain_resolver": "dns-direct",
-            "final": "fuzzer-out"
-        }
+        "route": route_obj
     })
 }
 
@@ -2633,7 +3077,8 @@ async fn start_fuzzer_sandbox(
         .join(format!("fuzzer_sandbox_{port}.json"))
         .to_string_lossy()
         .into_owned();
-    let sandbox_cfg = build_fuzzer_sandbox_config(port, outbound_obj);
+    let hosts = load_fuzzer_anycast_overrides();
+    let sandbox_cfg = build_fuzzer_sandbox_config_with_hosts(port, outbound_obj, &hosts);
 
     let _ = std::fs::create_dir_all(&rt_dir);
     if let Ok(raw) = serde_json::to_string(&sandbox_cfg) {
@@ -3433,6 +3878,33 @@ fn classify_filter_diagnosis_detailed(
     }
 
     if !input.control_ok && !input.tls13_ok && !input.tls12_ok {
+        let probe_tcp_ok = |key: &str| {
+            probes_snapshot
+                .get(key)
+                .and_then(|p| p.get("tcp_ms"))
+                .and_then(Value::as_u64)
+                .is_some_and(|ms| ms > 0)
+        };
+        let any_tcp_connected = probe_tcp_ok("control_probe")
+            || probe_tcp_ok("target_tls13")
+            || probe_tcp_ok("target_tls12")
+            || input.main_handshake_ms > 0;
+        if any_tcp_connected {
+            traits.push("tcp_syn_ok_tls_filtered".into());
+            return FilterDiagnosisReport {
+                transport_class: "sni".into(),
+                filter_class: "sni".into(),
+                class_label: "Фильтрация на этапе TLS (TCP-соединение установлено)".into(),
+                summary: "TCP SYN-ACK прошёл, но рукопожатие TLS было прервано (включая контрольный SNI, который часть серверов сбрасывает сама). Десинхронизация пакетов применима.".into(),
+                traits,
+                probes: probes_snapshot,
+                minimal_recommended_strategy:
+                    "preset=auto mode=fake_split split_pos=midsld fooling=autottl auto_tune=true"
+                        .into(),
+                recommended_strategy_name: "Adaptive Auto-Tune + FakeSplit".into(),
+                recommendation_reason: "IP-адрес доступен по TCP; подберите профиль сегментации ClientHello, чтобы предотвратить разрыв TLS-рукопожатия.".into(),
+            };
+        }
         traits.push("ip_level_loss".into());
         return FilterDiagnosisReport {
             transport_class: "ipdrop".into(),
@@ -3702,14 +4174,20 @@ fn strategy_family(args: &str) -> (&'static str, bool, u16, u32) {
     let uses_fake = has_fake
         || matches!(
             mode.as_str(),
-            "fake" | "fake_split" | "fake_disorder" | "hostfakesplit"
+            "fake"
+                | "fake_split"
+                | "fake_disorder"
+                | "hostfakesplit"
+                | "fakedsplit"
+                | "fakeddisorder"
         );
     (
         match mode.as_str() {
-            "tlsrec" | "split" | "multisplit" | "multi_split" => "direct_split",
+            "tlsrec" | "split" | "multisplit" | "multi_split" | "firstbyte" => "direct_split",
             "disorder" | "multidisorder" | "multi_disorder" => "disorder",
-            "fake" | "fake_split" | "fake_disorder" | "hostfakesplit" => "fake_combo",
-            "oob" => "oob",
+            "fake" | "fake_split" | "fake_disorder" | "hostfakesplit" | "fakedsplit"
+            | "fakeddisorder" => "fake_combo",
+            "oob" | "disoob" => "oob",
             _ => "auto",
         },
         uses_fake,
@@ -3913,16 +4391,28 @@ async fn detect_wan_filtering_with_cache(
     let probes = probe_endpoints_with_port(sb.port, &probe_list, dns_cache, true).await;
     let (url, dtype, conf, details) = classify_wan_probe_list(&probe_list, &probes);
 
-    // Choose an HTTPS/TCP endpoint for TLS 1.2 + TLS 1.3 + Control-SNI analysis (never QUIC/UDP)
+    // Choose a required failing HTTPS/TCP endpoint first so an optional IP-limited CDN
+    // endpoint (e.g. i.ytimg.com) does not poison Phase 0 diagnosis for the main service.
     let primary_ep = probes
         .iter()
-        .find(|m| !m.success && m.url.starts_with("https://"))
+        .find(|m| !m.success && !m.optional && m.url.starts_with("https://"))
+        .or_else(|| {
+            probes
+                .iter()
+                .find(|m| !m.optional && m.url.starts_with("https://"))
+        })
+        .or_else(|| {
+            probes
+                .iter()
+                .find(|m| !m.success && m.url.starts_with("https://"))
+        })
         .or_else(|| probes.iter().find(|m| m.url.starts_with("https://")))
         .map(|m| m.url.as_str())
         .or_else(|| {
             probe_list
                 .iter()
-                .find(|e| e.url.starts_with("https://"))
+                .find(|e| !e.optional && e.url.starts_with("https://"))
+                .or_else(|| probe_list.iter().find(|e| e.url.starts_with("https://")))
                 .map(|e| e.url.as_str())
         })
         .unwrap_or("https://www.youtube.com");
@@ -4463,6 +4953,32 @@ pub async fn start_benchmark(
     mode: &str,
     timeout_secs: u64,
 ) -> Value {
+    start_benchmark_with_profile(
+        bin_path,
+        requested_engine,
+        target,
+        custom_url,
+        rule_section,
+        custom_file,
+        mode,
+        timeout_secs,
+        "auto",
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn start_benchmark_with_profile(
+    bin_path: String,
+    requested_engine: &str,
+    target: &str,
+    custom_url: &str,
+    rule_section: &str,
+    custom_file: &str,
+    mode: &str,
+    timeout_secs: u64,
+    device_profile: &str,
+) -> Value {
     if let Err(err) = validate_engine_request(requested_engine, &bin_path) {
         return json!({
             "success": false,
@@ -4582,16 +5098,24 @@ pub async fn start_benchmark(
         target_trimmed.to_string()
     };
 
-    candidates = filter_strategies_for_target(candidates, &target_owned, &custom_url_owned);
+    let profile_norm = normalize_device_profile(device_profile);
+    candidates = filter_and_rank_strategies_for_device_profile(
+        candidates,
+        &target_owned,
+        &custom_url_owned,
+        profile_norm,
+    );
     if candidates.is_empty() {
-        candidates = filter_strategies_for_target(
+        candidates = filter_and_rank_strategies_for_device_profile(
             builtin_desync_strategies(),
             &target_owned,
             &custom_url_owned,
+            profile_norm,
         );
     }
 
-    let endpoints = resolve_suite_endpoints(&target_owned, &custom_url_owned);
+    let endpoints =
+        resolve_target_endpoints_for_profile(&target_owned, &custom_url_owned, profile_norm);
     if endpoints.is_empty() {
         return json!({
             "success": false,
@@ -4625,6 +5149,7 @@ pub async fn start_benchmark(
         "completed": false,
         "aborted": false,
         "engine": "desync",
+        "device_profile": profile_norm,
         "target": target_owned,
         "url": endpoints.first().map(|e| e.url.as_str()).unwrap_or("https://www.youtube.com"),
         "endpoints": endpoint_labels,
@@ -5035,6 +5560,878 @@ pub async fn start_benchmark(
         "total_endpoints": total_endpoints_ret,
         "endpoints": endpoint_names_ret,
         "message": "Песочница подбора стратегий tachyon-core запущена"
+    })
+}
+
+// ── Deep Network Path Inspector (`tachyon-core inspect`) ──────────────────────
+
+static INSPECT_STATE: OnceLock<Mutex<Value>> = OnceLock::new();
+static INSPECT_ABORT: AtomicBool = AtomicBool::new(false);
+static INSPECT_ACTIVE_PID: AtomicU32 = AtomicU32::new(0);
+static INSPECT_JOB_SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
+static INSPECT_ACTIVE_GEN: PortableAtomicU64 = PortableAtomicU64::new(0);
+static INSPECT_START_GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static INSPECT_TASK_SLOT: OnceLock<tokio::sync::Mutex<FuzzerTaskSlot>> = OnceLock::new();
+
+fn inspect_state_file() -> std::path::PathBuf {
+    crate::store::runtime_state_dir().join("fuzzer-inspect-state.json")
+}
+
+fn inspect_start_gate() -> &'static tokio::sync::Mutex<()> {
+    INSPECT_START_GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn inspect_task_slot() -> &'static tokio::sync::Mutex<FuzzerTaskSlot> {
+    INSPECT_TASK_SLOT.get_or_init(|| tokio::sync::Mutex::new(FuzzerTaskSlot::default()))
+}
+
+fn save_inspect_state(val: &Value) {
+    let mtx = INSPECT_STATE.get_or_init(|| Mutex::new(Value::Null));
+    if let Ok(mut g) = mtx.lock() {
+        *g = val.clone();
+    }
+    let path = inspect_state_file();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(raw) = serde_json::to_string(val) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, raw.as_bytes()).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+fn save_inspect_state_if_gen(run_gen: u64, val: &Value) -> bool {
+    if INSPECT_ACTIVE_GEN.load(Ordering::Acquire) != run_gen {
+        return false;
+    }
+    save_inspect_state(val);
+    true
+}
+
+fn load_inspect_state() -> Value {
+    let mtx = INSPECT_STATE.get_or_init(|| Mutex::new(Value::Null));
+    if let Ok(g) = mtx.lock()
+        && !g.is_null()
+    {
+        return g.clone();
+    }
+    let path = inspect_state_file();
+    if let Ok(raw) = std::fs::read_to_string(&path)
+        && let Ok(mut parsed) = serde_json::from_str::<Value>(&raw)
+    {
+        if parsed.get("running").and_then(Value::as_bool) == Some(true)
+            && let Some(obj) = parsed.as_object_mut()
+        {
+            obj.insert("running".into(), json!(false));
+            obj.insert("phase".into(), json!("interrupted"));
+        }
+        return parsed;
+    }
+    json!({
+        "running": false,
+        "phase": "idle",
+        "job_id": null,
+        "completed": 0,
+        "total": 0,
+        "progress_lines": [],
+        "report": null,
+        "error": null
+    })
+}
+
+async fn kill_active_inspect_pid() {
+    let pid = INSPECT_ACTIVE_PID.swap(0, Ordering::SeqCst);
+    if pid > 1 && cfg!(target_os = "linux") {
+        let mut cmd = Command::new("kill");
+        cmd.args(["-9", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let _ = tokio::time::timeout(Duration::from_secs(2), cmd.status()).await;
+    }
+}
+
+async fn stop_active_inspect_locked() {
+    INSPECT_ABORT.store(true, Ordering::SeqCst);
+    INSPECT_ACTIVE_GEN.fetch_add(1, Ordering::AcqRel);
+
+    let (prev_abort, prev_handle) = {
+        let mut slot = inspect_task_slot().lock().await;
+        slot.active_gen = INSPECT_ACTIVE_GEN.load(Ordering::Acquire);
+        (slot.abort_flag.take(), slot.task_handle.take())
+    };
+    if let Some(flag) = prev_abort {
+        flag.store(true, Ordering::SeqCst);
+    }
+
+    kill_active_inspect_pid().await;
+
+    if let Some(mut handle) = prev_handle
+        && tokio::time::timeout(Duration::from_millis(300), &mut handle)
+            .await
+            .is_err()
+    {
+        handle.abort();
+        let _ = handle.await;
+    }
+}
+
+/// Convert a structured `tachyon_desync` JSON profile emitted by `tachyon-core inspect`
+/// into the `key=value` strategy argument string accepted by `apply_desync_args_to_section_map`
+/// and `fuzzer_apply`. Never applies anything automatically.
+pub fn tachyon_desync_json_to_apply_args(profile: &Value) -> Option<String> {
+    let obj = profile.as_object()?;
+    let mode = obj
+        .get("desync_mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "none")?;
+    let preset = obj
+        .get("desync_preset")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("custom");
+
+    let mut parts: Vec<String> = Vec::with_capacity(12);
+    if !preset.eq_ignore_ascii_case("custom") {
+        parts.push(format!("preset={preset}"));
+    }
+    parts.push(format!("mode={mode}"));
+
+    if let Some(fool) = obj
+        .get("desync_fooling")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("fooling={fool}"));
+    }
+    if let Some(sp) = obj
+        .get("desync_split_pos")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("split_pos={sp}"));
+    }
+    if let Some(ttl) = obj
+        .get("desync_fake_ttl")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0 && n <= 128)
+    {
+        parts.push(format!("fake_ttl={ttl}"));
+    }
+    if let Some(sni) = obj
+        .get("desync_fake_sni")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("fake_sni={sni}"));
+    }
+    if let Some(rep) = obj
+        .get("desync_repeats")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0 && n <= 100)
+    {
+        parts.push(format!("repeats={rep}"));
+    }
+    if obj.get("desync_tlsrec_first").and_then(Value::as_bool) == Some(true) {
+        parts.push("tlsrec_first=1".to_string());
+    }
+    if obj.get("desync_host_fake").and_then(Value::as_bool) == Some(true) {
+        parts.push("host_fake=1".to_string());
+    }
+    if let Some(ovl) = obj
+        .get("desync_seqovl")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0 && n <= 1400)
+    {
+        parts.push(format!("seqovl={ovl}"));
+    }
+    if let Some(ws) = obj
+        .get("desync_wsize")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+    {
+        parts.push(format!("wsize={ws}"));
+    }
+    if let Some(wsc) = obj
+        .get("desync_wscale")
+        .and_then(Value::as_u64)
+        .filter(|&n| n <= 14)
+    {
+        parts.push(format!("wscale={wsc}"));
+    }
+    if obj.get("desync_ipfrag").and_then(Value::as_bool) == Some(true) {
+        parts.push("ipfrag=1".to_string());
+    }
+    if let Some(fp) = obj
+        .get("desync_fake_payload")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("fake_payload={fp}"));
+    }
+    Some(parts.join(" "))
+}
+
+pub fn enrich_inspect_report_with_apply_args(report: &mut Value) {
+    if let Some(rec) = report
+        .get_mut("recommendation")
+        .and_then(Value::as_object_mut)
+    {
+        let primary_args = rec
+            .get("tachyon_desync")
+            .and_then(tachyon_desync_json_to_apply_args);
+        let secondary_args = rec
+            .get("secondary_tachyon_desync")
+            .and_then(tachyon_desync_json_to_apply_args);
+        rec.insert(
+            "primary_apply_args".into(),
+            primary_args.map_or(Value::Null, Value::String),
+        );
+        rec.insert(
+            "secondary_apply_args".into(),
+            secondary_args.map_or(Value::Null, Value::String),
+        );
+    }
+    if let Some(items) = report.get_mut("failures").and_then(Value::as_array_mut) {
+        for item in items {
+            if let Some(obj) = item.as_object_mut() {
+                let args = obj
+                    .get("tachyon_desync")
+                    .and_then(tachyon_desync_json_to_apply_args);
+                obj.insert("apply_args".into(), args.map_or(Value::Null, Value::String));
+            }
+        }
+    }
+}
+
+fn sanitize_inspect_host_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return None;
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or("").trim();
+    let host_only = if authority.starts_with('[') {
+        authority
+            .strip_prefix('[')
+            .and_then(|s| s.split(']').next())
+            .unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let host = host_only
+        .trim_start_matches("*.")
+        .trim_start_matches('.')
+        .trim()
+        .to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 || host.starts_with('-') {
+        return None;
+    }
+    let valid_chars = host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'));
+    if !valid_chars || (!host.contains('.') && !host.contains(':')) {
+        return None;
+    }
+    Some(host)
+}
+
+pub fn parse_inspect_progress_line(line: &str) -> Option<(usize, usize)> {
+    let rest = line.trim().strip_prefix('[')?;
+    let (head, _) = rest.split_once(']')?;
+    let (done_s, total_s) = head.split_once('/')?;
+    let done = done_s.trim().parse::<usize>().ok()?;
+    let total = total_s.trim().parse::<usize>().ok()?;
+    (total > 0).then_some((done, total))
+}
+
+fn resolve_community_ruleset_path(rulesets_dir: &Path, name: &str) -> Option<String> {
+    let candidate = rulesets_dir.join(format!("community-{name}.trs"));
+    if candidate.is_file() {
+        return Some(candidate.to_string_lossy().into_owned());
+    }
+    None
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn build_inspect_audit_cli_args(
+    target: &str,
+    custom_targets: &str,
+    brute: bool,
+    verify_kb: u32,
+    probe_protocols: bool,
+    rulesets_dir: &Path,
+) -> Result<Vec<String>, String> {
+    build_inspect_audit_cli_args_with_mark(
+        target,
+        custom_targets,
+        brute,
+        verify_kb,
+        probe_protocols,
+        rulesets_dir,
+        SANDBOX_ROUTING_MARK,
+    )
+}
+
+pub fn build_inspect_audit_cli_args_with_mark(
+    target: &str,
+    custom_targets: &str,
+    brute: bool,
+    verify_kb: u32,
+    probe_protocols: bool,
+    rulesets_dir: &Path,
+    routing_mark: u32,
+) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = vec![
+        "audit".to_string(),
+        "--routing-mark".to_string(),
+        format!("0x{routing_mark:x}"),
+        "--format".to_string(),
+        "json".to_string(),
+        "--show-ok".to_string(),
+        "--confirm-runs".to_string(),
+        "2".to_string(),
+        "--concurrency".to_string(),
+        "4".to_string(),
+        "--verify-kb".to_string(),
+        verify_kb.clamp(33, 256).to_string(),
+    ];
+
+    if brute {
+        args.push("--brute".to_string());
+        args.push("--max-attempts".to_string());
+        args.push("22".to_string());
+    } else {
+        args.push("--max-attempts".to_string());
+        args.push("14".to_string());
+    }
+
+    if probe_protocols {
+        args.push("--probe-protocols".to_string());
+    } else {
+        args.push("--no-proto-probe".to_string());
+    }
+
+    let target_key = target.trim().to_ascii_lowercase();
+    let custom_hosts: Vec<String> = custom_targets
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
+        .filter_map(sanitize_inspect_host_token)
+        .take(32)
+        .collect();
+
+    if !custom_hosts.is_empty() && (target_key.is_empty() || target_key == "custom") {
+        args.extend(custom_hosts);
+        return Ok(args);
+    }
+
+    if let Some(file_name) = target.trim().strip_prefix("trs:") {
+        let base = file_name.trim();
+        let safe_name = !base.is_empty()
+            && !base.contains("..")
+            && !base.contains('/')
+            && !base.contains('\\')
+            && base
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            && (base.ends_with(".trs") || base.ends_with(".srs"));
+        if !safe_name {
+            return Err("Некорректное имя файла ruleset для инспектора".to_string());
+        }
+        let full = rulesets_dir.join(base);
+        if !full.is_file() {
+            return Err(format!("Файл ruleset не найден: {}", full.display()));
+        }
+        if base.ends_with(".srs") {
+            args.push("--srs".to_string());
+        } else {
+            args.push("--trs".to_string());
+        }
+        args.push(full.to_string_lossy().into_owned());
+        args.push("--limit".to_string());
+        args.push("12".to_string());
+        return Ok(args);
+    }
+
+    let add_ruleset_or_domains =
+        |args: &mut Vec<String>, rs_name: &str, limit: &str, fallback: &[&str]| {
+            if let Some(p) = resolve_community_ruleset_path(rulesets_dir, rs_name) {
+                args.push("--trs".to_string());
+                args.push(p);
+                args.push("--limit".to_string());
+                args.push(limit.to_string());
+            } else {
+                for h in fallback {
+                    args.push((*h).to_string());
+                }
+            }
+        };
+
+    match target_key.as_str() {
+        "" | "youtube_suite" | "youtube" | "youtube_web" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "youtube",
+                "10",
+                &[
+                    "youtube.com",
+                    "youtu.be",
+                    "googlevideo.com",
+                    "youtubei.googleapis.com",
+                ],
+            );
+        }
+        "discord_suite" | "discord" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "discord",
+                "16",
+                &[
+                    "discord.com",
+                    "discord.gg",
+                    "gateway.discord.gg",
+                    "cdn.discordapp.com",
+                    "discord.media",
+                    "discordapp.com",
+                ],
+            );
+        }
+        "cloudfront" => {
+            for h in [
+                "aws.amazon.com",
+                "soundcloud.com",
+                "d1.awsstatic.com",
+                "download.docker.com",
+                "d1wqtxts1xzle7.cloudfront.net",
+                "canva.com",
+            ] {
+                args.push(h.to_string());
+            }
+        }
+        "cloudflare" => {
+            for h in [
+                "discord.com",
+                "cloudflare.com",
+                "patreon.com",
+                "quora.com",
+                "www.epicgames.com",
+            ] {
+                args.push(h.to_string());
+            }
+        }
+        "meta" | "instagram" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "meta",
+                "10",
+                &["instagram.com", "facebook.com", "fbcdn.net"],
+            );
+        }
+        "telegram" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "telegram",
+                "10",
+                &["web.telegram.org", "telegram.org", "t.me"],
+            );
+        }
+        "twitter" | "x" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "twitter",
+                "10",
+                &["x.com", "twitter.com", "twimg.com"],
+            );
+        }
+        "twitch" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "twitch",
+                "10",
+                &["twitch.tv", "static-cdn.jtvnw.net"],
+            );
+        }
+        "roblox" => {
+            add_ruleset_or_domains(&mut args, "roblox", "10", &["roblox.com", "www.roblox.com"]);
+        }
+        "ai_all" | "ai" => {
+            add_ruleset_or_domains(
+                &mut args,
+                "ai_all",
+                "12",
+                &[
+                    "chatgpt.com",
+                    "api.openai.com",
+                    "claude.ai",
+                    "gemini.google.com",
+                ],
+            );
+        }
+        _ => {
+            if !custom_hosts.is_empty() {
+                args.extend(custom_hosts);
+            } else if let Some(single) = sanitize_inspect_host_token(target) {
+                args.push(single);
+            } else {
+                return Err("Укажите корректный пресет цели или список доменов".to_string());
+            }
+        }
+    }
+
+    Ok(args)
+}
+
+async fn resolve_inspect_invocation(
+    bin_path: &str,
+) -> Result<(String, Vec<String>, &'static str), String> {
+    if !bin_path.trim().is_empty() && Path::new(bin_path).exists() {
+        let mut cmd = Command::new(bin_path);
+        cmd.args(["version", "--json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(3), cmd.output()).await
+            && out.status.success()
+            && let Ok(parsed) = serde_json::from_slice::<Value>(&out.stdout)
+            && parsed.get("inspect").and_then(Value::as_bool) == Some(true)
+        {
+            return Ok((
+                bin_path.to_string(),
+                vec!["inspect".to_string()],
+                "embedded",
+            ));
+        }
+    }
+
+    for standalone in [
+        "/usr/bin/tachyon-inspect",
+        "/opt/bin/tachyon-inspect",
+        "/tmp/tachyon-inspect",
+    ] {
+        if Path::new(standalone).is_file() {
+            return Ok((standalone.to_string(), Vec::new(), "standalone"));
+        }
+    }
+
+    Err(
+        "Встроенный модуль inspect отсутствует в текущей сборке tachyon-core (нужна full-сборка с фичей inspect или standalone-бинарник /tmp/tachyon-inspect)"
+            .to_string(),
+    )
+}
+
+pub fn get_inspect_status() -> Value {
+    load_inspect_state()
+}
+
+pub async fn stop_inspect() -> Value {
+    let _gate = inspect_start_gate().lock().await;
+    stop_active_inspect_locked().await;
+    let mut cur = load_inspect_state();
+    if let Some(obj) = cur.as_object_mut() {
+        obj.insert("running".into(), json!(false));
+        obj.insert("aborted".into(), json!(true));
+        obj.insert("phase".into(), json!("aborted"));
+        obj.insert("finished_at".into(), json!(unix_now_secs()));
+    }
+    save_inspect_state(&cur);
+    json!({
+        "success": true,
+        "running": false,
+        "aborted": true,
+        "message": "Анализ инспектора остановлен"
+    })
+}
+
+pub async fn start_inspect_audit(
+    bin_path: String,
+    target: &str,
+    custom_targets: &str,
+    brute: bool,
+    verify_kb: u32,
+    probe_protocols: bool,
+    proxy_mode: &str,
+) -> Value {
+    let _gate = inspect_start_gate().lock().await;
+
+    let (exec_bin, prefix_args, backend_kind) = match resolve_inspect_invocation(&bin_path).await {
+        Ok(v) => v,
+        Err(err) => {
+            return json!({
+                "success": false,
+                "running": false,
+                "error": err
+            });
+        }
+    };
+
+    let rulesets_dir = Path::new("/etc/tachyon/rulesets");
+    let routing_mark = inspect_routing_mark_for_proxy_mode(proxy_mode);
+    let audit_args = match build_inspect_audit_cli_args_with_mark(
+        target,
+        custom_targets,
+        brute,
+        verify_kb,
+        probe_protocols,
+        rulesets_dir,
+        routing_mark,
+    ) {
+        Ok(v) => v,
+        Err(err) => {
+            return json!({
+                "success": false,
+                "running": false,
+                "error": err
+            });
+        }
+    };
+
+    stop_active_inspect_locked().await;
+
+    let run_gen = INSPECT_ACTIVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let run_abort = Arc::new(AtomicBool::new(false));
+    INSPECT_ABORT.store(false, Ordering::SeqCst);
+
+    let job_id = format!(
+        "inspect-{}-{}",
+        unix_now_secs(),
+        INSPECT_JOB_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let started_at = unix_now_secs();
+    let target_owned = if target.trim().is_empty() {
+        "custom".to_string()
+    } else {
+        target.trim().to_string()
+    };
+    let custom_owned = custom_targets.trim().to_string();
+
+    let init_state = json!({
+        "success": true,
+        "running": true,
+        "aborted": false,
+        "phase": "probing",
+        "job_id": job_id,
+        "backend": backend_kind,
+        "target": target_owned,
+        "custom_targets": custom_owned,
+        "brute": brute,
+        "verify_kb": verify_kb.clamp(33, 256),
+        "probe_protocols": probe_protocols,
+        "started_at": started_at,
+        "finished_at": null,
+        "completed": 0,
+        "total": 0,
+        "current_line": "Запуск сетевого анализатора...",
+        "progress_lines": [],
+        "report": null,
+        "error": null
+    });
+    save_inspect_state(&init_state);
+
+    let job_id_ret = job_id.clone();
+    let target_ret = target_owned.clone();
+    let worker_abort = Arc::clone(&run_abort);
+
+    let handle = tokio::spawn(async move {
+        use tokio::io::AsyncBufReadExt as _;
+
+        let mut cmd = Command::new(&exec_bin);
+        cmd.args(&prefix_args)
+            .args(&audit_args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                let mut st = init_state;
+                if let Some(o) = st.as_object_mut() {
+                    o.insert("running".into(), json!(false));
+                    o.insert("phase".into(), json!("error"));
+                    o.insert("finished_at".into(), json!(unix_now_secs()));
+                    o.insert(
+                        "error".into(),
+                        json!(format!("Не удалось запустить inspect: {err}")),
+                    );
+                }
+                let _ = save_inspect_state_if_gen(run_gen, &st);
+                return;
+            }
+        };
+
+        if let Some(pid) = child.id() {
+            INSPECT_ACTIVE_PID.store(pid, Ordering::SeqCst);
+        }
+
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+
+        let stdout_task = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt as _;
+            let mut buf = Vec::new();
+            if let Some(out) = stdout_pipe {
+                let mut limited = out.take(2 * 1024 * 1024);
+                let _ = limited.read_to_end(&mut buf).await;
+                let mut rest = limited.into_inner();
+                let _ = tokio::io::copy(&mut rest, &mut tokio::io::sink()).await;
+            }
+            buf
+        });
+
+        let mut state = init_state;
+        let mut progress_lines: Vec<String> = Vec::new();
+        let timeout_secs: u64 = if brute { 360 } else { 180 };
+
+        let run_res = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+            if let Some(err_pipe) = stderr_pipe {
+                let mut reader = tokio::io::BufReader::new(err_pipe).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    if worker_abort.load(Ordering::Acquire)
+                        || INSPECT_ABORT.load(Ordering::Acquire)
+                        || INSPECT_ACTIVE_GEN.load(Ordering::Acquire) != run_gen
+                    {
+                        let _ = child.kill().await;
+                        break;
+                    }
+                    let trimmed = line.trim().to_string();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some((done, total)) = parse_inspect_progress_line(&trimmed)
+                        && let Some(o) = state.as_object_mut()
+                    {
+                        o.insert("completed".into(), json!(done));
+                        o.insert("total".into(), json!(total));
+                    }
+                    progress_lines.push(trimmed.clone());
+                    if progress_lines.len() > 40 {
+                        progress_lines.remove(0);
+                    }
+                    if let Some(o) = state.as_object_mut() {
+                        o.insert("current_line".into(), json!(trimmed));
+                        o.insert("progress_lines".into(), json!(progress_lines));
+                    }
+                    if !save_inspect_state_if_gen(run_gen, &state) {
+                        let _ = child.kill().await;
+                        break;
+                    }
+                }
+            }
+            child.wait().await
+        })
+        .await;
+
+        let timed_out = run_res.is_err();
+        let exit_status = match run_res {
+            Ok(status) => status,
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "inspect timeout",
+                ))
+            }
+        };
+        INSPECT_ACTIVE_PID.store(0, Ordering::SeqCst);
+        if timed_out {
+            stdout_task.abort();
+        }
+        let stdout_bytes = if timed_out {
+            Vec::new()
+        } else {
+            stdout_task.await.unwrap_or_default()
+        };
+
+        if worker_abort.load(Ordering::Acquire)
+            || INSPECT_ABORT.load(Ordering::Acquire)
+            || INSPECT_ACTIVE_GEN.load(Ordering::Acquire) != run_gen
+        {
+            return;
+        }
+
+        let stdout_str = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+        let exit_ok = !timed_out && exit_status.as_ref().is_ok_and(|s| s.success());
+        let parsed_report = if timed_out {
+            None
+        } else {
+            serde_json::from_str::<Value>(&stdout_str)
+                .ok()
+                .map(|mut v| {
+                    enrich_inspect_report_with_apply_args(&mut v);
+                    v
+                })
+        };
+
+        if let Some(o) = state.as_object_mut() {
+            o.insert("running".into(), json!(false));
+            o.insert("finished_at".into(), json!(unix_now_secs()));
+            if let Some(rep) = parsed_report {
+                if let Some(tot) = rep
+                    .pointer("/summary/total_targets")
+                    .and_then(Value::as_u64)
+                {
+                    o.insert("completed".into(), json!(tot));
+                    o.insert("total".into(), json!(tot));
+                }
+                o.insert("phase".into(), json!("completed"));
+                o.insert("report".into(), rep);
+                o.insert("error".into(), Value::Null);
+            } else {
+                let err_msg = if timed_out {
+                    format!("Превышено время ожидания анализа ({timeout_secs} с)")
+                } else if !exit_ok {
+                    let last_line = progress_lines.last().cloned().unwrap_or_default();
+                    if last_line.is_empty() {
+                        format!(
+                            "inspect завершился с ошибкой ({:?})",
+                            exit_status.ok().and_then(|s| s.code())
+                        )
+                    } else {
+                        last_line
+                    }
+                } else {
+                    "Не удалось разобрать JSON-отчёт инспектора".to_string()
+                };
+                o.insert("phase".into(), json!("error"));
+                o.insert("error".into(), json!(err_msg));
+            }
+        }
+        let _ = save_inspect_state_if_gen(run_gen, &state);
+
+        if INSPECT_ACTIVE_GEN.load(Ordering::Acquire) == run_gen
+            && let Ok(mut slot) = inspect_task_slot().try_lock()
+            && slot.active_gen == run_gen
+        {
+            slot.abort_flag = None;
+            slot.task_handle = None;
+        }
+    });
+
+    {
+        let mut slot = inspect_task_slot().lock().await;
+        slot.active_gen = run_gen;
+        slot.abort_flag = Some(run_abort);
+        slot.task_handle = Some(handle);
+    }
+
+    json!({
+        "success": true,
+        "running": true,
+        "job_id": job_id_ret,
+        "backend": backend_kind,
+        "target": target_ret,
+        "message": "Глубокий анализ инспектора запущен"
     })
 }
 
@@ -5572,9 +6969,15 @@ nameserver 213.180.193.3
         assert_eq!(url_none, "https://www.youtube.com");
 
         let (url_fail, dtype_fail, _, _) =
-            classify_wan_probe_list(&eps, &[ok_web, ok_img, stall_stream]);
+            classify_wan_probe_list(&eps, &[ok_web.clone(), ok_img, stall_stream]);
         assert_eq!(dtype_fail, "throttle");
         assert_eq!(url_fail, "https://googlevideo.com/videoplayback");
+
+        // An IP-blocked thumbnail CDN (i.ytimg.com) must not mark a working YouTube suite as failed.
+        let blocked_img = classify_curl_output(&eps[1], 28, "000|0.00|0.00|0.00|3.00|0|0");
+        let ok_stream2 = classify_curl_output(&eps[2], 0, "404|0.01|0.04|0.05|0.05|0|0");
+        let (ok_strat, ..) = score_strategy_metrics(&[ok_web, blocked_img, ok_stream2], 3);
+        assert!(ok_strat);
     }
 
     #[tokio::test]
@@ -5772,6 +7175,43 @@ nameserver 213.180.193.3
         assert_eq!(out["wscale"], json!(6));
         assert_eq!(out["badseq_increment"], json!(-10000));
         assert_eq!(out["badack_increment"], json!(-66000));
+    }
+
+    #[test]
+    fn desync_3_0_args_family_and_builtin_strategies() {
+        let args = "mode=fakedsplit split_pos=midsld fooling=pastseq ip_id=seq ipfrag_pos_tcp=24 ipfrag_pos_udp=16 ts_delta=-600000 firstbyte_delay_ms=25 tls_minor=3 drop_sack=true rst_shield=true route_dna_probe=true http_mutations=hostcase,hostdot fallback_outbound=direct fallback_on=ip_block,exhausted repeats=20";
+        let live = parse_desync_args_to_outbound(args, "desync-live", false);
+        assert_eq!(live["mode"], json!("fakedsplit"));
+        assert_eq!(live["fooling"], json!("pastseq"));
+        assert_eq!(live["ip_id"], json!("seq"));
+        assert_eq!(live["ipfrag_pos_tcp"], json!(24));
+        assert_eq!(live["ipfrag_pos_udp"], json!(16));
+        assert_eq!(live["ts_delta"], json!(-600000));
+        assert_eq!(live["firstbyte_delay_ms"], json!(25));
+        assert_eq!(live["tls_minor"], json!(3));
+        assert_eq!(live["drop_sack"], json!(true));
+        assert_eq!(live["rst_shield"], json!(true));
+        assert_eq!(live["route_dna_probe"], json!(true));
+        assert_eq!(live["http_mutations"], json!(["hostcase", "hostdot"]));
+        assert_eq!(live["fallback_outbound"], json!("direct"));
+        assert_eq!(live["fallback_on"], json!(["ip_block", "exhausted"]));
+        assert_eq!(live["repeats"], json!(20));
+
+        let sandbox = parse_desync_args_to_outbound(args, "desync-sb", true);
+        assert!(sandbox.get("fallback_outbound").is_none());
+        assert!(sandbox.get("fallback_on").is_none());
+
+        assert_eq!(
+            strategy_family("mode=fakedsplit seqovl=384").0,
+            "fake_combo"
+        );
+        assert!(strategy_family("mode=fakeddisorder").1);
+        assert_eq!(strategy_family("mode=firstbyte").0, "direct_split");
+        assert_eq!(strategy_family("mode=disoob").0, "oob");
+
+        let builtins = builtin_desync_strategies();
+        assert!(builtins.iter().any(|s| s.id == "ds_fakedsplit_seqovl384"));
+        assert!(builtins.iter().any(|s| s.id == "ds_tls12_cert_breaker"));
     }
 
     #[test]
@@ -6367,6 +7807,35 @@ nameserver 213.180.193.3
         );
         assert_eq!(dtype_ip, "ip_block");
 
+        // When TCP SYN-ACK succeeds (tcp_ms > 0) but foreign control SNI + target TLS both fail
+        // with EOF/RST, diagnosis must NOT falsely declare IPDROP.
+        let diag_tcp_ok_tls_eof = classify_filter_diagnosis_detailed(
+            &FilterDiagnosisInput {
+                control_ok: false,
+                tls13_ok: false,
+                tls12_ok: false,
+                tls13_unsupported: false,
+                tls12_unsupported: false,
+                repeat_ok: false,
+                main_verdict: "timeout",
+                main_handshake_ms: 0,
+                main_exit_code: 28,
+            },
+            json!({
+                "host": "www.youtube.com",
+                "control_probe": { "ok": false, "tcp_ms": 18, "tls_ms": 20, "error": "tls_eof" },
+                "target_tls13": { "ok": false, "tcp_ms": 19, "tls_ms": 2800, "error": "tls_timeout" },
+                "target_tls12": { "ok": false, "tcp_ms": 19, "tls_ms": 2800, "error": "tls_timeout" }
+            }),
+        );
+        assert_eq!(diag_tcp_ok_tls_eof.transport_class, "sni");
+        assert!(
+            diag_tcp_ok_tls_eof
+                .traits
+                .iter()
+                .any(|t| t == "tcp_syn_ok_tls_filtered")
+        );
+
         let diag_pass = classify_filter_diagnosis_detailed(
             &FilterDiagnosisInput {
                 control_ok: true,
@@ -6513,5 +7982,256 @@ nameserver 213.180.193.3
         );
         assert!(adj_fs > adj_oob);
         assert_eq!(s_no_quic - adj_oob, 180);
+    }
+
+    #[test]
+    fn test_device_profile_inference_endpoints_and_ranking() {
+        assert_eq!(
+            infer_device_profile_from_hint(
+                "LG-WebOS-OLED55",
+                "LG Electronics",
+                "aa:bb:cc:dd:ee:ff"
+            ),
+            "smart_tv"
+        );
+        assert_eq!(
+            infer_device_profile_from_hint("PS5-LivingRoom", "Sony Interactive", ""),
+            "console"
+        );
+        assert_eq!(
+            infer_device_profile_from_hint("iPhone-15-Pro", "Apple", ""),
+            "mobile_ios"
+        );
+        assert_eq!(
+            infer_device_profile_from_hint("Pixel-9", "Google", ""),
+            "mobile_android"
+        );
+        assert_eq!(
+            infer_device_profile_from_hint("Workstation-Win11", "ASUS", ""),
+            "desktop"
+        );
+        assert_eq!(
+            infer_device_profile_from_hint("UnknownDevice", "", ""),
+            "auto"
+        );
+
+        // Smart TV excludes QUIC probe and OOB/SYN-Data strategies, prioritizes clean TLS splits
+        let tv_eps = resolve_target_endpoints_for_profile("youtube_suite", "", "smart_tv");
+        assert!(
+            tv_eps
+                .iter()
+                .any(|e| e.url.contains("youtubei.googleapis.com"))
+        );
+        assert!(!tv_eps.iter().any(|e| e.url.starts_with("quic://")));
+
+        let android_eps =
+            resolve_target_endpoints_for_profile("youtube_suite", "", "mobile_android");
+        let quic_ep = android_eps
+            .iter()
+            .find(|e| e.url.starts_with("quic://"))
+            .expect("mobile_android must include QUIC endpoint");
+        assert!(!quic_ep.optional);
+
+        let tv_strats = filter_and_rank_strategies_for_device_profile(
+            builtin_desync_strategies(),
+            "youtube_suite",
+            "",
+            "smart_tv",
+        );
+        assert!(
+            !tv_strats.iter().any(|s| s.args.contains("mode=oob")),
+            "Smart TV strategies must exclude unstable OOB strategies"
+        );
+    }
+
+    #[test]
+    fn anycast_ip_overrides_plug_into_fuzzer_sandbox_dns_and_route_rules() {
+        let mut sections = Map::new();
+        sections.insert(
+            "yt_desync".to_string(),
+            json!({
+                ".type": "section",
+                ".name": "yt_desync",
+                "enabled": "1",
+                "anycast_ip_overrides": ["i.ytimg.com=142.250.178.78"]
+            }),
+        );
+        sections.insert(
+            "disabled_sec".to_string(),
+            json!({
+                ".type": "section",
+                ".name": "disabled_sec",
+                "enabled": "0",
+                "anycast_ip_overrides": ["ignored.example=1.2.3.4"]
+            }),
+        );
+
+        let overrides = collect_fuzzer_anycast_overrides_from_sections(&sections);
+        assert_eq!(
+            overrides.get("i.ytimg.com"),
+            Some(&vec!["142.250.178.78".to_string()])
+        );
+        assert!(!overrides.contains_key("ignored.example"));
+
+        let outbound = parse_desync_args_to_outbound("preset=auto", "fuzzer-out", true);
+        let plain_cfg = build_fuzzer_sandbox_config(19002, outbound.clone());
+        assert!(plain_cfg["dns"].get("rules").is_none());
+        assert!(plain_cfg["route"].get("rules").is_none());
+
+        let cfg = build_fuzzer_sandbox_config_with_hosts(19002, outbound, &overrides);
+        let hosts_srv = cfg["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s.get("tag").and_then(Value::as_str) == Some("dns-custom-hosts"))
+            .expect("dns-custom-hosts in fuzzer sandbox");
+        assert_eq!(
+            hosts_srv["predefined"]["i.ytimg.com"],
+            json!(["142.250.178.78"])
+        );
+        assert_eq!(
+            cfg["dns"]["rules"][0],
+            json!({
+                "domain": ["i.ytimg.com"],
+                "action": "route",
+                "server": "dns-custom-hosts",
+            })
+        );
+        assert_eq!(
+            cfg["route"]["rules"][0],
+            json!({
+                "domain": ["i.ytimg.com"],
+                "action": "resolve",
+                "server": "dns-custom-hosts",
+            })
+        );
+    }
+
+    #[test]
+    fn inspect_profile_converts_to_valid_fuzzer_apply_args() {
+        let profile = json!({
+            "desync_preset": "custom",
+            "desync_mode": "multi_disorder",
+            "desync_fooling": "badseq_badack_badsum",
+            "desync_split_pos": "1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1",
+            "desync_fake_ttl": 0,
+            "desync_fake_sni": "ozon.ru",
+            "desync_repeats": 0,
+            "desync_tlsrec_first": true,
+            "desync_host_fake": false,
+            "desync_seqovl": 0,
+            "desync_wsize": 1,
+            "desync_wscale": 6,
+            "desync_ipfrag": false,
+            "desync_fake_payload": ""
+        });
+        let args = tachyon_desync_json_to_apply_args(&profile).expect("apply args");
+        assert!(!args.contains("preset=custom"));
+        assert!(args.contains("mode=multi_disorder"));
+        assert!(args.contains("fooling=badseq_badack_badsum"));
+        assert!(args.contains("split_pos=1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1"));
+        assert!(args.contains("tlsrec_first=1"));
+        assert!(args.contains("wsize=1"));
+        assert!(args.contains("wscale=6"));
+
+        let mut sec = Map::new();
+        apply_desync_args_to_section_map(&mut sec, &args);
+        assert_eq!(sec.get("desync_mode"), Some(&json!("multi_disorder")));
+        assert_eq!(
+            sec.get("desync_fooling"),
+            Some(&json!("badseq_badack_badsum"))
+        );
+        assert_eq!(sec.get("desync_tlsrec_first"), Some(&json!("1")));
+        assert_eq!(sec.get("desync_wscale"), Some(&json!("6")));
+        assert_eq!(sec.get("desync_preset"), Some(&json!("custom")));
+        let opts_str = sec
+            .get("desync_opts")
+            .and_then(Value::as_str)
+            .expect("desync_opts");
+        assert!(!opts_str.contains("preset=custom"));
+    }
+
+    #[test]
+    fn inspect_cli_args_reject_path_traversal_and_parse_progress() {
+        let dir = std::env::temp_dir();
+        assert!(
+            build_inspect_audit_cli_args("trs:../secret.trs", "", false, 64, true, &dir).is_err()
+        );
+        let ok = build_inspect_audit_cli_args(
+            "custom",
+            "https://youtube.com/watch?v=1, discord.com:443, --badflag",
+            true,
+            128,
+            true,
+            &dir,
+        )
+        .expect("custom inspect args");
+        assert!(ok.contains(&"--brute".to_string()));
+        assert!(ok.contains(&"--probe-protocols".to_string()));
+        assert!(ok.contains(&"youtube.com".to_string()));
+        assert!(ok.contains(&"discord.com".to_string()));
+        assert!(!ok.contains(&"--badflag".to_string()));
+        assert_eq!(
+            parse_inspect_progress_line("[3/10] youtube.com -> solved_by_desync (5000 ms)"),
+            Some((3, 10))
+        );
+        assert_eq!(parse_inspect_progress_line("sampled 10 targets"), None);
+    }
+
+    #[test]
+    fn inspect_cli_args_select_tun_mark_for_tun_mode_and_bypass_mark_otherwise() {
+        assert_eq!(
+            inspect_routing_mark_for_proxy_mode("tun"),
+            TUN_BYPASS_ROUTING_MARK
+        );
+        assert_eq!(
+            inspect_routing_mark_for_proxy_mode("TUN"),
+            TUN_BYPASS_ROUTING_MARK
+        );
+        assert_eq!(
+            inspect_routing_mark_for_proxy_mode("tproxy"),
+            SANDBOX_ROUTING_MARK
+        );
+        assert_eq!(
+            inspect_routing_mark_for_proxy_mode("ebpf"),
+            SANDBOX_ROUTING_MARK
+        );
+        assert_eq!(
+            inspect_routing_mark_for_proxy_mode("socks"),
+            SANDBOX_ROUTING_MARK
+        );
+
+        let dir = std::env::temp_dir();
+        let tun_args = build_inspect_audit_cli_args_with_mark(
+            "custom",
+            "discord.com",
+            false,
+            64,
+            true,
+            &dir,
+            inspect_routing_mark_for_proxy_mode("tun"),
+        )
+        .expect("tun inspect args");
+        let mark_pos = tun_args
+            .iter()
+            .position(|a| a == "--routing-mark")
+            .expect("--routing-mark flag");
+        assert_eq!(tun_args[mark_pos + 1], "0x2022");
+
+        let tproxy_args = build_inspect_audit_cli_args_with_mark(
+            "custom",
+            "discord.com",
+            false,
+            64,
+            true,
+            &dir,
+            inspect_routing_mark_for_proxy_mode("tproxy"),
+        )
+        .expect("tproxy inspect args");
+        let tproxy_mark_pos = tproxy_args
+            .iter()
+            .position(|a| a == "--routing-mark")
+            .expect("--routing-mark flag");
+        assert_eq!(tproxy_args[tproxy_mark_pos + 1], "0x40000000");
     }
 }

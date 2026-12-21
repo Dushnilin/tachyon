@@ -280,6 +280,106 @@ class OpenWrtPackageTest(unittest.TestCase):
                               mode="r:", ignore_zeros=True) as archive:
                 self.assertEqual(archive.extractfile("usr/bin/tachyon").read(), payload)
 
+    def test_tachyon_init_hardening(self):
+        init_path = ROOT / "openwrt" / "tachyon.init"
+        raw = init_path.read_bytes()
+        self.assertNotIn(b"\r", raw, "CR found in openwrt/tachyon.init")
+        text = raw.decode("utf-8")
+        self.assertIn("procd_set_param respawn 300 5 0", text)
+        self.assertIn("procd_set_param term_timeout 30", text)
+        self.assertIn("\nservice_stopped() {", text)
+        self.assertIn("\ntachyon_daemon_alive() {", text)
+        self.assertNotIn("pidof tachyon", text)
+        self.assertIn('stop-shutdown >/dev/null 2>&1 1000>&-', text)
+        self.assertGreaterEqual(text.count('"$PROG" reload 1000>&-'), 2)
+
+        hotplug_path = ROOT / "openwrt" / "99-tachyon-wan-monitor"
+        hotplug_raw = hotplug_path.read_bytes()
+        self.assertNotIn(b"\r", hotplug_raw, "CR found in openwrt/99-tachyon-wan-monitor")
+        hotplug_text = hotplug_raw.decode("utf-8")
+        self.assertIn("_tachyon_daemon_alive()", hotplug_text)
+        self.assertNotIn("pidof tachyon", hotplug_text)
+
+        entware_init = ROOT / "entware" / "S99tachyon"
+        entware_raw = entware_init.read_bytes()
+        self.assertNotIn(b"\r", entware_raw, "CR found in entware/S99tachyon")
+        entware_text = entware_raw.decode("utf-8")
+        self.assertIn('_mount_is_tmpfs "/var/run" || _mount_is_tmpfs "/run"', entware_text)
+
+    def test_postinst_restarts_running_daemon_on_upgrade_even_when_disabled(self):
+        from build_openwrt_pkg import POSTINST_SCRIPT
+
+        self.assertIn("_running_now=0", POSTINST_SCRIPT)
+        self.assertNotIn("\x00", POSTINST_SCRIPT, "POSTINST_SCRIPT must not contain raw NUL bytes")
+        self.assertIn("tr '\\0' ' '", POSTINST_SCRIPT)
+        if os.name == "nt" or not Path("/bin/sh").exists():
+            return
+
+        header, guard, _ = POSTINST_SCRIPT.partition('[ -n "${IPKG_INSTROOT}" ] && exit 0\n')
+        marker = "\nif [ -x /etc/init.d/tachyon ]; then\n"
+        _, found, service_block = POSTINST_SCRIPT.rpartition(marker)
+        self.assertTrue(guard and found)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            fake_init = scratch / "tachyon-init"
+            fake_init.write_text(
+                '#!/bin/sh\nprintf "%s\\n" "$1" >> "$TRACE_FILE"\n'
+                'if [ "$1" = enabled ]; then exit 1; fi\n',
+                encoding="utf-8",
+            )
+            fake_init.chmod(0o755)
+            service = (found + service_block).replace("/etc/init.d/tachyon", '"$FAKE_INIT"')
+            service = service.replace("/proc/[0-9]*", '"$FAKE_PROC"/[0-9]*')
+
+            def run_with_proc(proc_entries):
+                proc_dir = scratch / "proc"
+                if proc_dir.exists():
+                    for p in sorted(proc_dir.rglob("*"), reverse=True):
+                        if p.is_file():
+                            p.unlink()
+                        elif p.is_dir():
+                            p.rmdir()
+                else:
+                    proc_dir.mkdir()
+                for pid, comm, cmdline in proc_entries:
+                    pdir = proc_dir / str(pid)
+                    pdir.mkdir(parents=True, exist_ok=True)
+                    (pdir / "comm").write_text(comm + "\n", encoding="utf-8")
+                    (pdir / "cmdline").write_bytes(cmdline)
+                trace = scratch / "trace"
+                trace.write_text("", encoding="utf-8")
+                script = (
+                    header
+                    + "sleep() { :; }\nkillall() { rm -rf \"$FAKE_PROC\"/[0-9]* 2>/dev/null || true; }\n"
+                    + service
+                )
+                subprocess.run(
+                    ["/bin/sh"],
+                    input=script,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                    env={
+                        "PKG_UPGRADE": "1",
+                        "TRACE_FILE": str(trace),
+                        "FAKE_INIT": str(fake_init),
+                        "FAKE_PROC": str(proc_dir),
+                    },
+                )
+                return trace.read_text(encoding="utf-8").splitlines()
+
+            # Non-daemon CLI helper (`tachyon --version`) must not start disabled service.
+            self.assertEqual(
+                run_with_proc([(310, "tachyon", b"/usr/bin/tachyon\0--version\0")]),
+                ["enabled"],
+            )
+            # Live `tachyon daemon` while service autostart is disabled must be restarted onto new binary.
+            self.assertEqual(
+                run_with_proc([(311, "tachyon", b"/usr/bin/tachyon\0daemon\0")]),
+                ["enabled", "stop", "start"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

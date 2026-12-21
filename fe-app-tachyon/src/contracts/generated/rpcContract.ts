@@ -97,12 +97,17 @@ export const TACHYON_RPC_METHODS = [
   'failover_check',
   'fuzzer_ai_synthesize',
   'fuzzer_apply',
+  'fuzzer_apply_device',
   'fuzzer_auto_apply',
   'fuzzer_clear_history',
+  'fuzzer_device_profiles',
   'fuzzer_detect_dpi',
   'fuzzer_generate',
   'fuzzer_get_patterns',
   'fuzzer_history',
+  'fuzzer_inspect_start',
+  'fuzzer_inspect_status',
+  'fuzzer_inspect_stop',
   'fuzzer_presets_info',
   'fuzzer_reset_patterns',
   'fuzzer_save_patterns',
@@ -117,6 +122,7 @@ export const TACHYON_RPC_METHODS = [
   'generate_wg_keypair',
   'get_byedpi_status',
   'get_engine_status',
+  'get_keenetic_policies',
   'get_lite_mode',
   'get_olcrtc_status',
   'get_outbound_metadata',
@@ -812,6 +818,14 @@ export interface FuzzerapplyParams {
 
 export type FuzzerapplyResult = Record<string, unknown>;
 
+/** apply_device (diagnostics/fuzzer.uc) */
+export interface FuzzerapplydeviceParams {
+  /** positional argument 1 of fuzzer_apply_device */
+  arg1?: string;
+}
+
+export type FuzzerapplydeviceResult = Record<string, unknown>;
+
 /** auto_apply (diagnostics/fuzzer.uc) */
 export interface FuzzerautoapplyParams {
   /** positional argument 1 of fuzzer_auto_apply */
@@ -824,6 +838,11 @@ export type FuzzerautoapplyResult = Record<string, unknown>;
 export type FuzzerclearhistoryParams = Record<string, never>;
 
 export type FuzzerclearhistoryResult = Record<string, unknown>;
+
+/** device_profiles (diagnostics/fuzzer.uc) */
+export type FuzzerdeviceprofilesParams = Record<string, never>;
+
+export type FuzzerdeviceprofilesResult = Record<string, unknown>;
 
 /** detect_dpi (diagnostics/fuzzer.uc) */
 export interface FuzzerdetectdpiParams {
@@ -857,6 +876,32 @@ export interface FuzzerhistoryParams {
 }
 
 export type FuzzerhistoryResult = Record<string, unknown>;
+
+/** start embedded tachyon-core inspect path analysis */
+export interface FuzzerinspectstartParams {
+  /** target preset or trs:<file> */
+  arg1?: string;
+  /** custom comma-separated domains or URLs */
+  arg2?: string;
+  /** brute mode flag (0 or 1) */
+  arg3?: string;
+  /** verification payload size in KiB (33..256) */
+  arg4?: string;
+  /** probe tunnel protocols flag (0 or 1) */
+  arg5?: string;
+}
+
+export type FuzzerinspectstartResult = Record<string, unknown>;
+
+/** read embedded inspect progress and structured report */
+export type FuzzerinspectstatusParams = Record<string, never>;
+
+export type FuzzerinspectstatusResult = Record<string, unknown>;
+
+/** abort running embedded inspect job */
+export type FuzzerinspectstopParams = Record<string, never>;
+
+export type FuzzerinspectstopResult = Record<string, unknown>;
 
 /** presets_info (diagnostics/fuzzer.uc) */
 export type FuzzerpresetsinfoParams = Record<string, never>;
@@ -892,6 +937,8 @@ export interface FuzzerstartParams {
   arg6?: string;
   /** positional argument 7 of fuzzer_start */
   arg7?: string;
+  /** positional argument 8 of fuzzer_start */
+  arg8?: string;
 }
 
 export type FuzzerstartResult = Record<string, unknown>;
@@ -956,6 +1003,14 @@ export type GetbyedpistatusResult = Record<string, unknown>;
 export type GetenginestatusParams = Record<string, never>;
 
 export type GetenginestatusResult = Record<string, unknown>;
+
+/** Discover Keenetic connection policies and check RCI access */
+export interface GetkeeneticpoliciesParams {
+  /** refresh to manually retry a previously rejected RCI credential */
+  arg1?: string;
+}
+
+export type GetkeeneticpoliciesResult = Record<string, unknown>;
 
 /** get-lite-mode (service/ui.uc) */
 export type GetlitemodeParams = Record<string, never>;
@@ -2254,6 +2309,10 @@ export interface TachyonRpcRegistry {
     params: FuzzerapplyParams;
     result: FuzzerapplyResult;
   };
+  fuzzer_apply_device: {
+    params: FuzzerapplydeviceParams;
+    result: FuzzerapplydeviceResult;
+  };
   fuzzer_auto_apply: {
     params: FuzzerautoapplyParams;
     result: FuzzerautoapplyResult;
@@ -2261,6 +2320,10 @@ export interface TachyonRpcRegistry {
   fuzzer_clear_history: {
     params: FuzzerclearhistoryParams;
     result: FuzzerclearhistoryResult;
+  };
+  fuzzer_device_profiles: {
+    params: FuzzerdeviceprofilesParams;
+    result: FuzzerdeviceprofilesResult;
   };
   fuzzer_detect_dpi: {
     params: FuzzerdetectdpiParams;
@@ -2277,6 +2340,18 @@ export interface TachyonRpcRegistry {
   fuzzer_history: {
     params: FuzzerhistoryParams;
     result: FuzzerhistoryResult;
+  };
+  fuzzer_inspect_start: {
+    params: FuzzerinspectstartParams;
+    result: FuzzerinspectstartResult;
+  };
+  fuzzer_inspect_status: {
+    params: FuzzerinspectstatusParams;
+    result: FuzzerinspectstatusResult;
+  };
+  fuzzer_inspect_stop: {
+    params: FuzzerinspectstopParams;
+    result: FuzzerinspectstopResult;
   };
   fuzzer_presets_info: {
     params: FuzzerpresetsinfoParams;
@@ -2333,6 +2408,10 @@ export interface TachyonRpcRegistry {
   get_engine_status: {
     params: GetenginestatusParams;
     result: GetenginestatusResult;
+  };
+  get_keenetic_policies: {
+    params: GetkeeneticpoliciesParams;
+    result: GetkeeneticpoliciesResult;
   };
   get_lite_mode: {
     params: GetlitemodeParams;
@@ -4021,6 +4100,23 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
         },
       ],
     },
+    fuzzer_apply_device: {
+      name: 'fuzzer_apply_device',
+      cli_command: 'fuzzer_apply_device',
+      category: 'fuzzer',
+      acl: 'write',
+      description: 'apply_device (diagnostics/fuzzer.uc)',
+      async: false,
+      timeout_ms: 60000,
+      params: [
+        {
+          name: 'arg1',
+          type: 'string',
+          required: false,
+          description: 'positional argument 1 of fuzzer_apply_device',
+        },
+      ],
+    },
     fuzzer_auto_apply: {
       name: 'fuzzer_auto_apply',
       cli_command: 'fuzzer_auto_apply',
@@ -4046,6 +4142,16 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
       description: 'clear_history (diagnostics/fuzzer.uc)',
       async: false,
       timeout_ms: 60000,
+      params: [],
+    },
+    fuzzer_device_profiles: {
+      name: 'fuzzer_device_profiles',
+      cli_command: 'fuzzer_device_profiles',
+      category: 'fuzzer',
+      acl: 'read',
+      description: 'device_profiles (diagnostics/fuzzer.uc)',
+      async: false,
+      timeout_ms: 15000,
       params: [],
     },
     fuzzer_detect_dpi: {
@@ -4120,6 +4226,67 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
           description: 'positional argument 1 of fuzzer_history',
         },
       ],
+    },
+    fuzzer_inspect_start: {
+      name: 'fuzzer_inspect_start',
+      cli_command: 'fuzzer_inspect_start',
+      category: 'fuzzer',
+      acl: 'write',
+      description: 'start embedded tachyon-core inspect path analysis',
+      async: false,
+      timeout_ms: 60000,
+      params: [
+        {
+          name: 'arg1',
+          type: 'string',
+          required: false,
+          description: 'target preset or trs:<file>',
+        },
+        {
+          name: 'arg2',
+          type: 'string',
+          required: false,
+          description: 'custom comma-separated domains or URLs',
+        },
+        {
+          name: 'arg3',
+          type: 'string',
+          required: false,
+          description: 'brute mode flag (0 or 1)',
+        },
+        {
+          name: 'arg4',
+          type: 'string',
+          required: false,
+          description: 'verification payload size in KiB (33..256)',
+        },
+        {
+          name: 'arg5',
+          type: 'string',
+          required: false,
+          description: 'probe tunnel protocols flag (0 or 1)',
+        },
+      ],
+    },
+    fuzzer_inspect_status: {
+      name: 'fuzzer_inspect_status',
+      cli_command: 'fuzzer_inspect_status',
+      category: 'fuzzer',
+      acl: 'read',
+      description: 'read embedded inspect progress and structured report',
+      async: false,
+      timeout_ms: 5000,
+      params: [],
+    },
+    fuzzer_inspect_stop: {
+      name: 'fuzzer_inspect_stop',
+      cli_command: 'fuzzer_inspect_stop',
+      category: 'fuzzer',
+      acl: 'write',
+      description: 'abort running embedded inspect job',
+      async: false,
+      timeout_ms: 15000,
+      params: [],
     },
     fuzzer_presets_info: {
       name: 'fuzzer_presets_info',
@@ -4208,6 +4375,12 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
           type: 'string',
           required: false,
           description: 'positional argument 7 of fuzzer_start',
+        },
+        {
+          name: 'arg8',
+          type: 'string',
+          required: false,
+          description: 'positional argument 8 of fuzzer_start',
         },
       ],
     },
@@ -4337,6 +4510,24 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
       async: false,
       timeout_ms: 5000,
       params: [],
+    },
+    get_keenetic_policies: {
+      name: 'get_keenetic_policies',
+      cli_command: 'get_keenetic_policies',
+      category: 'diagnostics',
+      acl: 'read',
+      description: 'Discover Keenetic connection policies and check RCI access',
+      async: false,
+      timeout_ms: 10000,
+      params: [
+        {
+          name: 'arg1',
+          type: 'string',
+          required: false,
+          description:
+            'refresh to manually retry a previously rejected RCI credential',
+        },
+      ],
     },
     get_lite_mode: {
       name: 'get_lite_mode',

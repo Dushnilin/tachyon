@@ -261,7 +261,7 @@ describe('themeCatalog', () => {
 
     for (const [id, bg, surface] of [
       ['everforest-light', '#edf2ec', '#f8fbf7'],
-      ['material-light', '#f1f3f6', '#ffffff'],
+      ['material-light', '#f5efe9', '#fffcf9'],
       ['apple-light', '#f5f5f7', '#ffffff'],
       ['gruvbox-light', '#f2e5bc', '#fbf1c7'],
     ]) {

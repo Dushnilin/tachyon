@@ -3,6 +3,7 @@ import { parseValueList } from '../helpers/parseValueList';
 import { writeLocalStorageIfChanged } from '../helpers/storage';
 import { formatSubscriptionBytes } from '../helpers/prettyBytes';
 import { getProxyUrlTransport } from '../helpers/getProxyUrlTransport';
+import { isCopyableProxyLink } from '../helpers/isCopyableProxyLink';
 import { formatOutboundType } from '../helpers/formatOutboundType';
 import { decodeSubHeaderValue } from '../helpers/decodeSubHeader';
 import { extractMasqueEntries } from '../helpers/masqueConfigList';
@@ -12,15 +13,41 @@ import { tr } from './helpers/i18n';
 import { hasEditionFeature } from './helpers/edition';
 import { getRouterUiPrefs, setRouterUiPrefs } from './helpers/uiPrefs';
 import { ensureOutboundDisplayFlag } from './helpers/country';
+import {
+  formatLocalDateTimeWithTz,
+  formatSubscriptionExpiryState,
+} from './helpers/subscriptionExpiry';
 import { renderFlagEmojis } from './tabs/dashboard/partials/renderFlagEmojis';
 import { TachyonShellMethods } from './methods';
 import { qrSvgDataUri } from '../helpers/qr';
 import { showToast } from '../helpers/showToast';
 import {
+  openServerClientsModalForSection,
   openServerInfoModalForSection,
   openServerSubscriptionModal,
 } from './tabs/dashboard/inboundServers';
+
+const STUDIO_MULTI_USER_SERVER_PROTOCOLS = new Set([
+  'vless',
+  'vmess',
+  'trojan',
+  'hysteria2',
+  'tuic',
+  'anytls',
+  'shadowsocks',
+  'http',
+  'socks',
+  'mixed',
+  'naive',
+  'mieru',
+  'tewfai',
+  'wdtt',
+  'awg',
+  'wireguard',
+]);
 import {
+  buildFaviconCandidateUrls,
+  normalizeFaviconDomainInput,
   openSectionIconPickerModal,
   renderServiceVectorSvg,
   renderSectionCustomPrefixBadge,
@@ -477,6 +504,66 @@ function notifyUciChanged(): Promise<unknown> {
   return defaultStudioUciSync.notifyChanged();
 }
 
+function generateStudioServerPassword(len = 20): string {
+  const alphabet =
+    'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const cryptoObj = (globalThis as any).crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(len);
+    cryptoObj.getRandomValues(bytes);
+    let out = '';
+    for (let i = 0; i < len; i += 1) {
+      out += alphabet[bytes[i] % alphabet.length];
+    }
+    return out;
+  }
+  let out = '';
+  for (let i = 0; i < len; i += 1) {
+    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return out;
+}
+
+function generateStudioBase64Key(byteLen = 32): string {
+  const bytes = new Uint8Array(byteLen);
+  const cryptoObj = (globalThis as any).crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < byteLen; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  if (bytes.every((b) => b === 0)) {
+    bytes[0] = 1;
+  }
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function generateStudioUuidV4(): string {
+  const cryptoObj = (globalThis as any).crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID();
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'));
+    return `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex.slice(6, 8).join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10, 16).join('')}`;
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = Math.floor(Math.random() * 16);
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 function sanitizeUciId(raw: string, fallbackPrefix: string): string {
   const translitMap: Record<string, string> = {
     а: 'a',
@@ -726,6 +813,8 @@ function resolveSectionTelemetry(sid: string): {
               'WS',
               'HTTPUPGRADE',
               'QUIC',
+              'KCP',
+              'MKCP',
               'H2',
               'TCP',
             ].includes(trRaw)
@@ -754,10 +843,9 @@ function resolveSectionTelemetry(sid: string): {
   if (!customIconDomain) {
     customIconDomain = String(raw.icon_domain || '').trim();
   }
-  const forceDefaultSvg =
-    customIconDomain.toLowerCase() === 'svg' ||
-    customIconDomain.toLowerCase() === 'none';
-  let faviconDomain = forceDefaultSvg ? '' : customIconDomain;
+  const normalizedCustomIcon = normalizeFaviconDomainInput(customIconDomain);
+  const forceDefaultSvg = normalizedCustomIcon === 'svg';
+  let faviconDomain = forceDefaultSvg ? '' : normalizedCustomIcon;
 
   if (keyLower.includes('youtube') || keyLower.includes('yt')) {
     if (!faviconDomain && !forceDefaultSvg) faviconDomain = 'youtube.com';
@@ -963,7 +1051,7 @@ function formatBalancerModeBadge(btype: string, modeRaw?: string): string {
   }
 }
 
-function getQuickCreateTemplates(
+export function getQuickCreateTemplates(
   type: StudioEntityType,
 ): QuickCreateTemplate[] {
   if (type === 'section') {
@@ -1225,16 +1313,6 @@ function getQuickCreateTemplates(
           'Snell proxy protocol with optional obfuscation',
         ),
         defaults: { enabled: '1', source_type: 'snell' },
-      },
-      {
-        id: 'sudoku',
-        icon: () => renderPuzzleIcon(20),
-        title: 'Sudoku',
-        desc: tr(
-          'Туннель Sudoku в составе ядра tachyon-core',
-          'Native Sudoku tunnel in tachyon-core',
-        ),
-        defaults: { enabled: '1', source_type: 'sudoku' },
       },
       {
         id: 'masque',
@@ -1652,22 +1730,89 @@ function getQuickCreateTemplates(
         defaults: {
           enabled: '1',
           protocol: 'hysteria2',
+          security: 'tls',
           listen_port: '8443',
         },
       },
       {
-        id: 'awg',
+        id: 'awg_31',
         icon: () => renderLockIcon(20),
-        title: 'AmneziaWG 2.0 VPN',
+        title: 'AmneziaWG 3.1 (VPN)',
         desc: tr(
-          'Полноценный VPN-сервер с обфускацией заголовков и шумовыми пакетами',
-          'Full-device VPN tunnel with junk packet & header obfuscation',
+          'Новейшая версия с защитой заголовков, случайным паддингом и адаптивным рекеем',
+          'Latest AWG 3.1 with header protection, content padding, and timers',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'awg',
+          listen_port: '51820',
+          awg_version: '3.1',
+          awg_content_padding_addition: '38-104',
+          awg_rekey_after_time: '120',
+          awg_rekey_timeout: '5',
+          awg_reject_after_time: '180',
+          awg_keepalive_timeout: '10',
+          awg_max_handshake_attempts: '10',
+        },
+      },
+      {
+        id: 'awg_20',
+        icon: () => renderLockIcon(20),
+        title: 'AmneziaWG 2.0 (VPN)',
+        desc: tr(
+          'Совместимый режим AWG 2.0 для мобильных и десктопных клиентов старых версий',
+          'AWG 2.0 mode for legacy desktop and mobile AmneziaWG clients',
         ),
         defaults: {
           enabled: '1',
           protocol: 'awg',
           listen_port: '51820',
           awg_version: '2.0',
+        },
+      },
+      {
+        id: 'tuic',
+        icon: () => renderZapIcon(20),
+        title: 'TUIC v5 (QUIC BBR)',
+        desc: tr(
+          'Мультиплексированный QUIC-сервер с низкой задержкой и 0-RTT',
+          'Low-latency multiplexed QUIC server with BBR and 0-RTT',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'tuic',
+          security: 'tls',
+          listen_port: '8443',
+        },
+      },
+      {
+        id: 'anytls',
+        icon: () => renderShieldIcon(20),
+        title: 'AnyTLS (TLS Padding)',
+        desc: tr(
+          'Универсальный TLS-прокси с гибким выравниванием размеров пакетов',
+          'Universal TLS proxy with flexible packet-padding scheme',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'anytls',
+          security: 'tls',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'shadowtls',
+        icon: () => renderShieldIcon(20),
+        title: 'ShadowTLS v3',
+        desc: tr(
+          'Обёртка TLS 1.3 handshake под внешний SNI для туннелирования трафика',
+          'TLS 1.3 handshake camouflage server paired with inner stream cipher',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'shadowtls',
+          security: 'none',
+          listen_port: '443',
         },
       },
       {
@@ -1687,31 +1832,247 @@ function getQuickCreateTemplates(
         },
       },
       {
-        id: 'tuic',
-        icon: () => renderZapIcon(20),
-        title: 'TUIC v5 / AnyTLS / ShadowTLS',
+        id: 'tewfai',
+        icon: () => renderSparklesIcon(20),
+        title: 'TewFai (PQC + Shaper)',
         desc: tr(
-          'Современный мультиплексированный QUIC или TLS-padding сервер',
-          'Modern multiplexed QUIC or TLS-padding inbound server',
+          'Постквантовое шифрование, адаптивное сглаживание трафика и бесшовный хэндовер',
+          'Post-quantum cryptography, adaptive traffic shaping, and seamless handover',
         ),
         defaults: {
           enabled: '1',
-          protocol: 'tuic',
+          protocol: 'tewfai',
+          security: 'tls',
           listen_port: '8443',
         },
       },
       {
-        id: 'socks_mixed',
+        id: 'wdtt',
         icon: () => renderRadioIcon(20),
-        title: 'Mixed SOCKS5 / HTTP Proxy',
+        title: 'CSQTT / WDTT v3 (UDP / DTLS)',
         desc: tr(
-          'Локальный или внешний прокси-сервер для устройств и Telegram',
-          'Lightweight proxy server for LAN devices or Telegram MTProto',
+          'UDP/DTLS-туннель с профилями фрейминга audio, rtp, dtls и raw',
+          'UDP/DTLS tunnel with audio, rtp, dtls, and raw framing profiles',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'wdtt',
+          security: 'none',
+          listen_port: '46000',
+          wdtt_mode: 'csqtt',
+          wdtt_obfs: 'audio',
+          wdtt_network: '10.66.0.1/16',
+          wdtt_mtu: '1350',
+        },
+      },
+      {
+        id: 'trusttunnel',
+        icon: () => renderGlobeIcon(20),
+        title: 'TrustTunnel (HTTP/2 / H3)',
+        desc: tr(
+          'Туннель поверх стандартного HTTPS / HTTP/3 для совместимости с прокси-инфраструктурой',
+          'HTTPS / HTTP/3 tunnel compatible with modern web edge infrastructure',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'trusttunnel',
+          security: 'tls',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'naive',
+        icon: () => renderGlobeIcon(20),
+        title: 'NaiveProxy (HTTP/2 / QUIC)',
+        desc: tr(
+          'Прокси поверх стандартного HTTPS с эмуляцией браузерного трафика',
+          'HTTPS/HTTP2/HTTP3 forward proxy mimicking standard browser traffic',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'naive',
+          security: 'tls',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'masque',
+        icon: () => renderRocketIcon(20),
+        title: 'MASQUE (HTTP/3 Connect-IP)',
+        desc: tr(
+          'IP/UDP-туннель стандарта RFC 9298/9484 поверх HTTP/3 (QUIC)',
+          'RFC 9298/9484 IP/UDP tunneling over HTTP/3 QUIC',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'masque',
+          security: 'tls',
+          listen_port: '8443',
+        },
+      },
+      {
+        id: 'openconnect',
+        icon: () => renderLockIcon(20),
+        title: 'OpenConnect VPN',
+        desc: tr(
+          'Сервер с поддержкой AnyConnect, GlobalProtect, Juniper NC, F5 и Fortinet',
+          'Multi-dialect SSL VPN server (AnyConnect, GlobalProtect, NC, F5, Fortinet)',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'openconnect',
+          security: 'tls',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'fptn',
+        icon: () => renderShieldIcon(20),
+        title: 'FPTN',
+        desc: tr(
+          'TLS-туннель с пиннингом сертификата, токеном и поддержкой клиента FPTN',
+          'TLS tunnel with certificate pinning and token-based client access',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'fptn',
+          security: 'tls',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'trojan',
+        icon: () => renderLockIcon(20),
+        title: 'Trojan (TLS)',
+        desc: tr(
+          'Классический протокол поверх TLS с широкой поддержкой всех клиентов',
+          'Classic TLS-based proxy protocol supported by virtually all clients',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'trojan',
+          security: 'tls',
+          transport: 'tcp',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'vmess',
+        icon: () => renderZapIcon(20),
+        title: 'VMess (TLS / WS / gRPC)',
+        desc: tr(
+          'Универсальный протокол с поддержкой WebSocket, gRPC и XHTTP',
+          'Versatile proxy protocol supporting WebSocket, gRPC, and XHTTP',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'vmess',
+          security: 'tls',
+          transport: 'ws',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'shadowsocks',
+        icon: () => renderZapIcon(20),
+        title: 'Shadowsocks (2022 / AEAD)',
+        desc: tr(
+          'Лёгкий и быстрый AEAD-прокси с минимальной нагрузкой на процессор роутера',
+          'Fast AEAD cipher proxy with minimal router CPU overhead',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'shadowsocks',
+          security: 'none',
+          listen_port: '8388',
+        },
+      },
+      {
+        id: 'mtproto',
+        icon: () => renderPlaneIcon(20),
+        title: 'MTProto (Telegram Proxy)',
+        desc: tr(
+          'Специализированный прокси-сервер для мессенджера Telegram с FakeTLS',
+          'Dedicated Telegram proxy server with FakeTLS support',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'mtproto',
+          security: 'none',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'mixed',
+        icon: () => renderRadioIcon(20),
+        title: 'Mixed (SOCKS5 + HTTP Proxy)',
+        desc: tr(
+          'Единый порт SOCKS5 и HTTP/HTTPS-прокси с опциональным TLS',
+          'Combined SOCKS5 and HTTP/HTTPS proxy on a single port',
         ),
         defaults: {
           enabled: '1',
           protocol: 'mixed',
+          security: 'none',
           listen_port: '2080',
+        },
+      },
+      {
+        id: 'socks',
+        icon: () => renderRadioIcon(20),
+        title: 'SOCKS5 Proxy',
+        desc: tr(
+          'Стандартный SOCKS5-сервер для приложений, браузеров и устройств в сети',
+          'Standard SOCKS5 server with TCP/UDP relay and optional auth',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'socks',
+          security: 'none',
+          listen_port: '1080',
+        },
+      },
+      {
+        id: 'http',
+        icon: () => renderGlobeIcon(20),
+        title: 'HTTP / HTTPS Proxy',
+        desc: tr(
+          'Классический HTTP CONNECT-прокси для локальных или внешних клиентов',
+          'Classic HTTP/HTTPS forward proxy with authentication support',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'http',
+          security: 'none',
+          listen_port: '8080',
+        },
+      },
+      {
+        id: 'tailscale',
+        icon: () => renderUsersIcon(20),
+        title: 'Tailscale (Mesh VPN / Exit Node)',
+        desc: tr(
+          'Точка входа в ваш tailnet с поддержкой Exit Node и доступа к LAN-подсети',
+          'Tailnet endpoint with Exit Node and LAN subnet routing support',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'tailscale',
+          security: 'none',
+        },
+      },
+      {
+        id: 'json_inbound',
+        icon: () => renderFileTextIcon(20),
+        title: 'JSON Inbound',
+        desc: tr(
+          'Произвольный входящий инбаунд ядра в формате JSON',
+          'Custom raw JSON inbound configuration for the core engine',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'json_inbound',
+          security: 'none',
         },
       },
     ];
@@ -1779,6 +2140,19 @@ function openStudioCreateModal(
     '',
   );
 
+  const templateFilterInput =
+    templates.length > 8
+      ? (E('input', {
+          type: 'search',
+          class: 'cbi-input-text tachyon-studio-create__input',
+          style: 'margin-bottom: 8px;',
+          placeholder: tr(
+            'Поиск протокола (VLESS, AmneziaWG, Hysteria2, MTProto, OpenConnect...)',
+            'Filter protocol (VLESS, AmneziaWG, Hysteria2, MTProto, OpenConnect...)',
+          ),
+        }) as HTMLInputElement)
+      : null;
+
   const templateCardsWrap = E('div', {
     class: 'tachyon-studio-create__templates',
   });
@@ -1821,10 +2195,35 @@ function openStudioCreateModal(
     templateCardsWrap.innerHTML = '';
     dnsOptionsWrap.style.display =
       type === 'section' && selectedTemplate?.id === 'dns' ? 'block' : 'none';
-    templates.forEach((tpl) => {
+    const q = (templateFilterInput?.value || '').trim().toLowerCase();
+    const visibleTemplates = q
+      ? templates.filter(
+          (tpl) =>
+            tpl.id.toLowerCase().includes(q) ||
+            tpl.title.toLowerCase().includes(q) ||
+            tpl.desc.toLowerCase().includes(q) ||
+            String(tpl.defaults?.protocol || '')
+              .toLowerCase()
+              .includes(q),
+        )
+      : templates;
+    if (visibleTemplates.length === 0) {
+      templateCardsWrap.appendChild(
+        E(
+          'div',
+          { style: 'opacity:0.7;font-size:12px;padding:8px 4px;' },
+          tr('Ничего не найдено', 'No matching templates'),
+        ),
+      );
+      return;
+    }
+    visibleTemplates.forEach((tpl) => {
       const isSelected = tpl.id === selectedTemplate.id;
       const selectCard = () => {
         selectedTemplate = tpl;
+        if (templateFilterInput) {
+          templateFilterInput.addEventListener('input', renderTemplateCards);
+        }
         renderTemplateCards();
       };
       const card = E(
@@ -1856,6 +2255,9 @@ function openStudioCreateModal(
     });
   };
 
+  if (templateFilterInput) {
+    templateFilterInput.addEventListener('input', renderTemplateCards);
+  }
   renderTemplateCards();
 
   let isConfirming = false;
@@ -1900,10 +2302,12 @@ function openStudioCreateModal(
           : '';
 
       const dataStore = sectionRef?.map?.data || uci;
-      if (typeof dataStore.add === 'function') {
-        dataStore.add(UCI_PACKAGE, sectionRef.sectiontype || type, uciId);
-      } else {
-        uci.add(UCI_PACKAGE, sectionRef.sectiontype || type, uciId);
+      const addedId =
+        typeof dataStore.add === 'function'
+          ? dataStore.add(UCI_PACKAGE, sectionRef.sectiontype || type, uciId)
+          : uci.add(UCI_PACKAGE, sectionRef.sectiontype || type, uciId);
+      if (typeof addedId === 'string' && addedId.trim()) {
+        uciId = addedId.trim();
       }
       sanitizeStaleUciDeletes(uciId);
       Object.entries(selectedTemplate.defaults || {}).forEach(([k, v]) => {
@@ -1920,6 +2324,125 @@ function openStudioCreateModal(
 
       if (type === 'section' || type === 'profile' || type === 'server') {
         uci.set(UCI_PACKAGE, uciId, 'label', rawName);
+        if (type === 'server') {
+          const serverProto = String(
+            selectedTemplate.defaults?.protocol || '',
+          ).toLowerCase();
+          if (
+            [
+              'mieru',
+              'hysteria2',
+              'tuic',
+              'mixed',
+              'socks',
+              'http',
+              'shadowsocks',
+              'trojan',
+              'anytls',
+              'naive',
+              'shadowtls',
+              'fptn',
+              'trusttunnel',
+              'masque',
+              'wdtt',
+            ].includes(serverProto) &&
+            !uci.get(UCI_PACKAGE, uciId, 'server_password')
+          ) {
+            uci.set(
+              UCI_PACKAGE,
+              uciId,
+              'server_password',
+              generateStudioServerPassword(),
+            );
+          }
+          if (
+            [
+              'mieru',
+              'mixed',
+              'socks',
+              'http',
+              'naive',
+              'fptn',
+              'trusttunnel',
+              'masque',
+            ].includes(serverProto) &&
+            !uci.get(UCI_PACKAGE, uciId, 'server_username')
+          ) {
+            uci.set(UCI_PACKAGE, uciId, 'server_username', rawName || uciId);
+          }
+          if (
+            ['vless', 'vmess', 'tuic'].includes(serverProto) &&
+            !uci.get(UCI_PACKAGE, uciId, 'server_uuid')
+          ) {
+            uci.set(UCI_PACKAGE, uciId, 'server_uuid', generateStudioUuidV4());
+          }
+          if (
+            serverProto === 'tewfai' &&
+            !uci.get(UCI_PACKAGE, uciId, 'tewfai_uuid')
+          ) {
+            uci.set(UCI_PACKAGE, uciId, 'tewfai_uuid', generateStudioUuidV4());
+            uci.set(
+              UCI_PACKAGE,
+              uciId,
+              'tewfai_password',
+              generateStudioServerPassword(),
+            );
+          }
+          if (
+            serverProto === 'openconnect' &&
+            !uci.get(UCI_PACKAGE, uciId, 'openconnect_cookie')
+          ) {
+            uci.set(
+              UCI_PACKAGE,
+              uciId,
+              'openconnect_cookie',
+              generateStudioServerPassword(),
+            );
+          }
+          if (serverProto === 'awg') {
+            const ver = String(
+              uci.get(UCI_PACKAGE, uciId, 'awg_version') ||
+                selectedTemplate.defaults?.awg_version ||
+                '2.0',
+            );
+            const randInRange = (min: number, max: number) =>
+              Math.floor(Math.random() * (max - min + 1)) + min;
+            if (!uci.get(UCI_PACKAGE, uciId, 'awg_jc')) {
+              uci.set(UCI_PACKAGE, uciId, 'awg_jc', String(randInRange(4, 7)));
+            }
+            if (!uci.get(UCI_PACKAGE, uciId, 'awg_jmin')) {
+              uci.set(UCI_PACKAGE, uciId, 'awg_jmin', '40');
+            }
+            if (!uci.get(UCI_PACKAGE, uciId, 'awg_jmax')) {
+              uci.set(UCI_PACKAGE, uciId, 'awg_jmax', '70');
+            }
+            if (!uci.get(UCI_PACKAGE, uciId, 'awg_h1')) {
+              uci.set(UCI_PACKAGE, uciId, 'awg_h1', '448892597');
+              uci.set(UCI_PACKAGE, uciId, 'awg_h2', '523644185');
+              uci.set(UCI_PACKAGE, uciId, 'awg_h3', '1107499361');
+              uci.set(UCI_PACKAGE, uciId, 'awg_h4', '1965444834');
+            }
+            if (ver === '3.0' || ver === '3.1') {
+              for (const sk of ['awg_s1', 'awg_s2', 'awg_s3', 'awg_s4']) {
+                const cur = parseInt(
+                  String(uci.get(UCI_PACKAGE, uciId, sk) || '0'),
+                  10,
+                );
+                if (Number.isNaN(cur) || cur < 12) {
+                  uci.set(UCI_PACKAGE, uciId, sk, String(randInRange(15, 45)));
+                }
+              }
+              if (!uci.get(UCI_PACKAGE, uciId, 'awg_header_protection_key')) {
+                uci.set(
+                  UCI_PACKAGE,
+                  uciId,
+                  'awg_header_protection_key',
+                  generateStudioBase64Key(32),
+                );
+              }
+            }
+          }
+        }
         if (type === 'section' && selectedTemplate.id === 'cs2_faceit') {
           let condId = `cond_${uciId}_udp`;
           let condIdx = 1;
@@ -2033,7 +2556,7 @@ function openStudioCreateModal(
         }
       } else {
         const isProxyShareUri =
-          /^(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|hysteria|tuic|anytls|naive\+(?:https|quic|h2|h3)|mieru|mierus|snell|trusttunnel|shadowtls|masque|warp|wg|awg|wireguard|socks5?h?):\/\//i.test(
+          /^(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|naive\+(?:https|quic|h2|h3)|mieru|mierus|snell|trusttunnel|shadowtls|masque|warp|wg|awg|wireguard|socks5?h?):\/\//i.test(
             rawName,
           );
         let displayName = rawName;
@@ -2090,13 +2613,44 @@ function openStudioCreateModal(
       }
 
       onCreated();
-      notifyUciChanged().finally(() => {
-        onCreated();
+      if (type === 'server') {
         if (typeof sectionRef.renderMoreOptionsModal === 'function') {
           window.setTimeout(() => {
             sectionRef.renderMoreOptionsModal(uciId);
-          }, 40);
+          }, 20);
         }
+        return;
+      }
+      notifyUciChanged().finally(async () => {
+        onCreated();
+        if (typeof sectionRef.renderMoreOptionsModal !== 'function') {
+          return;
+        }
+        try {
+          const ds = sectionRef?.map?.data || uci;
+          if (
+            typeof ds?.get === 'function' &&
+            !ds.get(UCI_PACKAGE, uciId) &&
+            typeof uci?.unload === 'function' &&
+            typeof uci?.load === 'function'
+          ) {
+            await Promise.resolve(uci.unload(UCI_PACKAGE));
+            await Promise.resolve(uci.load(UCI_PACKAGE));
+          }
+        } catch (err: any) {
+          showToast(
+            err?.message ||
+              tr(
+                'Не удалось обновить конфигурацию',
+                'Failed to reload configuration',
+              ),
+          );
+        }
+        window.setTimeout(() => {
+          if (typeof sectionRef.renderMoreOptionsModal === 'function') {
+            sectionRef.renderMoreOptionsModal(uciId);
+          }
+        }, 40);
       });
     });
   };
@@ -2141,6 +2695,7 @@ function openStudioCreateModal(
                 { class: 'tachyon-studio-create__label' },
                 tr('Выберите шаблон архитектуры', 'Choose Preset Architecture'),
               ),
+              ...(templateFilterInput ? [templateFilterInput] : []),
               templateCardsWrap,
             ])
           : E('span'),
@@ -2367,6 +2922,7 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
       supportUrl?: string;
       announce?: string;
       updatedAt?: number;
+      updateError?: string;
     };
   }
 
@@ -2575,18 +3131,28 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                 (srcTitle && siTitle.toLowerCase() === srcTitle.toLowerCase())
               ) {
                 const siUpd = Number(si.updatedAt || 0);
+                const prevUpd = Number(foundMeta?.updatedAt || 0);
+                const isNewer = siUpd > 0 && siUpd >= prevUpd;
                 if (siUpd > foundUpdatedAt) foundUpdatedAt = siUpd;
                 const decodedAnnounce = si.announce
                   ? decodeSubHeaderValue(String(si.announce))
                   : undefined;
+                const siErr = String(
+                  si.updateError || si.lastError || si.last_error || '',
+                ).trim();
                 foundMeta = {
                   title: siTitle || foundMeta?.title || undefined,
                   traffic: si.traffic ?? foundMeta?.traffic,
-                  expire: si.expire ?? foundMeta?.expire,
+                  expire: isNewer
+                    ? si.expire
+                    : (si.expire ?? foundMeta?.expire),
                   webPageUrl: si.webPageUrl || foundMeta?.webPageUrl,
                   supportUrl: si.supportUrl || foundMeta?.supportUrl,
                   announce: decodedAnnounce || foundMeta?.announce,
                   updatedAt: siUpd > 0 ? siUpd : foundMeta?.updatedAt,
+                  updateError: isNewer
+                    ? siErr || undefined
+                    : siErr || foundMeta?.updateError,
                 };
               }
             });
@@ -2683,21 +3249,27 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
               | NonNullable<SubCacheEntryInfo['metadata']>
               | undefined;
             if (metaFound) {
+              const prevUpd = Number(existingByUrl.metadata?.updatedAt || 0);
+              const nextUpd = Number(metaFound.updatedAt || 0);
+              const isNewerMeta = nextUpd > 0 && nextUpd >= prevUpd;
               existingByUrl.metadata = {
                 ...(existingByUrl.metadata || {}),
                 title: existingByUrl.metadata?.title || metaFound.title,
                 traffic: metaFound.traffic ?? existingByUrl.metadata?.traffic,
-                expire: metaFound.expire ?? existingByUrl.metadata?.expire,
+                expire: isNewerMeta
+                  ? metaFound.expire
+                  : (metaFound.expire ?? existingByUrl.metadata?.expire),
                 webPageUrl:
                   metaFound.webPageUrl || existingByUrl.metadata?.webPageUrl,
                 supportUrl:
                   metaFound.supportUrl || existingByUrl.metadata?.supportUrl,
                 announce:
                   metaFound.announce || existingByUrl.metadata?.announce,
-                updatedAt: Math.max(
-                  Number(existingByUrl.metadata?.updatedAt || 0),
-                  Number(metaFound.updatedAt || 0),
-                ),
+                updatedAt: Math.max(prevUpd, nextUpd),
+                updateError: isNewerMeta
+                  ? metaFound.updateError
+                  : (metaFound.updateError ??
+                    existingByUrl.metadata?.updateError),
               };
             }
             cacheBySid.set(sid, existingByUrl);
@@ -2949,16 +3521,17 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                   const trans = String(
                     ob?.transport?.type || 'tcp',
                   ).toUpperCase();
-                  const link = String(
-                    ob?.share_link ||
-                      ob?.__tachyon_link ||
-                      ob?.link ||
-                      linkByTag.get(name) ||
-                      (linkLines.length >= outbounds.length
-                        ? linkLines[idx]
-                        : '') ||
-                      '',
-                  ).trim();
+                  const candidates = [
+                    ob?.share_link,
+                    ob?.__tachyon_link,
+                    ob?.link,
+                    linkByTag.get(name),
+                    linkLines.length >= outbounds.length ? linkLines[idx] : '',
+                  ];
+                  const link =
+                    candidates
+                      .map((c) => String(c || '').trim())
+                      .find((c) => isCopyableProxyLink(c)) || '';
                   servers.push({ name, proto, trans, link });
                 });
 
@@ -3394,16 +3967,12 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
             type: 'button',
             class: 'tachyon-studio-btn tachyon-studio-btn--ghost',
             click: () => {
-              if (type === 'server') {
-                const wizBtn = containerEl.querySelector(
-                  '.tachyon-inbounds-server-header button',
-                ) as HTMLElement | null;
-                if (wizBtn) {
-                  wizBtn.click();
-                  return;
-                }
-              }
-              openConnectionWizardModal();
+              openConnectionWizardModal({
+                initialDirection: type === 'server' ? 'inbound' : 'outbound',
+                onComplete: () => {
+                  renderDeck();
+                },
+              });
             },
           },
           [
@@ -3647,6 +4216,786 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
             E('span', {}, tr('Билет переноса (QR / URI)', 'Transfer Ticket')),
           ],
         ),
+        E(
+          'button',
+          {
+            type: 'button',
+            class: 'tachyon-studio-btn tachyon-studio-btn--ghost',
+            click: async () => {
+              let pollTimer: ReturnType<typeof setInterval> | null = null;
+              const stopPolling = () => {
+                if (pollTimer !== null) {
+                  clearInterval(pollTimer);
+                  pollTimer = null;
+                }
+              };
+              const closeModal = () => {
+                stopPolling();
+                ui.hideModal();
+              };
+
+              const statusBox = E('div', {
+                style:
+                  'padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); font-size: 12px; line-height: 1.5;',
+              });
+              const inviteInput = E('input', {
+                type: 'text',
+                placeholder: tr(
+                  'tachyon://invite/... или https://panel.example.com',
+                  'tachyon://invite/... or https://panel.example.com',
+                ),
+                style:
+                  'width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box; font-family: monospace; font-size: 12px;',
+              }) as HTMLInputElement;
+              const nameInput = E('input', {
+                type: 'text',
+                placeholder: tr(
+                  'Имя роутера (необязательно)',
+                  'Router name (optional)',
+                ),
+                style:
+                  'width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box; font-size: 12px;',
+              }) as HTMLInputElement;
+
+              const pendingBox = E('div', {
+                style:
+                  'display: none; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); font-size: 12px; gap: 8px; flex-direction: column;',
+              });
+              const offlineReqBox = E('div', {
+                style:
+                  'display: none; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); font-size: 12px; gap: 8px; flex-direction: column;',
+              });
+
+              const fpInput = E('input', {
+                type: 'text',
+                placeholder: 'TP-XXXX-XXXX-XXXX-XXXX',
+                style:
+                  'width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box; font-family: monospace; font-size: 12px;',
+              }) as HTMLInputElement;
+              const pubKeyInput = E('input', {
+                type: 'text',
+                placeholder: tr(
+                  'Публичный ключ панели (base64url, если не закреплён)',
+                  'Panel public key (base64url, if not pinned)',
+                ),
+                style:
+                  'width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box; font-family: monospace; font-size: 11px;',
+              }) as HTMLInputElement;
+              const bundleTextarea = E('textarea', {
+                rows: 3,
+                placeholder: tr(
+                  'Содержимое файла .tachyon-bundle (JSON)',
+                  'Contents of .tachyon-bundle file (JSON)',
+                ),
+                style:
+                  'width: 100%; font-family: monospace; font-size: 11px; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box;',
+              }) as HTMLTextAreaElement;
+              const bundleFileInput = E('input', {
+                type: 'file',
+                accept: '.tachyon-bundle,.json,application/json',
+                style: 'font-size: 12px;',
+              }) as HTMLInputElement;
+              bundleFileInput.addEventListener('change', async () => {
+                const file = bundleFileInput.files?.[0];
+                if (!file) return;
+                try {
+                  bundleTextarea.value = await file.text();
+                } catch {
+                  showToast(
+                    tr('Не удалось прочитать файл', 'Failed to read file'),
+                    'error',
+                  );
+                }
+              });
+
+              const ackBox = E('div', {
+                style:
+                  'display: none; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); font-size: 12px; gap: 8px; flex-direction: column;',
+              });
+
+              const downloadTextFile = (filename: string, content: string) => {
+                const blob = new Blob([content], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              };
+
+              const renderPendingState = (info: {
+                user_code?: string;
+                deep_link_tg?: string;
+                panel_fp?: string;
+                request_id?: string;
+              }) => {
+                const code = String(info.user_code || '');
+                const tgUrl = String(info.deep_link_tg || '');
+                const fp = String(info.panel_fp || '');
+                if (!code) {
+                  pendingBox.style.display = 'none';
+                  return;
+                }
+                pendingBox.style.display = 'flex';
+                const children: HTMLElement[] = [
+                  E(
+                    'div',
+                    { style: 'font-weight: 600;' },
+                    tr(
+                      'Ожидание подтверждения в Telegram',
+                      'Waiting for Telegram confirmation',
+                    ),
+                  ),
+                  E(
+                    'div',
+                    {
+                      style:
+                        'font-family: monospace; font-size: 18px; font-weight: 700; letter-spacing: 2px;',
+                    },
+                    code,
+                  ),
+                ];
+                if (fp) {
+                  children.push(
+                    E(
+                      'div',
+                      { style: 'font-family: monospace; opacity: 0.85;' },
+                      `${tr('Отпечаток панели:', 'Panel fingerprint:')} ${fp}`,
+                    ),
+                  );
+                }
+                const actionsRow = E('div', {
+                  style: 'display: flex; gap: 8px; flex-wrap: wrap;',
+                });
+                if (tgUrl) {
+                  actionsRow.appendChild(
+                    E(
+                      'a',
+                      {
+                        href: tgUrl,
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                        class: 'btn cbi-button cbi-button-action',
+                      },
+                      tr('Открыть Telegram', 'Open Telegram'),
+                    ),
+                  );
+                }
+                actionsRow.appendChild(
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn cbi-button cbi-button-positive',
+                      click: () => void runPollOnce(false),
+                    },
+                    tr('Проверить подтверждение', 'Check Confirmation'),
+                  ),
+                );
+                children.push(actionsRow);
+                pendingBox.replaceChildren(...children);
+              };
+
+              const refreshStatus = async () => {
+                statusBox.textContent = tr(
+                  'Загрузка статуса привязки...',
+                  'Loading enrollment status...',
+                );
+                const res = await TachyonShellMethods.getDeviceEnrollStatus();
+                if (!res.success || !res.data) {
+                  statusBox.textContent =
+                    res.error ||
+                    tr('Не удалось получить статус', 'Failed to load status');
+                  return;
+                }
+                const d = res.data;
+                if (d.panel_fp && !fpInput.value) {
+                  fpInput.value = String(d.panel_fp);
+                }
+                if (d.panel_pub_key && !pubKeyInput.value) {
+                  pubKeyInput.value = String(d.panel_pub_key);
+                }
+                if (d.device_name && !nameInput.value) {
+                  nameInput.value = String(d.device_name);
+                }
+                if (d.enrolled) {
+                  stopPolling();
+                  pendingBox.style.display = 'none';
+                  const ver = Number(d.installed_version || 0);
+                  const mode = String(d.delivery_mode || 'https_tg_fallback');
+                  const syncTs = Number(d.last_sync_at || 0);
+                  const syncStr = syncTs
+                    ? new Date(syncTs * 1000).toLocaleString()
+                    : tr('ещё не выполнялась', 'never');
+                  statusBox.replaceChildren(
+                    E(
+                      'div',
+                      { style: 'font-weight: 600; margin-bottom: 4px;' },
+                      tr(
+                        `Устройство подключено: v${ver} (${mode})`,
+                        `Device enrolled: v${ver} (${mode})`,
+                      ),
+                    ),
+                    E(
+                      'div',
+                      { style: 'font-family: monospace; font-size: 11px;' },
+                      `device_id: ${String(d.device_id || '')} | sub_id: ${String(d.sub_id || '')}`,
+                    ),
+                    E(
+                      'div',
+                      { style: 'font-family: monospace; font-size: 11px;' },
+                      `${tr('Отпечаток:', 'Fingerprint:')} ${String(d.panel_fp || '')}`,
+                    ),
+                    E(
+                      'div',
+                      {
+                        style:
+                          'font-size: 11px; opacity: 0.8; margin-bottom: 8px;',
+                      },
+                      `${tr('Последняя синхронизация:', 'Last sync:')} ${syncStr} (${String(d.last_sync_channel || '-')})`,
+                    ),
+                    E(
+                      'div',
+                      { style: 'display: flex; gap: 8px; flex-wrap: wrap;' },
+                      [
+                        E(
+                          'button',
+                          {
+                            type: 'button',
+                            class: 'btn cbi-button cbi-button-action',
+                            click: async () => {
+                              const sRes =
+                                await TachyonShellMethods.syncDeviceEnroll();
+                              if (!sRes.success || !sRes.data) {
+                                showToast(
+                                  sRes.error ||
+                                    tr(
+                                      'Ошибка обновления профиля',
+                                      'Sync failed',
+                                    ),
+                                  'error',
+                                );
+                                return;
+                              }
+                              if (sRes.data.up_to_date) {
+                                showToast(
+                                  tr(
+                                    `Профиль актуален (v${Number(sRes.data.installed_version || ver)})`,
+                                    `Profile up to date (v${Number(sRes.data.installed_version || ver)})`,
+                                  ),
+                                );
+                              } else {
+                                showToast(
+                                  tr(
+                                    `Профиль обновлён до v${Number(sRes.data.installed_version || 0)}`,
+                                    `Profile updated to v${Number(sRes.data.installed_version || 0)}`,
+                                  ),
+                                );
+                                closeModal();
+                                window.location.reload();
+                              }
+                            },
+                          },
+                          tr('Обновить профиль', 'Sync Profile'),
+                        ),
+                        E(
+                          'button',
+                          {
+                            type: 'button',
+                            class: 'btn cbi-button cbi-button-negative',
+                            click: async () => {
+                              const uRes =
+                                await TachyonShellMethods.unlinkDeviceEnroll();
+                              if (!uRes.success) {
+                                showToast(
+                                  uRes.error ||
+                                    tr(
+                                      'Не удалось отвязать устройство',
+                                      'Unlink failed',
+                                    ),
+                                  'error',
+                                );
+                                return;
+                              }
+                              showToast(
+                                tr('Устройство отвязано', 'Device unlinked'),
+                              );
+                              await refreshStatus();
+                            },
+                          },
+                          tr('Отвязать', 'Unlink'),
+                        ),
+                      ],
+                    ),
+                  );
+                } else {
+                  statusBox.textContent = tr(
+                    'Роутер ещё не привязан к подписке. Используйте онлайн-привязку или офлайн-обмен файлами ниже.',
+                    'Router is not enrolled yet. Use online pairing or offline file exchange below.',
+                  );
+                  if (d.pending && d.pending_user_code) {
+                    renderPendingState({
+                      user_code: String(d.pending_user_code || ''),
+                      deep_link_tg: String(d.pending_deep_link_tg || ''),
+                      panel_fp: String(d.panel_fp || ''),
+                      request_id: String(d.pending_request_id || ''),
+                    });
+                  }
+                }
+              };
+
+              const runPollOnce = async (silent: boolean) => {
+                const pRes = await TachyonShellMethods.pollDeviceEnroll();
+                if (!pRes.success || !pRes.data) {
+                  if (!silent) {
+                    showToast(
+                      pRes.error ||
+                        tr('Ошибка проверки статуса', 'Poll failed'),
+                      'error',
+                    );
+                  }
+                  return;
+                }
+                if (pRes.data.enrolled) {
+                  stopPolling();
+                  showToast(
+                    tr(
+                      'Роутер успешно подключён и профиль применён',
+                      'Router enrolled and profile applied',
+                    ),
+                  );
+                  closeModal();
+                  window.location.reload();
+                } else if (!silent) {
+                  showToast(
+                    tr(
+                      `Статус: ${String(pRes.data.status || 'pending')}`,
+                      `Status: ${String(pRes.data.status || 'pending')}`,
+                    ),
+                  );
+                }
+              };
+
+              const startAutoPolling = () => {
+                stopPolling();
+                pollTimer = setInterval(() => {
+                  void runPollOnce(true);
+                }, 2500);
+              };
+
+              ui.showModal(
+                tr('Подключить через Telegram', 'Connect via Telegram'),
+                [
+                  E('div', { class: 'tachyon-studio-create' }, [
+                    statusBox,
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr(
+                          'Онлайн-привязка (ссылка приглашения или URL панели)',
+                          'Online Pairing (invite URI or panel URL)',
+                        ),
+                      ),
+                      inviteInput,
+                    ]),
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr('Имя устройства', 'Device Name'),
+                      ),
+                      nameInput,
+                    ]),
+                    E(
+                      'div',
+                      { style: 'display: flex; gap: 8px; flex-wrap: wrap;' },
+                      [
+                        E(
+                          'button',
+                          {
+                            type: 'button',
+                            class: 'btn cbi-button cbi-button-positive',
+                            click: async () => {
+                              const raw = inviteInput.value.trim();
+                              if (!raw) {
+                                showToast(
+                                  tr(
+                                    'Введите ссылку приглашения или URL панели',
+                                    'Enter invite URI or panel URL',
+                                  ),
+                                  'error',
+                                );
+                                return;
+                              }
+                              const payload = raw.startsWith('tachyon://')
+                                ? {
+                                    invite_uri: raw,
+                                    device_name:
+                                      nameInput.value.trim() || undefined,
+                                  }
+                                : {
+                                    panel_url: raw,
+                                    device_name:
+                                      nameInput.value.trim() || undefined,
+                                  };
+                              const stRes =
+                                await TachyonShellMethods.startDeviceEnroll(
+                                  payload,
+                                );
+                              if (!stRes.success || !stRes.data) {
+                                showToast(
+                                  stRes.error ||
+                                    tr(
+                                      'Не удалось начать привязку',
+                                      'Failed to start pairing',
+                                    ),
+                                  'error',
+                                );
+                                return;
+                              }
+                              if (stRes.data.panel_fp) {
+                                fpInput.value = String(stRes.data.panel_fp);
+                              }
+                              if (stRes.data.panel_pub_key) {
+                                pubKeyInput.value = String(
+                                  stRes.data.panel_pub_key,
+                                );
+                              }
+                              renderPendingState({
+                                user_code: String(stRes.data.user_code || ''),
+                                deep_link_tg: String(
+                                  stRes.data.deep_link_tg || '',
+                                ),
+                                panel_fp: String(stRes.data.panel_fp || ''),
+                                request_id: String(stRes.data.request_id || ''),
+                              });
+                              startAutoPolling();
+                            },
+                          },
+                          tr('Начать привязку', 'Start Pairing'),
+                        ),
+                        E(
+                          'button',
+                          {
+                            type: 'button',
+                            class: 'btn cbi-button cbi-button-action',
+                            click: async () => {
+                              const raw = inviteInput.value.trim();
+                              const offRes =
+                                await TachyonShellMethods.createOfflineEnrollRequest(
+                                  {
+                                    device_name:
+                                      nameInput.value.trim() || undefined,
+                                    invite_uri: raw.startsWith('tachyon://')
+                                      ? raw
+                                      : undefined,
+                                  },
+                                );
+                              if (!offRes.success || !offRes.data) {
+                                showToast(
+                                  offRes.error ||
+                                    tr(
+                                      'Не удалось создать офлайн-запрос',
+                                      'Failed to create offline request',
+                                    ),
+                                  'error',
+                                );
+                                return;
+                              }
+                              const reqUri = String(
+                                offRes.data.request_uri || '',
+                              );
+                              const reqJson = String(
+                                offRes.data.request_json || '',
+                              );
+                              const reqCode = String(
+                                offRes.data.user_code || '',
+                              );
+                              offlineReqBox.style.display = 'flex';
+                              const qrHolder = E('div', {
+                                style:
+                                  'display: flex; justify-content: center; padding: 6px 0;',
+                              });
+                              try {
+                                qrHolder.replaceChildren(
+                                  E('img', {
+                                    src: qrSvgDataUri(reqUri),
+                                    alt: 'QR',
+                                    width: 196,
+                                    height: 196,
+                                    style:
+                                      'background: #ffffff; padding: 8px; border-radius: 8px;',
+                                  }),
+                                );
+                              } catch {
+                                qrHolder.textContent = tr(
+                                  'QR недоступен: используйте текстовый URI ниже.',
+                                  'QR unavailable: use text URI below.',
+                                );
+                              }
+                              const reqUriBox = E('textarea', {
+                                readOnly: true,
+                                rows: 3,
+                                style:
+                                  'width: 100%; font-family: monospace; font-size: 11px; padding: 6px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box;',
+                              }) as HTMLTextAreaElement;
+                              reqUriBox.value = reqUri;
+                              offlineReqBox.replaceChildren(
+                                E(
+                                  'div',
+                                  { style: 'font-weight: 600;' },
+                                  `${tr('Офлайн-запрос создан. Код:', 'Offline request created. Code:')} ${reqCode}`,
+                                ),
+                                qrHolder,
+                                reqUriBox,
+                                E(
+                                  'div',
+                                  {
+                                    style:
+                                      'display: flex; gap: 8px; flex-wrap: wrap;',
+                                  },
+                                  [
+                                    E(
+                                      'button',
+                                      {
+                                        type: 'button',
+                                        class:
+                                          'btn cbi-button cbi-button-action',
+                                        click: () => {
+                                          void navigator.clipboard?.writeText(
+                                            reqUri,
+                                          );
+                                          showToast(
+                                            tr(
+                                              'URI запроса скопирован',
+                                              'Request URI copied',
+                                            ),
+                                          );
+                                        },
+                                      },
+                                      tr('Копировать URI', 'Copy URI'),
+                                    ),
+                                    E(
+                                      'button',
+                                      {
+                                        type: 'button',
+                                        class: 'btn cbi-button',
+                                        click: () => {
+                                          downloadTextFile(
+                                            'router-enroll.tachyon-req',
+                                            reqJson,
+                                          );
+                                        },
+                                      },
+                                      tr(
+                                        'Скачать .tachyon-req',
+                                        'Download .tachyon-req',
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          },
+                          tr('Создать офлайн-запрос', 'Create Offline Request'),
+                        ),
+                      ],
+                    ),
+                    pendingBox,
+                    offlineReqBox,
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr(
+                          'Офлайн-импорт файла .tachyon-bundle с телефона',
+                          'Offline Import of .tachyon-bundle File',
+                        ),
+                      ),
+                      bundleFileInput,
+                      bundleTextarea,
+                    ]),
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr(
+                          'Ожидаемый отпечаток панели (TP-XXXX-...)',
+                          'Expected Panel Fingerprint (TP-XXXX-...)',
+                        ),
+                      ),
+                      fpInput,
+                    ]),
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr(
+                          'Публичный ключ панели (если не закреплён заранее)',
+                          'Trusted Panel Public Key (if not pinned)',
+                        ),
+                      ),
+                      pubKeyInput,
+                    ]),
+                    ackBox,
+                    E('div', { class: 'tachyon-studio-create__footer' }, [
+                      E(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'btn cbi-button cbi-button-positive',
+                          click: async () => {
+                            const rawBundle = bundleTextarea.value.trim();
+                            const fp = fpInput.value.trim();
+                            if (!rawBundle) {
+                              showToast(
+                                tr(
+                                  'Выберите файл .tachyon-bundle или вставьте JSON',
+                                  'Select .tachyon-bundle file or paste JSON',
+                                ),
+                                'error',
+                              );
+                              return;
+                            }
+                            if (!fp) {
+                              showToast(
+                                tr(
+                                  'Укажите ожидаемый отпечаток панели',
+                                  'Enter expected panel fingerprint',
+                                ),
+                                'error',
+                              );
+                              return;
+                            }
+                            const impRes =
+                              await TachyonShellMethods.importDeviceEnrollBundle(
+                                {
+                                  bundle: rawBundle,
+                                  expected_panel_fp: fp,
+                                  trusted_panel_pub_key:
+                                    pubKeyInput.value.trim() || undefined,
+                                },
+                              );
+                            if (!impRes.success || !impRes.data) {
+                              showToast(
+                                impRes.error ||
+                                  tr(
+                                    'Ошибка импорта пакета',
+                                    'Bundle import failed',
+                                  ),
+                                'error',
+                              );
+                              return;
+                            }
+                            const ackUri = String(impRes.data.ack_uri || '');
+                            const ackJson = String(impRes.data.ack_json || '');
+                            ackBox.style.display = 'flex';
+                            const ackArea = E('textarea', {
+                              readOnly: true,
+                              rows: 3,
+                              style:
+                                'width: 100%; font-family: monospace; font-size: 11px; padding: 6px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box;',
+                            }) as HTMLTextAreaElement;
+                            ackArea.value = ackUri;
+                            ackBox.replaceChildren(
+                              E(
+                                'div',
+                                { style: 'font-weight: 600;' },
+                                tr(
+                                  `Профиль v${Number(impRes.data.installed_version || 1)} применён. Подтверждение (receipt) для бота:`,
+                                  `Profile v${Number(impRes.data.installed_version || 1)} applied. Signed receipt for bot:`,
+                                ),
+                              ),
+                              ackArea,
+                              E(
+                                'div',
+                                {
+                                  style:
+                                    'display: flex; gap: 8px; flex-wrap: wrap;',
+                                },
+                                [
+                                  E(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      class: 'btn cbi-button cbi-button-action',
+                                      click: () => {
+                                        void navigator.clipboard?.writeText(
+                                          ackUri,
+                                        );
+                                        showToast(
+                                          tr(
+                                            'Квитанция tachyon://ack скопирована',
+                                            'Receipt URI copied',
+                                          ),
+                                        );
+                                      },
+                                    },
+                                    tr(
+                                      'Копировать tachyon://ack',
+                                      'Copy tachyon://ack',
+                                    ),
+                                  ),
+                                  E(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      class: 'btn cbi-button',
+                                      click: () => {
+                                        downloadTextFile(
+                                          'router-ack.tachyon-ack',
+                                          ackJson,
+                                        );
+                                      },
+                                    },
+                                    tr(
+                                      'Скачать .tachyon-ack',
+                                      'Download .tachyon-ack',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                            showToast(
+                              tr(
+                                'Пакет применён. Отправьте квитанцию в Telegram-бот.',
+                                'Bundle applied. Send receipt to Telegram bot.',
+                              ),
+                            );
+                            await refreshStatus();
+                          },
+                        },
+                        tr('Импортировать пакет', 'Import Bundle'),
+                      ),
+                      E(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'btn cbi-button',
+                          click: closeModal,
+                        },
+                        tr('Закрыть', 'Close'),
+                      ),
+                    ]),
+                  ]),
+                ],
+              );
+
+              await refreshStatus();
+            },
+          },
+          [
+            renderLinkIcon(14),
+            E(
+              'span',
+              {},
+              tr('Подключить через Telegram', 'Connect via Telegram'),
+            ),
+          ],
+        ),
       );
     }
 
@@ -3765,7 +5114,6 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
               'naive',
               'mieru',
               'snell',
-              'sudoku',
               'masque',
               'shadowtls',
               'trusttunnel',
@@ -4173,22 +5521,50 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
       const builtInVector = tel.faviconDomain
         ? renderServiceVectorSvg(tel.faviconDomain, 20)
         : null;
+      const createFaviconElement = (domain: string): Element => {
+        const urls = buildFaviconCandidateUrls(domain);
+        const toSafeFaviconUrl = (rawUrl: string): string | null => {
+          try {
+            const parsed = new URL(rawUrl);
+            return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+              ? parsed.href
+              : null;
+          } catch {
+            return null;
+          }
+        };
+        const initialSrc = urls.length ? toSafeFaviconUrl(urls[0]) : null;
+        if (!initialSrc) return renderSectionFallbackIcon();
+        let urlIndex = 0;
+        const imgEl = E('img', {
+          src: initialSrc,
+          alt: '',
+          loading: 'lazy',
+          referrerPolicy: 'no-referrer',
+          class: 'tachyon-studio-card__favicon',
+        } as any) as HTMLImageElement;
+        const tryNextUrl = () => {
+          urlIndex += 1;
+          const nextSrc =
+            urlIndex < urls.length ? toSafeFaviconUrl(urls[urlIndex]) : null;
+          if (nextSrc) {
+            imgEl.setAttribute('src', nextSrc);
+          } else if (imgEl.parentElement) {
+            imgEl.parentElement.replaceChildren(renderSectionFallbackIcon());
+          }
+        };
+        imgEl.addEventListener('error', tryNextUrl);
+        imgEl.addEventListener('load', () => {
+          if (imgEl.naturalWidth <= 1 || imgEl.naturalHeight <= 1) {
+            tryNextUrl();
+          }
+        });
+        return imgEl;
+      };
       const iconContent = builtInVector
         ? builtInVector
         : tel.faviconDomain
-          ? E('img', {
-              src: `https://icons.duckduckgo.com/ip3/${encodeURIComponent(tel.faviconDomain)}.ico`,
-              alt: '',
-              class: 'tachyon-studio-card__favicon',
-              error: (ev: Event) => {
-                const img = ev.currentTarget as HTMLElement;
-                if (img && img.parentElement) {
-                  img.parentElement.replaceChildren(
-                    renderSectionFallbackIcon(),
-                  );
-                }
-              },
-            })
+          ? createFaviconElement(tel.faviconDomain)
           : renderSectionFallbackIcon();
 
       const customPrefix = renderSectionCustomPrefixBadge({
@@ -4205,6 +5581,38 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
           tel.actionLabel,
         ),
       ];
+      const proxyMode = String(
+        typeof uci !== 'undefined' && uci && typeof uci.get === 'function'
+          ? (uci.get(UCI_PACKAGE, 'settings', 'proxy_mode') ?? '')
+          : '',
+      ).trim();
+      const sourcePoliciesRaw =
+        typeof uci !== 'undefined' && uci && typeof uci.get === 'function'
+          ? uci.get(UCI_PACKAGE, sid, 'source_policies')
+          : undefined;
+      const hasSourcePolicies = Array.isArray(sourcePoliciesRaw)
+        ? sourcePoliciesRaw.some((v) => String(v ?? '').trim().length > 0)
+        : typeof sourcePoliciesRaw === 'string' &&
+          sourcePoliciesRaw.trim().length > 0;
+      if (
+        hasSourcePolicies &&
+        proxyMode &&
+        proxyMode.toLowerCase() !== 'tproxy'
+      ) {
+        badgeEls.unshift(
+          E(
+            'span',
+            {
+              class: 'tachyon-studio-badge tachyon-studio-badge--warning',
+              title: tr(
+                'Для политик Keenetic требуется proxy_mode=tproxy (сейчас: %s). Фильтрация устройств отключена.',
+                'Keenetic policies require proxy_mode=tproxy (current: %s). Device filtering is disabled.',
+              ).replace('%s', proxyMode || '—'),
+            },
+            [renderAlertTriangleIcon(11), E('span', {}, ' TProxy')],
+          ),
+        );
+      }
       tel.protocols.forEach((p) => {
         badgeEls.push(
           E(
@@ -4653,6 +6061,11 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                   announce: si.announce
                     ? decodeSubHeaderValue(String(si.announce))
                     : undefined,
+                  updatedAt: Number(si.updatedAt || 0) || undefined,
+                  updateError:
+                    String(
+                      si.updateError || si.lastError || si.last_error || '',
+                    ).trim() || undefined,
                 };
               }
             }
@@ -5113,8 +6526,7 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
               const n = String(ob?.displayName || ob?.name || '').trim();
               if (
                 (n === srvName || n.endsWith(` ${srvName}`)) &&
-                ob?.link &&
-                String(ob.link).includes('://')
+                isCopyableProxyLink(ob?.link)
               ) {
                 return String(ob.link);
               }
@@ -5163,7 +6575,10 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
 
           tbody.replaceChildren(
             ...sorted.map((srv) => {
-              const resolvedLink = srv.link || lookupLiveLinkByName(srv.name);
+              const rawCandidate = srv.link || lookupLiveLinkByName(srv.name);
+              const resolvedLink = isCopyableProxyLink(rawCandidate)
+                ? rawCandidate
+                : '';
               const displaySrvName = ensureOutboundDisplayFlag({
                 displayName: srv.name,
               });
@@ -5311,18 +6726,21 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                 : formatBytes(md.traffic.used);
             infoParts.push(`${tr('Трафик', 'Traffic')}: ${q}`);
           }
-          if (md.expire && Number(md.expire) > 0) {
-            try {
-              const expDate = new Date(
-                Number(md.expire) * 1000,
-              ).toLocaleDateString();
-              infoParts.push(`${tr('Истекает', 'Expires')}: ${expDate}`);
-            } catch (_e) {
-              // ignore invalid date
-            }
-          }
+          const isRuUi = tr('ru', 'en') === 'ru';
+          const expiryState = formatSubscriptionExpiryState({
+            expire: md.expire,
+            updatedAt: effectiveMtime > 0 ? effectiveMtime : undefined,
+            updateError:
+              (md as any).updateError ||
+              (md as any).lastError ||
+              (md as any).last_error,
+            isRu: isRuUi,
+          });
+          infoParts.push(`${expiryState.label}: ${expiryState.value}`);
           if (effectiveMtime > 0) {
-            const updText = formatUpdatedTime(effectiveMtime);
+            const updText =
+              formatLocalDateTimeWithTz(effectiveMtime) ||
+              formatUpdatedTime(effectiveMtime);
             if (updText) {
               infoParts.push(`${tr('Обновлено', 'Updated')}: ${updText}`);
             }
@@ -6430,20 +7848,32 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
     if (type === 'server') {
       const name = raw.name || raw.label || sid;
       const proto = String(raw.protocol || 'vless').toLowerCase();
+      let parsedJsonInbound: any = null;
+      if (proto === 'json_inbound' && typeof raw.inbound_json === 'string') {
+        try {
+          parsedJsonInbound = JSON.parse(raw.inbound_json);
+        } catch {
+          parsedJsonInbound = null;
+        }
+      }
       const port =
-        raw.listen_port ||
-        raw.port ||
-        (proto === 'mieru'
-          ? '2012-2022'
-          : proto === 'awg'
-            ? '51820'
-            : proto === 'hysteria2' || proto === 'tuic'
-              ? '8443'
-              : '443');
+        proto === 'json_inbound' && parsedJsonInbound?.listen_port
+          ? String(parsedJsonInbound.listen_port)
+          : raw.listen_port ||
+            raw.port ||
+            (proto === 'mieru'
+              ? '2012-2022'
+              : proto === 'awg'
+                ? '51820'
+                : proto === 'hysteria2' || proto === 'tuic'
+                  ? '8443'
+                  : '443');
       const transport = String(
-        proto === 'mieru'
-          ? raw.mieru_transport || 'TCP'
-          : raw.transport ||
+        proto === 'json_inbound' && parsedJsonInbound?.type
+          ? `JSON:${parsedJsonInbound.type}`
+          : proto === 'mieru'
+            ? raw.mieru_transport || 'TCP'
+            : raw.transport ||
               (proto === 'hysteria2' || proto === 'tuic' || proto === 'masque'
                 ? 'QUIC'
                 : proto === 'awg'
@@ -6451,14 +7881,18 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                   : 'TCP'),
       ).toUpperCase();
       const security = String(
-        raw.security ||
-          (proto === 'vless'
-            ? 'REALITY'
-            : proto === 'awg'
-              ? 'AWG 2.0'
-              : proto === 'mieru'
-                ? 'AEAD'
-                : 'TLS'),
+        proto === 'json_inbound'
+          ? parsedJsonInbound?.tls?.enabled
+            ? 'TLS'
+            : 'NONE'
+          : raw.security ||
+              (proto === 'vless'
+                ? 'REALITY'
+                : proto === 'awg'
+                  ? 'AWG 2.0'
+                  : proto === 'mieru'
+                    ? 'AEAD'
+                    : 'TLS'),
       ).toUpperCase();
 
       let routingMode = String(raw.routing_mode || 'rules').toLowerCase();
@@ -6498,6 +7932,26 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
         }
         const backingBtn = containerEl.querySelector(
           `#cbi-${UCI_PACKAGE}-${sid} .fkp-server-icon-button, tr[data-sid="${sid}"] .fkp-server-icon-button, tr[data-sid="${sid}"] .cbi-button-action`,
+        ) as HTMLElement | null;
+        if (backingBtn) {
+          backingBtn.click();
+        } else {
+          openEditModal();
+        }
+      };
+
+      const isMultiUserServer =
+        hasEditionFeature('server_inbounds') &&
+        STUDIO_MULTI_USER_SERVER_PROTOCOLS.has(proto);
+      const isWgServerProto = proto === 'awg' || proto === 'wireguard';
+      const triggerServerClientsModal = (ev: MouseEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (openServerClientsModalForSection(sid)) {
+          return;
+        }
+        const backingBtn = containerEl.querySelector(
+          `#cbi-${UCI_PACKAGE}-${sid} .fkp-server-clients-button, tr[data-sid="${sid}"] .fkp-server-clients-button`,
         ) as HTMLElement | null;
         if (backingBtn) {
           backingBtn.click();
@@ -6586,6 +8040,37 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                 E('span', {}, tr('QR / Подключение', 'QR / Client Link')),
               ],
             ),
+            ...(isMultiUserServer
+              ? [
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'tachyon-studio-action-btn',
+                      title: isWgServerProto
+                        ? tr(
+                            'Управление пирами и конфигурациями клиентов',
+                            'Manage peers & client configs',
+                          )
+                        : tr(
+                            'Управление пользователями сервера',
+                            'Manage server users',
+                          ),
+                      click: triggerServerClientsModal,
+                    },
+                    [
+                      renderUsersIcon(13),
+                      E(
+                        'span',
+                        {},
+                        isWgServerProto
+                          ? tr('Пиры', 'Peers')
+                          : tr('Пользователи', 'Users'),
+                      ),
+                    ],
+                  ),
+                ]
+              : []),
             E(
               'button',
               {

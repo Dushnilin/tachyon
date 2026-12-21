@@ -1,7 +1,7 @@
 //! `tachyon-core` process lifecycle manager, Clash API & `/tachyon/*` client,
 //! Autonomous Watchdog + Reconciler loop, subscription fetcher, and parallel RTT prober.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -314,6 +314,13 @@ fn telemetry_poll_interval_with(period: Duration) -> tokio::time::Interval {
     interval
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SubscriptionRefreshStats {
+    pub updated_sources: usize,
+    pub accepted: usize,
+    pub skipped: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectionsSample {
     Stopped,
@@ -332,6 +339,7 @@ enum ConnectionsSample {
 }
 
 pub struct CoreManager {
+    self_weak: std::sync::Weak<Self>,
     pub state: Arc<AppState>,
     proc: Mutex<Option<(Child, Instant)>>,
     pub(crate) reload_lock: Mutex<()>,
@@ -339,12 +347,19 @@ pub struct CoreManager {
     sub_last_attempt: Mutex<HashMap<String, i64>>,
     prev_totals: Mutex<Option<TrafficSampleBaseline>>,
     last_net_stack_fingerprint: Mutex<Option<String>>,
+    last_synced_network_id: Mutex<Option<String>>,
     intentional_stop: AtomicBool,
+    shutting_down: AtomicBool,
     auto_rollback_in_flight: AtomicBool,
+    desync_tick_in_flight: AtomicBool,
+    desync_confirm_in_flight: AtomicBool,
+    desync_eval_lock: Mutex<()>,
     last_ipv6_resync_ts: PortableAtomicU64,
     boot_recovery_attempts: AtomicU32,
     last_boot_recovery_ts: PortableAtomicU64,
     pub watchdog: Mutex<crate::watchdog::WatchdogState>,
+    #[cfg(feature = "monitoring-full")]
+    pub(crate) selector_op_lock: Mutex<()>,
     #[cfg(feature = "switch-history")]
     switch_history: std::sync::OnceLock<Arc<SwitchRecorder>>,
     log_writer: std::sync::Mutex<Option<(PathBuf, Arc<std::sync::Mutex<CoreLogRotatingWriter>>)>>,
@@ -401,6 +416,32 @@ pub(crate) fn clash_request_read_timeout(method: &str, path: &str, body: Option<
         } else {
             Duration::from_millis(query_ms.saturating_add(6000).clamp(5000, 35_000))
         }
+    } else if method == "POST"
+        && (path == "/tachyon/route-check"
+            || path.starts_with("/tachyon/route-check/")
+            || path.starts_with("/tachyon/route-check?"))
+    {
+        // Match tachyon-core clash_api.rs: TCP probes default to enabled with a
+        // 5000ms budget clamped to 200..=15000ms.
+        let parsed = body.and_then(|b| serde_json::from_str::<Value>(b).ok());
+        let probe_ms = parsed
+            .as_ref()
+            .filter(|v| {
+                let is_udp = v
+                    .get("network")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case("udp"));
+                let want_probe = v.get("probe").and_then(Value::as_bool).unwrap_or(!is_udp);
+                want_probe && !is_udp
+            })
+            .map(|v| {
+                v.get("timeout")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5_000)
+                    .clamp(200, 15_000)
+            })
+            .unwrap_or(0);
+        Duration::from_millis(probe_ms.saturating_add(2000).min(30_000))
     } else if path.starts_with("/tachyon/address-check") {
         let timeout_ms = body
             .and_then(|b| serde_json::from_str::<Value>(b).ok())
@@ -412,8 +453,30 @@ pub(crate) fn clash_request_read_timeout(method: &str, path: &str, body: Option<
                 .max(30_000)
                 .clamp(15_000, 60_000),
         )
-    } else if method == "PUT" && path.starts_with("/configs") {
+    } else if path.starts_with("/tachyon/reload-plan")
+        || path.starts_with("/tachyon/v1/reload-plan")
+        || (method == "PUT" && path.starts_with("/configs"))
+    {
         Duration::from_secs(20)
+    } else if path.starts_with("/tailscale/") && path.contains("/ping") {
+        let query_ms = path
+            .split_once('?')
+            .and_then(|(_, q)| {
+                q.split('&').find_map(|kv| {
+                    let (k, v) = kv.split_once('=')?;
+                    if k == "timeout" {
+                        v.parse::<u64>().ok()
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or(5000);
+        Duration::from_millis(query_ms.saturating_add(4000).clamp(5000, 30_000))
+    } else if path.starts_with("/tachyon/desync/probe") {
+        Duration::from_secs(10)
+    } else if path.starts_with("/tachyon/desync/diagnose") {
+        Duration::from_secs(15)
     } else {
         Duration::from_secs(2)
     }
@@ -426,6 +489,12 @@ impl CoreManager {
 
     pub fn clash_cred_epoch() -> u64 {
         CLASH_CRED_EPOCH.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_clash_cred_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
     }
 
     #[cfg(feature = "smart-detect")]
@@ -441,7 +510,8 @@ impl CoreManager {
     }
 
     pub fn new(state: Arc<AppState>) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|weak| Self {
+            self_weak: weak.clone(),
             state,
             proc: Mutex::new(None),
             reload_lock: Mutex::new(()),
@@ -449,12 +519,19 @@ impl CoreManager {
             sub_last_attempt: Mutex::new(HashMap::new()),
             prev_totals: Mutex::new(None),
             last_net_stack_fingerprint: Mutex::new(None),
+            last_synced_network_id: Mutex::new(None),
             intentional_stop: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
             auto_rollback_in_flight: AtomicBool::new(false),
+            desync_tick_in_flight: AtomicBool::new(false),
+            desync_confirm_in_flight: AtomicBool::new(false),
+            desync_eval_lock: Mutex::new(()),
             last_ipv6_resync_ts: PortableAtomicU64::new(0),
             boot_recovery_attempts: AtomicU32::new(0),
             last_boot_recovery_ts: PortableAtomicU64::new(0),
             watchdog: Mutex::new(crate::watchdog::WatchdogState::default()),
+            #[cfg(feature = "monitoring-full")]
+            selector_op_lock: Mutex::new(()),
             #[cfg(feature = "switch-history")]
             switch_history: std::sync::OnceLock::new(),
             log_writer: std::sync::Mutex::new(None),
@@ -523,9 +600,17 @@ impl CoreManager {
         false
     }
 
+    pub fn mark_shutting_down(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
     pub async fn is_watchdog_effectively_running(&self) -> bool {
         let enabled = { self.state.data.read().await.settings.enable_watchdog };
-        enabled && !self.is_manually_stopped()
+        enabled && !self.is_shutting_down() && !self.is_manually_stopped()
     }
 
     pub(crate) fn rotate_core_log_on_start(log_dir: &Path) -> PathBuf {
@@ -1236,6 +1321,7 @@ impl CoreManager {
     /// Replace unreadable or malformed `custom-local-*` rule-sets with empty stubs and record errors
     /// instead of aborting `tachyon-core` startup.
     pub fn sanitize_broken_custom_local_rulesets(
+        store_snapshot: &crate::store::RouterStoreData,
         candidate_cfg: &mut Value,
         quarantined: &mut BTreeMap<String, String>,
     ) -> usize {
@@ -1280,7 +1366,9 @@ impl CoreManager {
                 let Some(out_tag) = rule.get("outbound").and_then(Value::as_str) else {
                     continue;
                 };
-                let Some(sec_id) = Self::extract_section_id_from_tag(out_tag) else {
+                let Some(sec_id) =
+                    Self::extract_section_id_from_tag_with_store(out_tag, store_snapshot)
+                else {
                     continue;
                 };
                 if let Some(rs_arr) = rule.get("rule_set").and_then(Value::as_array) {
@@ -1342,17 +1430,86 @@ impl CoreManager {
         settings: &crate::store::GlobalSettings,
     ) -> PathBuf {
         let p = crate::platform::paths();
+        let configured = settings.core_config_path.trim();
+        let default_legacy_path = p.core_config_dir.join("config.json");
+        let is_default_legacy = configured.is_empty()
+            || configured == "/etc/tachyon-core/config.json"
+            || configured == "/etc/tachyon/tachyon.yaml"
+            || Path::new(configured) == default_legacy_path
+            || Path::new(configured) == state.path;
+        if crate::store::is_yaml_store_path(&state.path) && is_default_legacy {
+            // Single-file contract: core runs directly off the unified `tachyon.yaml`.
+            return state.path.clone();
+        }
         let state_dir = state.path.parent().unwrap_or_else(|| Path::new("data"));
         let is_tmp_staging = state_dir.to_string_lossy().starts_with("/tmp/tachyon-rs")
             && (p.init_script.exists() || Path::new("/etc/init.d/tachyon").exists());
         if is_tmp_staging {
             return state_dir.join("tachyon-core-config.json");
         }
-        let configured = settings.core_config_path.trim();
         if configured.is_empty() {
-            p.core_config_dir.join("config.json")
+            default_legacy_path
         } else {
             PathBuf::from(configured)
+        }
+    }
+
+    pub fn candidate_runtime_core_config_paths(configured: &str) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::with_capacity(4);
+        let push_unique = |list: &mut Vec<PathBuf>, p: PathBuf| {
+            if !p.as_os_str().is_empty() && !list.contains(&p) {
+                list.push(p);
+            }
+        };
+        push_unique(
+            &mut out,
+            crate::platform::paths().data_dir.join("tachyon.yaml"),
+        );
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() {
+            push_unique(&mut out, PathBuf::from(trimmed));
+        }
+        push_unique(
+            &mut out,
+            crate::platform::paths().core_config_dir.join("config.json"),
+        );
+        push_unique(&mut out, PathBuf::from("/etc/tachyon-core/config.json"));
+        out
+    }
+
+    pub(crate) fn write_core_runtime_config_if_changed(
+        path: &Path,
+        ir_cfg: &Value,
+    ) -> anyhow::Result<bool> {
+        if crate::store::is_yaml_store_path(path) {
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(ir_cfg);
+            let dp_map = v1.as_object().cloned().unwrap_or_default();
+            let yaml = if let Ok(existing) = std::fs::read_to_string(path)
+                && !existing.trim().is_empty()
+                && let Ok(parsed_existing) = crate::yaml_codec::parse_yaml(&existing)
+                && parsed_existing
+                    .as_object()
+                    .is_some_and(|m| m.keys().any(|k| crate::yaml_codec::is_control_plane_key(k)))
+            {
+                let removals: Vec<&str> = crate::yaml_codec::DATA_PLANE_TOP_KEYS
+                    .iter()
+                    .copied()
+                    .filter(|k| !dp_map.contains_key(*k))
+                    .collect();
+                crate::yaml_codec::patch_yaml_sections(&existing, &dp_map, &removals)
+                    .unwrap_or_else(|_| crate::yaml_codec::to_yaml_string(&v1))
+            } else {
+                crate::yaml_codec::to_yaml_string(&v1)
+            };
+            let written =
+                crypto_gen::write_bytes_with_mode_if_changed(path, yaml.as_bytes(), 0o600)?;
+            #[cfg(unix)]
+            if written {
+                crate::platform::sync_parent_dir(path);
+            }
+            Ok(written)
+        } else {
+            crypto_gen::write_json_if_changed(path, ir_cfg)
         }
     }
 
@@ -1364,13 +1521,31 @@ impl CoreManager {
         let Ok(raw) = std::fs::read_to_string(cfg_path) else {
             return true;
         };
-        let Ok(runtime) = serde_json::from_str::<Value>(&raw) else {
-            return true;
+        let runtime: Value = if raw.trim_start().starts_with('{') {
+            let Ok(v) = serde_json::from_str(&raw) else {
+                return true;
+            };
+            v
+        } else {
+            let Ok(v) = crate::yaml_codec::parse_yaml(&raw) else {
+                return true;
+            };
+            v
         };
+        let want_fakeip6 = ipv6_state.is_active() && store_snapshot.settings.fakeip_enabled;
+        if let Some(fakeip) = runtime.pointer("/dns/fakeip")
+            && fakeip.is_object()
+        {
+            let has_fakeip6 = fakeip
+                .get("cidr6")
+                .or_else(|| fakeip.get("inet6_range"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            return has_fakeip6 == want_fakeip6;
+        }
         let Some(dns_servers) = runtime.pointer("/dns/servers").and_then(Value::as_array) else {
             return true;
         };
-        let want_fakeip6 = ipv6_state.is_active() && store_snapshot.settings.fakeip_enabled;
         for srv in dns_servers {
             if srv.get("type").and_then(Value::as_str) == Some("fakeip") {
                 let has_fakeip6 = srv
@@ -1451,6 +1626,36 @@ impl CoreManager {
         }
     }
 
+    fn extract_section_id_from_tag_with_store(
+        tag: &str,
+        store: &crate::store::RouterStoreData,
+    ) -> Option<String> {
+        let t = tag.trim();
+        for prefix in ["sec-", "bal-", "urltest-", "pri-", "sel-", "desync-"] {
+            if let Some(rest) = t.strip_prefix(prefix) {
+                let trimmed = rest
+                    .strip_suffix("-out")
+                    .or_else(|| rest.strip_suffix("-mix"))
+                    .unwrap_or(rest);
+                if let Some(best) = store
+                    .sections
+                    .iter()
+                    .filter(|s| {
+                        !s.id.is_empty()
+                            && (trimmed == s.id
+                                || trimmed
+                                    .strip_prefix(s.id.as_str())
+                                    .is_some_and(|tail| tail.starts_with('-')))
+                    })
+                    .max_by_key(|s| s.id.len())
+                {
+                    return Some(best.id.clone());
+                }
+            }
+        }
+        Self::extract_section_id_from_tag(t)
+    }
+
     fn extract_section_id_from_tag(tag: &str) -> Option<String> {
         let t = tag.trim();
         if let Some(rest) = t.strip_prefix("sec-") {
@@ -1480,8 +1685,46 @@ impl CoreManager {
         let pattern = format!("{key}[");
         let idx = reason.find(&pattern)?;
         let rest = &reason[idx + pattern.len()..];
-        let end = rest.find(']')?;
-        rest[..end].trim().parse::<usize>().ok()
+        let trimmed = rest.trim_start();
+        let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            return None;
+        }
+        let after = trimmed.get(digits.len()..)?.trim_start();
+        if after.starts_with(']') || after.starts_with(':') {
+            digits.parse::<usize>().ok()
+        } else {
+            None
+        }
+    }
+
+    fn rule_obj_has_matcher_besides(
+        obj: &serde_json::Map<String, Value>,
+        removed_key: &str,
+    ) -> bool {
+        obj.keys().any(|k| {
+            k != removed_key
+                && !matches!(
+                    k.as_str(),
+                    "action"
+                        | "inbound"
+                        | "auth_user"
+                        | "outbound"
+                        | "server"
+                        | "to"
+                        | "type"
+                        | "mode"
+                        | "invert"
+                        | "reject_unresolved_direct"
+                        | "override_address"
+                        | "override_port"
+                        | "udp_timeout"
+                        | "rewrite_ttl"
+                        | "disable_cache"
+                        | "strategy"
+                        | "rcode"
+                )
+        })
     }
 
     fn extract_unknown_field_name(norm: &str) -> Option<String> {
@@ -1503,6 +1746,47 @@ impl CoreManager {
     fn strip_optional_unknown_fields(cfg_val: &mut Value, reason: &str) -> bool {
         let norm = Self::normalize_unknown_field_reason(reason);
         let mut changed = false;
+        if norm.to_ascii_lowercase().contains("not implemented yet")
+            && norm.contains("dns.servers")
+            && let Some(idx) = Self::extract_bracket_index(&norm, "servers")
+        {
+            let removed_tag = cfg_val
+                .pointer_mut("/dns/servers")
+                .and_then(Value::as_array_mut)
+                .and_then(|arr| {
+                    if idx < arr.len() {
+                        let tag = arr[idx]
+                            .get("tag")
+                            .or_else(|| arr[idx].get("id"))
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string);
+                        arr.remove(idx);
+                        tag
+                    } else {
+                        None
+                    }
+                });
+            if let Some(tag) = removed_tag {
+                if let Some(srvs) = cfg_val
+                    .pointer_mut("/dns/servers")
+                    .and_then(Value::as_array_mut)
+                {
+                    for srv in srvs {
+                        if let Some(members) = srv.get_mut("servers").and_then(Value::as_array_mut)
+                        {
+                            members.retain(|m| m.as_str() != Some(tag.as_str()));
+                        }
+                    }
+                }
+                if let Some(rules) = cfg_val
+                    .pointer_mut("/dns/rules")
+                    .and_then(Value::as_array_mut)
+                {
+                    rules.retain(|r| r.get("server").and_then(Value::as_str) != Some(tag.as_str()));
+                }
+                return true;
+            }
+        }
         for field in ["tcp_profile", "tcp_fragment"] {
             if norm.contains(&format!("json: unknown field \"{field}\""))
                 || norm.contains(&format!("unknown field `{field}`"))
@@ -1527,6 +1811,53 @@ impl CoreManager {
                 "type" | "tag" | "outbounds" | "servers" | "rules" | "inbounds" | "route" | "dns"
             )
         {
+            if field == "reject_unresolved_direct" {
+                if let Some(rules) = cfg_val
+                    .pointer_mut("/route/rules")
+                    .and_then(Value::as_array_mut)
+                {
+                    for item in rules {
+                        if let Some(map) = item.as_object_mut()
+                            && map.remove("reject_unresolved_direct").is_some()
+                        {
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    return true;
+                }
+            }
+            if matches!(field.as_str(), "ip_is_local" | "source_ip_is_local") {
+                if let Some(rules) = cfg_val
+                    .pointer_mut("/route/rules")
+                    .and_then(Value::as_array_mut)
+                {
+                    let before_len = rules.len();
+                    rules.retain_mut(|item| {
+                        let Some(map) = item.as_object_mut() else {
+                            return true;
+                        };
+                        if map.contains_key(&field) {
+                            changed = true;
+                            if Self::rule_obj_has_matcher_besides(map, &field) {
+                                map.remove(&field);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            true
+                        }
+                    });
+                    if rules.len() != before_len {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    return true;
+                }
+            }
             for array_key in ["outbounds", "endpoints", "inbounds"] {
                 if let Some(idx) = Self::extract_bracket_index(&norm, array_key)
                     && let Some(map) = cfg_val
@@ -1546,6 +1877,28 @@ impl CoreManager {
             {
                 return true;
             }
+            if norm.contains("route.rules")
+                && let Some(idx) = Self::extract_bracket_index(&norm, "rules")
+                && let Some(map) = cfg_val
+                    .pointer_mut(&format!("/route/rules/{idx}"))
+                    .and_then(Value::as_object_mut)
+                && map.contains_key(&field)
+                && Self::rule_obj_has_matcher_besides(map, &field)
+                && map.remove(&field).is_some()
+            {
+                return true;
+            }
+            if norm.contains("dns.rules")
+                && let Some(idx) = Self::extract_bracket_index(&norm, "rules")
+                && let Some(map) = cfg_val
+                    .pointer_mut(&format!("/dns/rules/{idx}"))
+                    .and_then(Value::as_object_mut)
+                && map.contains_key(&field)
+                && Self::rule_obj_has_matcher_besides(map, &field)
+                && map.remove(&field).is_some()
+            {
+                return true;
+            }
         }
         changed
     }
@@ -1555,7 +1908,7 @@ impl CoreManager {
         cfg: &Value,
         store: &crate::store::RouterStoreData,
     ) -> Option<String> {
-        if let Some(sec_id) = Self::extract_section_id_from_tag(tag)
+        if let Some(sec_id) = Self::extract_section_id_from_tag_with_store(tag, store)
             && (store.sections.iter().any(|s| s.id == sec_id) || tag.starts_with("sec-"))
         {
             return Some(sec_id);
@@ -1569,7 +1922,8 @@ impl CoreManager {
                     .get("outbounds")
                     .and_then(Value::as_array)
                     .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(tag)))
-                    && let Some(sec_id) = Self::extract_section_id_from_tag(group_tag)
+                    && let Some(sec_id) =
+                        Self::extract_section_id_from_tag_with_store(group_tag, store)
                 {
                     return Some(sec_id);
                 }
@@ -1583,7 +1937,8 @@ impl CoreManager {
                         .and_then(Value::as_array)
                         .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(tag))))
                     && let Some(out_tag) = rule.get("outbound").and_then(Value::as_str)
-                    && let Some(sec_id) = Self::extract_section_id_from_tag(out_tag)
+                    && let Some(sec_id) =
+                        Self::extract_section_id_from_tag_with_store(out_tag, store)
                 {
                     return Some(sec_id);
                 }
@@ -1600,7 +1955,7 @@ impl CoreManager {
                 return Some(sec.id.clone());
             }
         }
-        Self::extract_section_id_from_tag(tag)
+        Self::extract_section_id_from_tag_with_store(tag, store)
     }
 
     fn section_label(store: &crate::store::RouterStoreData, sec_id: &str) -> String {
@@ -1613,7 +1968,7 @@ impl CoreManager {
                 if n.is_empty() {
                     format!("Секция '{}'", s.id)
                 } else {
-                    format!("Секция '{n}' ({})", s.id)
+                    format!("Секция '{n}'")
                 }
             })
             .unwrap_or_else(|| format!("Секция '{sec_id}'"))
@@ -1662,7 +2017,10 @@ impl CoreManager {
                 .pointer(&format!("/inbounds/{idx}/tag"))
                 .and_then(Value::as_str)
         {
-            if matches!(tag, "tproxy-in" | "tun-in" | "mixed-in" | "dns-in") {
+            if matches!(
+                tag,
+                "tproxy-in" | "ebpf-in" | "tun-in" | "mixed-in" | "dns-in"
+            ) {
                 return (
                     "_settings".to_string(),
                     format!("Базовые сетевые настройки ({tag})"),
@@ -1700,7 +2058,10 @@ impl CoreManager {
                     let Some(tag) = item.get("tag").and_then(Value::as_str) else {
                         continue;
                     };
-                    if matches!(tag, "direct" | "block" | "tproxy-in" | "tun-in" | "dns-in") {
+                    if matches!(
+                        tag,
+                        "direct" | "block" | "tproxy-in" | "ebpf-in" | "tun-in" | "dns-in"
+                    ) {
                         continue;
                     }
                     if norm.contains(tag) {
@@ -1919,7 +2280,10 @@ impl CoreManager {
                 .pointer(&format!("/inbounds/{idx}/tag"))
                 .and_then(Value::as_str)
                 .map(ToString::to_string)
-            && !matches!(tag.as_str(), "tproxy-in" | "tun-in" | "mixed-in" | "dns-in")
+            && !matches!(
+                tag.as_str(),
+                "tproxy-in" | "ebpf-in" | "tun-in" | "mixed-in" | "dns-in"
+            )
             && let Some(inbs) = cfg.get_mut("inbounds").and_then(Value::as_array_mut)
         {
             inbs.remove(idx);
@@ -1950,6 +2314,12 @@ impl CoreManager {
             rs_obj.remove("download_detour");
             rs_obj.remove("http_client");
             rs_obj.remove("update_interval");
+            rs_obj.remove("delta_update");
+            rs_obj.remove("initial_path");
+            rs_obj.remove("mmap");
+            rs_obj.remove("cache_interval");
+            rs_obj.remove("cache_file");
+            rs_obj.remove("mode");
             rs_obj.insert("type".into(), json!("local"));
             rs_obj.insert("format".into(), json!("source"));
             rs_obj.insert("path".into(), json!(fallback_json.to_string_lossy()));
@@ -2097,7 +2467,7 @@ impl CoreManager {
     {
         let mut cfg = initial_cfg;
         Self::sanitize_candidate_local_rulesets(&mut cfg);
-        Self::sanitize_broken_custom_local_rulesets(&mut cfg, &mut quarantined);
+        Self::sanitize_broken_custom_local_rulesets(store_snapshot, &mut cfg, &mut quarantined);
 
         let mut last_err: Option<String> = None;
         for _ in 0..16 {
@@ -2127,10 +2497,50 @@ impl CoreManager {
         (safe_cfg, quarantined)
     }
 
-    pub(crate) async fn run_core_check_on_value(
+    async fn run_core_check_with_ext_and_overlay(
         bin_path: &str,
         candidate_cfg: &Value,
+        use_yaml: bool,
+        overlay_path: Option<&str>,
     ) -> Result<(), String> {
+        let overlay = overlay_path
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && Path::new(p).exists());
+        if use_yaml {
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(candidate_cfg);
+            let yaml = crate::yaml_codec::to_yaml_string(&v1);
+            let mut stdin_cmd = Command::new(bin_path);
+            let mut args = vec!["check", "-c", "-"];
+            if let Some(ov) = overlay {
+                args.push("--overlay");
+                args.push(ov);
+            }
+            stdin_cmd.args(&args);
+            match Self::run_command_stdin_output_with_timeout(
+                &mut stdin_cmd,
+                Some(yaml.as_bytes()),
+                Duration::from_secs(15),
+            )
+            .await
+            {
+                Ok(out) if out.status.success() => return Ok(()),
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let combined = format!("{}{}", stderr.trim(), stdout.trim());
+                    // Fallback to temp file only if an older binary does not recognize `-c -`
+                    let unsupported_stdin = combined.contains("read -:");
+                    if !unsupported_stdin {
+                        return Err(combined);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    return Err("tachyon-core check timed out after 15s".to_string());
+                }
+                Err(e) => return Err(format!("failed to invoke tachyon-core check: {e}")),
+            }
+        }
+
         static CHECK_CANDIDATE_SEQ: PortableAtomicU64 = PortableAtomicU64::new(0);
         struct CandidateFileGuard(PathBuf);
         impl Drop for CandidateFileGuard {
@@ -2140,14 +2550,34 @@ impl CoreManager {
         }
 
         let seq = CHECK_CANDIDATE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let guard = CandidateFileGuard(std::env::temp_dir().join(format!(
-            "tachyon-core-candidate-{}-{seq}.json",
+        let ext = if use_yaml { "yaml" } else { "json" };
+        let check_dir = crate::store::runtime_state_dir().join("core-check");
+        if let Ok(meta) = std::fs::symlink_metadata(&check_dir)
+            && (meta.file_type().is_symlink() || !meta.is_dir())
+        {
+            return Err("core check runtime dir is a symlink or non-directory".to_string());
+        }
+        std::fs::create_dir_all(&check_dir)
+            .map_err(|e| format!("failed to prepare check runtime dir: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&check_dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let guard = CandidateFileGuard(check_dir.join(format!(
+            "tachyon-core-candidate-{}-{seq}.{ext}",
             std::process::id()
         )));
-        crypto_gen::write_json_if_changed(&guard.0, candidate_cfg)
+        Self::write_core_runtime_config_if_changed(&guard.0, candidate_cfg)
             .map_err(|e| format!("failed to write check candidate: {e}"))?;
         let mut cmd = Command::new(bin_path);
-        cmd.args(["check", "-c", &guard.0.to_string_lossy()]);
+        let cfg_arg = guard.0.to_string_lossy().into_owned();
+        let mut args = vec!["check", "-c", cfg_arg.as_str()];
+        if let Some(ov) = overlay {
+            args.push("--overlay");
+            args.push(ov);
+        }
+        cmd.args(&args);
         match Self::run_command_output_with_timeout(&mut cmd, Duration::from_secs(15)).await {
             Ok(out) if out.status.success() => Ok(()),
             Ok(out) => {
@@ -2160,6 +2590,20 @@ impl CoreManager {
             }
             Err(e) => Err(format!("failed to invoke tachyon-core check: {e}")),
         }
+    }
+
+    pub(crate) async fn run_core_check_on_value(
+        bin_path: &str,
+        candidate_cfg: &Value,
+    ) -> Result<(), String> {
+        Self::run_core_check_with_ext_and_overlay(bin_path, candidate_cfg, false, None).await
+    }
+
+    pub(crate) async fn run_core_check_on_yaml_value(
+        bin_path: &str,
+        candidate_cfg: &Value,
+    ) -> Result<(), String> {
+        Self::run_core_check_with_ext_and_overlay(bin_path, candidate_cfg, true, None).await
     }
 
     #[inline(never)]
@@ -2229,12 +2673,39 @@ impl CoreManager {
         }
     }
 
+    /// Resolve `TACHYON_WORKERS` override: force `1` on `light` builds or <=64 MiB RAM devices.
+    pub(crate) fn effective_core_workers(
+        is_light_edition: bool,
+        total_ram_kb: Option<u64>,
+    ) -> Option<u8> {
+        if is_light_edition {
+            return Some(1);
+        }
+        if let Some(kb) = total_ram_kb
+            && kb > 0
+            && kb <= 72 * 1024
+        {
+            return Some(1);
+        }
+        None
+    }
+
     fn configure_core_spawn_command(cmd: &mut Command, daemon_mode: bool, memory_limit_mb: u32) {
         cmd.stdin(Stdio::null());
+        let total_ram_kb = Self::read_total_ram_kb();
         let effective_limit_mb =
-            Self::effective_core_memory_limit_mb(memory_limit_mb, Self::read_total_ram_kb());
+            Self::effective_core_memory_limit_mb(memory_limit_mb, total_ram_kb);
         if effective_limit_mb > 0 {
             cmd.env("TACHYON_MEMLIMIT_MB", effective_limit_mb.to_string());
+        }
+        let is_light = cfg!(feature = "light") || crate::store::TACHYON_EDITION == "light";
+        if std::env::var_os("TACHYON_WORKERS").is_none()
+            && let Some(workers) = Self::effective_core_workers(is_light, total_ram_kb)
+        {
+            cmd.env("TACHYON_WORKERS", workers.to_string());
+        }
+        if std::env::var_os("TACHYON_SOFT_START").is_none() {
+            cmd.env("TACHYON_SOFT_START", "1");
         }
         if daemon_mode {
             cmd.stdout(Stdio::piped())
@@ -2248,26 +2719,57 @@ impl CoreManager {
             #[cfg(unix)]
             cmd.process_group(0);
         }
+        #[cfg(unix)]
+        {
+            let extra_high_fds =
+                crate::platform::collect_open_high_fds(crate::platform::PRE_EXEC_LOW_FD_MAX + 1);
+            // SAFETY: `close_inherited_fds_async_signal_safe` calls only async-signal-safe
+            // `fcntl` and `close` without heap allocations or locks after `fork()`, ensuring
+            // `tachyon-core` never inherits procd locks (such as `fd 1000`) or parent sockets.
+            unsafe {
+                cmd.pre_exec(move || {
+                    crate::platform::close_inherited_fds_async_signal_safe(&extra_high_fds);
+                    Ok(())
+                });
+            }
+        }
     }
 
     async fn spawn_and_verify_core(
         bin_path: &str,
         cfg_path: &Path,
         memory_limit_mb: u32,
+        overlay_path: Option<&str>,
+        adaptive_checkpoint_paths: Option<&str>,
     ) -> Result<Child, String> {
         let mut cmd = Command::new(bin_path);
-        cmd.args(["run", "-c", &cfg_path.to_string_lossy()]);
+        let cfg_str = cfg_path.to_string_lossy().into_owned();
+        let mut args = vec!["run", "-c", cfg_str.as_str()];
+        if let Some(ov) = overlay_path
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && Path::new(p).exists())
+        {
+            args.push("--overlay");
+            args.push(ov);
+        }
+        cmd.args(&args);
         Self::configure_core_spawn_command(
             &mut cmd,
             crate::ubus_bridge::is_daemon_mode(),
             memory_limit_mb,
         );
+        if let Some(ckpt_paths) = adaptive_checkpoint_paths
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            cmd.env(crate::adaptive_checkpoints::CHECKPOINT_ENV_VAR, ckpt_paths);
+        }
 
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("tachyon-core spawn failed: {e:#}"))?;
 
-        for _ in 0..4 {
+        for _ in 0..16 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if let Ok(Some(status)) = child.try_wait() {
                 let mut early_err = String::new();
@@ -2306,6 +2808,7 @@ impl CoreManager {
     async fn prepare_and_write_validated_core_config(
         &self,
         store_snapshot: &crate::store::RouterStoreData,
+        wan6_available: bool,
         initial_cfg: Value,
         seed_errors: BTreeMap<String, String>,
         reject_safe_minimal: bool,
@@ -2320,6 +2823,9 @@ impl CoreManager {
         let is_tmp_staging = state_dir.to_string_lossy().starts_with("/tmp/tachyon-rs")
             && (p_layout.init_script.exists() || Path::new("/etc/init.d/tachyon").exists());
 
+        let target_cfg_path =
+            Self::effective_core_config_path_for(&self.state, &store_snapshot.settings);
+        let use_yaml_candidate = crate::store::is_yaml_store_path(&target_cfg_path);
         let bin_path = self.resolve_bin_path().await;
         let run_binary_check = cfg!(target_os = "linux") && Path::new(&bin_path).exists();
 
@@ -2327,7 +2833,7 @@ impl CoreManager {
             let mut cfg = initial_cfg;
             let mut quarantined = seed_errors;
             Self::sanitize_candidate_local_rulesets(&mut cfg);
-            Self::sanitize_broken_custom_local_rulesets(&mut cfg, &mut quarantined);
+            Self::sanitize_broken_custom_local_rulesets(store_snapshot, &mut cfg, &mut quarantined);
 
             let mut last_err: Option<String> = None;
             let mut passed = false;
@@ -2337,7 +2843,16 @@ impl CoreManager {
                 if attempt > 0 && check_started.elapsed() >= QUARANTINE_CHECK_BUDGET {
                     break;
                 }
-                match Self::run_core_check_on_value(&bin_path, &cfg).await {
+                let overlay_opt = (!store_snapshot.settings.core_overlay_path.trim().is_empty())
+                    .then_some(store_snapshot.settings.core_overlay_path.as_str());
+                let check_res = Self::run_core_check_with_ext_and_overlay(
+                    &bin_path,
+                    &cfg,
+                    use_yaml_candidate,
+                    overlay_opt,
+                )
+                .await;
+                match check_res {
                     Ok(()) => {
                         passed = true;
                         break;
@@ -2377,6 +2892,15 @@ impl CoreManager {
             Self::quarantine_with_checker(store_snapshot, initial_cfg, seed_errors, |_| Ok(()))
         };
 
+        crate::keenetic_policy::validate(store_snapshot)?;
+        let ipv6_active =
+            crate::store::resolve_effective_ipv6_state(&store_snapshot.settings, wan6_available)
+                .is_active();
+        crate::keenetic_policy::validate_listeners(
+            &store_snapshot.settings,
+            &prepared_cfg,
+            ipv6_active,
+        )?;
         Self::ensure_no_safe_minimal_downgrade(&quarantined, reject_safe_minimal)?;
         Self::write_section_errors(&quarantined);
         if !quarantined.is_empty() {
@@ -2391,19 +2915,37 @@ impl CoreManager {
         }
 
         if is_tmp_staging {
-            let staging_cfg = state_dir.join("tachyon-core-config.json");
-            crypto_gen::write_json_if_changed(&staging_cfg, &prepared_cfg)?;
+            let staging_cfg = if crate::store::is_yaml_store_path(&self.state.path) {
+                self.state.path.clone()
+            } else {
+                state_dir.join("tachyon-core-config.json")
+            };
+            Self::write_core_runtime_config_if_changed(&staging_cfg, &prepared_cfg)?;
+            if staging_cfg == self.state.path {
+                self.state.refresh_disk_fingerprint();
+            }
             return Ok((staging_cfg, prepared_cfg, quarantined));
         }
 
-        let p = Path::new(&store_snapshot.settings.core_config_path);
-        let written_path = if crypto_gen::write_json_if_changed(p, &prepared_cfg).is_ok() {
-            p.to_path_buf()
+        let written_path = if Self::write_core_runtime_config_if_changed(
+            &target_cfg_path,
+            &prepared_cfg,
+        )
+        .is_ok()
+        {
+            target_cfg_path
         } else {
-            let fallback = state_dir.join("tachyon-core-config.json");
-            crypto_gen::write_json_if_changed(&fallback, &prepared_cfg)?;
+            let fallback = if crate::store::is_yaml_store_path(&self.state.path) {
+                self.state.path.clone()
+            } else {
+                state_dir.join("tachyon-core-config.json")
+            };
+            Self::write_core_runtime_config_if_changed(&fallback, &prepared_cfg)?;
             fallback
         };
+        if written_path == self.state.path {
+            self.state.refresh_disk_fingerprint();
+        }
         Ok((written_path, prepared_cfg, quarantined))
     }
 
@@ -2543,6 +3085,11 @@ impl CoreManager {
         self.start_boxed().await
     }
 
+    /// Cold-restart `/usr/bin/tachyon-core`, stopping the running process (fresh PID) and starting a new one.
+    pub async fn restart(&self) -> anyhow::Result<()> {
+        self.start_boxed().await
+    }
+
     #[inline(never)]
     fn start_boxed(
         &self,
@@ -2559,9 +3106,12 @@ impl CoreManager {
         if self.state.live.read().await.core_running {
             boxed_fut(|| self.sync_active_selectors_from_runtime()).await;
         }
+        #[cfg(feature = "monitoring-full")]
+        boxed_fut(|| self.reconcile_temp_overrides_before_compile()).await;
         let store_snapshot = Box::new(self.state.data.read().await.clone());
         let veto = boxed_fut(|| net_stack::hold_kill_switch(&store_snapshot)).await;
         boxed_fut(|| self.stop_locked()).await;
+        boxed_fut(Self::stop_and_disable_stock_core_service).await;
 
         let cleanup_failed_start = |veto_active: bool, msg: String| {
             let state = Arc::clone(&self.state);
@@ -2593,9 +3143,10 @@ impl CoreManager {
             )
         })
         .await;
-        let (cfg_path, prepared_cfg, mut quarantined) = match boxed_fut(|| {
+        let (cfg_path, mut prepared_cfg, mut quarantined) = match boxed_fut(|| {
             self.prepare_and_write_validated_core_config(
                 &store_snapshot,
+                startup_wan6.wan6_available,
                 cfg_val,
                 seed_errors,
                 false,
@@ -2645,6 +3196,8 @@ impl CoreManager {
             reload_guard_opt = Some(self.reload_lock.lock().await);
         }
         Self::invalidate_clash_cred_cache();
+        net_stack::set_ebpf_runtime_fallback_active(false);
+        *self.last_synced_network_id.lock().await = None;
 
         let bin_path = self.resolve_bin_path().await;
         if !Path::new(&bin_path).exists() {
@@ -2664,88 +3217,168 @@ impl CoreManager {
         };
         let core_log_path = Self::rotate_core_log_on_start(&core_log_dir);
         let mem_limit = store_snapshot.settings.memory_limit_mb;
+        let overlay_path = (!store_snapshot.settings.core_overlay_path.trim().is_empty())
+            .then_some(store_snapshot.settings.core_overlay_path.as_str());
+        let adaptive_ckpt_env =
+            crate::adaptive_checkpoints::build_core_restore_env_value(&store_snapshot);
+        if let Some(ec_addr) = prepared_cfg
+            .get("experimental")
+            .and_then(|e| e.get("clash_api"))
+            .and_then(|c| c.get("external_controller"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !Self::wait_for_tcp_port_release(ec_addr, Duration::from_millis(1200)).await
+        {
+            boxed_fut(Self::stop_and_disable_stock_core_service).await;
+            boxed_fut(|| self.stop_locked()).await;
+            let _ = Self::wait_for_tcp_port_release(ec_addr, Duration::from_millis(2000)).await;
+        }
         let mut child = match boxed_fut(|| {
-            Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit)
+            Self::spawn_and_verify_core(
+                &bin_path,
+                &cfg_path,
+                mem_limit,
+                overlay_path,
+                adaptive_ckpt_env.as_deref(),
+            )
         })
         .await
         {
             Ok(c) => c,
             Err(first_err) if !quarantined.contains_key("_core_runtime") => {
-                safe_minimal_active = true;
-                let (key, label) = Self::attribute_error_to_store_entity(
-                    &first_err,
-                    &prepared_cfg,
-                    &store_snapshot,
-                );
-                let pretty = Self::format_fault_reason(&first_err);
-                quarantined.entry(key).or_insert_with(|| {
-                    format!("{label}: сбой запуска ({pretty}). Включён безопасный режим.")
-                });
-                quarantined
-                    .entry("_core_runtime".to_string())
-                    .or_insert_with(|| {
-                        format!(
-                            "Ядро завершилось при запуске ({pretty}). Выполнен перезапуск в безопасном минимальном режиме (DNS + direct)."
+                let mut retried_child = None;
+                let mut patched_cfg = prepared_cfg.clone();
+                let mut last_runtime_err = first_err.clone();
+                for _attempt in 0..4 {
+                    if !Self::apply_quarantine_failure_step(
+                        &store_snapshot,
+                        &mut patched_cfg,
+                        &mut quarantined,
+                        &last_runtime_err,
+                    ) {
+                        break;
+                    }
+                    let _ = Self::write_core_runtime_config_if_changed(&cfg_path, &patched_cfg);
+                    if cfg_path == self.state.path {
+                        self.state.refresh_disk_fingerprint();
+                    }
+                    Self::write_section_errors(&quarantined);
+                    match boxed_fut(|| {
+                        Self::spawn_and_verify_core(
+                            &bin_path,
+                            &cfg_path,
+                            mem_limit,
+                            overlay_path,
+                            adaptive_ckpt_env.as_deref(),
                         )
-                    });
-                Self::write_section_errors(&quarantined);
-                if self.state.live.read().await.lkg_observing
-                    && !self.auto_rollback_in_flight.load(Ordering::Acquire)
-                {
-                    drop(reload_guard_opt.take());
-                    let early_reason =
-                        format!("Ранний сбой запуска tachyon-core ({pretty}); выполнен автооткат");
-                    match boxed_fut(|| self.auto_rollback_to_working_config(&early_reason, None))
-                        .await
+                    })
+                    .await
                     {
-                        Ok(true) => return Ok(()),
-                        Ok(false) => {
-                            self.state.live.write().await.push_event(
-                                "warn",
-                                "core_mgr",
-                                &format!(
-                                    "Ранний сбой запуска tachyon-core ({pretty}); автооткат не применился, запуск в безопасном минимальном режиме"
-                                ),
-                            );
+                        Ok(c) => {
+                            prepared_cfg = patched_cfg;
+                            retried_child = Some(c);
+                            break;
                         }
-                        Err(rb_err) => {
-                            self.state.live.write().await.push_event(
-                                "warn",
-                                "core_mgr",
-                                &format!(
-                                    "Ранний сбой запуска tachyon-core ({pretty}); ошибка автоотката ({rb_err:#}), запуск в безопасном минимальном режиме"
-                                ),
-                            );
+                        Err(next_err) => {
+                            last_runtime_err = next_err;
                         }
                     }
-                    reload_guard_opt = Some(self.reload_lock.lock().await);
                 }
-                self.state.live.write().await.push_event(
-                    "warn",
-                    "core_mgr",
-                    &format!(
-                        "Ранний сбой запуска tachyon-core ({pretty}); повторный запуск в безопасном минимальном режиме"
-                    ),
-                );
-                let safe_cfg = config_gen::compile_safe_minimal_core_config_with_wan6(
-                    &store_snapshot,
-                    startup_wan6.wan6_available,
-                );
-                if let Err(e) = crypto_gen::write_json_if_changed(&cfg_path, &safe_cfg) {
-                    cleanup_failed_start(
-                        veto.is_some(),
-                        format!("failed to write safe fallback config: {e:#}"),
-                    )
-                    .await;
-                    return Err(e);
-                }
-                match boxed_fut(|| Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit))
+                if let Some(c) = retried_child {
+                    c
+                } else {
+                    safe_minimal_active = true;
+                    let (key, label) = Self::attribute_error_to_store_entity(
+                        &last_runtime_err,
+                        &prepared_cfg,
+                        &store_snapshot,
+                    );
+                    let pretty = Self::format_fault_reason(&last_runtime_err);
+                    quarantined.entry(key).or_insert_with(|| {
+                        format!("{label}: сбой запуска ({pretty}). Включён безопасный режим.")
+                    });
+                    quarantined
+                        .entry("_core_runtime".to_string())
+                        .or_insert_with(|| {
+                            format!(
+                                "Ядро завершилось при запуске ({pretty}). Выполнен перезапуск в безопасном минимальном режиме (DNS + direct)."
+                            )
+                        });
+                    Self::write_section_errors(&quarantined);
+                    if self.state.live.read().await.lkg_observing
+                        && !self.auto_rollback_in_flight.load(Ordering::Acquire)
+                    {
+                        drop(reload_guard_opt.take());
+                        let early_reason = format!(
+                            "Ранний сбой запуска tachyon-core ({pretty}); выполнен автооткат"
+                        );
+                        match boxed_fut(|| {
+                            self.auto_rollback_to_working_config(&early_reason, None)
+                        })
+                        .await
+                        {
+                            Ok(true) => return Ok(()),
+                            Ok(false) => {
+                                self.state.live.write().await.push_event(
+                                    "warn",
+                                    "core_mgr",
+                                    &format!(
+                                        "Ранний сбой запуска tachyon-core ({pretty}); автооткат не применился, запуск в безопасном минимальном режиме"
+                                    ),
+                                );
+                            }
+                            Err(rb_err) => {
+                                self.state.live.write().await.push_event(
+                                    "warn",
+                                    "core_mgr",
+                                    &format!(
+                                        "Ранний сбой запуска tachyon-core ({pretty}); ошибка автоотката ({rb_err:#}), запуск в безопасном минимальном режиме"
+                                    ),
+                                );
+                            }
+                        }
+                        reload_guard_opt = Some(self.reload_lock.lock().await);
+                    }
+                    self.state.live.write().await.push_event(
+                        "warn",
+                        "core_mgr",
+                        &format!(
+                            "Ранний сбой запуска tachyon-core ({pretty}); повторный запуск в безопасном минимальном режиме"
+                        ),
+                    );
+                    let safe_cfg = config_gen::compile_safe_minimal_core_config_with_wan6(
+                        &store_snapshot,
+                        startup_wan6.wan6_available,
+                    );
+                    if let Err(e) = Self::write_core_runtime_config_if_changed(&cfg_path, &safe_cfg)
+                    {
+                        cleanup_failed_start(
+                            veto.is_some(),
+                            format!("failed to write safe fallback config: {e:#}"),
+                        )
+                        .await;
+                        return Err(e);
+                    }
+                    if cfg_path == self.state.path {
+                        self.state.refresh_disk_fingerprint();
+                    }
+                    match boxed_fut(|| {
+                        Self::spawn_and_verify_core(
+                            &bin_path,
+                            &cfg_path,
+                            mem_limit,
+                            overlay_path,
+                            adaptive_ckpt_env.as_deref(),
+                        )
+                    })
                     .await
-                {
-                    Ok(c) => c,
-                    Err(second_err) => {
-                        cleanup_failed_start(veto.is_some(), second_err.clone()).await;
-                        anyhow::bail!("{second_err}");
+                    {
+                        Ok(c) => c,
+                        Err(second_err) => {
+                            cleanup_failed_start(veto.is_some(), second_err.clone()).await;
+                            anyhow::bail!("{second_err}");
+                        }
                     }
                 }
             }
@@ -2796,7 +3429,14 @@ impl CoreManager {
             None
         };
         let _ = boxed_fut(|| self.refresh_core_version()).await;
-        let nft_ok = net_stack::check_nft_table_active().await;
+        if store_snapshot.settings.proxy_mode == "ebpf" {
+            let _ = self
+                .sync_ebpf_policy_live(&store_snapshot, post_net_wan6.wan6_available)
+                .await;
+            boxed_fut(|| self.reconcile_ebpf_runtime_fallback(&store_snapshot)).await;
+        }
+        let nft_ok =
+            net_stack::check_nft_table_active_for_mode(&store_snapshot.settings.proxy_mode).await;
 
         {
             let mut live = self.state.live.write().await;
@@ -2855,6 +3495,7 @@ impl CoreManager {
             if let Ok((re_cfg_path, re_prepared_cfg, re_quarantined)) = boxed_fut(|| {
                 self.prepare_and_write_validated_core_config(
                     &store_snapshot,
+                    post_net_wan6.wan6_available,
                     re_cfg_val,
                     re_seed_errors,
                     false,
@@ -2886,6 +3527,7 @@ impl CoreManager {
                     .await
                     .is_ok()
                 {
+                    Self::invalidate_clash_cred_cache();
                     boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
                     self.record_watchdog_applied_config(
                         &store_snapshot,
@@ -2897,6 +3539,7 @@ impl CoreManager {
                 }
             }
         }
+        let _ = boxed_fut(|| self.sync_network_state("startup")).await;
         Ok(())
     }
 
@@ -2915,7 +3558,20 @@ impl CoreManager {
     ) -> String {
         let mut hasher = Sha256::new();
         hasher.update(store.settings.proxy_mode.as_bytes());
-        hasher.update([u8::from(safe_minimal_active), u8::from(wan6_available)]);
+        if store.settings.selected_policies() {
+            hasher.update(b"keenetic-selected");
+            for id in &store.settings.keenetic_policy_ids {
+                hasher.update(id.as_bytes());
+            }
+            hasher.update(store.settings.entware_dns_port.to_le_bytes());
+        }
+        hasher.update([
+            u8::from(safe_minimal_active),
+            u8::from(wan6_available),
+            u8::from(
+                store.settings.proxy_mode == "ebpf" && net_stack::ebpf_runtime_fallback_active(),
+            ),
+        ]);
         hasher.update([
             u8::from(store.settings.tcp_bbr),
             u8::from(store.settings.smart_queue),
@@ -2926,6 +3582,23 @@ impl CoreManager {
         hasher.update(store.settings.sqm_interface.as_bytes());
         hasher.update(store.settings.sqm_upload_kbps.to_le_bytes());
         hasher.update(store.settings.sqm_download_kbps.to_le_bytes());
+        #[cfg(feature = "server-inbounds")]
+        for srv in &store.servers {
+            hasher.update(srv.id.as_bytes());
+            hasher.update([
+                u8::from(srv.enabled),
+                u8::from(srv.open_firewall_port),
+                u8::from(srv.trusttunnel_quic),
+            ]);
+            hasher.update(srv.listen.as_bytes());
+            hasher.update(srv.listen_port.to_le_bytes());
+            hasher.update(srv.listen_port_range.as_bytes());
+            hasher.update(srv.protocol.as_bytes());
+            hasher.update(srv.transport.as_bytes());
+            hasher.update(srv.mieru_transport.as_bytes());
+            hasher.update(srv.wdtt_raw_port.to_le_bytes());
+            hasher.update(srv.inbound_json.as_bytes());
+        }
         let ruleset = net_stack::compile_nftables_ruleset_with_wan6(store, wan6_available, &[]);
         hasher.update(ruleset.as_bytes());
         format!("{:x}", hasher.finalize())
@@ -2941,7 +3614,14 @@ impl CoreManager {
         if _quarantined.contains_key("_core_runtime") {
             return;
         }
-        let prepared_digest = crate::watchdog::compute_config_digest(prepared_cfg);
+        let effective_cfg_path =
+            Self::effective_core_config_path_for(&self.state, &store_snapshot.settings);
+        let prepared_digest = if crate::store::is_yaml_store_path(&effective_cfg_path) {
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(prepared_cfg);
+            crate::watchdog::compute_config_digest(&v1)
+        } else {
+            crate::watchdog::compute_config_digest(prepared_cfg)
+        };
         let mut raw_desired_digest =
             crate::watchdog::compute_desired_digest_with_wan6(store_snapshot, wan6_available);
         if raw_desired_digest.is_empty() {
@@ -2991,7 +3671,7 @@ impl CoreManager {
         }
     }
 
-    fn service_autostart_enabled() -> bool {
+    pub(crate) fn service_autostart_enabled() -> bool {
         if cfg!(not(target_os = "linux")) {
             return false;
         }
@@ -3039,19 +3719,22 @@ impl CoreManager {
     }
 
     pub async fn stop(&self) -> anyhow::Result<()> {
-        self.stop_inner(true).await
+        Box::pin(self.stop_inner(true)).await
     }
 
     pub async fn stop_for_shutdown(&self) -> anyhow::Result<()> {
-        self.stop_inner(false).await
+        self.mark_shutting_down();
+        Box::pin(self.stop_inner(false)).await
     }
 
     async fn stop_inner(&self, mark_manual_stop: bool) -> anyhow::Result<()> {
         let _guard = self.reload_lock.lock().await;
+        #[cfg(feature = "warp-auto")]
+        crate::warp_auto::cancel_all_active_scans();
         if mark_manual_stop {
             self.set_manual_stop(true);
         }
-        let store_snapshot = { self.state.data.read().await.clone() };
+        let store_snapshot = Box::new(self.state.data.read().await.clone());
         let keep_fail_closed = if !Self::service_autostart_enabled() {
             net_stack::remove_kill_switch().await;
             false
@@ -3062,14 +3745,18 @@ impl CoreManager {
             false
         };
         self.stop_locked().await;
-        net_stack::teardown_network_stack_with_mode(keep_fail_closed).await;
+        net_stack::set_ebpf_runtime_fallback_active(false);
+        let teardown_res =
+            net_stack::teardown_network_stack_with_mode_checked(keep_fail_closed).await;
         let mut live = self.state.live.write().await;
         live.core_running = false;
         live.core_pid = None;
         live.core_identity = None;
-        live.nft_table_active = false;
+        if teardown_res.is_ok() {
+            live.nft_table_active = false;
+        }
         live.safe_minimal_active = false;
-        Ok(())
+        teardown_res
     }
 
     pub async fn force_kill_spawned_child_fast(&self) {
@@ -3079,6 +3766,63 @@ impl CoreManager {
         {
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+        }
+    }
+
+    /// Stop and disable any stock `/etc/init.d/tachyon-core` procd service installed by `.apk`/`.ipk`
+    /// so it does not compete with `tachyon` for `/tmp/tachyon-core/cache.db.lock` or firewall rules.
+    pub(crate) async fn stop_and_disable_stock_core_service() {
+        #[cfg(target_os = "linux")]
+        {
+            if crate::platform::is_entware() {
+                return;
+            }
+            let init_path = std::path::Path::new("/etc/init.d/tachyon-core");
+            if !init_path.exists() {
+                return;
+            }
+            let mut removed_rc = false;
+            if let Ok(entries) = std::fs::read_dir("/etc/rc.d") {
+                for entry in entries.flatten() {
+                    let s = entry.file_name().to_string_lossy().into_owned();
+                    if (s.starts_with('S') || s.starts_with('K'))
+                        && s.contains("tachyon-core")
+                        && std::fs::remove_file(entry.path()).is_ok()
+                    {
+                        removed_rc = true;
+                    }
+                }
+            }
+            let mut competing_running = false;
+            if let Ok(procs) = std::fs::read_dir("/proc") {
+                for entry in procs.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !name.bytes().all(|b| b.is_ascii_digit()) {
+                        continue;
+                    }
+                    if let Ok(raw) = std::fs::read(entry.path().join("cmdline")) {
+                        let cmd = String::from_utf8_lossy(&raw).replace('\0', " ");
+                        if cmd.contains("tachyon-core")
+                            && cmd.contains("/etc/tachyon-core/config.json")
+                        {
+                            competing_running = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !removed_rc && !competing_running {
+                return;
+            }
+            for arg in ["stop", "disable"] {
+                let mut cmd = Command::new(init_path);
+                cmd.arg(arg)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                let _ = tokio::time::timeout(Duration::from_secs(3), cmd.status()).await;
+            }
         }
     }
 
@@ -3115,35 +3859,26 @@ impl CoreManager {
         }
         #[cfg(target_os = "linux")]
         {
-            // Also terminate any externally started or orphaned `tachyon-core` process
+            // Also terminate any externally started or orphaned `tachyon-core` processes
             // (e.g., adopted on daemon startup or stale pre-upgrade `(deleted)` binary)
             // so the new binary/config can bind `:1602`, `:53`, and `:9090` cleanly.
-            let mut killed_pids = std::collections::HashSet::new();
-            for _ in 0..4 {
-                let target_info = {
-                    let live = self.state.live.read().await;
-                    live.core_pid
-                        .filter(|p| {
-                            !killed_pids.contains(p)
-                                && Self::verify_external_tachyon_core_pid(
-                                    *p,
-                                    live.core_identity.as_ref(),
-                                )
-                        })
-                        .map(|p| (p, live.core_identity.clone()))
-                        .or_else(|| {
-                            sys_info::find_running_process_by_name("tachyon-core")
-                                .map(|(p, _)| p)
-                                .filter(|p| {
-                                    !killed_pids.contains(p) && Self::is_pid_running_non_zombie(*p)
-                                })
-                                .map(|p| (p, None))
-                        })
-                };
-                let Some((ext_pid, target_identity)) = target_info else {
-                    break;
-                };
-                killed_pids.insert(ext_pid);
+            let mut targets = Vec::new();
+            let mut seen_pids = std::collections::HashSet::new();
+            {
+                let live = self.state.live.read().await;
+                if let Some(p) = live.core_pid
+                    && Self::verify_external_tachyon_core_pid(p, live.core_identity.as_ref())
+                    && seen_pids.insert(p)
+                {
+                    targets.push((p, live.core_identity.clone()));
+                }
+            }
+            for p in sys_info::find_all_running_processes_by_name("tachyon-core") {
+                if Self::is_pid_running_non_zombie(p) && seen_pids.insert(p) {
+                    targets.push((p, None));
+                }
+            }
+            for (ext_pid, _) in &targets {
                 let _ = tokio::time::timeout(
                     Duration::from_secs(1),
                     Command::new("kill")
@@ -3154,30 +3889,47 @@ impl CoreManager {
                         .status(),
                 )
                 .await;
-                let mut exited = false;
-                for _ in 0..7 {
-                    if !Self::is_pid_running_non_zombie(ext_pid) {
-                        exited = true;
+            }
+            if !targets.is_empty() {
+                for _ in 0..12 {
+                    if targets
+                        .iter()
+                        .all(|(p, _)| !Self::is_pid_running_non_zombie(*p))
+                    {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                if !exited
-                    && Self::should_sigkill_verified_pid(ext_pid, |p| {
-                        Self::verify_external_tachyon_core_pid(p, target_identity.as_ref())
-                    })
-                {
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(1),
-                        Command::new("kill")
-                            .args(["-KILL", &ext_pid.to_string()])
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .kill_on_drop(true)
-                            .status(),
-                    )
-                    .await;
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                let mut sent_kill = false;
+                for (ext_pid, target_identity) in &targets {
+                    if Self::is_pid_running_non_zombie(*ext_pid)
+                        && Self::should_sigkill_verified_pid(*ext_pid, |p| {
+                            Self::verify_external_tachyon_core_pid(p, target_identity.as_ref())
+                        })
+                    {
+                        sent_kill = true;
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(1),
+                            Command::new("kill")
+                                .args(["-KILL", &ext_pid.to_string()])
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .kill_on_drop(true)
+                                .status(),
+                        )
+                        .await;
+                    }
+                }
+                if sent_kill {
+                    for _ in 0..15 {
+                        if targets
+                            .iter()
+                            .all(|(p, _)| !Self::is_pid_running_non_zombie(*p))
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
                 }
             }
         }
@@ -3209,6 +3961,43 @@ impl CoreManager {
         }
     }
 
+    pub(crate) async fn wait_for_tcp_port_release(addr: &str, timeout: Duration) -> bool {
+        use std::net::ToSocketAddrs;
+
+        let raw = addr.trim();
+        if raw.is_empty() {
+            return true;
+        }
+        let normalized = if raw.starts_with(':') {
+            format!("127.0.0.1{raw}")
+        } else {
+            raw.to_string()
+        };
+        let Ok(sock_addrs_iter) = normalized.to_socket_addrs() else {
+            return true;
+        };
+        let sock_addrs: Vec<std::net::SocketAddr> = sock_addrs_iter.collect();
+        if sock_addrs.is_empty() {
+            return true;
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            match std::net::TcpListener::bind(&sock_addrs[..]) {
+                Ok(listener) => {
+                    drop(listener);
+                    return true;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return false;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(_) => return true,
+            }
+        }
+    }
+
     #[inline(never)]
     fn apply_or_reload_inner_boxed(
         &self,
@@ -3235,6 +4024,8 @@ impl CoreManager {
         // An external `PUT /proxies/sel-*` touches only the Core runtime: adopt
         // its current selection before recompiling so apply does not revert it.
         boxed_fut(|| self.sync_active_selectors_from_runtime()).await;
+        #[cfg(feature = "monitoring-full")]
+        boxed_fut(|| self.reconcile_temp_overrides_before_compile()).await;
         let store_snapshot = Box::new(self.state.data.read().await.clone());
         let reload_wan6 = crate::store::probe_wan6_runtime_state();
         boxed_fut(|| self.ensure_server_tls_certs(&store_snapshot)).await;
@@ -3253,6 +4044,7 @@ impl CoreManager {
         let (cfg_path_buf, prepared_cfg, quarantined) = boxed_fut(|| {
             self.prepare_and_write_validated_core_config(
                 &store_snapshot,
+                reload_wan6.wan6_available,
                 cfg_val,
                 seed_errors,
                 reject_safe_minimal,
@@ -3269,6 +4061,11 @@ impl CoreManager {
             anyhow::bail!("config downgraded to safe_minimal during reload: {detail}");
         }
         Self::invalidate_clash_cred_cache();
+        if store_snapshot.settings.proxy_mode != "ebpf"
+            || !store_snapshot.settings.ebpf_auto_fallback_tproxy
+        {
+            net_stack::set_ebpf_runtime_fallback_active(false);
+        }
         self.state.live.write().await.safe_minimal_active = safe_minimal_active;
         let cfg_path = cfg_path_buf.to_string_lossy().to_string();
         let desired_net_fp = Self::compute_net_stack_fingerprint(
@@ -3279,7 +4076,8 @@ impl CoreManager {
         let prev_net_fp = { self.last_net_stack_fingerprint.lock().await.clone() };
         let nft_already_ok = if prev_net_fp.as_deref() == Some(desired_net_fp.as_str()) {
             store_snapshot.settings.proxy_mode == "socks"
-                || net_stack::check_nft_table_active().await
+                || net_stack::check_nft_table_active_for_mode(&store_snapshot.settings.proxy_mode)
+                    .await
         } else {
             false
         };
@@ -3300,10 +4098,24 @@ impl CoreManager {
             } else {
                 *self.last_net_stack_fingerprint.lock().await = Some(desired_net_fp);
                 self.state.live.write().await.nft_table_active =
-                    net_stack::check_nft_table_active().await;
+                    net_stack::check_nft_table_active_for_mode(&store_snapshot.settings.proxy_mode)
+                        .await;
             }
         } else {
             self.state.live.write().await.nft_table_active = true;
+            #[cfg(feature = "server-inbounds")]
+            if store_snapshot
+                .servers
+                .iter()
+                .any(|s| s.enabled && s.open_firewall_port)
+                || store_snapshot.settings.server_sub_wan_enabled
+            {
+                net_stack::sync_openwrt_firewall_rules(&store_snapshot).await;
+            }
+            #[cfg(feature = "server-inbounds")]
+            if store_snapshot.settings.server_sub_wan_enabled {
+                let _ = crate::sub_wan::sync_openwrt_sub_wan_uhttpd(&store_snapshot).await;
+            }
         }
         let (prev_applied_digest, prev_desired_digest) = {
             let live = self.state.live.read().await;
@@ -3313,15 +4125,94 @@ impl CoreManager {
             )
         };
         let next_desired_digest = crate::watchdog::compute_config_digest(&prepared_cfg);
-        let body = json!({ "path": cfg_path }).to_string();
-        if boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&body)))
-            .await
-            .is_err()
+        let body = if crate::store::is_yaml_store_path(&cfg_path_buf) {
+            let v1 = match crate::yaml_codec::compile_legacy_ir_to_tachyon_v1_with_overlay(
+                &prepared_cfg,
+                &store_snapshot.settings.core_overlay_path,
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[tachyon] overlay apply skipped during reload: {e:#}");
+                    crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&prepared_cfg)
+                }
+            };
+            let yaml_payload = crate::yaml_codec::to_yaml_string(&v1);
+            json!({ "path": cfg_path, "payload": yaml_payload }).to_string()
+        } else {
+            let effective_payload_cfg = {
+                let mut merged = prepared_cfg.clone();
+                if let Err(e) = crate::yaml_codec::apply_overlay_file_to_value(
+                    &mut merged,
+                    &store_snapshot.settings.core_overlay_path,
+                ) {
+                    eprintln!("[tachyon] overlay apply skipped during reload: {e:#}");
+                }
+                merged
+            };
+            if !store_snapshot.settings.core_overlay_path.trim().is_empty() {
+                json!({ "path": cfg_path, "config": effective_payload_cfg }).to_string()
+            } else {
+                json!({ "path": cfg_path }).to_string()
+            }
+        };
+        match boxed_fut(|| self.plan_core_reload(&body)).await {
+            Ok(plan) => {
+                let plan_mode = plan.get("mode").and_then(Value::as_str).unwrap_or("");
+                if plan_mode == "noop" {
+                    self.record_watchdog_applied_config(
+                        &store_snapshot,
+                        &prepared_cfg,
+                        &quarantined,
+                        reload_wan6.wan6_available,
+                    )
+                    .await;
+                    drop(reload_guard);
+                    return Ok(());
+                }
+                if plan_mode == "restart_required" {
+                    self.state.live.write().await.push_event(
+                        "info",
+                        "core_mgr",
+                        "Reload plan requires core restart; performing clean restart",
+                    );
+                    drop(reload_guard);
+                    return self.start_boxed().await;
+                }
+            }
+            Err(e) if !e.to_string().contains("returned HTTP ") => {
+                self.state.live.write().await.push_event(
+                    "warn",
+                    "core_mgr",
+                    &format!(
+                        "Hot-reload preflight unreachable ({e}); falling back to cold restart"
+                    ),
+                );
+                // Release reload_lock before falling back to start() to avoid self-deadlock.
+                drop(reload_guard);
+                return self.start_boxed().await;
+            }
+            Err(_) => {}
+        }
+        if let Err(e) =
+            boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&body))).await
         {
+            self.state.live.write().await.push_event(
+                "warn",
+                "core_mgr",
+                &format!("Hot-reload rejected by core ({e}); falling back to cold restart"),
+            );
             // Release reload_lock before falling back to start() to avoid self-deadlock.
             drop(reload_guard);
             return self.start_boxed().await;
         }
+        if store_snapshot.settings.proxy_mode == "ebpf" {
+            let wan6 = crate::store::probe_wan6_runtime_state();
+            let _ = self
+                .sync_ebpf_policy_live(&store_snapshot, wan6.wan6_available)
+                .await;
+            boxed_fut(|| self.reconcile_ebpf_runtime_fallback(&store_snapshot)).await;
+        }
+        Self::invalidate_clash_cred_cache();
         let post_applied_digest = self
             .get_core_health()
             .await
@@ -3338,6 +4229,11 @@ impl CoreManager {
             &prev_desired_digest,
             &next_desired_digest,
         ) {
+            self.state.live.write().await.push_event(
+                "warn",
+                "core_mgr",
+                "Core config digest unchanged after hot-reload; falling back to cold restart",
+            );
             drop(reload_guard);
             return self.start_boxed().await;
         }
@@ -3581,87 +4477,178 @@ impl CoreManager {
         self.state.live.read().await.core_version.clone()
     }
 
+    #[cfg(feature = "monitoring-full")]
+    async fn reconcile_temp_overrides_before_compile(&self) {
+        boxed_fut(|| async {
+            if !crate::temp_overrides::temp_overrides_path_for_state(&self.state).exists() {
+                return;
+            }
+            let core_running = { self.state.live.read().await.core_running };
+            if core_running {
+                let _ = crate::temp_overrides::process_watchdog_sweep(
+                    self,
+                    crate::store::unix_now_secs(),
+                )
+                .await;
+                return;
+            }
+            let _op_guard = self.selector_op_lock.lock().await;
+            if !crate::temp_overrides::temp_overrides_path_for_state(&self.state).exists() {
+                return;
+            }
+            let state_dir = crate::temp_overrides::temp_overrides_dir_for_state(&self.state);
+            let mut d = self.state.data.write().await;
+            let (changed, _) = crate::temp_overrides::reconcile_store_before_restore_in(
+                &state_dir,
+                &mut d,
+                crate::store::unix_now_secs(),
+            );
+            if changed {
+                let _ = self.state.save_locked(&d);
+            }
+        })
+        .await;
+    }
+
     async fn restore_saved_selectors(&self, store_snapshot: &crate::store::RouterStoreData) {
-        let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
-        let legacy_sel = crate::platform::paths()
-            .data_dir
-            .join("selector_state.json");
-        let mut sel_map: HashMap<String, String> = std::fs::read_to_string(&sel_path)
-            .or_else(|_| std::fs::read_to_string(&legacy_sel))
-            .or_else(|_| std::fs::read_to_string("/etc/tachyon/selector_state.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        for sec in &store_snapshot.sections {
-            if sec.enabled && !sec.active_selected_tag.trim().is_empty() {
-                sel_map.insert(format!("sel-{}", sec.id), sec.active_selected_tag.clone());
-                sel_map.insert(sec.id.clone(), sec.active_selected_tag.clone());
+        boxed_fut(|| async {
+            #[cfg(feature = "monitoring-full")]
+            let _op_guard = self.selector_op_lock.lock().await;
+            #[cfg(feature = "monitoring-full")]
+            let effective_store_owned: Option<Box<crate::store::RouterStoreData>> =
+                if crate::temp_overrides::temp_overrides_path_for_state(&self.state).exists() {
+                    let state_dir =
+                        crate::temp_overrides::temp_overrides_dir_for_state(&self.state);
+                    let mut reconciled = Box::new(store_snapshot.clone());
+                    let (changed, _) = crate::temp_overrides::reconcile_store_before_restore_in(
+                        &state_dir,
+                        &mut reconciled,
+                        crate::store::unix_now_secs(),
+                    );
+                    if changed {
+                        let mut d = self.state.data.write().await;
+                        let mut live_dirty = false;
+                        for r_sec in &reconciled.sections {
+                            if let Some(d_sec) = d.sections.iter_mut().find(|s| s.id == r_sec.id)
+                                && d_sec.active_selected_tag != r_sec.active_selected_tag
+                            {
+                                d_sec.active_selected_tag = r_sec.active_selected_tag.clone();
+                                live_dirty = true;
+                            }
+                        }
+                        if live_dirty {
+                            let _ = self.state.save_locked(&d);
+                        }
+                    }
+                    Some(reconciled)
+                } else {
+                    None
+                };
+            #[cfg(feature = "monitoring-full")]
+            let effective_store = effective_store_owned.as_deref().unwrap_or(store_snapshot);
+            #[cfg(not(feature = "monitoring-full"))]
+            let effective_store = store_snapshot;
+
+            let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
+            let legacy_sel = crate::platform::paths()
+                .data_dir
+                .join("selector_state.json");
+            let mut sel_map: HashMap<String, String> = std::fs::read_to_string(&sel_path)
+                .or_else(|_| std::fs::read_to_string(&legacy_sel))
+                .or_else(|_| std::fs::read_to_string("/etc/tachyon/selector_state.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            for sec in &effective_store.sections {
+                if sec.enabled && !sec.active_selected_tag.trim().is_empty() {
+                    sel_map.insert(format!("sel-{}", sec.id), sec.active_selected_tag.clone());
+                    sel_map.insert(sec.id.clone(), sec.active_selected_tag.clone());
+                }
             }
-        }
-        if sel_map.is_empty() {
-            return;
-        }
-        let mut proxies_resp = None;
-        let retry_started = Instant::now();
-        for attempt in 0..4u8 {
-            if let Ok(v) = self.clash_request("GET", "/proxies", None).await {
-                proxies_resp = Some(v);
-                break;
+            let mut persisted_sel_map = sel_map.clone();
+            let desync_overrides = active_desync_selector_overrides();
+            let mut combined_override_ids: HashSet<String> = HashSet::new();
+            for (sec_id, sel_tag, target_tag) in desync_overrides {
+                sel_map.insert(sel_tag, target_tag.clone());
+                sel_map.insert(sec_id.clone(), target_tag);
+                combined_override_ids.insert(sec_id);
             }
-            if attempt >= 3 || retry_started.elapsed() >= Duration::from_millis(500) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
-        let Some(ref body) = proxies_resp else {
-            return;
-        };
-        let mut pruned_dirty = false;
-        let mut validated = Vec::with_capacity(sel_map.len());
-        let mut synced_updates = Vec::new();
-        let mut store_sec_updates: Vec<(String, String)> = Vec::new();
-        for (group, tag) in &sel_map {
-            let mut chosen = tag.clone();
-            let Some(group_obj) = body
-                .get("proxies")
-                .and_then(Value::as_object)
-                .and_then(|m| m.get(group))
-            else {
-                continue;
-            };
-            if !group_obj
-                .get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+            #[cfg(feature = "monitoring-full")]
             {
-                continue;
+                let state_dir = crate::temp_overrides::temp_overrides_dir_for_state(&self.state);
+                for (sec_id, target_tag) in crate::temp_overrides::active_selector_overrides_in(
+                    &state_dir,
+                    effective_store,
+                    crate::store::unix_now_secs(),
+                ) {
+                    sel_map.insert(format!("sel-{sec_id}"), target_tag.clone());
+                    sel_map.insert(sec_id.clone(), target_tag);
+                    combined_override_ids.insert(sec_id);
+                }
             }
-            if let Some(all_arr) = group_obj.get("all").and_then(Value::as_array) {
-                let in_pool = all_arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|cand| cand == chosen);
-                if !in_pool {
-                    let wanted_canon = config_gen::strip_dynamic_server_telemetry(&chosen);
-                    let telemetry_match = (!wanted_canon.is_empty())
-                        .then(|| {
-                            all_arr.iter().filter_map(Value::as_str).find(|cand| {
-                                config_gen::strip_dynamic_server_telemetry(cand)
-                                    .eq_ignore_ascii_case(&wanted_canon)
+            if sel_map.is_empty() {
+                return;
+            }
+            let mut proxies_resp = None;
+            let retry_started = Instant::now();
+            for attempt in 0..4u8 {
+                if let Ok(v) = self.clash_request("GET", "/proxies", None).await {
+                    proxies_resp = Some(v);
+                    break;
+                }
+                if attempt >= 3 || retry_started.elapsed() >= Duration::from_millis(500) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            let Some(ref body) = proxies_resp else {
+                return;
+            };
+            let mut pruned_dirty = false;
+            let mut validated = Vec::with_capacity(sel_map.len());
+            let mut synced_updates = Vec::new();
+            let mut store_sec_updates: Vec<(String, String)> = Vec::new();
+            for (group, tag) in &sel_map {
+                let mut chosen = tag.clone();
+                let Some(group_obj) = body
+                    .get("proxies")
+                    .and_then(Value::as_object)
+                    .and_then(|m| m.get(group))
+                else {
+                    continue;
+                };
+                if !group_obj
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                {
+                    continue;
+                }
+                if let Some(all_arr) = group_obj.get("all").and_then(Value::as_array) {
+                    let in_pool = all_arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|cand| cand == chosen);
+                    if !in_pool {
+                        let wanted_canon = config_gen::strip_dynamic_server_telemetry(&chosen);
+                        let telemetry_match = (!wanted_canon.is_empty())
+                            .then(|| {
+                                all_arr.iter().filter_map(Value::as_str).find(|cand| {
+                                    config_gen::strip_dynamic_server_telemetry(cand)
+                                        .eq_ignore_ascii_case(&wanted_canon)
+                                })
                             })
-                        })
-                        .flatten()
-                        .or_else(|| {
-                            all_arr.iter().filter_map(Value::as_str).find(|cand| {
-                                config_gen::server_filter_name_matches(cand, &chosen, &[])
-                            })
-                        });
-                    if let Some(matched) = telemetry_match {
-                        chosen = matched.to_string();
-                        pruned_dirty = true;
-                    } else {
-                        let default_cand =
-                            group_obj
+                            .flatten()
+                            .or_else(|| {
+                                all_arr.iter().filter_map(Value::as_str).find(|cand| {
+                                    config_gen::server_filter_name_matches(cand, &chosen, &[])
+                                })
+                            });
+                        if let Some(matched) = telemetry_match {
+                            chosen = matched.to_string();
+                            pruned_dirty = true;
+                        } else {
+                            let default_cand = group_obj
                                 .get("default")
                                 .and_then(Value::as_str)
                                 .filter(|def_tag| {
@@ -3670,58 +4657,71 @@ impl CoreManager {
                                         .filter_map(Value::as_str)
                                         .any(|cand| cand == *def_tag)
                                 });
-                        if let Some(fallback) =
-                            default_cand.or_else(|| all_arr.iter().filter_map(Value::as_str).next())
-                        {
-                            chosen = fallback.to_string();
-                            pruned_dirty = true;
-                        } else {
-                            continue;
+                            if let Some(fallback) = default_cand
+                                .or_else(|| all_arr.iter().filter_map(Value::as_str).next())
+                            {
+                                chosen = fallback.to_string();
+                                pruned_dirty = true;
+                            } else {
+                                continue;
+                            }
+                        }
+                        if let Some(sec_id) = group.strip_prefix("sel-") {
+                            store_sec_updates.push((sec_id.to_string(), chosen.clone()));
                         }
                     }
-                    if let Some(sec_id) = group.strip_prefix("sel-") {
-                        store_sec_updates.push((sec_id.to_string(), chosen.clone()));
+                }
+                if group_obj.get("now").and_then(Value::as_str) == Some(chosen.as_str()) {
+                    if chosen != *tag {
+                        synced_updates.push((group.clone(), chosen));
+                    }
+                    continue;
+                }
+                validated.push((group.clone(), chosen));
+            }
+            let is_overridden_key = |group: &str| -> bool {
+                let sec_key = group.strip_prefix("sel-").unwrap_or(group);
+                combined_override_ids.contains(sec_key)
+            };
+            for (group, tag) in synced_updates {
+                if !is_overridden_key(&group) {
+                    persisted_sel_map.insert(group, tag);
+                }
+            }
+            for (group, tag) in &validated {
+                let encoded = crate::store::url_encode_component(group);
+                let payload = json!({ "name": tag }).to_string();
+                let _ = self
+                    .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
+                    .await;
+                if !is_overridden_key(group) {
+                    persisted_sel_map.insert(group.clone(), tag.clone());
+                }
+            }
+            if !store_sec_updates.is_empty() {
+                let mut d = self.state.data.write().await;
+                let mut changed = false;
+                for (sec_id, next_tag) in store_sec_updates {
+                    if combined_override_ids.contains(&sec_id) {
+                        continue;
+                    }
+                    if let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
+                        && sec.active_selected_tag != next_tag
+                    {
+                        sec.active_selected_tag = next_tag;
+                        changed = true;
                     }
                 }
-            }
-            if group_obj.get("now").and_then(Value::as_str) == Some(chosen.as_str()) {
-                if chosen != *tag {
-                    synced_updates.push((group.clone(), chosen));
-                }
-                continue;
-            }
-            validated.push((group.clone(), chosen));
-        }
-        for (group, tag) in synced_updates {
-            sel_map.insert(group, tag);
-        }
-        for (group, tag) in &validated {
-            let encoded = crate::store::url_encode_component(group);
-            let payload = json!({ "name": tag }).to_string();
-            let _ = self
-                .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
-                .await;
-            sel_map.insert(group.clone(), tag.clone());
-        }
-        if !store_sec_updates.is_empty() {
-            let mut d = self.state.data.write().await;
-            let mut changed = false;
-            for (sec_id, next_tag) in store_sec_updates {
-                if let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
-                    && sec.active_selected_tag != next_tag
-                {
-                    sec.active_selected_tag = next_tag;
-                    changed = true;
+                if changed {
+                    let _ = self.state.save_locked(&d);
                 }
             }
-            if changed {
-                let _ = self.state.save_locked(&d);
+            if pruned_dirty && let Ok(raw) = serde_json::to_string_pretty(&persisted_sel_map) {
+                let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
+                let _ = crypto_gen::write_file_if_changed(sel_path, raw.as_bytes());
             }
-        }
-        if pruned_dirty && let Ok(raw) = serde_json::to_string_pretty(&sel_map) {
-            let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
-            let _ = crypto_gen::write_file_if_changed(sel_path, raw.as_bytes());
-        }
+        })
+        .await;
     }
 
     pub fn save_selector_choice(group_or_sec: &str, chosen_tag: &str) {
@@ -3841,6 +4841,8 @@ impl CoreManager {
     /// Read the live selector state from the running Core and persist it into
     /// the store before recompiling (see [`Self::adopt_runtime_selector_state`]).
     async fn sync_active_selectors_from_runtime(&self) {
+        #[cfg(feature = "monitoring-full")]
+        let _op_guard = self.selector_op_lock.lock().await;
         // The sync must never slow down or fail an apply: if the Clash API does
         // not answer within a short budget (stuck/half-dead engine), skip it.
         let fetched = tokio::time::timeout(
@@ -3851,10 +4853,77 @@ impl CoreManager {
         let Ok(Ok(resp)) = fetched else {
             return;
         };
+        cancel_diverged_desync_overrides(&resp);
+        #[cfg(feature = "monitoring-full")]
+        let (changed, diverged_canceled) = {
+            let mut d = self.state.data.write().await;
+            let pre_tags: Vec<(String, String)> = d
+                .sections
+                .iter()
+                .map(|s| (s.id.clone(), s.active_selected_tag.clone()))
+                .collect();
+            let raw_changed = Self::adopt_runtime_selector_state(&mut d, &resp);
+            let state_dir = crate::temp_overrides::temp_overrides_dir_for_state(&self.state);
+            let now = crate::store::unix_now_secs();
+            let diverged =
+                crate::temp_overrides::cancel_overridden_sections_diverged_from_runtime_in(
+                    &state_dir, &resp, now,
+                );
+            let mut filtered = Vec::with_capacity(raw_changed.len());
+            for (sec_id, tag) in raw_changed {
+                let is_temp_ov = crate::temp_overrides::check_or_cancel_runtime_override_in(
+                    &state_dir, &sec_id, &tag, now,
+                );
+                let is_desync_ov = check_or_cancel_desync_override_for_section(&sec_id, &tag);
+                if is_temp_ov || is_desync_ov {
+                    if let Some((_, prev_tag)) = pre_tags.iter().find(|(id, _)| id == &sec_id)
+                        && let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
+                    {
+                        sec.active_selected_tag = prev_tag.clone();
+                    }
+                } else {
+                    filtered.push((sec_id, tag));
+                }
+            }
+            (filtered, diverged)
+        };
+        #[cfg(not(feature = "monitoring-full"))]
         let changed = {
             let mut d = self.state.data.write().await;
-            Self::adopt_runtime_selector_state(&mut d, &resp)
+            let pre_tags: Vec<(String, String)> = d
+                .sections
+                .iter()
+                .map(|s| (s.id.clone(), s.active_selected_tag.clone()))
+                .collect();
+            let raw_changed = Self::adopt_runtime_selector_state(&mut d, &resp);
+            let mut filtered = Vec::with_capacity(raw_changed.len());
+            for (sec_id, tag) in raw_changed {
+                if check_or_cancel_desync_override_for_section(&sec_id, &tag) {
+                    if let Some((_, prev_tag)) = pre_tags.iter().find(|(id, _)| id == &sec_id)
+                        && let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
+                    {
+                        sec.active_selected_tag = prev_tag.clone();
+                    }
+                } else {
+                    filtered.push((sec_id, tag));
+                }
+            }
+            filtered
         };
+        #[cfg(feature = "monitoring-full")]
+        for sec_id in diverged_canceled {
+            if changed.iter().any(|(id, _)| id == &sec_id) {
+                continue;
+            }
+            if let Some(now_tag) = resp
+                .pointer(&format!("/proxies/sel-{sec_id}/now"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Self::save_selector_choice(&format!("sel-{sec_id}"), now_tag);
+            }
+        }
         if changed.is_empty() {
             return;
         }
@@ -3878,7 +4947,7 @@ impl CoreManager {
                 d.settings.fakeip_inet4_range.trim().to_string()
             };
             let v6 = if d.settings.fakeip_inet6_range.trim().is_empty() {
-                "fc00::/18".to_string()
+                crate::store::DEFAULT_FAKEIP_V6.to_string()
             } else {
                 d.settings.fakeip_inet6_range.trim().to_string()
             };
@@ -3986,14 +5055,45 @@ impl CoreManager {
             "https://",
             "happ://add/",
             "happ://import/",
+            "happ://sub/",
             "happ://crypt",
+            "crypt/",
+            "crypt2/",
+            "crypt3/",
+            "crypt4/",
+            "crypt5/",
             "v2raytun://import/",
+            "v2raytun://add/",
             "v2raytun://crypt/",
             "incy://add/",
             "incy://import/",
+            "incy://crypt1/",
             "hiddify://import/",
+            "hiddify://add/",
             "clash://install-config",
+            "clashmeta://install-config",
+            "clash-verge://install-config",
+            "mihomo://install-config",
+            "flclash://install-config",
+            "karing://install-config",
             "sing-box://import-remote-profile",
+            "v2rayng://install-config",
+            "v2rayng://install-sub",
+            "v2rayng://import/",
+            "v2rayng://add/",
+            "v2rayn://install-config",
+            "v2rayn://install-sub",
+            "v2rayn://import/",
+            "v2rayn://add/",
+            "shadowrocket://add/",
+            "shadowrocket://import/",
+            "streisand://import/",
+            "streisand://add/",
+            "nekobox://install-config",
+            "nekobox://import/",
+            "nekobox://add/",
+            "amnezia://import/",
+            "amnezia://add/",
             "ssconf://",
             "sub://",
         ]
@@ -4001,16 +5101,26 @@ impl CoreManager {
         .any(|prefix| lower.starts_with(prefix))
     }
 
+    pub(crate) const SUBSCRIPTION_UA_COMPAT_SINGBOX: &str =
+        "tachyon-core/2.0 (compatible; sing-box 1.14.3)";
+
     pub(crate) fn normalize_subscription_user_agent(raw: &str) -> String {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
             return String::new();
         }
         match trimmed.to_ascii_lowercase().as_str() {
-            "tachyon-core" | "tachyon" | "sing-box" | "singbox" => "tachyon-core/2.0".to_string(),
+            "tachyon-core" | "tachyon" | "tachyon-core/2.0" | "sing-box" | "singbox" => {
+                Self::SUBSCRIPTION_UA_COMPAT_SINGBOX.to_string()
+            }
             "happ" => "Happ/4.6.2".to_string(),
             "v2rayng" => "v2rayNG/2.3.15".to_string(),
             "v2rayn" => "v2rayN/7.12".to_string(),
+            "v2raytun" => "v2RayTun/5.18.0".to_string(),
+            "incy" => "Incy/1.4.0".to_string(),
+            "nekobox" => "NekoBox/1.3.9".to_string(),
+            "karing" => "Karing/1.2.0".to_string(),
+            "husi" => "Husi/1.0.0".to_string(),
             "mihomo" | "clash" | "clash-meta" | "clash.meta" => "Mihomo/1.19.16".to_string(),
             "flclash" => "FlClash/v0.8.72".to_string(),
             "hiddify" | "hiddifynext" => "HiddifyNext/2.5.7".to_string(),
@@ -4026,6 +5136,18 @@ impl CoreManager {
         let custom_hwid = (!explicit.is_empty()).then(|| explicit.to_string());
         let send_hwid = src.auto_hwid || custom_hwid.is_some();
         (send_hwid, custom_hwid)
+    }
+
+    pub(crate) fn resolve_subscription_user_agent(
+        src: &crate::store::OutboundSource,
+    ) -> Option<String> {
+        let raw = if !src.auto_user_agent {
+            &src.user_agent
+        } else {
+            &src.sub_preferred_user_agent
+        };
+        let normalized = Self::normalize_subscription_user_agent(raw);
+        (!normalized.is_empty()).then_some(normalized)
     }
 
     /// Build only explicit user-configured custom headers for `tachyon-core subscription fetch -H`.
@@ -4123,7 +5245,7 @@ impl CoreManager {
         let ua = user_agent
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("tachyon-core/2.0");
+            .unwrap_or(Self::SUBSCRIPTION_UA_COMPAT_SINGBOX);
         let build_base_args = |inc_hdr: bool, use_compressed: bool| -> Vec<String> {
             let mut a = Vec::with_capacity(18 + extra_headers.len() * 2);
             if inc_hdr {
@@ -4317,6 +5439,212 @@ impl CoreManager {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn curl_post_json_detailed(
+        &self,
+        url: &str,
+        body_bytes: &[u8],
+        timeout_secs: u64,
+        proxy_url: Option<&str>,
+        fallback_proxy_url: Option<&str>,
+        user_agent: Option<&str>,
+        extra_headers: &[(String, String)],
+        insecure: bool,
+    ) -> Result<CurlPostResult, CurlFetchError> {
+        let trimmed_url = url.trim();
+        if trimmed_url.is_empty()
+            || trimmed_url.starts_with('-')
+            || trimmed_url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(CurlFetchError {
+                exit_code: None,
+                message: "invalid URL for POST request".to_string(),
+            });
+        }
+        let max_t = timeout_secs.max(4).to_string();
+        let cmd_timeout = Duration::from_secs(timeout_secs.max(4).saturating_add(4));
+        let ua = user_agent
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(Self::SUBSCRIPTION_UA_COMPAT_SINGBOX);
+
+        let is_ip_or_local = parse_http_url_host_port(trimmed_url).is_some_and(|(host, _)| {
+            host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok()
+        });
+
+        let build_args = |use_compressed: bool| -> Vec<String> {
+            let mut a = Vec::with_capacity(20 + extra_headers.len() * 2);
+            a.extend([
+                "-i".to_string(),
+                "-sS".to_string(),
+                "--max-filesize".to_string(),
+                "16777216".to_string(),
+                "--connect-timeout".to_string(),
+                "8".to_string(),
+                "--max-time".to_string(),
+                max_t.clone(),
+                "-X".to_string(),
+                "POST".to_string(),
+                "-A".to_string(),
+                ua.to_string(),
+                "--data-binary".to_string(),
+                "@-".to_string(),
+            ]);
+            if use_compressed {
+                a.push("--compressed".to_string());
+            }
+            if insecure {
+                a.push("-k".to_string());
+            }
+            for (k, v) in extra_headers {
+                a.push("-H".to_string());
+                a.push(format!("{k}: {v}"));
+            }
+            a
+        };
+
+        let run_post_once = |args_comp: Vec<String>, args_plain: Vec<String>| async move {
+            let mut cmd = Command::new("curl");
+            cmd.args(&args_comp);
+            let out = Self::run_command_stdin_output_with_timeout(
+                &mut cmd,
+                Some(body_bytes),
+                cmd_timeout,
+            )
+            .await;
+            if let Ok(ref res) = out
+                && res.status.code() == Some(2)
+            {
+                let mut cmd2 = Command::new("curl");
+                cmd2.args(&args_plain);
+                return Self::run_command_stdin_output_with_timeout(
+                    &mut cmd2,
+                    Some(body_bytes),
+                    cmd_timeout,
+                )
+                .await;
+            }
+            out
+        };
+
+        let mut last_exit_code: Option<i32> = None;
+        let eval_out = |out: std::process::Output, last_exit_code: &mut Option<i32>| {
+            if let Some(code) = out.status.code()
+                && code != 0
+            {
+                *last_exit_code = Some(code);
+            }
+            if out.status.success() && !out.stdout.is_empty() {
+                let (_, body_slice, http_code) = split_http_response_bytes(&out.stdout);
+                if http_code > 0 {
+                    return Some(CurlPostResult {
+                        status_code: http_code,
+                        body: body_slice.to_vec(),
+                    });
+                }
+            }
+            None
+        };
+
+        if let Some(px) = proxy_url.filter(|s| !s.trim().is_empty()) {
+            let mut ac = build_args(true);
+            let mut ap = build_args(false);
+            for a in [&mut ac, &mut ap] {
+                a.push("-x".to_string());
+                a.push(px.trim().to_string());
+                a.push("--".to_string());
+                a.push(trimmed_url.to_string());
+            }
+            if let Ok(out) = run_post_once(ac, ap).await
+                && let Some(res) = eval_out(out, &mut last_exit_code)
+            {
+                return Ok(res);
+            }
+        }
+
+        let resolve_spec_opt = if is_ip_or_local {
+            None
+        } else {
+            self.resolve_url_host_via_bootstrap_dns(trimmed_url).await
+        };
+        let mut dc = build_args(true);
+        let mut dp = build_args(false);
+        for a in [&mut dc, &mut dp] {
+            if let Some(ref spec) = resolve_spec_opt {
+                a.push("--resolve".to_string());
+                a.push(spec.clone());
+            }
+            a.push("--".to_string());
+            a.push(trimmed_url.to_string());
+        }
+        if let Ok(out) = run_post_once(dc, dp).await
+            && let Some(res) = eval_out(out, &mut last_exit_code)
+        {
+            return Ok(res);
+        }
+
+        if !is_ip_or_local {
+            for (doh, pin) in [
+                ("https://1.1.1.1/dns-query", None),
+                ("https://8.8.8.8/dns-query", None),
+                (
+                    "https://dns.google/dns-query",
+                    Some("dns.google:443:8.8.8.8"),
+                ),
+                (
+                    "https://common.dot.dns.yandex.net/dns-query",
+                    Some("common.dot.dns.yandex.net:443:77.88.8.8"),
+                ),
+            ] {
+                let mut ac = build_args(true);
+                let mut ap = build_args(false);
+                for a in [&mut ac, &mut ap] {
+                    if let Some(p) = pin {
+                        a.push("--resolve".to_string());
+                        a.push(p.to_string());
+                    }
+                    a.push("--doh-url".to_string());
+                    a.push(doh.to_string());
+                    a.push("--".to_string());
+                    a.push(trimmed_url.to_string());
+                }
+                if let Ok(out) = run_post_once(ac, ap).await
+                    && let Some(res) = eval_out(out, &mut last_exit_code)
+                {
+                    return Ok(res);
+                }
+            }
+        }
+
+        if proxy_url.is_none()
+            && let Some(fb_px) = fallback_proxy_url.filter(|s| !s.trim().is_empty())
+        {
+            let mut ac = build_args(true);
+            let mut ap = build_args(false);
+            for a in [&mut ac, &mut ap] {
+                a.push("-x".to_string());
+                a.push(fb_px.trim().to_string());
+                a.push("--".to_string());
+                a.push(trimmed_url.to_string());
+            }
+            if let Ok(out) = run_post_once(ac, ap).await
+                && let Some(res) = eval_out(out, &mut last_exit_code)
+            {
+                return Ok(res);
+            }
+        }
+
+        let exit_desc = last_exit_code
+            .map(|c| format!(" (curl exit {c})"))
+            .unwrap_or_default();
+        Err(CurlFetchError {
+            exit_code: last_exit_code,
+            message: format!("curl POST failed{exit_desc} for {trimmed_url}"),
+        })
+    }
+
     pub async fn has_spawned_child(&self) -> bool {
         self.proc.lock().await.is_some()
     }
@@ -4377,25 +5705,24 @@ impl CoreManager {
             });
         let mut switch_groups = None;
 
-        let (mut addr, mut secret, cfg_path) = {
+        let (mut addr, mut secret, cfg_path, eff_path) = {
             let d = self.state.data.read().await;
             (
                 d.settings.clash_api_addr.clone(),
                 d.settings.clash_api_secret.clone(),
                 d.settings.core_config_path.clone(),
+                Self::effective_core_config_path_for(&self.state, &d.settings),
             )
         };
-        let default_core_cfg = crate::platform::paths()
-            .core_config_dir
-            .join("config.json")
-            .to_string_lossy()
-            .into_owned();
-        for candidate_cfg in [
-            cfg_path.as_str(),
-            default_core_cfg.as_str(),
-            "/etc/tachyon-core/config.json",
-        ] {
-            if let Ok(meta) = std::fs::metadata(candidate_cfg) {
+        let mut candidates = vec![eff_path];
+        for p in Self::candidate_runtime_core_config_paths(&cfg_path) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        for candidate_path in &candidates {
+            let candidate_cfg = candidate_path.to_string_lossy();
+            if let Ok(meta) = std::fs::metadata(candidate_path) {
                 let mtime = meta
                     .modified()
                     .ok()
@@ -4405,7 +5732,7 @@ impl CoreManager {
                 if let Ok(guard) = CACHED_CLASH_CRED.lock()
                     && let Some(cached) = guard.as_ref()
                     && cached.epoch == cur_epoch
-                    && cached.path == candidate_cfg
+                    && cached.path == candidate_cfg.as_ref()
                     && cached.mtime == mtime
                     && !cached.addr.is_empty()
                 {
@@ -4416,15 +5743,10 @@ impl CoreManager {
                     }
                     break;
                 }
-                if let Ok(raw_cfg) = std::fs::read_to_string(candidate_cfg)
-                    && let Ok(val) = serde_json::from_str::<Value>(&raw_cfg)
-                    && let Some(clash_obj) = val.pointer("/experimental/clash_api")
+                if let Ok(raw_cfg) = std::fs::read_to_string(candidate_path)
+                    && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw_cfg)
+                    && let Some((raw_ext, raw_sec)) = crate::yaml_codec::extract_clash_api(&val)
                 {
-                    let raw_ext = clash_obj
-                        .get("external_controller")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
                     let found_addr = if let Some(port) = raw_ext.strip_prefix("0.0.0.0:") {
                         format!("127.0.0.1:{port}")
                     } else if let Some(port) = raw_ext.strip_prefix("[::]:") {
@@ -4436,11 +5758,7 @@ impl CoreManager {
                     } else {
                         addr.clone()
                     };
-                    let found_sec = clash_obj
-                        .get("secret")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
+                    let found_sec = raw_sec.to_string();
                     addr = found_addr.clone();
                     secret = found_sec.clone();
                     if let Ok(mut guard) = CACHED_CLASH_CRED.lock() {
@@ -4453,7 +5771,7 @@ impl CoreManager {
                             switch_groups = Some(Arc::clone(&groups));
                         }
                         *guard = Some(ClashConfig {
-                            path: candidate_cfg.to_owned(),
+                            path: candidate_cfg.into_owned(),
                             mtime,
                             epoch: cur_epoch,
                             addr: found_addr,
@@ -4584,25 +5902,24 @@ impl CoreManager {
             std::sync::Mutex::new(None);
         let cur_epoch = CLASH_CRED_EPOCH.load(Ordering::Acquire);
 
-        let (mut addr, mut secret, cfg_path) = {
+        let (mut addr, mut secret, cfg_path, eff_path) = {
             let d = self.state.data.read().await;
             (
                 d.settings.clash_api_addr.clone(),
                 d.settings.clash_api_secret.clone(),
                 d.settings.core_config_path.clone(),
+                Self::effective_core_config_path_for(&self.state, &d.settings),
             )
         };
-        let default_core_cfg = crate::platform::paths()
-            .core_config_dir
-            .join("config.json")
-            .to_string_lossy()
-            .into_owned();
-        for candidate_cfg in [
-            cfg_path.as_str(),
-            default_core_cfg.as_str(),
-            "/etc/tachyon-core/config.json",
-        ] {
-            if let Ok(meta) = std::fs::metadata(candidate_cfg) {
+        let mut candidates = vec![eff_path];
+        for p in Self::candidate_runtime_core_config_paths(&cfg_path) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        for candidate_path in &candidates {
+            let candidate_cfg = candidate_path.to_string_lossy();
+            if let Ok(meta) = std::fs::metadata(candidate_path) {
                 let mtime = meta
                     .modified()
                     .ok()
@@ -4612,7 +5929,7 @@ impl CoreManager {
                 if let Ok(guard) = CACHED_CLASH_CRED.lock()
                     && let Some(cached) = guard.as_ref()
                     && cached.epoch == cur_epoch
-                    && cached.path == candidate_cfg
+                    && cached.path == candidate_cfg.as_ref()
                     && cached.mtime == mtime
                     && !cached.addr.is_empty()
                 {
@@ -4620,15 +5937,10 @@ impl CoreManager {
                     secret = cached.secret.clone();
                     break;
                 }
-                if let Ok(raw_cfg) = std::fs::read_to_string(candidate_cfg)
-                    && let Ok(val) = serde_json::from_str::<Value>(&raw_cfg)
-                    && let Some(clash_obj) = val.pointer("/experimental/clash_api")
+                if let Ok(raw_cfg) = std::fs::read_to_string(candidate_path)
+                    && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw_cfg)
+                    && let Some((raw_ext, raw_sec)) = crate::yaml_codec::extract_clash_api(&val)
                 {
-                    let raw_ext = clash_obj
-                        .get("external_controller")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
                     let found_addr = if let Some(port) = raw_ext.strip_prefix("0.0.0.0:") {
                         format!("127.0.0.1:{port}")
                     } else if let Some(port) = raw_ext.strip_prefix("[::]:") {
@@ -4640,16 +5952,12 @@ impl CoreManager {
                     } else {
                         addr.clone()
                     };
-                    let found_sec = clash_obj
-                        .get("secret")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
+                    let found_sec = raw_sec.to_string();
                     addr = found_addr.clone();
                     secret = found_sec.clone();
                     if let Ok(mut guard) = CACHED_CLASH_CRED.lock() {
                         *guard = Some(ClashConfig {
-                            path: candidate_cfg.to_owned(),
+                            path: candidate_cfg.into_owned(),
                             mtime,
                             epoch: cur_epoch,
                             addr: found_addr,
@@ -4783,12 +6091,190 @@ impl CoreManager {
         }
     }
 
+    pub(crate) async fn push_ebpf_policy_body(&self, body: &str) -> anyhow::Result<Value> {
+        let res = self
+            .clash_request("PUT", "/tachyon/ebpf/policy", Some(body))
+            .await?;
+        let hash = crate::crypto_gen::sha256_bytes_hex(body.as_bytes());
+        self.watchdog.lock().await.last_ebpf_mac_policy_hash = hash;
+        Ok(res)
+    }
+
+    /// Push the current store's compiled eBPF TC policy straight into `tachyon-core`
+    /// BPF maps in RAM via `PUT /tachyon/ebpf/policy` without regenerating nftables.
+    pub async fn sync_ebpf_policy_live(
+        &self,
+        store: &crate::store::RouterStoreData,
+        wan6_available: bool,
+    ) -> anyhow::Result<Value> {
+        let ipv6_active =
+            crate::store::resolve_effective_ipv6_state(&store.settings, wan6_available).is_active();
+        let policy = net_stack::build_ebpf_policy_json(store, ipv6_active);
+        let body = serde_json::to_string(&policy)?;
+        self.push_ebpf_policy_body(&body).await
+    }
+
+    /// Check live `/tachyon/ebpf/status` after core start/reload and restore classic
+    /// TProxy nftables rules if `tachyon-core` had to fall back to `fallback_tproxy`.
+    pub async fn reconcile_ebpf_runtime_fallback(&self, store: &crate::store::RouterStoreData) {
+        self.reconcile_ebpf_runtime_fallback_with_attempts(store, 5)
+            .await;
+    }
+
+    async fn reconcile_ebpf_runtime_fallback_periodic(
+        &self,
+        store: &crate::store::RouterStoreData,
+    ) {
+        self.reconcile_ebpf_runtime_fallback_with_attempts(store, 1)
+            .await;
+    }
+
+    async fn reconcile_ebpf_runtime_fallback_with_attempts(
+        &self,
+        store: &crate::store::RouterStoreData,
+        max_attempts: usize,
+    ) {
+        if store.settings.proxy_mode != "ebpf" || !store.settings.ebpf_auto_fallback_tproxy {
+            net_stack::set_ebpf_runtime_fallback_active(false);
+            return;
+        }
+        let attempts = max_attempts.max(1);
+        let mut status_opt = None;
+        for attempt in 0..attempts {
+            if let Ok(status) = self
+                .clash_request("GET", "/tachyon/ebpf/status", None)
+                .await
+            {
+                let active = status
+                    .get("active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let fallback_active = status
+                    .get("fallback_active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                status_opt = Some(status);
+                if active || fallback_active || attempt + 1 == attempts {
+                    break;
+                }
+            } else if attempt + 1 == attempts {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let Some(status) = status_opt else {
+            return;
+        };
+        let active = status
+            .get("active")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let fallback_active = status
+            .get("fallback_active")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !fallback_active && active {
+            if net_stack::ebpf_runtime_fallback_active() {
+                net_stack::set_ebpf_runtime_fallback_active(false);
+                if boxed_fut(|| net_stack::apply_network_stack(store))
+                    .await
+                    .is_ok()
+                {
+                    *self.last_net_stack_fingerprint.lock().await = None;
+                    self.state.live.write().await.push_event(
+                        "info",
+                        "net_stack",
+                        "eBPF TC runtime active; restored eBPF network stack",
+                    );
+                }
+            }
+            return;
+        }
+        let prev_fallback = net_stack::ebpf_runtime_fallback_active();
+        net_stack::set_ebpf_runtime_fallback_active(true);
+        if prev_fallback && net_stack::check_nft_table_active_for_mode("ebpf").await {
+            return;
+        }
+        let reason = status
+            .get("fallback_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("eBPF TC runtime inactive");
+        eprintln!(
+            "[tachyon] tachyon-core eBPF TC fell back to TProxy ({reason}); applying TProxy nftables fallback"
+        );
+        match boxed_fut(|| net_stack::apply_tproxy_fallback_network_stack(store)).await {
+            Ok(()) => {
+                *self.last_net_stack_fingerprint.lock().await = None;
+                self.state.live.write().await.push_event(
+                    "warn",
+                    "net_stack",
+                    &format!(
+                        "eBPF TC runtime fell back to TProxy ({reason}); restored TProxy nftables rules"
+                    ),
+                );
+            }
+            Err(e) => {
+                eprintln!("[tachyon] apply_tproxy_fallback_network_stack failed: {e:#}");
+                self.state.live.write().await.push_event(
+                    "error",
+                    "net_stack",
+                    &format!("Failed to restore TProxy nftables after eBPF fallback: {e:#}"),
+                );
+            }
+        }
+    }
+
+    /// Resolve live Clash API endpoint `(host:port, secret)` from runtime config or store settings.
+    pub async fn resolve_clash_endpoint(&self) -> (String, String) {
+        let (mut addr, mut secret, cfg_path, eff_path) = {
+            let d = self.state.data.read().await;
+            (
+                d.settings.clash_api_addr.clone(),
+                d.settings.clash_api_secret.clone(),
+                d.settings.core_config_path.clone(),
+                Self::effective_core_config_path_for(&self.state, &d.settings),
+            )
+        };
+        let mut candidates = vec![eff_path];
+        for p in Self::candidate_runtime_core_config_paths(&cfg_path) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        for candidate_path in &candidates {
+            if let Ok(raw_cfg) = std::fs::read_to_string(candidate_path)
+                && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw_cfg)
+                && let Some((raw_ext, raw_sec)) = crate::yaml_codec::extract_clash_api(&val)
+            {
+                if let Some(port) = raw_ext.strip_prefix("0.0.0.0:") {
+                    addr = format!("127.0.0.1:{port}");
+                } else if let Some(port) = raw_ext.strip_prefix("[::]:") {
+                    addr = format!("127.0.0.1:{port}");
+                } else if let Some(port) = raw_ext.strip_prefix(':') {
+                    addr = format!("127.0.0.1:{port}");
+                } else if !raw_ext.is_empty() {
+                    addr = raw_ext.to_string();
+                }
+                secret = raw_sec.to_string();
+                break;
+            }
+        }
+        (addr, secret)
+    }
+
     pub async fn get_core_health(&self) -> anyhow::Result<Value> {
         self.clash_request("GET", "/tachyon/health", None).await
     }
 
     pub async fn get_core_anomalies(&self) -> anyhow::Result<Value> {
-        self.clash_request("GET", "/tachyon/anomalies", None).await
+        let raw = self
+            .clash_request("GET", "/tachyon/anomalies", None)
+            .await?;
+        let blocked_tags = {
+            let d = self.state.data.read().await;
+            collect_blocked_outbound_tags(&d)
+        };
+        Ok(filter_anomalies_payload(raw, &blocked_tags))
     }
 
     pub async fn get_core_recent_logs(&self, level: &str, limit: usize) -> anyhow::Result<Value> {
@@ -4808,10 +6294,37 @@ impl CoreManager {
         outbound: Option<&str>,
         limit: usize,
     ) -> anyhow::Result<Value> {
+        self.get_core_flight_query(only_failed, outbound, None, None, None, None, limit)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn get_core_flight_query(
+        &self,
+        only_failed: bool,
+        outbound: Option<&str>,
+        inbound: Option<&str>,
+        host: Option<&str>,
+        auth_user: Option<&str>,
+        since_ms: Option<u64>,
+        limit: usize,
+    ) -> anyhow::Result<Value> {
         let mut path = format!("/tachyon/flight?only_failed={only_failed}&limit={limit}");
-        if let Some(tag) = outbound.map(str::trim).filter(|s| !s.is_empty()) {
-            path.push_str("&outbound=");
-            path.push_str(&encode_query_component(tag));
+        for (key, val) in [
+            ("outbound", outbound),
+            ("inbound", inbound),
+            ("host", host),
+            ("auth_user", auth_user),
+        ] {
+            if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+                path.push('&');
+                path.push_str(key);
+                path.push('=');
+                path.push_str(&encode_query_component(v));
+            }
+        }
+        if let Some(ts) = since_ms.filter(|&v| v > 0) {
+            path.push_str(&format!("&since_ms={ts}"));
         }
         self.clash_request("GET", &path, None).await
     }
@@ -4869,6 +6382,499 @@ impl CoreManager {
         .await
     }
 
+    /// Dry-run hot-reload feasibility (`POST /tachyon/reload-plan`).
+    pub async fn plan_core_reload(&self, body: &str) -> anyhow::Result<Value> {
+        self.clash_request("POST", "/tachyon/reload-plan", Some(body))
+            .await
+    }
+
+    /// Preview whether applying the current store will be `noop`, `in_place` (zero-downtime), or `restart_required`.
+    #[inline(never)]
+    pub async fn preview_reload_plan_for_store(
+        &self,
+        store: &crate::store::RouterStoreData,
+    ) -> Value {
+        let wan6 = crate::store::probe_wan6_runtime_state();
+        let (mut cfg_val, _) =
+            boxed_fut(|| self.compile_or_safe_minimal_with_wan6(store, Some(wan6.wan6_available)))
+                .await;
+        let target_path = Self::effective_core_config_path_for(&self.state, &store.settings);
+        let body = if crate::store::is_yaml_store_path(&target_path) {
+            let v1 = match crate::yaml_codec::compile_legacy_ir_to_tachyon_v1_with_overlay(
+                &cfg_val,
+                &store.settings.core_overlay_path,
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[tachyon] overlay apply skipped in reload-plan: {e:#}");
+                    crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&cfg_val)
+                }
+            };
+            json!({
+                "path": target_path.to_string_lossy(),
+                "payload": crate::yaml_codec::to_yaml_string(&v1),
+            })
+            .to_string()
+        } else {
+            if let Err(e) = crate::yaml_codec::apply_overlay_file_to_value(
+                &mut cfg_val,
+                &store.settings.core_overlay_path,
+            ) {
+                eprintln!("[tachyon] overlay apply skipped in reload-plan: {e:#}");
+            }
+            json!({
+                "path": target_path.to_string_lossy(),
+                "config": cfg_val,
+            })
+            .to_string()
+        };
+        let (mut core_running, mut current_digest) = {
+            let live = self.state.live.read().await;
+            (live.core_running, live.applied_config_digest.clone())
+        };
+        let static_plan = crate::transaction::analyze_config_plan(store);
+        let mut probed_config_state = false;
+        if !core_running {
+            probed_config_state = true;
+            if let Ok(cs) = boxed_fut(|| self.get_core_config_state()).await {
+                let ready = cs
+                    .get("ready")
+                    .or_else(|| cs.pointer("/config_state/ready"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let live_digest = cs
+                    .get("digest")
+                    .or_else(|| cs.pointer("/config_state/digest"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if ready || !live_digest.is_empty() {
+                    core_running = true;
+                }
+                if current_digest.is_empty() && !live_digest.is_empty() {
+                    current_digest = live_digest.to_string();
+                }
+            }
+        }
+        if let Ok(mut plan) = boxed_fut(|| self.plan_core_reload(&body)).await {
+            let mode = plan
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("in_place")
+                .to_string();
+            let in_place = plan
+                .get("in_place")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| mode != "restart_required");
+            if let Some(obj) = plan.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+                obj.insert("core_running".into(), json!(true));
+                obj.insert(
+                    "zero_downtime".into(),
+                    json!(in_place || mode == "noop" || mode == "in_place"),
+                );
+                if !current_digest.is_empty()
+                    && obj
+                        .get("current_digest")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s.trim().is_empty())
+                {
+                    obj.insert("current_digest".into(), json!(current_digest));
+                }
+                obj.insert("static_plan".into(), json!(static_plan));
+            }
+            return plan;
+        }
+        if core_running
+            && current_digest.is_empty()
+            && !probed_config_state
+            && let Ok(cs) = boxed_fut(|| self.get_core_config_state()).await
+        {
+            let live_digest = cs
+                .get("digest")
+                .or_else(|| cs.pointer("/config_state/digest"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !live_digest.is_empty() {
+                current_digest = live_digest.to_string();
+            }
+        }
+        let candidate_digest = crate::watchdog::compute_config_digest(&cfg_val);
+        let changed = current_digest.is_empty() || current_digest != candidate_digest;
+        json!({
+            "ok": true,
+            "core_running": core_running,
+            "mode": if !core_running { "stopped" } else if !changed { "noop" } else { "in_place" },
+            "in_place": core_running,
+            "zero_downtime": core_running && !changed,
+            "changed": changed,
+            "current_digest": current_digest,
+            "candidate_digest": candidate_digest,
+            "reasons": [],
+            "changed_sections": [],
+            "static_plan": static_plan,
+        })
+    }
+
+    /// Query active Clash mode and full `mode-list` (including custom slugs) via `GET /configs`.
+    pub async fn get_clash_mode_info(&self) -> Value {
+        let (stored_mode, mut configured_modes) = {
+            let d = self.state.data.read().await;
+            let mut modes: Vec<String> = vec![
+                "rule".to_string(),
+                "global".to_string(),
+                "direct".to_string(),
+            ];
+            let push_m = |list: &mut Vec<String>, s: &str| {
+                let t = s.trim();
+                if !t.is_empty() && !list.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                    list.push(t.to_string());
+                }
+            };
+            push_m(&mut modes, &d.settings.clash_mode);
+            for sec in &d.sections {
+                for m in &sec.clash_modes {
+                    push_m(&mut modes, m);
+                }
+            }
+            for cond in &d.conditions {
+                for m in &cond.clash_modes {
+                    push_m(&mut modes, m);
+                }
+            }
+            (
+                if d.settings.clash_mode.trim().is_empty() {
+                    "rule".to_string()
+                } else {
+                    d.settings.clash_mode.trim().to_string()
+                },
+                modes,
+            )
+        };
+        if let Ok(cfg) = self.clash_request("GET", "/configs", None).await {
+            let live_mode = cfg
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| stored_mode.clone());
+            if let Some(arr) = cfg.get("mode-list").and_then(Value::as_array) {
+                for v in arr {
+                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty())
+                        && !configured_modes.iter().any(|x| x.eq_ignore_ascii_case(s))
+                    {
+                        configured_modes.push(s.to_string());
+                    }
+                }
+            }
+            return json!({
+                "ok": true,
+                "mode": live_mode,
+                "mode_list": configured_modes,
+                "live": true,
+            });
+        }
+        json!({
+            "ok": true,
+            "mode": stored_mode,
+            "mode_list": configured_modes,
+            "live": false,
+        })
+    }
+
+    /// Instantly switch `clash_mode` via `PATCH /configs` without restarting or regenerating config.
+    pub async fn set_clash_mode(&self, mode: &str) -> anyhow::Result<Value> {
+        let slug = mode.trim();
+        if slug.is_empty() {
+            anyhow::bail!("clash mode cannot be empty");
+        }
+        let core_running = { self.state.live.read().await.core_running };
+        if core_running {
+            let payload = json!({ "mode": slug }).to_string();
+            self.clash_request("PATCH", "/configs", Some(&payload))
+                .await?;
+        }
+        {
+            let mut d = self.state.data.write().await;
+            d.settings.clash_mode = slug.to_string();
+        }
+        let _ = self.state.save().await;
+        let cur = self.state.data.read().await.clone();
+        crate::ubus_bridge::sync_from_store_to_json_and_cache(&cur);
+        Ok(json!({
+            "ok": true,
+            "mode": slug,
+            "live": core_running,
+        }))
+    }
+
+    /// Fetch raw Prometheus metrics text from `tachyon-core` (`GET /metrics`).
+    pub async fn get_core_metrics(&self) -> anyhow::Result<String> {
+        self.clash_request_raw("GET", "/metrics", None).await
+    }
+
+    /// Fetch an outbound share URI directly from `tachyon-core` (`GET /proxies/{name}/link`).
+    pub async fn get_proxy_link(&self, tag: &str) -> anyhow::Result<Value> {
+        let clean = tag.trim();
+        if clean.is_empty() {
+            anyhow::bail!("proxy tag is required");
+        }
+        let encoded = crate::store::url_encode_component(clean);
+        self.clash_request("GET", &format!("/proxies/{encoded}/link"), None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_probe_tls_args(
+        target: &str,
+        ip: Option<&str>,
+        sni: Option<&str>,
+        port: Option<u16>,
+        fingerprint: Option<&str>,
+        http_get: Option<&str>,
+        routing_mark: Option<&str>,
+        timeout_ms: Option<u64>,
+    ) -> Vec<String> {
+        let mut args = vec!["probe-tls".to_string(), target.trim().to_string()];
+        if let Some(v) = ip.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--ip".into());
+            args.push(v.into());
+        }
+        if let Some(v) = sni.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--sni".into());
+            args.push(v.into());
+        }
+        if let Some(p) = port.filter(|&p| p > 0) {
+            args.push("--port".into());
+            args.push(p.to_string());
+        }
+        if let Some(v) = fingerprint.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--fingerprint".into());
+            args.push(v.into());
+        }
+        if let Some(v) = http_get.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--http-get".into());
+            args.push(v.into());
+        }
+        if let Some(v) = routing_mark.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--routing-mark".into());
+            args.push(v.into());
+        }
+        if let Some(ms) = timeout_ms.filter(|&m| m > 0) {
+            args.push("--timeout-ms".into());
+            args.push(ms.to_string());
+        }
+        args.push("--format".into());
+        args.push("json".into());
+        args
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_subscription_benchmark_args(
+        source_or_url: &str,
+        probe_url: Option<&str>,
+        rounds: Option<u32>,
+        timeout_ms: Option<u64>,
+        concurrency: Option<u32>,
+        download_url: Option<&str>,
+        download_bytes: Option<u64>,
+        top: Option<u32>,
+    ) -> Vec<String> {
+        let mut args = vec!["subscription".to_string(), "benchmark".to_string()];
+        let target = source_or_url.trim();
+        if !target.is_empty() {
+            args.push(target.to_string());
+        }
+        if let Some(v) = probe_url.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--url".into());
+            args.push(v.into());
+        }
+        if let Some(n) = rounds.filter(|&n| n > 0) {
+            args.push("--rounds".into());
+            args.push(n.to_string());
+        }
+        if let Some(ms) = timeout_ms.filter(|&ms| ms > 0) {
+            args.push("--timeout".into());
+            args.push(ms.to_string());
+        }
+        if let Some(c) = concurrency.filter(|&c| c > 0) {
+            args.push("--concurrency".into());
+            args.push(c.to_string());
+        }
+        if let Some(dl) = download_url.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--download-url".into());
+            args.push(dl.into());
+        }
+        if let Some(bytes) = download_bytes.filter(|&b| b > 0) {
+            args.push("--download-bytes".into());
+            args.push(bytes.to_string());
+        }
+        if let Some(t) = top.filter(|&t| t > 0) {
+            args.push("--top".into());
+            args.push(t.to_string());
+        }
+        args.push("--format".into());
+        args.push("json".into());
+        args
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn probe_tls_cli_json(
+        &self,
+        target: &str,
+        ip: Option<&str>,
+        sni: Option<&str>,
+        port: Option<u16>,
+        fingerprint: Option<&str>,
+        http_get: Option<&str>,
+        routing_mark: Option<&str>,
+        timeout_ms: Option<u64>,
+    ) -> anyhow::Result<Value> {
+        let clean_target = target.trim();
+        if clean_target.is_empty() {
+            anyhow::bail!("probe-tls target host is required");
+        }
+        let bin = self.resolve_bin_path().await;
+        if !Path::new(&bin).exists() {
+            anyhow::bail!("tachyon-core binary not found at '{bin}'");
+        }
+        let args = Self::build_probe_tls_args(
+            clean_target,
+            ip,
+            sni,
+            port,
+            fingerprint,
+            http_get,
+            routing_mark,
+            timeout_ms,
+        );
+        let mut cmd = Command::new(&bin);
+        cmd.args(&args);
+        let budget = Duration::from_millis(
+            timeout_ms
+                .unwrap_or(5000)
+                .saturating_add(6000)
+                .clamp(5000, 30_000),
+        );
+        let out = Self::run_command_output_with_timeout(&mut cmd, budget).await?;
+        let stdout_str = String::from_utf8_lossy(&out.stdout);
+        if let Ok(parsed) = serde_json::from_str::<Value>(stdout_str.trim()) {
+            return Ok(parsed);
+        }
+        let stderr_str = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!(
+            "probe-tls failed (exit={:?}): {}",
+            out.status.code(),
+            stderr_str.trim()
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn benchmark_subscription_cli_json(
+        &self,
+        source_or_url: &str,
+        probe_url: Option<&str>,
+        rounds: Option<u32>,
+        timeout_ms: Option<u64>,
+        concurrency: Option<u32>,
+        download_url: Option<&str>,
+        download_bytes: Option<u64>,
+        top: Option<u32>,
+    ) -> anyhow::Result<Value> {
+        let bin = self.resolve_bin_path().await;
+        if !Path::new(&bin).exists() {
+            anyhow::bail!("tachyon-core binary not found at '{bin}'");
+        }
+        let clean = source_or_url.trim();
+        let mut stdin_payload: Option<String> = None;
+        let mut cli_target = clean.to_string();
+
+        if !clean.is_empty() && !clean.contains("://") && !Path::new(clean).exists() {
+            let d = self.state.data.read().await;
+            if let Some(src) = d.outbound_sources.iter().find(|s| s.id == clean) {
+                let mut links = Vec::new();
+                for l in &src.proxy_links {
+                    if !l.trim().is_empty() {
+                        links.push(l.trim().to_string());
+                    }
+                }
+                for node in &src.cached_nodes {
+                    if !node.raw_uri.trim().is_empty() {
+                        links.push(node.raw_uri.trim().to_string());
+                    }
+                }
+                if !links.is_empty() {
+                    cli_target = "-".to_string();
+                    stdin_payload = Some(links.join("\n"));
+                } else if !src.cached_nodes.is_empty() {
+                    let obs: Vec<Value> = src
+                        .cached_nodes
+                        .iter()
+                        .filter(|n| n.outbound_json.is_object())
+                        .map(|n| n.outbound_json.clone())
+                        .collect();
+                    if !obs.is_empty() {
+                        cli_target = "-".to_string();
+                        stdin_payload = Some(json!({ "outbounds": obs }).to_string());
+                    }
+                }
+                if stdin_payload.is_none()
+                    && let Some(u) = src.subscription_urls.iter().find(|u| !u.trim().is_empty())
+                {
+                    cli_target = u.trim().to_string();
+                } else if stdin_payload.is_none() && !src.outbound_jsons.is_empty() {
+                    let arr: Vec<Value> = src
+                        .outbound_jsons
+                        .iter()
+                        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+                        .collect();
+                    if !arr.is_empty() {
+                        cli_target = "-".to_string();
+                        stdin_payload = Some(json!({ "outbounds": arr }).to_string());
+                    }
+                }
+            }
+        }
+        if cli_target.is_empty() {
+            anyhow::bail!("subscription source, URL, or file path is required");
+        }
+
+        let args = Self::build_subscription_benchmark_args(
+            &cli_target,
+            probe_url,
+            rounds,
+            timeout_ms,
+            concurrency,
+            download_url,
+            download_bytes,
+            top,
+        );
+        let mut cmd = Command::new(&bin);
+        cmd.args(&args);
+        let budget = Duration::from_secs(90);
+        let out = Self::run_command_stdin_output_with_timeout(
+            &mut cmd,
+            stdin_payload.as_deref().map(str::as_bytes),
+            budget,
+        )
+        .await?;
+        let stdout_str = String::from_utf8_lossy(&out.stdout);
+        if let Ok(mut parsed) = serde_json::from_str::<Value>(stdout_str.trim()) {
+            if let Some(obj) = parsed.as_object_mut() {
+                obj.entry("ok".to_string()).or_insert_with(|| json!(true));
+            }
+            return Ok(parsed);
+        }
+        let stderr_str = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!(
+            "subscription benchmark failed (exit={:?}): {}",
+            out.status.code(),
+            stderr_str.trim()
+        )
+    }
+
     pub async fn set_core_log_level(
         &self,
         level: &str,
@@ -4901,123 +6907,166 @@ impl CoreManager {
         send_magic_packet_udp(mac).await
     }
 
-    /// Run parallel RTT latency checks across all configured proxy nodes,
-    /// delegating first to `tachyon-core` native `POST /tachyon/delay-batch` with TCP fallback.
-    pub async fn probe_all_nodes_rtt(&self) -> HashMap<String, u32> {
-        let (nodes, latency_url) = {
-            let d = self.state.data.read().await;
-            let mut list = Vec::new();
-            for src in &d.outbound_sources {
-                for n in &src.cached_nodes {
-                    list.push((n.tag.clone(), n.server.clone(), n.server_port));
-                }
-                for (i, link) in src.proxy_links.iter().enumerate() {
-                    if let Some(n) = config_gen::parse_proxy_uri(link, i) {
-                        list.push((n.tag, n.server, n.server_port));
-                    }
-                }
-            }
-            (list, d.settings.latency_test_url.clone())
-        };
-
-        let mut results = HashMap::new();
-        let mut seen_tags = HashSet::new();
-        let mut unique_nodes = Vec::with_capacity(nodes.len());
-        for item in nodes {
-            if seen_tags.insert(item.0.clone()) {
-                unique_nodes.push(item);
+    // URLTest / Fallback groups in tachyon-core manage outbound selection internally and reject PUT /proxies/{name}.
+    pub async fn probe_nodes_rtt_list(&self, tags: &[String]) -> HashMap<String, u32> {
+        let mut seen = HashSet::new();
+        let mut unique_tags = Vec::with_capacity(tags.len());
+        for t in tags {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                unique_tags.push(trimmed.to_string());
             }
         }
-        let names: Vec<String> = unique_nodes.iter().map(|(t, _, _)| t.clone()).collect();
-        for chunk in names.chunks(64) {
+        let mut results = HashMap::new();
+        if unique_tags.is_empty() {
+            return results;
+        }
+        let latency_url = {
+            let d = self.state.data.read().await;
+            d.settings.latency_test_url.clone()
+        };
+        let encoded_url = crate::store::url_encode_component(&latency_url);
+        let mut fallback_tags = Vec::new();
+        let mut core_unreachable = false;
+        for chunk in unique_tags.chunks(64) {
             let batch_body = json!({
                 "names": chunk,
                 "url": latency_url,
                 "timeout": 3500
             })
             .to_string();
-            if let Ok(resp) = self
+            match self
                 .clash_request("POST", "/tachyon/delay-batch", Some(&batch_body))
                 .await
-                && let Some(obj) = resp.get("results").and_then(Value::as_object)
             {
-                for (tag, val) in obj {
-                    if let Some(ms) = val.get("delay").and_then(Value::as_u64)
-                        && ms > 0
-                    {
-                        results.insert(tag.clone(), ms as u32);
+                Ok(resp) => {
+                    if let Some(obj) = resp.get("results").and_then(Value::as_object) {
+                        for (tag, val) in obj {
+                            if let Some(ms) = val.get("delay").and_then(Value::as_u64)
+                                && ms > 0
+                            {
+                                results.insert(tag.clone(), ms as u32);
+                            }
+                        }
+                    } else {
+                        fallback_tags.extend(chunk.iter().cloned());
                     }
+                }
+                Err(e) => {
+                    let msg = e.to_string().to_ascii_lowercase();
+                    if msg.contains("refused")
+                        || msg.contains("timed out")
+                        || msg.contains("connect")
+                    {
+                        core_unreachable = true;
+                        break;
+                    }
+                    fallback_tags.extend(chunk.iter().cloned());
                 }
             }
         }
 
-        let sem = Arc::new(tokio::sync::Semaphore::new(24));
-        let mut handles = Vec::new();
-        for (tag, host, port) in unique_nodes {
-            if results.contains_key(&tag) || host.is_empty() || port == 0 {
-                continue;
-            }
-            let sem = Arc::clone(&sem);
-            handles.push(tokio::spawn(async move {
-                let _permit = sem.acquire_owned().await.ok();
-                let start = Instant::now();
-                let addr = format!("{host}:{port}");
-                let ok =
-                    tokio::time::timeout(Duration::from_millis(1800), TcpStream::connect(&addr))
-                        .await
-                        .is_ok_and(|r| r.is_ok());
-                let ms = if ok {
-                    (start.elapsed().as_millis() as u32).max(1)
-                } else {
-                    0
-                };
-                (tag, ms)
-            }));
-        }
-
-        for h in handles {
-            if let Ok((tag, ms)) = h.await
-                && ms > 0
-            {
-                results.insert(tag, ms);
+        if !core_unreachable && !fallback_tags.is_empty() {
+            for tag in fallback_tags {
+                let path = format!(
+                    "/proxies/{}/delay?url={encoded_url}&timeout=3500",
+                    crate::store::url_encode_component(&tag)
+                );
+                if let Ok(resp) = self.clash_request("GET", &path, None).await
+                    && let Some(ms) = resp.get("delay").and_then(Value::as_u64)
+                    && ms > 0
+                {
+                    results.insert(tag, ms as u32);
+                }
             }
         }
 
         {
             let mut live = self.state.live.write().await;
-            for (k, v) in &results {
-                if live.node_latencies_ms.len() < MAX_NODE_LATENCIES {
-                    live.node_latencies_ms.insert(k.clone(), *v);
+            for tag in &unique_tags {
+                if let Some(&ms) = results.get(tag) {
+                    if live.node_latencies_ms.contains_key(tag)
+                        || live.node_latencies_ms.len() < MAX_NODE_LATENCIES
+                    {
+                        live.node_latencies_ms.insert(tag.clone(), ms);
+                    }
+                } else {
+                    live.node_latencies_ms.remove(tag);
                 }
             }
         }
 
-        // URLTest / Fallback groups in tachyon-core manage outbound selection internally and reject PUT /proxies/{name}.
         results
     }
 
-    /// Probe RTT for a single node via `tachyon-core` `GET /proxies/:name/delay` with TCP fallback.
-    pub async fn probe_single_node_rtt(&self, tag: &str) -> u32 {
-        let (latency_url, host_port) = {
+    pub(crate) fn should_probe_clash_proxy_entry(tag: &str, kind: &str, has_all: bool) -> bool {
+        if has_all {
+            return false;
+        }
+        let kind_lc = kind.trim().to_ascii_lowercase();
+        if kind_lc == "direct" {
+            return tag == "direct";
+        }
+        if matches!(
+            kind_lc.as_str(),
+            "selector"
+                | "urltest"
+                | "fallback"
+                | "loadbalance"
+                | "load-balance"
+                | "priority"
+                | "reject"
+                | "block"
+                | "compatible"
+                | "pass"
+                | "dns"
+        ) {
+            return false;
+        }
+        tag != "lo-direct-out" && tag != "lan-direct-out" && !tag.starts_with("iface-")
+    }
+
+    /// Run parallel RTT latency checks across all configured proxy nodes,
+    /// delegating strictly to `tachyon-core` (`/tachyon/delay-batch` / `/proxies/:name/delay`).
+    pub async fn probe_all_nodes_rtt(&self) -> HashMap<String, u32> {
+        let mut names = {
             let d = self.state.data.read().await;
-            let mut found = None;
-            'outer: for src in &d.outbound_sources {
+            let mut list = Vec::new();
+            for src in &d.outbound_sources {
                 for n in &src.cached_nodes {
-                    if n.tag == tag {
-                        found = Some((n.server.clone(), n.server_port));
-                        break 'outer;
-                    }
+                    list.push(n.tag.clone());
                 }
                 for (i, link) in src.proxy_links.iter().enumerate() {
-                    if let Some(n) = config_gen::parse_proxy_uri(link, i)
-                        && n.tag == tag
-                    {
-                        found = Some((n.server, n.server_port));
-                        break 'outer;
+                    if let Some(n) = config_gen::parse_proxy_uri(link, i) {
+                        list.push(n.tag);
+                    }
+                }
+                for (tag, out_val, visible) in config_gen::build_source_outbounds(src) {
+                    if visible && out_val.get("type").and_then(Value::as_str) != Some("urltest") {
+                        list.push(tag);
                     }
                 }
             }
-            (d.settings.latency_test_url.clone(), found)
+            list
+        };
+        if let Ok(px) = self.clash_request("GET", "/proxies", None).await
+            && let Some(map) = px.get("proxies").and_then(Value::as_object)
+        {
+            for (tag, info) in map {
+                let kind = info.get("type").and_then(Value::as_str).unwrap_or("");
+                if Self::should_probe_clash_proxy_entry(tag, kind, info.get("all").is_some()) {
+                    names.push(tag.clone());
+                }
+            }
+        }
+        self.probe_nodes_rtt_list(&names).await
+    }
+
+    /// Probe RTT for a single node via `tachyon-core` `GET /proxies/:name/delay`.
+    pub async fn probe_single_node_rtt(&self, tag: &str) -> u32 {
+        let latency_url = {
+            let d = self.state.data.read().await;
+            d.settings.latency_test_url.clone()
         };
         let encoded = crate::store::url_encode_component(tag);
         let encoded_url = crate::store::url_encode_component(&latency_url);
@@ -5035,27 +7084,92 @@ impl CoreManager {
                 .insert(tag.to_string(), ms_u32);
             return ms_u32;
         }
-        if let Some((host, port)) = host_port
-            && !host.is_empty()
-            && port > 0
+        self.state.live.write().await.node_latencies_ms.remove(tag);
+        0
+    }
+
+    /// Pure end-to-end delay probe via `tachyon-core` `GET /proxies/:name/delay` with NO raw TCP fallback.
+    /// Used by Layer-2 Priority restore confirmation so broken-tunnel nodes whose TCP port accepts connections
+    /// never trigger premature failover restoration.
+    #[cfg(feature = "monitoring-full")]
+    pub async fn probe_single_node_e2e_delay(&self, tag: &str) -> u32 {
+        self.probe_single_node_e2e_delay_with_url(tag, None).await
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    pub async fn probe_single_node_e2e_delay_with_url(
+        &self,
+        tag: &str,
+        url_override: Option<&str>,
+    ) -> u32 {
+        let latency_url = match url_override.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(url) => url.to_string(),
+            None => {
+                let d = self.state.data.read().await;
+                d.settings.latency_test_url.clone()
+            }
+        };
+        let encoded = crate::store::url_encode_component(tag);
+        let encoded_url = crate::store::url_encode_component(&latency_url);
+        let path = format!("/proxies/{encoded}/delay?url={encoded_url}&timeout=3500");
+        if let Ok(resp) = self.clash_request("GET", &path, None).await
+            && let Some(ms) = resp.get("delay").and_then(Value::as_u64)
+            && ms > 0
         {
-            let start = Instant::now();
-            let addr = format!("{host}:{port}");
-            if tokio::time::timeout(Duration::from_millis(1800), TcpStream::connect(&addr))
-                .await
-                .is_ok_and(|r| r.is_ok())
+            let ms_u32 = ms as u32;
+            let mut live = self.state.live.write().await;
+            if live.node_latencies_ms.len() < 1024 || live.node_latencies_ms.contains_key(tag) {
+                live.node_latencies_ms.insert(tag.to_string(), ms_u32);
+            }
+            return ms_u32;
+        }
+        self.state.live.write().await.node_latencies_ms.remove(tag);
+        0
+    }
+
+    /// Evaluate whether a Clash `/proxies/{tag}/delay` response indicates at least one responsive outbound.
+    pub(crate) fn is_delay_probe_response_ok(resp: &Value) -> bool {
+        resp.get("delay")
+            .and_then(Value::as_u64)
+            .is_some_and(|ms| ms > 0)
+    }
+
+    /// Probe an outbound or balancer group via `GET /proxies/{tag}/delay` against each configured URL.
+    /// Returns `true` as soon as any URL responds with a positive delay.
+    pub async fn probe_outbound_fail_policy(
+        &self,
+        tag: &str,
+        urls: &[String],
+        timeout_ms: u32,
+        expected_status: &str,
+    ) -> bool {
+        let clamped_timeout = timeout_ms.clamp(500, 30_000);
+        let encoded_tag = crate::store::url_encode_component(tag);
+        let expected_trimmed = expected_status.trim();
+        let expected_suffix = if expected_trimmed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "&expected={}",
+                crate::store::url_encode_component(expected_trimmed)
+            )
+        };
+        for raw_url in urls {
+            let trimmed = raw_url.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let encoded_url = crate::store::url_encode_component(trimmed);
+            let path = format!(
+                "/proxies/{encoded_tag}/delay?url={encoded_url}&timeout={clamped_timeout}{expected_suffix}"
+            );
+            if let Ok(resp) = self.clash_request("GET", &path, None).await
+                && Self::is_delay_probe_response_ok(&resp)
             {
-                let ms_u32 = (start.elapsed().as_millis() as u32).max(1);
-                self.state
-                    .live
-                    .write()
-                    .await
-                    .node_latencies_ms
-                    .insert(tag.to_string(), ms_u32);
-                return ms_u32;
+                return true;
             }
         }
-        0
+        false
     }
 
     /// Probe exit IP of a specific outbound node via `tachyon-core` `GET /proxies/:name/exit`.
@@ -5093,12 +7207,25 @@ impl CoreManager {
             for prefix in [
                 "happ://add/",
                 "happ://import/",
+                "happ://sub/",
                 "v2raytun://import/",
                 "v2raytun://add/",
                 "incy://add/",
                 "incy://import/",
                 "hiddify://import/",
                 "hiddify://add/",
+                "v2rayn://import/",
+                "v2rayn://add/",
+                "v2rayng://import/",
+                "v2rayng://add/",
+                "shadowrocket://add/",
+                "shadowrocket://import/",
+                "streisand://import/",
+                "streisand://add/",
+                "nekobox://import/",
+                "nekobox://add/",
+                "amnezia://import/",
+                "amnezia://add/",
             ] {
                 if lc.starts_with(prefix) {
                     let rest = trimmed[prefix.len()..].trim();
@@ -5116,7 +7243,16 @@ impl CoreManager {
             if next.is_none()
                 && (lc.starts_with("clash://install-config")
                     || lc.starts_with("clashmeta://install-config")
-                    || lc.starts_with("sing-box://import-remote-profile"))
+                    || lc.starts_with("clash-verge://install-config")
+                    || lc.starts_with("mihomo://install-config")
+                    || lc.starts_with("flclash://install-config")
+                    || lc.starts_with("karing://install-config")
+                    || lc.starts_with("sing-box://import-remote-profile")
+                    || lc.starts_with("v2rayng://install-config")
+                    || lc.starts_with("v2rayng://install-sub")
+                    || lc.starts_with("v2rayn://install-config")
+                    || lc.starts_with("v2rayn://install-sub")
+                    || lc.starts_with("nekobox://install-config"))
                 && let Some((_, q)) = trimmed.split_once('?')
             {
                 for pair in q.split('&') {
@@ -5141,12 +7277,16 @@ impl CoreManager {
             }
             if next.is_none() && lc.starts_with("sub://") {
                 let rest = trimmed["sub://".len()..].trim();
-                let (b64_part, _) = rest.split_once('#').unwrap_or((rest, ""));
-                if let Some(decoded) = decode_base64_flex_bytes(b64_part)
-                    && let Ok(url_str) = String::from_utf8(decoded)
-                    && !url_str.trim().is_empty()
-                {
-                    next = Some(url_str.trim().to_string());
+                if rest.starts_with("http://") || rest.starts_with("https://") {
+                    next = Some(rest.to_string());
+                } else {
+                    let (b64_part, _) = rest.split_once('#').unwrap_or((rest, ""));
+                    if let Some(decoded) = decode_base64_flex_bytes(b64_part)
+                        && let Ok(url_str) = String::from_utf8(decoded)
+                        && !url_str.trim().is_empty()
+                    {
+                        next = Some(url_str.trim().to_string());
+                    }
                 }
             }
             match next {
@@ -5157,25 +7297,121 @@ impl CoreManager {
         cur
     }
 
-    /// Parse raw subscription content into usable nodes and return the count of dropped `.invalid` / unsupported-client stubs.
+    /// Parse raw subscription content into usable nodes and return `(nodes, dropped_invalid_stubs)`.
     pub(crate) fn parse_subscription_payload_with_stats(
         raw: &str,
     ) -> (Vec<ParsedProxyNode>, usize) {
-        Self::parse_subscription_payload_depth(raw, 0)
+        let (nodes, stubs, _skipped) = Self::parse_subscription_payload_depth_full(raw, 0);
+        (nodes, stubs)
     }
 
-    fn parse_subscription_payload_depth(raw: &str, depth: usize) -> (Vec<ParsedProxyNode>, usize) {
+    pub(crate) fn parse_subscription_payload_with_full_stats(
+        raw: &str,
+    ) -> (Vec<ParsedProxyNode>, usize, usize) {
+        Self::parse_subscription_payload_depth_full(raw, 0)
+    }
+
+    /// Parse raw subscription content returning `(nodes, dropped_invalid_stubs, malformed_lines)`.
+    #[cfg(test)]
+    pub(crate) fn parse_subscription_payload_detailed(
+        raw: &str,
+    ) -> (Vec<ParsedProxyNode>, usize, usize) {
+        let (nodes, stubs, _dropped_total, unparsed_skipped) =
+            Self::parse_subscription_payload_depth_all(raw, 0);
+        (nodes, stubs, unparsed_skipped)
+    }
+
+    fn parse_subscription_payload_all_stats(
+        raw: &str,
+    ) -> (Vec<ParsedProxyNode>, usize, usize, usize) {
+        let (nodes, stubs, dropped_total, unparsed_skipped) =
+            Self::parse_subscription_payload_depth_all(raw, 0);
+        (
+            nodes,
+            stubs,
+            unparsed_skipped,
+            dropped_total + unparsed_skipped,
+        )
+    }
+
+    fn is_proxy_uri_or_token_line(line: &str) -> bool {
+        let lc = line.trim().to_ascii_lowercase();
+        lc.starts_with("fptn:")
+            || lc.starts_with("fptnb:")
+            || [
+                "vless://",
+                "vmess://",
+                "trojan://",
+                "ss://",
+                "ssr://",
+                "hysteria2://",
+                "hy2://",
+                "tuic://",
+                "wg://",
+                "awg://",
+                "socks://",
+                "socks5://",
+                "http://",
+                "https://",
+                "warp://",
+                "anytls://",
+                "snell://",
+                "naive+https://",
+                "masque://",
+            ]
+            .iter()
+            .any(|p| lc.starts_with(p))
+    }
+
+    fn partition_ini_and_uri_lines(raw: &str) -> (String, Vec<String>) {
+        let mut ini_lines: Vec<&str> = Vec::new();
+        let mut uri_lines: Vec<String> = Vec::new();
+        let mut in_ini = false;
+        for line in raw.lines() {
+            let t = line.trim();
+            if t.eq_ignore_ascii_case("[interface]") || t.eq_ignore_ascii_case("[peer]") {
+                in_ini = true;
+                ini_lines.push(line);
+                continue;
+            }
+            if in_ini {
+                if Self::is_proxy_uri_or_token_line(t) {
+                    in_ini = false;
+                    uri_lines.push(t.to_string());
+                } else {
+                    ini_lines.push(line);
+                }
+            } else if !t.is_empty() && !t.starts_with('#') && !t.starts_with("//") {
+                uri_lines.push(t.to_string());
+            }
+        }
+        (ini_lines.join("\n"), uri_lines)
+    }
+
+    fn parse_subscription_payload_depth_full(
+        raw: &str,
+        depth: usize,
+    ) -> (Vec<ParsedProxyNode>, usize, usize) {
+        let (nodes, stubs, dropped_total, unparsed_skipped) =
+            Self::parse_subscription_payload_depth_all(raw, depth);
+        (nodes, stubs, dropped_total + unparsed_skipped)
+    }
+
+    fn parse_subscription_payload_depth_all(
+        raw: &str,
+        depth: usize,
+    ) -> (Vec<ParsedProxyNode>, usize, usize, usize) {
         if depth > 4 {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0, 0);
         }
         let cleaned_bom = raw.trim_start_matches('\u{feff}').trim();
         if cleaned_bom.is_empty() {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0, 0);
         }
 
         let unwrapped = Self::unwrap_subscription_entry(cleaned_bom);
         if unwrapped != cleaned_bom {
-            return Self::parse_subscription_payload_depth(&unwrapped, depth + 1);
+            return Self::parse_subscription_payload_depth_all(&unwrapped, depth + 1);
         }
 
         let stripped_body = strip_subscription_comment_wrapper(cleaned_bom);
@@ -5186,6 +7422,7 @@ impl CoreManager {
         };
 
         let mut out: Vec<ParsedProxyNode> = Vec::new();
+        let mut unparsed_skipped = 0usize;
         let candidate_lc = candidate_str.to_ascii_lowercase();
         if candidate_lc.starts_with("fptn:")
             || candidate_lc.starts_with("fptnb:")
@@ -5196,8 +7433,8 @@ impl CoreManager {
         }
 
         if out.is_empty() && looks_like_wireguard_ini_payload(candidate_str) {
-            let wg_pairs =
-                config_gen::parse_amnezia_conf_outbounds_with_prefix("wg", candidate_str);
+            let (ini_part, extra_uri_lines) = Self::partition_ini_and_uri_lines(candidate_str);
+            let wg_pairs = config_gen::parse_amnezia_conf_outbounds_with_prefix("wg", &ini_part);
             for (tag, val) in wg_pairs {
                 let server = val
                     .get("server")
@@ -5218,6 +7455,18 @@ impl CoreManager {
                     outbound_json: val,
                 });
             }
+            for (idx, t) in extra_uri_lines.iter().enumerate() {
+                let fptn_nodes = config_gen::parse_fptn_token_nodes(t);
+                if !fptn_nodes.is_empty() {
+                    out.extend(fptn_nodes);
+                    continue;
+                }
+                if let Some(node) = config_gen::parse_proxy_uri(t, idx) {
+                    out.push(node);
+                } else {
+                    unparsed_skipped += 1;
+                }
+            }
         }
 
         if out.is_empty()
@@ -5235,6 +7484,7 @@ impl CoreManager {
 
         if out.is_empty() {
             let mut line_nodes = Vec::new();
+            let mut line_skipped = 0usize;
             for (idx, line) in candidate_str.lines().enumerate() {
                 let t = line.trim();
                 if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
@@ -5247,10 +7497,14 @@ impl CoreManager {
                 }
                 if let Some(node) = config_gen::parse_proxy_uri(t, idx) {
                     line_nodes.push(node);
+                } else {
+                    line_skipped += 1;
                 }
             }
             if !line_nodes.is_empty() {
                 out = line_nodes;
+                // Only treat unparsed lines as malformed/skipped when at least one URI parsed cleanly.
+                unparsed_skipped += line_skipped;
             }
         }
 
@@ -5264,10 +7518,13 @@ impl CoreManager {
                     let decoded_str = decode_text_lossy_with_bom(&decoded_bytes);
                     let decoded_trim = decoded_str.trim_start_matches('\u{feff}').trim();
                     if !decoded_trim.is_empty() && decoded_trim != candidate_str {
-                        let (sub_nodes, sub_stubs) =
-                            Self::parse_subscription_payload_depth(decoded_trim, depth + 1);
-                        if !sub_nodes.is_empty() || sub_stubs > 0 {
-                            return (sub_nodes, sub_stubs);
+                        let (sub_nodes, sub_stubs, sub_dropped, sub_unparsed) =
+                            Self::parse_subscription_payload_depth_all(decoded_trim, depth + 1);
+                        if !sub_nodes.is_empty()
+                            || sub_stubs > 0
+                            || (sub_dropped + sub_unparsed) > 0
+                        {
+                            return (sub_nodes, sub_stubs, sub_dropped, sub_unparsed);
                         }
                     }
                 }
@@ -5280,6 +7537,7 @@ impl CoreManager {
         // banners, and explicit client-warning tags separately so auto-UA discovery promotes past
         // degraded feeds (while keeping `127.0.0.1:443` traffic banners distinct for legacy behavior/tests).
         let mut dropped_invalid_stubs = 0usize;
+        let mut dropped_total = 0usize;
         out.retain(|node| {
             let srv = node.server.trim();
             let bare = srv
@@ -5330,15 +7588,17 @@ impl CoreManager {
             let keep = !is_client_stub_tag
                 && !is_bad_reality_or_flow
                 && config_gen::is_usable_sub_node(node);
-            if !keep
-                && (is_client_stub_tag
+            if !keep {
+                dropped_total += 1;
+                if is_client_stub_tag
                     || is_bad_reality_or_flow
                     || bare == "invalid"
                     || bare.ends_with(".invalid")
                     || matches!(bare.as_str(), "0.0.0.0" | "::" | "0:0:0:0:0:0:0:0")
-                    || node.server_port == 1)
-            {
-                dropped_invalid_stubs += 1;
+                    || node.server_port == 1
+                {
+                    dropped_invalid_stubs += 1;
+                }
             }
             keep
         });
@@ -5347,7 +7607,7 @@ impl CoreManager {
         for node in &mut out {
             config_gen::assign_unique_node_tag(node, &mut taken_tags);
         }
-        (out, dropped_invalid_stubs)
+        (out, dropped_invalid_stubs, dropped_total, unparsed_skipped)
     }
 
     pub(crate) fn normalize_core_subscription_outbounds(
@@ -5382,6 +7642,59 @@ impl CoreManager {
             }
         }
         raw_nodes
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn append_deduped_subscription_nodes<I>(
+        incoming: I,
+        out: &mut Vec<ParsedProxyNode>,
+        seen_node_keys: &mut HashSet<String>,
+        seen_hidden_keys: &mut HashSet<(String, String)>,
+        taken_tags: &mut HashSet<String>,
+    ) where
+        I: IntoIterator<Item = ParsedProxyNode>,
+    {
+        let _ = Self::append_deduped_subscription_nodes_with_stats(
+            incoming,
+            out,
+            seen_node_keys,
+            seen_hidden_keys,
+            taken_tags,
+        );
+    }
+
+    pub(crate) fn append_deduped_subscription_nodes_with_stats<I>(
+        incoming: I,
+        out: &mut Vec<ParsedProxyNode>,
+        seen_node_keys: &mut HashSet<String>,
+        seen_hidden_keys: &mut HashSet<(String, String)>,
+        taken_tags: &mut HashSet<String>,
+    ) -> usize
+    where
+        I: IntoIterator<Item = ParsedProxyNode>,
+    {
+        let mut skipped_duplicates = 0usize;
+        for mut n in incoming {
+            let dkey = config_gen::outbound_dedup_key_pub(&n);
+            let is_hidden = n.raw_uri.starts_with("json:hidden");
+            let keep = if dkey.is_empty() {
+                true
+            } else if is_hidden {
+                // Keep hidden urltest/detour dependency nodes in their own dedup namespace so
+                // internal group members (e.g. `bal-1-*`) never evict standalone profiles with the
+                // same endpoint, and standalone profiles never break urltest tag references.
+                seen_hidden_keys.insert((n.tag.clone(), dkey))
+            } else {
+                seen_node_keys.insert(dkey)
+            };
+            if keep {
+                config_gen::assign_unique_node_tag(&mut n, taken_tags);
+                out.push(n);
+            } else {
+                skipped_duplicates += 1;
+            }
+        }
+        skipped_duplicates
     }
 
     async fn try_core_subscription_cli(
@@ -5447,7 +7760,9 @@ impl CoreManager {
             if let Some(t) = ui.get("Total").and_then(Value::as_u64) {
                 meta_src.sub_total_bytes = t;
             }
-            if let Some(e) = ui.get("Expire").and_then(Value::as_i64) {
+            if let Some(e) = ui.get("Expire").and_then(Value::as_i64)
+                && e > 0
+            {
                 meta_src.sub_expire_unix = e;
             }
         }
@@ -5653,13 +7968,31 @@ impl CoreManager {
     /// Refresh a single subscription `OutboundSource` (or all sources in a `RoutingSection`, or all if `source_id` is empty).
     /// Syncs both via `tachyon-core` `/providers/proxies` and HTTP headers (`Subscription-Userinfo`).
     pub async fn refresh_subscription_source(&self, source_id: &str) -> anyhow::Result<usize> {
+        boxed_fut(|| self.refresh_subscription_source_with_stats(source_id))
+            .await
+            .map(|stats| stats.updated_sources)
+    }
+
+    pub async fn refresh_subscription_source_with_stats(
+        &self,
+        source_id: &str,
+    ) -> anyhow::Result<SubscriptionRefreshStats> {
         let _sub_guard = self.sub_refresh_lock.lock().await;
-        boxed_fut(|| self.refresh_subscription_source_locked(source_id)).await
+        boxed_fut(|| self.refresh_subscription_source_locked_with_stats(source_id)).await
     }
 
     /// Body of [`Self::refresh_subscription_source`] for callers that already
     /// hold `sub_refresh_lock` and re-checked due-ness under it.
     async fn refresh_subscription_source_locked(&self, source_id: &str) -> anyhow::Result<usize> {
+        self.refresh_subscription_source_locked_with_stats(source_id)
+            .await
+            .map(|stats| stats.updated_sources)
+    }
+
+    async fn refresh_subscription_source_locked_with_stats(
+        &self,
+        source_id: &str,
+    ) -> anyhow::Result<SubscriptionRefreshStats> {
         let (snapshot, eff_core_cfg) = {
             let store = self.state.data.read().await;
             (
@@ -5693,44 +8026,39 @@ impl CoreManager {
             None
         };
 
-        struct SubFetchResult {
-            id: String,
-            nodes: Vec<ParsedProxyNode>,
-            last_fetch_err: Option<String>,
-            updated_src: Box<crate::store::OutboundSource>,
-        }
-
         let mut fetched_results: Vec<SubFetchResult> = Vec::new();
         for orig_src in &snapshot.sources {
             let mut src = Box::new(orig_src.as_ref().clone());
-            let enc_src_id = crate::store::url_encode_component(&src.id);
-            let put_path = format!("/providers/proxies/{enc_src_id}");
-            let put_ok = boxed_fut(|| self.clash_request("PUT", &put_path, None))
-                .await
-                .is_ok();
-            let fresh_providers = if put_ok {
-                boxed_fut(|| self.clash_request("GET", "/providers/proxies", None))
+            if src.source_type != "amnezia_premium" {
+                let enc_src_id = crate::store::url_encode_component(&src.id);
+                let put_path = format!("/providers/proxies/{enc_src_id}");
+                let put_ok = boxed_fut(|| self.clash_request("PUT", &put_path, None))
                     .await
-                    .ok()
-            } else {
-                None
-            };
+                    .is_ok();
+                let fresh_providers = if put_ok {
+                    boxed_fut(|| self.clash_request("GET", "/providers/proxies", None))
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
 
-            // Check if `tachyon-core` `/providers/proxies` has `subscriptionInfo` for this source
-            if let Some(pmap) = fresh_providers.as_ref().or(providers_map.as_ref())
-                && let Some(sub_info) = subscription_info_for_source(pmap, &src.id)
-            {
-                if let Some(u) = sub_info.get("Upload").and_then(Value::as_u64) {
-                    src.sub_upload_bytes = u;
-                }
-                if let Some(d) = sub_info.get("Download").and_then(Value::as_u64) {
-                    src.sub_download_bytes = d;
-                }
-                if let Some(t) = sub_info.get("Total").and_then(Value::as_u64) {
-                    src.sub_total_bytes = t;
-                }
-                if let Some(e) = sub_info.get("Expire").and_then(Value::as_i64) {
-                    src.sub_expire_unix = e;
+                // Check if `tachyon-core` `/providers/proxies` has `subscriptionInfo` for this source
+                if let Some(pmap) = fresh_providers.as_ref().or(providers_map.as_ref())
+                    && let Some(sub_info) = subscription_info_for_source(pmap, &src.id)
+                {
+                    if let Some(u) = sub_info.get("Upload").and_then(Value::as_u64) {
+                        src.sub_upload_bytes = u;
+                    }
+                    if let Some(d) = sub_info.get("Download").and_then(Value::as_u64) {
+                        src.sub_download_bytes = d;
+                    }
+                    if let Some(t) = sub_info.get("Total").and_then(Value::as_u64) {
+                        src.sub_total_bytes = t;
+                    }
+                    if let Some(e) = sub_info.get("Expire").and_then(Value::as_i64) {
+                        src.sub_expire_unix = e;
+                    }
                 }
             }
 
@@ -5752,6 +8080,41 @@ impl CoreManager {
                 None
             };
 
+            if src.source_type == "amnezia_premium" {
+                let mut final_src = Box::new(src.as_ref().clone());
+                let mut nodes = Vec::new();
+                let mut last_fetch_err = None;
+                let mut failed_entries = 0usize;
+                match boxed_fut(|| {
+                    crate::amnezia_premium::sync_amnezia_premium_source(
+                        self,
+                        &mut final_src,
+                        explicit_proxy_opt.as_deref(),
+                        auto_fallback_proxy_opt.as_deref(),
+                    )
+                })
+                .await
+                {
+                    Ok(_) => {
+                        nodes = std::mem::take(&mut final_src.cached_nodes);
+                    }
+                    Err(err) => {
+                        failed_entries = 1;
+                        last_fetch_err = Some(format!("{err:#}"));
+                    }
+                }
+                fetched_results.push(SubFetchResult {
+                    id: final_src.id.clone(),
+                    nodes,
+                    skipped_count: 0,
+                    parse_issues: 0,
+                    failed_entries,
+                    last_fetch_err,
+                    updated_src: final_src,
+                });
+                continue;
+            }
+
             let custom_headers = Self::build_core_subscription_custom_headers(&src);
             let entries: Vec<String> = src
                 .subscription_urls
@@ -5761,18 +8124,19 @@ impl CoreManager {
                 .collect();
             let (send_hwid, src_hwid_val) = Self::resolve_subscription_hwid_args(&src);
             let allow_insecure_tls = src.subscription_insecure;
-            let ua_opt = if !src.auto_user_agent {
-                let explicit_ua = Self::normalize_subscription_user_agent(&src.user_agent);
-                (!explicit_ua.is_empty()).then_some(explicit_ua)
-            } else {
-                None
-            };
+            let ua_opt = Self::resolve_subscription_user_agent(&src);
 
             let mut final_src = Box::new(src.as_ref().clone());
+            let mut fresh_meta = crate::store::OutboundSource::default();
+            let mut had_successful_entry = false;
             let mut nodes: Vec<ParsedProxyNode> = Vec::new();
             let mut seen_node_keys: HashSet<String> = HashSet::new();
+            let mut seen_hidden_keys: HashSet<(String, String)> = HashSet::new();
             let mut taken_tags: HashSet<String> = HashSet::new();
+            let mut skipped_count = 0usize;
             let mut last_fetch_err: Option<String> = None;
+            let mut parse_issues = 0usize;
+            let mut failed_entries = 0usize;
 
             if !src.merged_subscription_ids.is_empty() && entries.is_empty() {
                 let mut seen_ids = HashSet::from([src.id.clone()]);
@@ -5786,13 +8150,13 @@ impl CoreManager {
                             for child in &dep_src.merged_subscription_ids {
                                 stack.push(child.as_str());
                             }
-                            for mut n in dep_src.cached_nodes.iter().cloned() {
-                                let dkey = config_gen::outbound_dedup_key_pub(&n);
-                                if dkey.is_empty() || seen_node_keys.insert(dkey) {
-                                    config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
-                                    nodes.push(n);
-                                }
-                            }
+                            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                                dep_src.cached_nodes.iter().cloned(),
+                                &mut nodes,
+                                &mut seen_node_keys,
+                                &mut seen_hidden_keys,
+                                &mut taken_tags,
+                            );
                         }
                     }
                 }
@@ -5834,22 +8198,30 @@ impl CoreManager {
                         }
                     }
                     match res {
-                        Ok((core_nodes, _stubs, core_meta, ua_used)) => {
-                            merge_sub_source_metadata(&mut final_src, &core_meta);
-                            if !ua_used.is_empty() && ua_used != "inline" {
-                                final_src.sub_preferred_user_agent = ua_used;
-                            } else if let Some(ref explicit) = ua_opt {
-                                final_src.sub_preferred_user_agent = explicit.clone();
-                            }
-                            for mut n in core_nodes {
-                                let dkey = config_gen::outbound_dedup_key_pub(&n);
-                                if dkey.is_empty() || seen_node_keys.insert(dkey) {
-                                    config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
-                                    nodes.push(n);
+                        Ok((core_nodes, stubs, core_meta, ua_used)) => {
+                            parse_issues = parse_issues.saturating_add(stubs);
+                            had_successful_entry = true;
+                            merge_sub_source_metadata(&mut fresh_meta, &core_meta);
+                            if src.auto_user_agent {
+                                if !ua_used.is_empty() && ua_used != "inline" {
+                                    final_src.sub_preferred_user_agent = ua_used;
+                                } else if let Some(ref explicit) = ua_opt {
+                                    final_src.sub_preferred_user_agent = explicit.clone();
                                 }
+                            } else {
+                                final_src.sub_preferred_user_agent.clear();
                             }
+                            skipped_count += stubs;
+                            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                                core_nodes,
+                                &mut nodes,
+                                &mut seen_node_keys,
+                                &mut seen_hidden_keys,
+                                &mut taken_tags,
+                            );
                         }
                         Err(err_str) => {
+                            failed_entries += 1;
                             if last_fetch_err.is_none() {
                                 last_fetch_err = Some(format!("{entry}: {err_str}"));
                             }
@@ -5867,33 +8239,41 @@ impl CoreManager {
                     })
                     .await
                     {
-                        Ok((core_nodes, _stubs, core_meta)) => {
-                            merge_sub_source_metadata(&mut final_src, &core_meta);
-                            for mut n in core_nodes {
-                                let dkey = config_gen::outbound_dedup_key_pub(&n);
-                                if dkey.is_empty() || seen_node_keys.insert(dkey) {
-                                    config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
-                                    nodes.push(n);
-                                }
-                            }
+                        Ok((core_nodes, stubs, core_meta)) => {
+                            parse_issues = parse_issues.saturating_add(stubs);
+                            had_successful_entry = true;
+                            merge_sub_source_metadata(&mut fresh_meta, &core_meta);
+                            skipped_count += stubs;
+                            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                                core_nodes,
+                                &mut nodes,
+                                &mut seen_node_keys,
+                                &mut seen_hidden_keys,
+                                &mut taken_tags,
+                            );
                         }
                         Err(err_str) => {
                             // Local payloads must keep parsing when the core
                             // binary is unavailable.
-                            let (fallback_nodes, _) =
-                                Self::parse_subscription_payload_with_stats(&payload);
+                            let (fallback_nodes, stubs, malformed, parse_skipped) =
+                                Self::parse_subscription_payload_all_stats(&payload);
+                            parse_issues =
+                                parse_issues.saturating_add(stubs).saturating_add(malformed);
+                            skipped_count += parse_skipped;
                             if fallback_nodes.is_empty() {
+                                failed_entries += 1;
                                 if last_fetch_err.is_none() {
                                     last_fetch_err = Some(format!("{entry}: {err_str}"));
                                 }
                             } else {
-                                for mut n in fallback_nodes {
-                                    let dkey = config_gen::outbound_dedup_key_pub(&n);
-                                    if dkey.is_empty() || seen_node_keys.insert(dkey) {
-                                        config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
-                                        nodes.push(n);
-                                    }
-                                }
+                                had_successful_entry = true;
+                                skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                                    fallback_nodes,
+                                    &mut nodes,
+                                    &mut seen_node_keys,
+                                    &mut seen_hidden_keys,
+                                    &mut taken_tags,
+                                );
                             }
                         }
                     }
@@ -5901,172 +8281,368 @@ impl CoreManager {
             }
 
             if !nodes.is_empty() {
-                last_fetch_err = None;
+                if failed_entries == 0 && parse_issues == 0 {
+                    last_fetch_err = None;
+                }
+                if had_successful_entry {
+                    apply_refreshed_sub_metadata(&mut final_src, &fresh_meta, true);
+                }
             }
             src = final_src;
             fetched_results.push(SubFetchResult {
                 id: src.id.clone(),
                 nodes,
+                skipped_count,
+                parse_issues,
+                failed_entries,
                 last_fetch_err,
                 updated_src: src,
             });
         }
 
-        // Re-read fresh state right before committing so concurrent config edits are preserved.
+        const MAX_STALE_RETRIES: usize = 3;
         let finish_ts = unix_now_secs().max(now);
-        let mut candidate = Box::new(self.state.data.read().await.clone());
+        let mut applied_source_ids: Vec<String> = Vec::new();
         let mut updated_sources = 0usize;
-        let mut persist_needed = false;
+        let mut total_accepted = 0usize;
+        let mut total_skipped = 0usize;
         let mut core_reload_needed = false;
-        let mut mem_updates: Vec<(String, i64, String, u64, u64, String)> = Vec::new();
+        let mut committed = false;
 
-        for res in fetched_results {
-            let Some(src) = candidate
-                .outbound_sources
-                .iter_mut()
-                .find(|s| s.id == res.id && s.source_type == "subscription")
-            else {
-                continue;
-            };
-            // The ID alone is not enough: a request may have been in flight
-            // while its source was edited. Do not apply old nodes or metadata.
-            if !snapshot
-                .sources
-                .iter()
-                .any(|original| subscription_request_unchanged(original.as_ref(), src))
-            {
-                continue;
+        // Fast path: check read-only whether any source needs disk persistence before cloning `RouterStoreData`.
+        let needs_persist_initial = {
+            let guard = self.state.data.read().await;
+            sub_results_need_persist(&guard, &snapshot, &fetched_results)
+        };
+        if !needs_persist_initial {
+            let mut d = self.state.data.write().await;
+            if !sub_results_need_persist(&d, &snapshot, &fetched_results) {
+                let outcome =
+                    apply_fetched_sub_results(&mut d, &snapshot, &fetched_results, finish_ts);
+                updated_sources = outcome.updated_sources;
+                total_accepted = outcome.accepted_nodes;
+                total_skipped = outcome.skipped_nodes;
+                applied_source_ids = outcome.applied_source_ids;
+                self.state.bump_generation();
+                crate::ubus_bridge::sync_from_store_to_json_and_cache(&d);
+                committed = true;
             }
-            let static_meta_changed = src.sub_title != res.updated_src.sub_title
-                || src.sub_support_url != res.updated_src.sub_support_url
-                || src.sub_web_page_url != res.updated_src.sub_web_page_url
-                || src.sub_announce != res.updated_src.sub_announce
-                || src.sub_total_bytes != res.updated_src.sub_total_bytes
-                || src.sub_expire_unix != res.updated_src.sub_expire_unix
-                || src.sub_preferred_user_agent != res.updated_src.sub_preferred_user_agent
-                || (src.subscription_update_interval.trim().is_empty()
-                    && !res
-                        .updated_src
-                        .subscription_update_interval
-                        .trim()
-                        .is_empty());
+        }
 
-            src.sub_title = res.updated_src.sub_title;
-            src.sub_support_url = res.updated_src.sub_support_url;
-            src.sub_web_page_url = res.updated_src.sub_web_page_url;
-            src.sub_announce = res.updated_src.sub_announce;
-            src.sub_upload_bytes = res.updated_src.sub_upload_bytes;
-            src.sub_download_bytes = res.updated_src.sub_download_bytes;
-            src.sub_total_bytes = res.updated_src.sub_total_bytes;
-            src.sub_expire_unix = res.updated_src.sub_expire_unix;
-            if src.sub_preferred_user_agent != res.updated_src.sub_preferred_user_agent {
-                src.sub_preferred_user_agent = res.updated_src.sub_preferred_user_agent;
-            }
-            if src.subscription_update_interval.trim().is_empty()
-                && !res
-                    .updated_src
-                    .subscription_update_interval
-                    .trim()
-                    .is_empty()
-            {
-                src.subscription_update_interval = res.updated_src.subscription_update_interval;
-            }
+        if !committed {
+            for attempt in 0..MAX_STALE_RETRIES {
+                let (expected_generation, expected_fingerprint, mut candidate) = {
+                    let guard = self.state.data.read().await;
+                    if !sub_results_need_persist(&guard, &snapshot, &fetched_results) {
+                        drop(guard);
+                        let mut d = self.state.data.write().await;
+                        if !sub_results_need_persist(&d, &snapshot, &fetched_results) {
+                            let outcome = apply_fetched_sub_results(
+                                &mut d,
+                                &snapshot,
+                                &fetched_results,
+                                finish_ts,
+                            );
+                            updated_sources = outcome.updated_sources;
+                            total_accepted = outcome.accepted_nodes;
+                            total_skipped = outcome.skipped_nodes;
+                            applied_source_ids = outcome.applied_source_ids;
+                            self.state.bump_generation();
+                            crate::ubus_bridge::sync_from_store_to_json_and_cache(&d);
+                            committed = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    (
+                        self.state.store_generation(),
+                        transaction::compute_store_fingerprint(&guard),
+                        Box::new(guard.clone()),
+                    )
+                };
+                let outcome = apply_fetched_sub_results(
+                    &mut candidate,
+                    &snapshot,
+                    &fetched_results,
+                    finish_ts,
+                );
+                updated_sources = outcome.updated_sources;
+                total_accepted = outcome.accepted_nodes;
+                total_skipped = outcome.skipped_nodes;
+                core_reload_needed = outcome.core_reload_needed;
+                applied_source_ids = outcome.applied_source_ids;
 
-            if !res.nodes.is_empty() {
-                let nodes_changed = !nodes_materially_equal(&src.cached_nodes, &res.nodes);
-                if nodes_changed {
-                    core_reload_needed = true;
+                let precondition = transaction::CommitPrecondition {
+                    expected_generation,
+                    expected_fingerprint,
+                };
+                match boxed_fut(|| {
+                    transaction::commit_transaction_boxed_checked(
+                        &self.state,
+                        candidate,
+                        "subscription",
+                        precondition,
+                    )
+                })
+                .await
+                {
+                    Ok(_) => {
+                        let current = self.state.data.read().await;
+                        crate::ubus_bridge::sync_from_store_to_json_and_cache(&current);
+                        committed = true;
+                        break;
+                    }
+                    Err(e)
+                        if e.downcast_ref::<transaction::StaleTransactionError>()
+                            .is_some() =>
+                    {
+                        if attempt + 1 < MAX_STALE_RETRIES {
+                            continue;
+                        }
+                        self.state.live.write().await.push_event(
+                            "warn",
+                            "subscription",
+                            "Subscription commit skipped after concurrent config updates (concurrent edits preserved)",
+                        );
+                        return Ok(SubscriptionRefreshStats::default());
+                    }
+                    Err(e) => {
+                        self.state.live.write().await.push_event(
+                            "warn",
+                            "subscription",
+                            &format!(
+                                "Subscription state commit skipped (in-memory timestamp kept): {e:#}"
+                            ),
+                        );
+                        return Err(e);
+                    }
                 }
-                if nodes_changed || static_meta_changed {
-                    persist_needed = true;
-                }
-                src.cached_nodes = res.nodes;
-                src.last_updated_unix = finish_ts;
-                src.sub_last_error.clear();
-                updated_sources += 1;
-            } else {
-                if static_meta_changed {
-                    persist_needed = true;
-                }
-                src.sub_last_error = res.last_fetch_err.unwrap_or_else(|| {
-                    "Не удалось загрузить или разобрать узлы подписки".to_string()
-                });
             }
-            mem_updates.push((
-                src.id.clone(),
-                src.last_updated_unix,
-                src.sub_last_error.clone(),
-                src.sub_upload_bytes,
-                src.sub_download_bytes,
-                src.sub_preferred_user_agent.clone(),
-            ));
+        }
+
+        if committed
+            && core_reload_needed
+            && !self.is_manually_stopped()
+            && let Err(err) = boxed_fut(|| self.apply_or_reload()).await
+        {
+            eprintln!("[tachyon] subscription refresh apply_or_reload failed: {err:#}");
+            self.state.live.write().await.push_event(
+                "warn",
+                "subscription",
+                &format!("Перезагрузка ядра после обновления подписки не выполнена: {err:#}"),
+            );
         }
 
         // A discarded response must not delay the next refresh of the edited source.
-        {
+        if committed && !applied_source_ids.is_empty() {
             let mut attempts = self.sub_last_attempt.lock().await;
-            for (id, ..) in &mem_updates {
-                attempts.insert(id.clone(), finish_ts);
+            for id in applied_source_ids {
+                attempts.insert(id, finish_ts);
             }
         }
-
-        if persist_needed {
-            if let Err(e) = boxed_fut(|| {
-                transaction::commit_transaction_with_source(
-                    &self.state,
-                    (*candidate).clone(),
-                    "subscription",
-                )
-            })
-            .await
-            {
-                self.state.live.write().await.push_event(
-                    "warn",
-                    "subscription",
-                    &format!("Subscription state commit skipped (in-memory timestamp kept): {e:#}"),
-                );
-                return Err(e);
-            }
-            crate::ubus_bridge::sync_from_store_to_json_and_cache(&candidate);
-            if core_reload_needed
-                && !self.is_manually_stopped()
-                && let Err(err) = boxed_fut(|| self.apply_or_reload()).await
-            {
-                eprintln!("[tachyon] subscription refresh apply_or_reload failed: {err:#}");
-                self.state.live.write().await.push_event(
-                    "warn",
-                    "subscription",
-                    &format!("Перезагрузка ядра после обновления подписки не выполнена: {err:#}"),
-                );
-            }
-        } else if !mem_updates.is_empty() {
-            let mut d = self.state.data.write().await;
-            for (id, ts, err, up, down, pref_ua) in mem_updates {
-                if let Some(src) = d
-                    .outbound_sources
-                    .iter_mut()
-                    .find(|s| s.id == id && s.source_type == "subscription")
-                    && snapshot
-                        .sources
-                        .iter()
-                        .any(|original| subscription_request_unchanged(original.as_ref(), src))
-                {
-                    src.last_updated_unix = ts;
-                    src.sub_last_error = err;
-                    src.sub_upload_bytes = up;
-                    src.sub_download_bytes = down;
-                    src.sub_preferred_user_agent = pref_ua;
-                }
-            }
-            crate::ubus_bridge::sync_from_store_to_json_and_cache(&d);
-            drop(d);
-            self.state.bump_generation();
-        }
-        Ok(updated_sources)
+        Ok(SubscriptionRefreshStats {
+            updated_sources,
+            accepted: total_accepted,
+            skipped: total_skipped,
+        })
     }
 
     pub async fn refresh_all_subscriptions(&self) -> anyhow::Result<usize> {
         self.refresh_subscription_source("").await
+    }
+
+    pub(crate) fn resolve_source_proxy_urls(
+        store: &crate::store::RouterStoreData,
+        eff_core_cfg: &Path,
+        src: &crate::store::OutboundSource,
+    ) -> (Option<String>, Option<String>) {
+        let eff_core_cfg_str = eff_core_cfg.to_string_lossy();
+        let lists_mixed_port =
+            read_inbound_port_from_config(&eff_core_cfg_str, "download-lists-mixed-in");
+        let service_mixed_port = read_service_mixed_port_from_config(&eff_core_cfg_str);
+        let section_proxy_ports: HashMap<String, u16> = store
+            .sections
+            .iter()
+            .filter(|section| {
+                section.enabled && section.mixed_proxy_enabled && section.mixed_proxy_port > 0
+            })
+            .map(|section| (section.id.clone(), section.mixed_proxy_port))
+            .collect();
+        let global_sub_proxy = if store.settings.download_lists_via_proxy {
+            lists_mixed_port
+                .or_else(|| {
+                    section_proxy_ports
+                        .get(&store.settings.download_lists_via_proxy_section)
+                        .copied()
+                })
+                .or(service_mixed_port)
+        } else {
+            None
+        };
+        let explicit_proxy_opt = if src.download_via_proxy_enabled {
+            section_proxy_ports
+                .get(&src.download_via_proxy_section)
+                .copied()
+                .or(global_sub_proxy)
+                .or(service_mixed_port)
+        } else {
+            global_sub_proxy
+        }
+        .map(|p| format!("http://127.0.0.1:{p}"));
+        let auto_fallback_proxy_opt = if explicit_proxy_opt.is_none() {
+            service_mixed_port
+                .or_else(|| section_proxy_ports.values().copied().min())
+                .map(|p| format!("http://127.0.0.1:{p}"))
+        } else {
+            None
+        };
+        (explicit_proxy_opt, auto_fallback_proxy_opt)
+    }
+
+    pub async fn sync_amnezia_premium_source_by_id(
+        &self,
+        source_id: &str,
+    ) -> anyhow::Result<crate::amnezia_premium::AmneziaPremiumSyncReport> {
+        let _guard = self.sub_refresh_lock.lock().await;
+        let (orig_src, explicit_proxy_opt, auto_fallback_proxy_opt) = {
+            let d = self.state.data.read().await;
+            let eff_core_cfg = Self::effective_core_config_path_for(&self.state, &d.settings);
+            let src = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == source_id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("Source '{source_id}' not found"))?;
+            if src.source_type != "amnezia_premium" {
+                anyhow::bail!("Source '{source_id}' is not an amnezia_premium source");
+            }
+            let (ep, fp) = Self::resolve_source_proxy_urls(&d, &eff_core_cfg, &src);
+            (src, ep, fp)
+        };
+
+        let mut working = orig_src.clone();
+        let sync_res = crate::amnezia_premium::sync_amnezia_premium_source(
+            self,
+            &mut working,
+            explicit_proxy_opt.as_deref(),
+            auto_fallback_proxy_opt.as_deref(),
+        )
+        .await;
+
+        let now = unix_now_secs();
+        let mut core_reload_needed = false;
+        let mut persist_needed = false;
+
+        let mut candidate = {
+            let d = self.state.data.read().await;
+            d.clone()
+        };
+        if let Some(slot) = candidate
+            .outbound_sources
+            .iter_mut()
+            .find(|s| s.id == source_id && s.source_type == "amnezia_premium")
+        {
+            if slot.amnezia_device_uuid != working.amnezia_device_uuid
+                || slot.amnezia_wg_privkey != working.amnezia_wg_privkey
+                || slot.amnezia_xray_uuid != working.amnezia_xray_uuid
+            {
+                slot.amnezia_device_uuid = working.amnezia_device_uuid.clone();
+                slot.amnezia_wg_privkey = working.amnezia_wg_privkey.clone();
+                slot.amnezia_xray_uuid = working.amnezia_xray_uuid.clone();
+                persist_needed = true;
+            }
+            if amnezia_meta_material_changed(
+                slot.amnezia_premium_meta.as_deref(),
+                working.amnezia_premium_meta.as_deref(),
+            ) {
+                slot.amnezia_premium_meta = working.amnezia_premium_meta.clone();
+                persist_needed = true;
+            } else if working.amnezia_premium_meta.is_some() {
+                slot.amnezia_premium_meta = working.amnezia_premium_meta.clone();
+            }
+            match &sync_res {
+                Ok(_) => {
+                    let nodes_changed =
+                        !nodes_materially_equal(&slot.cached_nodes, &working.cached_nodes);
+                    if nodes_changed {
+                        slot.cached_nodes = working.cached_nodes.clone();
+                        core_reload_needed = true;
+                        persist_needed = true;
+                    }
+                    if slot.sub_expire_unix != working.sub_expire_unix
+                        || slot.sub_title != working.sub_title
+                        || !slot.sub_last_error.is_empty()
+                    {
+                        slot.sub_expire_unix = working.sub_expire_unix;
+                        slot.sub_title = working.sub_title.clone();
+                        slot.sub_last_error.clear();
+                        persist_needed = true;
+                    }
+                    slot.last_updated_unix = working.last_updated_unix.max(now);
+                    slot.sub_guard_status.clear();
+                    slot.sub_guard_reason.clear();
+                    slot.sub_impacted_sections.clear();
+                }
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    if slot.sub_last_error != msg {
+                        slot.sub_last_error = msg;
+                        persist_needed = true;
+                    }
+                    if working.sub_expire_unix > 0
+                        && slot.sub_expire_unix != working.sub_expire_unix
+                    {
+                        slot.sub_expire_unix = working.sub_expire_unix;
+                        persist_needed = true;
+                    }
+                }
+            }
+        }
+        if persist_needed {
+            transaction::commit_transaction(&self.state, candidate).await?;
+            let cur = self.state.data.read().await;
+            crate::ubus_bridge::sync_from_store_to_json_and_cache(&cur);
+        } else {
+            let mut d = self.state.data.write().await;
+            if let Some(slot) = d
+                .outbound_sources
+                .iter_mut()
+                .find(|s| s.id == source_id && s.source_type == "amnezia_premium")
+            {
+                slot.last_updated_unix = working.last_updated_unix.max(now);
+                slot.amnezia_premium_meta = working.amnezia_premium_meta.clone();
+            }
+            self.state.bump_generation();
+            crate::ubus_bridge::sync_from_store_to_json_and_cache(&d);
+        }
+        self.sub_last_attempt
+            .lock()
+            .await
+            .insert(source_id.to_string(), now);
+
+        if core_reload_needed && !self.is_manually_stopped() {
+            let _ = boxed_fut(|| self.apply_or_reload()).await;
+        }
+
+        sync_res
+    }
+
+    pub async fn revoke_amnezia_premium_source(
+        &self,
+        src: &crate::store::OutboundSource,
+    ) -> anyhow::Result<Value> {
+        let (explicit_proxy_opt, auto_fallback_proxy_opt) = {
+            let d = self.state.data.read().await;
+            let eff_core_cfg = Self::effective_core_config_path_for(&self.state, &d.settings);
+            Self::resolve_source_proxy_urls(&d, &eff_core_cfg, src)
+        };
+        crate::amnezia_premium::revoke_amnezia_premium_config(
+            self,
+            src,
+            explicit_proxy_opt.as_deref(),
+            auto_fallback_proxy_opt.as_deref(),
+        )
+        .await
     }
 
     pub async fn refresh_due_subscriptions(&self, target: Option<&str>) -> anyhow::Result<usize> {
@@ -6076,7 +8652,9 @@ impl CoreManager {
             let active_ids: HashSet<&str> = candidate
                 .outbound_sources
                 .iter()
-                .filter(|src| src.source_type == "subscription")
+                .filter(|src| {
+                    matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
+                })
                 .map(|src| src.id.as_str())
                 .collect();
             // Disabled subscriptions retain their retry timing. Deleted or converted
@@ -6172,59 +8750,445 @@ impl CoreManager {
         }
     }
 
+    /// Push a temporary runtime selector choice directly to the running Clash API
+    /// without modifying flash `RouterStoreData`. Returns `Ok(true)` if applied in
+    /// Clash, `Ok(false)` if Clash API is currently unreachable, or `Err` on rejection.
+    #[cfg(feature = "monitoring-full")]
+    pub async fn push_clash_selector_tag(
+        &self,
+        section_id: &str,
+        node_tag: &str,
+    ) -> anyhow::Result<bool> {
+        boxed_fut(|| async {
+            let Ok(proxies_resp) = self.clash_request("GET", "/proxies", None).await else {
+                return Ok(false);
+            };
+            let balancer_refs = {
+                let store = self.state.data.read().await;
+                store
+                    .sections
+                    .iter()
+                    .find(|s| s.id == section_id)
+                    .map(|s| s.balancer_refs.clone())
+                    .unwrap_or_default()
+            };
+            let selector_names =
+                Self::clash_selector_candidates(section_id, &balancer_refs, Some(&proxies_resp));
+            if selector_names.is_empty() {
+                anyhow::bail!("No Clash selector group found for section '{section_id}'");
+            }
+            let payload = json!({ "name": node_tag }).to_string();
+            let proxies_map = proxies_resp.get("proxies").and_then(Value::as_object);
+            let mut updated_any = false;
+            let mut last_err: Option<anyhow::Error> = None;
+            for selector_name in &selector_names {
+                if let Some(map) = proxies_map
+                    && let Some(all_arr) = map
+                        .get(selector_name)
+                        .and_then(|entry| entry.get("all"))
+                        .and_then(Value::as_array)
+                    && !all_arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|cand| cand == node_tag)
+                {
+                    continue;
+                }
+                let encoded = crate::store::url_encode_component(selector_name);
+                match self
+                    .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
+                    .await
+                {
+                    Ok(_) => {
+                        Self::save_selector_choice(selector_name, node_tag);
+                        updated_any = true;
+                    }
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            if updated_any {
+                return Ok(true);
+            }
+            if let Some(err) = last_err {
+                return Err(err);
+            }
+            anyhow::bail!("Node '{node_tag}' is not available in Clash selector 'sel-{section_id}'")
+        })
+        .await
+    }
+
     /// Switch the active node on a `RoutingSection` selector (`PUT /proxies/sel-{id}`).
     pub async fn select_section_node(
         &self,
         section_id: &str,
         node_tag: &str,
     ) -> anyhow::Result<()> {
-        let mut candidate = self.state.data.read().await.clone();
-        let balancer_refs = {
-            let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == section_id) else {
-                anyhow::bail!("Section '{section_id}' not found");
+        boxed_fut(|| async {
+            #[cfg(feature = "monitoring-full")]
+            let _op_guard = self.selector_op_lock.lock().await;
+            #[cfg(feature = "monitoring-full")]
+            {
+                let _ = crate::temp_overrides::cancel_override_for_state(&self.state, section_id);
+            }
+            let mut candidate = Box::new(self.state.data.read().await.clone());
+            let balancer_refs = {
+                let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == section_id) else {
+                    anyhow::bail!("Section '{section_id}' not found");
+                };
+                sec.active_selected_tag = node_tag.to_string();
+                sec.balancer_refs.clone()
             };
-            sec.active_selected_tag = node_tag.to_string();
-            sec.balancer_refs.clone()
+            transaction::commit_transaction(&self.state, *candidate).await?;
+
+            let proxies_resp = self.clash_request("GET", "/proxies", None).await.ok();
+            let selector_names =
+                Self::clash_selector_candidates(section_id, &balancer_refs, proxies_resp.as_ref());
+
+            let payload = json!({ "name": node_tag }).to_string();
+            let proxies_map = proxies_resp
+                .as_ref()
+                .and_then(|v| v.get("proxies"))
+                .and_then(Value::as_object);
+            let mut updated_any = false;
+            for selector_name in &selector_names {
+                if let Some(map) = proxies_map
+                    && let Some(all_arr) = map
+                        .get(selector_name)
+                        .and_then(|entry| entry.get("all"))
+                        .and_then(Value::as_array)
+                    && !all_arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|cand| cand == node_tag)
+                {
+                    continue;
+                }
+                let encoded = crate::store::url_encode_component(selector_name);
+                if self
+                    .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
+                    .await
+                    .is_ok()
+                {
+                    Self::save_selector_choice(selector_name, node_tag);
+                    updated_any = true;
+                }
+            }
+            if !updated_any {
+                Self::save_selector_choice(&format!("sel-{section_id}"), node_tag);
+            } else {
+                crate::ubus_bridge::invalidate_clash_proxies_mem_cache();
+                if let Some(uplink_key) = crate::uplink_route_cache::detect_current_uplink_key() {
+                    let cache_path = crate::uplink_route_cache::cache_path_for_state(&self.state);
+                    let mut cache = crate::uplink_route_cache::load_uplink_cache(&cache_path);
+                    let now = crate::store::unix_now_secs();
+                    crate::uplink_route_cache::record_winner(
+                        &mut cache,
+                        &uplink_key,
+                        &format!("sel-{section_id}"),
+                        node_tag,
+                        0,
+                        now,
+                    );
+                    let _ = crate::uplink_route_cache::save_uplink_cache(&cache_path, &mut cache);
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) fn build_network_state_payload(uplink_key: &str) -> Value {
+        let iface = uplink_key
+            .split('|')
+            .next()
+            .unwrap_or(uplink_key)
+            .trim()
+            .to_ascii_lowercase();
+        let net_type = if [
+            "wwan", "lte", "modem", "rmnet", "qmi", "mbim", "usb", "cdc", "ncm", "ecm",
+        ]
+        .iter()
+        .any(|p| iface.starts_with(p))
+        {
+            "cellular"
+        } else if ["wlan", "phy", "sta", "apcli", "ra"]
+            .iter()
+            .any(|p| iface.starts_with(p))
+        {
+            "wifi"
+        } else {
+            "ethernet"
         };
-        transaction::commit_transaction(&self.state, candidate).await?;
+        json!({
+            "network_type": net_type,
+            "network_id": uplink_key,
+        })
+    }
 
-        let proxies_resp = self.clash_request("GET", "/proxies", None).await.ok();
-        let selector_names =
-            Self::clash_selector_candidates(section_id, &balancer_refs, proxies_resp.as_ref());
+    pub(crate) async fn sync_network_state_for_key(&self, uplink_key: &str, reason: &str) -> bool {
+        let key = uplink_key.trim();
+        if key.is_empty() {
+            return false;
+        }
+        let prev = {
+            let guard = self.last_synced_network_id.lock().await;
+            if guard.as_deref() == Some(key) {
+                return false;
+            }
+            guard.clone()
+        };
+        let payload = Self::build_network_state_payload(key).to_string();
+        if self
+            .clash_request("PUT", "/tachyon/network-state", Some(&payload))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        {
+            let mut guard = self.last_synced_network_id.lock().await;
+            *guard = Some(key.to_string());
+        }
+        if let Some(prev_key) = prev
+            && prev_key != key
+        {
+            self.state.live.write().await.push_event(
+                "info",
+                "desync",
+                &format!(
+                    "Смена сетевого аплинка ({prev_key} -> {key}, причина: {reason}); адаптивный desync переведён в режим перепроверки"
+                ),
+            );
+        }
+        true
+    }
 
-        let payload = json!({ "name": node_tag }).to_string();
-        let proxies_map = proxies_resp
-            .as_ref()
-            .and_then(|v| v.get("proxies"))
-            .and_then(Value::as_object);
-        let mut updated_any = false;
-        for selector_name in &selector_names {
-            if let Some(map) = proxies_map
-                && let Some(all_arr) = map
-                    .get(selector_name)
-                    .and_then(|entry| entry.get("all"))
-                    .and_then(Value::as_array)
-                && !all_arr
+    pub async fn sync_network_state(&self, reason: &str) -> bool {
+        let Some(uplink_key) = crate::uplink_route_cache::detect_current_uplink_key() else {
+            return false;
+        };
+        self.sync_network_state_for_key(&uplink_key, reason).await
+    }
+
+    /// Verify candidate outbound nodes in staging for the active uplink and switch
+    /// selectors only after a successful core RTT probe.
+    pub async fn reconcile_uplink_routes(&self, reason: &str) -> Value {
+        let reason_owned = reason.to_string();
+        boxed_fut(|| async move {
+            let Some(uplink_key) = crate::uplink_route_cache::detect_current_uplink_key() else {
+                return json!({
+                    "ok": true,
+                    "skipped": true,
+                    "reason": "no_uplink",
+                });
+            };
+            let _ = self
+                .sync_network_state_for_key(&uplink_key, &reason_owned)
+                .await;
+
+            #[cfg(feature = "monitoring-full")]
+            let _op_guard = self.selector_op_lock.lock().await;
+
+            let Ok(proxies_resp) = self.clash_request("GET", "/proxies", None).await else {
+                return json!({
+                    "ok": false,
+                    "uplink_key": uplink_key,
+                    "error": "core_unreachable",
+                });
+            };
+            let Some(proxies_map) = proxies_resp.get("proxies").and_then(Value::as_object) else {
+                return json!({
+                    "ok": true,
+                    "uplink_key": uplink_key,
+                    "switched": [],
+                    "checked_selectors": 0,
+                });
+            };
+
+            let sections: Vec<(String, Vec<String>)> = {
+                let d = self.state.data.read().await;
+                d.sections
                     .iter()
-                    .filter_map(Value::as_str)
-                    .any(|cand| cand == node_tag)
-            {
-                continue;
+                    .filter(|s| s.enabled)
+                    .map(|s| (s.id.clone(), s.balancer_refs.clone()))
+                    .collect()
+            };
+
+            let cache_path = crate::uplink_route_cache::cache_path_for_state(&self.state);
+            let mut cache = crate::uplink_route_cache::load_uplink_cache(&cache_path);
+            let now = crate::store::unix_now_secs();
+            let mut checked_selectors = 0usize;
+            let mut switched: Vec<Value> = Vec::new();
+            let mut store_updates: Vec<(String, String)> = Vec::new();
+            let mut seen_selectors = HashSet::new();
+
+            for (sec_id, bal_refs) in sections {
+                let candidates_names =
+                    Self::clash_selector_candidates(&sec_id, &bal_refs, Some(&proxies_resp));
+                let Some(selector_name) = candidates_names.into_iter().find(|name| {
+                    proxies_map.get(name).is_some_and(|entry| {
+                        entry
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                    })
+                }) else {
+                    continue;
+                };
+                if !seen_selectors.insert(selector_name.clone()) {
+                    continue;
+                }
+                let Some(entry) = proxies_map.get(&selector_name) else {
+                    continue;
+                };
+                checked_selectors += 1;
+
+                let current_node = entry
+                    .get("now")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let raw_all: Vec<String> = entry
+                    .get("all")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let non_builtin: Vec<String> = raw_all
+                    .iter()
+                    .filter(|t| !matches!(t.as_str(), "DIRECT" | "REJECT"))
+                    .cloned()
+                    .collect();
+                let pool = if non_builtin.is_empty() {
+                    raw_all
+                } else {
+                    non_builtin
+                };
+                if pool.is_empty() {
+                    continue;
+                }
+
+                let cached_node = cache
+                    .uplinks
+                    .get(&uplink_key)
+                    .and_then(|u| u.selectors.get(&selector_name))
+                    .map(|e| e.node_tag.clone())
+                    .filter(|tag| pool.iter().any(|p| p == tag));
+
+                const MAX_STAGING_CANDIDATES: usize = 12;
+                let mut probe_list = Vec::with_capacity(MAX_STAGING_CANDIDATES);
+                let mut push_unique = |tag: &str| {
+                    if probe_list.len() < MAX_STAGING_CANDIDATES
+                        && !probe_list.iter().any(|x| x == tag)
+                        && pool.iter().any(|p| p == tag)
+                    {
+                        probe_list.push(tag.to_string());
+                    }
+                };
+                if let Some(ref c) = cached_node {
+                    push_unique(c);
+                }
+                if let Some(cur) = current_node {
+                    push_unique(cur);
+                }
+                for item in &pool {
+                    push_unique(item);
+                }
+
+                let rtts = self.probe_nodes_rtt_list(&probe_list).await;
+                if let Some(decision) = crate::uplink_route_cache::pick_staging_winner(
+                    current_node,
+                    cached_node.as_deref(),
+                    &rtts,
+                    &reason_owned,
+                ) {
+                    if current_node != Some(decision.target_node.as_str()) {
+                        let encoded = crate::store::url_encode_component(&selector_name);
+                        let payload = json!({ "name": decision.target_node }).to_string();
+                        if self
+                            .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
+                            .await
+                            .is_ok()
+                        {
+                            Self::save_selector_choice(&selector_name, &decision.target_node);
+                            if selector_name == format!("sel-{sec_id}") || selector_name == sec_id {
+                                store_updates.push((sec_id.clone(), decision.target_node.clone()));
+                            }
+                            crate::uplink_route_cache::record_winner(
+                                &mut cache,
+                                &uplink_key,
+                                &selector_name,
+                                &decision.target_node,
+                                decision.rtt_ms,
+                                now,
+                            );
+                            switched.push(json!({
+                                "selector": selector_name,
+                                "from": current_node.unwrap_or(""),
+                                "to": decision.target_node,
+                                "rtt_ms": decision.rtt_ms,
+                                "from_cache": decision.from_cache,
+                                "reason": decision.reason,
+                            }));
+                            let msg = format!(
+                                "Uplink '{uplink_key}': switched '{selector_name}' -> '{}' ({} ms, {})",
+                                decision.target_node, decision.rtt_ms, decision.reason
+                            );
+                            self.state
+                                .live
+                                .write()
+                                .await
+                                .push_event("info", "uplink_cache", &msg);
+                        }
+                    }
+                } else if let Some(cur) = current_node
+                    && let Some(&cur_rtt) = rtts.get(cur)
+                    && cur_rtt > 0
+                {
+                    crate::uplink_route_cache::record_winner(
+                        &mut cache,
+                        &uplink_key,
+                        &selector_name,
+                        cur,
+                        cur_rtt,
+                        now,
+                    );
+                }
             }
-            let encoded = crate::store::url_encode_component(selector_name);
-            if self
-                .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
-                .await
-                .is_ok()
-            {
-                Self::save_selector_choice(selector_name, node_tag);
-                updated_any = true;
+
+            if !store_updates.is_empty() {
+                let mut candidate = Box::new(self.state.data.read().await.clone());
+                let mut changed = false;
+                for (sec_id, target_tag) in &store_updates {
+                    if let Some(sec) = candidate.sections.iter_mut().find(|s| &s.id == sec_id)
+                        && sec.active_selected_tag != *target_tag
+                    {
+                        sec.active_selected_tag = target_tag.clone();
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let _ = transaction::commit_transaction(&self.state, *candidate).await;
+                }
+                crate::ubus_bridge::invalidate_clash_proxies_mem_cache();
             }
-        }
-        if !updated_any {
-            Self::save_selector_choice(&format!("sel-{section_id}"), node_tag);
-        }
-        Ok(())
+
+            let _ = crate::uplink_route_cache::save_uplink_cache(&cache_path, &mut cache);
+
+            json!({
+                "ok": true,
+                "uplink_key": uplink_key,
+                "switched": switched,
+                "checked_selectors": checked_selectors,
+            })
+        })
+        .await
     }
 }
 
@@ -6240,23 +9204,6 @@ struct WarpProvisioned {
     ipv4: String,
     ipv6: String,
     reserved_csv: String,
-}
-
-fn split_host_port_with_default(raw: &str, default_port: u16) -> (String, u16) {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix('[')
-        && let Some((host, port_part)) = rest.split_once("]:")
-        && let Ok(port) = port_part.parse::<u16>()
-    {
-        return (host.to_string(), port);
-    }
-    if trimmed.matches(':').count() == 1
-        && let Some((host, port_part)) = trimmed.split_once(':')
-        && let Ok(port) = port_part.parse::<u16>()
-    {
-        return (host.to_string(), port);
-    }
-    (trimmed.trim_matches(['[', ']']).to_string(), default_port)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6363,6 +9310,7 @@ fn resolve_warp_registration_transports(
     (true, transports)
 }
 
+#[cfg(test)]
 fn build_warp_curl_args(
     reg_json: &str,
     api_url: &str,
@@ -6400,6 +9348,233 @@ fn build_warp_curl_args(
     args
 }
 
+fn is_valid_ecdsa_masque_outbound(val: &Value) -> bool {
+    let priv_b64 = val
+        .get("private_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let pub_b64 = val
+        .get("public_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let Ok(priv_raw) = B64_STD.decode(priv_b64) else {
+        return false;
+    };
+    let pub_clean = if pub_b64.contains("-----BEGIN") {
+        pub_b64
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+            .collect::<String>()
+    } else {
+        pub_b64.to_string()
+    };
+    let Ok(pub_raw) = B64_STD.decode(pub_clean.trim()) else {
+        return false;
+    };
+    // Valid SEC1/PKCS#8 EC P-256 private DER is ~118-138 bytes and SPKI DER is 91 bytes.
+    priv_raw.len() >= 100 && pub_raw.len() >= 88
+}
+
+pub const DEFAULT_WARP_AWG_I1: &str = "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>";
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct WarpAccountBundle {
+    pub wg_device_id: String,
+    pub wg_access_token: String,
+    pub wg_private_key: String,
+    #[serde(default)]
+    pub wg_public_key: String,
+    pub wg_peer_public_key: String,
+    pub wg_ipv4: String,
+    pub wg_ipv6: String,
+    pub wg_reserved: Vec<u8>,
+    pub masque_device_id: String,
+    pub masque_access_token: String,
+    pub masque_private_key: String,
+    pub masque_peer_public_key: String,
+    pub masque_ipv4: String,
+    pub masque_ipv6: String,
+}
+
+fn format_utc_rfc3339_millis_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(1_767_225_600);
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let hour = tod / 3_600;
+    let minute = (tod % 3_600) / 60;
+    let second = tod % 60;
+    // Civil calendar conversion from Unix day count (Howard Hinnant algorithm)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z")
+}
+
+fn generate_warp_serial_b64() -> String {
+    use base64::Engine as _;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(&crypto_gen::generate_wg_keypair().public_key)
+        .unwrap_or_else(|_| vec![0u8; 8]);
+    base64::engine::general_purpose::STANDARD.encode(&raw[..8.min(raw.len())])
+}
+
+struct WarpApiRequestParams<'a> {
+    method: &'a str,
+    url: &'a str,
+    bearer_token: Option<&'a str>,
+    user_agent: &'a str,
+    cf_client_version: Option<&'a str>,
+    body_json: &'a str,
+    transport: &'a WarpRegTransport,
+    force_ipv4: bool,
+}
+
+async fn warp_api_json_request_once(req: &WarpApiRequestParams<'_>) -> Result<Value, String> {
+    let mut cmd = Command::new("curl");
+    let mut real_args = vec![
+        "--silent".to_string(),
+        "--show-error".to_string(),
+        "--connect-timeout".to_string(),
+        "5".to_string(),
+        "--max-time".to_string(),
+        "8".to_string(),
+        "-X".to_string(),
+        req.method.to_string(),
+        "-H".to_string(),
+        "Content-Type: application/json".to_string(),
+        "-H".to_string(),
+        format!("User-Agent: {}", req.user_agent),
+        "-w".to_string(),
+        "\n__HTTP_CODE__:%{http_code}".to_string(),
+    ];
+    if req.force_ipv4 {
+        real_args.push("-4".to_string());
+    }
+    if req.bearer_token.is_some() {
+        real_args.push("-K".to_string());
+        real_args.push("-".to_string());
+    }
+    if let Some(ver) = req.cf_client_version {
+        real_args.push("-H".to_string());
+        real_args.push(format!("CF-Client-Version: {ver}"));
+    }
+    match req.transport {
+        WarpRegTransport::Proxy(px) => {
+            real_args.push("--proxy".to_string());
+            real_args.push(px.clone());
+        }
+        WarpRegTransport::Interface(iface) => {
+            real_args.push("--interface".to_string());
+            real_args.push(iface.clone());
+        }
+        WarpRegTransport::Direct => {}
+    }
+    real_args.push("--data".to_string());
+    real_args.push(req.body_json.to_string());
+    real_args.push(req.url.to_string());
+
+    cmd.args(&real_args)
+        .stdin(if req.bearer_token.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn curl: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        if let Some(tok) = req.bearer_token {
+            let safe_tok = tok.replace(['\r', '\n', '"'], "");
+            let line = format!("header = \"Authorization: Bearer {safe_tok}\"\n");
+            let _ = stdin.write_all(line.as_bytes()).await;
+        }
+        let _ = stdin.shutdown().await;
+    }
+    let out = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
+        .await
+        .map_err(|_| "Timeout calling Cloudflare WARP API".to_string())?
+        .map_err(|e| format!("curl wait error: {e}"))?;
+    let stdout_str = String::from_utf8_lossy(&out.stdout);
+    let (resp_body, http_code) =
+        if let Some((b, marker)) = stdout_str.rsplit_once("\n__HTTP_CODE__:") {
+            let code = marker.trim().parse::<u16>().unwrap_or(0);
+            (b, code)
+        } else {
+            (stdout_str.as_ref(), 0)
+        };
+    if !out.status.success() {
+        let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err_txt.is_empty() {
+            format!("curl exited with status {:?}", out.status.code())
+        } else {
+            err_txt
+        });
+    }
+    if !(200..300).contains(&http_code) {
+        let redacted = crypto_gen::redact_string(resp_body.trim());
+        let snippet: String = redacted.chars().take(180).collect();
+        return Err(format!("HTTP {http_code}: {snippet}"));
+    }
+    serde_json::from_str::<Value>(resp_body)
+        .map_err(|e| format!("Invalid Cloudflare WARP API JSON response: {e}"))
+}
+
+async fn warp_api_json_request(
+    method: &str,
+    url: &str,
+    bearer_token: Option<&str>,
+    user_agent: &str,
+    cf_client_version: Option<&str>,
+    body: &Value,
+    transport: &WarpRegTransport,
+) -> Result<Value, String> {
+    let body_json = serde_json::to_string(body).map_err(|e| format!("encode error: {e}"))?;
+    let mut req = WarpApiRequestParams {
+        method,
+        url,
+        bearer_token,
+        user_agent,
+        cf_client_version,
+        body_json: &body_json,
+        transport,
+        force_ipv4: false,
+    };
+    let first_err = match warp_api_json_request_once(&req).await {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    let should_retry_ipv4 = matches!(transport, WarpRegTransport::Direct)
+        && (first_err.contains("Timeout")
+            || first_err.contains("timed out")
+            || first_err.contains("Failed to connect")
+            || first_err.contains("status: Some(7)")
+            || first_err.contains("status: Some(28)")
+            || first_err.contains("curl: (7)")
+            || first_err.contains("curl: (28)"));
+    if should_retry_ipv4 {
+        req.force_ipv4 = true;
+        return warp_api_json_request_once(&req).await;
+    }
+    Err(first_err)
+}
+
 impl CoreManager {
     async fn provision_warp_internal(&self) -> anyhow::Result<WarpProvisioned> {
         let mut kp = crypto_gen::generate_wg_keypair();
@@ -6416,7 +9591,7 @@ impl CoreManager {
 
         let snapshot = self.state.data.read().await.clone();
         let eff_core_cfg = Self::effective_core_config_path_for(&self.state, &snapshot.settings);
-        let (try_core_direct_api, transports) =
+        let (try_core_direct_api, _transports) =
             resolve_warp_registration_transports(&snapshot, &eff_core_cfg);
 
         if try_core_direct_api
@@ -6437,20 +9612,34 @@ impl CoreManager {
                 if let Some(pk) = wg.get("private_key").and_then(Value::as_str) {
                     kp.private_key = pk.trim().to_string();
                 }
-                if let Some(ppk) = wg.get("peer_public_key").and_then(Value::as_str) {
+                if let Some(ppk) = wg
+                    .get("peer_public_key")
+                    .or_else(|| wg.pointer("/peers/0/public_key"))
+                    .and_then(Value::as_str)
+                {
                     peer_pub = ppk.trim().to_string();
                 }
-                if let Some(srv) = wg.get("server").and_then(Value::as_str)
+                if let Some(srv) = wg
+                    .get("server")
+                    .or_else(|| wg.pointer("/peers/0/address"))
+                    .and_then(Value::as_str)
                     && !srv.trim().is_empty()
                 {
                     server = srv.trim().to_string();
                 }
-                if let Some(port) = wg.get("server_port").and_then(Value::as_u64)
+                if let Some(port) = wg
+                    .get("server_port")
+                    .or_else(|| wg.pointer("/peers/0/port"))
+                    .and_then(Value::as_u64)
                     && let Ok(p16) = u16::try_from(port)
                 {
                     server_port = p16;
                 }
-                if let Some(addrs) = wg.get("local_address").and_then(Value::as_array) {
+                if let Some(addrs) = wg
+                    .get("local_address")
+                    .or_else(|| wg.get("address"))
+                    .and_then(Value::as_array)
+                {
                     for a in addrs.iter().filter_map(Value::as_str) {
                         if a.contains(':') {
                             ipv6 = a.to_string();
@@ -6459,7 +9648,11 @@ impl CoreManager {
                         }
                     }
                 }
-                if let Some(res) = wg.get("reserved").and_then(Value::as_array) {
+                if let Some(res) = wg
+                    .get("reserved")
+                    .or_else(|| wg.pointer("/peers/0/reserved"))
+                    .and_then(Value::as_array)
+                {
                     reserved_vec = res
                         .iter()
                         .filter_map(Value::as_u64)
@@ -6476,145 +9669,53 @@ impl CoreManager {
                     .filter_map(|v| u8::try_from(v).ok())
                     .collect();
             }
-            if let Some(m) = core_warp.get("masque_outbound") {
+            if let Some(m) = core_warp.get("masque_outbound")
+                && is_valid_ecdsa_masque_outbound(m)
+            {
                 masque_outbound = m.clone();
             }
         }
 
         if kp.private_key.is_empty() || peer_pub.is_empty() {
-            let fallback_kp = crypto_gen::generate_wg_keypair();
-            let reg_body = json!({
-                "key": fallback_kp.public_key,
-                "install_id": "",
-                "fcm_token": "",
-                "tos": "2026-01-01T00:00:00.000Z",
-                "model": "tachyon-router",
-                "serial_number": crypto_gen::generate_hex(8),
-                "locale": "en_US",
-            });
-            let reg_json = serde_json::to_string(&reg_body)?;
-            let mut last_err = "Таймаут регистрации Cloudflare WARP".to_string();
-            let mut registered_cf: Option<Value> = None;
-
-            'transports: for transport in &transports {
-                for prefix in ["v0a5641", "v0a2158"] {
-                    let api_url = format!("https://api.cloudflareclient.com/{prefix}/reg");
-                    let args = build_warp_curl_args(&reg_json, &api_url, transport);
-                    let res = tokio::time::timeout(
-                        Duration::from_secs(22),
-                        Command::new("curl").args(&args).output(),
-                    )
-                    .await;
-                    match res {
-                        Err(_) => {
-                            last_err = "Таймаут регистрации Cloudflare WARP".to_string();
-                            break;
-                        }
-                        Ok(Err(e)) => {
-                            last_err = format!("Ошибка запуска curl: {e}");
-                            break;
-                        }
-                        Ok(Ok(out)) if !out.status.success() => {
-                            let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                            last_err = if err_txt.is_empty() {
-                                format!("curl завершился с кодом {:?}", out.status.code())
-                            } else {
-                                err_txt
-                            };
-                            if matches!(out.status.code(), Some(6 | 7 | 28 | 35 | 52 | 56)) {
-                                break;
-                            }
-                        }
-                        Ok(Ok(out)) => match serde_json::from_slice::<Value>(&out.stdout) {
-                            Ok(cf)
-                                if cf
-                                    .pointer("/config/peers/0/public_key")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|s| !s.trim().is_empty()) =>
-                            {
-                                registered_cf = Some(cf);
-                                break 'transports;
-                            }
-                            Ok(_) => {
-                                last_err = "Ответ Cloudflare WARP API не содержит peer public_key"
-                                    .to_string();
-                            }
-                            Err(e) => {
-                                last_err = format!("Некорректный ответ Cloudflare WARP API: {e}");
-                            }
-                        },
+            match self.register_warp_account_bundle(true, false).await {
+                Ok(bundle) => {
+                    dev_id = bundle.wg_device_id;
+                    access_token = bundle.wg_access_token;
+                    kp.private_key = bundle.wg_private_key.clone();
+                    kp.public_key = bundle.wg_public_key;
+                    peer_pub = bundle.wg_peer_public_key;
+                    let v4t = bundle.wg_ipv4.trim();
+                    if !v4t.is_empty() {
+                        ipv4 = if v4t.contains('/') {
+                            v4t.to_string()
+                        } else {
+                            format!("{v4t}/32")
+                        };
                     }
+                    let v6t = bundle.wg_ipv6.trim();
+                    if !v6t.is_empty() {
+                        ipv6 = if v6t.contains('/') {
+                            v6t.to_string()
+                        } else {
+                            format!("{v6t}/128")
+                        };
+                    }
+                    reserved_vec = bundle.wg_reserved;
+                }
+                Err(e) => {
+                    let selected = snapshot.settings.warp_proxy_section.trim();
+                    let hint = if selected.is_empty() {
+                        ". Проверьте доступность api.devices.cloudflare.com / api.cloudflareclient.com или выберите секцию с туннелем/прокси в «Расширенных настройках» (Прокси для регистрации WARP).".to_string()
+                    } else {
+                        format!(
+                            ". Выбранный транспорт «{selected}» не смог подключиться к WARP API — проверьте, что секция активна и конфигурация применена."
+                        )
+                    };
+                    anyhow::bail!(
+                        "Не удалось зарегистрировать устройство Cloudflare WARP: {e}{hint}"
+                    );
                 }
             }
-
-            let Some(cf) = registered_cf else {
-                let selected = snapshot.settings.warp_proxy_section.trim();
-                let hint = if selected.is_empty() {
-                    ". Проверьте доступность api.cloudflareclient.com или выберите секцию с туннелем/прокси в «Расширенных настройках» (Прокси для регистрации WARP).".to_string()
-                } else {
-                    format!(
-                        ". Выбранный транспорт «{selected}» не смог подключиться к api.cloudflareclient.com — проверьте, что секция активна и конфигурация применена."
-                    )
-                };
-                anyhow::bail!(
-                    "Не удалось зарегистрировать устройство Cloudflare WARP: {last_err}{hint}"
-                );
-            };
-
-            if let Some(id) = cf.get("id").and_then(Value::as_str) {
-                dev_id = id.to_string();
-            }
-            if let Some(tok) = cf.get("token").and_then(Value::as_str) {
-                access_token = tok.to_string();
-            }
-            if let Some(peer) = cf.pointer("/config/peers/0") {
-                if let Some(ppk) = peer.get("public_key").and_then(Value::as_str) {
-                    peer_pub = ppk.trim().to_string();
-                }
-                let ep_raw = peer
-                    .pointer("/endpoint/host")
-                    .or_else(|| peer.pointer("/endpoint/v4"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("engage.cloudflareclient.com:2408");
-                let (h, p) = split_host_port_with_default(ep_raw, 2408);
-                if !h.is_empty() {
-                    server = h;
-                }
-                if p > 0 {
-                    server_port = p;
-                }
-            }
-            if let Some(v4) = cf
-                .pointer("/config/interface/addresses/v4")
-                .and_then(Value::as_str)
-                && !v4.trim().is_empty()
-            {
-                let v4t = v4.trim();
-                ipv4 = if v4t.contains('/') {
-                    v4t.to_string()
-                } else {
-                    format!("{v4t}/32")
-                };
-            }
-            if let Some(v6) = cf
-                .pointer("/config/interface/addresses/v6")
-                .and_then(Value::as_str)
-                && !v6.trim().is_empty()
-            {
-                let v6t = v6.trim();
-                ipv6 = if v6t.contains('/') {
-                    v6t.to_string()
-                } else {
-                    format!("{v6t}/128")
-                };
-            }
-            if let Some(client_id) = cf.pointer("/config/client_id").and_then(Value::as_str)
-                && let Ok(raw_bytes) = B64_STD.decode(client_id.trim())
-                && raw_bytes.len() >= 3
-            {
-                reserved_vec = raw_bytes[..3].to_vec();
-            }
-            kp = fallback_kp;
         }
 
         if kp.private_key.is_empty() || peer_pub.is_empty() {
@@ -6624,6 +9725,36 @@ impl CoreManager {
         }
         if dev_id.is_empty() {
             dev_id = format!("warp-{}", crypto_gen::generate_hex(6));
+        }
+
+        #[cfg_attr(not(feature = "warp-auto"), allow(unused_mut))]
+        let mut best_rtt_ms: Option<u32> = None;
+        #[cfg_attr(not(feature = "warp-auto"), allow(unused_mut))]
+        let mut verified_handshake = false;
+        #[cfg(feature = "warp-auto")]
+        {
+            let scan_opts = crate::warp_auto::NativeScanOptions {
+                protocol: "awg31".to_string(),
+                max_candidates: 24,
+                max_results: 3,
+                rounds: 2,
+                per_probe_timeout: Duration::from_millis(600),
+                deadline: std::time::Instant::now() + Duration::from_secs(6),
+                ..crate::warp_auto::NativeScanOptions::default()
+            };
+            if let Ok(results) = crate::warp_auto::run_native_warp_scan(scan_opts, true).await
+                && let Some(best) = results
+                    .iter()
+                    .find(|r| r.verified_handshake && !r.torn)
+                    .or_else(|| results.first())
+                && !best.ip.trim().is_empty()
+                && best.port > 0
+            {
+                server = best.ip.clone();
+                server_port = best.port;
+                best_rtt_ms = Some(best.rtt_ms);
+                verified_handshake = best.verified_handshake;
+            }
         }
 
         let endpoint = if server.contains(':') {
@@ -6656,15 +9787,42 @@ impl CoreManager {
             "ipv6": ipv6,
             "reserved": reserved_vec,
             "mtu": 1280,
+            "awg_version": "2.0",
             "jc": 4,
             "jmin": 40,
             "jmax": 70,
             "s1": 0,
             "s2": 0,
+            "s3": 0,
+            "s4": 0,
             "h1": 1,
             "h2": 2,
             "h3": 3,
             "h4": 4,
+            "i1": DEFAULT_WARP_AWG_I1,
+            "i2": "",
+            "i3": "",
+            "i4": "",
+            "i5": "",
+            "awg_jc": 4,
+            "awg_jmin": 40,
+            "awg_jmax": 70,
+            "awg_s1": 0,
+            "awg_s2": 0,
+            "awg_s3": 0,
+            "awg_s4": 0,
+            "awg_h1": "1",
+            "awg_h2": "2",
+            "awg_h3": "3",
+            "awg_h4": "4",
+            "awg_i1": DEFAULT_WARP_AWG_I1,
+            "awg_i2": "",
+            "awg_i3": "",
+            "awg_i4": "",
+            "awg_i5": "",
+            "rtt_ms": best_rtt_ms,
+            "verified_handshake": verified_handshake,
+            "scanner": "native",
             "masque_outbound": masque_outbound,
         });
 
@@ -6688,35 +9846,320 @@ impl CoreManager {
         Ok(self.provision_warp_internal().await?.payload)
     }
 
+    fn build_warp_outbound_source(
+        prov: &WarpProvisioned,
+        now_unix: i64,
+    ) -> crate::store::OutboundSource {
+        let mut local_addrs = Vec::new();
+        for addr in [prov.ipv4.trim(), prov.ipv6.trim()] {
+            if !addr.is_empty() && !local_addrs.iter().any(|a: &String| a == addr) {
+                local_addrs.push(addr.to_string());
+            }
+        }
+        crate::store::OutboundSource {
+            id: "warp_cf".to_string(),
+            enabled: true,
+            name: "Cloudflare WARP".to_string(),
+            source_type: "warp".to_string(),
+            wg_endpoint: prov.endpoint.clone(),
+            wg_private_key: prov.private_key.clone(),
+            wg_peer_public_key: prov.peer_public_key.clone(),
+            wg_local_address: local_addrs.join(", "),
+            wg_reserved: prov.reserved_csv.clone(),
+            wg_mtu: 1280,
+            awg_jc: 4,
+            awg_jmin: 40,
+            awg_jmax: 70,
+            awg_s1: 0,
+            awg_s2: 0,
+            awg_h1: "1".to_string(),
+            awg_h2: "2".to_string(),
+            awg_h3: "3".to_string(),
+            awg_h4: "4".to_string(),
+            awg_i1: DEFAULT_WARP_AWG_I1.to_string(),
+            warp_device_id: prov.dev_id.clone(),
+            warp_access_token: prov.access_token.clone(),
+            warp_local_address: local_addrs.join(", "),
+            warp_ipv4: prov.ipv4.clone(),
+            warp_ipv6: prov.ipv6.clone(),
+            warp_private_key: prov.private_key.clone(),
+            warp_peer_public_key: prov.peer_public_key.clone(),
+            warp_server: prov.server.clone(),
+            warp_server_port: prov.server_port,
+            warp_reserved: prov.reserved_csv.clone(),
+            warp_mtu: 1280,
+            last_updated_unix: now_unix,
+            ..Default::default()
+        }
+    }
+
+    /// Register fresh WireGuard (and optionally 2-step SEC1 P-256 MASQUE) Cloudflare WARP credentials
+    /// over configured WARP registration transports (`warp_proxy_section` + direct fallback).
+    pub async fn register_warp_account_bundle(
+        &self,
+        include_wg: bool,
+        include_masque: bool,
+    ) -> anyhow::Result<WarpAccountBundle> {
+        let snapshot = self.state.data.read().await.clone();
+        let eff_core_cfg = Self::effective_core_config_path_for(&self.state, &snapshot.settings);
+        let (_, transports) = resolve_warp_registration_transports(&snapshot, &eff_core_cfg);
+        let mut bundle = WarpAccountBundle::default();
+
+        if include_wg {
+            let kp = crypto_gen::generate_wg_keypair();
+            let reg_body = json!({
+                "key": kp.public_key,
+                "install_id": "",
+                "fcm_token": "",
+                "tos": format_utc_rfc3339_millis_now(),
+                "model": "PC",
+                "serial_number": generate_warp_serial_b64(),
+                "locale": "en_US",
+            });
+            let mut last_err = "WARP WireGuard registration failed".to_string();
+            let mut registered = None;
+            'wg_tx: for tx in &transports {
+                for url in [
+                    "https://api.devices.cloudflare.com/v0a4005/reg",
+                    "https://api.cloudflareclient.com/v0a5641/reg",
+                ] {
+                    match warp_api_json_request(
+                        "POST",
+                        url,
+                        None,
+                        "okhttp/3.12.1",
+                        Some("a-6.11-2223"),
+                        &reg_body,
+                        tx,
+                    )
+                    .await
+                    {
+                        Ok(cf)
+                            if cf
+                                .pointer("/config/peers/0/public_key")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty()) =>
+                        {
+                            let id = cf
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let tok = cf
+                                .get("token")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if id.is_empty() || tok.is_empty() {
+                                last_err = "Missing id/token in WARP response".to_string();
+                                continue;
+                            }
+                            let mut patch_res = warp_api_json_request(
+                                "PATCH",
+                                &format!("{url}/{id}"),
+                                Some(&tok),
+                                "okhttp/3.12.1",
+                                Some("a-6.11-2223"),
+                                &json!({"warp_enabled": true}),
+                                tx,
+                            )
+                            .await;
+                            if patch_res.is_err() {
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                                patch_res = warp_api_json_request(
+                                    "PATCH",
+                                    &format!("{url}/{id}"),
+                                    Some(&tok),
+                                    "okhttp/3.12.1",
+                                    Some("a-6.11-2223"),
+                                    &json!({"warp_enabled": true}),
+                                    tx,
+                                )
+                                .await;
+                            }
+                            if let Err(patch_err) = patch_res {
+                                last_err = format!("WARP device enable PATCH failed: {patch_err}");
+                                continue;
+                            }
+                            registered = Some(cf);
+                            break 'wg_tx;
+                        }
+                        Ok(_) => last_err = "Missing peer public key in WARP response".to_string(),
+                        Err(e) => last_err = e,
+                    }
+                }
+            }
+            let Some(cf) = registered else {
+                anyhow::bail!("{last_err}");
+            };
+            bundle.wg_device_id = cf
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            bundle.wg_access_token = cf
+                .get("token")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            bundle.wg_private_key = kp.private_key;
+            bundle.wg_public_key = kp.public_key;
+            bundle.wg_peer_public_key = cf
+                .pointer("/config/peers/0/public_key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            bundle.wg_ipv4 = cf
+                .pointer("/config/interface/addresses/v4")
+                .and_then(Value::as_str)
+                .unwrap_or("172.16.0.2")
+                .trim()
+                .to_string();
+            bundle.wg_ipv6 = cf
+                .pointer("/config/interface/addresses/v6")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if let Some(cid) = cf.pointer("/config/client_id").and_then(Value::as_str)
+                && let Ok(raw_b) = B64_STD.decode(cid.trim())
+                && raw_b.len() >= 3
+            {
+                bundle.wg_reserved = raw_b[..3].to_vec();
+            }
+        }
+
+        #[cfg(not(feature = "warp-auto"))]
+        let _ = include_masque;
+        #[cfg(feature = "warp-auto")]
+        if include_masque {
+            let placeholder_b64 = crypto_gen::generate_wg_keypair().public_key;
+            let serial = generate_warp_serial_b64();
+            let step1_body = json!({
+                "key": placeholder_b64,
+                "install_id": "",
+                "fcm_token": "",
+                "tos": format_utc_rfc3339_millis_now(),
+                "model": "PC",
+                "serial_number": serial,
+                "os_version": "10",
+                "key_type": "curve25519",
+                "tunnel_type": "wireguard",
+                "locale": "en_US",
+            });
+            let ec_kp = crypto_gen::generate_ecdsa_p256_der();
+            let base_url = "https://api.devices.cloudflare.com/v0a4471/reg";
+            let mut last_err = "WARP MASQUE registration failed".to_string();
+            let mut enrolled_res: Option<(String, String, Value)> = None;
+
+            for tx in &transports {
+                match warp_api_json_request(
+                    "POST",
+                    base_url,
+                    None,
+                    "WARP for Android",
+                    Some("a-6.35-4471"),
+                    &step1_body,
+                    tx,
+                )
+                .await
+                {
+                    Ok(first) => {
+                        let id = first
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let tok = first
+                            .get("token")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if id.is_empty() || tok.is_empty() {
+                            last_err = "MASQUE step 1 response missing id/token".to_string();
+                            continue;
+                        }
+                        let step2_body = json!({
+                            "key": ec_kp.public_key_spki_b64,
+                            "key_type": "secp256r1",
+                            "tunnel_type": "masque",
+                            "name": "tachyon",
+                        });
+                        match warp_api_json_request(
+                            "PATCH",
+                            &format!("{base_url}/{id}"),
+                            Some(&tok),
+                            "WARP for Android",
+                            Some("a-6.35-4471"),
+                            &step2_body,
+                            tx,
+                        )
+                        .await
+                        {
+                            Ok(second)
+                                if second
+                                    .pointer("/config/peers/0/public_key")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| !s.trim().is_empty()) =>
+                            {
+                                enrolled_res = Some((id, tok, second));
+                                break;
+                            }
+                            Ok(_) => {
+                                last_err = "MASQUE step 2 missing peer public key".to_string();
+                            }
+                            Err(e) => last_err = e,
+                        }
+                    }
+                    Err(e) => last_err = e,
+                }
+            }
+            let Some((id, tok, enrolled)) = enrolled_res else {
+                anyhow::bail!("{last_err}");
+            };
+            let peer_raw = enrolled
+                .pointer("/config/peers/0/public_key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let peer_clean = if peer_raw.contains("-----BEGIN") {
+                peer_raw
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+                    .collect::<String>()
+            } else {
+                peer_raw.to_string()
+            };
+            bundle.masque_device_id = id;
+            bundle.masque_access_token = tok;
+            bundle.masque_private_key = ec_kp.private_key_der_b64;
+            bundle.masque_peer_public_key = peer_clean;
+            bundle.masque_ipv4 = enrolled
+                .pointer("/config/interface/addresses/v4")
+                .and_then(Value::as_str)
+                .unwrap_or("172.16.0.2")
+                .trim()
+                .to_string();
+            bundle.masque_ipv6 = enrolled
+                .pointer("/config/interface/addresses/v6")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+        }
+
+        Ok(bundle)
+    }
+
     /// Register or provision a 1-click Cloudflare WARP / MASQUE `OutboundSource`,
     /// persisting `warp_cf` into the router store and triggering hot reload.
     pub async fn register_warp_source(&self) -> anyhow::Result<Value> {
         let prov = self.provision_warp_internal().await?;
 
         let mut candidate = self.state.data.read().await.clone();
-        let warp_src = crate::store::OutboundSource {
-            id: "warp_cf".to_string(),
-            enabled: true,
-            name: "Cloudflare WARP".to_string(),
-            source_type: "warp".to_string(),
-            wg_endpoint: prov.endpoint,
-            wg_private_key: prov.private_key.clone(),
-            wg_peer_public_key: prov.peer_public_key.clone(),
-            wg_local_address: prov.ipv4.clone(),
-            wg_mtu: 1280,
-            warp_device_id: prov.dev_id,
-            warp_access_token: prov.access_token,
-            warp_ipv4: prov.ipv4,
-            warp_ipv6: prov.ipv6,
-            warp_private_key: prov.private_key,
-            warp_peer_public_key: prov.peer_public_key,
-            warp_server: prov.server,
-            warp_server_port: prov.server_port,
-            warp_reserved: prov.reserved_csv,
-            warp_mtu: 1280,
-            last_updated_unix: unix_now_secs(),
-            ..Default::default()
-        };
+        let warp_src = Self::build_warp_outbound_source(&prov, unix_now_secs());
 
         if let Some(existing) = candidate
             .outbound_sources
@@ -6791,10 +10234,108 @@ impl CoreManager {
     }
 
     pub async fn restore_core_failover(&self, tag: &str) -> Value {
-        let body = json!({"tag": tag}).to_string();
-        self.clash_request("POST", "/tachyon/failover/restore", Some(&body))
-            .await
-            .unwrap_or_else(|_| json!({"ok": true, "tag": tag}))
+        if !tag.trim().is_empty() {
+            let clean = tag.trim();
+            let body = json!({"tag": clean, "probe": true}).to_string();
+            return match self
+                .clash_request("POST", "/tachyon/failover/restore", Some(&body))
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => json!({"ok": false, "tag": clean, "error": e.to_string()}),
+            };
+        }
+        let failover_val = match self.clash_request("GET", "/tachyon/failover", None).await {
+            Ok(v) => v,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "error": e.to_string(),
+                    "groups": [],
+                    "total": 0,
+                });
+            }
+        };
+        let targets: Vec<String> = failover_val
+            .get("groups")
+            .and_then(Value::as_array)
+            .map(|groups| {
+                groups
+                    .iter()
+                    .filter_map(|g| {
+                        let on_backup =
+                            g.get("on_backup").and_then(Value::as_bool).unwrap_or(false);
+                        let mode = g
+                            .get("mode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        let gtype = g
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        let g_tag = g.get("tag").and_then(Value::as_str).unwrap_or("").trim();
+                        if on_backup
+                            && mode != "selector"
+                            && gtype != "selector"
+                            && (matches!(mode.as_str(), "failover" | "priority" | "fallback")
+                                || matches!(gtype.as_str(), "failover" | "priority" | "fallback"))
+                            && !g_tag.is_empty()
+                        {
+                            Some(g_tag.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if targets.is_empty() {
+            return json!({
+                "ok": true,
+                "restored_groups": [],
+                "any_on_backup": false,
+                "groups": failover_val.get("groups").cloned().unwrap_or_else(|| json!([])),
+            });
+        }
+        let mut restored = Vec::new();
+        let mut last_res = failover_val;
+        let mut errors: Vec<String> = Vec::new();
+        for g_tag in targets {
+            let body = json!({"tag": g_tag, "probe": true}).to_string();
+            match self
+                .clash_request("POST", "/tachyon/failover/restore", Some(&body))
+                .await
+            {
+                Ok(res) => {
+                    if let Some(arr) = res.get("restored_groups").and_then(Value::as_array) {
+                        for item in arr {
+                            restored.push(item.clone());
+                        }
+                    }
+                    last_res = res;
+                }
+                Err(e) => errors.push(format!("{g_tag}: {e}")),
+            }
+        }
+        if !errors.is_empty() && restored.is_empty() {
+            return json!({
+                "ok": false,
+                "error": errors.join("; "),
+                "restored_groups": restored,
+            });
+        }
+        if let Some(obj) = last_res.as_object_mut() {
+            obj.insert("restored_groups".to_string(), Value::Array(restored));
+            if !errors.is_empty() {
+                obj.insert("ok".to_string(), json!(false));
+                obj.insert("error".to_string(), json!(errors.join("; ")));
+            }
+        }
+        last_res
     }
 
     pub async fn get_core_memory(&self) -> Value {
@@ -6824,13 +10365,112 @@ impl CoreManager {
     pub async fn recheck_core_routes(&self) -> Value {
         self.clash_request("POST", "/tachyon/route-recheck", Some("{}"))
             .await
-            .unwrap_or_else(|_| json!({"ok": true}))
+            .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}))
     }
 
     pub async fn get_tailscale_status(&self) -> Value {
         self.clash_request("GET", "/tailscale", None)
             .await
             .unwrap_or_else(|_| json!({"ok": false, "peers": []}))
+    }
+
+    /// Ping a Tailscale mesh peer (`GET /tailscale/{name}/ping?address=<ip>&timeout=<ms>`),
+    /// attaching peer transport state (`direct` UDP vs DERP relay) from `GET /tailscale`.
+    pub async fn ping_tailscale_peer(
+        &self,
+        endpoint: &str,
+        address: &str,
+        timeout_ms: u64,
+    ) -> anyhow::Result<Value> {
+        let addr = address.trim();
+        if addr.is_empty() {
+            anyhow::bail!("tailscale peer address is required");
+        }
+        let status = self.get_tailscale_status().await;
+        let mut resolved_ep = endpoint.trim().to_string();
+        let mut peer_direct: Option<bool> = None;
+
+        let inspect_peer_list = |peers: &[Value], peer_addr: &str| -> Option<bool> {
+            peers.iter().find_map(|p| {
+                let matches = p
+                    .get("tailscale_ips")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ips| {
+                        ips.iter()
+                            .filter_map(Value::as_str)
+                            .any(|ip| ip == peer_addr)
+                    });
+                if matches {
+                    p.get("active").and_then(Value::as_bool)
+                } else {
+                    None
+                }
+            })
+        };
+
+        if let Some(peers) = status.get("peers").and_then(Value::as_array) {
+            peer_direct = inspect_peer_list(peers, addr);
+        }
+        if resolved_ep.is_empty() {
+            if let Some(eps) = status.get("endpoints").and_then(Value::as_array) {
+                for ep in eps {
+                    if let Some(ep_peers) = ep.get("peers").and_then(Value::as_array)
+                        && let Some(active) = inspect_peer_list(ep_peers, addr)
+                    {
+                        peer_direct = Some(active);
+                        if let Some(t) = ep.get("tag").and_then(Value::as_str) {
+                            resolved_ep = t.to_string();
+                            break;
+                        }
+                    }
+                }
+                if resolved_ep.is_empty() {
+                    resolved_ep = eps
+                        .first()
+                        .and_then(|e| e.get("tag").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .to_string();
+                }
+            }
+            if resolved_ep.is_empty()
+                && let Some(tag) = status.get("tag").and_then(Value::as_str)
+            {
+                resolved_ep = tag.to_string();
+            }
+        }
+        if resolved_ep.is_empty() {
+            let d = self.state.data.read().await;
+            if let Some(src) = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.enabled && s.source_type == "tailscale")
+            {
+                resolved_ep = format!("ts-{}", src.id);
+            }
+        }
+        if resolved_ep.is_empty() {
+            anyhow::bail!("no active tailscale endpoint tag found");
+        }
+
+        let eff_timeout = timeout_ms.clamp(500, 30_000);
+        let enc_ep = crate::store::url_encode_component(&resolved_ep);
+        let enc_addr = crate::store::url_encode_component(addr);
+        let path = format!("/tailscale/{enc_ep}/ping?address={enc_addr}&timeout={eff_timeout}");
+        let mut resp = self.clash_request("GET", &path, None).await?;
+        let latency_ms = resp.get("latency").and_then(Value::as_f64);
+        if let Some(obj) = resp.as_object_mut() {
+            obj.insert("ok".into(), json!(true));
+            obj.insert("endpoint".into(), json!(resolved_ep));
+            obj.insert("address".into(), json!(addr));
+            if let Some(ms) = latency_ms {
+                obj.insert("latency_ms".into(), json!(ms));
+            }
+            if let Some(direct) = peer_direct {
+                obj.insert("direct".into(), json!(direct));
+                obj.insert("path".into(), json!(if direct { "direct" } else { "derp" }));
+            }
+        }
+        Ok(resp)
     }
 
     /// Check installed vs latest versions for `tachyon`, `tachyon-core`, DPI/transport engines, and `tachyon-lists`.
@@ -7059,7 +10699,7 @@ impl CoreManager {
 
     /// Run a background component/lists update or lifecycle action and record progress in `LiveTelemetry.jobs`.
     pub async fn run_update_job(&self, target: &str) -> Value {
-        self.component_action(target, "update", None).await
+        Box::pin(self.component_action(target, "update", None)).await
     }
 
     /// Unified component lifecycle & update manager (`check`, `update`, `backup`, `restart`, `stop`, `rollback`, `set_variant`).
@@ -7140,7 +10780,9 @@ impl CoreManager {
 
         let res = match (component, action) {
             ("subscriptions", _) => {
-                let cnt = self.refresh_all_subscriptions().await.unwrap_or(0);
+                let cnt = boxed_fut(|| self.refresh_all_subscriptions())
+                    .await
+                    .unwrap_or(0);
                 json!({ "ok": true, "component": component, "action": action, "updated_subscriptions": cnt, "message": format!("Обновлено подписок: {cnt}") })
             }
             ("lists" | "rulesets", _) => {
@@ -7150,12 +10792,14 @@ impl CoreManager {
                     list_names,
                     subnet_services,
                     remote_plain_urls,
+                    remote_subnet_urls,
                     proxy_opt,
                     low_ram,
                 ) = {
                     let d = self.state.data.read().await;
                     let (names, subnets) = crate::updater::collect_community_sync_targets(&d);
                     let plain_urls = crate::updater::collect_remote_plain_list_urls(&d);
+                    let subnet_urls = crate::updater::collect_remote_subnet_ruleset_urls(&d);
                     let px = Self::resolve_lists_download_proxy_url(&self.state, &d);
                     let low_ram = {
                         #[cfg(target_os = "linux")]
@@ -7168,7 +10812,7 @@ impl CoreManager {
                                         .and_then(|rest| rest.split_whitespace().next())
                                         .and_then(|tok| tok.parse::<u64>().ok())
                                 })
-                                .is_some_and(|kb| kb > 0 && kb < 256 * 1024)
+                                .is_some_and(|kb| kb > 0 && kb <= 256 * 1024)
                         }
                         #[cfg(not(target_os = "linux"))]
                         {
@@ -7181,53 +10825,34 @@ impl CoreManager {
                         names,
                         subnets,
                         plain_urls,
+                        subnet_urls,
                         px,
                         low_ram,
                     )
                 };
-                let mut any_changed = false;
                 let mut dead_hosts = std::collections::HashSet::new();
                 let mut validators = crate::updater::read_list_validators();
-                let _ = std::fs::create_dir_all(&rulesets_dir);
-                for clean in &list_names {
-                    let canonical =
-                        crate::config_gen::resolve_tachyon_list_canonical_name(clean, low_ram);
-                    let base_url = format!(
-                        "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon/{canonical}.trs"
-                    );
-                    let candidates =
-                        crate::updater::build_ruleset_fetch_candidates(&base_url, &github_mirror);
-                    let dst = rulesets_dir.join(format!("{clean}.trs"));
-                    let stale_srs = rulesets_dir.join(format!("{clean}.srs"));
-                    let _ = std::fs::remove_file(&stale_srs);
-                    let existing_ok = Self::file_has_valid_trs_magic(&dst);
-                    match crate::updater::fetch_list_conditionally(
-                        self,
-                        &candidates,
-                        &dst,
-                        existing_ok,
-                        proxy_opt.as_deref(),
-                        &mut dead_hosts,
-                        &mut validators,
-                        ".trs",
-                        Self::bytes_have_valid_trs_magic,
-                    )
-                    .await
-                    {
-                        Ok(result @ crate::updater::ListFetchResult::Changed(_)) => {
-                            if crate::updater::apply_list_fetch(&dst, &result) {
-                                any_changed = true;
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(_) => {
-                            if !Self::file_has_valid_trs_magic(&dst) {
-                                let _ = std::fs::remove_file(&dst);
-                            }
-                        }
-                    }
-                }
-                let sub_outcome = crate::updater::sync_community_subnet_lists(
+                let catalog = Box::pin(crate::updater::fetch_tachyon_lists_catalog(
+                    self,
+                    &github_mirror,
+                    proxy_opt.as_deref(),
+                    &mut dead_hosts,
+                ))
+                .await;
+                let trs_outcome = Box::pin(crate::updater::sync_community_trs_lists_with_catalog(
+                    self,
+                    &rulesets_dir,
+                    &github_mirror,
+                    proxy_opt.as_deref(),
+                    &list_names,
+                    low_ram,
+                    &mut dead_hosts,
+                    &mut validators,
+                    catalog.as_ref(),
+                ))
+                .await;
+                let mut any_changed = trs_outcome.any_changed;
+                let sub_outcome = Box::pin(crate::updater::sync_community_subnet_lists(
                     self,
                     &rulesets_dir,
                     &github_mirror,
@@ -7235,9 +10860,9 @@ impl CoreManager {
                     &subnet_services,
                     &mut dead_hosts,
                     &mut validators,
-                )
+                ))
                 .await;
-                let plain_outcome = crate::updater::sync_remote_plain_lists(
+                let plain_outcome = Box::pin(crate::updater::sync_remote_plain_lists(
                     self,
                     &rulesets_dir,
                     &github_mirror,
@@ -7245,16 +10870,30 @@ impl CoreManager {
                     &remote_plain_urls,
                     &mut dead_hosts,
                     &mut validators,
-                )
+                ))
+                .await;
+                let subnet_ruleset_outcome = Box::pin(crate::updater::sync_remote_subnet_rulesets(
+                    self,
+                    &rulesets_dir,
+                    &github_mirror,
+                    proxy_opt.as_deref(),
+                    &remote_subnet_urls,
+                    &mut dead_hosts,
+                    &mut validators,
+                    catalog.as_ref(),
+                ))
                 .await;
                 crate::updater::write_list_validators(&validators);
-                if sub_outcome.any_changed || plain_outcome.any_changed {
+                if sub_outcome.any_changed
+                    || plain_outcome.any_changed
+                    || subnet_ruleset_outcome.any_changed
+                {
                     any_changed = true;
                 }
                 if any_changed {
-                    let _ = self.apply_or_reload().await;
+                    let _ = self.apply_or_reload_boxed().await;
                 }
-                let info = self.check_updates().await;
+                let info = boxed_fut(|| self.check_updates()).await;
                 let cnt = info
                     .get("lists_installed_count")
                     .and_then(Value::as_u64)
@@ -7329,49 +10968,56 @@ impl CoreManager {
                 }
             }
             (_, "rollback") => {
-                if let Some(norm) = crate::snapshots::normalize_backup_component(component)
-                    && crate::snapshots::read_backup_meta(&data_dir, norm).is_some()
-                {
-                    let target_bin = if norm == "tachyon" {
-                        crate::snapshots::resolve_tachyon_daemon_bin_path()
-                    } else {
-                        core_bin_path.clone()
-                    };
-                    let dd = data_dir.clone();
-                    let norm_str = norm.to_string();
-                    match tokio::task::spawn_blocking(move || {
-                        crate::snapshots::rollback_binary(&dd, &norm_str, &target_bin)
-                    })
-                    .await
-                    {
-                        Ok(Ok(meta)) => {
-                            if norm == "tachyon-core" {
-                                let _ = self.stop().await;
-                                let _ = self.start().await;
-                                self.refresh_core_version().await;
+                if let Some(norm) = crate::snapshots::normalize_backup_component(component) {
+                    if crate::snapshots::read_backup_meta(&data_dir, norm).is_some() {
+                        let target_bin = if norm == "tachyon" {
+                            crate::snapshots::resolve_tachyon_daemon_bin_path()
+                        } else {
+                            core_bin_path.clone()
+                        };
+                        let dd = data_dir.clone();
+                        let norm_str = norm.to_string();
+                        match tokio::task::spawn_blocking(move || {
+                            crate::snapshots::rollback_binary(&dd, &norm_str, &target_bin)
+                        })
+                        .await
+                        {
+                            Ok(Ok(meta)) => {
+                                if norm == "tachyon-core" {
+                                    let _ = self.stop().await;
+                                    let _ = self.start().await;
+                                    self.refresh_core_version().await;
+                                }
+                                json!({
+                                    "ok": true,
+                                    "component": component,
+                                    "action": "rollback",
+                                    "changed": true,
+                                    "current_version": meta.version,
+                                    "sha256": meta.sha256,
+                                    "message": format!("Выполнен откат бинарной версии '{}' к {}", norm, meta.version)
+                                })
                             }
-                            json!({
-                                "ok": true,
+                            Ok(Err(e)) => json!({
+                                "ok": false,
                                 "component": component,
                                 "action": "rollback",
-                                "changed": true,
-                                "current_version": meta.version,
-                                "sha256": meta.sha256,
-                                "message": format!("Выполнен откат бинарной версии '{}' к {}", norm, meta.version)
-                            })
+                                "error": format!("{e}")
+                            }),
+                            Err(e) => json!({
+                                "ok": false,
+                                "component": component,
+                                "action": "rollback",
+                                "error": format!("{e}")
+                            }),
                         }
-                        Ok(Err(e)) => json!({
+                    } else {
+                        json!({
                             "ok": false,
                             "component": component,
                             "action": "rollback",
-                            "error": format!("{e}")
-                        }),
-                        Err(e) => json!({
-                            "ok": false,
-                            "component": component,
-                            "action": "rollback",
-                            "error": format!("{e}")
-                        }),
+                            "error": format!("Резервная копия бинарной версии '{}' не найдена", norm)
+                        })
                     }
                 } else if let Ok(restored) = transaction::load_known_good(&self.state.lkg_path) {
                     let _ = transaction::commit_transaction_with_source(
@@ -7423,12 +11069,28 @@ impl CoreManager {
     /// Parse or fetch a subscription URL, `happ://` link, proxy URI list, or WireGuard/AmneziaWG `.conf`
     /// and return a rich preview (parsed nodes, country distribution, protocol distribution) for the Connection Wizard.
     pub async fn preview_wizard_input(&self, raw_input: &str) -> Value {
+        Box::pin(self.preview_wizard_input_inner(raw_input)).await
+    }
+
+    async fn preview_wizard_input_inner(&self, raw_input: &str) -> Value {
         let trimmed = raw_input.trim_start_matches('\u{feff}').trim();
         if trimmed.is_empty() {
-            return json!({ "ok": false, "error": "Пустой ввод", "nodes": [], "countries": [], "protocols": [] });
+            return json!({
+                "ok": false,
+                "error": "Пустой ввод",
+                "accepted": 0,
+                "skipped": 0,
+                "nodes": [],
+                "countries": [],
+                "protocols": []
+            });
         }
         let mut nodes = Vec::new();
-        let mut sub_meta = crate::store::OutboundSource::default();
+        let mut skipped_count = 0usize;
+        let mut seen_node_keys: HashSet<String> = HashSet::new();
+        let mut seen_hidden_keys: HashSet<(String, String)> = HashSet::new();
+        let mut taken_tags: HashSet<String> = HashSet::new();
+        let mut sub_meta = Box::new(crate::store::OutboundSource::default());
         let fallback_proxy_opt = {
             let d = self.state.data.read().await;
             read_service_mixed_port_from_config(&d.settings.core_config_path)
@@ -7444,101 +11106,141 @@ impl CoreManager {
 
         let entry_whole = Self::strip_sub_entry_label(trimmed);
         if !entry_whole.contains('\n') && Self::is_remote_or_wrapper_sub_entry(entry_whole) {
-            let mut res = self
-                .try_core_subscription_fetch(entry_whole, None, true, None, false, None, &[])
-                .await;
+            let mut res = Box::pin(self.try_core_subscription_fetch(
+                entry_whole,
+                None,
+                true,
+                None,
+                false,
+                None,
+                &[],
+            ))
+            .await;
             if let Err(ref first_err) = res
                 && let Some(fb_px) = fallback_proxy_opt.as_deref()
                 && !is_terminal_subscription_fetch_error(first_err)
             {
-                let retry_res = self
-                    .try_core_subscription_fetch(
-                        entry_whole,
-                        None,
-                        true,
-                        None,
-                        false,
-                        Some(fb_px),
-                        &[],
-                    )
-                    .await;
+                let retry_res = Box::pin(self.try_core_subscription_fetch(
+                    entry_whole,
+                    None,
+                    true,
+                    None,
+                    false,
+                    Some(fb_px),
+                    &[],
+                ))
+                .await;
                 if retry_res.is_ok() {
                     res = retry_res;
                 }
             }
-            if let Ok((core_nodes, _, core_meta, _)) = res {
-                nodes = core_nodes;
+            if let Ok((core_nodes, stubs, core_meta, _)) = res {
+                skipped_count += stubs;
+                skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                    core_nodes,
+                    &mut nodes,
+                    &mut seen_node_keys,
+                    &mut seen_hidden_keys,
+                    &mut taken_tags,
+                );
                 merge_sub_source_metadata(&mut sub_meta, &core_meta);
             }
-        } else if !trimmed.contains('\n') {
-            if let Ok((core_nodes, _, core_meta)) = self
-                .try_core_subscription_parse(trimmed.as_bytes(), "", None, None)
-                .await
-            {
-                nodes = core_nodes;
-                merge_sub_source_metadata(&mut sub_meta, &core_meta);
-            }
-        } else if let Ok((core_nodes, _, core_meta)) = self
-            .try_core_subscription_parse(trimmed.as_bytes(), "", None, None)
-            .await
+        } else if let Ok((core_nodes, stubs, core_meta)) =
+            Box::pin(self.try_core_subscription_parse(trimmed.as_bytes(), "", None, None)).await
         {
-            nodes = core_nodes;
+            skipped_count += stubs;
+            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                core_nodes,
+                &mut nodes,
+                &mut seen_node_keys,
+                &mut seen_hidden_keys,
+                &mut taken_tags,
+            );
             merge_sub_source_metadata(&mut sub_meta, &core_meta);
+        } else {
+            let (fallback_nodes, _stubs, parse_skipped) =
+                Self::parse_subscription_payload_with_full_stats(trimmed);
+            skipped_count += parse_skipped;
+            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                fallback_nodes,
+                &mut nodes,
+                &mut seen_node_keys,
+                &mut seen_hidden_keys,
+                &mut taken_tags,
+            );
         }
 
         if nodes.is_empty() && trimmed.contains('\n') {
+            skipped_count = 0;
             for line in trimmed.lines() {
                 let entry = Self::strip_sub_entry_label(line);
                 if entry.is_empty() || entry.starts_with('#') || entry.starts_with("//") {
                     continue;
                 }
                 let fetched_nodes = if Self::is_remote_or_wrapper_sub_entry(entry) {
-                    let mut res = self
-                        .try_core_subscription_fetch(entry, None, true, None, false, None, &[])
-                        .await;
+                    let mut res = Box::pin(self.try_core_subscription_fetch(
+                        entry,
+                        None,
+                        true,
+                        None,
+                        false,
+                        None,
+                        &[],
+                    ))
+                    .await;
                     if let Err(ref first_err) = res
                         && let Some(fb_px) = fallback_proxy_opt.as_deref()
                         && !is_terminal_subscription_fetch_error(first_err)
                     {
-                        let retry_res = self
-                            .try_core_subscription_fetch(
-                                entry,
-                                None,
-                                true,
-                                None,
-                                false,
-                                Some(fb_px),
-                                &[],
-                            )
-                            .await;
+                        let retry_res = Box::pin(self.try_core_subscription_fetch(
+                            entry,
+                            None,
+                            true,
+                            None,
+                            false,
+                            Some(fb_px),
+                            &[],
+                        ))
+                        .await;
                         if retry_res.is_ok() {
                             res = retry_res;
                         }
                     }
                     match res {
-                        Ok((core_nodes, _, core_meta, _)) => {
+                        Ok((core_nodes, stubs, core_meta, _)) => {
+                            skipped_count += stubs;
                             merge_sub_source_metadata(&mut sub_meta, &core_meta);
                             core_nodes
                         }
-                        Err(_) => Vec::new(),
+                        Err(_) => {
+                            skipped_count += 1;
+                            Vec::new()
+                        }
                     }
-                } else if let Ok((core_nodes, _, core_meta)) = self
-                    .try_core_subscription_parse(entry.as_bytes(), "", None, None)
-                    .await
+                } else if let Ok((core_nodes, stubs, core_meta)) =
+                    Box::pin(self.try_core_subscription_parse(entry.as_bytes(), "", None, None))
+                        .await
                 {
+                    skipped_count += stubs;
                     merge_sub_source_metadata(&mut sub_meta, &core_meta);
                     core_nodes
                 } else {
-                    Vec::new()
-                };
-                for n in fetched_nodes {
-                    if !nodes
-                        .iter()
-                        .any(|existing: &ParsedProxyNode| existing.tag == n.tag)
-                    {
-                        nodes.push(n);
+                    let (fallback_nodes, _stubs, parse_skipped) =
+                        Self::parse_subscription_payload_with_full_stats(entry);
+                    if fallback_nodes.is_empty() {
+                        skipped_count += parse_skipped.max(1);
+                    } else {
+                        skipped_count += parse_skipped;
                     }
-                }
+                    fallback_nodes
+                };
+                skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                    fetched_nodes,
+                    &mut nodes,
+                    &mut seen_node_keys,
+                    &mut seen_hidden_keys,
+                    &mut taken_tags,
+                );
             }
         }
 
@@ -7580,6 +11282,8 @@ impl CoreManager {
         json!({
             "ok": !nodes.is_empty(),
             "total": nodes.len(),
+            "accepted": nodes.len(),
+            "skipped": skipped_count,
             "title": sub_meta.sub_title,
             "upload_bytes": sub_meta.sub_upload_bytes,
             "download_bytes": sub_meta.sub_download_bytes,
@@ -7602,30 +11306,425 @@ impl CoreManager {
             interval.tick().await;
             loop {
                 interval.tick().await;
+                if mgr.is_shutting_down() {
+                    break;
+                }
                 tick_count = tick_count.wrapping_add(1);
-                mgr.poll_telemetry_and_reconcile(tick_count).await;
+                mgr.poll_telemetry_and_reconcile_boxed(tick_count).await;
                 if tick_count == 5 || tick_count.is_multiple_of(100) {
                     let sub_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
-                        let _ = sub_mgr.refresh_due_subscriptions(None).await;
+                        let _ = Box::pin(sub_mgr.refresh_due_subscriptions(None)).await;
                     });
                 }
                 if tick_count == 8 || tick_count.is_multiple_of(100) {
                     let list_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
-                        let _ = crate::diagnostics::tick_list_updates_if_due(&list_mgr).await;
+                        let _ =
+                            Box::pin(crate::diagnostics::tick_list_updates_if_due(&list_mgr)).await;
                     });
                 }
                 if tick_count == 10 || tick_count.is_multiple_of(200) {
                     let upd_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
-                        crate::updater::maybe_run_auto_update_tick(&upd_mgr).await;
+                        Box::pin(crate::updater::maybe_run_auto_update_tick(&upd_mgr)).await;
+                    });
+                }
+                #[cfg(feature = "warp-auto")]
+                // Lightweight in-memory /tachyon/health check every 60s (20 × 3s tick);
+                // scheduled full rescans still honor each source's configured interval_mins.
+                if tick_count == 12 || tick_count.is_multiple_of(20) {
+                    let warp_mgr = Arc::clone(&mgr);
+                    tokio::spawn(async move {
+                        Box::pin(crate::warp_auto::tick_due_warp_auto_sources(&warp_mgr)).await;
+                    });
+                }
+                #[cfg(feature = "server-inbounds")]
+                if tick_count.is_multiple_of(12) {
+                    let cli_mgr = Arc::clone(&mgr);
+                    tokio::spawn(async move {
+                        Box::pin(cli_mgr.reconcile_active_inbound_clients_tick()).await;
+                    });
+                }
+                if tick_count.is_multiple_of(12) {
+                    let qos_mgr = Arc::clone(&mgr);
+                    tokio::spawn(async move {
+                        Box::pin(qos_mgr.reconcile_expired_device_qos_tick()).await;
+                    });
+                }
+                if tick_count.is_multiple_of(60) {
+                    let ckpt_mgr = Arc::clone(&mgr);
+                    tokio::spawn(async move {
+                        let _ = Box::pin(crate::adaptive_checkpoints::sync_adaptive_checkpoint(
+                            &ckpt_mgr, false,
+                        ))
+                        .await;
+                    });
+                }
+                if tick_count == 10 || tick_count.is_multiple_of(20) {
+                    let pm = Arc::clone(&mgr);
+                    tokio::spawn(async move {
+                        pm.keenetic_policy_tick().await;
                     });
                 }
             }
         });
     }
 
+    /// Periodically refresh the Keenetic policy→MAC snapshot from RCI, apply it
+    /// to the store, and — only when the resolution actually changed —
+    /// reconcile the network stack and reload the core.
+    async fn keenetic_policy_tick(&self) {
+        if !crate::platform::is_keenetic() {
+            return;
+        }
+        if self.is_manually_stopped() {
+            return;
+        }
+        match crate::keenetic_policy::refresh_and_apply(&self.state).await {
+            Ok(true) => {
+                let d = self.state.data.read().await.clone();
+                if let Err(e) = crate::net_stack::reconcile_network_stack(&d).await {
+                    eprintln!("[tachyon] keenetic-policy reconcile-net failed: {e:#}");
+                }
+                if !self.is_manually_stopped() {
+                    let _ = self.apply_or_reload().await;
+                }
+                self.state.live.write().await.push_event(
+                    "info",
+                    "keenetic-policy",
+                    "Keenetic policy MACs changed",
+                );
+            }
+            Ok(false) => {}
+            Err(e) => {
+                // Throttle error logging to at most once per 5 minutes.
+                static LAST_LOG: PortableAtomicU64 = PortableAtomicU64::new(0);
+                let now = crate::store::unix_now_secs() as u64;
+                let last = LAST_LOG.load(std::sync::atomic::Ordering::Relaxed);
+                if now.saturating_sub(last) >= 300 {
+                    LAST_LOG.store(now, std::sync::atomic::Ordering::Relaxed);
+                    eprintln!("[tachyon] keenetic-policy refresh failed: {e:#}");
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    pub(crate) fn server_protocol_supports_client_traffic(protocol: &str) -> bool {
+        matches!(
+            protocol.trim().to_ascii_lowercase().as_str(),
+            "vless"
+                | "vmess"
+                | "trojan"
+                | "shadowsocks"
+                | "ss"
+                | "hysteria2"
+                | "tuic"
+                | "anytls"
+                | "naive"
+                | "mieru"
+                | "fptn"
+                | "trusttunnel"
+                | "wdtt"
+                | "mixed"
+                | "socks"
+                | "http"
+        )
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    pub(crate) fn apply_inbound_users_stats_deltas(
+        servers: &mut [crate::store::InboundServer],
+        inbound_users: &[Value],
+        seen: &mut std::collections::HashMap<(String, String), (u64, u64)>,
+    ) -> (u64, Vec<(String, String)>) {
+        let mut total_delta_bytes = 0u64;
+        let mut newly_exceeded: Vec<(String, String)> = Vec::new();
+        for item in inbound_users {
+            let Some(inbound_tag) = item.get("inbound").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(user) = item.get("user").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(srv_id) = inbound_tag.strip_prefix("srv-") else {
+                continue;
+            };
+            if user.is_empty() {
+                continue;
+            }
+            let cur_up = item.get("up").and_then(Value::as_u64).unwrap_or(0);
+            let cur_down = item.get("down").and_then(Value::as_u64).unwrap_or(0);
+            let key = (inbound_tag.to_string(), user.to_string());
+            let (prev_up, prev_down) = seen.get(&key).copied().unwrap_or((0, 0));
+            let delta_up = if cur_up >= prev_up {
+                cur_up - prev_up
+            } else {
+                cur_up
+            };
+            let delta_down = if cur_down >= prev_down {
+                cur_down - prev_down
+            } else {
+                cur_down
+            };
+            seen.insert(key, (cur_up, cur_down));
+            if delta_up == 0 && delta_down == 0 {
+                continue;
+            }
+            let Some(srv) = servers.iter_mut().find(|s| s.id == srv_id) else {
+                continue;
+            };
+            let matched_idx = srv
+                .clients
+                .iter()
+                .position(|c| {
+                    let eff = if c.name.is_empty() {
+                        c.id.as_str()
+                    } else {
+                        c.name.as_str()
+                    };
+                    eff == user || c.id == user
+                })
+                .or_else(|| (srv.clients.len() == 1 && srv.label == user).then_some(0));
+            let Some(cli_idx) = matched_idx else {
+                continue;
+            };
+            let cli = &mut srv.clients[cli_idx];
+            let was_exceeded = cli.total_limit_bytes > 0
+                && cli.up.saturating_add(cli.down) >= cli.total_limit_bytes;
+            cli.up = cli.up.saturating_add(delta_up);
+            cli.down = cli.down.saturating_add(delta_down);
+            total_delta_bytes = total_delta_bytes
+                .saturating_add(delta_up)
+                .saturating_add(delta_down);
+            let now_exceeded = cli.total_limit_bytes > 0
+                && cli.up.saturating_add(cli.down) >= cli.total_limit_bytes;
+            if !was_exceeded && now_exceeded {
+                newly_exceeded.push((inbound_tag.to_string(), user.to_string()));
+            }
+        }
+        (total_delta_bytes, newly_exceeded)
+    }
+
+    /// Poll `tachyon-core` `GET /tachyon/stats` and accumulate non-decreasing per-client
+    /// `(up, down)` byte deltas into `srv.clients`, persisting to disk on a 5-minute debounce
+    /// (or immediately on quota breach / explicit `force_persist`) to avoid flash wear.
+    #[cfg(feature = "server-inbounds")]
+    pub(crate) async fn sync_inbound_client_traffic_from_core(&self, force_persist: bool) {
+        use std::sync::{Mutex, OnceLock};
+        struct BaselineState {
+            pid: Option<u32>,
+            seen: std::collections::HashMap<(String, String), (u64, u64)>,
+            last_poll_unix: u64,
+            last_persisted_unix: u64,
+            dirty_bytes: u64,
+        }
+        static BASELINE: OnceLock<Mutex<BaselineState>> = OnceLock::new();
+
+        let (running, core_pid) = {
+            let live = self.state.live.read().await;
+            (live.core_running, live.core_pid)
+        };
+        if !running {
+            return;
+        }
+        let has_clients = {
+            let d = self.state.data.read().await;
+            d.servers.iter().any(|s| s.enabled && !s.clients.is_empty())
+        };
+        if !has_clients {
+            return;
+        }
+
+        let now = crate::store::unix_now_secs().max(0) as u64;
+        let lock = BASELINE.get_or_init(|| {
+            Mutex::new(BaselineState {
+                pid: None,
+                seen: std::collections::HashMap::new(),
+                last_poll_unix: 0,
+                last_persisted_unix: 0,
+                dirty_bytes: 0,
+            })
+        });
+        if !force_persist
+            && let Ok(guard) = lock.lock()
+            && guard.pid == core_pid
+            && now.saturating_sub(guard.last_poll_unix) < 2
+        {
+            return;
+        }
+
+        let stats = self.get_core_stats(false).await;
+        let Some(inbound_users) = stats.get("inbound_users").and_then(Value::as_array) else {
+            return;
+        };
+
+        let mut newly_exceeded: Vec<(String, String)> = Vec::new();
+        {
+            let mut d = self.state.data.write().await;
+            if let Ok(mut guard) = lock.lock() {
+                if guard.pid != core_pid {
+                    guard.pid = core_pid;
+                    guard.seen.clear();
+                }
+                guard.last_poll_unix = now;
+                let (delta, exceeded) = Self::apply_inbound_users_stats_deltas(
+                    &mut d.servers,
+                    inbound_users,
+                    &mut guard.seen,
+                );
+                guard.dirty_bytes = guard.dirty_bytes.saturating_add(delta);
+                newly_exceeded = exceeded;
+                let should_save = guard.dirty_bytes > 0
+                    && (force_persist
+                        || !newly_exceeded.is_empty()
+                        || guard.last_persisted_unix == 0
+                        || now.saturating_sub(guard.last_persisted_unix) >= 300);
+                if should_save && self.state.save_locked(&d).is_ok() {
+                    guard.dirty_bytes = 0;
+                    guard.last_persisted_unix = now;
+                }
+            }
+        }
+
+        for (inbound_tag, user) in newly_exceeded {
+            let _ = self.kick_core_session(&user, &inbound_tag).await;
+        }
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    async fn reconcile_active_inbound_clients_tick(&self) {
+        use std::sync::Mutex;
+        use std::sync::OnceLock;
+        static LAST_CLIENTS_FP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+        if self.is_manually_stopped() || !self.state.live.read().await.core_running {
+            return;
+        }
+        self.sync_inbound_client_traffic_from_core(false).await;
+        let fp = {
+            let d = self.state.data.read().await;
+            let mut parts: Vec<String> = Vec::new();
+            for srv in d.servers.iter().filter(|s| s.enabled) {
+                let mut ids: Vec<String> = crate::config_gen::active_inbound_clients(srv)
+                    .into_iter()
+                    .map(|c| c.id.clone())
+                    .collect();
+                ids.sort();
+                parts.push(format!(
+                    "{}:{}:{}",
+                    srv.id,
+                    srv.clients_managed,
+                    ids.join(",")
+                ));
+            }
+            parts.sort();
+            parts.join("|")
+        };
+        let lock = LAST_CLIENTS_FP.get_or_init(|| Mutex::new(None));
+        let changed = {
+            let Ok(mut guard) = lock.lock() else {
+                return;
+            };
+            match guard.as_ref() {
+                None => {
+                    *guard = Some(fp);
+                    false
+                }
+                Some(prev) if prev == &fp => false,
+                Some(_) => {
+                    *guard = Some(fp);
+                    true
+                }
+            }
+        };
+        if changed {
+            let _ = self.apply_or_reload().await;
+        }
+    }
+
+    async fn reconcile_expired_device_qos_tick(&self) {
+        let now_unix = crate::store::unix_now_secs();
+        let (expired_ips, snapshot_opt) = {
+            let mut d = self.state.data.write().await;
+            let mut expired = Vec::new();
+            for (ip, meta) in &mut d.device_registry {
+                if meta.qos_profile.eq_ignore_ascii_case("boost")
+                    && meta.qos_boost_until > 0
+                    && meta.qos_boost_until <= now_unix
+                {
+                    let restored = meta.qos_base_profile.trim().to_ascii_lowercase();
+                    meta.qos_profile = if !restored.is_empty()
+                        && restored != "boost"
+                        && matches!(restored.as_str(), "normal" | "gaming" | "bulk")
+                    {
+                        restored
+                    } else {
+                        "normal".to_string()
+                    };
+                    meta.qos_base_profile.clear();
+                    meta.qos_boost_until = 0;
+                    meta.qos_boost_duration_mins = 0;
+                    expired.push(ip.clone());
+                }
+            }
+            if expired.is_empty() {
+                (expired, None)
+            } else {
+                let _ = self.state.save_locked(&d);
+                (expired, Some(d.clone()))
+            }
+        };
+        if let Some(snapshot) = snapshot_opt {
+            crate::net_stack::apply_device_qos_stack(&snapshot).await;
+            let msg = format!("Device QoS boost expired for: {}", expired_ips.join(", "));
+            self.state
+                .live
+                .write()
+                .await
+                .push_event("info", "qos", &msg);
+        }
+    }
+
+    fn build_connections_sample_from_raw_str(
+        raw_conns: &str,
+        prev: &mut Option<TrafficSampleBaseline>,
+        pid_opt: Option<u32>,
+        sampled_at: TokioInstant,
+    ) -> ConnectionsSample {
+        match try_parse_connections_summary_json(raw_conns) {
+            Ok((total_up, total_down, active_conns)) => {
+                let (up_bps, down_bps) = if let Some(base) = prev.as_ref()
+                    && base.pid == pid_opt
+                {
+                    let elapsed = sampled_at.saturating_duration_since(base.sampled_at);
+                    (
+                        compute_rate_bps(base.total_up, total_up, elapsed),
+                        compute_rate_bps(base.total_down, total_down, elapsed),
+                    )
+                } else {
+                    (0, 0)
+                };
+                *prev = Some(TrafficSampleBaseline {
+                    pid: pid_opt,
+                    total_up,
+                    total_down,
+                    sampled_at,
+                });
+                ConnectionsSample::PollOk {
+                    total_up,
+                    total_down,
+                    active_conns,
+                    up_bps,
+                    down_bps,
+                }
+            }
+            Err(_) => ConnectionsSample::PollErr,
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     fn build_connections_sample_from_raw(
         raw_res: anyhow::Result<String>,
         prev: &mut Option<TrafficSampleBaseline>,
@@ -7633,35 +11732,9 @@ impl CoreManager {
         sampled_at: TokioInstant,
     ) -> ConnectionsSample {
         match raw_res {
-            Ok(raw_conns) => match try_parse_connections_summary_json(&raw_conns) {
-                Ok((total_up, total_down, active_conns)) => {
-                    let (up_bps, down_bps) = if let Some(base) = prev.as_ref()
-                        && base.pid == pid_opt
-                    {
-                        let elapsed = sampled_at.saturating_duration_since(base.sampled_at);
-                        (
-                            compute_rate_bps(base.total_up, total_up, elapsed),
-                            compute_rate_bps(base.total_down, total_down, elapsed),
-                        )
-                    } else {
-                        (0, 0)
-                    };
-                    *prev = Some(TrafficSampleBaseline {
-                        pid: pid_opt,
-                        total_up,
-                        total_down,
-                        sampled_at,
-                    });
-                    ConnectionsSample::PollOk {
-                        total_up,
-                        total_down,
-                        active_conns,
-                        up_bps,
-                        down_bps,
-                    }
-                }
-                Err(_) => ConnectionsSample::PollErr,
-            },
+            Ok(raw_conns) => {
+                Self::build_connections_sample_from_raw_str(&raw_conns, prev, pid_opt, sampled_at)
+            }
             Err(_) => ConnectionsSample::PollErr,
         }
     }
@@ -7759,6 +11832,13 @@ impl CoreManager {
     }
 
     pub async fn poll_telemetry_and_reconcile(&self, tick_count: u64) {
+        Box::pin(self.poll_telemetry_and_reconcile_inner(tick_count)).await
+    }
+
+    async fn poll_telemetry_and_reconcile_inner(&self, tick_count: u64) {
+        if self.is_shutting_down() {
+            return;
+        }
         let now = unix_now_secs();
         let mut core_alive = false;
         let mut pid_opt = None;
@@ -7797,12 +11877,16 @@ impl CoreManager {
             }
         }
 
-        let (watchdog_on, proxy_mode, lite_mode) = {
+        let (watchdog_on, proxy_mode, lite_mode, desync_should_run) = {
             let d = self.state.data.read().await;
+            let should_run = core_alive
+                && !self.is_manually_stopped()
+                && self.check_desync_failover_fast_gate(&d);
             (
                 d.settings.enable_watchdog,
                 d.settings.proxy_mode.clone(),
                 d.settings.lite_mode,
+                should_run,
             )
         };
         let prev_core_pid = self.state.live.read().await.core_pid;
@@ -7814,12 +11898,12 @@ impl CoreManager {
 
         // Adaptive polling of Clash API `/connections`: skip `:9090` requests when no UI/TG
         // subscriber queried telemetry recently or while a lite-mode data plane is busy.
-        let sample = if !core_alive {
+        let (sample, raw_conns_for_desync) = if !core_alive {
             *self.prev_totals.lock().await = None;
-            ConnectionsSample::Stopped
+            (ConnectionsSample::Stopped, None)
         } else if !telemetry_active {
             *self.prev_totals.lock().await = None;
-            ConnectionsSample::IdleSkipped
+            (ConnectionsSample::IdleSkipped, None)
         } else if data_plane_busy {
             let now_mono = TokioInstant::now();
             let mut prev = self.prev_totals.lock().await;
@@ -7832,9 +11916,12 @@ impl CoreManager {
             if !preserve_recent_bps {
                 *prev = None;
             }
-            ConnectionsSample::BusySkipped {
-                preserve_recent_bps,
-            }
+            (
+                ConnectionsSample::BusySkipped {
+                    preserve_recent_bps,
+                },
+                None,
+            )
         } else {
             if pid_changed {
                 *self.prev_totals.lock().await = None;
@@ -7842,7 +11929,22 @@ impl CoreManager {
             let raw_res = self.clash_request_raw("GET", "/connections", None).await;
             let sampled_at = TokioInstant::now();
             let mut prev = self.prev_totals.lock().await;
-            Self::build_connections_sample_from_raw(raw_res, &mut prev, pid_opt, sampled_at)
+            match raw_res {
+                Ok(raw_conns) => {
+                    let sample = Self::build_connections_sample_from_raw_str(
+                        &raw_conns, &mut prev, pid_opt, sampled_at,
+                    );
+                    (
+                        sample,
+                        if desync_should_run {
+                            Some(raw_conns)
+                        } else {
+                            None
+                        },
+                    )
+                }
+                Err(_) => (ConnectionsSample::PollErr, None),
+            }
         };
 
         let rss_bytes = pid_opt.map(sys_info::process_rss_bytes).unwrap_or(0);
@@ -7916,9 +12018,29 @@ impl CoreManager {
             }
         }
 
+        if desync_should_run {
+            self.dispatch_desync_failover_tick_3s(raw_conns_for_desync);
+        }
+
+        if core_alive
+            && proxy_mode == "tproxy"
+            && crate::platform::is_keenetic()
+            && let Err(err) = Box::pin(crate::net_stack_iptables::refresh_if_needed(
+                self,
+                tick_count.is_multiple_of(10),
+            ))
+            .await
+        {
+            eprintln!("[tachyon] Keenetic policy refresh: {err}");
+        }
+
         // Every 5 ticks (15s), run Reconciler checks (`nftables` drift & adaptive LAN devices refresh via `/tachyon/devices`)
         if tick_count.is_multiple_of(5) {
-            let nft_ok = net_stack::check_nft_table_active().await;
+            if core_alive && proxy_mode == "ebpf" {
+                let ebpf_store = { self.state.data.read().await.clone() };
+                boxed_fut(|| self.reconcile_ebpf_runtime_fallback_periodic(&ebpf_store)).await;
+            }
+            let nft_ok = Self::check_nft_table_active_boxed(&proxy_mode).await;
 
             let devices_opt = if telemetry_active && !data_plane_busy {
                 let mut devices = sys_info::discover_lan_devices_async().await;
@@ -7996,30 +12118,7 @@ impl CoreManager {
                 }
 
                 let d = self.state.data.read().await;
-                for dev in &mut devices {
-                    if let Some(meta) = d.device_registry.get(&dev.ip) {
-                        if !meta.custom_name.is_empty() {
-                            dev.custom_name = meta.custom_name.clone();
-                        }
-                        if !meta.note.is_empty() {
-                            dev.note = meta.note.clone();
-                        }
-                        dev.static_lease = meta.static_lease;
-                        if dev.limit_up_bps == 0 {
-                            dev.limit_up_bps = meta.limit_up_bps;
-                        }
-                        if dev.limit_down_bps == 0 {
-                            dev.limit_down_bps = meta.limit_down_bps;
-                        }
-                    }
-                    if let Some(sec) = d
-                        .sections
-                        .iter()
-                        .find(|s| s.fully_routed_ips.iter().any(|ip| ip == &dev.ip))
-                    {
-                        dev.routed_section = sec.id.clone();
-                    }
-                }
+                sys_info::merge_configured_offline_devices(&mut devices, &d);
                 Some(devices)
             } else {
                 None
@@ -8032,24 +12131,33 @@ impl CoreManager {
                     live.lan_devices = devices;
                 }
             }
+            if self.is_shutting_down() {
+                return;
+            }
             if !core_alive && prev_core_pid.is_some() && !self.is_manually_stopped() {
-                let d_snap = self.state.data.read().await.clone();
-                let _ = net_stack::hold_kill_switch(&d_snap).await;
+                self.hold_kill_switch_boxed().await;
             }
             crate::watchdog::check_and_repair_nft_drift_boxed(
                 &self.state,
-                watchdog_on && !self.is_manually_stopped(),
+                watchdog_on && !self.is_shutting_down() && !self.is_manually_stopped(),
                 core_alive,
                 &proxy_mode,
                 nft_ok,
             )
             .await;
+            if self.is_shutting_down() {
+                return;
+            }
             crate::watchdog::run_watchdog_tick_boxed(self, core_alive, tick_count).await;
+            if self.is_shutting_down() {
+                return;
+            }
             if core_alive && uptime_secs >= 60 {
                 self.boot_recovery_attempts.store(0, Ordering::Release);
             } else if crate::ubus_bridge::is_daemon_mode()
                 && !watchdog_on
                 && !core_alive
+                && !self.is_shutting_down()
                 && !self.is_manually_stopped()
             {
                 let bin_path = self.resolve_bin_path().await;
@@ -8069,7 +12177,7 @@ impl CoreManager {
                                 attempts + 1
                             ),
                         );
-                        let _ = Box::pin(self.start()).await;
+                        let _ = self.start_boxed().await;
                     }
                 }
             }
@@ -8119,6 +12227,31 @@ impl CoreManager {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + '_>> {
         Box::pin(self.apply_or_reload())
     }
+
+    #[inline(never)]
+    fn hold_kill_switch_boxed(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let d_snap = self.state.data.read().await.clone();
+            let _ = net_stack::hold_kill_switch(&d_snap).await;
+        })
+    }
+
+    #[inline(never)]
+    fn check_nft_table_active_boxed<'a>(
+        proxy_mode: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(net_stack::check_nft_table_active_for_mode(proxy_mode))
+    }
+
+    #[inline(never)]
+    pub fn poll_telemetry_and_reconcile_boxed(
+        &self,
+        tick_count: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(self.poll_telemetry_and_reconcile_inner(tick_count))
+    }
 }
 
 fn encode_query_component(raw: &str) -> String {
@@ -8150,28 +12283,28 @@ fn merge_sub_source_metadata(
     dst: &mut crate::store::OutboundSource,
     meta: &crate::store::OutboundSource,
 ) {
-    if dst.sub_title.trim().is_empty() && !meta.sub_title.trim().is_empty() {
+    if !meta.sub_title.trim().is_empty() {
         dst.sub_title = meta.sub_title.clone();
     }
-    if dst.sub_support_url.trim().is_empty() && !meta.sub_support_url.trim().is_empty() {
+    if !meta.sub_support_url.trim().is_empty() {
         dst.sub_support_url = meta.sub_support_url.clone();
     }
-    if dst.sub_web_page_url.trim().is_empty() && !meta.sub_web_page_url.trim().is_empty() {
+    if !meta.sub_web_page_url.trim().is_empty() {
         dst.sub_web_page_url = meta.sub_web_page_url.clone();
     }
-    if dst.sub_announce.trim().is_empty() && !meta.sub_announce.trim().is_empty() {
+    if !meta.sub_announce.trim().is_empty() {
         dst.sub_announce = meta.sub_announce.clone();
     }
-    if dst.sub_upload_bytes == 0 && meta.sub_upload_bytes > 0 {
+    if meta.sub_upload_bytes > 0 {
         dst.sub_upload_bytes = meta.sub_upload_bytes;
     }
-    if dst.sub_download_bytes == 0 && meta.sub_download_bytes > 0 {
+    if meta.sub_download_bytes > 0 {
         dst.sub_download_bytes = meta.sub_download_bytes;
     }
-    if dst.sub_total_bytes == 0 && meta.sub_total_bytes > 0 {
+    if meta.sub_total_bytes > 0 {
         dst.sub_total_bytes = meta.sub_total_bytes;
     }
-    if dst.sub_expire_unix == 0 && meta.sub_expire_unix > 0 {
+    if meta.sub_expire_unix > 0 {
         dst.sub_expire_unix = meta.sub_expire_unix;
     }
     if dst.subscription_update_interval.trim().is_empty()
@@ -8181,9 +12314,41 @@ fn merge_sub_source_metadata(
     }
 }
 
+/// Apply freshly fetched subscription metadata onto `dst` after a refresh attempt.
+/// On success, replaces provider-driven metadata (including resetting `sub_expire_unix` and
+/// traffic quota counters to `0` when the provider omits `subscription-userinfo` on HTTP 200).
+/// On failure (`refresh_succeeded == false`), keeps previous cached metadata intact.
+fn apply_refreshed_sub_metadata(
+    dst: &mut crate::store::OutboundSource,
+    fresh_meta: &crate::store::OutboundSource,
+    refresh_succeeded: bool,
+) {
+    if !refresh_succeeded {
+        return;
+    }
+    dst.sub_title = fresh_meta.sub_title.clone();
+    dst.sub_support_url = fresh_meta.sub_support_url.clone();
+    dst.sub_web_page_url = fresh_meta.sub_web_page_url.clone();
+    dst.sub_announce = fresh_meta.sub_announce.clone();
+    dst.sub_upload_bytes = fresh_meta.sub_upload_bytes;
+    dst.sub_download_bytes = fresh_meta.sub_download_bytes;
+    dst.sub_total_bytes = fresh_meta.sub_total_bytes;
+    dst.sub_expire_unix = fresh_meta.sub_expire_unix.max(0);
+    if dst.subscription_update_interval.trim().is_empty()
+        && !fresh_meta.subscription_update_interval.trim().is_empty()
+    {
+        dst.subscription_update_interval = fresh_meta.subscription_update_interval.clone();
+    }
+}
+
 pub(crate) struct CurlFetchResult {
     pub status_code: u16,
     pub raw: Vec<u8>,
+}
+
+pub(crate) struct CurlPostResult {
+    pub status_code: u16,
+    pub body: Vec<u8>,
 }
 
 pub(crate) struct CurlFetchError {
@@ -8443,6 +12608,14 @@ fn snapshot_subscription_source_for_refresh(
         sub_download_bytes: src.sub_download_bytes,
         sub_total_bytes: src.sub_total_bytes,
         sub_expire_unix: src.sub_expire_unix,
+        amnezia_premium_key: src.amnezia_premium_key.clone(),
+        amnezia_premium_endpoint: src.amnezia_premium_endpoint.clone(),
+        amnezia_premium_public_key: src.amnezia_premium_public_key.clone(),
+        amnezia_premium_protocol: src.amnezia_premium_protocol.clone(),
+        amnezia_device_uuid: src.amnezia_device_uuid.clone(),
+        amnezia_wg_privkey: src.amnezia_wg_privkey.clone(),
+        amnezia_xray_uuid: src.amnezia_xray_uuid.clone(),
+        amnezia_premium_meta: src.amnezia_premium_meta.clone(),
         ..Default::default()
     })
 }
@@ -8461,7 +12634,7 @@ fn build_subscription_refresh_snapshot(
         .outbound_sources
         .iter()
         .filter(|src| {
-            src.source_type == "subscription"
+            matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
                 && target_ids.as_ref().is_none_or(|ids| ids.contains(&src.id))
         })
         .map(snapshot_subscription_source_for_refresh)
@@ -8546,6 +12719,13 @@ fn subscription_request_unchanged(
         && original.device_locale == current.device_locale
         && original.app_version == current.app_version
         && original.accept_language == current.accept_language
+        && original.amnezia_premium_key == current.amnezia_premium_key
+        && original.amnezia_premium_endpoint == current.amnezia_premium_endpoint
+        && original.amnezia_premium_public_key == current.amnezia_premium_public_key
+        && original.amnezia_premium_protocol == current.amnezia_premium_protocol
+        && original.amnezia_device_uuid == current.amnezia_device_uuid
+        && original.amnezia_wg_privkey == current.amnezia_wg_privkey
+        && original.amnezia_xray_uuid == current.amnezia_xray_uuid
 }
 
 /// Strip volatile `tls.reality.short_id` rotation and dynamic traffic/expiry telemetry
@@ -8594,6 +12774,307 @@ fn nodes_materially_equal(
     old_fps.sort_unstable();
     new_fps.sort_unstable();
     old_fps == new_fps
+}
+
+struct SubFetchResult {
+    id: String,
+    nodes: Vec<ParsedProxyNode>,
+    skipped_count: usize,
+    parse_issues: usize,
+    failed_entries: usize,
+    last_fetch_err: Option<String>,
+    updated_src: Box<crate::store::OutboundSource>,
+}
+
+struct ApplySubOutcome {
+    updated_sources: usize,
+    accepted_nodes: usize,
+    skipped_nodes: usize,
+    persist_needed: bool,
+    core_reload_needed: bool,
+    applied_source_ids: Vec<String>,
+}
+
+enum SubResultDisposition {
+    KeepLkgEmpty,
+    KeepLkgPartialShrink,
+    Accept {
+        persist_needed: bool,
+        core_reload_needed: bool,
+    },
+    RecordEmptyNoLkg,
+}
+
+fn amnezia_meta_material_changed(
+    prev: Option<&crate::store::AmneziaPremiumMeta>,
+    next: Option<&crate::store::AmneziaPremiumMeta>,
+) -> bool {
+    match (prev, next) {
+        (None, None) => false,
+        (Some(_), None) | (None, Some(_)) => true,
+        (Some(a), Some(b)) => {
+            a.description != b.description
+                || a.api_endpoint != b.api_endpoint
+                || a.service_type != b.service_type
+                || a.subscription_status != b.subscription_status
+                || a.end_date != b.end_date
+                || a.expire_unix != b.expire_unix
+                || a.active_device_count != b.active_device_count
+                || a.max_device_count != b.max_device_count
+                || a.locations != b.locations
+                || a.last_error != b.last_error
+        }
+    }
+}
+
+fn static_sub_metadata_changed(
+    src: &crate::store::OutboundSource,
+    updated: &crate::store::OutboundSource,
+) -> bool {
+    src.sub_title != updated.sub_title
+        || src.sub_support_url != updated.sub_support_url
+        || src.sub_web_page_url != updated.sub_web_page_url
+        || src.sub_announce != updated.sub_announce
+        || src.sub_total_bytes != updated.sub_total_bytes
+        || src.sub_expire_unix != updated.sub_expire_unix
+        || src.sub_preferred_user_agent != updated.sub_preferred_user_agent
+        || (src.subscription_update_interval.trim().is_empty()
+            && !updated.subscription_update_interval.trim().is_empty())
+        || src.amnezia_device_uuid != updated.amnezia_device_uuid
+        || src.amnezia_wg_privkey != updated.amnezia_wg_privkey
+        || src.amnezia_xray_uuid != updated.amnezia_xray_uuid
+        || amnezia_meta_material_changed(
+            src.amnezia_premium_meta.as_deref(),
+            updated.amnezia_premium_meta.as_deref(),
+        )
+}
+
+fn evaluate_sub_result_disposition(
+    src: &crate::store::OutboundSource,
+    res: &SubFetchResult,
+) -> SubResultDisposition {
+    let prev_count = src.cached_nodes.len();
+    let new_count = res.nodes.len();
+    let issue_total = res.parse_issues.saturating_add(res.failed_entries);
+    let severe_shrink = prev_count >= 3 && new_count.saturating_mul(2) <= prev_count;
+    let partial_corrupt_shrink =
+        prev_count > 0 && new_count > 0 && issue_total > 0 && severe_shrink;
+
+    if new_count == 0 && prev_count > 0 {
+        SubResultDisposition::KeepLkgEmpty
+    } else if partial_corrupt_shrink {
+        SubResultDisposition::KeepLkgPartialShrink
+    } else if new_count > 0 {
+        let nodes_changed = !nodes_materially_equal(&src.cached_nodes, &res.nodes);
+        let static_meta_changed = static_sub_metadata_changed(src, &res.updated_src);
+        let guard_cleared = !src.sub_guard_status.is_empty()
+            || !src.sub_guard_reason.is_empty()
+            || !src.sub_impacted_sections.is_empty();
+        SubResultDisposition::Accept {
+            persist_needed: nodes_changed || static_meta_changed || guard_cleared,
+            core_reload_needed: nodes_changed,
+        }
+    } else {
+        SubResultDisposition::RecordEmptyNoLkg
+    }
+}
+
+fn sub_results_need_persist(
+    store: &crate::store::RouterStoreData,
+    snapshot: &SubscriptionRefreshSnapshot,
+    fetched_results: &[SubFetchResult],
+) -> bool {
+    for res in fetched_results {
+        let Some(src) = store.outbound_sources.iter().find(|s| {
+            s.id == res.id && matches!(s.source_type.as_str(), "subscription" | "amnezia_premium")
+        }) else {
+            continue;
+        };
+        if !snapshot
+            .sources
+            .iter()
+            .any(|original| subscription_request_unchanged(original.as_ref(), src))
+        {
+            continue;
+        }
+        if matches!(
+            evaluate_sub_result_disposition(src, res),
+            SubResultDisposition::Accept {
+                persist_needed: true,
+                ..
+            }
+        ) {
+            return true;
+        }
+        if src.source_type == "amnezia_premium"
+            && static_sub_metadata_changed(src, &res.updated_src)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Apply fetched subscription results to `candidate` with conservative LKG shrink/corrupt protection.
+#[inline(never)]
+fn apply_fetched_sub_results(
+    candidate: &mut crate::store::RouterStoreData,
+    snapshot: &SubscriptionRefreshSnapshot,
+    fetched_results: &[SubFetchResult],
+    finish_ts: i64,
+) -> ApplySubOutcome {
+    let mut outcome = ApplySubOutcome {
+        updated_sources: 0,
+        accepted_nodes: 0,
+        skipped_nodes: 0,
+        persist_needed: false,
+        core_reload_needed: false,
+        applied_source_ids: Vec::new(),
+    };
+
+    for res in fetched_results {
+        let disposition = {
+            let Some(src) = candidate.outbound_sources.iter().find(|s| {
+                s.id == res.id
+                    && matches!(s.source_type.as_str(), "subscription" | "amnezia_premium")
+            }) else {
+                continue;
+            };
+            if !snapshot
+                .sources
+                .iter()
+                .any(|original| subscription_request_unchanged(original.as_ref(), src))
+            {
+                continue;
+            }
+            evaluate_sub_result_disposition(src, res)
+        };
+
+        #[cfg(feature = "monitoring-full")]
+        let impacted_sections = if matches!(
+            disposition,
+            SubResultDisposition::KeepLkgEmpty | SubResultDisposition::KeepLkgPartialShrink
+        ) {
+            crate::ubus_bridge::collect_impacted_sections_for_source(candidate, &res.id)
+        } else {
+            Vec::new()
+        };
+        #[cfg(not(feature = "monitoring-full"))]
+        let impacted_sections = Vec::new();
+
+        let Some(src) = candidate.outbound_sources.iter_mut().find(|s| {
+            s.id == res.id && matches!(s.source_type.as_str(), "subscription" | "amnezia_premium")
+        }) else {
+            continue;
+        };
+
+        if src.source_type == "amnezia_premium" {
+            if src.amnezia_device_uuid.trim().is_empty()
+                && !res.updated_src.amnezia_device_uuid.trim().is_empty()
+            {
+                src.amnezia_device_uuid = res.updated_src.amnezia_device_uuid.clone();
+            }
+            if src.amnezia_wg_privkey.trim().is_empty()
+                && !res.updated_src.amnezia_wg_privkey.trim().is_empty()
+            {
+                src.amnezia_wg_privkey = res.updated_src.amnezia_wg_privkey.clone();
+            }
+            if src.amnezia_xray_uuid.trim().is_empty()
+                && !res.updated_src.amnezia_xray_uuid.trim().is_empty()
+            {
+                src.amnezia_xray_uuid = res.updated_src.amnezia_xray_uuid.clone();
+            }
+            if res.updated_src.amnezia_premium_meta.is_some() {
+                src.amnezia_premium_meta = res.updated_src.amnezia_premium_meta.clone();
+            }
+            if res.updated_src.sub_expire_unix > 0 {
+                src.sub_expire_unix = res.updated_src.sub_expire_unix;
+            }
+        }
+
+        let prev_count = src.cached_nodes.len();
+        let new_count = res.nodes.len();
+        let issue_total = res.parse_issues.saturating_add(res.failed_entries);
+
+        match disposition {
+            SubResultDisposition::KeepLkgEmpty => {
+                // Keep both cached LKG nodes and provider metadata intact when refresh yields 0 nodes.
+                let reason = format!(
+                    "Kept {prev_count} cached LKG nodes: refresh returned 0 usable nodes ({issue_total} parse/fetch issues)"
+                );
+                src.sub_guard_status = "kept_lkg_empty".to_string();
+                src.sub_guard_reason = reason.clone();
+                src.sub_impacted_sections = impacted_sections;
+                src.sub_last_error = res.last_fetch_err.clone().unwrap_or(reason);
+                outcome.skipped_nodes += res.skipped_count;
+            }
+            SubResultDisposition::KeepLkgPartialShrink => {
+                // Keep both cached LKG nodes and provider metadata intact on partial/corrupt shrink.
+                let reason = format!(
+                    "Kept {prev_count} cached LKG nodes instead of {new_count} partial/corrupt nodes ({issue_total} parse/fetch issues)"
+                );
+                src.sub_guard_status = "kept_lkg_partial_shrink".to_string();
+                src.sub_guard_reason = reason.clone();
+                src.sub_impacted_sections = impacted_sections;
+                src.sub_last_error = res.last_fetch_err.clone().unwrap_or(reason);
+                outcome.skipped_nodes += res.skipped_count;
+            }
+            SubResultDisposition::Accept {
+                persist_needed,
+                core_reload_needed,
+            } => {
+                src.sub_title = res.updated_src.sub_title.clone();
+                src.sub_support_url = res.updated_src.sub_support_url.clone();
+                src.sub_web_page_url = res.updated_src.sub_web_page_url.clone();
+                src.sub_announce = res.updated_src.sub_announce.clone();
+                src.sub_upload_bytes = res.updated_src.sub_upload_bytes;
+                src.sub_download_bytes = res.updated_src.sub_download_bytes;
+                src.sub_total_bytes = res.updated_src.sub_total_bytes;
+                src.sub_expire_unix = res.updated_src.sub_expire_unix;
+                if src.sub_preferred_user_agent != res.updated_src.sub_preferred_user_agent {
+                    src.sub_preferred_user_agent = res.updated_src.sub_preferred_user_agent.clone();
+                }
+                if src.subscription_update_interval.trim().is_empty()
+                    && !res
+                        .updated_src
+                        .subscription_update_interval
+                        .trim()
+                        .is_empty()
+                {
+                    src.subscription_update_interval =
+                        res.updated_src.subscription_update_interval.clone();
+                }
+                if core_reload_needed {
+                    outcome.core_reload_needed = true;
+                }
+                if persist_needed {
+                    outcome.persist_needed = true;
+                    src.cached_nodes = res.nodes.clone();
+                }
+                src.last_updated_unix = finish_ts;
+                src.sub_last_error.clear();
+                src.sub_guard_status.clear();
+                src.sub_guard_reason.clear();
+                src.sub_impacted_sections.clear();
+                outcome.updated_sources += 1;
+                outcome.accepted_nodes += res.nodes.len();
+                outcome.skipped_nodes += res.skipped_count;
+            }
+            SubResultDisposition::RecordEmptyNoLkg => {
+                src.sub_guard_status.clear();
+                src.sub_guard_reason.clear();
+                src.sub_impacted_sections.clear();
+                src.sub_last_error = res.last_fetch_err.clone().unwrap_or_else(|| {
+                    "Не удалось загрузить или разобрать узлы подписки".to_string()
+                });
+                outcome.skipped_nodes += res.skipped_count;
+            }
+        }
+
+        outcome.applied_source_ids.push(src.id.clone());
+    }
+
+    outcome
 }
 
 fn parse_http_url_host_port(url: &str) -> Option<(String, u16)> {
@@ -8815,8 +13296,11 @@ fn subscription_source_is_due(
     now: i64,
 ) -> bool {
     if !src.enabled
-        || src.source_type != "subscription"
-        || (src.subscription_urls.is_empty() && src.merged_subscription_ids.is_empty())
+        || !matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
+        || (src.source_type == "subscription"
+            && src.subscription_urls.is_empty()
+            && src.merged_subscription_ids.is_empty())
+        || (src.source_type == "amnezia_premium" && src.amnezia_premium_key.trim().is_empty())
         || !src.subscription_update_enabled
     {
         return false;
@@ -8834,15 +13318,33 @@ fn subscription_source_is_due(
 }
 
 fn read_inbound_port_from_config(config_path: &str, tag: &str) -> Option<u16> {
-    let raw = std::fs::read_to_string(config_path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let inbounds = val.get("inbounds")?.as_array()?;
+    let resolved = CoreManager::candidate_runtime_core_config_paths(config_path)
+        .into_iter()
+        .find(|p| p.is_file())?;
+    let raw = std::fs::read_to_string(&resolved).ok()?;
+    let val = crate::yaml_codec::parse_json_or_yaml(&raw)?;
+    let inbounds = val
+        .get("inbounds")
+        .or_else(|| val.get("listeners"))
+        .and_then(Value::as_array)?;
     inbounds.iter().find_map(|inb| {
-        if inb.get("tag").and_then(Value::as_str) == Some(tag) {
+        let item_tag = inb
+            .get("tag")
+            .or_else(|| inb.get("id"))
+            .and_then(Value::as_str);
+        if item_tag == Some(tag) {
             inb.get("listen_port")
+                .or_else(|| inb.get("port"))
                 .and_then(Value::as_u64)
                 .and_then(|p| u16::try_from(p).ok())
                 .filter(|p| *p > 0)
+                .or_else(|| {
+                    inb.get("listen")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.rsplit_once(':'))
+                        .and_then(|(_, p)| p.trim().parse::<u16>().ok())
+                        .filter(|p| *p > 0)
+                })
         } else {
             None
         }
@@ -8890,6 +13392,3917 @@ fn parse_subscription_interval_secs(raw: &str) -> u64 {
     n.saturating_mul(mult).max(300)
 }
 
+pub const DESYNC_DEGRADATION_FAIL_THRESHOLD: u32 = 2;
+pub const DESYNC_DEGRADATION_RECOVERY_THRESHOLD: u32 = 2;
+pub const DESYNC_DEGRADATION_MIN_BPS: u64 = 262_144;
+pub const DESYNC_HEALTHY_BULK_BPS: u64 = 307_200;
+pub const DESYNC_ACTIVE_DEMAND_MIN_BYTES: u64 = 16_384;
+pub const DESYNC_ACTIVE_DEMAND_MIN_AGE_MS: i64 = 2_500;
+pub const DESYNC_STALL_MIN_BYTES: u64 = 12_288;
+pub const DESYNC_STALL_MAX_BYTES: u64 = 32_768;
+pub const DESYNC_RECOVERY_SHAPED_MIN_BPS: u64 = 204_800;
+pub const DESYNC_RECOVERY_SHAPED_MIN_RTT_MS: u64 = 180;
+pub const DESYNC_BACKUP_IDLE_MAX_BPS: u64 = 32_768;
+pub const DESYNC_BACKUP_IDLE_TICKS_REQUIRED: u32 = 2;
+pub const DESYNC_RECOVERY_DEFERRAL_CAP_SECS: i64 = 1_800;
+pub const DESYNC_HEALTHY_STEP_RESET_SECS: i64 = 1_800;
+pub const DESYNC_DEGRADATION_PROBE_COOLDOWN_SECS: i64 = 15;
+pub const DESYNC_DEGRADATION_HEALTHY_PROBE_BACKOFF_SECS: i64 = 60;
+pub const DESYNC_DEGRADATION_RESET_STALLED_MS: u64 = 5_000;
+pub const DESYNC_QUARANTINE_LADDER_SECS: [i64; 4] = [120, 900, 2_700, 7_200];
+const DESYNC_CONN_TRACK_CAP: usize = 512;
+const DESYNC_GROUP_TRACK_CAP: usize = 64;
+const DESYNC_VERIFIED_IDLE_CAP: usize = 128;
+const DESYNC_PROBE_CACHE_CAP: usize = 128;
+const DESYNC_VERIFIED_BULK_HOSTS_CAP: usize = 128;
+const DESYNC_VERIFIED_BULK_MIN_BYTES: u64 = 65_536;
+
+#[derive(Debug, Clone, Default)]
+pub struct NodeDesyncTelemetry {
+    pub stall_count: u32,
+    pub truncated_responses: u32,
+    pub avg_throughput_bps: Option<u64>,
+    pub handshake_ok: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DesyncSuspectKind {
+    Cap16kStall = 0,
+    FlightError = 1,
+    Throttle = 2,
+    ShortCompleted = 3,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PriorityDesyncFailoverState {
+    pub consecutive_degraded: HashMap<String, u32>,
+    pub consecutive_healthy: HashMap<String, u32>,
+    pub on_backup: bool,
+    pub last_reason: Option<String>,
+    pub override_selector: Option<String>,
+    pub override_target: Option<String>,
+    pub override_section_id: Option<String>,
+    pub restore_target: Option<String>,
+    pub is_balancer_group: bool,
+    pub override_since_unix: i64,
+    pub quarantine_until_unix: i64,
+    pub quarantine_step: usize,
+    pub last_recovered_unix: i64,
+    pub degraded_host_port: Option<(String, u16)>,
+    pub degraded_by_connect_err: bool,
+    pub degraded_by_shaping: bool,
+    pub last_control_target: Option<(String, u16)>,
+    pub last_seen_host_port: Option<(String, u16)>,
+    pub pending_suspect: Option<(String, u16, u8)>,
+    pub last_recovery_probe_unix: i64,
+    pub recovery_probes_passed_at_unix: Option<i64>,
+    pub backup_idle_streak: u32,
+    pub failover_health_desync_total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorityFailoverDecision {
+    pub from: String,
+    pub to: String,
+    pub old_level: u32,
+    pub new_level: u32,
+    pub on_backup: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesyncProbeVerdict {
+    Healthy,
+    CleanMediaClosedShort,
+    Degraded(String),
+    Inconclusive,
+}
+
+#[derive(Debug, Clone)]
+struct DesyncSuspectTarget {
+    conn_id: Option<(String, u64)>,
+    group_tag: String,
+    node: String,
+    host: String,
+    port: u16,
+    kind: DesyncSuspectKind,
+}
+
+#[derive(Debug, Clone)]
+struct DesyncConnSample {
+    outbound: String,
+    window_download: u64,
+    window_observed_at_ms: i64,
+    first_seen_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+struct DesyncProbeCacheEntry {
+    last_probed_ms: i64,
+    verdict: DesyncProbeVerdict,
+}
+
+#[derive(Debug, Default)]
+struct DesyncRuntimeTelemetryTracker {
+    last_core_pid: Option<u64>,
+    last_core_uptime_secs: Option<u64>,
+    prev_conns: HashMap<String, DesyncConnSample>,
+    verified_idle_conns: HashMap<String, u64>,
+    prev_health_desync: Option<(u64, u64, u64)>,
+    last_seen_flight_id: u64,
+    last_seen_flight_ms: u64,
+    prev_anomalies: HashMap<(String, String), (u32, u32, u32)>,
+    probe_cache: HashMap<(String, String, u16), DesyncProbeCacheEntry>,
+    last_control_targets: HashMap<String, (String, u16)>,
+    last_seen_targets: HashMap<String, (String, u16)>,
+    verified_bulk_hosts: HashSet<String>,
+    verified_bulk_order: VecDeque<String>,
+}
+
+impl DesyncRuntimeTelemetryTracker {
+    fn reset(&mut self) {
+        self.prev_conns.clear();
+        self.verified_idle_conns.clear();
+        self.prev_health_desync = None;
+        self.last_seen_flight_id = 0;
+        self.last_seen_flight_ms = 0;
+        self.prev_anomalies.clear();
+        self.probe_cache.clear();
+        self.last_control_targets.clear();
+        self.last_seen_targets.clear();
+        self.verified_bulk_hosts.clear();
+        self.verified_bulk_order.clear();
+    }
+
+    fn sync_core_identity(&mut self, health_val: Option<&Value>) -> bool {
+        let Some(h) = health_val else {
+            return false;
+        };
+        let pid = h
+            .pointer("/config_state/pid")
+            .and_then(Value::as_u64)
+            .filter(|p| *p > 0);
+        let uptime = h.get("uptime_secs").and_then(Value::as_u64);
+        let pid_changed = pid.is_some() && self.last_core_pid.is_some_and(|p| Some(p) != pid);
+        let uptime_dropped = pid.is_none()
+            && uptime.is_some()
+            && self
+                .last_core_uptime_secs
+                .is_some_and(|u| uptime.is_some_and(|cur| cur.saturating_add(2) < u));
+        let restarted = pid_changed || uptime_dropped;
+        if restarted {
+            self.reset();
+        }
+        if pid.is_some() {
+            self.last_core_pid = pid;
+        }
+        if uptime.is_some() {
+            self.last_core_uptime_secs = uptime;
+        }
+        restarted
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct RuntimePriorityMetadata {
+    source_path: String,
+    source_mtime_ns: u128,
+    tiers_by_group: HashMap<String, Vec<Vec<String>>>,
+    selectors: HashMap<String, (Vec<String>, String)>,
+    desync_tags: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
+struct EligibleSectionPlan {
+    sel_tag: String,
+    has_balancer: bool,
+    active_selected_tag: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct DesyncEligibilityCache {
+    store_gen: u64,
+    sections_fp: u64,
+    config_path: String,
+    config_mtime_ns: u128,
+    enabled: bool,
+    has_eligible_section: bool,
+    has_any_balancer: bool,
+    eligible_sections: Vec<EligibleSectionPlan>,
+}
+
+static HAS_ACTIVE_DESYNC_OVERRIDE: AtomicBool = AtomicBool::new(false);
+
+fn has_active_desync_override() -> bool {
+    HAS_ACTIVE_DESYNC_OVERRIDE.load(Ordering::Acquire)
+}
+
+fn refresh_has_active_desync_override_locked(guard: &HashMap<String, PriorityDesyncFailoverState>) {
+    let any = guard.values().any(|s| s.override_target.is_some());
+    HAS_ACTIVE_DESYNC_OVERRIDE.store(any, Ordering::Release);
+}
+
+fn clear_override_fields(st: &mut PriorityDesyncFailoverState) {
+    st.override_selector = None;
+    st.override_target = None;
+    st.override_section_id = None;
+    st.restore_target = None;
+    st.is_balancer_group = false;
+    st.degraded_host_port = None;
+    st.degraded_by_connect_err = false;
+    st.degraded_by_shaping = false;
+    st.pending_suspect = None;
+    st.recovery_probes_passed_at_unix = None;
+    st.backup_idle_streak = 0;
+    st.failover_health_desync_total = 0;
+    st.on_backup = false;
+}
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(0x100000001b3);
+    }
+    *hash ^= 0xff;
+    *hash = hash.wrapping_mul(0x100000001b3);
+}
+
+fn compute_sections_desync_fingerprint(store: &crate::store::RouterStoreData) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    fnv1a_update(
+        &mut h,
+        &[u8::from(
+            store.settings.priority_desync_degradation_failover,
+        )],
+    );
+    fnv1a_update(&mut h, store.settings.core_config_path.as_bytes());
+    for sec in &store.sections {
+        fnv1a_update(&mut h, &[u8::from(sec.enabled)]);
+        fnv1a_update(&mut h, sec.id.as_bytes());
+        fnv1a_update(&mut h, sec.active_selected_tag.as_bytes());
+        fnv1a_update(&mut h, sec.section_selection_mode.as_bytes());
+        fnv1a_update(&mut h, sec.connection_type.as_bytes());
+        for b in &sec.balancer_refs {
+            fnv1a_update(&mut h, b.as_bytes());
+        }
+        for s in &sec.outbound_source_refs {
+            fnv1a_update(&mut h, s.as_bytes());
+        }
+        for sr in &sec.section_refs {
+            fnv1a_update(&mut h, sr.as_bytes());
+        }
+    }
+    h
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn parse_iso8601_utc_millis(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 19 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(b'T' | b't' | b' '))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: i64 = s.get(5..7)?.parse().ok()?;
+    let day: i64 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let min: i64 = s.get(14..16)?.parse().ok()?;
+    let sec: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    let mut rest = &s[19..];
+    let mut sub_ms: i64 = 0;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
+        let frac = &after_dot[..digits_len];
+        if !frac.is_empty() {
+            let mut ms_chars = [b'0'; 3];
+            for (idx, b) in frac.bytes().take(3).enumerate() {
+                ms_chars[idx] = b;
+            }
+            sub_ms = std::str::from_utf8(&ms_chars).ok()?.parse().ok()?;
+        }
+        rest = &after_dot[digits_len..];
+    }
+    let tz_offset_secs: i64 = if rest.is_empty() || rest == "Z" || rest == "z" {
+        0
+    } else if (rest.starts_with('+') || rest.starts_with('-')) && rest.len() >= 6 {
+        let sign = if rest.starts_with('-') { -1i64 } else { 1i64 };
+        let tz_h: i64 = rest.get(1..3)?.parse().ok()?;
+        let tz_m: i64 = rest.get(4..6)?.parse().ok()?;
+        sign * (tz_h * 3600 + tz_m * 60)
+    } else {
+        0
+    };
+    let days = days_from_civil(year, month, day);
+    let total_secs = days
+        .saturating_mul(86_400)
+        .saturating_add(hour * 3600 + min * 60 + sec)
+        .saturating_sub(tz_offset_secs);
+    Some(total_secs.saturating_mul(1_000).saturating_add(sub_ms))
+}
+
+fn split_host_and_optional_port(raw: &str) -> Option<(String, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some((h, port_str)) = rest.split_once("]:")
+        && let Ok(port) = port_str.trim().parse::<u16>()
+        && !h.trim().is_empty()
+        && port > 0
+    {
+        return Some((h.trim().to_string(), Some(port)));
+    }
+    if let Some((h, port_str)) = trimmed.rsplit_once(':')
+        && !h.contains(':')
+        && let Ok(port) = port_str.trim().parse::<u16>()
+        && !h.trim().is_empty()
+        && port > 0
+    {
+        return Some((h.trim().to_string(), Some(port)));
+    }
+    Some((
+        trimmed
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string(),
+        None,
+    ))
+}
+
+fn normalize_desync_host(host: &str) -> String {
+    let clean = split_host_and_optional_port(host)
+        .map(|(h, _)| h)
+        .unwrap_or_else(|| host.trim().to_string());
+    clean.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn is_structural_segmented_cdn_host(host_lower: &str) -> bool {
+    let first_label = host_lower.split('.').next().unwrap_or("");
+    first_label.starts_with("rr") && first_label.contains("---sn-")
+}
+
+fn record_verified_bulk_host(
+    hosts: &mut HashSet<String>,
+    order: &mut VecDeque<String>,
+    host: &str,
+) {
+    let norm = normalize_desync_host(host);
+    if norm.is_empty() || hosts.contains(&norm) {
+        return;
+    }
+    while hosts.len() >= DESYNC_VERIFIED_BULK_HOSTS_CAP {
+        if let Some(oldest) = order.pop_front() {
+            hosts.remove(&oldest);
+        } else {
+            hosts.clear();
+            break;
+        }
+    }
+    hosts.insert(norm.clone());
+    order.push_back(norm);
+}
+
+fn is_short_root_media_edge_host(host: &str, verified_bulk_hosts: &HashSet<String>) -> bool {
+    let h = normalize_desync_host(host);
+    if h.is_empty() {
+        return false;
+    }
+    is_structural_segmented_cdn_host(&h) || verified_bulk_hosts.contains(&h)
+}
+
+fn is_cached_clean_media_closed_short(
+    probe_cache: &HashMap<(String, String, u16), DesyncProbeCacheEntry>,
+    group_tag: &str,
+    norm_host: &str,
+    port: u16,
+) -> bool {
+    probe_cache.iter().any(|((g, h, p), entry)| {
+        g == group_tag
+            && *p == port
+            && normalize_desync_host(h) == norm_host
+            && matches!(entry.verdict, DesyncProbeVerdict::CleanMediaClosedShort)
+    })
+}
+
+fn is_non_proxy_builtin_tag(tag: &str) -> bool {
+    matches!(
+        tag.trim().to_ascii_lowercase().as_str(),
+        "direct"
+            | "direct-out"
+            | "block"
+            | "reject"
+            | "dns"
+            | "dns-out"
+            | "lo-direct-out"
+            | "lan-direct-out"
+    )
+}
+
+fn parse_desync_host_port(host_raw: &str, dest_raw: &str) -> Option<(String, u16)> {
+    let dest = split_host_and_optional_port(dest_raw).and_then(|(h, p)| p.map(|port| (h, port)));
+    if let Some((host, host_port)) = split_host_and_optional_port(host_raw) {
+        let port = host_port
+            .or_else(|| dest.as_ref().map(|(_, p)| *p))
+            .unwrap_or(443);
+        return Some((host, port));
+    }
+    dest
+}
+
+fn parse_conn_port(meta: Option<&Value>, dest_ip: &str, host: &str) -> u16 {
+    if let Some(p) = meta.and_then(|m| m.get("destinationPort")).and_then(|v| {
+        v.as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u16>().ok()))
+    }) && p > 0
+    {
+        return p;
+    }
+    parse_desync_host_port(host, dest_ip)
+        .map(|(_, p)| p)
+        .unwrap_or(443)
+}
+
+fn classify_desync_probe_outcome_internal(
+    resp: &Value,
+    host: &str,
+    after_shaping_failover: bool,
+    allow_media_closed_short: bool,
+    verified_bulk_hosts: &HashSet<String>,
+) -> DesyncProbeVerdict {
+    let Some(outcome) = resp.get("outcome").and_then(Value::as_object) else {
+        return DesyncProbeVerdict::Inconclusive;
+    };
+    let Some(ok) = outcome.get("ok").and_then(Value::as_bool) else {
+        return DesyncProbeVerdict::Inconclusive;
+    };
+    let block_reason = outcome
+        .get("block_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let rtt_ms = outcome.get("rtt_ms").and_then(Value::as_u64).unwrap_or(0);
+    if !ok {
+        if block_reason.is_empty() || block_reason == "ok" {
+            return DesyncProbeVerdict::Inconclusive;
+        }
+        if block_reason == "closed_short"
+            && rtt_ms < 1_000
+            && is_short_root_media_edge_host(host, verified_bulk_hosts)
+        {
+            return if allow_media_closed_short {
+                DesyncProbeVerdict::Healthy
+            } else {
+                DesyncProbeVerdict::CleanMediaClosedShort
+            };
+        }
+        return DesyncProbeVerdict::Degraded(block_reason);
+    }
+    let verified_32k = outcome
+        .get("verified_32k")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !verified_32k {
+        return DesyncProbeVerdict::Inconclusive;
+    }
+    let rx_wire_bytes = outcome
+        .get("rx_wire_bytes")
+        .and_then(Value::as_u64)
+        .filter(|&b| b > 0);
+    let rx_app_bytes = outcome
+        .get("rx_app_bytes")
+        .and_then(Value::as_u64)
+        .filter(|&b| b > 0);
+    let rx_bytes = rx_wire_bytes.or(rx_app_bytes).unwrap_or(0);
+    if after_shaping_failover && rx_bytes > 0 && rtt_ms >= DESYNC_RECOVERY_SHAPED_MIN_RTT_MS {
+        let rate_bps = rx_bytes.saturating_mul(1_000) / rtt_ms.max(1);
+        if rate_bps < DESYNC_RECOVERY_SHAPED_MIN_BPS {
+            return DesyncProbeVerdict::Degraded("throttled_probe".to_string());
+        }
+    }
+    if rtt_ms >= 1_500 && rx_bytes > 0 {
+        let rate_bps = rx_bytes.saturating_mul(1_000) / rtt_ms;
+        if rate_bps < 16_384 {
+            return DesyncProbeVerdict::Degraded("throttled_probe".to_string());
+        }
+    }
+    DesyncProbeVerdict::Healthy
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn classify_desync_probe_outcome(resp: &Value) -> DesyncProbeVerdict {
+    let host = resp.get("host").and_then(Value::as_str).unwrap_or("");
+    let empty_bulk = HashSet::new();
+    classify_desync_probe_outcome_internal(resp, host, false, false, &empty_bulk)
+}
+
+#[cfg(test)]
+pub(crate) fn classify_desync_probe_outcome_with_bulk_hosts(
+    resp: &Value,
+    verified_bulk_hosts: &HashSet<String>,
+) -> DesyncProbeVerdict {
+    let host = resp.get("host").and_then(Value::as_str).unwrap_or("");
+    classify_desync_probe_outcome_internal(resp, host, false, false, verified_bulk_hosts)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn classify_desync_recovery_probe_outcome(
+    resp: &Value,
+    host: &str,
+    after_shaping_failover: bool,
+    allow_media_closed_short: bool,
+) -> DesyncProbeVerdict {
+    let empty_bulk = HashSet::new();
+    classify_desync_probe_outcome_internal(
+        resp,
+        host,
+        after_shaping_failover,
+        allow_media_closed_short,
+        &empty_bulk,
+    )
+}
+
+pub(crate) fn lookup_desync_recipe_id(domains_val: Option<&Value>, host: &str) -> Option<u64> {
+    let dv = domains_val?;
+    let host_clean = host.trim().to_ascii_lowercase();
+    if !host_clean.is_empty()
+        && let Some(entries) = dv.get("domains").and_then(Value::as_array)
+    {
+        for entry in entries {
+            let Some(rid) = entry.get("recipe_id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let raw_host = entry
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let base_host = raw_host
+                .split('|')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !base_host.is_empty() && base_host == host_clean {
+                return Some(rid);
+            }
+        }
+        let mut best_parent: Option<(usize, u64)> = None;
+        for entry in entries {
+            let Some(rid) = entry.get("recipe_id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let raw_host = entry
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let base_host = raw_host
+                .split('|')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !base_host.is_empty()
+                && host_clean.ends_with(&format!(".{base_host}"))
+                && best_parent.is_none_or(|(best_len, _)| base_host.len() > best_len)
+            {
+                best_parent = Some((base_host.len(), rid));
+            }
+        }
+        if let Some((_, rid)) = best_parent {
+            return Some(rid);
+        }
+    }
+    if let Some(subnets) = dv
+        .pointer("/diagnostics/subnet_profiles")
+        .and_then(Value::as_array)
+    {
+        for item in subnets {
+            if let Some(rid) = item.get("verified_tcp_recipe").and_then(Value::as_u64) {
+                return Some(rid);
+            }
+        }
+    }
+    if let Some(stats) = dv
+        .pointer("/diagnostics/recipe_stats")
+        .and_then(Value::as_array)
+    {
+        let mut best: Option<(u64, u64)> = None;
+        for item in stats {
+            let wins = item
+                .get("verified_wins")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if wins > 0
+                && let Some(rid) = item.get("id").and_then(Value::as_u64)
+                && best.is_none_or(|(bw, _)| wins > bw)
+            {
+                best = Some((wins, rid));
+            }
+        }
+        if let Some((_, rid)) = best {
+            return Some(rid);
+        }
+    }
+    None
+}
+
+fn extract_priority_metadata_from_value(cfg: &Value) -> RuntimePriorityMetadata {
+    let mut meta = RuntimePriorityMetadata::default();
+    let Some(items) = cfg
+        .get("outbounds")
+        .or_else(|| cfg.get("upstreams"))
+        .and_then(Value::as_array)
+    else {
+        return meta;
+    };
+    for item in items {
+        let Some(tag) = item
+            .get("tag")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let ty = item
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let mode = item
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if ty == "desync" || tag.starts_with("desync-") || tag == "adaptive-desync-default" {
+            meta.desync_tags.insert(tag.to_string());
+        }
+        if ty == "selector" {
+            let members: Vec<String> = item
+                .get("outbounds")
+                .or_else(|| item.get("members"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let def = item
+                .get("default")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            if !members.is_empty() {
+                meta.selectors.insert(tag.to_string(), (members, def));
+            }
+            continue;
+        }
+        let is_priority_group = (ty == "urltest"
+            && matches!(mode.as_str(), "priority" | "failover"))
+            || matches!(ty.as_str(), "priority" | "fallback");
+        if !is_priority_group {
+            continue;
+        }
+        let mut tiers: Vec<Vec<String>> = Vec::new();
+        if let Some(raw_tiers) = item
+            .pointer("/balancer/tiers")
+            .or_else(|| item.get("tiers"))
+            .and_then(Value::as_array)
+        {
+            for tier in raw_tiers {
+                if let Some(arr) = tier.as_array() {
+                    let row: Vec<String> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if !row.is_empty() {
+                        tiers.push(row);
+                    }
+                }
+            }
+        }
+        if tiers.is_empty()
+            && let Some(members) = item
+                .get("outbounds")
+                .or_else(|| item.get("members"))
+                .and_then(Value::as_array)
+        {
+            let flat: Vec<String> = members
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if flat.len() >= 2 {
+                tiers.push(vec![flat[0].clone()]);
+                tiers.push(flat[1..].to_vec());
+            }
+        }
+        if !tiers.is_empty() {
+            meta.tiers_by_group.insert(tag.to_string(), tiers);
+        }
+    }
+    meta
+}
+
+fn is_desync_outbound_tag(tag: &str, desync_tags: &HashSet<String>) -> bool {
+    desync_tags.contains(tag) || tag.starts_with("desync-") || tag == "adaptive-desync-default"
+}
+
+fn build_desync_eligibility_plan(
+    enabled: bool,
+    sections: &[DesyncSectionSnap],
+    runtime_meta: &RuntimePriorityMetadata,
+    store_gen: u64,
+    sections_fp: u64,
+    cfg_path: String,
+    cfg_mtime_ns: u128,
+) -> DesyncEligibilityCache {
+    let mut cache = DesyncEligibilityCache {
+        store_gen,
+        sections_fp,
+        config_path: cfg_path,
+        config_mtime_ns: cfg_mtime_ns,
+        enabled,
+        ..Default::default()
+    };
+    if !enabled {
+        return cache;
+    }
+
+    let mut seen_sel_tags: HashSet<String> = HashSet::new();
+    for sec in sections {
+        if !sec.enabled {
+            continue;
+        }
+        let sel_tag = format!("sel-{}", sec.id);
+        let mut balancer_tags: Vec<String> = Vec::new();
+        let auto_bal = format!("bal-{}-auto-failover", sec.id);
+        if runtime_meta.tiers_by_group.contains_key(&auto_bal) {
+            balancer_tags.push(auto_bal);
+        }
+        for bal_id in &sec.balancer_refs {
+            let bal_tag = format!("bal-{}-{bal_id}", sec.id);
+            if runtime_meta.tiers_by_group.contains_key(&bal_tag)
+                && !balancer_tags.contains(&bal_tag)
+            {
+                balancer_tags.push(bal_tag);
+            }
+        }
+
+        if !balancer_tags.is_empty() {
+            let has_desync_bal = balancer_tags.iter().any(|btag| {
+                runtime_meta.tiers_by_group.get(btag).is_some_and(|tiers| {
+                    tiers.len() >= 2
+                        && tiers.first().is_some_and(|t0| {
+                            t0.iter()
+                                .any(|n| is_desync_outbound_tag(n, &runtime_meta.desync_tags))
+                        })
+                        && tiers.iter().skip(1).flatten().any(|n| {
+                            !is_desync_outbound_tag(n, &runtime_meta.desync_tags)
+                                && !is_non_proxy_builtin_tag(n)
+                        })
+                })
+            });
+            if has_desync_bal && seen_sel_tags.insert(sel_tag.clone()) {
+                cache.eligible_sections.push(EligibleSectionPlan {
+                    sel_tag,
+                    has_balancer: true,
+                    active_selected_tag: sec.active_selected_tag.clone(),
+                });
+            }
+            continue;
+        }
+
+        if let Some((members, def_tag)) = runtime_meta.selectors.get(&sel_tag) {
+            let active_trim = sec.active_selected_tag.trim();
+            let baseline_primary = if !active_trim.is_empty()
+                && members.iter().any(|m| m == active_trim)
+            {
+                active_trim
+            } else if !def_tag.trim().is_empty() && members.iter().any(|m| m == def_tag.trim()) {
+                def_tag.trim()
+            } else {
+                members.first().map(String::as_str).unwrap_or("")
+            };
+            let has_backup = members.iter().any(|m| {
+                !is_desync_outbound_tag(m, &runtime_meta.desync_tags)
+                    && !is_non_proxy_builtin_tag(m)
+                    && !m.starts_with("bal-")
+            });
+            if is_desync_outbound_tag(baseline_primary, &runtime_meta.desync_tags)
+                && has_backup
+                && seen_sel_tags.insert(sel_tag.clone())
+            {
+                cache.eligible_sections.push(EligibleSectionPlan {
+                    sel_tag,
+                    has_balancer: false,
+                    active_selected_tag: sec.active_selected_tag.clone(),
+                });
+            }
+        }
+    }
+
+    if sections.is_empty() {
+        for (btag, tiers) in &runtime_meta.tiers_by_group {
+            let has_desync_bal = tiers.len() >= 2
+                && tiers.first().is_some_and(|t0| {
+                    t0.iter()
+                        .any(|n| is_desync_outbound_tag(n, &runtime_meta.desync_tags))
+                });
+            if has_desync_bal
+                && let Some((sel_tag, _)) = runtime_meta
+                    .selectors
+                    .iter()
+                    .find(|(_, (members, _))| members.iter().any(|m| m == btag))
+                && seen_sel_tags.insert(sel_tag.clone())
+            {
+                cache.eligible_sections.push(EligibleSectionPlan {
+                    sel_tag: sel_tag.clone(),
+                    has_balancer: true,
+                    active_selected_tag: String::new(),
+                });
+            }
+        }
+        for (sel_tag, (members, def_tag)) in &runtime_meta.selectors {
+            if !sel_tag.starts_with("sel-") || seen_sel_tags.contains(sel_tag) {
+                continue;
+            }
+            if members.iter().any(|m| m.starts_with("bal-")) {
+                continue;
+            }
+            let baseline_primary =
+                if !def_tag.trim().is_empty() && members.iter().any(|m| m == def_tag.trim()) {
+                    def_tag.trim()
+                } else {
+                    members.first().map(String::as_str).unwrap_or("")
+                };
+            let has_backup = members.iter().any(|m| {
+                !is_desync_outbound_tag(m, &runtime_meta.desync_tags)
+                    && !is_non_proxy_builtin_tag(m)
+            });
+            if is_desync_outbound_tag(baseline_primary, &runtime_meta.desync_tags)
+                && has_backup
+                && seen_sel_tags.insert(sel_tag.clone())
+            {
+                cache.eligible_sections.push(EligibleSectionPlan {
+                    sel_tag: sel_tag.clone(),
+                    has_balancer: false,
+                    active_selected_tag: String::new(),
+                });
+            }
+        }
+    }
+
+    cache.has_eligible_section = !cache.eligible_sections.is_empty();
+    cache.has_any_balancer = cache.eligible_sections.iter().any(|s| s.has_balancer);
+    cache
+}
+
+fn resolve_proxy_node_healthy(
+    node: &str,
+    group_tag: &str,
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+) -> bool {
+    let Some(pmap) = proxies_map else {
+        return true;
+    };
+    if let Some(tel) = pmap
+        .get(group_tag)
+        .and_then(|g| g.get("telemetry"))
+        .and_then(|t| t.get(node))
+    {
+        if tel.get("quarantined").and_then(Value::as_bool) == Some(true) {
+            return false;
+        }
+        if tel.get("rtt_ms").and_then(Value::as_u64) == Some(0)
+            && tel
+                .get("loss_penalty_ms")
+                .and_then(Value::as_u64)
+                .is_some_and(|p| p > 0)
+        {
+            return false;
+        }
+    }
+    if let Some(obj) = pmap.get(node) {
+        if obj.get("alive").and_then(Value::as_bool) == Some(false) {
+            return false;
+        }
+        if obj.get("type").and_then(Value::as_str).is_some_and(|t| {
+            t.eq_ignore_ascii_case("selector") || t.eq_ignore_ascii_case("urltest")
+        }) && let Some(now_tag) = obj.get("now").and_then(Value::as_str).map(str::trim)
+            && !now_tag.is_empty()
+            && now_tag != node
+        {
+            return resolve_proxy_node_healthy(now_tag, node, proxies_map);
+        }
+        if let Some(last_delay) = obj
+            .get("history")
+            .and_then(Value::as_array)
+            .and_then(|h| h.last())
+            .and_then(|entry| entry.get("delay"))
+            .and_then(Value::as_u64)
+            && last_delay == 0
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn proxy_last_delay_ms(node: &str, proxies_map: Option<&serde_json::Map<String, Value>>) -> u32 {
+    proxies_map
+        .and_then(|pmap| pmap.get(node))
+        .and_then(|v| v.get("history"))
+        .and_then(Value::as_array)
+        .and_then(|h| h.last())
+        .and_then(|entry| entry.get("delay"))
+        .and_then(Value::as_u64)
+        .and_then(|d| u32::try_from(d).ok())
+        .filter(|&d| d > 0)
+        .unwrap_or(u32::MAX)
+}
+
+type BackupRankKey = (usize, u32, usize);
+
+fn backup_candidate_rank_key(
+    cand: &str,
+    tier_idx: usize,
+    order_idx: usize,
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+) -> BackupRankKey {
+    let eff_tag = proxies_map
+        .and_then(|pmap| pmap.get(cand))
+        .filter(|obj| {
+            obj.get("type").and_then(Value::as_str).is_some_and(|t| {
+                t.eq_ignore_ascii_case("selector") || t.eq_ignore_ascii_case("urltest")
+            })
+        })
+        .and_then(|obj| obj.get("now").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cand);
+    (
+        tier_idx,
+        proxy_last_delay_ms(eff_tag, proxies_map),
+        order_idx,
+    )
+}
+
+fn pick_best_backup_candidate(
+    tiers: &[Vec<String>],
+    sel_members: &[String],
+    exclude_node: Option<&str>,
+    group_tag: &str,
+    desync_tags: &HashSet<String>,
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+) -> Option<String> {
+    let mut best: Option<(BackupRankKey, String)> = None;
+    for (tier_offset, tier) in tiers.iter().skip(1).enumerate() {
+        for (order_idx, cand) in tier.iter().enumerate() {
+            if exclude_node.is_some_and(|ex| ex == cand) {
+                continue;
+            }
+            if is_desync_outbound_tag(cand, desync_tags) || is_non_proxy_builtin_tag(cand) {
+                continue;
+            }
+            if !sel_members.iter().any(|m| m == cand) {
+                continue;
+            }
+            if !resolve_proxy_node_healthy(cand, group_tag, proxies_map) {
+                continue;
+            }
+            let key = backup_candidate_rank_key(cand, tier_offset, order_idx, proxies_map);
+            if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                best = Some((key, cand.clone()));
+            }
+        }
+    }
+    best.map(|(_, tag)| tag)
+}
+
+fn resolve_controlling_selector_for_priority_group(
+    group_tag: &str,
+    sections: &[DesyncSectionSnap],
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+) -> Option<(String, String, String, Vec<String>)> {
+    let pmap = proxies_map?;
+    let mut candidate_pairs: Vec<(String, String)> = Vec::new();
+    for sec in sections {
+        if !sec.enabled {
+            continue;
+        }
+        let matches_auto = format!("bal-{}-auto-failover", sec.id) == group_tag;
+        let matches_bal = sec
+            .balancer_refs
+            .iter()
+            .any(|b| format!("bal-{}-{b}", sec.id) == group_tag);
+        if matches_auto || matches_bal {
+            candidate_pairs.push((sec.id.clone(), format!("sel-{}", sec.id)));
+        }
+    }
+    for (sec_id, sel_tag) in candidate_pairs {
+        if let Some(sel_obj) = pmap.get(&sel_tag)
+            && sel_obj
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+            && let Some(all_arr) = sel_obj.get("all").and_then(Value::as_array)
+        {
+            let members: Vec<String> = all_arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            if members.iter().any(|m| m == group_tag) {
+                let now = sel_obj
+                    .get("now")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                return Some((sec_id, sel_tag, now, members));
+            }
+        }
+    }
+    for (sel_tag, sel_obj) in pmap {
+        let Some(sec_id) = sel_tag.strip_prefix("sel-") else {
+            continue;
+        };
+        if !sel_obj
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+        {
+            continue;
+        }
+        if let Some(all_arr) = sel_obj.get("all").and_then(Value::as_array) {
+            let members: Vec<String> = all_arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            if members.iter().any(|m| m == group_tag) {
+                let now = sel_obj
+                    .get("now")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                return Some((sec_id.to_string(), sel_tag.clone(), now, members));
+            }
+        }
+    }
+    None
+}
+
+pub fn is_node_desync_degraded(t: &NodeDesyncTelemetry) -> bool {
+    if t.stall_count > 0 || t.truncated_responses > 0 {
+        return true;
+    }
+    t.handshake_ok
+        && t.avg_throughput_bps
+            .is_some_and(|bps| bps < DESYNC_DEGRADATION_MIN_BPS)
+}
+
+pub(crate) fn collect_blocked_outbound_tags(d: &crate::store::RouterStoreData) -> HashSet<String> {
+    let mut tags: HashSet<String> = ["block", "reject", "drop"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    for sec in &d.sections {
+        let act = sec.action.trim().to_ascii_lowercase();
+        let ct = sec.connection_type.trim().to_ascii_lowercase();
+        if matches!(act.as_str(), "block" | "reject" | "drop")
+            || matches!(ct.as_str(), "block" | "reject" | "drop")
+        {
+            let id = sec.id.trim().to_ascii_lowercase();
+            if !id.is_empty() {
+                tags.insert(format!("block-{id}"));
+                tags.insert(format!("sel-{id}"));
+                tags.insert(id);
+            }
+        }
+    }
+    for src in &d.outbound_sources {
+        let st = src.source_type.trim().to_ascii_lowercase();
+        if matches!(st.as_str(), "block" | "reject" | "drop") {
+            let id = src.id.trim().to_ascii_lowercase();
+            if !id.is_empty() {
+                tags.insert(id);
+            }
+        }
+    }
+    tags
+}
+
+pub(crate) fn filter_anomalies_payload(
+    mut val: Value,
+    blocked_outbounds: &HashSet<String>,
+) -> Value {
+    let Some(obj) = val.as_object_mut() else {
+        return val;
+    };
+    let filtered_hosts: Option<Vec<Value>> =
+        obj.get("hosts").and_then(Value::as_array).map(|arr| {
+            arr.iter()
+                .filter(|item| {
+                    let tag = item
+                        .get("last_outbound")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    !matches!(tag.as_str(), "block" | "reject" | "drop")
+                        && !blocked_outbounds.contains(&tag)
+                })
+                .cloned()
+                .collect()
+        });
+    if let Some(hosts) = filtered_hosts {
+        let count = hosts.len();
+        obj.insert("hosts".to_string(), Value::Array(hosts));
+        obj.insert("count".to_string(), json!(count));
+    }
+    val
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn parse_desync_telemetry_from_anomalies_and_connections(
+    anomalies: Option<&Value>,
+    connections: Option<&Value>,
+) -> HashMap<String, NodeDesyncTelemetry> {
+    let mut map: HashMap<String, NodeDesyncTelemetry> = HashMap::new();
+
+    if let Some(hosts) = anomalies
+        .and_then(|v| v.get("hosts"))
+        .and_then(Value::as_array)
+    {
+        for item in hosts {
+            let outbound = item
+                .get("last_outbound")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if outbound.is_empty() || outbound == "direct" || outbound == "direct-out" {
+                continue;
+            }
+            let err_class = item
+                .get("last_err_class")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let fails = item.get("fail_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let explicit_stalls =
+                item.get("stall_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let explicit_trunc = item
+                .get("truncated_responses")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+
+            let entry = map.entry(outbound.to_string()).or_default();
+            entry.handshake_ok = true;
+            entry.stall_count = entry.stall_count.saturating_add(explicit_stalls);
+            entry.truncated_responses = entry.truncated_responses.saturating_add(explicit_trunc);
+            if explicit_stalls == 0
+                && explicit_trunc == 0
+                && fails > 0
+                && (err_class.contains("stall")
+                    || err_class.contains("timeout")
+                    || err_class.contains("reset"))
+            {
+                entry.stall_count = entry.stall_count.saturating_add(1);
+            }
+            if explicit_trunc == 0
+                && fails > 0
+                && (err_class.contains("truncat") || err_class.contains("eof"))
+            {
+                entry.truncated_responses = entry.truncated_responses.saturating_add(1);
+            }
+        }
+    }
+
+    if let Some(conns) = connections
+        .and_then(|v| v.get("connections"))
+        .and_then(Value::as_array)
+    {
+        for conn in conns {
+            let Some(outbound) = conn
+                .get("chains")
+                .and_then(Value::as_array)
+                .and_then(|c| c.last())
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let entry = map.entry(outbound.to_string()).or_default();
+            entry.handshake_ok = true;
+            if let Some(bps) = conn
+                .get("speed_bps")
+                .or_else(|| conn.get("downloadSpeed"))
+                .and_then(Value::as_u64)
+                .filter(|bps| *bps > 0)
+            {
+                entry.avg_throughput_bps = Some(match entry.avg_throughput_bps {
+                    Some(prev) => prev.max(bps),
+                    None => bps,
+                });
+            }
+        }
+    }
+
+    map
+}
+
+#[derive(Debug, Default)]
+struct TrackedDesyncInputs {
+    telemetry: HashMap<String, NodeDesyncTelemetry>,
+    suspect_targets: Vec<DesyncSuspectTarget>,
+    has_healthy_bulk: HashSet<String>,
+    shaping_nodes: HashSet<String>,
+    health_caps_or_degs_delta: u64,
+    health_desync_total: u64,
+    backup_bps_by_group: HashMap<String, u64>,
+    backup_sampled_groups: HashSet<String>,
+    control_targets: HashMap<String, (String, u16)>,
+    seen_targets: HashMap<String, (String, u16)>,
+}
+
+struct DesyncTelemetryBatch<'a> {
+    anomalies: Option<&'a Value>,
+    connections: Option<&'a Value>,
+    health: Option<&'a Value>,
+    flight: Option<&'a Value>,
+}
+
+fn collect_desync_runtime_telemetry(
+    tracker: &mut DesyncRuntimeTelemetryTracker,
+    now_ms: i64,
+    batch: DesyncTelemetryBatch<'_>,
+    group_contexts: &[(String, String, Vec<String>)],
+    backup_selectors: &[(String, String)],
+    allow_short_shaping_window: bool,
+) -> TrackedDesyncInputs {
+    let DesyncTelemetryBatch {
+        anomalies,
+        connections,
+        health,
+        flight,
+    } = batch;
+    let mut out = TrackedDesyncInputs::default();
+
+    let mut tag_to_leaf: HashMap<String, (String, String)> = HashMap::new();
+    let mut active_leaves: Vec<(String, String)> = Vec::new();
+    for (group_tag, active_leaf, aliases) in group_contexts {
+        active_leaves.push((group_tag.clone(), active_leaf.clone()));
+        tag_to_leaf.insert(
+            active_leaf.clone(),
+            (group_tag.clone(), active_leaf.clone()),
+        );
+        tag_to_leaf.insert(group_tag.clone(), (group_tag.clone(), active_leaf.clone()));
+        for alias in aliases {
+            tag_to_leaf.insert(alias.clone(), (group_tag.clone(), active_leaf.clone()));
+        }
+    }
+
+    let mut backup_sel_to_group: HashMap<String, String> = HashMap::new();
+    for (group_tag, sel_tag) in backup_selectors {
+        backup_sel_to_group.insert(sel_tag.clone(), group_tag.clone());
+    }
+
+    // 1. Optional anomalies deltas
+    if let Some(hosts) = anomalies
+        .and_then(|v| v.get("hosts"))
+        .and_then(Value::as_array)
+    {
+        for item in hosts {
+            let outbound = item
+                .get("last_outbound")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if outbound.is_empty() || outbound == "direct" || outbound == "direct-out" {
+                continue;
+            }
+            let host = item
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let err_class = item
+                .get("last_err_class")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let fails = item.get("fail_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let explicit_stalls =
+                item.get("stall_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let explicit_trunc = item
+                .get("truncated_responses")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+
+            let key = (outbound.to_string(), host);
+            let prev = tracker
+                .prev_anomalies
+                .get(&key)
+                .copied()
+                .unwrap_or((0, 0, 0));
+            let d_fails = fails.saturating_sub(prev.0);
+            let d_stalls = explicit_stalls.saturating_sub(prev.1);
+            let d_trunc = explicit_trunc.saturating_sub(prev.2);
+            tracker
+                .prev_anomalies
+                .insert(key, (fails, explicit_stalls, explicit_trunc));
+            if tracker.prev_anomalies.len() > DESYNC_CONN_TRACK_CAP {
+                tracker.prev_anomalies.clear();
+            }
+
+            if d_fails == 0 && d_stalls == 0 && d_trunc == 0 {
+                continue;
+            }
+            let entry = out.telemetry.entry(outbound.to_string()).or_default();
+            entry.handshake_ok = true;
+            entry.stall_count = entry.stall_count.saturating_add(d_stalls);
+            entry.truncated_responses = entry.truncated_responses.saturating_add(d_trunc);
+            if explicit_stalls == 0
+                && explicit_trunc == 0
+                && d_fails > 0
+                && (err_class.contains("stall")
+                    || err_class.contains("timeout")
+                    || err_class.contains("reset"))
+            {
+                entry.stall_count = entry.stall_count.saturating_add(1);
+            }
+            if explicit_trunc == 0
+                && d_fails > 0
+                && (err_class.contains("truncat") || err_class.contains("eof"))
+            {
+                entry.truncated_responses = entry.truncated_responses.saturating_add(1);
+            }
+        }
+    }
+
+    // 2. Live `/connections` byte-delta tracking (`chains.last()` == leaf outbound)
+    let mut active_traffic_leaves: HashSet<String> = HashSet::new();
+    let mut live_ids: HashSet<String> = HashSet::new();
+    let mut next_samples: Vec<(String, DesyncConnSample)> = Vec::new();
+    let mut active_goodput_sum: HashMap<String, u64> = HashMap::new();
+    let mut saw_backup_conn_groups: HashSet<String> = HashSet::new();
+
+    if let Some(conns) = connections
+        .and_then(|v| v.get("connections"))
+        .and_then(Value::as_array)
+    {
+        for conn in conns {
+            let Some(id) = conn.get("id").and_then(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+            }) else {
+                continue;
+            };
+            let chains_arr = conn.get("chains").and_then(Value::as_array);
+            let Some(outbound) = chains_arr
+                .and_then(|c| c.last())
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            active_traffic_leaves.insert(outbound.to_string());
+            let meta = conn.get("metadata");
+            let raw_host = meta
+                .and_then(|m| m.get("host"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let dest_ip = meta
+                .and_then(|m| m.get("destinationIP"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let host = if !raw_host.is_empty() {
+                raw_host.to_string()
+            } else {
+                dest_ip.to_string()
+            };
+            let port = parse_conn_port(meta, dest_ip, &host);
+            let upload = conn.get("upload").and_then(Value::as_u64).unwrap_or(0);
+            let download = conn.get("download").and_then(Value::as_u64).unwrap_or(0);
+            let start_ms = conn
+                .get("start")
+                .and_then(Value::as_str)
+                .and_then(parse_iso8601_utc_millis);
+
+            live_ids.insert(id.clone());
+            if let Some(&verified_dl) = tracker.verified_idle_conns.get(&id)
+                && verified_dl != download
+            {
+                tracker.verified_idle_conns.remove(&id);
+            }
+
+            if let Some((grp, _)) = tag_to_leaf.get(outbound)
+                && !host.is_empty()
+            {
+                let norm_host = normalize_desync_host(&host);
+                if download >= DESYNC_VERIFIED_BULK_MIN_BYTES {
+                    record_verified_bulk_host(
+                        &mut tracker.verified_bulk_hosts,
+                        &mut tracker.verified_bulk_order,
+                        &norm_host,
+                    );
+                }
+                if download > DESYNC_STALL_MAX_BYTES
+                    && !norm_host.is_empty()
+                    && !is_structural_segmented_cdn_host(&norm_host)
+                    && !is_cached_clean_media_closed_short(
+                        &tracker.probe_cache,
+                        grp,
+                        &norm_host,
+                        port,
+                    )
+                {
+                    out.control_targets
+                        .entry(grp.clone())
+                        .or_insert_with(|| (host.clone(), port));
+                }
+                out.seen_targets
+                    .entry(grp.clone())
+                    .or_insert_with(|| (host.clone(), port));
+            }
+
+            let matched_backup_group = chains_arr.and_then(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .find_map(|c| backup_sel_to_group.get(c).cloned())
+            });
+
+            if let Some(prev) = tracker.prev_conns.get(&id)
+                && prev.outbound == outbound
+            {
+                let dt_ms = now_ms.saturating_sub(prev.window_observed_at_ms);
+                let age_ms = now_ms.saturating_sub(prev.first_seen_at_ms).max(dt_ms);
+                let delta_down = download.saturating_sub(prev.window_download);
+
+                if let Some(ref bgrp) = matched_backup_group
+                    && !outbound.starts_with("desync-")
+                    && outbound != "adaptive-desync-default"
+                {
+                    saw_backup_conn_groups.insert(bgrp.clone());
+                    if dt_ms >= 1_200 {
+                        out.backup_sampled_groups.insert(bgrp.clone());
+                        if delta_down > 0 {
+                            let bps = delta_down.saturating_mul(1_000) / (dt_ms as u64);
+                            *out.backup_bps_by_group.entry(bgrp.clone()).or_insert(0) += bps;
+                        }
+                    }
+                }
+
+                if let Some((grp, leaf)) = tag_to_leaf.get(outbound) {
+                    let shaping_window_ok =
+                        dt_ms >= 2_500 || (allow_short_shaping_window && dt_ms >= 1_200);
+                    if shaping_window_ok
+                        && age_ms >= DESYNC_ACTIVE_DEMAND_MIN_AGE_MS
+                        && delta_down >= DESYNC_ACTIVE_DEMAND_MIN_BYTES
+                    {
+                        let rate_bps = delta_down.saturating_mul(1_000) / (dt_ms as u64);
+                        *active_goodput_sum.entry(outbound.to_string()).or_insert(0) += rate_bps;
+                    } else if delta_down == 0
+                        && dt_ms >= 2_500
+                        && upload >= 256
+                        && (DESYNC_STALL_MIN_BYTES..=DESYNC_STALL_MAX_BYTES).contains(&download)
+                        && !host.is_empty()
+                        && tracker.verified_idle_conns.get(&id) != Some(&download)
+                    {
+                        out.suspect_targets.push(DesyncSuspectTarget {
+                            conn_id: Some((id.clone(), download)),
+                            group_tag: grp.clone(),
+                            node: leaf.clone(),
+                            host: host.clone(),
+                            port,
+                            kind: DesyncSuspectKind::Cap16kStall,
+                        });
+                    }
+                }
+
+                let should_roll = dt_ms >= 2_400 || download < prev.window_download;
+                next_samples.push((
+                    id,
+                    DesyncConnSample {
+                        outbound: outbound.to_string(),
+                        window_download: if should_roll {
+                            download
+                        } else {
+                            prev.window_download
+                        },
+                        window_observed_at_ms: if should_roll {
+                            now_ms
+                        } else {
+                            prev.window_observed_at_ms
+                        },
+                        first_seen_at_ms: prev.first_seen_at_ms,
+                    },
+                ));
+            } else {
+                let first_seen = start_ms.map(|s| s.min(now_ms)).unwrap_or(now_ms);
+                let age_ms = now_ms.saturating_sub(first_seen);
+                if let Some(ref bgrp) = matched_backup_group
+                    && !outbound.starts_with("desync-")
+                    && outbound != "adaptive-desync-default"
+                {
+                    saw_backup_conn_groups.insert(bgrp.clone());
+                }
+                if let Some((grp, leaf)) = tag_to_leaf.get(outbound)
+                    && age_ms >= DESYNC_ACTIVE_DEMAND_MIN_AGE_MS
+                    && upload >= 256
+                    && (DESYNC_STALL_MIN_BYTES..=DESYNC_STALL_MAX_BYTES).contains(&download)
+                    && !host.is_empty()
+                    && tracker.verified_idle_conns.get(&id) != Some(&download)
+                {
+                    out.suspect_targets.push(DesyncSuspectTarget {
+                        conn_id: Some((id.clone(), download)),
+                        group_tag: grp.clone(),
+                        node: leaf.clone(),
+                        host: host.clone(),
+                        port,
+                        kind: DesyncSuspectKind::Cap16kStall,
+                    });
+                }
+                next_samples.push((
+                    id,
+                    DesyncConnSample {
+                        outbound: outbound.to_string(),
+                        window_download: download,
+                        window_observed_at_ms: now_ms,
+                        first_seen_at_ms: first_seen,
+                    },
+                ));
+            }
+        }
+    }
+
+    for (bgrp, _) in backup_selectors {
+        if !saw_backup_conn_groups.contains(bgrp) {
+            out.backup_sampled_groups.insert(bgrp.clone());
+        }
+    }
+
+    tracker.prev_conns.retain(|id, _| live_ids.contains(id));
+    tracker
+        .verified_idle_conns
+        .retain(|id, _| live_ids.contains(id));
+    for (id, sample) in next_samples {
+        if tracker.prev_conns.len() < DESYNC_CONN_TRACK_CAP || tracker.prev_conns.contains_key(&id)
+        {
+            tracker.prev_conns.insert(id, sample);
+        }
+    }
+
+    for (outbound, sum_bps) in active_goodput_sum {
+        if sum_bps >= DESYNC_HEALTHY_BULK_BPS {
+            out.has_healthy_bulk.insert(outbound);
+        } else if sum_bps < DESYNC_DEGRADATION_MIN_BPS {
+            let entry = out.telemetry.entry(outbound.clone()).or_default();
+            entry.handshake_ok = true;
+            entry.avg_throughput_bps = Some(sum_bps);
+            out.shaping_nodes.insert(outbound);
+        }
+    }
+
+    // 3. `/tachyon/health` `desync` delta counters
+    if let Some(hd) = health
+        .and_then(|h| h.get("desync"))
+        .and_then(Value::as_object)
+    {
+        let caps = hd.get("post_hs_caps").and_then(Value::as_u64).unwrap_or(0);
+        let degs = hd
+            .get("adaptive_degradations")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ip_drops = hd
+            .get("ip_drop_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.health_desync_total = caps.saturating_add(degs);
+        let is_fresh_core = health
+            .and_then(|h| h.get("uptime_secs"))
+            .and_then(Value::as_u64)
+            .is_none_or(|u| u <= 5);
+        let prev = match tracker.prev_health_desync {
+            Some(p) => p,
+            None if is_fresh_core => (0, 0, 0),
+            None => (caps, degs, ip_drops),
+        };
+        let caps_degs_delta = caps
+            .saturating_sub(prev.0)
+            .saturating_add(degs.saturating_sub(prev.1));
+        out.health_caps_or_degs_delta = caps_degs_delta;
+        let delta = caps_degs_delta.saturating_add(ip_drops.saturating_sub(prev.2));
+        tracker.prev_health_desync = Some((caps, degs, ip_drops));
+        if delta > 0 {
+            let targets: Vec<String> = active_leaves
+                .iter()
+                .map(|(_, leaf)| leaf.clone())
+                .filter(|leaf| active_traffic_leaves.contains(leaf))
+                .collect();
+            let chosen = if targets.is_empty() && active_leaves.len() == 1 {
+                vec![active_leaves[0].1.clone()]
+            } else {
+                targets
+            };
+            for leaf in chosen {
+                let entry = out.telemetry.entry(leaf).or_default();
+                entry.handshake_ok = true;
+                entry.stall_count = entry.stall_count.saturating_add(delta.min(100) as u32);
+            }
+        }
+    }
+
+    // 4. `/tachyon/flight` incremental cursor correlation
+    if let Some(entries) = flight
+        .and_then(|f| f.get("entries").or_else(|| f.get("records")))
+        .and_then(Value::as_array)
+    {
+        let mut max_id = tracker.last_seen_flight_id;
+        let mut max_ts_ms = tracker.last_seen_flight_ms;
+        let mut err_counts: HashMap<(String, String, String, u16), u32> = HashMap::new();
+        let mut short_counts: HashMap<(String, String, String, u16), u32> = HashMap::new();
+        for item in entries {
+            let id = item.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let ts_ms = item
+                .get("timestamp_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            max_ts_ms = max_ts_ms.max(ts_ms);
+            if id <= tracker.last_seen_flight_id {
+                continue;
+            }
+            max_id = max_id.max(id);
+            let outbound = item
+                .get("outbound")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let Some((grp_tag, leaf)) = tag_to_leaf.get(outbound) else {
+                continue;
+            };
+            let status = item
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let err_kind = item
+                .get("error_kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let download = item.get("download").and_then(Value::as_u64).unwrap_or(0);
+            let duration_ms = item.get("duration_ms").and_then(Value::as_u64).unwrap_or(0);
+            let host_raw = item.get("host").and_then(Value::as_str).unwrap_or("");
+            let dest_raw = item
+                .get("destination")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let parsed_hp = parse_desync_host_port(host_raw, dest_raw);
+            if let Some((ref h, p)) = parsed_hp {
+                let norm_h = normalize_desync_host(h);
+                if status == "completed" && download >= DESYNC_VERIFIED_BULK_MIN_BYTES {
+                    record_verified_bulk_host(
+                        &mut tracker.verified_bulk_hosts,
+                        &mut tracker.verified_bulk_order,
+                        &norm_h,
+                    );
+                }
+                if status == "completed"
+                    && download > DESYNC_STALL_MAX_BYTES
+                    && !norm_h.is_empty()
+                    && !is_structural_segmented_cdn_host(&norm_h)
+                    && !is_cached_clean_media_closed_short(
+                        &tracker.probe_cache,
+                        grp_tag,
+                        &norm_h,
+                        p,
+                    )
+                {
+                    out.control_targets
+                        .entry(grp_tag.clone())
+                        .or_insert_with(|| (h.clone(), p));
+                }
+                out.seen_targets
+                    .entry(grp_tag.clone())
+                    .or_insert_with(|| (h.clone(), p));
+            }
+
+            if status == "completed"
+                && download >= 65_536
+                && duration_ms > 0
+                && download.saturating_mul(1_000) / duration_ms >= DESYNC_HEALTHY_BULK_BPS
+            {
+                out.has_healthy_bulk.insert(leaf.clone());
+                continue;
+            }
+            let Some((host, port)) = parsed_hp else {
+                continue;
+            };
+            let key = (grp_tag.clone(), leaf.clone(), host.clone(), port);
+            if status == "error"
+                && matches!(
+                    err_kind.as_str(),
+                    "tcp_reset" | "eof_early" | "tls_handshake_fail" | "connect_timeout"
+                )
+            {
+                *err_counts.entry(key).or_insert(0) += 1;
+            } else if status == "completed"
+                && err_kind.is_empty()
+                && !is_short_root_media_edge_host(&host, &tracker.verified_bulk_hosts)
+                && (2_048..28_672).contains(&download)
+                && duration_ms < 2_000
+            {
+                *short_counts.entry(key).or_insert(0) += 1;
+            }
+        }
+        tracker.last_seen_flight_id = max_id;
+        tracker.last_seen_flight_ms = max_ts_ms;
+
+        for ((grp_tag, leaf, host, port), cnt) in err_counts {
+            if cnt >= 2 {
+                out.suspect_targets.push(DesyncSuspectTarget {
+                    conn_id: None,
+                    group_tag: grp_tag,
+                    node: leaf.clone(),
+                    host,
+                    port,
+                    kind: DesyncSuspectKind::FlightError,
+                });
+            }
+            if cnt >= 3 && !out.has_healthy_bulk.contains(&leaf) {
+                let entry = out.telemetry.entry(leaf).or_default();
+                entry.handshake_ok = true;
+                entry.stall_count = entry.stall_count.saturating_add(1);
+            }
+        }
+        for ((grp_tag, leaf, host, port), cnt) in short_counts {
+            if cnt >= 3 && !out.has_healthy_bulk.contains(&leaf) {
+                out.suspect_targets.push(DesyncSuspectTarget {
+                    conn_id: None,
+                    group_tag: grp_tag,
+                    node: leaf,
+                    host,
+                    port,
+                    kind: DesyncSuspectKind::ShortCompleted,
+                });
+            }
+        }
+    }
+
+    out.suspect_targets.sort_by_key(|t| t.kind);
+    out
+}
+
+pub fn evaluate_priority_with_desync_degradation(
+    enabled: bool,
+    tiers: &[Vec<String>],
+    current_active: &str,
+    manual_selected: Option<&str>,
+    urltest_healthy: &HashMap<String, bool>,
+    telemetry: &HashMap<String, NodeDesyncTelemetry>,
+    state: &mut PriorityDesyncFailoverState,
+) -> Option<PriorityFailoverDecision> {
+    if manual_selected.is_some_and(|m| !m.trim().is_empty()) {
+        return None;
+    }
+    if tiers.is_empty() || current_active.trim().is_empty() {
+        return None;
+    }
+
+    for tier in tiers {
+        for node in tier {
+            let ut_ok = urltest_healthy.get(node).copied().unwrap_or(true);
+            let desync_bad = enabled && telemetry.get(node).is_some_and(is_node_desync_degraded);
+            if desync_bad {
+                let c = state.consecutive_degraded.entry(node.clone()).or_insert(0);
+                *c = c.saturating_add(1);
+                state.consecutive_healthy.insert(node.clone(), 0);
+            } else {
+                state.consecutive_degraded.insert(node.clone(), 0);
+                if ut_ok {
+                    let h = state.consecutive_healthy.entry(node.clone()).or_insert(0);
+                    *h = h.saturating_add(1);
+                } else {
+                    state.consecutive_healthy.insert(node.clone(), 0);
+                }
+            }
+        }
+    }
+
+    let is_eligible = |node: &str| -> bool {
+        let ut_ok = urltest_healthy.get(node).copied().unwrap_or(true);
+        let confirmed_desync_bad = enabled
+            && state.consecutive_degraded.get(node).copied().unwrap_or(0)
+                >= DESYNC_DEGRADATION_FAIL_THRESHOLD;
+        ut_ok && !confirmed_desync_bad
+    };
+
+    let cur_tier = tiers
+        .iter()
+        .position(|tier| tier.iter().any(|n| n == current_active));
+
+    let mut chosen: Option<(usize, String)> = None;
+    for (t_idx, tier) in tiers.iter().enumerate() {
+        if cur_tier == Some(t_idx) && is_eligible(current_active) {
+            chosen = Some((t_idx, current_active.to_string()));
+            break;
+        }
+        if let Some(first_ok) = tier.iter().find(|n| is_eligible(n)) {
+            chosen = Some((t_idx, first_ok.clone()));
+            break;
+        }
+    }
+
+    let (best_tier, best_node) = chosen?;
+    if best_node == current_active {
+        state.on_backup = cur_tier.is_some_and(|t| t > 0);
+        return None;
+    }
+
+    let cur_eligible = is_eligible(current_active);
+    if let Some(ct) = cur_tier
+        && best_tier < ct
+        && cur_eligible
+    {
+        let healthy_streak = state
+            .consecutive_healthy
+            .get(&best_node)
+            .copied()
+            .unwrap_or(0);
+        if healthy_streak < DESYNC_DEGRADATION_RECOVERY_THRESHOLD {
+            return None;
+        }
+    }
+
+    let cur_ut_ok = urltest_healthy.get(current_active).copied().unwrap_or(true);
+    let cur_desync_bad = enabled
+        && state
+            .consecutive_degraded
+            .get(current_active)
+            .copied()
+            .unwrap_or(0)
+            >= DESYNC_DEGRADATION_FAIL_THRESHOLD;
+
+    let reason = if cur_tier.is_some_and(|ct| best_tier > ct) {
+        if cur_ut_ok && cur_desync_bad {
+            "desync_degradation".to_string()
+        } else {
+            "failover".to_string()
+        }
+    } else if cur_tier.is_some_and(|ct| best_tier < ct) {
+        "higher_priority_eligible".to_string()
+    } else {
+        "failover".to_string()
+    };
+
+    let on_backup = best_tier > 0;
+    state.on_backup = on_backup;
+    state.last_reason = Some(reason.clone());
+    let old_level = cur_tier.map_or(1, |t| (t + 1) as u32);
+    let new_level = (best_tier + 1) as u32;
+
+    Some(PriorityFailoverDecision {
+        from: current_active.to_string(),
+        to: best_node,
+        old_level,
+        new_level,
+        on_backup,
+        reason,
+    })
+}
+
+fn priority_desync_states()
+-> &'static std::sync::Mutex<HashMap<String, PriorityDesyncFailoverState>> {
+    static STATES: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<String, PriorityDesyncFailoverState>>,
+    > = std::sync::OnceLock::new();
+    STATES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn desync_telemetry_tracker() -> &'static std::sync::Mutex<DesyncRuntimeTelemetryTracker> {
+    static TRACKER: std::sync::OnceLock<std::sync::Mutex<DesyncRuntimeTelemetryTracker>> =
+        std::sync::OnceLock::new();
+    TRACKER.get_or_init(|| std::sync::Mutex::new(DesyncRuntimeTelemetryTracker::default()))
+}
+
+fn runtime_priority_meta_cache() -> &'static std::sync::Mutex<Option<RuntimePriorityMetadata>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<RuntimePriorityMetadata>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn desync_eligibility_cache() -> &'static std::sync::Mutex<Option<DesyncEligibilityCache>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<DesyncEligibilityCache>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[cfg(test)]
+pub(crate) fn reset_priority_desync_runtime_state() {
+    if let Ok(mut g) = priority_desync_states().lock() {
+        g.clear();
+        refresh_has_active_desync_override_locked(&g);
+    }
+    if let Ok(mut t) = desync_telemetry_tracker().lock() {
+        *t = DesyncRuntimeTelemetryTracker::default();
+    }
+    if let Ok(mut c) = runtime_priority_meta_cache().lock() {
+        *c = None;
+    }
+    if let Ok(mut e) = desync_eligibility_cache().lock() {
+        *e = None;
+    }
+}
+
+pub(crate) fn active_desync_selector_overrides() -> Vec<(String, String, String)> {
+    let Ok(guard) = priority_desync_states().lock() else {
+        return Vec::new();
+    };
+    guard
+        .values()
+        .filter_map(|st| {
+            let sec_id = st.override_section_id.as_ref()?.trim();
+            let sel_tag = st.override_selector.as_ref()?.trim();
+            let target = st.override_target.as_ref()?.trim();
+            if sec_id.is_empty() || sel_tag.is_empty() || target.is_empty() {
+                return None;
+            }
+            Some((sec_id.to_string(), sel_tag.to_string(), target.to_string()))
+        })
+        .collect()
+}
+
+pub(crate) fn cancel_diverged_desync_overrides(proxies_resp: &Value) {
+    let Some(pmap) = proxies_resp.get("proxies").and_then(Value::as_object) else {
+        return;
+    };
+    let Ok(mut guard) = priority_desync_states().lock() else {
+        return;
+    };
+    for st in guard.values_mut() {
+        let Some(sel_tag) = st.override_selector.as_ref() else {
+            continue;
+        };
+        let Some(expected_target) = st.override_target.as_ref() else {
+            continue;
+        };
+        let live_now = pmap
+            .get(sel_tag)
+            .and_then(|v| v.get("now"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if !live_now.is_empty() && live_now != expected_target {
+            clear_override_fields(st);
+        }
+    }
+    refresh_has_active_desync_override_locked(&guard);
+}
+
+pub(crate) fn check_or_cancel_desync_override_for_section(sec_id: &str, runtime_now: &str) -> bool {
+    let Ok(mut guard) = priority_desync_states().lock() else {
+        return false;
+    };
+    let clean_now = runtime_now.trim();
+    let mut matched = false;
+    for st in guard.values_mut() {
+        if st.override_section_id.as_deref() != Some(sec_id) {
+            continue;
+        }
+        let Some(target) = st.override_target.as_deref() else {
+            continue;
+        };
+        if target == clean_now {
+            matched = true;
+            break;
+        }
+        clear_override_fields(st);
+    }
+    refresh_has_active_desync_override_locked(&guard);
+    matched
+}
+
+#[derive(Debug, Clone)]
+struct DesyncSectionSnap {
+    id: String,
+    enabled: bool,
+    balancer_refs: Vec<String>,
+    active_selected_tag: String,
+}
+
+struct CandidateDesyncGroup {
+    group_tag: String,
+    tiers: Vec<Vec<String>>,
+    sel_tag: String,
+    sel_members: Vec<String>,
+    restore_target: String,
+    is_balancer_group: bool,
+    effective_current: String,
+    override_active: bool,
+}
+
+enum DesyncTickAction {
+    SwitchToBackup {
+        group_tag: String,
+        sel_tag: String,
+        restore_target: String,
+        is_balancer_group: bool,
+        from_leaf: String,
+        to_backup: String,
+        old_level: u32,
+        new_level: u32,
+        primary: Option<String>,
+        degraded_target: Option<(String, u16)>,
+        degraded_by_connect_err: bool,
+        degraded_by_shaping: bool,
+        control_target: Option<(String, u16)>,
+        health_desync_total: u64,
+        quarantine_secs: i64,
+        quarantine_step: usize,
+        reason: String,
+    },
+    SwitchBackupPeer {
+        group_tag: String,
+        put_selector: String,
+        keep_override_target: Option<String>,
+        from_backup: String,
+        to_backup: String,
+        primary: Option<String>,
+        reason: String,
+    },
+    RestorePriorityGroup {
+        group_tag: String,
+        sel_tag: String,
+        restore_target: String,
+        from_backup: String,
+        old_level: u32,
+        new_level: u32,
+        primary: Option<String>,
+    },
+}
+
+struct PendingDesyncGroup {
+    group_tag: String,
+    tiers: Vec<Vec<String>>,
+    sel_tag: String,
+    sel_members: Vec<String>,
+    restore_target: String,
+    is_balancer_group: bool,
+    effective_current: String,
+    urltest_healthy: HashMap<String, bool>,
+    primary_node: String,
+    override_active: bool,
+    hold_within_cooldown: bool,
+    hold_backup_busy: bool,
+    recovery_probe_throttled: bool,
+    recovery_probe_outcome: Option<DesyncProbeVerdict>,
+    backup_unhealthy: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_desync_candidate_group(
+    states_guard: &mut HashMap<String, PriorityDesyncFailoverState>,
+    group_tag: String,
+    tiers: Vec<Vec<String>>,
+    sel_tag: String,
+    sel_now: &str,
+    sel_members: Vec<String>,
+    restore_target: String,
+    is_balancer_group: bool,
+    group_current: &str,
+    now_unix: i64,
+    cooldown_override_secs: Option<i64>,
+    desync_tags: &HashSet<String>,
+    verified_bulk_hosts: &HashSet<String>,
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+    aliases: Vec<String>,
+    group_contexts: &mut Vec<(String, String, Vec<String>)>,
+    backup_selectors: &mut Vec<(String, String)>,
+    pending_confirm_targets: &mut Vec<(String, String, String, u16, DesyncSuspectKind)>,
+    recovery_probes_needed: &mut Vec<(String, String, u16, bool, bool, bool)>,
+    candidate_groups: &mut Vec<CandidateDesyncGroup>,
+) {
+    let st = states_guard.entry(group_tag.clone()).or_default();
+    let override_active = if let Some(ov) = st.override_target.clone() {
+        if !sel_now.is_empty() && sel_now != ov {
+            clear_override_fields(st);
+            return;
+        }
+        true
+    } else {
+        if !sel_now.is_empty() && sel_now != restore_target {
+            st.consecutive_degraded.clear();
+            st.consecutive_healthy.clear();
+            st.pending_suspect = None;
+            st.on_backup = false;
+            return;
+        }
+        false
+    };
+
+    if !override_active
+        && st.quarantine_step > 0
+        && st.last_recovered_unix > 0
+        && now_unix.saturating_sub(st.last_recovered_unix) >= DESYNC_HEALTHY_STEP_RESET_SECS
+        && st
+            .consecutive_degraded
+            .get(group_current)
+            .copied()
+            .unwrap_or(0)
+            == 0
+    {
+        st.quarantine_step = 0;
+    }
+
+    let effective_current = if override_active {
+        st.override_target
+            .clone()
+            .unwrap_or_else(|| group_current.to_string())
+    } else {
+        group_current.to_string()
+    };
+
+    if !override_active && is_desync_outbound_tag(&effective_current, desync_tags) {
+        group_contexts.push((group_tag.clone(), effective_current.clone(), aliases));
+        if st
+            .consecutive_degraded
+            .get(&effective_current)
+            .copied()
+            .unwrap_or(0)
+            == 1
+            && let Some((host, port, kind_code)) = st.pending_suspect.as_ref()
+        {
+            let kind = match kind_code {
+                1 => DesyncSuspectKind::FlightError,
+                2 => DesyncSuspectKind::Throttle,
+                3 => DesyncSuspectKind::ShortCompleted,
+                _ => DesyncSuspectKind::Cap16kStall,
+            };
+            pending_confirm_targets.push((
+                group_tag.clone(),
+                effective_current.clone(),
+                host.clone(),
+                *port,
+                kind,
+            ));
+        }
+    } else if override_active {
+        backup_selectors.push((group_tag.clone(), sel_tag.clone()));
+        let q_until = if let Some(ov_secs) = cooldown_override_secs {
+            st.override_since_unix.saturating_add(ov_secs)
+        } else {
+            let step_secs = DESYNC_QUARANTINE_LADDER_SECS[st.quarantine_step.min(3)];
+            st.quarantine_until_unix
+                .max(st.override_since_unix.saturating_add(step_secs))
+        };
+        if now_unix >= q_until
+            && st.recovery_probes_passed_at_unix.is_none()
+            && let Some(primary) = tiers.first().and_then(|t| t.first())
+            && resolve_proxy_node_healthy(primary, &group_tag, proxies_map)
+            && now_unix.saturating_sub(st.last_recovery_probe_unix)
+                >= DESYNC_DEGRADATION_PROBE_COOLDOWN_SECS
+        {
+            let probe_target = st
+                .last_control_target
+                .as_ref()
+                .or(st.degraded_host_port.as_ref())
+                .or(st.last_seen_host_port.as_ref());
+            if let Some((host, port)) = probe_target {
+                let allow_media_closed = st.last_control_target.is_none()
+                    && is_short_root_media_edge_host(host, verified_bulk_hosts);
+                recovery_probes_needed.push((
+                    group_tag.clone(),
+                    host.clone(),
+                    *port,
+                    st.degraded_by_connect_err,
+                    st.degraded_by_shaping,
+                    allow_media_closed,
+                ));
+            }
+        }
+    }
+
+    candidate_groups.push(CandidateDesyncGroup {
+        group_tag,
+        tiers,
+        sel_tag,
+        sel_members,
+        restore_target,
+        is_balancer_group,
+        effective_current,
+        override_active,
+    });
+}
+
+impl CoreManager {
+    fn resolve_runtime_config_mtime(
+        state: &AppState,
+        settings: &crate::store::GlobalSettings,
+    ) -> (String, u128) {
+        let eff_path = Self::effective_core_config_path_for(state, settings);
+        let mut candidates = vec![eff_path];
+        for p in Self::candidate_runtime_core_config_paths(&settings.core_config_path) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        for path in candidates {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                let mtime_ns = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                return (path.to_string_lossy().into_owned(), mtime_ns);
+            }
+        }
+        (String::new(), 0)
+    }
+
+    fn load_runtime_priority_metadata_for(
+        state: &AppState,
+        settings: &crate::store::GlobalSettings,
+        store_opt: Option<&crate::store::RouterStoreData>,
+    ) -> RuntimePriorityMetadata {
+        let eff_path = Self::effective_core_config_path_for(state, settings);
+        let mut candidates = vec![eff_path];
+        for p in Self::candidate_runtime_core_config_paths(&settings.core_config_path) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        for path in candidates {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path_str = path.to_string_lossy().into_owned();
+            if let Ok(guard) = runtime_priority_meta_cache().lock()
+                && let Some(cached) = guard.as_ref()
+                && cached.source_path == path_str
+                && cached.source_mtime_ns == mtime_ns
+            {
+                return cached.clone();
+            }
+            if let Ok(raw) = std::fs::read_to_string(&path)
+                && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw)
+            {
+                let mut parsed = extract_priority_metadata_from_value(&val);
+                parsed.source_path = path_str;
+                parsed.source_mtime_ns = mtime_ns;
+                if let Ok(mut guard) = runtime_priority_meta_cache().lock() {
+                    *guard = Some(parsed.clone());
+                }
+                return parsed;
+            }
+        }
+        if let Some(store) = store_opt
+            && let Ok(compiled) = config_gen::compile_core_config_with_wan6(store, false)
+        {
+            return extract_priority_metadata_from_value(&compiled);
+        }
+        RuntimePriorityMetadata::default()
+    }
+
+    fn check_desync_failover_fast_gate(&self, store: &crate::store::RouterStoreData) -> bool {
+        let enabled = store.settings.priority_desync_degradation_failover;
+        let has_override = has_active_desync_override();
+        if !enabled && !has_override {
+            return false;
+        }
+        let store_gen = self.state.store_generation();
+        let sections_fp = compute_sections_desync_fingerprint(store);
+        let (cfg_path, cfg_mtime_ns) =
+            Self::resolve_runtime_config_mtime(&self.state, &store.settings);
+        if let Ok(guard) = desync_eligibility_cache().lock()
+            && let Some(cached) = guard.as_ref()
+            && cached.store_gen == store_gen
+            && cached.sections_fp == sections_fp
+            && cached.config_path == cfg_path
+            && cached.config_mtime_ns == cfg_mtime_ns
+            && cached.enabled == enabled
+        {
+            return (cached.enabled && cached.has_eligible_section) || has_override;
+        }
+        let sections: Vec<DesyncSectionSnap> = store
+            .sections
+            .iter()
+            .map(|s| DesyncSectionSnap {
+                id: s.id.clone(),
+                enabled: s.enabled,
+                balancer_refs: s.balancer_refs.clone(),
+                active_selected_tag: s.active_selected_tag.clone(),
+            })
+            .collect();
+        let meta =
+            Self::load_runtime_priority_metadata_for(&self.state, &store.settings, Some(store));
+        let plan = build_desync_eligibility_plan(
+            enabled,
+            &sections,
+            &meta,
+            store_gen,
+            sections_fp,
+            cfg_path,
+            cfg_mtime_ns,
+        );
+        let res = (plan.enabled && plan.has_eligible_section) || has_override;
+        if let Ok(mut guard) = desync_eligibility_cache().lock() {
+            *guard = Some(plan);
+        }
+        res
+    }
+
+    fn dispatch_desync_failover_tick_3s(&self, raw_conns: Option<String>) {
+        if self.desync_confirm_in_flight.load(Ordering::Acquire) {
+            return;
+        }
+        if self
+            .desync_tick_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let Some(mgr) = self.self_weak.upgrade() else {
+            self.desync_tick_in_flight.store(false, Ordering::Release);
+            return;
+        };
+        tokio::spawn(async move {
+            struct TickGuard<'a>(&'a AtomicBool);
+            impl Drop for TickGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = TickGuard(&mgr.desync_tick_in_flight);
+            let _eval = mgr.desync_eval_lock.lock().await;
+            Box::pin(mgr.tick_priority_desync_failover_live(raw_conns, true)).await;
+        });
+    }
+
+    async fn probe_desync_target_verdict(
+        &self,
+        host: &str,
+        port: u16,
+        recipe_id: Option<u64>,
+        after_shaping_failover: bool,
+        allow_media_closed_short: bool,
+        verified_bulk_hosts: &HashSet<String>,
+    ) -> DesyncProbeVerdict {
+        let body = if let Some(rid) = recipe_id {
+            json!({ "host": host, "port": port, "recipe_id": rid }).to_string()
+        } else {
+            json!({ "host": host, "port": port }).to_string()
+        };
+        let fut = self.clash_request("POST", "/tachyon/desync/probe", Some(&body));
+        match tokio::time::timeout(Duration::from_secs(10), Box::pin(fut)).await {
+            Ok(Ok(resp)) => classify_desync_probe_outcome_internal(
+                &resp,
+                host,
+                after_shaping_failover,
+                allow_media_closed_short,
+                verified_bulk_hosts,
+            ),
+            _ => DesyncProbeVerdict::Inconclusive,
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn tick_priority_desync_failover(&self) {
+        Box::pin(self.tick_priority_desync_failover_live(None, false)).await;
+    }
+
+    fn tick_priority_desync_failover_live<'a>(
+        &'a self,
+        pre_fetched_conns: Option<String>,
+        allow_oneshot_confirm: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let now_unix = crate::store::unix_now_secs();
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(now_unix.saturating_mul(1_000));
+            Box::pin(self.tick_priority_desync_failover_core(
+                now_unix,
+                now_ms,
+                None,
+                pre_fetched_conns,
+                allow_oneshot_confirm,
+            ))
+            .await;
+        })
+    }
+
+    #[cfg(test)]
+    pub async fn tick_priority_desync_failover_at(
+        &self,
+        now_unix: i64,
+        now_ms: i64,
+        recovery_cooldown_secs: i64,
+    ) {
+        Box::pin(self.tick_priority_desync_failover_core(
+            now_unix,
+            now_ms,
+            Some(recovery_cooldown_secs),
+            None,
+            false,
+        ))
+        .await;
+    }
+
+    #[cfg(test)]
+    pub async fn tick_priority_desync_failover_with_ladder_at(&self, now_unix: i64, now_ms: i64) {
+        Box::pin(self.tick_priority_desync_failover_core(now_unix, now_ms, None, None, false))
+            .await;
+    }
+
+    async fn cleanup_disabled_desync_overrides(&self, now_unix: i64) {
+        let to_restore: Vec<(String, String, String, String, Option<String>)> = {
+            let Ok(guard) = priority_desync_states().lock() else {
+                return;
+            };
+            guard
+                .iter()
+                .filter_map(|(group_tag, st)| {
+                    let sel_tag = st.override_selector.clone()?;
+                    let from_backup = st.override_target.clone()?;
+                    let restore_target = st
+                        .restore_target
+                        .clone()
+                        .unwrap_or_else(|| group_tag.clone());
+                    Some((
+                        group_tag.clone(),
+                        sel_tag,
+                        restore_target,
+                        from_backup,
+                        None,
+                    ))
+                })
+                .collect()
+        };
+        for (group_tag, sel_tag, restore_target, from_backup, primary) in to_restore {
+            let encoded = crate::store::url_encode_component(&sel_tag);
+            let payload = json!({ "name": restore_target }).to_string();
+            let _ =
+                Box::pin(self.clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload)))
+                    .await;
+            #[cfg(feature = "switch-history")]
+            if let Some(rec) = self.switch_history.get() {
+                rec.record_desync_degradation_switch(
+                    now_unix.max(0) as u64,
+                    &group_tag,
+                    &from_backup,
+                    &restore_target,
+                    2,
+                    1,
+                    false,
+                    primary.as_deref(),
+                    true,
+                );
+            }
+            #[cfg(not(feature = "switch-history"))]
+            let _ = (&group_tag, &from_backup, &primary, now_unix);
+        }
+        if let Ok(mut guard) = priority_desync_states().lock() {
+            guard.clear();
+            refresh_has_active_desync_override_locked(&guard);
+        }
+    }
+
+    async fn tick_priority_desync_failover_core(
+        &self,
+        now_unix: i64,
+        now_ms: i64,
+        cooldown_override_secs: Option<i64>,
+        pre_fetched_conns: Option<String>,
+        allow_oneshot_confirm: bool,
+    ) {
+        let (enabled, settings_snap, sections_snap, store_gen, sections_fp) = {
+            let d = self.state.data.read().await;
+            let enabled = d.settings.priority_desync_degradation_failover;
+            let has_ov = has_active_desync_override();
+            if !enabled && !has_ov {
+                return;
+            }
+            let sections: Vec<DesyncSectionSnap> = d
+                .sections
+                .iter()
+                .map(|s| DesyncSectionSnap {
+                    id: s.id.clone(),
+                    enabled: s.enabled,
+                    balancer_refs: s.balancer_refs.clone(),
+                    active_selected_tag: s.active_selected_tag.clone(),
+                })
+                .collect();
+            let fp = compute_sections_desync_fingerprint(&d);
+            (
+                enabled,
+                d.settings.clone(),
+                sections,
+                self.state.store_generation(),
+                fp,
+            )
+        };
+
+        if !enabled {
+            Box::pin(self.cleanup_disabled_desync_overrides(now_unix)).await;
+            return;
+        }
+
+        let (cfg_path, cfg_mtime_ns) =
+            Self::resolve_runtime_config_mtime(&self.state, &settings_snap);
+        let runtime_meta =
+            Self::load_runtime_priority_metadata_for(&self.state, &settings_snap, None);
+        let cached_plan = desync_eligibility_cache().lock().ok().and_then(|g| {
+            g.as_ref()
+                .filter(|c| {
+                    c.store_gen == store_gen
+                        && c.sections_fp == sections_fp
+                        && c.config_path == cfg_path
+                        && c.config_mtime_ns == cfg_mtime_ns
+                        && c.enabled == enabled
+                })
+                .cloned()
+        });
+        let eligibility_plan = match cached_plan {
+            Some(p) => p,
+            None => {
+                let meta_with_fallback = if runtime_meta.tiers_by_group.is_empty()
+                    && runtime_meta.selectors.is_empty()
+                {
+                    let store_guard = self.state.data.read().await;
+                    Self::load_runtime_priority_metadata_for(
+                        &self.state,
+                        &settings_snap,
+                        Some(&store_guard),
+                    )
+                } else {
+                    runtime_meta.clone()
+                };
+                let p = build_desync_eligibility_plan(
+                    enabled,
+                    &sections_snap,
+                    &meta_with_fallback,
+                    store_gen,
+                    sections_fp,
+                    cfg_path,
+                    cfg_mtime_ns,
+                );
+                if let Ok(mut guard) = desync_eligibility_cache().lock() {
+                    *guard = Some(p.clone());
+                }
+                p
+            }
+        };
+
+        let has_active_bal_override = priority_desync_states().lock().ok().is_some_and(|g| {
+            g.values()
+                .any(|s| s.override_target.is_some() && s.is_balancer_group)
+        });
+        let has_any_ov = has_active_desync_override();
+        if !eligibility_plan.has_eligible_section && !has_any_ov {
+            return;
+        }
+
+        let need_failover_api = eligibility_plan.has_any_balancer || has_active_bal_override;
+        let since_ms_opt = desync_telemetry_tracker()
+            .lock()
+            .ok()
+            .map(|t| t.last_seen_flight_ms)
+            .filter(|&ms| ms > 0);
+
+        let conns_fut = async {
+            if let Some(raw) = pre_fetched_conns {
+                serde_json::from_str::<Value>(&raw).ok()
+            } else {
+                Box::pin(self.clash_request("GET", "/connections", None))
+                    .await
+                    .ok()
+            }
+        };
+        let proxies_fut = Box::pin(self.clash_request("GET", "/proxies", None));
+        let health_fut = Box::pin(self.get_core_health());
+        let flight_fut =
+            Box::pin(self.get_core_flight_query(false, None, None, None, None, since_ms_opt, 100));
+        let failover_fut = async {
+            if need_failover_api {
+                Some(Box::pin(self.get_core_failover()).await)
+            } else {
+                None
+            }
+        };
+
+        let (conns_val, proxies_res, health_res, flight_res, failover_val) =
+            tokio::join!(conns_fut, proxies_fut, health_fut, flight_fut, failover_fut);
+
+        let proxies_map = proxies_res
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("proxies"))
+            .and_then(Value::as_object);
+        let health_val = health_res.ok();
+        let flight_val = flight_res.ok();
+
+        let mut group_contexts: Vec<(String, String, Vec<String>)> = Vec::new();
+        let mut backup_selectors: Vec<(String, String)> = Vec::new();
+        let mut candidate_groups: Vec<CandidateDesyncGroup> = Vec::new();
+        let mut recovery_probes_needed: Vec<(String, String, u16, bool, bool, bool)> = Vec::new();
+        let mut pending_confirm_targets: Vec<(String, String, String, u16, DesyncSuspectKind)> =
+            Vec::new();
+        let mut handled_selectors: HashSet<String> = HashSet::new();
+        let mut nested_rotations: Vec<DesyncTickAction> = Vec::new();
+
+        let mut verified_bulk_hosts: HashSet<String> = HashSet::new();
+        {
+            let core_restarted = if let Ok(mut tr) = desync_telemetry_tracker().lock() {
+                let restarted = tr.sync_core_identity(health_val.as_ref());
+                verified_bulk_hosts = tr.verified_bulk_hosts.clone();
+                restarted
+            } else {
+                false
+            };
+            let Ok(mut states_guard) = priority_desync_states().lock() else {
+                return;
+            };
+            if core_restarted {
+                states_guard.clear();
+                refresh_has_active_desync_override_locked(&states_guard);
+            }
+            if states_guard.len() > DESYNC_GROUP_TRACK_CAP {
+                states_guard.retain(|_, s| s.override_target.is_some());
+            }
+
+            // Topology 1: `bal-<sec>-*` priority balancers from `/tachyon/failover`
+            if let Some(groups) = failover_val
+                .as_ref()
+                .and_then(|v| v.get("groups"))
+                .and_then(Value::as_array)
+            {
+                for group in groups {
+                    let mode = group.get("mode").and_then(Value::as_str).unwrap_or("");
+                    if !matches!(mode, "priority" | "failover" | "fallback") {
+                        continue;
+                    }
+                    let Some(group_tag) = group.get("tag").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let Some(group_current) = group
+                        .get("current")
+                        .or_else(|| group.get("now"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+
+                    let mut tiers: Vec<Vec<String>> = Vec::new();
+                    if let Some(raw_tiers) = group.get("tiers").and_then(Value::as_array) {
+                        for tier in raw_tiers {
+                            if let Some(arr) = tier.as_array() {
+                                let items: Vec<String> = arr
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .collect();
+                                if !items.is_empty() {
+                                    tiers.push(items);
+                                }
+                            }
+                        }
+                    }
+                    if tiers.is_empty()
+                        && let Some(cfg_tiers) = runtime_meta.tiers_by_group.get(group_tag)
+                    {
+                        tiers = cfg_tiers.clone();
+                    }
+                    if tiers.is_empty()
+                        && let Some(members) = group.get("members").and_then(Value::as_array)
+                    {
+                        let flat: Vec<String> = members
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                        if flat.len() >= 2 {
+                            tiers.push(vec![flat[0].clone()]);
+                            tiers.push(flat[1..].to_vec());
+                        }
+                    }
+                    if tiers.len() < 2 {
+                        continue;
+                    }
+                    let has_desync_primary = tiers.first().is_some_and(|t0| {
+                        t0.iter()
+                            .any(|n| is_desync_outbound_tag(n, &runtime_meta.desync_tags))
+                    });
+                    let has_active_override = states_guard
+                        .get(group_tag)
+                        .is_some_and(|s| s.override_target.is_some());
+                    if !has_desync_primary && !has_active_override {
+                        continue;
+                    }
+
+                    let Some((_sec_id, sel_tag, sel_now, sel_members)) =
+                        resolve_controlling_selector_for_priority_group(
+                            group_tag,
+                            &sections_snap,
+                            proxies_map,
+                        )
+                    else {
+                        continue;
+                    };
+                    handled_selectors.insert(sel_tag.clone());
+                    let aliases = vec![sel_tag.clone()];
+                    register_desync_candidate_group(
+                        &mut states_guard,
+                        group_tag.to_string(),
+                        tiers,
+                        sel_tag,
+                        &sel_now,
+                        sel_members,
+                        group_tag.to_string(),
+                        true,
+                        group_current,
+                        now_unix,
+                        cooldown_override_secs,
+                        &runtime_meta.desync_tags,
+                        &verified_bulk_hosts,
+                        proxies_map,
+                        aliases,
+                        &mut group_contexts,
+                        &mut backup_selectors,
+                        &mut pending_confirm_targets,
+                        &mut recovery_probes_needed,
+                        &mut candidate_groups,
+                    );
+                }
+            }
+
+            // Topology 2: Direct `sel-<sec>` Selectors without `bal-*`
+            for sec_plan in &eligibility_plan.eligible_sections {
+                if sec_plan.has_balancer || handled_selectors.contains(&sec_plan.sel_tag) {
+                    continue;
+                }
+                let sel_tag = &sec_plan.sel_tag;
+                let Some(pmap) = proxies_map else {
+                    continue;
+                };
+                let Some(sel_obj) = pmap.get(sel_tag) else {
+                    continue;
+                };
+                if !sel_obj
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                {
+                    continue;
+                }
+                let sel_members: Vec<String> = sel_obj
+                    .get("all")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if sel_members.len() < 2 {
+                    continue;
+                }
+                let active_trim = sec_plan.active_selected_tag.trim();
+                let meta_def = runtime_meta
+                    .selectors
+                    .get(sel_tag)
+                    .map(|(_, d)| d.trim())
+                    .unwrap_or("");
+                let baseline_primary =
+                    if !active_trim.is_empty() && sel_members.iter().any(|m| m == active_trim) {
+                        active_trim.to_string()
+                    } else if !meta_def.is_empty() && sel_members.iter().any(|m| m == meta_def) {
+                        meta_def.to_string()
+                    } else {
+                        sel_members.first().cloned().unwrap_or_default()
+                    };
+                if !is_desync_outbound_tag(&baseline_primary, &runtime_meta.desync_tags) {
+                    continue;
+                }
+                let backups: Vec<String> = sel_members
+                    .iter()
+                    .filter(|m| {
+                        !is_desync_outbound_tag(m, &runtime_meta.desync_tags)
+                            && !is_non_proxy_builtin_tag(m)
+                            && !m.starts_with("bal-")
+                    })
+                    .cloned()
+                    .collect();
+                if backups.is_empty() {
+                    continue;
+                }
+                let sel_now = sel_obj
+                    .get("now")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let group_tag = sel_tag.clone();
+                let tiers = vec![vec![baseline_primary.clone()], backups];
+                register_desync_candidate_group(
+                    &mut states_guard,
+                    group_tag,
+                    tiers,
+                    sel_tag.clone(),
+                    &sel_now,
+                    sel_members,
+                    baseline_primary.clone(),
+                    false,
+                    &baseline_primary,
+                    now_unix,
+                    cooldown_override_secs,
+                    &runtime_meta.desync_tags,
+                    &verified_bulk_hosts,
+                    proxies_map,
+                    Vec::new(),
+                    &mut group_contexts,
+                    &mut backup_selectors,
+                    &mut pending_confirm_targets,
+                    &mut recovery_probes_needed,
+                    &mut candidate_groups,
+                );
+            }
+
+            refresh_has_active_desync_override_locked(&states_guard);
+        }
+
+        if candidate_groups.is_empty() {
+            return;
+        }
+
+        // Ingest runtime telemetry and decide active suspect probes under tracker lock.
+        let allow_short_shaping_window =
+            !allow_oneshot_confirm && !pending_confirm_targets.is_empty();
+        let mut tracked = if let Ok(mut tr) = desync_telemetry_tracker().lock() {
+            let mut t = collect_desync_runtime_telemetry(
+                &mut tr,
+                now_ms,
+                DesyncTelemetryBatch {
+                    anomalies: None,
+                    connections: conns_val.as_ref(),
+                    health: health_val.as_ref(),
+                    flight: flight_val.as_ref(),
+                },
+                &group_contexts,
+                &backup_selectors,
+                allow_short_shaping_window,
+            );
+            for (grp, target) in &t.control_targets {
+                if tr.last_control_targets.len() >= DESYNC_GROUP_TRACK_CAP
+                    && !tr.last_control_targets.contains_key(grp)
+                {
+                    tr.last_control_targets.clear();
+                }
+                tr.last_control_targets.insert(grp.clone(), target.clone());
+            }
+            for (grp, target) in &t.seen_targets {
+                if tr.last_seen_targets.len() >= DESYNC_GROUP_TRACK_CAP
+                    && !tr.last_seen_targets.contains_key(grp)
+                {
+                    tr.last_seen_targets.clear();
+                }
+                tr.last_seen_targets.insert(grp.clone(), target.clone());
+            }
+            // Merge persisted last_control_targets into out for groups without fresh control targets this tick
+            for (grp, target) in &tr.last_control_targets {
+                t.control_targets
+                    .entry(grp.clone())
+                    .or_insert_with(|| target.clone());
+            }
+            for (grp, target) in &tr.last_seen_targets {
+                t.seen_targets
+                    .entry(grp.clone())
+                    .or_insert_with(|| target.clone());
+            }
+            verified_bulk_hosts = tr.verified_bulk_hosts.clone();
+            t
+        } else {
+            TrackedDesyncInputs::default()
+        };
+
+        let mut suspect_probes_to_run: Vec<DesyncSuspectTarget> = Vec::new();
+        {
+            let Ok(tr) = desync_telemetry_tracker().lock() else {
+                return;
+            };
+            let Ok(states_guard) = priority_desync_states().lock() else {
+                return;
+            };
+            let mut seen_probe_keys: HashSet<(String, String, u16)> = HashSet::new();
+            for cand in &tracked.suspect_targets {
+                if cand.kind == DesyncSuspectKind::Throttle {
+                    continue;
+                }
+                let pkey = (cand.group_tag.clone(), cand.host.clone(), cand.port);
+                if !seen_probe_keys.insert(pkey.clone()) {
+                    continue;
+                }
+                let cached = tr.probe_cache.get(&pkey);
+                let pending_confirm = states_guard
+                    .get(&cand.group_tag)
+                    .and_then(|s| s.consecutive_degraded.get(&cand.node))
+                    .copied()
+                    .unwrap_or(0)
+                    == 1;
+                if let Some(c) = cached {
+                    let age_ms = now_ms.saturating_sub(c.last_probed_ms);
+                    let age_secs = age_ms / 1_000;
+                    match (&c.verdict, cand.kind) {
+                        (DesyncProbeVerdict::Healthy, DesyncSuspectKind::ShortCompleted)
+                            if age_secs < DESYNC_DEGRADATION_HEALTHY_PROBE_BACKOFF_SECS =>
+                        {
+                            continue;
+                        }
+                        (
+                            DesyncProbeVerdict::Healthy | DesyncProbeVerdict::CleanMediaClosedShort,
+                            _,
+                        ) if age_secs < DESYNC_DEGRADATION_PROBE_COOLDOWN_SECS => {
+                            continue;
+                        }
+                        (DesyncProbeVerdict::Degraded(_), _)
+                            if !pending_confirm
+                                && age_secs < DESYNC_DEGRADATION_PROBE_COOLDOWN_SECS =>
+                        {
+                            let entry = tracked.telemetry.entry(cand.node.clone()).or_default();
+                            entry.handshake_ok = true;
+                            entry.stall_count = entry.stall_count.saturating_add(1);
+                            continue;
+                        }
+                        (DesyncProbeVerdict::Degraded(_), _)
+                            if pending_confirm && age_ms < 1_200 =>
+                        {
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                suspect_probes_to_run.push(cand.clone());
+                if suspect_probes_to_run.len() >= 2 {
+                    break;
+                }
+            }
+
+            for (group_tag, node, host, port, kind) in pending_confirm_targets {
+                if kind == DesyncSuspectKind::Throttle {
+                    continue;
+                }
+                if suspect_probes_to_run.len() >= 2 || tracked.has_healthy_bulk.contains(&node) {
+                    continue;
+                }
+                let pkey = (group_tag.clone(), host.clone(), port);
+                if !seen_probe_keys.insert(pkey.clone()) {
+                    continue;
+                }
+                let can_probe = tr
+                    .probe_cache
+                    .get(&pkey)
+                    .is_none_or(|c| now_ms.saturating_sub(c.last_probed_ms) >= 1_200);
+                if can_probe {
+                    suspect_probes_to_run.push(DesyncSuspectTarget {
+                        conn_id: None,
+                        group_tag,
+                        node,
+                        host,
+                        port,
+                        kind,
+                    });
+                }
+            }
+        }
+
+        // Lazy fetch `/tachyon/desync/domains` ONLY when active probe(s) will actually be issued.
+        let domains_val = if !suspect_probes_to_run.is_empty() || !recovery_probes_needed.is_empty()
+        {
+            Box::pin(self.clash_request("GET", "/tachyon/desync/domains", None))
+                .await
+                .ok()
+        } else {
+            None
+        };
+
+        let mut suspect_probe_results: Vec<(DesyncSuspectTarget, DesyncProbeVerdict)> = Vec::new();
+        let mut probed_hosts: HashSet<(String, String, u16)> = HashSet::new();
+        for cand in suspect_probes_to_run {
+            probed_hosts.insert((cand.group_tag.clone(), cand.host.clone(), cand.port));
+            let recipe_id = lookup_desync_recipe_id(domains_val.as_ref(), &cand.host);
+            let mut verdict = self
+                .probe_desync_target_verdict(
+                    &cand.host,
+                    cand.port,
+                    recipe_id,
+                    false,
+                    false,
+                    &verified_bulk_hosts,
+                )
+                .await;
+            if recipe_id.is_none()
+                && matches!(&verdict, DesyncProbeVerdict::Degraded(r) if r == "connect_err")
+                && cand.kind != DesyncSuspectKind::FlightError
+            {
+                verdict = DesyncProbeVerdict::Inconclusive;
+            }
+            if matches!(verdict, DesyncProbeVerdict::CleanMediaClosedShort) {
+                // If a short-root media edge returned clean fast ClosedShort, also probe the group's
+                // >32 KiB control-plane target if known (e.g. control.test.local) so link-wide Cap16k is caught.
+                if let Some((ctrl_host, ctrl_port)) =
+                    tracked.control_targets.get(&cand.group_tag).cloned()
+                    && !probed_hosts.contains(&(
+                        cand.group_tag.clone(),
+                        ctrl_host.clone(),
+                        ctrl_port,
+                    ))
+                {
+                    probed_hosts.insert((cand.group_tag.clone(), ctrl_host.clone(), ctrl_port));
+                    let ctrl_rid = lookup_desync_recipe_id(domains_val.as_ref(), &ctrl_host);
+                    let mut ctrl_verdict = self
+                        .probe_desync_target_verdict(
+                            &ctrl_host,
+                            ctrl_port,
+                            ctrl_rid,
+                            false,
+                            false,
+                            &verified_bulk_hosts,
+                        )
+                        .await;
+                    if ctrl_rid.is_none()
+                        && matches!(&ctrl_verdict, DesyncProbeVerdict::Degraded(r) if r == "connect_err")
+                    {
+                        ctrl_verdict = DesyncProbeVerdict::Inconclusive;
+                    }
+                    suspect_probe_results.push((
+                        DesyncSuspectTarget {
+                            conn_id: None,
+                            group_tag: cand.group_tag.clone(),
+                            node: cand.node.clone(),
+                            host: ctrl_host,
+                            port: ctrl_port,
+                            kind: DesyncSuspectKind::Cap16kStall,
+                        },
+                        ctrl_verdict,
+                    ));
+                }
+            }
+            suspect_probe_results.push((cand, verdict));
+        }
+
+        let mut recovery_probe_results: HashMap<String, DesyncProbeVerdict> = HashMap::new();
+        for (
+            group_tag,
+            host,
+            port,
+            degraded_by_connect_err,
+            degraded_by_shaping,
+            allow_media_closed,
+        ) in recovery_probes_needed.into_iter().take(2)
+        {
+            let recipe_id = lookup_desync_recipe_id(domains_val.as_ref(), &host);
+            let mut verdict = self
+                .probe_desync_target_verdict(
+                    &host,
+                    port,
+                    recipe_id,
+                    degraded_by_shaping,
+                    allow_media_closed,
+                    &verified_bulk_hosts,
+                )
+                .await;
+            if recipe_id.is_none()
+                && matches!(&verdict, DesyncProbeVerdict::Degraded(r) if r == "connect_err")
+                && !degraded_by_connect_err
+            {
+                verdict = DesyncProbeVerdict::Healthy;
+            }
+            if allow_media_closed
+                && matches!(verdict, DesyncProbeVerdict::Healthy)
+                && tracked.health_caps_or_degs_delta > 0
+            {
+                verdict = DesyncProbeVerdict::Degraded("media_post_hs_cap".to_string());
+            }
+            recovery_probe_results.insert(group_tag, verdict);
+        }
+
+        // Apply probe verdicts into tracker cache & telemetry, including verified_idle_conns immunity.
+        let mut confirmed_target_by_group: HashMap<String, (String, u16, bool, bool)> =
+            HashMap::new();
+        let mut verified_targets: HashSet<(String, String, u16)> = HashSet::new();
+        let mut cleared_control_hosts: HashSet<(String, String)> = HashSet::new();
+        if let Ok(mut tr) = desync_telemetry_tracker().lock() {
+            for (cand, verdict) in suspect_probe_results {
+                let pkey = (cand.group_tag.clone(), cand.host.clone(), cand.port);
+                if tr.probe_cache.len() >= DESYNC_PROBE_CACHE_CAP
+                    && !tr.probe_cache.contains_key(&pkey)
+                {
+                    tr.probe_cache.clear();
+                }
+                tr.probe_cache.insert(
+                    pkey,
+                    DesyncProbeCacheEntry {
+                        last_probed_ms: now_ms,
+                        verdict: verdict.clone(),
+                    },
+                );
+                match verdict {
+                    DesyncProbeVerdict::Healthy | DesyncProbeVerdict::CleanMediaClosedShort => {
+                        if matches!(verdict, DesyncProbeVerdict::CleanMediaClosedShort) {
+                            let norm = normalize_desync_host(&cand.host);
+                            if tr
+                                .last_control_targets
+                                .get(&cand.group_tag)
+                                .is_some_and(|(ch, _)| normalize_desync_host(ch) == norm)
+                            {
+                                tr.last_control_targets.remove(&cand.group_tag);
+                            }
+                            if tracked
+                                .control_targets
+                                .get(&cand.group_tag)
+                                .is_some_and(|(ch, _)| normalize_desync_host(ch) == norm)
+                            {
+                                tracked.control_targets.remove(&cand.group_tag);
+                            }
+                            cleared_control_hosts.insert((cand.group_tag.clone(), norm));
+                        }
+                        verified_targets.insert((
+                            cand.group_tag.clone(),
+                            cand.host.clone(),
+                            cand.port,
+                        ));
+                        if let Some((cid, dl)) = cand.conn_id {
+                            if tr.verified_idle_conns.len() >= DESYNC_VERIFIED_IDLE_CAP
+                                && !tr.verified_idle_conns.contains_key(&cid)
+                            {
+                                tr.verified_idle_conns.clear();
+                            }
+                            tr.verified_idle_conns.insert(cid, dl);
+                        }
+                    }
+                    DesyncProbeVerdict::Degraded(ref why) => {
+                        let entry = tracked.telemetry.entry(cand.node.clone()).or_default();
+                        entry.handshake_ok = true;
+                        entry.stall_count = entry.stall_count.saturating_add(1);
+                        confirmed_target_by_group.entry(cand.group_tag).or_insert((
+                            cand.host,
+                            cand.port,
+                            why == "connect_err",
+                            false,
+                        ));
+                    }
+                    DesyncProbeVerdict::Inconclusive => {}
+                }
+            }
+            if !verified_targets.is_empty() {
+                for cand in &tracked.suspect_targets {
+                    if let Some((ref cid, dl)) = cand.conn_id
+                        && verified_targets.contains(&(
+                            cand.group_tag.clone(),
+                            cand.host.clone(),
+                            cand.port,
+                        ))
+                    {
+                        if tr.verified_idle_conns.len() >= DESYNC_VERIFIED_IDLE_CAP
+                            && !tr.verified_idle_conns.contains_key(cid)
+                        {
+                            tr.verified_idle_conns.clear();
+                        }
+                        tr.verified_idle_conns.insert(cid.clone(), dl);
+                    }
+                }
+            }
+        }
+
+        for cand in &tracked.suspect_targets {
+            confirmed_target_by_group
+                .entry(cand.group_tag.clone())
+                .or_insert_with(|| {
+                    (
+                        cand.host.clone(),
+                        cand.port,
+                        cand.kind == DesyncSuspectKind::FlightError,
+                        cand.kind == DesyncSuspectKind::Throttle,
+                    )
+                });
+        }
+
+        let mut actions: Vec<DesyncTickAction> = Vec::new();
+        let mut need_oneshot_confirm = false;
+        {
+            let Ok(mut states_guard) = priority_desync_states().lock() else {
+                return;
+            };
+            for CandidateDesyncGroup {
+                group_tag,
+                tiers,
+                sel_tag,
+                sel_members,
+                restore_target,
+                is_balancer_group,
+                effective_current,
+                override_active,
+            } in candidate_groups
+            {
+                let mut urltest_healthy = HashMap::new();
+                for tier in &tiers {
+                    for node in tier {
+                        let ok = resolve_proxy_node_healthy(node, &group_tag, proxies_map);
+                        urltest_healthy.insert(node.clone(), ok);
+                    }
+                }
+                let primary_node = tiers
+                    .first()
+                    .and_then(|t| t.first())
+                    .cloned()
+                    .unwrap_or_default();
+
+                let st = states_guard.entry(group_tag.clone()).or_default();
+                if let Some((ref ch, _)) = st.last_control_target
+                    && cleared_control_hosts
+                        .contains(&(group_tag.clone(), normalize_desync_host(ch)))
+                {
+                    st.last_control_target = None;
+                }
+                if let Some(ctrl) = tracked.control_targets.get(&group_tag) {
+                    st.last_control_target = Some(ctrl.clone());
+                }
+                if let Some(seen) = tracked.seen_targets.get(&group_tag) {
+                    st.last_seen_host_port = Some(seen.clone());
+                }
+                if let Some((h, p, by_conn_err, by_shaping)) =
+                    confirmed_target_by_group.get(&group_tag)
+                {
+                    if !override_active {
+                        st.degraded_host_port = Some((h.clone(), *p));
+                        st.degraded_by_connect_err = *by_conn_err;
+                        st.degraded_by_shaping = *by_shaping;
+                    }
+                } else if !override_active
+                    && tracked.shaping_nodes.contains(&effective_current)
+                    && st.degraded_host_port.is_none()
+                {
+                    st.degraded_by_shaping = true;
+                    if let Some(ctrl) = st
+                        .last_control_target
+                        .as_ref()
+                        .or(st.last_seen_host_port.as_ref())
+                    {
+                        st.degraded_host_port = Some(ctrl.clone());
+                    }
+                }
+
+                let mut pending = PendingDesyncGroup {
+                    group_tag: group_tag.clone(),
+                    tiers,
+                    sel_tag,
+                    sel_members,
+                    restore_target,
+                    is_balancer_group,
+                    effective_current,
+                    urltest_healthy,
+                    primary_node: primary_node.clone(),
+                    override_active,
+                    hold_within_cooldown: false,
+                    hold_backup_busy: false,
+                    recovery_probe_throttled: false,
+                    recovery_probe_outcome: recovery_probe_results.remove(&group_tag),
+                    backup_unhealthy: false,
+                };
+
+                if pending.override_active {
+                    let backup_bps = tracked
+                        .backup_bps_by_group
+                        .get(&pending.group_tag)
+                        .copied()
+                        .unwrap_or(0);
+                    if tracked.backup_sampled_groups.contains(&pending.group_tag) {
+                        if backup_bps >= DESYNC_BACKUP_IDLE_MAX_BPS {
+                            st.backup_idle_streak = 0;
+                        } else {
+                            st.backup_idle_streak = st.backup_idle_streak.saturating_add(1);
+                        }
+                    }
+
+                    let cur_healthy = pending
+                        .urltest_healthy
+                        .get(&pending.effective_current)
+                        .copied()
+                        .unwrap_or(true);
+                    let q_until = if let Some(ov_secs) = cooldown_override_secs {
+                        st.override_since_unix.saturating_add(ov_secs)
+                    } else {
+                        let step_secs = DESYNC_QUARANTINE_LADDER_SECS[st.quarantine_step.min(3)];
+                        st.quarantine_until_unix
+                            .max(st.override_since_unix.saturating_add(step_secs))
+                    };
+                    if !cur_healthy {
+                        pending.backup_unhealthy = true;
+                    } else if now_unix < q_until {
+                        pending.hold_within_cooldown = true;
+                    } else if let Some(passed_at) = st.recovery_probes_passed_at_unix {
+                        let defer_elapsed = now_unix.saturating_sub(passed_at);
+                        if defer_elapsed < DESYNC_RECOVERY_DEFERRAL_CAP_SECS
+                            && (backup_bps >= DESYNC_BACKUP_IDLE_MAX_BPS
+                                || st.backup_idle_streak < DESYNC_BACKUP_IDLE_TICKS_REQUIRED)
+                        {
+                            pending.hold_backup_busy = true;
+                        }
+                    } else if let Some(ref outcome) = pending.recovery_probe_outcome {
+                        st.last_recovery_probe_unix = now_unix;
+                        if matches!(outcome, DesyncProbeVerdict::Inconclusive) {
+                            pending.recovery_probe_throttled = true;
+                        } else if matches!(outcome, DesyncProbeVerdict::Healthy)
+                            && st
+                                .consecutive_healthy
+                                .get(&pending.primary_node)
+                                .copied()
+                                .unwrap_or(0)
+                                .saturating_add(1)
+                                >= DESYNC_DEGRADATION_RECOVERY_THRESHOLD
+                            && (backup_bps >= DESYNC_BACKUP_IDLE_MAX_BPS
+                                || st.backup_idle_streak < DESYNC_BACKUP_IDLE_TICKS_REQUIRED)
+                        {
+                            // Healthy recovery probes just reached threshold, but backup is still busy;
+                            // latch passed_at timestamp and hold until idle-window opens.
+                            st.consecutive_healthy.insert(
+                                pending.primary_node.clone(),
+                                DESYNC_DEGRADATION_RECOVERY_THRESHOLD,
+                            );
+                            st.recovery_probes_passed_at_unix = Some(now_unix);
+                            pending.hold_backup_busy = true;
+                        }
+                    } else if st
+                        .last_control_target
+                        .as_ref()
+                        .or(st.degraded_host_port.as_ref())
+                        .or(st.last_seen_host_port.as_ref())
+                        .is_some()
+                        && pending
+                            .urltest_healthy
+                            .get(&pending.primary_node)
+                            .copied()
+                            .unwrap_or(true)
+                    {
+                        pending.recovery_probe_throttled = true;
+                    }
+                }
+
+                if pending.backup_unhealthy {
+                    let nested_switch = proxies_map
+                        .and_then(|pm| pm.get(&pending.effective_current))
+                        .filter(|obj| {
+                            obj.get("type")
+                                .and_then(Value::as_str)
+                                .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                        })
+                        .and_then(|nested_obj| {
+                            let nested_now = nested_obj
+                                .get("now")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())?;
+                            let nested_members: Vec<String> = nested_obj
+                                .get("all")
+                                .and_then(Value::as_array)?
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect();
+                            let nested_tiers = vec![vec![], nested_members.clone()];
+                            let next_slot = pick_best_backup_candidate(
+                                &nested_tiers,
+                                &nested_members,
+                                Some(nested_now),
+                                &pending.effective_current,
+                                &runtime_meta.desync_tags,
+                                proxies_map,
+                            )?;
+                            Some((nested_now.to_string(), next_slot))
+                        });
+                    if let Some(next_bak) = pick_best_backup_candidate(
+                        &pending.tiers,
+                        &pending.sel_members,
+                        Some(&pending.effective_current),
+                        &pending.group_tag,
+                        &runtime_meta.desync_tags,
+                        proxies_map,
+                    ) {
+                        actions.push(DesyncTickAction::SwitchBackupPeer {
+                            group_tag: pending.group_tag,
+                            put_selector: pending.sel_tag,
+                            keep_override_target: None,
+                            from_backup: pending.effective_current,
+                            to_backup: next_bak,
+                            primary: (!pending.primary_node.is_empty())
+                                .then_some(pending.primary_node),
+                            reason: "backup_unhealthy".to_string(),
+                        });
+                    } else if let Some((nested_now, next_slot)) = nested_switch {
+                        nested_rotations.push(DesyncTickAction::SwitchBackupPeer {
+                            group_tag: pending.group_tag,
+                            put_selector: pending.effective_current.clone(),
+                            keep_override_target: Some(pending.effective_current),
+                            from_backup: nested_now,
+                            to_backup: next_slot,
+                            primary: (!pending.primary_node.is_empty())
+                                .then_some(pending.primary_node),
+                            reason: "backup_slot_unhealthy".to_string(),
+                        });
+                    } else if pending
+                        .urltest_healthy
+                        .get(&pending.primary_node)
+                        .copied()
+                        .unwrap_or(true)
+                    {
+                        actions.push(DesyncTickAction::RestorePriorityGroup {
+                            group_tag: pending.group_tag,
+                            sel_tag: pending.sel_tag,
+                            restore_target: pending.restore_target,
+                            from_backup: pending.effective_current,
+                            old_level: 2,
+                            new_level: 1,
+                            primary: (!pending.primary_node.is_empty())
+                                .then_some(pending.primary_node),
+                        });
+                    }
+                    continue;
+                }
+
+                if pending.hold_within_cooldown
+                    || pending.hold_backup_busy
+                    || pending.recovery_probe_throttled
+                {
+                    if let Some(DesyncProbeVerdict::Degraded(_)) = pending.recovery_probe_outcome {
+                        st.consecutive_healthy.insert(pending.primary_node, 0);
+                    }
+                    continue;
+                }
+
+                let mut local_telemetry = tracked.telemetry.clone();
+                if let Some(DesyncProbeVerdict::Degraded(_)) = pending.recovery_probe_outcome {
+                    let entry = local_telemetry
+                        .entry(pending.primary_node.clone())
+                        .or_default();
+                    entry.handshake_ok = true;
+                    entry.stall_count = entry.stall_count.saturating_add(1);
+                }
+
+                // If backup already passed recovery probes and was waiting for idle window, restore directly.
+                if pending.override_active && st.recovery_probes_passed_at_unix.is_some() {
+                    actions.push(DesyncTickAction::RestorePriorityGroup {
+                        group_tag: pending.group_tag,
+                        sel_tag: pending.sel_tag,
+                        restore_target: pending.restore_target,
+                        from_backup: pending.effective_current,
+                        old_level: 2,
+                        new_level: 1,
+                        primary: (!pending.primary_node.is_empty()).then_some(pending.primary_node),
+                    });
+                    continue;
+                }
+
+                let prev_streak = st
+                    .consecutive_degraded
+                    .get(&pending.primary_node)
+                    .copied()
+                    .unwrap_or(0);
+                let decision = evaluate_priority_with_desync_degradation(
+                    true,
+                    &pending.tiers,
+                    &pending.effective_current,
+                    None,
+                    &pending.urltest_healthy,
+                    &local_telemetry,
+                    st,
+                );
+                let new_streak = st
+                    .consecutive_degraded
+                    .get(&pending.primary_node)
+                    .copied()
+                    .unwrap_or(0);
+
+                if !pending.override_active {
+                    if new_streak == 0 {
+                        st.pending_suspect = None;
+                        if decision.is_none() {
+                            st.degraded_host_port = None;
+                            st.degraded_by_connect_err = false;
+                            st.degraded_by_shaping = false;
+                        }
+                    } else if new_streak == 1 && prev_streak == 0 {
+                        let is_shaping_only = tracked.shaping_nodes.contains(&pending.primary_node)
+                            && local_telemetry
+                                .get(&pending.primary_node)
+                                .is_none_or(|t| t.stall_count == 0 && t.truncated_responses == 0)
+                            && tracked.health_caps_or_degs_delta == 0;
+                        if !is_shaping_only {
+                            need_oneshot_confirm = true;
+                        }
+                        let kind_code = if tracked.suspect_targets.iter().any(|t| {
+                            t.group_tag == pending.group_tag
+                                && t.kind == DesyncSuspectKind::FlightError
+                        }) {
+                            1
+                        } else if tracked.shaping_nodes.contains(&pending.primary_node) {
+                            2
+                        } else if tracked.suspect_targets.iter().any(|t| {
+                            t.group_tag == pending.group_tag
+                                && t.kind == DesyncSuspectKind::ShortCompleted
+                        }) {
+                            3
+                        } else {
+                            0
+                        };
+                        if let Some((h, p, _, _)) =
+                            confirmed_target_by_group.get(&pending.group_tag)
+                        {
+                            st.pending_suspect = Some((h.clone(), *p, kind_code));
+                        } else if let Some((h, p)) = st
+                            .last_control_target
+                            .as_ref()
+                            .or(st.last_seen_host_port.as_ref())
+                        {
+                            st.pending_suspect = Some((h.clone(), *p, kind_code));
+                        }
+                    }
+                }
+
+                if let Some(decision) = decision {
+                    if !decision.on_backup && pending.override_active {
+                        actions.push(DesyncTickAction::RestorePriorityGroup {
+                            group_tag: pending.group_tag,
+                            sel_tag: pending.sel_tag,
+                            restore_target: pending.restore_target,
+                            from_backup: decision.from,
+                            old_level: decision.old_level,
+                            new_level: decision.new_level,
+                            primary: (!pending.primary_node.is_empty())
+                                .then_some(pending.primary_node),
+                        });
+                    } else if decision.on_backup {
+                        let chosen_backup = pick_best_backup_candidate(
+                            &pending.tiers,
+                            &pending.sel_members,
+                            None,
+                            &pending.group_tag,
+                            &runtime_meta.desync_tags,
+                            proxies_map,
+                        );
+                        if let Some(to_backup) = chosen_backup {
+                            let next_step = if st.last_recovered_unix > 0
+                                && now_unix.saturating_sub(st.last_recovered_unix)
+                                    <= DESYNC_HEALTHY_STEP_RESET_SECS
+                            {
+                                st.quarantine_step.saturating_add(1).min(3)
+                            } else {
+                                0
+                            };
+                            let quarantine_secs = cooldown_override_secs
+                                .unwrap_or(DESYNC_QUARANTINE_LADDER_SECS[next_step]);
+                            let by_shaping = st.degraded_by_shaping
+                                || (tracked.shaping_nodes.contains(&pending.primary_node)
+                                    && local_telemetry.get(&pending.primary_node).is_none_or(
+                                        |t| t.stall_count == 0 && t.truncated_responses == 0,
+                                    ));
+                            actions.push(DesyncTickAction::SwitchToBackup {
+                                group_tag: pending.group_tag,
+                                sel_tag: pending.sel_tag,
+                                restore_target: pending.restore_target,
+                                is_balancer_group: pending.is_balancer_group,
+                                from_leaf: decision.from,
+                                to_backup,
+                                old_level: decision.old_level,
+                                new_level: decision.new_level,
+                                primary: (!pending.primary_node.is_empty())
+                                    .then_some(pending.primary_node),
+                                degraded_target: st.degraded_host_port.clone(),
+                                degraded_by_connect_err: st.degraded_by_connect_err,
+                                degraded_by_shaping: by_shaping,
+                                control_target: st.last_control_target.clone(),
+                                health_desync_total: tracked.health_desync_total,
+                                quarantine_secs,
+                                quarantine_step: next_step,
+                                reason: decision.reason,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        actions.extend(nested_rotations);
+
+        let mut switched_to_backup = false;
+        for action in actions {
+            match action {
+                DesyncTickAction::SwitchToBackup {
+                    group_tag,
+                    sel_tag,
+                    restore_target,
+                    is_balancer_group,
+                    from_leaf,
+                    to_backup,
+                    old_level,
+                    new_level,
+                    primary,
+                    degraded_target,
+                    degraded_by_connect_err,
+                    degraded_by_shaping,
+                    control_target,
+                    health_desync_total,
+                    quarantine_secs,
+                    quarantine_step,
+                    reason,
+                } => {
+                    let encoded = crate::store::url_encode_component(&sel_tag);
+                    let payload = json!({ "name": to_backup }).to_string();
+                    let put_res = Box::pin(self.clash_request(
+                        "PUT",
+                        &format!("/proxies/{encoded}"),
+                        Some(&payload),
+                    ))
+                    .await;
+                    if put_res.is_ok() {
+                        switched_to_backup = true;
+                        if let Ok(mut guard) = priority_desync_states().lock()
+                            && let Some(st) = guard.get_mut(&group_tag)
+                        {
+                            st.override_selector = Some(sel_tag.clone());
+                            st.override_target = Some(to_backup.clone());
+                            st.override_section_id =
+                                sel_tag.strip_prefix("sel-").map(str::to_string);
+                            st.restore_target = Some(restore_target);
+                            st.is_balancer_group = is_balancer_group;
+                            st.override_since_unix = now_unix;
+                            st.quarantine_until_unix = now_unix.saturating_add(quarantine_secs);
+                            st.quarantine_step = quarantine_step;
+                            if st.degraded_host_port.is_none() {
+                                st.degraded_host_port = degraded_target;
+                                st.degraded_by_connect_err = degraded_by_connect_err;
+                            }
+                            st.degraded_by_shaping = degraded_by_shaping;
+                            if st.last_control_target.is_none() {
+                                st.last_control_target = control_target;
+                            }
+                            st.pending_suspect = None;
+                            st.recovery_probes_passed_at_unix = None;
+                            st.backup_idle_streak = 0;
+                            st.failover_health_desync_total = health_desync_total;
+                            st.on_backup = true;
+                            refresh_has_active_desync_override_locked(&guard);
+                        }
+                        let _ = Box::pin(self.reset_core_outbound(
+                            &from_leaf,
+                            true,
+                            Some(DESYNC_DEGRADATION_RESET_STALLED_MS),
+                        ))
+                        .await;
+                        #[cfg(feature = "switch-history")]
+                        if let Some(rec) = self.switch_history.get() {
+                            rec.record_desync_degradation_switch(
+                                now_unix.max(0) as u64,
+                                &group_tag,
+                                &from_leaf,
+                                &to_backup,
+                                old_level,
+                                new_level,
+                                true,
+                                primary.as_deref(),
+                                false,
+                            );
+                        }
+                        #[cfg(not(feature = "switch-history"))]
+                        let _ = (&primary, old_level, new_level);
+
+                        self.state.live.write().await.push_event(
+                            "warn",
+                            "priority_failover",
+                            &format!(
+                                "{sel_tag} ({group_tag}): {from_leaf} -> {to_backup} ({reason}, quarantine={quarantine_secs}s)"
+                            ),
+                        );
+                    } else if let Ok(mut guard) = priority_desync_states().lock()
+                        && let Some(st) = guard.get_mut(&group_tag)
+                    {
+                        st.on_backup = false;
+                    }
+                }
+                DesyncTickAction::SwitchBackupPeer {
+                    group_tag,
+                    put_selector,
+                    keep_override_target,
+                    from_backup,
+                    to_backup,
+                    primary,
+                    reason,
+                } => {
+                    let encoded = crate::store::url_encode_component(&put_selector);
+                    let payload = json!({ "name": to_backup }).to_string();
+                    let put_res = Box::pin(self.clash_request(
+                        "PUT",
+                        &format!("/proxies/{encoded}"),
+                        Some(&payload),
+                    ))
+                    .await;
+                    if put_res.is_ok() {
+                        if let Ok(mut guard) = priority_desync_states().lock()
+                            && let Some(st) = guard.get_mut(&group_tag)
+                        {
+                            // Preserve remaining quarantine timer and step during intra-quarantine rotation.
+                            if keep_override_target.is_none() {
+                                st.override_target = Some(to_backup.clone());
+                            }
+                            st.on_backup = true;
+                            refresh_has_active_desync_override_locked(&guard);
+                        }
+                        #[cfg(feature = "switch-history")]
+                        if let Some(rec) = self.switch_history.get() {
+                            rec.record_desync_degradation_switch(
+                                now_unix.max(0) as u64,
+                                &group_tag,
+                                &from_backup,
+                                &to_backup,
+                                2,
+                                2,
+                                true,
+                                primary.as_deref(),
+                                false,
+                            );
+                        }
+                        #[cfg(not(feature = "switch-history"))]
+                        let _ = &primary;
+
+                        self.state.live.write().await.push_event(
+                            "warn",
+                            "priority_failover",
+                            &format!(
+                                "{put_selector} ({group_tag}): {from_backup} -> {to_backup} ({reason})"
+                            ),
+                        );
+                    }
+                }
+                DesyncTickAction::RestorePriorityGroup {
+                    group_tag,
+                    sel_tag,
+                    restore_target,
+                    from_backup,
+                    old_level,
+                    new_level,
+                    primary,
+                } => {
+                    let encoded = crate::store::url_encode_component(&sel_tag);
+                    let payload = json!({ "name": restore_target }).to_string();
+                    let put_res = Box::pin(self.clash_request(
+                        "PUT",
+                        &format!("/proxies/{encoded}"),
+                        Some(&payload),
+                    ))
+                    .await;
+                    if put_res.is_ok() {
+                        if let Ok(mut guard) = priority_desync_states().lock()
+                            && let Some(st) = guard.get_mut(&group_tag)
+                        {
+                            clear_override_fields(st);
+                            st.last_recovered_unix = now_unix;
+                            st.consecutive_degraded.clear();
+                            st.consecutive_healthy.clear();
+                            refresh_has_active_desync_override_locked(&guard);
+                        }
+                        #[cfg(feature = "switch-history")]
+                        if let Some(rec) = self.switch_history.get() {
+                            rec.record_desync_degradation_switch(
+                                now_unix.max(0) as u64,
+                                &group_tag,
+                                &from_backup,
+                                &restore_target,
+                                old_level,
+                                new_level,
+                                false,
+                                primary.as_deref(),
+                                true,
+                            );
+                        }
+                        #[cfg(not(feature = "switch-history"))]
+                        let _ = (&primary, old_level, new_level);
+
+                        self.state.live.write().await.push_event(
+                            "info",
+                            "priority_failover",
+                            &format!(
+                                "{sel_tag} ({group_tag}): {from_backup} -> {restore_target} (higher_priority_eligible)"
+                            ),
+                        );
+                    } else if let Ok(mut guard) = priority_desync_states().lock()
+                        && let Some(st) = guard.get_mut(&group_tag)
+                    {
+                        st.on_backup = true;
+                    }
+                }
+            }
+        }
+
+        if allow_oneshot_confirm
+            && need_oneshot_confirm
+            && !switched_to_backup
+            && self
+                .desync_confirm_in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            if let Some(mgr) = self.self_weak.upgrade() {
+                tokio::spawn(async move {
+                    struct ConfirmGuard<'a>(&'a AtomicBool);
+                    impl Drop for ConfirmGuard<'_> {
+                        fn drop(&mut self) {
+                            self.0.store(false, Ordering::Release);
+                        }
+                    }
+                    let _guard = ConfirmGuard(&mgr.desync_confirm_in_flight);
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    if mgr.is_manually_stopped() || !mgr.state.live.read().await.core_running {
+                        return;
+                    }
+                    let _eval = mgr.desync_eval_lock.lock().await;
+                    Box::pin(mgr.tick_priority_desync_failover_live(None, false)).await;
+                });
+            } else {
+                self.desync_confirm_in_flight
+                    .store(false, Ordering::Release);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod core_mgr_tests {
     use super::*;
@@ -8919,6 +17332,7 @@ mod core_mgr_tests {
 
     #[tokio::test]
     async fn refresh_subscription_source_parses_single_node_local_file() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
         let dir = std::env::temp_dir().join(format!(
             "tachyon_sub_local_file_{}_{}",
             std::process::id(),
@@ -9000,6 +17414,7 @@ mod core_mgr_tests {
 
     #[tokio::test]
     async fn refresh_due_subscriptions_prunes_retired_attempts() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
         let dir = std::env::temp_dir().join(format!(
             "tachyon_subscription_retired_{}_{}",
             std::process::id(),
@@ -9140,6 +17555,7 @@ mod core_mgr_tests {
 
     #[tokio::test]
     async fn refresh_due_subscriptions_skips_source_refreshed_while_waiting_for_lock() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
         let dir = std::env::temp_dir().join(format!(
             "tachyon_sub_due_lock_{}_{}",
             std::process::id(),
@@ -9256,6 +17672,9 @@ mod core_mgr_tests {
         updated.sub_upload_bytes = 12;
         updated.sub_download_bytes = 34;
         updated.sub_last_error = "old error".into();
+        updated.sub_guard_status = "kept_lkg_empty".into();
+        updated.sub_guard_reason = "reason".into();
+        updated.sub_impacted_sections = vec!["Main".into()];
         updated.last_updated_unix = 123;
         assert!(subscription_request_unchanged(&original, &updated));
     }
@@ -9508,14 +17927,14 @@ mod core_mgr_tests {
         *mgr.proc.lock().await = Some((child, Instant::now()));
 
         // 1. UI idle (last_telemetry_access_ts == 0): must NOT poll `:9090`.
-        Box::pin(mgr.poll_telemetry_and_reconcile(5)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(5).await;
         assert_eq!(mock.conn_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(mock.dev_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(state.live.read().await.core_running);
 
         // 2. UI active: tick 5 establishes baseline without division by hardcoded 3.
         state.touch_telemetry_access();
-        Box::pin(mgr.poll_telemetry_and_reconcile(5)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(5).await;
         assert_eq!(mock.conn_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(mock.dev_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         {
@@ -9538,7 +17957,7 @@ mod core_mgr_tests {
             .store(12_000, std::sync::atomic::Ordering::SeqCst);
         mock.down_total
             .store(26_000, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(mgr.poll_telemetry_and_reconcile(6)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(6).await;
         assert_eq!(mock.conn_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
         {
             let live = state.live.read().await;
@@ -9561,7 +17980,7 @@ mod core_mgr_tests {
             crate::store::unix_now_u64().saturating_sub(30),
             std::sync::atomic::Ordering::Release,
         );
-        Box::pin(mgr.poll_telemetry_and_reconcile(10)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(10).await;
         assert_eq!(mock.conn_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(mock.dev_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         {
@@ -9597,7 +18016,7 @@ mod core_mgr_tests {
             .store(2_000, std::sync::atomic::Ordering::SeqCst);
         mock.down_total
             .store(4_000, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(mgr.poll_telemetry_and_reconcile(11)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(11).await;
         {
             let live = state.live.read().await;
             assert_eq!(live.core_pid, Some(pid2));
@@ -9610,7 +18029,7 @@ mod core_mgr_tests {
             let _ = old_child.kill().await;
             let _ = old_child.wait().await;
         }
-        Box::pin(mgr.poll_telemetry_and_reconcile(12)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(12).await;
         {
             let live = state.live.read().await;
             assert!(!live.core_running);
@@ -10072,6 +18491,7 @@ mod core_mgr_tests {
         }
 
         Box::pin(async move {
+            let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
             let dir = std::env::temp_dir().join(format!("tachyon_auto_rb_{}", std::process::id()));
             let hist_dir = dir.join("history");
             let _ = std::fs::remove_dir_all(&dir);
@@ -10188,12 +18608,52 @@ mod core_mgr_tests {
 
         assert_eq!(CoreManager::normalize_subscription_user_agent("auto"), "");
         assert_eq!(
+            CoreManager::normalize_subscription_user_agent("tachyon-core"),
+            CoreManager::SUBSCRIPTION_UA_COMPAT_SINGBOX
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("tachyon-core/2.0"),
+            CoreManager::SUBSCRIPTION_UA_COMPAT_SINGBOX
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("sing-box"),
+            CoreManager::SUBSCRIPTION_UA_COMPAT_SINGBOX
+        );
+        assert_eq!(
             CoreManager::normalize_subscription_user_agent("happ"),
             "Happ/4.6.2"
         );
         assert_eq!(
             CoreManager::normalize_subscription_user_agent("v2rayng"),
             "v2rayNG/2.3.15"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("v2raytun"),
+            "v2RayTun/5.18.0"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("incy"),
+            "Incy/1.4.0"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("nekobox"),
+            "NekoBox/1.3.9"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("karing"),
+            "Karing/1.2.0"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("husi"),
+            "Husi/1.0.0"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("v2RayTun/4.1.0"),
+            "v2RayTun/4.1.0"
+        );
+        assert_eq!(
+            CoreManager::normalize_subscription_user_agent("NekoBox/1.2.3"),
+            "NekoBox/1.2.3"
         );
         assert!(CoreManager::is_remote_or_wrapper_sub_entry(
             "happ://add/https://example.com/sub"
@@ -10513,6 +18973,93 @@ mod core_mgr_tests {
         );
         assert!(prepared["dns"]["servers"].as_array().unwrap().len() >= 3);
         assert!(prepared["experimental"]["clash_api"].is_object());
+    }
+
+    #[test]
+    fn test_quarantine_balancer_tag_resolves_parent_section_and_keeps_surviving_section_clean() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.sections.push(crate::store::RoutingSection {
+            id: "S_YT_copy".to_string(),
+            label: "YouTube".to_string(),
+            enabled: true,
+            ..Default::default()
+        });
+        let initial_cfg = json!({
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "vless", "tag": "bad-node" },
+                { "type": "vless", "tag": "good-node" },
+                { "type": "urltest", "tag": "bal-S_YT_copy-Bl_VPN", "outbounds": ["bad-node", "good-node"] },
+                { "type": "selector", "tag": "sel-S_YT_copy", "outbounds": ["bal-S_YT_copy-Bl_VPN", "good-node"] }
+            ],
+            "route": {
+                "rules": [
+                    { "domain": ["youtube.com"], "outbound": "sel-S_YT_copy" }
+                ],
+                "final": "direct"
+            }
+        });
+
+        let (prepared, errs) =
+            CoreManager::quarantine_with_checker(&store, initial_cfg, BTreeMap::new(), |cfg| {
+                let obs = cfg["outbounds"].as_array().unwrap();
+                for (i, ob) in obs.iter().enumerate() {
+                    if ob["tag"].as_str() == Some("bad-node") {
+                        return Err(format!(
+                            "outbounds[{i}].transport.session_length: must be above 0"
+                        ));
+                    }
+                }
+                Ok(())
+            });
+
+        assert!(
+            errs.is_empty(),
+            "surviving section with valid sibling node must not emit bogus quarantine error: {errs:?}"
+        );
+        let obs = prepared["outbounds"].as_array().unwrap();
+        assert!(!obs.iter().any(|o| o["tag"] == "bad-node"));
+        assert!(obs.iter().any(|o| o["tag"] == "bal-S_YT_copy-Bl_VPN"));
+        assert!(obs.iter().any(|o| o["tag"] == "sel-S_YT_copy"));
+
+        // When the section has no surviving nodes, attribution must use the real section ID & current label.
+        let single_cfg = json!({
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "vless", "tag": "only-bad" },
+                { "type": "urltest", "tag": "bal-S_YT_copy-Bl_VPN", "outbounds": ["only-bad"] }
+            ],
+            "route": {
+                "rules": [{ "domain": ["youtube.com"], "outbound": "bal-S_YT_copy-Bl_VPN" }],
+                "final": "direct"
+            }
+        });
+        let (_, errs_dead) = CoreManager::quarantine_with_checker(
+            &store,
+            single_cfg,
+            BTreeMap::new(),
+            |cfg| {
+                let obs = cfg["outbounds"].as_array().unwrap();
+                for (i, ob) in obs.iter().enumerate() {
+                    if ob["tag"].as_str() == Some("only-bad") {
+                        return Err(format!(
+                            "initialize outbound[{i}] vless[only-bad]: unknown packet encoding: none"
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        );
+        assert!(
+            errs_dead.contains_key("S_YT_copy"),
+            "must attribute to section id S_YT_copy, not S_YT_copy-Bl_VPN: {errs_dead:?}"
+        );
+        assert!(
+            errs_dead["S_YT_copy"].contains("Секция 'YouTube'")
+                && !errs_dead["S_YT_copy"].contains("S_YT_copy-Bl_VPN"),
+            "must display renamed section label cleanly: {:?}",
+            errs_dead["S_YT_copy"]
+        );
     }
 
     #[test]
@@ -11191,6 +19738,7 @@ mod core_mgr_tests {
 
     #[tokio::test]
     async fn test_clash_request_raw_and_restore_saved_selectors_skip_unready_or_unchanged() {
+        let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
         let mock = Arc::new(MockClashState::default());
         let (port, srv_handle) = spawn_test_mock_clash_server(Arc::clone(&mock)).await;
 
@@ -11305,6 +19853,33 @@ mod core_mgr_tests {
             CoreManager::compute_net_stack_fingerprint(&d1, false, false),
             CoreManager::compute_net_stack_fingerprint(&d2, false, false),
         );
+        #[cfg(feature = "server-inbounds")]
+        {
+            let mut d3 = d1.clone();
+            d3.servers.push(crate::store::InboundServer {
+                id: "srv_fp".to_string(),
+                enabled: true,
+                protocol: "http".to_string(),
+                listen_port: 8443,
+                open_firewall_port: true,
+                ..Default::default()
+            });
+            let fp_before = CoreManager::compute_net_stack_fingerprint(&d3, false, false);
+            assert_ne!(
+                fp_before,
+                CoreManager::compute_net_stack_fingerprint(&d1, false, false)
+            );
+            d3.servers[0].listen_port = 9443;
+            assert_ne!(
+                fp_before,
+                CoreManager::compute_net_stack_fingerprint(&d3, false, false)
+            );
+            d3.servers[0].open_firewall_port = false;
+            assert_ne!(
+                CoreManager::compute_net_stack_fingerprint(&d1, false, false),
+                CoreManager::compute_net_stack_fingerprint(&d3, false, false)
+            );
+        }
 
         let child = spawn_dummy_long_process();
         *mgr.proc.lock().await = Some((child, Instant::now()));
@@ -11984,6 +20559,40 @@ mod core_mgr_tests {
     }
 
     #[test]
+    fn route_check_read_timeout_accounts_for_active_probe() {
+        let path = "/tachyon/route-check";
+        let timeout = |body| clash_request_read_timeout("POST", path, Some(body));
+        assert_eq!(
+            timeout(r#"{"probe":true,"timeout":3500}"#),
+            Duration::from_millis(5500)
+        );
+        assert_eq!(timeout(r#"{"probe":true}"#), Duration::from_millis(7000));
+        assert_eq!(
+            timeout(r#"{"target":"example.com"}"#),
+            Duration::from_millis(7000)
+        );
+        assert_eq!(
+            timeout(r#"{"probe":true,"timeout":18446744073709551615}"#),
+            Duration::from_millis(17_000)
+        );
+        assert_eq!(
+            clash_request_read_timeout(
+                "POST",
+                "/tachyon/route-check/",
+                Some(r#"{"probe":true,"timeout":3500}"#)
+            ),
+            Duration::from_millis(5500)
+        );
+        for body in [
+            r#"{"probe":false,"timeout":3500}"#,
+            r#"{"network":"udp","timeout":3500}"#,
+            "invalid",
+        ] {
+            assert_eq!(timeout(body), Duration::from_secs(2));
+        }
+    }
+
+    #[test]
     fn test_clash_request_read_timeout_address_check() {
         assert_eq!(
             clash_request_read_timeout("GET", "/tachyon/health", None),
@@ -12037,6 +20646,53 @@ mod core_mgr_tests {
         assert_eq!(
             CoreManager::resolve_subscription_hwid_args(&disabled_src),
             (false, None)
+        );
+    }
+
+    #[test]
+    fn test_resolve_subscription_user_agent_reuses_preferred_in_auto_mode() {
+        let explicit_src = crate::store::OutboundSource {
+            auto_user_agent: false,
+            user_agent: "CustomAgent/1.0".to_string(),
+            sub_preferred_user_agent: "Happ/4.6.2".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_user_agent(&explicit_src).as_deref(),
+            Some("CustomAgent/1.0")
+        );
+
+        let auto_with_preferred = crate::store::OutboundSource {
+            auto_user_agent: true,
+            user_agent: "IgnoredManual/1.0".to_string(),
+            sub_preferred_user_agent: "Happ/4.6.2".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_user_agent(&auto_with_preferred).as_deref(),
+            Some("Happ/4.6.2")
+        );
+
+        let auto_fresh = crate::store::OutboundSource {
+            auto_user_agent: true,
+            user_agent: String::new(),
+            sub_preferred_user_agent: String::new(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_user_agent(&auto_fresh),
+            None
+        );
+
+        let explicit_compat = crate::store::OutboundSource {
+            auto_user_agent: false,
+            user_agent: "tachyon-core/2.0".to_string(),
+            sub_preferred_user_agent: "Happ/4.6.2".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_user_agent(&explicit_compat).as_deref(),
+            Some(CoreManager::SUBSCRIPTION_UA_COMPAT_SINGBOX)
         );
     }
 
@@ -12128,5 +20784,3875 @@ mod core_mgr_tests {
             "one invalid node skipped".to_string(),
         );
         assert!(CoreManager::ensure_no_safe_minimal_downgrade(&partial, true).is_ok());
+    }
+
+    #[test]
+    fn test_append_deduped_subscription_nodes_keeps_standalone_after_hidden_urltest_members() {
+        let make_hy2 = |tag: &str, raw_uri: &str| ParsedProxyNode {
+            tag: tag.to_string(),
+            protocol: "hysteria2".to_string(),
+            server: "edge.example.org".to_string(),
+            server_port: 8443,
+            country: "DE".to_string(),
+            raw_uri: raw_uri.to_string(),
+            outbound_json: json!({
+                "type": "hysteria2",
+                "tag": tag,
+                "server": "edge.example.org",
+                "server_port": 8443,
+                "password": "secret-hy2-password",
+                "tls": { "enabled": true, "server_name": "edge.example.org" }
+            }),
+        };
+        let make_vless = |tag: &str, raw_uri: &str| ParsedProxyNode {
+            tag: tag.to_string(),
+            protocol: "vless".to_string(),
+            server: "edge.example.org".to_string(),
+            server_port: 443,
+            country: "DE".to_string(),
+            raw_uri: raw_uri.to_string(),
+            outbound_json: json!({
+                "type": "vless",
+                "tag": tag,
+                "server": "edge.example.org",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "edge.example.org" },
+                "transport": { "type": "xhttp", "path": "/x" }
+            }),
+        };
+        let make_batch = || {
+            vec![
+                ParsedProxyNode {
+                    tag: "Автовыбор".to_string(),
+                    protocol: "urltest".to_string(),
+                    server: String::new(),
+                    server_port: 0,
+                    country: String::new(),
+                    raw_uri: "json:urltest|Автовыбор".to_string(),
+                    outbound_json: json!({
+                        "type": "urltest",
+                        "tag": "Автовыбор",
+                        "outbounds": ["bal-1-hysteria", "bal-1-vless"]
+                    }),
+                },
+                make_hy2("bal-1-hysteria", "json:hidden|"),
+                make_vless("bal-1-vless", "json:hidden|"),
+                make_hy2("DE Hysteria2", "json:standalone"),
+                make_vless("DE VLESS", "json:standalone"),
+                // Exact duplicate standalone profile must still be deduplicated.
+                make_vless("DE VLESS Duplicate", "json:standalone"),
+            ]
+        };
+
+        // Run twice to verify repeat refresh produces identical surviving nodes.
+        for _ in 0..2 {
+            let mut out = Vec::new();
+            let mut seen_node_keys = HashSet::new();
+            let mut seen_hidden_keys = HashSet::new();
+            let mut taken_tags = HashSet::new();
+            CoreManager::append_deduped_subscription_nodes(
+                make_batch(),
+                &mut out,
+                &mut seen_node_keys,
+                &mut seen_hidden_keys,
+                &mut taken_tags,
+            );
+            let tags: Vec<&str> = out.iter().map(|n| n.tag.as_str()).collect();
+            assert_eq!(
+                tags,
+                vec![
+                    "Автовыбор",
+                    "bal-1-hysteria",
+                    "bal-1-vless",
+                    "DE Hysteria2",
+                    "DE VLESS"
+                ],
+                "hidden urltest members must not evict standalone profiles, while exact standalone duplicates still dedup"
+            );
+        }
+    }
+
+    #[test]
+    fn test_build_warp_outbound_source_persists_dual_stack_and_awg_obfuscation() {
+        let prov = WarpProvisioned {
+            payload: json!({"ok": true}),
+            access_token: "tok-123".to_string(),
+            endpoint: "162.159.192.1:2408".to_string(),
+            server: "162.159.192.1".to_string(),
+            server_port: 2408,
+            private_key: "PRIVKEY==".to_string(),
+            peer_public_key: "PUBKEY==".to_string(),
+            dev_id: "dev-warp-1".to_string(),
+            ipv4: "172.16.0.2/32".to_string(),
+            ipv6: "2606:4700:110:8a36::1/128".to_string(),
+            reserved_csv: "12,34,56".to_string(),
+        };
+        let src = CoreManager::build_warp_outbound_source(&prov, 1_796_400_000);
+        assert_eq!(src.source_type, "warp");
+        assert_eq!(
+            src.wg_local_address,
+            "172.16.0.2/32, 2606:4700:110:8a36::1/128"
+        );
+        assert_eq!(src.warp_ipv4, "172.16.0.2/32");
+        assert_eq!(src.warp_ipv6, "2606:4700:110:8a36::1/128");
+        assert_eq!(src.warp_reserved, "12,34,56");
+        assert_eq!(src.wg_reserved, "12,34,56");
+        assert_eq!(src.awg_jc, 4);
+        assert_eq!(src.awg_jmin, 40);
+        assert_eq!(src.awg_jmax, 70);
+        assert_eq!(src.awg_s1, 0);
+        assert_eq!(src.awg_s2, 0);
+        assert_eq!(src.awg_h1, "1");
+        assert_eq!(src.awg_h2, "2");
+        assert_eq!(src.awg_h3, "3");
+        assert_eq!(src.awg_h4, "4");
+    }
+
+    #[test]
+    fn test_subscription_expiry_metadata_renewal_date_change_omitted_and_error() {
+        let mut src = crate::store::OutboundSource {
+            id: "sub_alisa".to_string(),
+            source_type: "subscription".to_string(),
+            subscription_update_interval: "6h".to_string(),
+            sub_title: "Old Title".to_string(),
+            sub_announce: "Old Announce".to_string(),
+            sub_upload_bytes: 100,
+            sub_download_bytes: 200,
+            sub_total_bytes: 1_000,
+            sub_expire_unix: 1_796_388_179,
+            ..Default::default()
+        };
+
+        // 1. Renewal: larger expire timestamp and updated quota must overwrite stale values.
+        let renewed = crate::store::OutboundSource {
+            sub_title: "Renewed Title".to_string(),
+            sub_announce: "Active".to_string(),
+            sub_upload_bytes: 150,
+            sub_download_bytes: 500,
+            sub_total_bytes: 2_000,
+            sub_expire_unix: 1_827_924_179,
+            subscription_update_interval: "1h".to_string(),
+            ..Default::default()
+        };
+        apply_refreshed_sub_metadata(&mut src, &renewed, true);
+        assert_eq!(src.sub_expire_unix, 1_827_924_179);
+        assert_eq!(src.sub_upload_bytes, 150);
+        assert_eq!(src.sub_download_bytes, 500);
+        assert_eq!(src.sub_total_bytes, 2_000);
+        assert_eq!(src.sub_title, "Renewed Title");
+        assert_eq!(src.sub_announce, "Active");
+        assert_eq!(
+            src.subscription_update_interval, "6h",
+            "user-defined interval must be preserved"
+        );
+
+        // 2. Date change to a different (earlier) expire date must also overwrite.
+        let changed = crate::store::OutboundSource {
+            sub_title: "Changed Plan".to_string(),
+            sub_upload_bytes: 0,
+            sub_download_bytes: 50,
+            sub_total_bytes: 500,
+            sub_expire_unix: 1_810_000_000,
+            ..Default::default()
+        };
+        apply_refreshed_sub_metadata(&mut src, &changed, true);
+        assert_eq!(src.sub_expire_unix, 1_810_000_000);
+        assert_eq!(src.sub_upload_bytes, 0);
+        assert_eq!(src.sub_download_bytes, 50);
+        assert_eq!(src.sub_total_bytes, 500);
+
+        // 3. Failed refresh must NOT wipe existing valid metadata.
+        let empty_meta = crate::store::OutboundSource::default();
+        apply_refreshed_sub_metadata(&mut src, &empty_meta, false);
+        assert_eq!(src.sub_expire_unix, 1_810_000_000);
+        assert_eq!(src.sub_total_bytes, 500);
+        assert_eq!(src.sub_title, "Changed Plan");
+
+        // 4. Successful HTTP 200 without subscription-userinfo must reset expire & quota to 0.
+        apply_refreshed_sub_metadata(&mut src, &empty_meta, true);
+        assert_eq!(src.sub_expire_unix, 0);
+        assert_eq!(src.sub_upload_bytes, 0);
+        assert_eq!(src.sub_download_bytes, 0);
+        assert_eq!(src.sub_total_bytes, 0);
+    }
+
+    #[test]
+    fn read_inbound_port_from_config_supports_yaml_listeners() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-core-mgr-yaml-port-{}-{}",
+            std::process::id(),
+            crate::store::unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml_path = dir.join("tachyon.yaml");
+        std::fs::write(
+            &yaml_path,
+            "schema: tachyon/v1\nlisteners:\n  - id: service-mixed-in\n    type: mixed\n    listen: 127.0.0.1:4534\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_inbound_port_from_config(&yaml_path.to_string_lossy(), "service-mixed-in"),
+            Some(4534)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[inline(never)]
+    fn preview_wizard_input_boxed<'a>(
+        mgr: &'a CoreManager,
+        raw_input: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(mgr.preview_wizard_input(raw_input))
+    }
+
+    #[inline(never)]
+    fn refresh_subscription_source_with_stats_boxed<'a>(
+        mgr: &'a CoreManager,
+        source_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = anyhow::Result<SubscriptionRefreshStats>> + Send + 'a>,
+    > {
+        Box::pin(mgr.refresh_subscription_source_with_stats(source_id))
+    }
+
+    #[tokio::test]
+    async fn test_mixed_subscription_preview_and_refresh_stats() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-mixed-sub-stats-{}-{}",
+            std::process::id(),
+            crate::store::unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mixed_uri_and_ini = concat!(
+            "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#VLESS-1\n",
+            "hysteria2://pass123@198.51.100.11:443?sni=hy2.example.com#HY2-1\n",
+            "awg://PRIV1@198.51.100.12:51820?publickey=PUB1&address=10.0.0.2/32&jc=4&jmin=40&jmax=70#AWG-URI\n",
+            "not_a_valid_proxy_uri_line\n",
+            "vless://22222222-2222-2222-2222-222222222222@127.0.0.1:443#Remaining:10GB\n",
+            "[Interface]\n",
+            "PrivateKey = PRIV_INI\n",
+            "Address = 10.0.0.3/32\n",
+            "Jc = 5\n",
+            "[Peer]\n",
+            "PublicKey = PUB_INI\n",
+            "Endpoint = 198.51.100.13:51820\n"
+        );
+
+        let sub_file = dir.join("mixed_sub.txt");
+        std::fs::write(&sub_file, mixed_uri_and_ini).unwrap();
+
+        let state_path = dir.join("store.json");
+        let state = AppState::load_or_create(&state_path).unwrap();
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path =
+                dir.join("core-config.json").to_string_lossy().into_owned();
+            d.settings.core_bin_path = dir
+                .join("missing-tachyon-core")
+                .to_string_lossy()
+                .into_owned();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_mixed".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![sub_file.to_string_lossy().into_owned()],
+                ..Default::default()
+            });
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+
+        // 1. preview_wizard_input on mixed URI + AWG INI + invalid line + loopback stub
+        let preview = preview_wizard_input_boxed(&core, mixed_uri_and_ini).await;
+        assert_eq!(preview["ok"], true);
+        assert_eq!(preview["accepted"], 4, "preview: {preview}");
+        assert_eq!(preview["skipped"], 2, "preview: {preview}");
+
+        // 2. double-Base64 mixed VLESS + HY2 + WG
+        let plain_mixed = concat!(
+            "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#VLESS-B64\n",
+            "hysteria2://pass123@198.51.100.11:443?sni=hy2.example.com#HY2-B64\n",
+            "wg://PRIVW@198.51.100.14:51820?publickey=PUBW&address=10.0.0.4/32#WG-B64\n"
+        );
+        let b64_once = base64_encode_std(plain_mixed.as_bytes());
+        let b64_twice = base64_encode_std(b64_once.as_bytes());
+        let preview_b64 = preview_wizard_input_boxed(&core, &b64_twice).await;
+        assert_eq!(preview_b64["ok"], true);
+        assert_eq!(preview_b64["accepted"], 3, "double-b64: {preview_b64}");
+        assert_eq!(preview_b64["skipped"], 0, "double-b64: {preview_b64}");
+
+        // 3. Clash YAML mixed
+        let clash_yaml = concat!(
+            "proxies:\n",
+            "  - name: Clash-VLESS\n",
+            "    type: vless\n",
+            "    server: 198.51.100.20\n",
+            "    port: 443\n",
+            "    uuid: 11111111-1111-1111-1111-111111111111\n",
+            "  - name: Clash-HY2\n",
+            "    type: hysteria2\n",
+            "    server: 198.51.100.21\n",
+            "    port: 443\n",
+            "    password: pw\n",
+            "  - name: Clash-WG\n",
+            "    type: wireguard\n",
+            "    server: 198.51.100.22\n",
+            "    port: 51820\n",
+            "    ip: 10.0.0.5\n",
+            "    private-key: PRIVC\n",
+            "    public-key: PUBC\n"
+        );
+        let preview_clash = preview_wizard_input_boxed(&core, clash_yaml).await;
+        assert_eq!(preview_clash["ok"], true);
+        assert_eq!(preview_clash["accepted"], 3, "clash: {preview_clash}");
+
+        // 4. sing-box JSON mixed outbounds + endpoints
+        let sb_json = serde_json::json!({
+            "outbounds": [
+                { "type": "vless", "tag": "SB-VLESS", "server": "198.51.100.30", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111" },
+                { "type": "hysteria2", "tag": "SB-HY2", "server": "198.51.100.31", "server_port": 443, "password": "pw" }
+            ],
+            "endpoints": [
+                {
+                    "type": "wireguard",
+                    "tag": "SB-AWG",
+                    "address": ["10.0.0.6/32"],
+                    "private_key": "PRIVSB",
+                    "peers": [{ "address": "198.51.100.32", "port": 51820, "public_key": "PUBSB", "allowed_ips": ["0.0.0.0/0"] }]
+                }
+            ]
+        }).to_string();
+        let preview_sb = preview_wizard_input_boxed(&core, &sb_json).await;
+        assert_eq!(preview_sb["ok"], true);
+        assert_eq!(preview_sb["accepted"], 3, "sing-box: {preview_sb}");
+
+        // 5. refresh_subscription_source_with_stats on local mixed file
+        let stats = refresh_subscription_source_with_stats_boxed(&core, "sub_mixed")
+            .await
+            .unwrap();
+        assert_eq!(stats.updated_sources, 1);
+        assert_eq!(stats.accepted, 4);
+        assert_eq!(stats.skipped, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_subscription_payload_detailed_counts_malformed_lines() {
+        let payload = concat!(
+            "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443?encryption=none#DE1\n",
+            "vless://22222222-2222-2222-2222-222222222222@203.0.113.11:443?encryption=none#NL2\n",
+            "not_a_proxy_line\n",
+            "vmess://not_valid_base64!!!\n",
+        );
+        let (nodes, stubs, malformed) = CoreManager::parse_subscription_payload_detailed(payload);
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(stubs, 0);
+        assert_eq!(malformed, 2);
+    }
+
+    #[test]
+    fn test_subscription_shrink_guard_preserves_lkg_and_allows_clean_shrink() {
+        let mk_node = |idx: usize| ParsedProxyNode {
+            tag: format!("DE-{idx}"),
+            protocol: "vless".to_string(),
+            server: format!("203.0.113.{}", 10 + idx),
+            server_port: 443,
+            country: "DE".to_string(),
+            raw_uri: format!(
+                "vless://11111111-1111-1111-1111-111111111111@203.0.113.{}:443?encryption=none#DE-{idx}",
+                10 + idx
+            ),
+            outbound_json: json!({
+                "type": "vless",
+                "tag": format!("DE-{idx}"),
+                "server": format!("203.0.113.{}", 10 + idx),
+                "server_port": 443,
+                "uuid": "11111111-1111-1111-1111-111111111111",
+            }),
+        };
+
+        let cached_six: Vec<ParsedProxyNode> = (1..=6).map(mk_node).collect();
+        let mut store = crate::store::RouterStoreData::default();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "sub_guard".to_string(),
+            enabled: true,
+            name: "MainSub".to_string(),
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.invalid/sub".to_string()],
+            sub_title: "LKG Title".to_string(),
+            sub_expire_unix: 1_900_000_000,
+            sub_total_bytes: 100_000,
+            cached_nodes: cached_six,
+            last_updated_unix: 1000,
+            ..Default::default()
+        });
+        store.sections[0].enabled = true;
+        store.sections[0].outbound_source_refs = vec!["sub_guard".to_string()];
+
+        let snap = build_subscription_refresh_snapshot(&store, "sub_guard");
+        let base_src = Box::new(snap.sources[0].as_ref().clone());
+
+        // 1. Empty return with existing LKG keeps all 6 nodes, LKG metadata, and guard diagnostics
+        let mut cand_empty = store.clone();
+        assert!(!sub_results_need_persist(
+            &cand_empty,
+            &snap,
+            &[SubFetchResult {
+                id: "sub_guard".to_string(),
+                nodes: Vec::new(),
+                skipped_count: 0,
+                parse_issues: 0,
+                failed_entries: 1,
+                last_fetch_err: Some("HTTP 502".to_string()),
+                updated_src: base_src.clone(),
+            }]
+        ));
+        let out_empty = apply_fetched_sub_results(
+            &mut cand_empty,
+            &snap,
+            &[SubFetchResult {
+                id: "sub_guard".to_string(),
+                nodes: Vec::new(),
+                skipped_count: 0,
+                parse_issues: 0,
+                failed_entries: 1,
+                last_fetch_err: Some("HTTP 502".to_string()),
+                updated_src: base_src.clone(),
+            }],
+            2000,
+        );
+        assert_eq!(out_empty.updated_sources, 0);
+        assert!(!out_empty.persist_needed);
+        let s_empty = cand_empty
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_guard")
+            .unwrap();
+        assert_eq!(s_empty.cached_nodes.len(), 6);
+        assert_eq!(s_empty.sub_expire_unix, 1_900_000_000);
+        assert_eq!(s_empty.sub_title, "LKG Title");
+        assert_eq!(s_empty.sub_guard_status, "kept_lkg_empty");
+        #[cfg(feature = "monitoring-full")]
+        assert!(!s_empty.sub_impacted_sections.is_empty());
+        #[cfg(not(feature = "monitoring-full"))]
+        assert!(s_empty.sub_impacted_sections.is_empty());
+
+        // 2. Severe partial/corrupt shrink (6 -> 2 with parse issues) keeps LKG 6 nodes AND LKG metadata (#693 parity)
+        let mut partial_meta_src = base_src.clone();
+        partial_meta_src.sub_expire_unix = 0;
+        partial_meta_src.sub_total_bytes = 0;
+        partial_meta_src.sub_title = "Error Page".to_string();
+        let mut cand_corrupt = store.clone();
+        let corrupt_res = [SubFetchResult {
+            id: "sub_guard".to_string(),
+            nodes: vec![mk_node(1), mk_node(2)],
+            skipped_count: 0,
+            parse_issues: 3,
+            failed_entries: 0,
+            last_fetch_err: None,
+            updated_src: partial_meta_src,
+        }];
+        assert!(!sub_results_need_persist(
+            &cand_corrupt,
+            &snap,
+            &corrupt_res
+        ));
+        let out_corrupt = apply_fetched_sub_results(&mut cand_corrupt, &snap, &corrupt_res, 2100);
+        assert_eq!(out_corrupt.updated_sources, 0);
+        assert!(!out_corrupt.persist_needed);
+        let s_corrupt = cand_corrupt
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_guard")
+            .unwrap();
+        assert_eq!(s_corrupt.cached_nodes.len(), 6);
+        assert_eq!(s_corrupt.sub_expire_unix, 1_900_000_000);
+        assert_eq!(s_corrupt.sub_total_bytes, 100_000);
+        assert_eq!(s_corrupt.sub_title, "LKG Title");
+        assert_eq!(s_corrupt.sub_guard_status, "kept_lkg_partial_shrink");
+        assert!(
+            s_corrupt
+                .sub_guard_reason
+                .contains("Kept 6 cached LKG nodes")
+        );
+        #[cfg(feature = "monitoring-full")]
+        assert!(!s_corrupt.sub_impacted_sections.is_empty());
+
+        // 3. Clean provider shrink (6 -> 3 with 0 issues) updates cleanly & clears guard fields
+        cand_corrupt.outbound_sources.iter_mut().for_each(|s| {
+            if s.id == "sub_guard" {
+                s.sub_guard_status = "kept_lkg_partial_shrink".to_string();
+                s.sub_guard_reason = "old".to_string();
+                s.sub_impacted_sections = vec![store.sections[0].id.clone()];
+            }
+        });
+        let clean_res = [SubFetchResult {
+            id: "sub_guard".to_string(),
+            nodes: vec![mk_node(1), mk_node(2), mk_node(3)],
+            skipped_count: 0,
+            parse_issues: 0,
+            failed_entries: 0,
+            last_fetch_err: None,
+            updated_src: base_src,
+        }];
+        assert!(sub_results_need_persist(&cand_corrupt, &snap, &clean_res));
+        let out_clean = apply_fetched_sub_results(&mut cand_corrupt, &snap, &clean_res, 2200);
+        assert_eq!(out_clean.updated_sources, 1);
+        assert!(out_clean.persist_needed);
+        assert!(out_clean.core_reload_needed);
+        let s_clean = cand_corrupt
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_guard")
+            .unwrap();
+        assert_eq!(s_clean.cached_nodes.len(), 3);
+        assert!(s_clean.sub_guard_status.is_empty());
+        assert!(s_clean.sub_guard_reason.is_empty());
+        assert!(s_clean.sub_impacted_sections.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_subscription_refresh_preserves_concurrent_save_repeated() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+        for round in 0..10usize {
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_sub_conc_{}_{}_{}",
+                std::process::id(),
+                round,
+                crate::crypto_gen::generate_hex(3)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let sub_file = dir.join("sub.txt");
+            std::fs::write(
+                &sub_file,
+                format!(
+                    "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443?encryption=none#R{round}-A\n\
+                     vless://22222222-2222-2222-2222-222222222222@203.0.113.21:443?encryption=none#R{round}-B\n"
+                ),
+            )
+            .expect("write local sub");
+
+            let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.core_config_path =
+                    dir.join("tachyon-core.json").to_string_lossy().to_string();
+                d.settings.core_bin_path = dir
+                    .join("missing-tachyon-core")
+                    .to_string_lossy()
+                    .to_string();
+                d.outbound_sources.push(crate::store::OutboundSource {
+                    id: "sub_conc".to_string(),
+                    enabled: true,
+                    name: "ConcSub".to_string(),
+                    source_type: "subscription".to_string(),
+                    subscription_urls: vec![sub_file.to_string_lossy().to_string()],
+                    ..Default::default()
+                });
+                d.sections[0].enabled = true;
+                d.sections[0].outbound_source_refs = vec!["sub_conc".to_string()];
+                d.sections[0].active_selected_tag = format!("R{round}-A");
+            }
+            let base = { state.data.read().await.clone() };
+            transaction::commit_transaction(&state, base)
+                .await
+                .expect("seed store");
+
+            let mgr = Arc::new(CoreManager::new(Arc::clone(&state)));
+            mgr.set_manual_stop(true);
+            let mgr_task = Arc::clone(&mgr);
+            let state_task = Arc::clone(&state);
+
+            let refresh_fut =
+                tokio::spawn(async move { mgr_task.refresh_subscription_source("sub_conc").await });
+            let edit_fut = tokio::spawn(async move {
+                let mut cand = state_task.data.read().await.clone();
+                cand.sections[0].label = format!("EditedLabel-{round}");
+                transaction::commit_transaction(&state_task, cand).await
+            });
+
+            let (r_res, e_res) = tokio::join!(refresh_fut, edit_fut);
+            let updated = r_res.expect("refresh join").expect("refresh ok");
+            e_res.expect("edit join").expect("edit ok");
+
+            let final_d = state.data.read().await;
+            assert_eq!(
+                final_d.sections[0].label,
+                format!("EditedLabel-{round}"),
+                "concurrent edit lost on round {round}"
+            );
+            assert_eq!(
+                final_d.sections[0].active_selected_tag,
+                format!("R{round}-A"),
+                "active node selection lost on round {round}"
+            );
+            let src = final_d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == "sub_conc")
+                .expect("sub present");
+            assert_eq!(
+                src.cached_nodes.len(),
+                2,
+                "subscription nodes missing on round {round} (updated={updated})"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_subscription_refresh_noop_and_corrupt_preserve_lkg_without_store_write() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sub_lkg_fast_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let sub_file = dir.join("sub.txt");
+        let valid_body = concat!(
+            "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443?encryption=none#Node-1\n",
+            "vless://22222222-2222-2222-2222-222222222222@203.0.113.21:443?encryption=none#Node-2\n",
+            "vless://33333333-3333-3333-3333-333333333333@203.0.113.22:443?encryption=none#Node-3\n",
+            "vless://44444444-4444-4444-4444-444444444444@203.0.113.23:443?encryption=none#Node-4\n",
+        );
+        std::fs::write(&sub_file, valid_body).expect("write valid sub");
+
+        let store_path = dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path =
+                dir.join("tachyon-core.json").to_string_lossy().to_string();
+            d.settings.core_bin_path = dir
+                .join("missing-tachyon-core")
+                .to_string_lossy()
+                .to_string();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_lkg".to_string(),
+                enabled: true,
+                name: "LkgSub".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![sub_file.to_string_lossy().to_string()],
+                ..Default::default()
+            });
+            d.sections[0].enabled = true;
+            d.sections[0].outbound_source_refs = vec!["sub_lkg".to_string()];
+            d.sections[0].active_selected_tag = "Node-2".to_string();
+        }
+        let base = { state.data.read().await.clone() };
+        transaction::commit_transaction(&state, base)
+            .await
+            .expect("seed");
+
+        let mgr = Arc::new(CoreManager::new(Arc::clone(&state)));
+        mgr.set_manual_stop(true);
+        assert_eq!(mgr.refresh_subscription_source("sub_lkg").await.unwrap(), 1);
+        let seeded_bytes = std::fs::read(&store_path).expect("read seeded store");
+
+        // No-op refresh with unchanged nodes must succeed without touching store.json on disk.
+        assert_eq!(mgr.refresh_subscription_source("sub_lkg").await.unwrap(), 1);
+        assert_eq!(std::fs::read(&store_path).unwrap(), seeded_bytes);
+
+        // Corrupt shrink (4 -> 1 + 3 malformed lines) must keep all 4 LKG nodes & active selection without disk write.
+        std::fs::write(
+            &sub_file,
+            concat!(
+                "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443?encryption=none#Node-1\n",
+                "bad-line-1\n",
+                "bad-line-2\n",
+                "bad-line-3\n",
+            ),
+        )
+        .expect("write corrupt sub");
+        assert_eq!(mgr.refresh_subscription_source("sub_lkg").await.unwrap(), 0);
+        assert_eq!(std::fs::read(&store_path).unwrap(), seeded_bytes);
+        {
+            let d = state.data.read().await;
+            let src = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == "sub_lkg")
+                .unwrap();
+            assert_eq!(src.cached_nodes.len(), 4);
+            assert_eq!(src.sub_guard_status, "kept_lkg_partial_shrink");
+            assert_eq!(d.sections[0].active_selected_tag, "Node-2");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn base64_encode_std(bytes: &[u8]) -> String {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn test_nodes_materially_equal_handles_reorder_and_telemetry_rename() {
+        let (nodes_a, _) = CoreManager::parse_subscription_payload_with_stats(concat!(
+            "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#DE-Node\n",
+            "hysteria2://pw@198.51.100.11:443?sni=hy2.example.com#FI-HY2\n",
+            "awg://PRIV@198.51.100.12:51820?publickey=PUB&address=10.0.0.2/32&jc=4#AWG-Main\n"
+        ));
+        let mut nodes_b = nodes_a.clone();
+        nodes_b.reverse();
+        assert!(nodes_materially_equal(&nodes_a, &nodes_b));
+    }
+
+    #[test]
+    fn test_priority_desync_degradation_stall_and_hysteresis() {
+        let tiers = vec![
+            vec!["primary-desync".to_string()],
+            vec!["backup-vless".to_string()],
+        ];
+        let mut urltest_healthy = HashMap::new();
+        urltest_healthy.insert("primary-desync".to_string(), true);
+        urltest_healthy.insert("backup-vless".to_string(), true);
+
+        let mut st = PriorityDesyncFailoverState::default();
+
+        // Single brief stall glitch -> must NOT switch (hysteresis = 2)
+        let mut tel_glitch = HashMap::new();
+        tel_glitch.insert(
+            "primary-desync".to_string(),
+            NodeDesyncTelemetry {
+                stall_count: 1,
+                truncated_responses: 0,
+                avg_throughput_bps: Some(100_000),
+                handshake_ok: true,
+            },
+        );
+        assert!(
+            evaluate_priority_with_desync_degradation(
+                true,
+                &tiers,
+                "primary-desync",
+                None,
+                &urltest_healthy,
+                &tel_glitch,
+                &mut st,
+            )
+            .is_none()
+        );
+
+        // Recovery on next tick resets glitch streak -> still no switch
+        let tel_ok = HashMap::new();
+        assert!(
+            evaluate_priority_with_desync_degradation(
+                true,
+                &tiers,
+                "primary-desync",
+                None,
+                &urltest_healthy,
+                &tel_ok,
+                &mut st,
+            )
+            .is_none()
+        );
+
+        // Two consecutive ticks with stall -> confirmed degradation -> switch to backup
+        assert!(
+            evaluate_priority_with_desync_degradation(
+                true,
+                &tiers,
+                "primary-desync",
+                None,
+                &urltest_healthy,
+                &tel_glitch,
+                &mut st,
+            )
+            .is_none()
+        );
+        let dec = evaluate_priority_with_desync_degradation(
+            true,
+            &tiers,
+            "primary-desync",
+            None,
+            &urltest_healthy,
+            &tel_glitch,
+            &mut st,
+        )
+        .expect("second consecutive stall tick must trigger failover");
+        assert_eq!(dec.from, "primary-desync");
+        assert_eq!(dec.to, "backup-vless");
+        assert_eq!(dec.old_level, 1);
+        assert_eq!(dec.new_level, 2);
+        assert!(dec.on_backup);
+        assert_eq!(dec.reason, "desync_degradation");
+        assert!(st.on_backup);
+    }
+
+    #[test]
+    fn test_priority_desync_rate_degradation_and_manual_selection_guard() {
+        let tiers = vec![
+            vec!["primary-desync".to_string()],
+            vec!["backup-vless".to_string()],
+        ];
+        let mut urltest_healthy = HashMap::new();
+        urltest_healthy.insert("primary-desync".to_string(), true);
+        urltest_healthy.insert("backup-vless".to_string(), true);
+
+        let mut tel_slow = HashMap::new();
+        tel_slow.insert(
+            "primary-desync".to_string(),
+            NodeDesyncTelemetry {
+                stall_count: 0,
+                truncated_responses: 0,
+                avg_throughput_bps: Some(2048),
+                handshake_ok: true,
+            },
+        );
+
+        // 1. Manual selection must NEVER be overridden even on confirmed degradation
+        let mut st_manual = PriorityDesyncFailoverState::default();
+        for _ in 0..3 {
+            assert!(
+                evaluate_priority_with_desync_degradation(
+                    true,
+                    &tiers,
+                    "primary-desync",
+                    Some("primary-desync"),
+                    &urltest_healthy,
+                    &tel_slow,
+                    &mut st_manual,
+                )
+                .is_none()
+            );
+        }
+
+        // 2. When automatic, persistent low throughput with live handshake triggers failover
+        let mut st_auto = PriorityDesyncFailoverState::default();
+        assert!(
+            evaluate_priority_with_desync_degradation(
+                true,
+                &tiers,
+                "primary-desync",
+                None,
+                &urltest_healthy,
+                &tel_slow,
+                &mut st_auto,
+            )
+            .is_none()
+        );
+        let dec = evaluate_priority_with_desync_degradation(
+            true,
+            &tiers,
+            "primary-desync",
+            None,
+            &urltest_healthy,
+            &tel_slow,
+            &mut st_auto,
+        )
+        .expect("persistent rate degradation must trigger failover");
+        assert_eq!(dec.to, "backup-vless");
+        assert_eq!(dec.reason, "desync_degradation");
+        assert!(dec.on_backup);
+    }
+
+    fn desync_runtime_test_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    type MockProbeHandler = std::sync::Mutex<Box<dyn Fn(&Value) -> Value + Send>>;
+
+    struct MockDesyncClash {
+        proxies: std::sync::Mutex<Value>,
+        failover_resp: std::sync::Mutex<Value>,
+        anomalies: std::sync::Mutex<Value>,
+        flight: std::sync::Mutex<Value>,
+        connections: std::sync::Mutex<Value>,
+        health: std::sync::Mutex<Value>,
+        domains: std::sync::Mutex<Value>,
+        probe_handler: MockProbeHandler,
+        put_status: std::sync::Mutex<u16>,
+        failover_hits: std::sync::atomic::AtomicUsize,
+        domains_hits: std::sync::atomic::AtomicUsize,
+        probe_requests: std::sync::Mutex<Vec<Value>>,
+        reset_requests: std::sync::Mutex<Vec<Value>>,
+        put_requests: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    impl MockDesyncClash {
+        fn new(proxies: Value, failover_resp: Value) -> Arc<Self> {
+            Arc::new(Self {
+                proxies: std::sync::Mutex::new(proxies),
+                failover_resp: std::sync::Mutex::new(failover_resp),
+                anomalies: std::sync::Mutex::new(json!({"hosts": []})),
+                flight: std::sync::Mutex::new(json!({"events": []})),
+                connections: std::sync::Mutex::new(json!({"connections": []})),
+                health: std::sync::Mutex::new(json!({
+                    "config_state": {"pid": 4242},
+                    "uptime_secs": 120,
+                    "desync": {"post_hs_caps": 0, "adaptive_degradations": 0, "short_completed": 0}
+                })),
+                domains: std::sync::Mutex::new(json!({"domains": []})),
+                probe_handler: std::sync::Mutex::new(Box::new(|req| {
+                    json!({
+                        "host": req.get("host").and_then(Value::as_str).unwrap_or("video.test.local"),
+                        "outcome": {
+                            "ok": true,
+                            "verified_32k": true,
+                            "rx_wire_bytes": 32768,
+                            "rx_app_bytes": 32768,
+                            "rtt_ms": 48
+                        }
+                    })
+                })),
+                put_status: std::sync::Mutex::new(204),
+                failover_hits: std::sync::atomic::AtomicUsize::new(0),
+                domains_hits: std::sync::atomic::AtomicUsize::new(0),
+                probe_requests: std::sync::Mutex::new(Vec::new()),
+                reset_requests: std::sync::Mutex::new(Vec::new()),
+                put_requests: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+
+        async fn spawn(self: &Arc<Self>) -> (u16, tokio::task::JoinHandle<()>) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock desync clash");
+            let port = listener.local_addr().unwrap().port();
+            let state = Arc::clone(self);
+            let handle = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let st = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        let mut raw = Vec::with_capacity(2048);
+                        let mut tmp = [0u8; 2048];
+                        let Some(hdr_end) = (loop {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break Some(pos + 4);
+                            }
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break None;
+                            };
+                            if n == 0 || raw.len() > 131_072 {
+                                break None;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }) else {
+                            return;
+                        };
+                        let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]).to_string();
+                        let first_line = hdr_str.lines().next().unwrap_or("");
+                        let mut parts = first_line.split_whitespace();
+                        let method = parts.next().unwrap_or("").to_string();
+                        let raw_path = parts.next().unwrap_or("").to_string();
+                        let path = raw_path.split('?').next().unwrap_or("").to_string();
+                        let content_len = hdr_str
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        while raw.len() < hdr_end + content_len {
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }
+                        let body_slice = &raw[hdr_end..raw.len().min(hdr_end + content_len)];
+                        let body_str = String::from_utf8_lossy(body_slice).to_string();
+
+                        let (status_line, resp_body) = match (method.as_str(), path.as_str()) {
+                            ("GET", "/proxies") => {
+                                ("200 OK", st.proxies.lock().unwrap().to_string())
+                            }
+                            ("GET", "/tachyon/failover") => {
+                                st.failover_hits
+                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                ("200 OK", st.failover_resp.lock().unwrap().to_string())
+                            }
+                            ("GET", "/tachyon/anomalies") => {
+                                ("200 OK", st.anomalies.lock().unwrap().to_string())
+                            }
+                            ("GET", "/tachyon/flight") => {
+                                ("200 OK", st.flight.lock().unwrap().to_string())
+                            }
+                            ("GET", "/connections") => {
+                                ("200 OK", st.connections.lock().unwrap().to_string())
+                            }
+                            ("GET", "/tachyon/health") => {
+                                ("200 OK", st.health.lock().unwrap().to_string())
+                            }
+                            ("GET", "/tachyon/desync/domains") => {
+                                st.domains_hits
+                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                ("200 OK", st.domains.lock().unwrap().to_string())
+                            }
+                            ("POST", "/tachyon/desync/probe") => {
+                                let req_val: Value =
+                                    serde_json::from_str(&body_str).unwrap_or_else(|_| json!({}));
+                                st.probe_requests.lock().unwrap().push(req_val.clone());
+                                let out = (st.probe_handler.lock().unwrap())(&req_val);
+                                ("200 OK", out.to_string())
+                            }
+                            ("POST", "/tachyon/outbound/reset") => {
+                                let req_val: Value =
+                                    serde_json::from_str(&body_str).unwrap_or_else(|_| json!({}));
+                                st.reset_requests.lock().unwrap().push(req_val);
+                                ("200 OK", json!({"ok": true}).to_string())
+                            }
+                            ("PUT", p) if p.starts_with("/proxies/") => {
+                                let sel_enc = p.trim_start_matches("/proxies/");
+                                let sel = sel_enc.replace("%20", " ");
+                                let req_val: Value =
+                                    serde_json::from_str(&body_str).unwrap_or_else(|_| json!({}));
+                                let next_name = req_val
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                st.put_requests
+                                    .lock()
+                                    .unwrap()
+                                    .push((sel.clone(), next_name.clone()));
+                                let code = *st.put_status.lock().unwrap();
+                                if code == 200 || code == 204 {
+                                    let mut pguard = st.proxies.lock().unwrap();
+                                    if let Some(obj) = pguard
+                                        .pointer_mut(&format!("/proxies/{sel}"))
+                                        .and_then(Value::as_object_mut)
+                                    {
+                                        obj.insert("now".to_string(), json!(next_name));
+                                    }
+                                    ("204 No Content", String::new())
+                                } else {
+                                    (
+                                        "500 Internal Server Error",
+                                        json!({"error": "forced"}).to_string(),
+                                    )
+                                }
+                            }
+                            _ => ("404 Not Found", "{}".to_string()),
+                        };
+
+                        let resp = format!(
+                            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            (port, handle)
+        }
+    }
+
+    async fn setup_desync_test_env(
+        prefix: &str,
+        port: u16,
+        enabled: bool,
+        core_outbounds: Value,
+        sections: Vec<crate::store::RoutingSection>,
+    ) -> (std::path::PathBuf, Arc<AppState>, Arc<CoreManager>) {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_{prefix}_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_file = dir.join("core-config.json");
+        std::fs::write(
+            &cfg_file,
+            json!({
+                "experimental": {
+                    "clash_api": {
+                        "external_controller": format!("127.0.0.1:{port}"),
+                        "secret": ""
+                    }
+                },
+                "outbounds": core_outbounds
+            })
+            .to_string(),
+        )
+        .expect("write core-config.json");
+
+        let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+            d.settings.clash_api_secret.clear();
+            d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+            d.settings.priority_desync_degradation_failover = enabled;
+            d.sections = sections;
+        }
+        state.live.write().await.core_running = true;
+        CoreManager::invalidate_clash_cred_cache();
+        let mgr = CoreManager::new(Arc::clone(&state));
+        (dir, state, mgr)
+    }
+
+    fn base_sec_cfg(
+        id: &str,
+        bal_id: Option<&str>,
+        active_selected_tag: &str,
+    ) -> crate::store::RoutingSection {
+        crate::store::RoutingSection {
+            id: id.to_string(),
+            enabled: true,
+            label: format!("Sec {id}"),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            balancer_refs: bal_id.into_iter().map(str::to_string).collect(),
+            active_selected_tag: active_selected_tag.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_parse_desync_telemetry_uses_chains_last_and_ignores_zero_speed() {
+        let anomalies = json!({
+            "hosts": [
+                {
+                    "host": "video.test.local",
+                    "last_outbound": "desync-primary",
+                    "fail_count": 3,
+                    "stall_count": 2,
+                    "truncated_responses": 0,
+                    "last_err_class": "stall"
+                }
+            ]
+        });
+        let conns = json!({
+            "connections": [
+                {
+                    "id": "c1",
+                    "chains": ["direct", "sel-main", "desync-primary"],
+                    "downloadSpeed": 90_000u64,
+                    "upload": 512,
+                    "download": 16_384
+                },
+                {
+                    "id": "c2",
+                    "chains": ["sel-main", "wg-backup"],
+                    "downloadSpeed": 0u64
+                },
+                {
+                    "id": "c3",
+                    "chains": ["sel-main", "wg-backup-1"],
+                    "downloadSpeed": 500_000u64
+                }
+            ]
+        });
+        let tel =
+            parse_desync_telemetry_from_anomalies_and_connections(Some(&anomalies), Some(&conns));
+        let p = tel.get("desync-primary").expect("desync-primary parsed");
+        assert!(is_node_desync_degraded(p));
+        assert_eq!(p.stall_count, 2);
+        let zero_b = tel.get("wg-backup").expect("wg-backup zero speed conn");
+        assert!(zero_b.avg_throughput_bps.is_none());
+        assert!(!is_node_desync_degraded(zero_b));
+        let fast_b = tel.get("wg-backup-1").expect("wg-backup-1 parsed");
+        assert!(fast_b.handshake_ok);
+        assert!(!is_node_desync_degraded(fast_b));
+
+        assert!(parse_iso8601_utc_millis("2026-12-09T01:00:00.500Z").is_some());
+        assert_eq!(
+            parse_iso8601_utc_millis("2026-12-09T01:00:01Z").unwrap()
+                - parse_iso8601_utc_millis("2026-12-09T01:00:00Z").unwrap(),
+            1_000
+        );
+        assert!(parse_iso8601_utc_millis("not-a-date").is_none());
+    }
+
+    #[test]
+    fn test_desync_probe_and_recovery_classification_and_recipe_lookup() {
+        assert_eq!(
+            classify_desync_probe_outcome(&json!({
+                "host": "video.test.local",
+                "outcome": {
+                    "ok": true,
+                    "verified_32k": true,
+                    "rx_wire_bytes": 32768,
+                    "rtt_ms": 50
+                }
+            })),
+            DesyncProbeVerdict::Healthy
+        );
+        assert_eq!(
+            classify_desync_probe_outcome(&json!({
+                "host": "video.test.local",
+                "outcome": {
+                    "ok": false,
+                    "block_reason": "cap_16k",
+                    "rx_wire_bytes": 16384
+                }
+            })),
+            DesyncProbeVerdict::Degraded("cap_16k".to_string())
+        );
+        assert_eq!(
+            classify_desync_probe_outcome(&json!({
+                "host": "video.test.local",
+                "outcome": {
+                    "ok": true,
+                    "verified_32k": false,
+                    "rx_app_bytes": 16384
+                }
+            })),
+            DesyncProbeVerdict::Inconclusive
+        );
+        assert_eq!(
+            classify_desync_probe_outcome(&json!({
+                "host": "rr1---sn-test.cdn.test.local",
+                "outcome": {
+                    "ok": false,
+                    "block_reason": "closed_short",
+                    "rtt_ms": 80
+                }
+            })),
+            DesyncProbeVerdict::CleanMediaClosedShort
+        );
+        // Generic non-rr*---sn-* host returns Degraded until dynamically learned via >= 64 KiB bulk transfer
+        let generic_short_probe = json!({
+            "host": "media-edge-2.cdn.test.local",
+            "outcome": {
+                "ok": false,
+                "block_reason": "closed_short",
+                "rtt_ms": 80
+            }
+        });
+        assert_eq!(
+            classify_desync_probe_outcome(&generic_short_probe),
+            DesyncProbeVerdict::Degraded("closed_short".to_string())
+        );
+        let mut bulk_hosts = HashSet::new();
+        bulk_hosts.insert("media-edge-2.cdn.test.local".to_string());
+        assert_eq!(
+            classify_desync_probe_outcome_with_bulk_hosts(&generic_short_probe, &bulk_hosts),
+            DesyncProbeVerdict::CleanMediaClosedShort
+        );
+
+        // Recovery after shaping treats Verified32k <204_800 B/s with rtt>=180 as still shaped
+        assert!(matches!(
+            classify_desync_recovery_probe_outcome(
+                &json!({
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 280
+                    }
+                }),
+                "video.test.local",
+                true,
+                false
+            ),
+            DesyncProbeVerdict::Degraded(_)
+        ));
+        assert_eq!(
+            classify_desync_recovery_probe_outcome(
+                &json!({
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 40
+                    }
+                }),
+                "video.test.local",
+                true,
+                false
+            ),
+            DesyncProbeVerdict::Healthy
+        );
+        assert_eq!(
+            classify_desync_recovery_probe_outcome(
+                &json!({
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "closed_short",
+                        "rtt_ms": 110
+                    }
+                }),
+                "rr1---sn-test.cdn.test.local",
+                false,
+                true
+            ),
+            DesyncProbeVerdict::Healthy
+        );
+
+        let domains = json!({
+            "domains": [
+                { "host": "test.local", "recipe_id": 10 },
+                { "host": "video.test.local|edge", "recipe_id": 42 },
+                { "host": "sub.video.test.local", "recipe_id": 99 }
+            ]
+        });
+        assert_eq!(
+            lookup_desync_recipe_id(Some(&domains), "video.test.local"),
+            Some(42)
+        );
+        assert_eq!(
+            lookup_desync_recipe_id(Some(&domains), "cdn.video.test.local"),
+            Some(42)
+        );
+        assert_eq!(
+            lookup_desync_recipe_id(Some(&domains), "api.test.local"),
+            Some(10)
+        );
+        assert_eq!(
+            lookup_desync_recipe_id(Some(&domains), "unrelated.example.invalid"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn test_desync_failover_fast_gate_and_topologies() {
+        let _guard = desync_runtime_test_lock().lock().await;
+        reset_priority_desync_runtime_state();
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_fast_gate_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_file = dir.join("core.json");
+        let write_cfg = |outbounds: Value| {
+            std::fs::write(&cfg_file, json!({ "outbounds": outbounds }).to_string()).unwrap();
+        };
+
+        let bal_outbounds = json!([
+            {"tag": "desync-primary", "type": "desync"},
+            {"tag": "wg-backup", "type": "wireguard"},
+            {"tag": "bal-s1-b1", "type": "urltest", "mode": "priority", "outbounds": ["desync-primary", "wg-backup"],
+             "tiers": [["desync-primary"], ["wg-backup"]]},
+            {"tag": "sel-s1", "type": "selector", "outbounds": ["bal-s1-b1", "wg-backup"], "default": "bal-s1-b1"}
+        ]);
+        write_cfg(bal_outbounds);
+
+        let st = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        let mgr = CoreManager::new(Arc::clone(&st));
+        {
+            let mut d = st.data.write().await;
+            d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+            d.settings.priority_desync_degradation_failover = false;
+            d.sections = vec![base_sec_cfg("s1", Some("b1"), "bal-s1-b1")];
+        }
+        {
+            let d = st.data.read().await;
+            assert!(
+                !mgr.check_desync_failover_fast_gate(&d),
+                "disabled flag must fast-exit"
+            );
+        }
+        st.data
+            .write()
+            .await
+            .settings
+            .priority_desync_degradation_failover = true;
+        {
+            let d = st.data.read().await;
+            assert!(
+                mgr.check_desync_failover_fast_gate(&d),
+                "Topology 1 bal-* must be eligible"
+            );
+        }
+
+        // Direct selector (Topology 2)
+        write_cfg(json!([
+            {"tag": "desync-primary", "type": "direct"},
+            {"tag": "wg-backup-1", "type": "wireguard"},
+            {"tag": "sel-s2", "type": "selector", "outbounds": ["desync-primary", "wg-backup-1"], "default": "desync-primary"}
+        ]));
+        {
+            let mut d = st.data.write().await;
+            d.sections = vec![base_sec_cfg("s2", None, "")];
+        }
+        {
+            let d = st.data.read().await;
+            assert!(
+                mgr.check_desync_failover_fast_gate(&d),
+                "Topology 2 direct sel-* must be eligible"
+            );
+        }
+        // Manually pinned on backup -> not eligible
+        {
+            let mut d = st.data.write().await;
+            d.sections = vec![base_sec_cfg("s2", None, "wg-backup-1")];
+        }
+        {
+            let d = st.data.read().await;
+            assert!(
+                !mgr.check_desync_failover_fast_gate(&d),
+                "manual backup pin must skip desync gate"
+            );
+        }
+
+        reset_priority_desync_runtime_state();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_tick_priority_desync_failover_mock_clash_lifecycle() {
+        Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-sec": { "type": "Selector", "now": "bal-sec-auto-failover", "all": ["bal-sec-auto-failover", "wg-backup", "wg-backup-2"] },
+                    "bal-sec-auto-failover": { "type": "URLTest", "now": "desync-primary", "all": ["desync-primary", "wg-backup", "wg-backup-2"] },
+                    "desync-primary": { "type": "Direct", "alive": true, "history": [{"delay": 45}] },
+                    "wg-backup": { "type": "WireGuard", "alive": true, "history": [{"delay": 35}] },
+                    "wg-backup-2": { "type": "WireGuard", "alive": true, "history": [{"delay": 95}] }
+                }
+            });
+            let failover = json!({
+                "groups": [{
+                    "tag": "bal-sec-auto-failover",
+                    "mode": "priority",
+                    "tiers": [["desync-primary"], ["wg-backup", "wg-backup-2"]],
+                    "current": "desync-primary",
+                    "selected": "desync-primary"
+                }]
+            });
+            let mock = MockDesyncClash::new(proxies, failover);
+            *mock.domains.lock().unwrap() = json!({
+                "domains": [{ "host": "video.test.local", "recipe_id": 77 }]
+            });
+            let (port, srv) = mock.spawn().await;
+
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "desync"},
+                {"tag": "wg-backup", "type": "wireguard"},
+                {"tag": "wg-backup-2", "type": "wireguard"},
+                {"tag": "bal-sec-auto-failover", "type": "urltest", "mode": "priority", "outbounds": ["desync-primary", "wg-backup", "wg-backup-2"],
+                 "tiers": [["desync-primary"], ["wg-backup", "wg-backup-2"]]},
+                {"tag": "sel-sec", "type": "selector", "outbounds": ["bal-sec-auto-failover", "wg-backup", "wg-backup-2"], "default": "bal-sec-auto-failover"}
+            ]);
+            let (dir, state, mgr) = setup_desync_test_env(
+                "desync_life",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("sec", None, "bal-sec-auto-failover")],
+            )
+            .await;
+
+            // 1. Paused H2 keepalive at 16 KiB returns Verified32k -> cached in verified_idle_conns
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rx_app_bytes": 32768,
+                        "rtt_ms": 30
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "idle-h2",
+                    "chains": ["sel-sec", "bal-sec-auto-failover", "desync-primary"],
+                    "upload": 600,
+                    "download": 16384,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            let t0 = 1_796_780_000i64;
+            mgr.tick_priority_desync_failover_at(t0, t0 * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 3, (t0 + 3) * 1000, 120).await;
+            assert_eq!(mock.probe_requests.lock().unwrap().len(), 1, "verified idle conn must cache and probe only once");
+            assert_eq!(mock.probe_requests.lock().unwrap()[0]["recipe_id"], json!(77));
+            assert!(active_desync_selector_overrides().is_empty());
+
+            // 2. Cap16k suspect triggers failover on 2nd strike + resets stalled sockets with 5000ms threshold
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "cap_16k",
+                        "rx_wire_bytes": 16384,
+                        "rtt_ms": 95
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "cap-conn",
+                    "chains": ["sel-sec", "bal-sec-auto-failover", "desync-primary"],
+                    "upload": 900,
+                    "download": 16384,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 25, (t0 + 25) * 1000, 120).await;
+            assert_eq!(mock.probe_requests.lock().unwrap().len(), 2, "Strike 1 probes fresh suspect");
+            assert!(active_desync_selector_overrides().is_empty(), "Strike 1 must not switch yet");
+            // Strike 2 confirm tick (>=1.2s later)
+            mgr.tick_priority_desync_failover_at(t0 + 28, (t0 + 28) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-sec/now").and_then(Value::as_str),
+                Some("wg-backup")
+            );
+            assert_eq!(state.data.read().await.sections[0].active_selected_tag, "bal-sec-auto-failover");
+            assert_eq!(active_desync_selector_overrides().len(), 1);
+            {
+                let resets = mock.reset_requests.lock().unwrap();
+                assert_eq!(resets.len(), 1);
+                assert_eq!(resets[0]["tag"], json!("desync-primary"));
+                assert_eq!(resets[0]["stalled_only_ms"], json!(5000));
+            }
+
+            // 3. Dead backup rotation (wg-backup alive=false -> switches to wg-backup-2)
+            mock.proxies.lock().unwrap()["proxies"]["wg-backup"]["alive"] = json!(false);
+            mgr.tick_priority_desync_failover_at(t0 + 40, (t0 + 40) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-sec/now").and_then(Value::as_str),
+                Some("wg-backup-2")
+            );
+
+            // 4. Recovery after cooldown (2 healthy probes >= 15s apart, NO outbound reset on backup!)
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 40
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            mgr.tick_priority_desync_failover_at(t0 + 160, (t0 + 160) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-sec/now").and_then(Value::as_str),
+                Some("wg-backup-2"),
+                "first recovery check must not restore yet"
+            );
+            mgr.tick_priority_desync_failover_at(t0 + 178, (t0 + 178) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-sec/now").and_then(Value::as_str),
+                Some("bal-sec-auto-failover")
+            );
+            assert!(active_desync_selector_overrides().is_empty());
+            assert_eq!(mock.reset_requests.lock().unwrap().len(), 1, "recovery must NEVER reset backup sockets");
+
+            // 5. FlightError + HTTP 500 PUT rollback + manual selection suppression + live tick method
+            *mock.put_status.lock().unwrap() = 500;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64;
+            *mock.flight.lock().unwrap() = json!({
+                "entries": [
+                    {
+                        "id": 91u64,
+                        "timestamp_ms": now_ms - 500,
+                        "status": "error",
+                        "error_kind": "tcp_reset",
+                        "outbound": "desync-primary",
+                        "host": "video.test.local:443"
+                    },
+                    {
+                        "id": 92u64,
+                        "timestamp_ms": now_ms - 400,
+                        "status": "error",
+                        "error_kind": "tcp_reset",
+                        "outbound": "desync-primary",
+                        "host": "video.test.local:443"
+                    }
+                ]
+            });
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "connect_err",
+                        "rtt_ms": 350
+                    }
+                })
+            });
+            mgr.tick_priority_desync_failover().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            mgr.tick_priority_desync_failover_at(t0 + 500, (t0 + 500) * 1000, 120).await;
+            assert!(active_desync_selector_overrides().is_empty(), "PUT 500 must roll back override");
+
+            // Manual pin suppression
+            *mock.put_status.lock().unwrap() = 204;
+            mock.failover_resp.lock().unwrap()["groups"][0]["manual_selected"] = json!("desync-primary");
+            mgr.tick_priority_desync_failover_at(t0 + 600, (t0 + 600) * 1000, 120).await;
+            assert!(active_desync_selector_overrides().is_empty());
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_direct_selector_topology_and_reload_override_survival() {
+        Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-direct": { "type": "Selector", "now": "desync-primary", "all": ["desync-primary", "wg-backup-1", "wg-backup"] },
+                    "desync-primary": { "type": "Direct", "alive": true },
+                    "wg-backup-1": { "type": "WireGuard", "alive": true, "history": [{"delay": 45}] },
+                    "wg-backup": { "type": "WireGuard", "alive": true, "history": [{"delay": 60}] }
+                }
+            });
+            let mock = MockDesyncClash::new(proxies, json!({"groups": []}));
+            *mock.domains.lock().unwrap() = json!({
+                "domains": [{ "host": "video.test.local", "recipe_id": 5 }]
+            });
+            let (port, srv) = mock.spawn().await;
+
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "direct"},
+                {"tag": "wg-backup-1", "type": "wireguard"},
+                {"tag": "wg-backup", "type": "wireguard"},
+                {"tag": "sel-direct", "type": "selector", "outbounds": ["desync-primary", "wg-backup-1", "wg-backup"], "default": "desync-primary"}
+            ]);
+            let (dir, state, mgr) = setup_desync_test_env(
+                "desync_direct",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("direct", None, "")],
+            )
+            .await;
+
+            // Active Cap16k stall on direct selector -> fails over to wg-backup-1 with ZERO /tachyon/failover calls!
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "cap_16k",
+                        "rx_wire_bytes": 16384,
+                        "rtt_ms": 80
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "dir-1",
+                    "chains": ["sel-direct", "desync-primary"],
+                    "upload": 800,
+                    "download": 16384,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            let t0 = 1_796_781_000i64;
+            mgr.tick_priority_desync_failover_at(t0, t0 * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 3, (t0 + 3) * 1000, 120).await;
+            assert_eq!(mock.failover_hits.load(std::sync::atomic::Ordering::SeqCst), 0, "Topology 2 must never query /tachyon/failover");
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-direct/now").and_then(Value::as_str),
+                Some("wg-backup-1")
+            );
+            assert_eq!(
+                active_desync_selector_overrides(),
+                vec![("direct".to_string(), "sel-direct".to_string(), "wg-backup-1".to_string())]
+            );
+
+            // Simulate in_place reload (e.g. dynamic pool update): sync + restore must preserve override and NOT persist backup into store/selector_state.json
+            mgr.sync_active_selectors_from_runtime().await;
+            assert_eq!(state.data.read().await.sections[0].active_selected_tag, "");
+            // Simulate runtime resetting selector back to primary during reload, then restore_saved_selectors re-applies backup override
+            mock.proxies.lock().unwrap()["proxies"]["sel-direct"]["now"] = json!("desync-primary");
+            let store_snap = state.data.read().await.clone();
+            mgr.restore_saved_selectors(&store_snap).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-direct/now").and_then(Value::as_str),
+                Some("wg-backup-1")
+            );
+
+            // Recovery restores back to desync-primary
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 40
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            mgr.tick_priority_desync_failover_at(t0 + 130, (t0 + 130) * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 148, (t0 + 148) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-direct/now").and_then(Value::as_str),
+                Some("desync-primary")
+            );
+            assert!(active_desync_selector_overrides().is_empty());
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_evening_shaping_active_demand_and_recovery_throttle() {
+        Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-shape": { "type": "Selector", "now": "desync-primary", "all": ["desync-primary", "wg-backup"] },
+                    "desync-primary": { "type": "Direct", "alive": true },
+                    "wg-backup": { "type": "WireGuard", "alive": true, "history": [{"delay": 50}] }
+                }
+            });
+            let mock = MockDesyncClash::new(proxies, json!({"groups": []}));
+            let (port, srv) = mock.spawn().await;
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "direct"},
+                {"tag": "wg-backup", "type": "wireguard"},
+                {"tag": "sel-shape", "type": "selector", "outbounds": ["desync-primary", "wg-backup"], "default": "desync-primary"}
+            ]);
+            let (dir, _state, mgr) = setup_desync_test_env(
+                "desync_shape",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("shape", None, "desync-primary")],
+            )
+            .await;
+
+            // Even if confirm probe returns Verified32k (32 KiB fast), shaping goodput <262_144 B/s MUST NOT be vetoed!
+            let t0 = 1_796_782_000i64;
+            // Tick 0: initialize window
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "sh-1",
+                    "chains": ["sel-shape", "desync-primary"],
+                    "upload": 2000,
+                    "download": 50_000,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_at(t0, t0 * 1000, 120).await;
+
+            // Tick 1 (+3s): +360_000 B/s (>=307_200 healthy bulk -> no shaping strike)
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "sh-1",
+                    "chains": ["sel-shape", "desync-primary"],
+                    "upload": 2000,
+                    "download": 1_250_000,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 3, (t0 + 3) * 1000, 120).await;
+            assert!(active_desync_selector_overrides().is_empty());
+
+            // Ticks 2 & 3: +150_000 bytes over 3s (~50 KiB/s < 262_144) on Strike 1 & Strike 2 -> triggers failover despite Verified32k!
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "sh-1",
+                    "chains": ["sel-shape", "desync-primary"],
+                    "upload": 2000,
+                    "download": 1_400_000,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 6, (t0 + 6) * 1000, 120).await;
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "sh-1",
+                    "chains": ["sel-shape", "desync-primary"],
+                    "upload": 2000,
+                    "download": 1_550_000,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 9, (t0 + 9) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-shape/now").and_then(Value::as_str),
+                Some("wg-backup")
+            );
+
+            // Recovery after cooldown: slow Verified32k (32768 B / 260 ms ~= 126 KiB/s < 204_800 && rtt>=180) holds backup!
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 260
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            mgr.tick_priority_desync_failover_at(t0 + 135, (t0 + 135) * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 153, (t0 + 153) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-shape/now").and_then(Value::as_str),
+                Some("wg-backup"),
+                "shaped recovery probe must NOT restore desync"
+            );
+
+            // Unshaped fast Verified32k restores desync
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 45
+                    }
+                })
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 170, (t0 + 170) * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 188, (t0 + 188) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-shape/now").and_then(Value::as_str),
+                Some("desync-primary")
+            );
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_media_edge_closed_short_immunity_and_media_only_recovery() {
+        Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-media-edge": { "type": "Selector", "now": "desync-primary", "all": ["desync-primary", "wg-backup"] },
+                    "desync-primary": { "type": "Direct", "alive": true },
+                    "wg-backup": { "type": "WireGuard", "alive": true, "history": [{"delay": 50}] }
+                }
+            });
+            let mock = MockDesyncClash::new(proxies, json!({"groups": []}));
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "closed_short",
+                        "rtt_ms": 65
+                    }
+                })
+            });
+            let (port, srv) = mock.spawn().await;
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "direct"},
+                {"tag": "wg-backup", "type": "wireguard"},
+                {"tag": "sel-media-edge", "type": "selector", "outbounds": ["desync-primary", "wg-backup"], "default": "desync-primary"}
+            ]);
+            let (dir, _state, mgr) = setup_desync_test_env(
+                "desync_media_edge",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("media-edge", None, "desync-primary")],
+            )
+            .await;
+
+            let t0 = 1_796_783_000i64;
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "media-edge-1",
+                    "chains": ["sel-media-edge", "desync-primary"],
+                    "upload": 512,
+                    "download": 18_000,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "rr1---sn-test.cdn.test.local", "destinationPort": "443" }
+                }]
+            });
+            for step in [0i64, 3, 6, 9] {
+                mgr.tick_priority_desync_failover_at(t0 + step, (t0 + step) * 1000, 120).await;
+            }
+            assert!(active_desync_selector_overrides().is_empty(), "media-edge clean ClosedShort must never fail over");
+            assert_eq!(mock.probe_requests.lock().unwrap().len(), 1, "clean media ClosedShort idle socket must be cached");
+
+            // Dynamic verified_bulk_hosts heuristic: a non-rr*---sn-* CDN host that transferred >= 65_536 bytes
+            // over desync is tracked dynamically and also treated as CleanMediaClosedShort on bare GET /.
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [
+                    {
+                        "id": "bulk-cdn-1",
+                        "chains": ["sel-media-edge", "desync-primary"],
+                        "upload": 512,
+                        "download": 98_304,
+                        "start": "2026-12-09T01:00:00Z",
+                        "metadata": { "host": "edge-dyn.cdn.test.local", "destinationPort": "443" }
+                    },
+                    {
+                        "id": "idle-dyn-1",
+                        "chains": ["sel-media-edge", "desync-primary"],
+                        "upload": 512,
+                        "download": 18_000,
+                        "start": "2026-12-09T01:00:00Z",
+                        "metadata": { "host": "edge-dyn.cdn.test.local", "destinationPort": "443" }
+                    }
+                ]
+            });
+            for step in [12i64, 15] {
+                mgr.tick_priority_desync_failover_at(t0 + step, (t0 + step) * 1000, 120).await;
+            }
+            assert!(
+                active_desync_selector_overrides().is_empty(),
+                "dynamic verified_bulk_hosts CDN host returning fast ClosedShort must never fail over"
+            );
+            {
+                let tr = desync_telemetry_tracker().lock().unwrap();
+                assert!(tr.verified_bulk_hosts.contains("edge-dyn.cdn.test.local"));
+                assert!(tr.verified_bulk_hosts.len() <= DESYNC_VERIFIED_BULK_HOSTS_CAP);
+            }
+
+            // Force failover via flight connect_err when only media host is known -> recovery must NOT deadlock on clean ClosedShort!
+            *mock.domains.lock().unwrap() = json!({
+                "domains": [{ "host": "rr1---sn-test.cdn.test.local", "recipe_id": 12 }]
+            });
+            *mock.flight.lock().unwrap() = json!({
+                "entries": [
+                    {
+                        "id": 500u64,
+                        "timestamp_ms": (t0 + 20) * 1000,
+                        "status": "error",
+                        "error_kind": "eof_early",
+                        "outbound": "desync-primary",
+                        "host": "rr1---sn-test.cdn.test.local:443"
+                    },
+                    {
+                        "id": 501u64,
+                        "timestamp_ms": (t0 + 20) * 1000 + 50,
+                        "status": "error",
+                        "error_kind": "eof_early",
+                        "outbound": "desync-primary",
+                        "host": "rr1---sn-test.cdn.test.local:443"
+                    }
+                ]
+            });
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "connect_err",
+                        "rtt_ms": 200
+                    }
+                })
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 20, (t0 + 20) * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 23, (t0 + 23) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-media-edge/now").and_then(Value::as_str),
+                Some("wg-backup")
+            );
+
+            // Recovery returns clean fast ClosedShort with 0 new health degradations -> must recover cleanly
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "closed_short",
+                        "rtt_ms": 75
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            mgr.tick_priority_desync_failover_at(t0 + 150, (t0 + 150) * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 168, (t0 + 168) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-media-edge/now").and_then(Value::as_str),
+                Some("desync-primary"),
+                "media-only recovery with clean ClosedShort must not deadlock"
+            );
+
+            // Verify verified_bulk_hosts stays bounded <= 128 entries
+            {
+                let mut tr_guard = desync_telemetry_tracker().lock().unwrap();
+                let tr = &mut *tr_guard;
+                for i in 0..200 {
+                    record_verified_bulk_host(
+                        &mut tr.verified_bulk_hosts,
+                        &mut tr.verified_bulk_order,
+                        &format!("edge-{i}.cdn.test.local"),
+                    );
+                }
+                assert_eq!(tr.verified_bulk_hosts.len(), DESYNC_VERIFIED_BULK_HOSTS_CAP);
+                assert_eq!(tr.verified_bulk_order.len(), DESYNC_VERIFIED_BULK_HOSTS_CAP);
+                assert!(!tr.verified_bulk_hosts.contains("edge-0.cdn.test.local"));
+                assert!(tr.verified_bulk_hosts.contains("edge-199.cdn.test.local"));
+            }
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_stepped_quarantine_and_idle_window_recovery() {
+        Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-lad": { "type": "Selector", "now": "desync-primary", "all": ["desync-primary", "wg-backup"] },
+                    "desync-primary": { "type": "Direct", "alive": true },
+                    "wg-backup": { "type": "WireGuard", "alive": true, "history": [{"delay": 40}] }
+                }
+            });
+            let mock = MockDesyncClash::new(proxies, json!({"groups": []}));
+            *mock.domains.lock().unwrap() = json!({
+                "domains": [{ "host": "video.test.local", "recipe_id": 8 }]
+            });
+            let (port, srv) = mock.spawn().await;
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "direct"},
+                {"tag": "wg-backup", "type": "wireguard"},
+                {"tag": "sel-lad", "type": "selector", "outbounds": ["desync-primary", "wg-backup"], "default": "desync-primary"}
+            ]);
+            let (dir, _state, mgr) = setup_desync_test_env(
+                "desync_ladder",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("lad", None, "desync-primary")],
+            )
+            .await;
+
+            async fn trigger_cap_failover(
+                base_t: i64,
+                fid: u64,
+                mock_c: &MockDesyncClash,
+                mgr_c: &CoreManager,
+            ) {
+                *mock_c.probe_handler.lock().unwrap() = Box::new(|req| {
+                    json!({
+                        "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                        "outcome": {
+                            "ok": false,
+                            "block_reason": "cap_16k",
+                            "rx_wire_bytes": 16384,
+                            "rtt_ms": 90
+                        }
+                    })
+                });
+                *mock_c.flight.lock().unwrap() = json!({
+                    "entries": [
+                        {
+                            "id": fid * 2,
+                            "timestamp_ms": base_t * 1000,
+                            "status": "error",
+                            "error_kind": "tcp_reset",
+                            "outbound": "desync-primary",
+                            "host": "video.test.local:443"
+                        },
+                        {
+                            "id": fid * 2 + 1,
+                            "timestamp_ms": base_t * 1000 + 50,
+                            "status": "error",
+                            "error_kind": "tcp_reset",
+                            "outbound": "desync-primary",
+                            "host": "video.test.local:443"
+                        }
+                    ]
+                });
+                mgr_c.tick_priority_desync_failover_with_ladder_at(base_t, base_t * 1000).await;
+                mgr_c.tick_priority_desync_failover_with_ladder_at(base_t + 3, (base_t + 3) * 1000).await;
+                *mock_c.flight.lock().unwrap() = json!({"entries": []});
+            }
+
+            let t0 = 1_796_784_000i64;
+            // Step 0: 120s quarantine + Idle-Window recovery deferral
+            trigger_cap_failover(t0, 10, &mock, &mgr).await;
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("wg-backup"));
+
+            // Not ready at +110s
+            *mock.probe_handler.lock().unwrap() = Box::new(|_| json!({"outcome": {"ok": true, "verified_32k": true, "rx_wire_bytes": 32768, "rtt_ms": 30}}));
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 110, (t0 + 110) * 1000).await;
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("wg-backup"));
+
+            // Passes 2 healthy probes at +125s and +142s while backup has active stream (>= 32 KiB/s) -> DEFER restore!
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "bk-stream",
+                    "chains": ["sel-lad", "wg-backup"],
+                    "download": 100_000,
+                    "start": "2026-12-09T01:00:00Z"
+                }]
+            });
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 125, (t0 + 125) * 1000).await;
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "bk-stream",
+                    "chains": ["sel-lad", "wg-backup"],
+                    "download": 1_500_000,
+                    "start": "2026-12-09T01:00:00Z"
+                }]
+            });
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 142, (t0 + 142) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str),
+                Some("wg-backup"),
+                "active backup download must defer switchback"
+            );
+
+            // Backup stream goes idle for 2 consecutive 3s ticks -> restores primary
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 145, (t0 + 145) * 1000).await;
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("wg-backup"));
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 148, (t0 + 148) * 1000).await;
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("desync-primary"));
+
+            // Repeat failover within 1800s -> steps up to Step 1 (900s)
+            trigger_cap_failover(t0 + 200, 11, &mock, &mgr).await;
+            *mock.probe_handler.lock().unwrap() = Box::new(|_| json!({"outcome": {"ok": true, "verified_32k": true, "rx_wire_bytes": 32768, "rtt_ms": 30}}));
+            // At +350s (150s < 900s), must STILL stay quarantined!
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 350, (t0 + 350) * 1000).await;
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 370, (t0 + 370) * 1000).await;
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("wg-backup"));
+
+            // After >=900s (+1110s, +1128s, +1131s, +1134s), recovers to desync-primary
+            for dt in [1110i64, 1128, 1131, 1134] {
+                mgr.tick_priority_desync_failover_with_ladder_at(t0 + dt, (t0 + dt) * 1000).await;
+            }
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("desync-primary"));
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_generic_backup_ranking_and_intra_quarantine_rotation() {
+        Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-rank": {
+                        "type": "Selector",
+                        "now": "bal-rank-auto-failover",
+                        "all": [
+                            "bal-rank-auto-failover",
+                            "wg-tier2-slow",
+                            "wg-tier2-dead",
+                            "wg-tier2-tel-dead",
+                            "wg-tier2-fast",
+                            "wg-tier3-fast"
+                        ]
+                    },
+                    "bal-rank-auto-failover": {
+                        "type": "URLTest",
+                        "now": "desync-primary",
+                        "all": [
+                            "desync-primary",
+                            "wg-tier2-slow",
+                            "wg-tier2-dead",
+                            "wg-tier2-tel-dead",
+                            "wg-tier2-fast",
+                            "wg-tier3-fast"
+                        ],
+                        "telemetry": {
+                            "wg-tier2-tel-dead": { "rtt_ms": 0, "loss_penalty_ms": 160, "quarantined": false }
+                        }
+                    },
+                    "desync-primary": { "type": "Direct", "alive": true },
+                    "wg-tier2-slow": { "type": "WireGuard", "alive": true, "history": [{"delay": 90}] },
+                    "wg-tier2-dead": { "type": "WireGuard", "alive": false, "history": [{"delay": 5}] },
+                    "wg-tier2-tel-dead": { "type": "WireGuard", "history": [] },
+                    "wg-tier2-fast": { "type": "WireGuard", "alive": true, "history": [{"delay": 25}] },
+                    "wg-tier3-fast": { "type": "WireGuard", "alive": true, "history": [{"delay": 8}] }
+                }
+            });
+            let failover = json!({
+                "groups": [{
+                    "tag": "bal-rank-auto-failover",
+                    "mode": "priority",
+                    "tiers": [
+                        ["desync-primary"],
+                        ["wg-tier2-slow", "wg-tier2-dead", "wg-tier2-tel-dead", "wg-tier2-fast"],
+                        ["wg-tier3-fast"]
+                    ],
+                    "current": "desync-primary",
+                    "selected": "desync-primary"
+                }]
+            });
+            let mock = MockDesyncClash::new(proxies, failover);
+            *mock.domains.lock().unwrap() = json!({
+                "domains": [{ "host": "video.test.local", "recipe_id": 3 }]
+            });
+            let (port, srv) = mock.spawn().await;
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "desync"},
+                {"tag": "wg-tier2-slow", "type": "wireguard"},
+                {"tag": "wg-tier2-dead", "type": "wireguard"},
+                {"tag": "wg-tier2-tel-dead", "type": "wireguard"},
+                {"tag": "wg-tier2-fast", "type": "wireguard"},
+                {"tag": "wg-tier3-fast", "type": "wireguard"},
+                {
+                    "tag": "bal-rank-auto-failover",
+                    "type": "urltest",
+                    "mode": "priority",
+                    "outbounds": ["desync-primary", "wg-tier2-slow", "wg-tier2-dead", "wg-tier2-tel-dead", "wg-tier2-fast", "wg-tier3-fast"],
+                    "tiers": [
+                        ["desync-primary"],
+                        ["wg-tier2-slow", "wg-tier2-dead", "wg-tier2-tel-dead", "wg-tier2-fast"],
+                        ["wg-tier3-fast"]
+                    ]
+                },
+                {
+                    "tag": "sel-rank",
+                    "type": "selector",
+                    "outbounds": ["bal-rank-auto-failover", "wg-tier2-slow", "wg-tier2-dead", "wg-tier2-tel-dead", "wg-tier2-fast", "wg-tier3-fast"],
+                    "default": "bal-rank-auto-failover"
+                }
+            ]);
+            let (dir, _state, mgr) = setup_desync_test_env(
+                "desync_rank",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("rank", None, "bal-rank-auto-failover")],
+            )
+            .await;
+
+            let t0 = 1_796_785_000i64;
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "cap_16k",
+                        "rx_wire_bytes": 16384,
+                        "rtt_ms": 95
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "rank-1",
+                    "chains": ["sel-rank", "bal-rank-auto-failover", "desync-primary"],
+                    "upload": 512,
+                    "download": 16384,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_with_ladder_at(t0, t0 * 1000).await;
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 3, (t0 + 3) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-rank/now").and_then(Value::as_str),
+                Some("wg-tier2-fast"),
+                "must skip alive=false wg-tier2-dead, pick lowest delay in Tier 2, and prefer Tier 2 over faster Tier 3"
+            );
+
+            // Mid-quarantine (+30s): active backup becomes alive=false -> rotates to remaining live Tier 2 peer
+            mock.proxies.lock().unwrap()["proxies"]["wg-tier2-fast"]["alive"] = json!(false);
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            *mock.probe_handler.lock().unwrap() = Box::new(|_| json!({"outcome": {"ok": true, "verified_32k": true, "rx_wire_bytes": 32768, "rtt_ms": 30}}));
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 30, (t0 + 30) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-rank/now").and_then(Value::as_str),
+                Some("wg-tier2-slow"),
+                "must rotate intra-quarantine to next live Tier 2 backup when active backup becomes alive=false"
+            );
+
+            // Remaining quarantine is preserved (does NOT restore primary early at +60s)
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 60, (t0 + 60) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-rank/now").and_then(Value::as_str),
+                Some("wg-tier2-slow")
+            );
+
+            // Mid-quarantine (+75s): mark wg-tier2-slow quarantined in group telemetry -> rotates to Tier 3
+            mock.proxies.lock().unwrap()["proxies"]["bal-rank-auto-failover"]["telemetry"]
+                ["wg-tier2-slow"] = json!({ "quarantined": true });
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 75, (t0 + 75) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-rank/now").and_then(Value::as_str),
+                Some("wg-tier3-fast"),
+                "quarantined backup must rotate intra-quarantine to live Tier 3 peer"
+            );
+
+            // Mid-quarantine (+90s): all backups dead -> restores primary group
+            mock.proxies.lock().unwrap()["proxies"]["wg-tier3-fast"]["alive"] = json!(false);
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 90, (t0 + 90) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-rank/now").and_then(Value::as_str),
+                Some("bal-rank-auto-failover"),
+                "must restore primary when no healthy backup remains"
+            );
+            assert!(active_desync_selector_overrides().is_empty());
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[test]
+    fn subscription_all_wrappers_and_encrypted_schemes_parity() {
+        let target = "https://sub.example.com/feed?a=1";
+        let enc = "https%3A%2F%2Fsub.example.com%2Ffeed%3Fa%3D1";
+        for wrapped in [
+            format!("happ://add/{target}"),
+            format!("happ://import/{target}"),
+            format!("happ://sub/{enc}"),
+            format!("v2raytun://import/{enc}"),
+            format!("v2raytun://add/{target}"),
+            format!("incy://add/{target}"),
+            format!("incy://import/{enc}"),
+            format!("hiddify://import/{target}"),
+            format!("hiddify://add/{target}"),
+            format!("clash://install-config?url={enc}"),
+            format!("clashmeta://install-config?url={enc}"),
+            format!("clash-verge://install-config?url={enc}"),
+            format!("mihomo://install-config?url={enc}"),
+            format!("flclash://install-config?url={enc}"),
+            format!("karing://install-config?url={enc}"),
+            format!("sing-box://import-remote-profile?url={enc}"),
+            format!("v2rayng://install-config?url={enc}"),
+            format!("v2rayng://install-sub?url={enc}"),
+            format!("v2rayng://import/{target}"),
+            format!("v2rayn://install-sub?url={enc}"),
+            format!("shadowrocket://add/{enc}"),
+            format!("streisand://import/{target}"),
+            format!("nekobox://install-config?url={enc}"),
+            format!("nekobox://import/{target}"),
+            format!("amnezia://import/{target}"),
+            format!("sub://{target}"),
+            "ssconf://sub.example.com/feed?a=1".to_string(),
+        ] {
+            assert!(
+                CoreManager::is_remote_or_wrapper_sub_entry(&wrapped),
+                "is_remote_or_wrapper_sub_entry failed for {wrapped}"
+            );
+            let unwrapped = CoreManager::unwrap_subscription_entry(&wrapped);
+            assert_eq!(unwrapped, target, "unwrap mismatch for {wrapped}");
+        }
+
+        for enc_scheme in [
+            "happ://crypt/abc",
+            "happ://crypt2/abc",
+            "happ://crypt3/abc",
+            "happ://crypt4/abc",
+            "happ://crypt5/abc",
+            "crypt/abc",
+            "crypt4/abc",
+            "crypt5/abc",
+            "v2raytun://crypt/abc",
+            "incy://crypt1/abc",
+        ] {
+            assert!(
+                CoreManager::is_remote_or_wrapper_sub_entry(enc_scheme),
+                "encrypted link rejected by is_remote_or_wrapper_sub_entry: {enc_scheme}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_subscription_guard_yaml_persists_and_clears_without_flash_churn() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sub_guard_yaml_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let sub_file = dir.join("sub.txt");
+        let valid_body = concat!(
+            "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443?encryption=none#Node-1\n",
+            "vless://22222222-2222-2222-2222-222222222222@203.0.113.21:443?encryption=none#Node-2\n",
+            "vless://33333333-3333-3333-3333-333333333333@203.0.113.22:443?encryption=none#Node-3\n",
+            "vless://44444444-4444-4444-4444-444444444444@203.0.113.23:443?encryption=none#Node-4\n",
+        );
+        std::fs::write(&sub_file, valid_body).expect("write valid sub");
+
+        let yaml_path = dir.join("tachyon.yaml");
+        let state = AppState::load_or_create(&yaml_path).expect("load yaml state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path =
+                dir.join("tachyon-core.json").to_string_lossy().to_string();
+            d.settings.core_bin_path = dir
+                .join("missing-tachyon-core")
+                .to_string_lossy()
+                .to_string();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_yaml_guard".to_string(),
+                enabled: true,
+                name: "YamlGuardSub".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![sub_file.to_string_lossy().to_string()],
+                ..Default::default()
+            });
+            d.sections[0].enabled = true;
+            d.sections[0].outbound_source_refs = vec!["sub_yaml_guard".to_string()];
+            d.sections[0].active_selected_tag = "Node-2".to_string();
+        }
+        let base = { state.data.read().await.clone() };
+        transaction::commit_transaction(&state, base)
+            .await
+            .expect("seed yaml");
+
+        let mgr = Arc::new(CoreManager::new(Arc::clone(&state)));
+        mgr.set_manual_stop(true);
+        assert_eq!(
+            mgr.refresh_subscription_source("sub_yaml_guard")
+                .await
+                .unwrap(),
+            1
+        );
+        let seeded_yaml = std::fs::read(&yaml_path).expect("read seeded tachyon.yaml");
+
+        // Corrupt shrink keeps LKG cached_nodes and records guard fields without writing tachyon.yaml.
+        std::fs::write(
+            &sub_file,
+            concat!(
+                "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443?encryption=none#Node-1\n",
+                "bad-line-1\n",
+                "bad-line-2\n",
+                "bad-line-3\n",
+            ),
+        )
+        .expect("write corrupt sub");
+        assert_eq!(
+            mgr.refresh_subscription_source("sub_yaml_guard")
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(std::fs::read(&yaml_path).unwrap(), seeded_yaml);
+
+        // Explicit save persists sub_guard_* into tachyon.yaml across cold reload.
+        assert!(state.save().await.unwrap());
+        let guarded_yaml = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(guarded_yaml.contains("kept_lkg_partial_shrink"));
+        let reloaded = AppState::load_or_create(&yaml_path).expect("reload guarded yaml");
+        {
+            let d = reloaded.data.read().await;
+            let src = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == "sub_yaml_guard")
+                .unwrap();
+            assert_eq!(src.cached_nodes.len(), 4);
+            assert_eq!(src.sub_guard_status, "kept_lkg_partial_shrink");
+            #[cfg(feature = "monitoring-full")]
+            assert!(!src.sub_impacted_sections.is_empty());
+        }
+
+        // Subsequent clean refresh persists cleared guard fields back into tachyon.yaml.
+        std::fs::write(&sub_file, valid_body).expect("restore valid sub");
+        let mgr2 = Arc::new(CoreManager::new(Arc::clone(&reloaded)));
+        mgr2.set_manual_stop(true);
+        assert_eq!(
+            mgr2.refresh_subscription_source("sub_yaml_guard")
+                .await
+                .unwrap(),
+            1
+        );
+        let cleared_yaml = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(!cleared_yaml.contains("sub_guard_status"));
+        assert!(!cleared_yaml.contains("sub_guard_reason"));
+        assert!(!cleared_yaml.contains("sub_impacted_sections"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[tokio::test]
+    async fn test_core_mgr_restore_sync_and_select_override_isolation() {
+        Box::pin(async {
+            let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_cm_ov_test_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let sec_id = format!("cm_ov_{}_{:06x}", std::process::id(), rand::random::<u32>());
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock clash");
+            let port = listener.local_addr().unwrap().port();
+            let now_tag = Arc::new(std::sync::Mutex::new("Node-Base".to_string()));
+            let now_srv = Arc::clone(&now_tag);
+            let sec_srv = sec_id.clone();
+            let srv = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let now_srv = Arc::clone(&now_srv);
+                    let sec_srv = sec_srv.clone();
+                    tokio::spawn(async move {
+                        let mut raw = Vec::with_capacity(1024);
+                        let mut tmp = [0u8; 1024];
+                        let Some(hdr_end) = (loop {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break Some(pos + 4);
+                            }
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break None;
+                            };
+                            if n == 0 || raw.len() > 65536 {
+                                break None;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }) else {
+                            return;
+                        };
+                        let (method, path, content_len) = {
+                            let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]);
+                            let first = hdr_str.lines().next().unwrap_or("");
+                            let mut parts = first.split_whitespace();
+                            let method = parts.next().unwrap_or("").to_string();
+                            let path = parts.next().unwrap_or("").to_string();
+                            let content_len = hdr_str
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            (method, path, content_len)
+                        };
+                        while raw.len() < hdr_end + content_len {
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }
+                        let raw_body = String::from_utf8_lossy(
+                            &raw[hdr_end..raw.len().min(hdr_end + content_len)],
+                        );
+                        if method == "GET" && path.starts_with("/proxies") {
+                            let cur = now_srv.lock().unwrap().clone();
+                            let body = json!({
+                                "proxies": {
+                                    format!("sel-{sec_srv}"): {
+                                        "type": "Selector",
+                                        "now": cur,
+                                        "all": ["Node-Base", "Node-JP", "Node-US"],
+                                        "default": "Node-Base"
+                                    }
+                                }
+                            })
+                            .to_string();
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        } else if method == "PUT" && path.starts_with("/proxies/") {
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                            if let Ok(v) = serde_json::from_str::<Value>(&raw_body)
+                                && let Some(next_name) = v.get("name").and_then(Value::as_str)
+                            {
+                                *now_srv.lock().unwrap() = next_name.to_string();
+                            }
+                            let _ = sock
+                                .write_all(
+                                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                        } else {
+                            let _ = sock
+                                .write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                        }
+                    });
+                }
+            });
+
+            let cfg_file = dir.join("core-cfg.json");
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{port}"),
+                            "secret": ""
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("write mock core cfg");
+            let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+                d.settings.clash_api_secret.clear();
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.outbound_sources = vec![crate::store::OutboundSource {
+                    id: "src_cm".to_string(),
+                    enabled: true,
+                    name: "CmNodes".to_string(),
+                    source_type: "proxy_links".to_string(),
+                    proxy_links: vec![
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.10:443#Node-Base"
+                            .to_string(),
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.11:443#Node-JP"
+                            .to_string(),
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.12:443#Node-US"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                }];
+                d.sections = vec![crate::store::RoutingSection {
+                    id: sec_id.clone(),
+                    enabled: true,
+                    label: "CmSec".to_string(),
+                    action: "proxy".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["src_cm".to_string()],
+                    active_selected_tag: "Node-Base".to_string(),
+                    ..Default::default()
+                }];
+            }
+            state.live.write().await.core_running = true;
+            CoreManager::invalidate_clash_cred_cache();
+            let mgr = CoreManager::new(Arc::clone(&state));
+
+            crate::temp_overrides::set_temp_override(&mgr, &sec_id, "Node-JP", 300, "cm_test")
+                .await
+                .expect("set temp override");
+            assert_eq!(*now_tag.lock().unwrap(), "Node-JP");
+            assert_eq!(
+                state.data.read().await.sections[0].active_selected_tag,
+                "Node-Base"
+            );
+
+            // 1. sync_active_selectors_from_runtime must NOT overwrite flash baseline with active temp target.
+            boxed_fut(|| mgr.sync_active_selectors_from_runtime()).await;
+            assert_eq!(
+                state.data.read().await.sections[0].active_selected_tag,
+                "Node-Base"
+            );
+
+            // 2. Simulate core restart falling back to Node-Base; restore_saved_selectors restores Node-JP.
+            *now_tag.lock().unwrap() = "Node-Base".to_string();
+            let snap = Box::new(state.data.read().await.clone());
+            boxed_fut(|| mgr.restore_saved_selectors(&snap)).await;
+            assert_eq!(*now_tag.lock().unwrap(), "Node-JP");
+            assert_eq!(
+                state.data.read().await.sections[0].active_selected_tag,
+                "Node-Base"
+            );
+
+            // 3. B3 regression: concurrent sync/restore serialize with set_temp_override via selector_op_lock.
+            let _ = crate::temp_overrides::cancel_override_for_state(&state, &sec_id);
+            *now_tag.lock().unwrap() = "Node-Base".to_string();
+            let snap_race = Box::new(state.data.read().await.clone());
+            let (set_res, _, _) = tokio::join!(
+                Box::pin(crate::temp_overrides::set_temp_override(
+                    &mgr, &sec_id, "Node-JP", 300, "b3_race"
+                )),
+                Box::pin(mgr.sync_active_selectors_from_runtime()),
+                Box::pin(mgr.restore_saved_selectors(&snap_race)),
+            );
+            assert!(set_res.is_ok(), "concurrent set must succeed: {set_res:?}");
+            assert_eq!(*now_tag.lock().unwrap(), "Node-JP");
+            assert!(
+                crate::temp_overrides::list_active_overrides(&state)
+                    .await
+                    .iter()
+                    .any(|o| o.section_id == sec_id && o.target_tag == "Node-JP"),
+                "B3: concurrent sync/restore must NOT wipe active override or revert Clash"
+            );
+            assert_eq!(
+                state.data.read().await.sections[0].active_selected_tag,
+                "Node-Base"
+            );
+
+            // 4. Explicit manual select_section_node cancels temp override and updates flash cleanly.
+            mgr.select_section_node(&sec_id, "Node-US")
+                .await
+                .expect("manual select");
+            assert_eq!(*now_tag.lock().unwrap(), "Node-US");
+            assert_eq!(
+                state.data.read().await.sections[0].active_selected_tag,
+                "Node-US"
+            );
+            assert!(
+                crate::temp_overrides::list_active_overrides(&state)
+                    .await
+                    .into_iter()
+                    .all(|o| o.section_id != sec_id)
+            );
+            let _ = crate::temp_overrides::cancel_override_for_state(&state, &sec_id);
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[test]
+    fn test_effective_core_workers_light_and_64mb() {
+        assert_eq!(
+            CoreManager::effective_core_workers(true, Some(512 * 1024)),
+            Some(1)
+        );
+        assert_eq!(
+            CoreManager::effective_core_workers(false, Some(60 * 1024)),
+            Some(1)
+        );
+        assert_eq!(
+            CoreManager::effective_core_workers(false, Some(64 * 1024)),
+            Some(1)
+        );
+        assert_eq!(
+            CoreManager::effective_core_workers(false, Some(128 * 1024)),
+            None
+        );
+        assert_eq!(CoreManager::effective_core_workers(false, None), None);
+    }
+
+    #[test]
+    fn test_probe_tls_and_subscription_benchmark_cli_arg_builders() {
+        let p_args = CoreManager::build_probe_tls_args(
+            "example.com:8443",
+            Some("198.51.100.10"),
+            Some("cdn.example.com"),
+            Some(443),
+            Some("chrome"),
+            Some("/health"),
+            Some("0x40"),
+            Some(3000),
+        );
+        assert_eq!(
+            p_args,
+            vec![
+                "probe-tls",
+                "example.com:8443",
+                "--ip",
+                "198.51.100.10",
+                "--sni",
+                "cdn.example.com",
+                "--port",
+                "443",
+                "--fingerprint",
+                "chrome",
+                "--http-get",
+                "/health",
+                "--routing-mark",
+                "0x40",
+                "--timeout-ms",
+                "3000",
+                "--format",
+                "json",
+            ]
+        );
+
+        let b_args = CoreManager::build_subscription_benchmark_args(
+            "https://sub.example.com/list",
+            Some("https://cp.cloudflare.com/generate_204"),
+            Some(3),
+            Some(2500),
+            Some(4),
+            None,
+            None,
+            Some(5),
+        );
+        assert_eq!(
+            b_args,
+            vec![
+                "subscription",
+                "benchmark",
+                "https://sub.example.com/list",
+                "--url",
+                "https://cp.cloudflare.com/generate_204",
+                "--rounds",
+                "3",
+                "--timeout",
+                "2500",
+                "--concurrency",
+                "4",
+                "--top",
+                "5",
+                "--format",
+                "json",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_chapters_1_3_clash_api_modes_metrics_link_reload_plan_and_tailscale_ping() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build tokio rt");
+        rt.block_on(boxed_fut(|| async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::net::TcpListener;
+
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_ch1_3_core_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let cfg_file = dir.join("config.json");
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let port = listener.local_addr().unwrap().port();
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{port}"),
+                            "secret": ""
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("write cfg");
+
+            let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+                d.settings.clash_api_secret.clear();
+            }
+            {
+                let mut live = state.live.write().await;
+                live.core_running = true;
+            }
+            let mgr = CoreManager::new(Arc::clone(&state));
+            CoreManager::invalidate_clash_cred_cache();
+
+            let active_mode = Arc::new(std::sync::Mutex::new("rule".to_string()));
+            let mode_srv = Arc::clone(&active_mode);
+            let srv = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let mode_srv = Arc::clone(&mode_srv);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 16384];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let mut lines = req.lines();
+                        let line0 = lines.next().unwrap_or("");
+                        let mut parts = line0.split_whitespace();
+                        let method = parts.next().unwrap_or("");
+                        let path = parts.next().unwrap_or("");
+                        let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                        let resp = match (method, path) {
+                            ("POST", "/tachyon/reload-plan") => {
+                                let json_body = json!({
+                                    "mode": "in_place",
+                                    "in_place": true,
+                                    "changed": true,
+                                    "reasons": [],
+                                    "changed_sections": ["route"]
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            ("GET", "/configs") => {
+                                let cur = mode_srv.lock().unwrap().clone();
+                                let json_body = json!({
+                                    "mode": cur,
+                                    "mode-list": ["rule", "global", "direct", "work"]
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            ("PATCH", "/configs") => {
+                                if let Ok(v) = serde_json::from_str::<Value>(body)
+                                    && let Some(m) = v.get("mode").and_then(Value::as_str)
+                                {
+                                    *mode_srv.lock().unwrap() = m.to_string();
+                                }
+                                "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                            }
+                            ("GET", "/metrics") => {
+                                let prom = "# TYPE tachyon_connections gauge\ntachyon_connections 4\n";
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    prom.len(),
+                                    prom
+                                )
+                            }
+                            ("GET", "/proxies/edge-1/link") => {
+                                let json_body = json!({
+                                    "name": "edge-1",
+                                    "type": "vless",
+                                    "link": "vless://aaa@198.51.100.1:443#edge-1"
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            ("GET", "/tailscale") => {
+                                let json_body = json!({
+                                    "endpoints": [{
+                                        "tag": "ts-main",
+                                        "peers": [{
+                                            "tailscale_ips": ["100.64.0.2"],
+                                            "active": true,
+                                            "online": true
+                                        }]
+                                    }]
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            ("GET", p) if p.starts_with("/tailscale/ts-main/ping?") => {
+                                let json_body = json!({ "latency": 12.4 }).to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                        };
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+
+            let snap = Box::new(state.data.read().await.clone());
+            let plan = boxed_fut(|| mgr.preview_reload_plan_for_store(&snap)).await;
+            assert_eq!(plan["mode"], json!("in_place"));
+            assert_eq!(plan["zero_downtime"], json!(true));
+
+            let modes_before = mgr.get_clash_mode_info().await;
+            assert_eq!(modes_before["mode"], json!("rule"));
+            assert!(
+                modes_before["mode_list"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m == "work")
+            );
+            let set_res = mgr.set_clash_mode("work").await.expect("set_clash_mode");
+            assert_eq!(set_res["mode"], json!("work"));
+            assert_eq!(state.data.read().await.settings.clash_mode, "work");
+            let modes_after = mgr.get_clash_mode_info().await;
+            assert_eq!(modes_after["mode"], json!("work"));
+
+            let metrics = mgr.get_core_metrics().await.expect("get_core_metrics");
+            assert!(metrics.contains("tachyon_connections 4"));
+
+            let link = mgr.get_proxy_link("edge-1").await.expect("get_proxy_link");
+            assert_eq!(link["link"], json!("vless://aaa@198.51.100.1:443#edge-1"));
+
+            let ping = mgr
+                .ping_tailscale_peer("", "100.64.0.2", 3000)
+                .await
+                .expect("ping_tailscale_peer");
+            assert_eq!(ping["latency"], json!(12.4));
+            assert_eq!(ping["direct"], json!(true));
+            assert_eq!(ping["path"], json!("direct"));
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        }));
+    }
+
+    #[test]
+    fn test_preview_reload_plan_probes_live_core_when_cached_core_running_false() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build tokio rt");
+        rt.block_on(boxed_fut(|| async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::net::TcpListener;
+
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_reload_plan_probe_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let cfg_file = dir.join("config.json");
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let port = listener.local_addr().unwrap().port();
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{port}"),
+                            "secret": ""
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("write cfg");
+
+            let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+                d.settings.clash_api_secret.clear();
+            }
+            {
+                let mut live = state.live.write().await;
+                live.core_running = false;
+                live.applied_config_digest.clear();
+            }
+            let mgr = CoreManager::new(Arc::clone(&state));
+            CoreManager::invalidate_clash_cred_cache();
+
+            let allow_reload_plan = Arc::new(AtomicBool::new(true));
+            let allow_srv = Arc::clone(&allow_reload_plan);
+            let srv = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let allow_srv = Arc::clone(&allow_srv);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 32768];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let line0 = req.lines().next().unwrap_or("");
+                        let mut parts = line0.split_whitespace();
+                        let method = parts.next().unwrap_or("");
+                        let path = parts.next().unwrap_or("");
+                        let resp = match (method, path) {
+                            ("GET", "/tachyon/config-state") => {
+                                let json_body = json!({
+                                    "ready": true,
+                                    "digest": "live-digest-012345"
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            ("POST", "/tachyon/reload-plan") if allow_srv.load(Ordering::Acquire) => {
+                                let json_body = json!({
+                                    "mode": "in_place",
+                                    "in_place": true,
+                                    "changed": true,
+                                    "reasons": [],
+                                    "changed_sections": ["route"]
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                        };
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+
+            let snap = Box::new(state.data.read().await.clone());
+            let plan = boxed_fut(|| mgr.preview_reload_plan_for_store(&snap)).await;
+            assert_eq!(plan["core_running"], json!(true));
+            assert_eq!(plan["mode"], json!("in_place"));
+            assert_eq!(plan["zero_downtime"], json!(true));
+            assert_eq!(plan["current_digest"], json!("live-digest-012345"));
+
+            // Even when /tachyon/reload-plan is unavailable, config-state ready=true must keep
+            // core_running=true and populate current_digest instead of returning mode="stopped".
+            allow_reload_plan.store(false, Ordering::Release);
+            let fallback_plan = boxed_fut(|| mgr.preview_reload_plan_for_store(&snap)).await;
+            assert_eq!(fallback_plan["core_running"], json!(true));
+            assert_eq!(fallback_plan["mode"], json!("in_place"));
+            assert_eq!(fallback_plan["current_digest"], json!("live-digest-012345"));
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        }));
+    }
+
+    #[test]
+    fn test_extract_bracket_index_handles_unclosed_dns_servers_format() {
+        assert_eq!(
+            CoreManager::extract_bracket_index(
+                "run: dns section: dns.servers[10: dns server type \"openconnect\" not implemented yet",
+                "servers"
+            ),
+            Some(10)
+        );
+        assert_eq!(
+            CoreManager::extract_bracket_index(
+                "route.rules[3].ip_is_local: json: unknown field \"ip_is_local\"",
+                "rules"
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            CoreManager::extract_bracket_index("dns.servers[abc: bad", "servers"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_strip_optional_unknown_fields_handles_rc6_route_fields_and_unimplemented_dns() {
+        let mut cfg = json!({
+            "dns": {
+                "servers": [
+                    { "type": "openconnect", "tag": "dns-oc-corp", "endpoint": "corp-oc" },
+                    { "type": "udp", "tag": "dns-remote", "server": "1.1.1.1", "server_port": 53 }
+                ],
+                "rules": [
+                    { "action": "route", "domain_suffix": ["corp.internal"], "server": "dns-oc-corp" },
+                    { "action": "route", "domain_suffix": ["example.com"], "server": "dns-remote" }
+                ]
+            },
+            "route": {
+                "rules": [
+                    {
+                        "action": "resolve",
+                        "inbound": ["srv-1"],
+                        "server": "dns-remote",
+                        "reject_unresolved_direct": true
+                    },
+                    {
+                        "action": "reject",
+                        "inbound": ["srv-1"],
+                        "ip_is_local": true
+                    },
+                    {
+                        "action": "reject",
+                        "inbound": ["srv-1"],
+                        "ip_is_local": true,
+                        "ip_cidr": ["10.0.0.0/8"]
+                    }
+                ]
+            }
+        });
+
+        assert!(CoreManager::strip_optional_unknown_fields(
+            &mut cfg,
+            "run: dns section: dns.servers[0: dns server type \"openconnect\" not implemented yet"
+        ));
+        let dns_servers = cfg["dns"]["servers"].as_array().unwrap();
+        assert_eq!(dns_servers.len(), 1);
+        assert_eq!(dns_servers[0]["tag"], json!("dns-remote"));
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        assert_eq!(dns_rules.len(), 1);
+        assert_eq!(dns_rules[0]["server"], json!("dns-remote"));
+
+        assert!(CoreManager::strip_optional_unknown_fields(
+            &mut cfg,
+            "route.rules[0].reject_unresolved_direct: unknown field \"reject_unresolved_direct\""
+        ));
+        assert!(
+            cfg["route"]["rules"][0]
+                .get("reject_unresolved_direct")
+                .is_none()
+        );
+        assert_eq!(cfg["route"]["rules"][0]["action"], json!("resolve"));
+        assert_eq!(cfg["route"]["rules"][0]["server"], json!("dns-remote"));
+
+        assert!(CoreManager::strip_optional_unknown_fields(
+            &mut cfg,
+            "route.rules[1].ip_is_local: json: unknown field \"ip_is_local\""
+        ));
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        // Standalone `{action: reject, inbound: [srv-1], ip_is_local: true}` must be removed whole
+        // (never turned into catch-all reject), while the rule that also has `ip_cidr` stays.
+        assert_eq!(route_rules.len(), 2);
+        assert_eq!(route_rules[0]["action"], json!("resolve"));
+        assert!(route_rules[1].get("ip_is_local").is_none());
+        assert_eq!(route_rules[1]["ip_cidr"], json!(["10.0.0.0/8"]));
+    }
+
+    #[test]
+    fn test_strip_broken_ruleset_removes_remote_only_fields() {
+        let mut cfg = json!({
+            "route": {
+                "rule_set": [{
+                    "tag": "trs-youtube",
+                    "type": "remote",
+                    "format": "binary",
+                    "url": "https://example.org/youtube.trs",
+                    "initial_path": "/tmp/youtube.trs",
+                    "http_client": "tachyon-direct-download",
+                    "update_interval": "1d",
+                    "delta_update": true,
+                    "mmap": true,
+                    "cache_interval": "1h",
+                    "cache_file": true,
+                    "mode": "mmap"
+                }]
+            }
+        });
+
+        assert!(CoreManager::strip_broken_entity_from_cfg(
+            &mut cfg,
+            "route.rule_set[0]: failed to fetch"
+        ));
+        let rs = cfg["route"]["rule_set"][0].as_object().unwrap();
+        assert_eq!(rs.get("type"), Some(&json!("local")));
+        assert_eq!(rs.get("format"), Some(&json!("source")));
+        assert!(rs.get("path").is_some());
+        for removed in [
+            "url",
+            "download_detour",
+            "http_client",
+            "update_interval",
+            "delta_update",
+            "initial_path",
+            "mmap",
+            "cache_interval",
+            "cache_file",
+            "mode",
+        ] {
+            assert!(
+                !rs.contains_key(removed),
+                "field {removed} must be stripped"
+            );
+        }
+    }
+
+    #[test]
+    fn test_should_probe_clash_proxy_entry_allows_system_direct_only() {
+        assert!(CoreManager::should_probe_clash_proxy_entry(
+            "direct", "Direct", false
+        ));
+        assert!(CoreManager::should_probe_clash_proxy_entry(
+            "direct", "direct", false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "lo-direct-out",
+            "direct",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "lan-direct-out",
+            "direct",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "iface-wan",
+            "direct",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "iface-wan",
+            "vless",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "sel-Main", "Selector", true
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "bal-Main-prio",
+            "Priority",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "block-out",
+            "Block",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "reject-out",
+            "reject",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "dns-out", "dns", false
+        ));
+        assert!(CoreManager::should_probe_clash_proxy_entry(
+            "de-node-1",
+            "VLESS",
+            false
+        ));
+    }
+
+    #[test]
+    fn test_apply_quarantine_failure_step_isolates_runtime_endpoint_without_dropping_other_outbounds()
+     {
+        let store = crate::store::RouterStoreData::empty_base();
+        let mut cfg = json!({
+            "endpoints": [
+                { "type": "openvpn-client", "tag": "ovpn-broken", "server": "1.2.3.4", "server_port": 1194 }
+            ],
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "vless", "tag": "vless-ok", "server": "5.6.7.8", "server_port": 443 },
+                { "type": "selector", "tag": "sel-main", "outbounds": ["ovpn-broken", "vless-ok"] }
+            ],
+            "route": {
+                "final": "direct",
+                "rules": [
+                    { "domain": ["a.example"], "outbound": "ovpn-broken" },
+                    { "domain": ["b.example"], "outbound": "vless-ok" }
+                ]
+            }
+        });
+        let mut quarantined = BTreeMap::new();
+        let reason = "tachyon-core exited immediately with exit status: 1: run: endpoints[0]: openvpn mode tls is not implemented yet";
+        let changed =
+            CoreManager::apply_quarantine_failure_step(&store, &mut cfg, &mut quarantined, reason);
+        assert!(changed, "endpoints[0] runtime error must be isolated");
+        assert!(
+            cfg["endpoints"].as_array().unwrap().is_empty(),
+            "broken endpoint must be removed"
+        );
+        let obs = cfg["outbounds"].as_array().unwrap();
+        assert!(
+            obs.iter().any(|o| o["tag"] == "vless-ok") && obs.iter().any(|o| o["tag"] == "direct"),
+            "unrelated healthy outbounds must stay untouched: {obs:?}"
+        );
+        assert!(
+            !obs.iter().find(|o| o["tag"] == "sel-main").unwrap()["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "ovpn-broken"),
+            "selector must not keep dangling tag to stripped endpoint"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_wait_for_tcp_port_release_waits_for_listener_drop() {
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind occupied");
+        let port = occupied.local_addr().expect("addr").port();
+        let addr = format!("127.0.0.1:{port}");
+
+        assert!(
+            !CoreManager::wait_for_tcp_port_release(&addr, Duration::from_millis(220)).await,
+            "occupied port must report busy before listener drops"
+        );
+
+        let drop_handle = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            drop(occupied);
+        });
+        assert!(
+            CoreManager::wait_for_tcp_port_release(&addr, Duration::from_millis(1500)).await,
+            "port must report released once listener drops"
+        );
+        let _ = drop_handle.await;
+    }
+
+    #[test]
+    fn test_build_network_state_payload_classifies_uplink_types() {
+        assert_eq!(
+            CoreManager::build_network_state_payload("wan|192.0.2.1"),
+            json!({ "network_type": "ethernet", "network_id": "wan|192.0.2.1" })
+        );
+        assert_eq!(
+            CoreManager::build_network_state_payload("wwan0|10.64.0.1"),
+            json!({ "network_type": "cellular", "network_id": "wwan0|10.64.0.1" })
+        );
+        assert_eq!(
+            CoreManager::build_network_state_payload("usb0|192.168.42.1"),
+            json!({ "network_type": "cellular", "network_id": "usb0|192.168.42.1" })
+        );
+        assert_eq!(
+            CoreManager::build_network_state_payload("wlan0-1|192.168.8.1"),
+            json!({ "network_type": "wifi", "network_id": "wlan0-1|192.168.8.1" })
+        );
+    }
+
+    #[tokio::test]
+    async fn test_sync_network_state_for_key_deduplicates_and_updates_on_change() {
+        let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock network-state clash");
+        let port = listener.local_addr().unwrap().port();
+        let cap_srv = Arc::clone(&captured);
+        let srv_handle = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let cap = Arc::clone(&cap_srv);
+                tokio::spawn(async move {
+                    let mut raw = Vec::with_capacity(1024);
+                    let mut tmp = [0u8; 1024];
+                    let Some(hdr_end) = (loop {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                        let Ok(n) = sock.read(&mut tmp).await else {
+                            break None;
+                        };
+                        if n == 0 || raw.len() > 65_536 {
+                            break None;
+                        }
+                        raw.extend_from_slice(&tmp[..n]);
+                    }) else {
+                        return;
+                    };
+                    let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]).to_string();
+                    let content_len = hdr_str
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < hdr_end + content_len {
+                        let Ok(n) = sock.read(&mut tmp).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&tmp[..n]);
+                    }
+                    let first_line = hdr_str.lines().next().unwrap_or("");
+                    if first_line.starts_with("PUT /tachyon/network-state")
+                        && let Ok(val) = serde_json::from_slice::<Value>(
+                            &raw[hdr_end..raw.len().min(hdr_end + content_len)],
+                        )
+                    {
+                        cap.lock().unwrap().push(val);
+                    }
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_net_state_test_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_file = dir.join("core-config.json");
+        std::fs::write(
+            &cfg_file,
+            json!({
+                "experimental": {
+                    "clash_api": {
+                        "external_controller": format!("127.0.0.1:{port}"),
+                        "secret": ""
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write core config");
+
+        let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+            d.settings.clash_api_secret.clear();
+            d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+        }
+        CoreManager::invalidate_clash_cred_cache();
+        let mgr = CoreManager::new(Arc::clone(&state));
+
+        assert!(
+            mgr.sync_network_state_for_key("eth0|192.0.2.1", "startup")
+                .await
+        );
+        assert!(
+            !mgr.sync_network_state_for_key("eth0|192.0.2.1", "watchdog_uplink")
+                .await,
+            "unchanged uplink must not resend PUT /tachyon/network-state"
+        );
+        assert!(
+            mgr.sync_network_state_for_key("wwan0|10.64.0.1", "wan_failover")
+                .await
+        );
+
+        let calls = captured.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            vec![
+                json!({ "network_type": "ethernet", "network_id": "eth0|192.0.2.1" }),
+                json!({ "network_type": "cellular", "network_id": "wwan0|10.64.0.1" }),
+            ]
+        );
+        assert!(
+            state
+                .live
+                .read()
+                .await
+                .events
+                .iter()
+                .any(|ev| ev.subsystem == "desync" && ev.message.contains("wwan0|10.64.0.1")),
+            "uplink switch must emit adaptive desync recalibration event"
+        );
+
+        srv_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_filter_anomalies_payload_excludes_block_and_reject_outbounds_issue_768() {
+        let mut d = crate::store::RouterStoreData::empty_base();
+        d.sections.push(crate::store::RoutingSection {
+            id: "ads".to_string(),
+            enabled: true,
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            ..Default::default()
+        });
+        let blocked = collect_blocked_outbound_tags(&d);
+        let raw = json!({
+            "window_secs": 300,
+            "count": 3,
+            "hosts": [
+                {
+                    "host": "tracker-api.vk-analytics.ru",
+                    "fail_count": 4,
+                    "fail_rate_pct": 100,
+                    "last_outbound": "block",
+                    "last_err_class": "io_other",
+                    "ok_count": 0
+                },
+                {
+                    "host": "custom-ads.example",
+                    "fail_count": 2,
+                    "fail_rate_pct": 100,
+                    "last_outbound": "ads",
+                    "last_err_class": "io_other",
+                    "ok_count": 0
+                },
+                {
+                    "host": "flaky.example.com",
+                    "fail_count": 3,
+                    "fail_rate_pct": 75,
+                    "last_outbound": "proxy-nl",
+                    "last_err_class": "timeout",
+                    "ok_count": 1
+                }
+            ]
+        });
+        let filtered = filter_anomalies_payload(raw, &blocked);
+        assert_eq!(filtered["count"], 1);
+        let hosts = filtered["hosts"].as_array().unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0]["host"], "flaky.example.com");
+    }
+
+    #[tokio::test]
+    async fn test_shutting_down_blocks_watchdog_without_manual_stop_marker() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_core_shutting_down_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let store_path = dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.enable_watchdog = true;
+            d.settings.proxy_mode = "socks".to_string();
+            d.settings.core_bin_path = dir
+                .join("missing-tachyon-core")
+                .to_string_lossy()
+                .to_string();
+        }
+        let mgr = CoreManager::new(Arc::clone(&state));
+        assert!(mgr.is_watchdog_effectively_running().await);
+
+        mgr.mark_shutting_down();
+        assert!(mgr.is_shutting_down());
+        assert!(!mgr.is_manually_stopped());
+        assert!(!mgr.manual_stop_marker_path().exists());
+        assert!(!mgr.is_watchdog_effectively_running().await);
+
+        mgr.poll_telemetry_and_reconcile(5).await;
+        crate::watchdog::run_watchdog_tick(&mgr, false, 5).await;
+        {
+            let live = state.live.read().await;
+            assert!(!live.core_running);
+            assert!(
+                !live
+                    .events
+                    .iter()
+                    .any(|e| e.subsystem == "watchdog" || e.subsystem == "core_mgr"),
+                "shutting_down manager must not emit restart/recovery events"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_configure_core_spawn_command_closes_inherited_procd_lock_fd_1000() {
+        use std::os::fd::AsRawFd;
+
+        const LOCK_EX: i32 = 2;
+        const LOCK_NB: i32 = 4;
+
+        unsafe extern "C" {
+            fn dup2(oldfd: i32, newfd: i32) -> i32;
+            fn flock(fd: i32, operation: i32) -> i32;
+            fn close(fd: i32) -> i32;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_fd1000_leak_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let lock_path = dir.join("procd_tachyon.lock");
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("open lock file");
+
+        // `dup2` clears `FD_CLOEXEC` on `fd 1000` (and optional high `fd 2109`), matching
+        // OpenWrt `/lib/functions/procd.sh` (`exec 1000>"/var/lock/procd_tachyon.lock"; flock 1000`).
+        let procd_fd = 1000;
+        assert_eq!(
+            unsafe { dup2(lock_file.as_raw_fd(), procd_fd) },
+            procd_fd,
+            "dup2 to fd 1000"
+        );
+        let high_fd = 2109;
+        let has_high_fd = unsafe { dup2(lock_file.as_raw_fd(), high_fd) } == high_fd;
+        drop(lock_file);
+
+        assert_eq!(
+            unsafe { flock(procd_fd, LOCK_EX | LOCK_NB) },
+            0,
+            "acquire exclusive flock on fd 1000"
+        );
+
+        let marker_path = dir.join("child_ready");
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("if [ -e /proc/self/fd/1000 ] || [ -e /proc/self/fd/2109 ]; then exit 42; fi; printf ok > \"$1\"; sleep 5")
+            .arg("_")
+            .arg(&marker_path);
+        CoreManager::configure_core_spawn_command(&mut cmd, false, 64);
+        let mut child = cmd.spawn().expect("spawn detached child");
+
+        // Release parent copies of fd 1000 (and 2109 if RLIMIT_NOFILE allowed it) while child runs.
+        unsafe {
+            let _ = close(procd_fd);
+            if has_high_fd {
+                let _ = close(high_fd);
+            }
+        }
+
+        for _ in 0..40 {
+            if marker_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            marker_path.exists(),
+            "child must report clean /proc/self/fd without 1000 or 2109"
+        );
+
+        let probe_lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("reopen lock file");
+        let relock_rc = unsafe { flock(probe_lock.as_raw_fd(), LOCK_EX | LOCK_NB) };
+        drop(probe_lock);
+
+        let _ = child.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            relock_rc, 0,
+            "spawned child must not hold procd flock on fd 1000"
+        );
+
+        // Rust std's internal `FD_CLOEXEC` exec-error pipe must still report `ENOENT` accurately.
+        let mut missing = tokio::process::Command::new("/nonexistent/tachyon-core-missing-bin");
+        CoreManager::configure_core_spawn_command(&mut missing, true, 64);
+        assert!(
+            missing.spawn().is_err(),
+            "missing binary must return Err instead of swallowing execvp failure"
+        );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn inbound_client_traffic_deltas_accumulate_across_protocols_and_restarts() {
+        assert!(CoreManager::server_protocol_supports_client_traffic(
+            "vless"
+        ));
+        assert!(CoreManager::server_protocol_supports_client_traffic(
+            "hysteria2"
+        ));
+        assert!(CoreManager::server_protocol_supports_client_traffic(
+            "naive"
+        ));
+        assert!(CoreManager::server_protocol_supports_client_traffic(
+            "mieru"
+        ));
+        assert!(!CoreManager::server_protocol_supports_client_traffic("awg"));
+        assert!(!CoreManager::server_protocol_supports_client_traffic(
+            "wireguard"
+        ));
+
+        let mut servers = vec![
+            crate::store::InboundServer {
+                id: "s_vless".into(),
+                label: "VLESS Reality".into(),
+                protocol: "vless".into(),
+                enabled: true,
+                clients_managed: true,
+                clients: vec![crate::store::InboundClient {
+                    id: "c1".into(),
+                    name: "alice".into(),
+                    enabled: true,
+                    total_limit_bytes: 5_000,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            crate::store::InboundServer {
+                id: "s_hy2".into(),
+                label: "HY2".into(),
+                protocol: "hysteria2".into(),
+                enabled: true,
+                clients_managed: true,
+                clients: vec![crate::store::InboundClient {
+                    id: "c2".into(),
+                    name: "bob".into(),
+                    enabled: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ];
+
+        let mut seen = std::collections::HashMap::new();
+        let batch1 = vec![
+            json!({"inbound": "srv-s_vless", "user": "alice", "up": 1000, "down": 2000}),
+            json!({"inbound": "srv-s_hy2", "user": "bob", "up": 500, "down": 1500}),
+        ];
+        let (d1, exc1) =
+            CoreManager::apply_inbound_users_stats_deltas(&mut servers, &batch1, &mut seen);
+        assert_eq!(d1, 5000);
+        assert!(exc1.is_empty());
+        assert_eq!(servers[0].clients[0].up, 1000);
+        assert_eq!(servers[0].clients[0].down, 2000);
+        assert_eq!(servers[1].clients[0].up, 500);
+        assert_eq!(servers[1].clients[0].down, 1500);
+
+        // Second poll with identical totals adds 0 delta.
+        let (d2, exc2) =
+            CoreManager::apply_inbound_users_stats_deltas(&mut servers, &batch1, &mut seen);
+        assert_eq!(d2, 0);
+        assert!(exc2.is_empty());
+
+        // Simulated Core restart (counters restart from 0 -> 1200/1300) accumulates on top and trips 5000B quota.
+        seen.clear();
+        let batch_after_restart = vec![json!({
+            "inbound": "srv-s_vless",
+            "user": "alice",
+            "up": 1200,
+            "down": 1300
+        })];
+        let (d3, exc3) = CoreManager::apply_inbound_users_stats_deltas(
+            &mut servers,
+            &batch_after_restart,
+            &mut seen,
+        );
+        assert_eq!(d3, 2500);
+        assert_eq!(servers[0].clients[0].up, 2200);
+        assert_eq!(servers[0].clients[0].down, 3300);
+        assert_eq!(exc3, vec![("srv-s_vless".to_string(), "alice".to_string())]);
     }
 }

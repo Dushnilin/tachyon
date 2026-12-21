@@ -22,9 +22,14 @@ export const styles = `
 }
 
 .tachyon-partial-button--loading {
+    opacity: 0.72;
+    pointer-events: none;
+    cursor: wait;
 }
 
 .tachyon-partial-button--disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
 }
 
 .tachyon-partial-button__icon {

@@ -1,5 +1,6 @@
 import type { Tachyon } from '../../../types';
 import { getMeta } from '../helpers/getMeta';
+import { applyDnsPathPresentation } from './dnsPathDoctorPresentation';
 
 type DnsCheckState = 'error' | 'success' | 'warning';
 
@@ -20,15 +21,18 @@ export function getDnsCheckPresentation(data: Tachyon.DnsCheckResult) {
     Boolean(data.dns_status);
 
   const meta = getMeta({ atLeastOneGood, allGood });
-  const state: DnsCheckState =
-    dhcpManagedManually && meta.state === 'success' ? 'warning' : meta.state;
+  // Manual DHCP mode (`dont_touch_dhcp`) is a valid configuration when an
+  // external resolver (e.g. AdGuard Home on :53) sits in front of router DNS.
+  // When every other DNS check passes, keep the group healthy instead of
+  // downgrading the whole DNS group to warning.
+  const state: DnsCheckState = meta.state;
   const description =
     dhcpManagedManually && meta.state === 'success'
       ? _('Checks passed with manual DHCP')
       : meta.description;
 
   const dhcpItemState: DnsCheckState = dhcpManagedManually
-    ? 'warning'
+    ? 'success'
     : data.dhcp_config_status
       ? 'success'
       : 'error';
@@ -36,9 +40,12 @@ export function getDnsCheckPresentation(data: Tachyon.DnsCheckResult) {
     ? _('DHCP is managed manually')
     : _('DHCP has DNS server');
 
+  const { state: effectiveState, description: effectiveDescription } =
+    applyDnsPathPresentation(data, state, description);
+
   return {
-    state,
-    description,
+    state: effectiveState,
+    description: effectiveDescription,
     dhcpItemState,
     dhcpItemKey,
   };

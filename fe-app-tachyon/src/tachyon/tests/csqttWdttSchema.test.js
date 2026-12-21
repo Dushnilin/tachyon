@@ -214,6 +214,12 @@ describe('WDTT / CSQTT frontend schema & pool visibility', () => {
         name: 'Adaptive Desync',
         source_type: 'desync',
       },
+      src_desync_disabled: {
+        '.type': 'outbound_source',
+        enabled: '0',
+        name: 'Disabled Desync',
+        source_type: 'desync',
+      },
     });
 
     const loaded = loadLuciView(sectionTsPath, uciMock, [
@@ -235,7 +241,14 @@ describe('WDTT / CSQTT frontend schema & pool visibility', () => {
     expect(tierValues).toContain('src_csqtt');
     expect(tierValues).toContain('src_wdtt');
     expect(tierValues).toContain('src_tt');
-    expect(tierValues).not.toContain('src_desync');
+    expect(tierValues).toContain('src_desync');
+    expect(tierValues).not.toContain('src_desync_disabled');
+    expect(tierChoices.find((c) => c.value === 'src_desync')).toMatchObject({
+      value: 'src_desync',
+      label: 'Source: Adaptive Desync [DESYNC]',
+      tierKind: 'source',
+      tierName: 'Adaptive Desync [DESYNC]',
+    });
 
     const { options, sectionMock } = createOptionRecorder();
     loaded.__extra.createSectionContent(sectionMock, {}, { save: () => {} });

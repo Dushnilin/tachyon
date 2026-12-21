@@ -35,6 +35,7 @@ vi.mock('../../../../helpers', () => ({
 }));
 
 import {
+  applyDashboardServerFilter,
   getDashboardSections,
   resetDirectClashApiState,
 } from '../getDashboardSections';
@@ -1275,19 +1276,13 @@ describe('getDashboardSections', () => {
     ]);
   });
 
-  it('exposes single-endpoint protocol sections (Mieru, Sudoku, AnyTLS, Snell, MASQUE, OpenVPN) on the dashboard', async () => {
+  it('exposes single-endpoint protocol sections (Mieru, AnyTLS, Snell, MASQUE, OpenVPN) on the dashboard', async () => {
     mocks.getConfigSections.mockResolvedValue([
       {
         '.name': 'mieru_sec',
         '.type': 'section',
         enabled: '1',
         action: 'mieru',
-      },
-      {
-        '.name': 'sudoku_sec',
-        '.type': 'section',
-        enabled: '1',
-        action: 'sudoku',
       },
       {
         '.name': 'anytls_sec',
@@ -1322,10 +1317,6 @@ describe('getDashboardSections', () => {
             name: 'mieru_sec-out',
             history: [{ time: '2026-09-09T00:00:00Z', delay: 42 }],
           }),
-          'sudoku_sec-out': proxy('Sudoku', {
-            name: 'sudoku_sec-out',
-            history: [{ time: '2026-09-09T00:00:00Z', delay: 55 }],
-          }),
           'anytls_sec-out': proxy('AnyTLS', {
             name: 'anytls_sec-out',
             history: [{ time: '2026-09-09T00:00:00Z', delay: 60 }],
@@ -1351,7 +1342,6 @@ describe('getDashboardSections', () => {
     expect(result.success).toBe(true);
     expect(result.data.map((s) => s.sectionName)).toEqual([
       'mieru_sec',
-      'sudoku_sec',
       'anytls_sec',
       'snell_sec',
       'masque_sec',
@@ -1365,10 +1355,10 @@ describe('getDashboardSections', () => {
       runtimeAvailable: true,
     });
     expect(result.data[1].outbounds[0]).toMatchObject({
-      code: 'sudoku_sec-out',
-      displayName: 'Sudoku',
-      type: 'Sudoku',
-      latency: 55,
+      code: 'anytls_sec-out',
+      displayName: 'AnyTLS',
+      type: 'AnyTLS',
+      latency: 60,
       runtimeAvailable: true,
     });
   });
@@ -4361,5 +4351,289 @@ describe('getDashboardSections', () => {
       displayName: 'Single Masque Source',
       type: 'MASQUE',
     });
+  });
+
+  it('filters outbounds by country via applyDashboardServerFilter even when no source_ids/pool are selected (#668)', () => {
+    const outbounds: Tachyon.Outbound[] = [
+      {
+        code: 'srv-fi-1',
+        displayName: '🇫🇮 Finland Helsinki 1',
+        type: 'VLESS',
+        latency: 32,
+        selected: false,
+      },
+      {
+        code: 'srv-de-1',
+        displayName: '🇩🇪 Germany Frankfurt 1',
+        type: 'VLESS',
+        latency: 45,
+        selected: false,
+      },
+      {
+        code: 'srv-nl-1',
+        displayName: '🇳🇱 Netherlands Amsterdam 1',
+        type: 'VLESS',
+        latency: 50,
+        selected: false,
+      },
+    ];
+
+    const includeSection = proxySection({
+      action: 'connection',
+      dashboard_filter_mode: 'include',
+      dashboard_include_countries: ['FI'],
+    });
+    const included = applyDashboardServerFilter(includeSection, outbounds);
+    expect(included.map((o) => o.code)).toEqual(['srv-fi-1']);
+
+    const excludeSection = proxySection({
+      action: 'connection',
+      dashboard_filter_mode: 'exclude',
+      dashboard_exclude_countries: ['DE'],
+    });
+    const excluded = applyDashboardServerFilter(excludeSection, outbounds);
+    expect(excluded.map((o) => o.code)).toEqual(['srv-fi-1', 'srv-nl-1']);
+  });
+
+  it('prefers protocol_labels over runtime WireGuard and supports wireguard source_type', async () => {
+    mocks.getConfigSections.mockResolvedValue([
+      proxySection({
+        '.name': 'wg_sec',
+        action: 'proxy',
+        selector_proxy_links: undefined,
+        urltests: undefined,
+        urltest_settings: undefined,
+        outbound_source_refs: [
+          's_wg',
+          's_awg',
+          's_awg30',
+          's_awg31',
+          's_warp',
+          's_warp_awg',
+        ],
+      }),
+      {
+        '.name': 's_wg',
+        '.type': 'outbound_source',
+        source_type: 'wireguard',
+        name: 'Plain WG',
+        enabled: '1',
+      },
+      {
+        '.name': 's_awg',
+        '.type': 'outbound_source',
+        source_type: 'awg',
+        awg_server_address: '198.51.100.2',
+        name: 'AWG Generic',
+        enabled: '1',
+      },
+      {
+        '.name': 's_awg30',
+        '.type': 'outbound_source',
+        source_type: 'awg',
+        awg_server_address: '198.51.100.3',
+        name: 'AWG 3.0',
+        enabled: '1',
+      },
+      {
+        '.name': 's_awg31',
+        '.type': 'outbound_source',
+        source_type: 'awg',
+        awg_server_address: '198.51.100.4',
+        name: 'AWG 3.1',
+        enabled: '1',
+      },
+      {
+        '.name': 's_warp',
+        '.type': 'outbound_source',
+        source_type: 'warp',
+        name: 'WARP Plain',
+        enabled: '1',
+      },
+      {
+        '.name': 's_warp_awg',
+        '.type': 'outbound_source',
+        source_type: 'warp',
+        name: 'WARP AWG',
+        enabled: '1',
+      },
+    ]);
+    mocks.getClashApiProxies.mockResolvedValue({
+      success: true,
+      data: {
+        proxies: {
+          'sel-wg_sec': proxy('Selector', {
+            now: 'wg-s_awg31',
+            all: [
+              'wg-s_wg',
+              'wg-s_awg',
+              'wg-s_awg30',
+              'wg-s_awg31',
+              'warp-s_warp',
+              'warp-s_warp_awg',
+            ],
+          }),
+          'wg-s_wg': proxy('WireGuard', { name: 'wg-s_wg' }),
+          'wg-s_awg': proxy('WireGuard', { name: 'wg-s_awg' }),
+          'wg-s_awg30': proxy('WireGuard', { name: 'wg-s_awg30' }),
+          'wg-s_awg31': proxy('WireGuard', { name: 'wg-s_awg31' }),
+          'warp-s_warp': proxy('WireGuard', { name: 'warp-s_warp' }),
+          'warp-s_warp_awg': proxy('WireGuard', { name: 'warp-s_warp_awg' }),
+        },
+      },
+    });
+    mocks.getOutboundMetadata.mockResolvedValue({
+      success: true,
+      data: {
+        names: {
+          'wg-s_wg': 'Plain WG',
+          'wg-s_awg': 'AWG Generic',
+          'wg-s_awg30': 'AWG 3.0',
+          'wg-s_awg31': 'AWG 3.1',
+          'warp-s_warp': 'WARP Plain',
+          'warp-s_warp_awg': 'WARP AWG',
+        },
+        protocols: {
+          'wg-s_wg': 'wireguard',
+          'wg-s_awg': 'amneziawg',
+          'wg-s_awg30': 'amneziawg',
+          'wg-s_awg31': 'amneziawg',
+          'warp-s_warp': 'warp',
+          'warp-s_warp_awg': 'warp',
+        },
+        protocol_labels: {
+          'wg-s_wg': 'WireGuard',
+          'wg-s_awg': 'AmneziaWG',
+          'wg-s_awg30': 'AmneziaWG 3.0',
+          'wg-s_awg31': 'AmneziaWG 3.1',
+          'warp-s_warp': 'WARP',
+          'warp-s_warp_awg': 'WARP (AWG)',
+        },
+      },
+    });
+
+    const result = await getDashboardSections();
+    expect(result.success).toBe(true);
+    const sec = result.data.find((s) => s.sectionName === 'wg_sec')!;
+    expect(sec.outbounds.map((o) => [o.code, o.type])).toEqual([
+      ['wg-s_wg', 'WireGuard'],
+      ['wg-s_awg', 'AmneziaWG'],
+      ['wg-s_awg30', 'AmneziaWG 3.0'],
+      ['wg-s_awg31', 'AmneziaWG 3.1'],
+      ['warp-s_warp', 'WARP'],
+      ['warp-s_warp_awg', 'WARP (AWG)'],
+    ]);
+  });
+
+  it('resolves a single direct AWG source (wg-<src_id>) without sel-<section> (#716)', async () => {
+    mocks.getConfigSections.mockResolvedValue([
+      {
+        '.type': 'section',
+        '.name': 'main',
+        name: 'main',
+        label: 'Main',
+        enabled: '1',
+        action: 'proxy',
+        outbound_source_refs: ['src_1773949164207'],
+      },
+      {
+        '.type': 'outbound_source',
+        '.name': 'src_1773949164207',
+        name: 'Home AWG',
+        source_type: 'awg',
+        enabled: '1',
+        amnezia_conf_text:
+          '[Interface]\nPrivateKey=test\n[Peer]\nEndpoint=1.2.3.4:51820',
+      },
+    ]);
+    mocks.getClashApiProxies.mockResolvedValue({
+      success: true,
+      data: {
+        proxies: {
+          'wg-src_1773949164207': proxy('WireGuard', {
+            name: 'wg-src_1773949164207',
+            history: [{ time: '2026-12-06T00:00:00Z', delay: 64 }],
+          }),
+        },
+      },
+    });
+    mocks.getOutboundMetadata.mockResolvedValue({ success: false, data: null });
+
+    const result = await getDashboardSections();
+    expect(result.success).toBe(true);
+    const sec = result.data.find((s) => s.sectionName === 'main')!;
+    expect(sec.withTagSelect).toBe(false);
+    expect(sec.code).toBe('wg-src_1773949164207');
+    expect(sec.latencyTestCode).toBe('wg-src_1773949164207');
+    expect(sec.outbounds).toHaveLength(1);
+    expect(sec.outbounds[0]).toMatchObject({
+      code: 'wg-src_1773949164207',
+      displayName: 'Home AWG',
+      latency: 64,
+      type: 'AmneziaWG',
+      selected: true,
+      runtimeAvailable: true,
+    });
+  });
+
+  it('does not leak priority active_check_interval=15s into urltest balancer when urltest_active_check_interval is empty (#857)', async () => {
+    mocks.getConfigSections.mockResolvedValue([
+      proxySection({
+        urltests: undefined,
+        urltest_settings: undefined,
+        balancer_refs: ['bal_fast'],
+      }),
+      {
+        '.name': 'bal_fast',
+        '.type': 'balancer',
+        enabled: '1',
+        balancer_type: 'urltest',
+        mode: 'least_test',
+        name: 'Fast',
+        testing_url: 'https://www.gstatic.com/generate_204',
+        check_interval: '3m',
+        active_check_interval: '15s',
+        urltest_active_check_interval: '',
+      },
+    ]);
+    mocks.getClashApiProxies.mockResolvedValue({
+      success: true,
+      data: {
+        proxies: {
+          ...clashProxies,
+          'main-out': proxy('Selector', {
+            name: 'main-out',
+            now: 'bal-main-bal_fast',
+            all: ['bal-main-bal_fast'],
+          }),
+          'bal-main-bal_fast': proxy('URLTest', {
+            name: 'bal-main-bal_fast',
+            mode: 'least_test',
+            now: 'main-1-out',
+            all: ['main-1-out', 'main-2-out'],
+          }),
+        },
+      },
+    });
+    mocks.fsRead.mockResolvedValue(
+      JSON.stringify({
+        urltestGroups: {
+          'bal-main-bal_fast': {
+            displayName: 'Fast',
+            url: 'https://www.gstatic.com/generate_204',
+            interval: '3m',
+            active_check_interval: '',
+            outbounds: ['main-1-out', 'main-2-out'],
+          },
+        },
+      }),
+    );
+
+    const res = await getDashboardSections();
+    const utOb = res.data[0].outbounds.find(
+      (item) => item.code === 'bal-main-bal_fast',
+    );
+    expect(utOb?.urlTestInfo?.interval).toBe('3m');
+    expect(utOb?.urlTestInfo?.activeCheckInterval).toBeUndefined();
   });
 });

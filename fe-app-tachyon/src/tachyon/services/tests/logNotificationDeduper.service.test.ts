@@ -82,9 +82,39 @@ describe('LogNotificationDeduper', () => {
         '2026-11-27 13:12:11 [ERROR] wireguard stack exited: tunnel closed',
       ),
     ).toBe(false);
+    // Background GitHub release package resolution failure is transient noise
+    expect(
+      isErrorLogLine(
+        'Sun Dec  6 11:53:46 2026 user.notice tachyon: [error] Updates: Failed to resolve Tachyon release packages',
+      ),
+    ).toBe(false);
     // Other real errors must still fire
     expect(
       isErrorLogLine('tachyon: [error] tachyon-core crashed unexpectedly'),
+    ).toBe(true);
+  });
+
+  it('throttles repeated identical error bodies across different syslog timestamps', () => {
+    let now = 1_000_000;
+    const deduper = new LogNotificationDeduper(new MemoryStorage(), () => now);
+
+    expect(
+      deduper.shouldNotify(
+        'Sun Dec  6 11:53:46 2026 user.notice tachyon: [error] Core health check failed',
+      ),
+    ).toBe(true);
+    now += 60_000;
+    expect(
+      deduper.shouldNotify(
+        'Sun Dec  6 11:54:46 2026 user.notice tachyon: [error] Core health check failed',
+      ),
+    ).toBe(false);
+
+    now += 5 * 60 * 1000;
+    expect(
+      deduper.shouldNotify(
+        'Sun Dec  6 11:59:46 2026 user.notice tachyon: [error] Core health check failed',
+      ),
     ).toBe(true);
   });
 

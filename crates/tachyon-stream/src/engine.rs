@@ -1,0 +1,2041 @@
+//! Core torrent session engine: metainfo resolution, swarm orchestration, persistence, and metrics.
+
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Result, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STD};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{Notify, RwLock, Semaphore, watch};
+
+use crate::dht::{discover_dht_peers_with_ipv6, discover_lpd_peers};
+use crate::metainfo::{
+    TorrentFileInfo, TorrentMeta, decode_hex_hash, parse_info_dict_bytes, parse_magnet_uri,
+    parse_torrent_bytes, to_hex,
+};
+use crate::net_mark::connect_tcp_host_marked;
+use crate::peer::{
+    PeerCallbacks, RateLimiter, read_inbound_handshake, run_peer_session, serve_inbound_peer,
+};
+use crate::storage::{
+    CachePieceState, GlobalCacheRegistry, PieceStorage, ReaderLease,
+    is_safe_disk_cache_path_with_mounts,
+};
+use crate::tracker::{announce_tracker_with_ipv6, validate_public_http_url};
+
+const DEFAULT_PUBLIC_UDP_TRACKERS: &[&str] = &[
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://open.demonii.com:1337/announce",
+];
+
+struct ActivePeerGuard {
+    rt: Arc<TorrentRuntime>,
+    addr: SocketAddr,
+}
+
+impl ActivePeerGuard {
+    fn new(rt: Arc<TorrentRuntime>, addr: SocketAddr) -> Self {
+        rt.active_peers.fetch_add(1, Ordering::Relaxed);
+        Self { rt, addr }
+    }
+}
+
+impl Drop for ActivePeerGuard {
+    fn drop(&mut self) {
+        let mut cur = self.rt.active_peers.load(Ordering::Relaxed);
+        loop {
+            let next = cur.saturating_sub(1);
+            match self.rt.active_peers.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+        self.rt
+            .connecting_peers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.addr);
+    }
+}
+
+fn unix_secs_now() -> usize {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as usize)
+        .unwrap_or(0)
+}
+
+fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Ok(existing) = std::fs::read(path)
+        && existing == bytes
+    {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StreamSettings {
+    pub cache_size_mb: usize,
+    pub readahead_pieces: usize,
+    pub connections_limit: usize,
+    pub max_total_peers: usize,
+    pub enable_dht: bool,
+    pub enable_dlna: bool,
+    pub disk_cache_path: String,
+    pub disconnect_timeout_secs: usize,
+    pub direct_bypass: bool,
+    pub username: String,
+    pub password: String,
+    pub preload_cache_pct: usize,
+    pub reader_readahead_pct: usize,
+    pub remove_cache_on_drop: bool,
+    pub friendly_name: String,
+    pub enable_ipv6: bool,
+    pub enable_lpd: bool,
+    pub disable_pex: bool,
+    pub disable_upload: bool,
+    pub download_rate_limit_kib: u32,
+    pub upload_rate_limit_kib: u32,
+    pub peers_listen_port: u16,
+    pub retrackers_mode: u8,
+    pub trackers_list_url: String,
+    pub show_fs_active_torr: bool,
+    pub responsive_mode: bool,
+    pub read_only_db: bool,
+}
+
+impl Default for StreamSettings {
+    fn default() -> Self {
+        Self {
+            cache_size_mb: 32,
+            readahead_pieces: 8,
+            connections_limit: 24,
+            max_total_peers: 64,
+            enable_dht: true,
+            enable_dlna: false,
+            disk_cache_path: String::new(),
+            disconnect_timeout_secs: 45,
+            direct_bypass: false,
+            username: String::new(),
+            password: String::new(),
+            preload_cache_pct: 50,
+            reader_readahead_pct: 95,
+            remove_cache_on_drop: false,
+            friendly_name: String::new(),
+            enable_ipv6: false,
+            enable_lpd: false,
+            disable_pex: false,
+            disable_upload: true,
+            download_rate_limit_kib: 0,
+            upload_rate_limit_kib: 0,
+            peers_listen_port: 0,
+            retrackers_mode: 1,
+            trackers_list_url: String::new(),
+            show_fs_active_torr: true,
+            responsive_mode: true,
+            read_only_db: false,
+        }
+    }
+}
+
+impl StreamSettings {
+    pub fn normalized(mut self) -> Self {
+        self.cache_size_mb = self.cache_size_mb.clamp(4, 512);
+        self.readahead_pieces = self.readahead_pieces.clamp(2, 64);
+        self.connections_limit = self.connections_limit.clamp(2, 128);
+        self.max_total_peers = self.max_total_peers.clamp(4, 256);
+        self.disconnect_timeout_secs = self.disconnect_timeout_secs.clamp(5, 3600);
+        self.preload_cache_pct = self.preload_cache_pct.min(100);
+        self.reader_readahead_pct = self.reader_readahead_pct.clamp(1, 100);
+        self.download_rate_limit_kib = self.download_rate_limit_kib.min(1_000_000);
+        self.upload_rate_limit_kib = self.upload_rate_limit_kib.min(1_000_000);
+        self.retrackers_mode = self.retrackers_mode.min(3);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistedTorrentRecord {
+    pub hash: String,
+    pub title: String,
+    #[serde(default)]
+    pub poster: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub data: String,
+    pub link: String,
+    #[serde(default)]
+    pub timestamp: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TorrentPublicStatus {
+    pub hash: String,
+    pub title: String,
+    pub name: String,
+    pub poster: String,
+    pub category: String,
+    pub data: String,
+    pub timestamp: usize,
+    pub torrent_size: u64,
+    pub piece_length: usize,
+    pub stat: u8, // 0=added, 1=getting_info, 2=preloading, 3=working, 4=closed
+    pub stat_string: String,
+    pub active_peers: usize,
+    pub total_peers: usize,
+    pub download_speed: usize,
+    pub bytes_downloaded: usize,
+    pub cached_bytes: usize,
+    pub preloaded_bytes: usize,
+    pub preload_size: usize,
+    pub file_stats: Vec<TorrentFileInfo>,
+    pub files: Vec<TorrentFileInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ViewedEntry {
+    pub hash: String,
+    pub file_index: usize,
+    #[serde(default)]
+    pub position_secs: u64,
+    #[serde(default)]
+    pub duration_secs: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TorrentExtra<'a> {
+    pub title: Option<&'a str>,
+    pub poster: Option<&'a str>,
+    pub category: Option<&'a str>,
+    pub data: Option<&'a str>,
+}
+
+pub struct TorrentRuntime {
+    hash: String,
+    info_hash: [u8; 20],
+    title: StdMutex<String>,
+    poster: StdMutex<String>,
+    category: StdMutex<String>,
+    data: StdMutex<String>,
+    link: StdMutex<String>,
+    trackers: StdMutex<Vec<String>>,
+    timestamp: usize,
+    meta: RwLock<Option<Arc<TorrentMeta>>>,
+    storage: RwLock<Option<Arc<PieceStorage>>>,
+    meta_notify: Arc<Notify>,
+    known_peers: StdMutex<HashSet<SocketAddr>>,
+    connecting_peers: StdMutex<HashSet<SocketAddr>>,
+    peer_backoff_until: StdMutex<HashMap<SocketAddr, Instant>>,
+    peer_cursor: AtomicUsize,
+    active_peers: Arc<AtomicUsize>,
+    swarm_active: AtomicBool,
+    last_activity_unix: AtomicUsize,
+    speed_sample: StdMutex<(Instant, usize, usize)>, // (last_instant, last_bytes, bytes_per_sec)
+    swarm_stop_tx: StdMutex<Option<watch::Sender<bool>>>,
+}
+
+impl TorrentRuntime {
+    fn touch(&self) {
+        self.last_activity_unix
+            .store(unix_secs_now(), Ordering::Relaxed);
+    }
+
+    fn current_speed_bps(&self, total_bytes: usize) -> usize {
+        let mut g = self.speed_sample.lock().unwrap_or_else(|e| e.into_inner());
+        let elapsed = g.0.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            let delta = total_bytes.saturating_sub(g.1);
+            let secs = elapsed.as_secs_f64().max(0.1);
+            let bps = ((delta as f64) / secs) as usize;
+            *g = (Instant::now(), total_bytes, bps);
+            bps
+        } else {
+            g.2
+        }
+    }
+
+    async fn public_status(&self, cache_bytes: usize, preload_pct: usize) -> TorrentPublicStatus {
+        let meta_opt = self.meta.read().await.clone();
+        let storage_opt = self.storage.read().await.clone();
+        let title = self.title.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let poster = self
+            .poster
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let category = self
+            .category
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let data = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let total_peers = self
+            .known_peers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        let active_peers = self.active_peers.load(Ordering::Relaxed);
+        let working = self.swarm_active.load(Ordering::Relaxed);
+
+        let (name, torrent_size, piece_length, files) = match meta_opt {
+            Some(ref m) => (
+                m.name.clone(),
+                m.total_size,
+                m.piece_length,
+                m.files.clone(),
+            ),
+            None => (title.clone(), 0, 0, Vec::new()),
+        };
+
+        let (bytes_downloaded, cached_bytes) = match storage_opt {
+            Some(ref st) => (st.downloaded_bytes(), st.cached_bytes()),
+            None => (0, 0),
+        };
+        let speed = self.current_speed_bps(bytes_downloaded);
+
+        let (stat, stat_string) = if !working {
+            (4, "Closed".to_string())
+        } else if files.is_empty() {
+            (1, "Getting metadata".to_string())
+        } else if cached_bytes > 0 {
+            (3, "Working".to_string())
+        } else {
+            (2, "Preloading".to_string())
+        };
+
+        let mut preload_size = cache_bytes.saturating_mul(preload_pct) / 100;
+        if torrent_size > 0 {
+            preload_size = preload_size.min(torrent_size.min(usize::MAX as u64) as usize);
+        }
+
+        TorrentPublicStatus {
+            hash: self.hash.clone(),
+            title,
+            name,
+            poster,
+            category,
+            data,
+            timestamp: self.timestamp,
+            torrent_size,
+            piece_length,
+            stat,
+            stat_string,
+            active_peers,
+            total_peers,
+            download_speed: speed,
+            bytes_downloaded,
+            cached_bytes,
+            preloaded_bytes: cached_bytes,
+            preload_size,
+            file_stats: files.clone(),
+            files,
+        }
+    }
+}
+
+pub struct StreamEngine {
+    peer_id: [u8; 20],
+    listen_port: u16,
+    data_dir: Option<PathBuf>,
+    read_only: bool,
+    settings: RwLock<StreamSettings>,
+    cache_registry: Arc<GlobalCacheRegistry>,
+    global_peer_sem: StdMutex<Arc<Semaphore>>,
+    download_limiter: Arc<RateLimiter>,
+    upload_limiter: Arc<RateLimiter>,
+    retracker_cache: tokio::sync::Mutex<(Option<Instant>, String, Vec<String>)>,
+    inbound_bt_stop: StdMutex<Option<(u16, watch::Sender<bool>)>>,
+    torrents: RwLock<HashMap<String, Arc<TorrentRuntime>>>,
+    viewed: RwLock<Vec<ViewedEntry>>,
+    shutdown: watch::Sender<bool>,
+}
+
+impl StreamEngine {
+    pub fn new(
+        listen_port: u16,
+        data_dir: Option<PathBuf>,
+        read_only: bool,
+        initial_settings: StreamSettings,
+    ) -> Arc<Self> {
+        let mut peer_id = [0u8; 20];
+        peer_id[..8].copy_from_slice(b"-TS0100-");
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut peer_id[8..]);
+
+        let mut loaded_settings = initial_settings.normalized();
+        let mut initial_torrents = HashMap::new();
+        let mut initial_viewed = Vec::new();
+
+        if let Some(ref dir) = data_dir {
+            if let Ok(raw) = std::fs::read_to_string(dir.join("settings.json"))
+                && let Ok(parsed) = serde_json::from_str::<StreamSettings>(&raw)
+            {
+                loaded_settings = parsed.normalized();
+            }
+            if let Ok(raw) = std::fs::read_to_string(dir.join("viewed.json"))
+                && let Ok(parsed) = serde_json::from_str::<Vec<ViewedEntry>>(&raw)
+            {
+                initial_viewed = parsed;
+            }
+            if let Ok(raw) = std::fs::read_to_string(dir.join("torrents.json"))
+                && let Ok(records) = serde_json::from_str::<Vec<PersistedTorrentRecord>>(&raw)
+            {
+                for rec in records {
+                    if let Ok(info_hash) = decode_hex_hash(&rec.hash) {
+                        let trackers = if rec.link.starts_with("magnet:?") {
+                            parse_magnet_uri(&rec.link)
+                                .map(|m| m.trackers)
+                                .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        let hash_lower = rec.hash.to_ascii_lowercase();
+                        let loaded_meta =
+                            std::fs::read(dir.join("meta").join(format!("{hash_lower}.info")))
+                                .ok()
+                                .and_then(|raw_info| {
+                                    parse_info_dict_bytes(
+                                        &raw_info,
+                                        Some(info_hash),
+                                        trackers.clone(),
+                                    )
+                                    .ok()
+                                })
+                                .map(Arc::new);
+                        let rt = Arc::new(TorrentRuntime {
+                            hash: hash_lower,
+                            info_hash,
+                            title: StdMutex::new(rec.title),
+                            poster: StdMutex::new(rec.poster),
+                            category: StdMutex::new(rec.category),
+                            data: StdMutex::new(rec.data),
+                            link: StdMutex::new(rec.link),
+                            trackers: StdMutex::new(trackers),
+                            timestamp: rec.timestamp,
+                            meta: RwLock::new(loaded_meta),
+                            storage: RwLock::new(None),
+                            meta_notify: Arc::new(Notify::new()),
+                            known_peers: StdMutex::new(HashSet::new()),
+                            connecting_peers: StdMutex::new(HashSet::new()),
+                            peer_backoff_until: StdMutex::new(HashMap::new()),
+                            peer_cursor: AtomicUsize::new(0),
+                            active_peers: Arc::new(AtomicUsize::new(0)),
+                            swarm_active: AtomicBool::new(false),
+                            last_activity_unix: AtomicUsize::new(unix_secs_now()),
+                            speed_sample: StdMutex::new((Instant::now(), 0, 0)),
+                            swarm_stop_tx: StdMutex::new(None),
+                        });
+                        initial_torrents.insert(rt.hash.clone(), rt);
+                    }
+                }
+            }
+        }
+
+        let sem = Arc::new(Semaphore::new(loaded_settings.max_total_peers));
+        let cache_registry = GlobalCacheRegistry::new(loaded_settings.cache_size_mb * 1024 * 1024);
+        let download_limiter = Arc::new(RateLimiter::new(loaded_settings.download_rate_limit_kib));
+        let upload_limiter = Arc::new(RateLimiter::new(loaded_settings.upload_rate_limit_kib));
+        let peers_listen_port = loaded_settings.peers_listen_port;
+        let (shutdown, _) = watch::channel(false);
+
+        let engine = Arc::new(Self {
+            peer_id,
+            listen_port,
+            data_dir,
+            read_only,
+            settings: RwLock::new(loaded_settings),
+            cache_registry,
+            global_peer_sem: StdMutex::new(sem),
+            download_limiter,
+            upload_limiter,
+            retracker_cache: tokio::sync::Mutex::new((None, String::new(), Vec::new())),
+            inbound_bt_stop: StdMutex::new(None),
+            torrents: RwLock::new(initial_torrents),
+            viewed: RwLock::new(initial_viewed),
+            shutdown,
+        });
+
+        engine.spawn_idle_reaper();
+        if peers_listen_port > 0 && tokio::runtime::Handle::try_current().is_ok() {
+            engine.sync_inbound_bt_listener(peers_listen_port);
+        }
+        engine
+    }
+
+    pub fn data_dir_path(&self) -> Option<&PathBuf> {
+        self.data_dir.as_ref()
+    }
+
+    pub async fn is_read_only(&self) -> bool {
+        self.read_only || self.settings.read().await.read_only_db
+    }
+
+    pub async fn is_read_only_db(&self) -> bool {
+        self.settings.read().await.read_only_db
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.shutdown.send(true);
+        if let Some((_, tx)) = self
+            .inbound_bt_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = tx.send(true);
+        }
+    }
+
+    fn sync_inbound_bt_listener(self: &Arc<Self>, port: u16) {
+        let mut guard = self
+            .inbound_bt_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((cur_port, _)) = *guard
+            && cur_port == port
+        {
+            return;
+        }
+        if let Some((_, old_tx)) = guard.take() {
+            let _ = old_tx.send(true);
+        }
+        if port == 0 {
+            return;
+        }
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        *guard = Some((port, stop_tx));
+        drop(guard);
+
+        let eng = Arc::clone(self);
+        tokio::spawn(async move {
+            let Ok(listener) = tokio::net::TcpListener::bind(("0.0.0.0", port)).await else {
+                return;
+            };
+            let mut global_sh = eng.shutdown.subscribe();
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    _ = global_sh.changed() => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut stream, _peer_addr)) = accepted else { break };
+                        let eng_c = Arc::clone(&eng);
+                        let conn_stop = stop_rx.clone();
+                        tokio::spawn(async move {
+                            let Ok(peer_hs) = read_inbound_handshake(&mut stream).await else {
+                                return;
+                            };
+                            let mut ih = [0u8; 20];
+                            ih.copy_from_slice(&peer_hs[28..48]);
+                            let hash = to_hex(&ih);
+                            let Some(rt) = eng_c.torrents.read().await.get(&hash).cloned() else {
+                                return;
+                            };
+                            let s = eng_c.get_settings().await;
+                            let g_sem = eng_c
+                                .global_peer_sem
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone();
+                            let Ok(g_permit) = g_sem.try_acquire_owned() else {
+                                return;
+                            };
+                            let t_sem = Arc::new(Semaphore::new(s.connections_limit));
+                            let Ok(t_permit) = t_sem.try_acquire_owned() else {
+                                return;
+                            };
+                            let cb = Arc::new(PeerCallbacks {
+                                info_hash: rt.info_hash,
+                                peer_id: eng_c.peer_id,
+                                trackers: rt.trackers.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                                direct_bypass: s.direct_bypass,
+                                disable_pex: s.disable_pex,
+                                enable_ipv6: s.enable_ipv6,
+                                disable_upload: s.disable_upload,
+                                download_limiter: Some(Arc::clone(&eng_c.download_limiter)),
+                                upload_limiter: Some(Arc::clone(&eng_c.upload_limiter)),
+                                get_storage: {
+                                    let r = Arc::clone(&rt);
+                                    Arc::new(move || r.storage.try_read().ok().and_then(|g| g.clone()))
+                                },
+                                on_metadata: Arc::new(|_| {}),
+                                on_discovered_peers: {
+                                    let r = Arc::clone(&rt);
+                                    Arc::new(move |peers| {
+                                        let mut g = r.known_peers.lock().unwrap_or_else(|e| e.into_inner());
+                                        for p in peers {
+                                            if g.len() < 512 {
+                                                g.insert(p);
+                                            }
+                                        }
+                                    })
+                                },
+                            });
+                            let _ = serve_inbound_peer(stream, peer_hs, cb, g_permit, t_permit, conn_stop).await;
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    fn spawn_idle_reaper(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let mut rx = self.shutdown.subscribe();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = rx.changed() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                }
+                let Some(eng) = weak.upgrade() else { break };
+                let timeout = eng.settings.read().await.disconnect_timeout_secs;
+                let mem_tight = eng
+                    .cache_registry
+                    .mem_available_bytes()
+                    .is_some_and(|avail| avail < 48 * 1024 * 1024);
+                let now = unix_secs_now();
+                let runtimes: Vec<Arc<TorrentRuntime>> =
+                    eng.torrents.read().await.values().cloned().collect();
+                for rt in runtimes {
+                    let st_opt = rt.storage.read().await.clone();
+                    let active_readers = st_opt
+                        .as_ref()
+                        .map(|st| st.active_reader_count())
+                        .unwrap_or(0);
+                    if rt.swarm_active.load(Ordering::Relaxed) {
+                        if active_readers > 0 {
+                            continue;
+                        }
+                        let resolving_meta = rt.meta.read().await.is_none();
+                        let last = rt.last_activity_unix.load(Ordering::Relaxed);
+                        let idle_secs = now.saturating_sub(last);
+                        let effective_timeout = if resolving_meta {
+                            timeout.max(60)
+                        } else {
+                            timeout
+                        };
+                        if idle_secs >= effective_timeout
+                            || (!resolving_meta && mem_tight && idle_secs >= 10)
+                        {
+                            eng.stop_swarm(&rt).await;
+                        }
+                    } else if active_readers == 0
+                        && let Some(st) = st_opt
+                        && st.ram_usage_bytes() > 0
+                    {
+                        let _ = st.clear_ram_cache();
+                    }
+                }
+                let _ = eng.cache_registry.ensure_headroom(0, 0);
+            }
+        });
+    }
+
+    async fn persist_torrents(&self) {
+        if self.read_only {
+            return;
+        }
+        let Some(ref dir) = self.data_dir else {
+            return;
+        };
+        let list: Vec<PersistedTorrentRecord> = {
+            let map = self.torrents.read().await;
+            let mut records: Vec<PersistedTorrentRecord> = map
+                .values()
+                .map(|rt| PersistedTorrentRecord {
+                    hash: rt.hash.clone(),
+                    title: rt.title.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                    poster: rt.poster.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                    category: rt
+                        .category
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone(),
+                    data: rt.data.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                    link: rt.link.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                    timestamp: rt.timestamp,
+                })
+                .collect();
+            records.sort_by(|a, b| a.hash.cmp(&b.hash));
+            records
+        };
+        if let Ok(json) = serde_json::to_vec_pretty(&list) {
+            let _ = write_if_changed(&dir.join("torrents.json"), &json);
+        }
+    }
+
+    async fn persist_settings(&self, s: &StreamSettings) {
+        if self.read_only {
+            return;
+        }
+        let Some(ref dir) = self.data_dir else {
+            return;
+        };
+        if let Ok(json) = serde_json::to_vec_pretty(s) {
+            let _ = write_if_changed(&dir.join("settings.json"), &json);
+        }
+    }
+
+    async fn persist_viewed(&self) {
+        if self.read_only {
+            return;
+        }
+        let Some(ref dir) = self.data_dir else {
+            return;
+        };
+        let list = self.viewed.read().await.clone();
+        if let Ok(json) = serde_json::to_vec_pretty(&list) {
+            let _ = write_if_changed(&dir.join("viewed.json"), &json);
+        }
+    }
+
+    pub async fn get_settings(&self) -> StreamSettings {
+        self.settings.read().await.clone()
+    }
+
+    pub async fn update_settings(self: &Arc<Self>, next: StreamSettings) -> Result<StreamSettings> {
+        let mut clean = next.normalized();
+        if !clean.disk_cache_path.trim().is_empty() {
+            let p = Path::new(clean.disk_cache_path.trim());
+            #[cfg(all(target_os = "linux", not(test)))]
+            let (mounts, enforce) = (
+                std::fs::read_to_string("/proc/mounts").unwrap_or_default(),
+                true,
+            );
+            #[cfg(not(all(target_os = "linux", not(test))))]
+            let (mounts, enforce) = (String::new(), false);
+            if let Err(e) = is_safe_disk_cache_path_with_mounts(p, &mounts, enforce) {
+                bail!("{e}");
+            }
+        } else {
+            clean.disk_cache_path.clear();
+        }
+
+        {
+            let mut g = self.settings.write().await;
+            *g = clean.clone();
+        }
+        *self
+            .global_peer_sem
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Arc::new(Semaphore::new(clean.max_total_peers));
+        self.download_limiter
+            .set_rate_kib(clean.download_rate_limit_kib);
+        self.upload_limiter
+            .set_rate_kib(clean.upload_rate_limit_kib);
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.sync_inbound_bt_listener(clean.peers_listen_port);
+        }
+
+        let cache_bytes = clean.cache_size_mb * 1024 * 1024;
+        self.cache_registry.set_configured_budget(cache_bytes);
+        let runtimes: Vec<Arc<TorrentRuntime>> =
+            self.torrents.read().await.values().cloned().collect();
+        for rt in runtimes {
+            if let Some(st) = rt.storage.read().await.as_ref() {
+                st.set_limits(cache_bytes, clean.readahead_pieces);
+            }
+        }
+        let _ = self.cache_registry.ensure_headroom(0, 0);
+
+        self.persist_settings(&clean).await;
+        Ok(clean)
+    }
+
+    pub async fn reset_settings(self: &Arc<Self>) -> StreamSettings {
+        let def = StreamSettings::default();
+        let _ = self.update_settings(def.clone()).await;
+        def
+    }
+
+    fn persist_meta_info(&self, hash: &str, raw_info: &[u8]) {
+        if self.read_only || raw_info.is_empty() {
+            return;
+        }
+        let Some(ref dir) = self.data_dir else {
+            return;
+        };
+        let path = dir.join("meta").join(format!("{hash}.info"));
+        let _ = write_if_changed(&path, raw_info);
+    }
+
+    fn delete_meta_and_disk_cache(&self, disk_cache_path: &str, hash: &str) {
+        if let Some(ref dir) = self.data_dir {
+            let _ = std::fs::remove_file(dir.join("meta").join(format!("{hash}.info")));
+        }
+        let trimmed = disk_cache_path.trim();
+        if !trimmed.is_empty() {
+            let _ = std::fs::remove_dir_all(PathBuf::from(trimmed).join(hash));
+        }
+    }
+
+    fn resolve_disk_dir_for_torrent(&self, s: &StreamSettings, hash: &str) -> Option<PathBuf> {
+        let raw = s.disk_cache_path.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(raw).join(hash))
+    }
+
+    async fn ensure_storage_for_meta(&self, rt: &Arc<TorrentRuntime>, meta: TorrentMeta) {
+        self.persist_meta_info(&rt.hash, &meta.raw_info);
+        let s = self.get_settings().await;
+        let disk_dir = self.resolve_disk_dir_for_torrent(&s, &rt.hash);
+        let storage = PieceStorage::new_with_registry(
+            Arc::new(meta.clone()),
+            s.cache_size_mb * 1024 * 1024,
+            s.readahead_pieces,
+            disk_dir,
+            Arc::clone(&self.cache_registry),
+        );
+        {
+            let mut m_lock = rt.meta.write().await;
+            *m_lock = Some(Arc::new(meta.clone()));
+        }
+        {
+            let mut s_lock = rt.storage.write().await;
+            *s_lock = Some(storage);
+        }
+        let mut t_guard = rt.title.lock().unwrap_or_else(|e| e.into_inner());
+        if t_guard.is_empty() || *t_guard == rt.hash {
+            *t_guard = meta.name.clone();
+        }
+        rt.meta_notify.notify_waiters();
+    }
+
+    pub async fn add_torrent(
+        self: &Arc<Self>,
+        link: &str,
+        extra: TorrentExtra<'_>,
+        torrent_bytes: Option<&[u8]>,
+        save: bool,
+    ) -> Result<TorrentPublicStatus> {
+        let trimmed_link = link.trim();
+        let mut parsed_meta: Option<TorrentMeta> = None;
+        let trackers: Vec<String>;
+        let derived_name: String;
+        let (hash_hex, info_hash) = if let Some(raw_bytes) = torrent_bytes {
+            let meta = parse_torrent_bytes(raw_bytes)?;
+            let hex = meta.hash_hex.clone();
+            let ih = meta.info_hash;
+            trackers = meta.trackers.clone();
+            derived_name = meta.name.clone();
+            parsed_meta = Some(meta);
+            (hex, ih)
+        } else if let Some(b64) = trimmed_link.strip_prefix("base64:") {
+            let decoded = BASE64_STD.decode(b64.trim())?;
+            let meta = parse_torrent_bytes(&decoded)?;
+            let hex = meta.hash_hex.clone();
+            let ih = meta.info_hash;
+            trackers = meta.trackers.clone();
+            derived_name = meta.name.clone();
+            parsed_meta = Some(meta);
+            (hex, ih)
+        } else if trimmed_link.starts_with("magnet:?") {
+            let mag = parse_magnet_uri(trimmed_link)?;
+            trackers = mag.trackers;
+            derived_name = mag.name;
+            (mag.hash_hex, mag.info_hash)
+        } else if trimmed_link.starts_with("http://") || trimmed_link.starts_with("https://") {
+            let direct_bypass = self.settings.read().await.direct_bypass;
+            let bytes = fetch_http_bytes_checked(trimmed_link, direct_bypass).await?;
+            let meta = parse_torrent_bytes(&bytes)?;
+            let hex = meta.hash_hex.clone();
+            let ih = meta.info_hash;
+            trackers = meta.trackers.clone();
+            derived_name = meta.name.clone();
+            parsed_meta = Some(meta);
+            (hex, ih)
+        } else if trimmed_link.len() == 40 && trimmed_link.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let ih = decode_hex_hash(trimmed_link)?;
+            let hex = to_hex(&ih);
+            trackers = Vec::new();
+            derived_name = hex.clone();
+            (hex, ih)
+        } else {
+            bail!("unsupported torrent source: {trimmed_link}");
+        };
+
+        let existing = self.torrents.read().await.get(&hash_hex).cloned();
+        let rt = if let Some(found) = existing {
+            if let Some(t) = extra.title.map(str::trim).filter(|s| !s.is_empty()) {
+                *found.title.lock().unwrap_or_else(|e| e.into_inner()) = t.to_string();
+            }
+            if let Some(p) = extra.poster.map(str::trim).filter(|s| !s.is_empty()) {
+                *found.poster.lock().unwrap_or_else(|e| e.into_inner()) = p.to_string();
+            }
+            if let Some(c) = extra.category.map(str::trim).filter(|s| !s.is_empty()) {
+                *found.category.lock().unwrap_or_else(|e| e.into_inner()) = c.to_string();
+            }
+            if let Some(d) = extra.data {
+                *found.data.lock().unwrap_or_else(|e| e.into_inner()) = d.to_string();
+            }
+            if !trackers.is_empty() {
+                let mut tr_g = found.trackers.lock().unwrap_or_else(|e| e.into_inner());
+                for tr in trackers {
+                    if !tr_g.contains(&tr) {
+                        tr_g.push(tr);
+                    }
+                }
+            }
+            found
+        } else {
+            let eff_title = extra
+                .title
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if derived_name.is_empty() {
+                        hash_hex.clone()
+                    } else {
+                        derived_name
+                    }
+                });
+            let eff_link = if trimmed_link.is_empty() {
+                format!("magnet:?xt=urn:btih:{hash_hex}")
+            } else {
+                trimmed_link.to_string()
+            };
+            let rt = Arc::new(TorrentRuntime {
+                hash: hash_hex.clone(),
+                info_hash,
+                title: StdMutex::new(eff_title),
+                poster: StdMutex::new(extra.poster.unwrap_or("").trim().to_string()),
+                category: StdMutex::new(extra.category.unwrap_or("").trim().to_string()),
+                data: StdMutex::new(extra.data.unwrap_or("").to_string()),
+                link: StdMutex::new(eff_link),
+                trackers: StdMutex::new(trackers),
+                timestamp: unix_secs_now(),
+                meta: RwLock::new(None),
+                storage: RwLock::new(None),
+                meta_notify: Arc::new(Notify::new()),
+                known_peers: StdMutex::new(HashSet::new()),
+                connecting_peers: StdMutex::new(HashSet::new()),
+                peer_backoff_until: StdMutex::new(HashMap::new()),
+                peer_cursor: AtomicUsize::new(0),
+                active_peers: Arc::new(AtomicUsize::new(0)),
+                swarm_active: AtomicBool::new(false),
+                last_activity_unix: AtomicUsize::new(unix_secs_now()),
+                speed_sample: StdMutex::new((Instant::now(), 0, 0)),
+                swarm_stop_tx: StdMutex::new(None),
+            });
+            self.torrents
+                .write()
+                .await
+                .insert(hash_hex.clone(), Arc::clone(&rt));
+            rt
+        };
+
+        if let Some(meta) = parsed_meta
+            && rt.meta.read().await.is_none()
+        {
+            self.ensure_storage_for_meta(&rt, meta).await;
+        }
+
+        if save {
+            self.persist_torrents().await;
+        }
+
+        if rt.meta.read().await.is_none() {
+            let _ = self.ensure_swarm_started(&rt.hash).await;
+        }
+
+        let s = self.get_settings().await;
+        Ok(rt
+            .public_status(s.cache_size_mb * 1024 * 1024, s.preload_cache_pct)
+            .await)
+    }
+
+    pub async fn get_torrent(&self, hash: &str) -> Option<TorrentPublicStatus> {
+        let key = hash.trim().to_ascii_lowercase();
+        let rt = self.torrents.read().await.get(&key).cloned()?;
+        let s = self.get_settings().await;
+        Some(
+            rt.public_status(s.cache_size_mb * 1024 * 1024, s.preload_cache_pct)
+                .await,
+        )
+    }
+
+    /// Fetch torrent status for API callers (`POST /torrents` get, `?stat`),
+    /// starting the swarm and briefly waiting for BEP-9 metadata on magnets.
+    pub async fn get_torrent_for_api(
+        self: &Arc<Self>,
+        hash: &str,
+        meta_wait: Duration,
+    ) -> Option<TorrentPublicStatus> {
+        let key = hash.trim().to_ascii_lowercase();
+        let rt = self.torrents.read().await.get(&key).cloned()?;
+        rt.touch();
+        let s = self.get_settings().await;
+        if rt.meta.read().await.is_none() && !meta_wait.is_zero() {
+            let has_discovery_source = s.enable_dht
+                || s.enable_lpd
+                || !rt
+                    .trackers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_empty()
+                || !rt
+                    .known_peers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_empty();
+            if has_discovery_source && self.ensure_swarm_started(&key).await.is_ok() {
+                let deadline = tokio::time::Instant::now() + meta_wait;
+                while rt.meta.read().await.is_none() {
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    let _ = tokio::time::timeout(deadline - now, rt.meta_notify.notified()).await;
+                }
+            }
+        }
+        Some(
+            rt.public_status(s.cache_size_mb * 1024 * 1024, s.preload_cache_pct)
+                .await,
+        )
+    }
+
+    pub async fn list_torrents(&self) -> Vec<TorrentPublicStatus> {
+        let s = self.get_settings().await;
+        let cache_bytes = s.cache_size_mb * 1024 * 1024;
+        let runtimes: Vec<Arc<TorrentRuntime>> =
+            self.torrents.read().await.values().cloned().collect();
+        let mut out = Vec::with_capacity(runtimes.len());
+        for rt in runtimes {
+            out.push(rt.public_status(cache_bytes, s.preload_cache_pct).await);
+        }
+        out.sort_by(|a, b| {
+            b.timestamp
+                .cmp(&a.timestamp)
+                .then_with(|| a.hash.cmp(&b.hash))
+        });
+        out
+    }
+
+    pub async fn remove_torrent(&self, hash: &str) -> bool {
+        let key = hash.trim().to_ascii_lowercase();
+        let removed = self.torrents.write().await.remove(&key);
+        if let Some(rt) = removed {
+            self.stop_swarm(&rt).await;
+            if let Some(st) = rt.storage.read().await.as_ref() {
+                st.clear_disk_cache();
+            }
+            let disk_path = self.settings.read().await.disk_cache_path.clone();
+            self.delete_meta_and_disk_cache(&disk_path, &key);
+            self.persist_torrents().await;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub async fn drop_torrent(&self, hash: &str) -> bool {
+        let key = hash.trim().to_ascii_lowercase();
+        let Some(rt) = self.torrents.read().await.get(&key).cloned() else {
+            return false;
+        };
+        let s = self.get_settings().await;
+        self.stop_swarm(&rt).await;
+        if s.remove_cache_on_drop {
+            if let Some(st) = rt.storage.read().await.as_ref() {
+                let _ = st.clear_ram_cache();
+                st.clear_disk_cache();
+            }
+            let disk_path = s.disk_cache_path.trim();
+            if !disk_path.is_empty() {
+                let _ = std::fs::remove_dir_all(PathBuf::from(disk_path).join(&key));
+            }
+        }
+        true
+    }
+
+    pub async fn drop_all_caches(&self) {
+        let s = self.get_settings().await;
+        let runtimes: Vec<Arc<TorrentRuntime>> =
+            self.torrents.read().await.values().cloned().collect();
+        for rt in runtimes {
+            self.stop_swarm(&rt).await;
+            if s.remove_cache_on_drop
+                && let Some(st) = rt.storage.read().await.as_ref()
+            {
+                let _ = st.clear_ram_cache();
+                st.clear_disk_cache();
+            }
+        }
+    }
+
+    pub fn effective_global_cache_budget_bytes(&self) -> usize {
+        self.cache_registry.effective_budget_bytes()
+    }
+
+    pub fn total_ram_usage_bytes(&self) -> usize {
+        self.cache_registry.total_ram_usage_bytes()
+    }
+
+    pub async fn wipe_all(&self) {
+        let runtimes: Vec<Arc<TorrentRuntime>> = {
+            let mut map = self.torrents.write().await;
+            map.drain().map(|(_, v)| v).collect()
+        };
+        let disk_path = self.settings.read().await.disk_cache_path.clone();
+        for rt in runtimes {
+            self.stop_swarm(&rt).await;
+            if let Some(st) = rt.storage.read().await.as_ref() {
+                st.clear_disk_cache();
+            }
+            self.delete_meta_and_disk_cache(&disk_path, &rt.hash);
+        }
+        self.persist_torrents().await;
+    }
+
+    async fn stop_swarm(&self, rt: &Arc<TorrentRuntime>) {
+        rt.swarm_active.store(false, Ordering::Release);
+        if let Some(tx) = rt
+            .swarm_stop_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = tx.send(true);
+        }
+        if let Some(st) = rt.storage.read().await.as_ref() {
+            st.close();
+        }
+    }
+
+    pub async fn ensure_swarm_started(self: &Arc<Self>, hash: &str) -> Result<Arc<TorrentRuntime>> {
+        let key = hash.trim().to_ascii_lowercase();
+        let rt = self
+            .torrents
+            .read()
+            .await
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("torrent {key} not found"))?;
+        rt.touch();
+
+        // Release the read guard before trying to acquire a write guard.
+        let need_storage = {
+            let st_g = rt.storage.read().await;
+            st_g.is_none() || st_g.as_ref().is_some_and(|st| st.is_closed())
+        };
+        let meta = if need_storage {
+            rt.meta.read().await.clone()
+        } else {
+            None
+        };
+        if let Some(meta) = meta {
+            let s = self.get_settings().await;
+            let disk_dir = self.resolve_disk_dir_for_torrent(&s, &rt.hash);
+            let mut storage = rt.storage.write().await;
+            if storage.is_none() || storage.as_ref().is_some_and(|st| st.is_closed()) {
+                *storage = Some(PieceStorage::new_with_registry(
+                    meta,
+                    s.cache_size_mb * 1024 * 1024,
+                    s.readahead_pieces,
+                    disk_dir,
+                    Arc::clone(&self.cache_registry),
+                ));
+            }
+        }
+
+        if rt
+            .swarm_active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(rt);
+        }
+
+        let (stop_tx, stop_rx) = watch::channel(false);
+        *rt.swarm_stop_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop_tx);
+
+        let engine = Arc::clone(self);
+        let rt_c = Arc::clone(&rt);
+        tokio::spawn(async move {
+            engine.swarm_loop(rt_c, stop_rx).await;
+        });
+
+        Ok(rt)
+    }
+
+    async fn swarm_loop(
+        self: Arc<Self>,
+        rt: Arc<TorrentRuntime>,
+        mut stop_rx: watch::Receiver<bool>,
+    ) {
+        let mut shutdown_rx = self.shutdown.subscribe();
+        let settings_init = self.get_settings().await;
+        let torrent_sem = Arc::new(Semaphore::new(settings_init.connections_limit));
+        let mut last_announce = Instant::now() - Duration::from_secs(120);
+
+        let rt_meta_eng = Arc::clone(&self);
+        let rt_meta_ref = Arc::clone(&rt);
+        let rt_peers_ref = Arc::clone(&rt);
+
+        let callbacks = Arc::new(PeerCallbacks {
+            info_hash: rt.info_hash,
+            peer_id: self.peer_id,
+            trackers: rt
+                .trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            direct_bypass: settings_init.direct_bypass,
+            disable_pex: settings_init.disable_pex,
+            enable_ipv6: settings_init.enable_ipv6,
+            disable_upload: settings_init.disable_upload,
+            download_limiter: Some(Arc::clone(&self.download_limiter)),
+            upload_limiter: Some(Arc::clone(&self.upload_limiter)),
+            get_storage: {
+                let r = Arc::clone(&rt);
+                Arc::new(move || r.storage.try_read().ok().and_then(|g| g.clone()))
+            },
+            on_metadata: Arc::new(move |meta| {
+                let eng = Arc::clone(&rt_meta_eng);
+                let target = Arc::clone(&rt_meta_ref);
+                tokio::spawn(async move {
+                    if target.meta.read().await.is_none() {
+                        eng.ensure_storage_for_meta(&target, meta).await;
+                    }
+                });
+            }),
+            on_discovered_peers: Arc::new(move |new_peers| {
+                let mut g = rt_peers_ref
+                    .known_peers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                for p in new_peers {
+                    if g.len() < 512 {
+                        g.insert(p);
+                    }
+                }
+            }),
+        });
+
+        loop {
+            if *stop_rx.borrow()
+                || *shutdown_rx.borrow()
+                || !rt.swarm_active.load(Ordering::Relaxed)
+            {
+                break;
+            }
+
+            if last_announce.elapsed() >= Duration::from_secs(20) {
+                last_announce = Instant::now();
+                let s = self.get_settings().await;
+                let base_trackers = rt
+                    .trackers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let trackers = self.effective_trackers_for(&base_trackers, &s).await;
+                let downloaded = rt
+                    .storage
+                    .read()
+                    .await
+                    .as_ref()
+                    .map(|st| st.downloaded_bytes())
+                    .unwrap_or(0);
+                let total_size = rt
+                    .meta
+                    .read()
+                    .await
+                    .as_ref()
+                    .map(|m| m.total_size)
+                    .unwrap_or(1_000_000);
+                let left = total_size.saturating_sub(downloaded as u64);
+                let announce_port = if s.peers_listen_port > 0 {
+                    s.peers_listen_port
+                } else {
+                    self.listen_port
+                };
+
+                for tr in trackers {
+                    let ih = rt.info_hash;
+                    let pid = self.peer_id;
+                    let bypass = s.direct_bypass;
+                    let enable_ipv6 = s.enable_ipv6;
+                    let rt_tr = Arc::clone(&rt);
+                    tokio::spawn(async move {
+                        if let Ok(found) = announce_tracker_with_ipv6(
+                            &tr,
+                            &ih,
+                            &pid,
+                            announce_port,
+                            downloaded,
+                            left,
+                            bypass,
+                            enable_ipv6,
+                        )
+                        .await
+                        {
+                            let mut added = false;
+                            {
+                                let mut g =
+                                    rt_tr.known_peers.lock().unwrap_or_else(|e| e.into_inner());
+                                for p in found {
+                                    if (p.is_ipv4() || enable_ipv6) && g.len() < 512 && g.insert(p)
+                                    {
+                                        added = true;
+                                    }
+                                }
+                            }
+                            if added {
+                                rt_tr.touch();
+                            }
+                        }
+                    });
+                }
+
+                if s.enable_lpd {
+                    let ih = rt.info_hash;
+                    let rt_lpd = Arc::clone(&rt);
+                    let enable_ipv6 = s.enable_ipv6;
+                    tokio::spawn(async move {
+                        let found =
+                            discover_lpd_peers(ih, announce_port, Duration::from_secs(2)).await;
+                        let mut g = rt_lpd.known_peers.lock().unwrap_or_else(|e| e.into_inner());
+                        for p in found {
+                            if (p.is_ipv4() || enable_ipv6) && g.len() < 512 {
+                                g.insert(p);
+                            }
+                        }
+                    });
+                }
+
+                let need_meta = rt.meta.read().await.is_none();
+                let known_len = rt
+                    .known_peers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .len();
+                if s.enable_dht && (need_meta || known_len < 16) {
+                    let ih = rt.info_hash;
+                    let bypass = s.direct_bypass;
+                    let enable_ipv6 = s.enable_ipv6;
+                    let rt_dht = Arc::clone(&rt);
+                    tokio::spawn(async move {
+                        let found =
+                            discover_dht_peers_with_ipv6(&ih, &[], 80, bypass, enable_ipv6).await;
+                        let mut g = rt_dht.known_peers.lock().unwrap_or_else(|e| e.into_inner());
+                        for p in found {
+                            if (p.is_ipv4() || enable_ipv6) && g.len() < 512 {
+                                g.insert(p);
+                            }
+                        }
+                    });
+                }
+            }
+
+            // Connect to idle known peers (skipping cooled-down failed peers and rotating
+            // across the peer pool so healthy seeders are discovered quickly).
+            let candidates: Vec<SocketAddr> = {
+                let now = Instant::now();
+                let known: Vec<SocketAddr> = rt
+                    .known_peers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .copied()
+                    .collect();
+                let active = rt
+                    .connecting_peers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut backoff = rt
+                    .peer_backoff_until
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if backoff.len() > 256 {
+                    backoff.retain(|_, until| *until > now);
+                }
+                let n = known.len();
+                let start = if n > 0 {
+                    rt.peer_cursor.fetch_add(16, Ordering::Relaxed) % n
+                } else {
+                    0
+                };
+                let mut picked = Vec::with_capacity(16);
+                for offset in 0..n {
+                    if picked.len() >= 16 {
+                        break;
+                    }
+                    let addr = known[(start + offset) % n];
+                    if active.contains(&addr) {
+                        continue;
+                    }
+                    if backoff.get(&addr).is_some_and(|until| *until > now) {
+                        continue;
+                    }
+                    picked.push(addr);
+                }
+                picked
+            };
+
+            let global_sem = self
+                .global_peer_sem
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+
+            for addr in candidates {
+                let Ok(g_permit) = Arc::clone(&global_sem).try_acquire_owned() else {
+                    break;
+                };
+                let Ok(t_permit) = Arc::clone(&torrent_sem).try_acquire_owned() else {
+                    break;
+                };
+                {
+                    let mut active = rt
+                        .connecting_peers
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if !active.insert(addr) {
+                        continue;
+                    }
+                }
+                let cb_c = Arc::clone(&callbacks);
+                let peer_stop = stop_rx.clone();
+                let peer_rt = Arc::clone(&rt);
+                let peer_guard = ActivePeerGuard::new(Arc::clone(&rt), addr);
+                tokio::spawn(async move {
+                    let _peer_guard = peer_guard;
+                    if run_peer_session(addr, cb_c, g_permit, t_permit, peer_stop)
+                        .await
+                        .is_err()
+                    {
+                        peer_rt
+                            .peer_backoff_until
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(addr, Instant::now() + Duration::from_secs(20));
+                    }
+                });
+            }
+
+            tokio::select! {
+                _ = stop_rx.changed() => break,
+                _ = shutdown_rx.changed() => break,
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+            }
+        }
+    }
+
+    /// Wait until metadata + storage are ready (resolving BEP-9 magnet metadata via swarm).
+    pub async fn wait_for_storage(
+        self: &Arc<Self>,
+        hash: &str,
+        timeout: Duration,
+    ) -> Result<(Arc<TorrentRuntime>, Arc<PieceStorage>)> {
+        let rt = self.ensure_swarm_started(hash).await?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let st_opt = {
+                let guard = rt.storage.read().await;
+                guard.clone()
+            };
+            if let Some(st) = st_opt {
+                return Ok((rt, st));
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                bail!("timed out waiting for torrent metadata for {}", rt.hash);
+            }
+            let _ = tokio::time::timeout(deadline - now, rt.meta_notify.notified()).await;
+        }
+    }
+
+    async fn fetch_extra_retrackers(&self, list_url: &str, direct_bypass: bool) -> Vec<String> {
+        let trimmed = list_url.trim();
+        if trimmed.is_empty() {
+            return DEFAULT_PUBLIC_UDP_TRACKERS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+        }
+        {
+            let cache = self.retracker_cache.lock().await;
+            if let (Some(ts), cached_url, list) = &*cache
+                && cached_url == trimmed
+                && ts.elapsed() < Duration::from_secs(3600)
+                && !list.is_empty()
+            {
+                return list.clone();
+            }
+        }
+        if validate_public_http_url(trimmed).await.is_ok()
+            && let Ok(bytes) = fetch_http_bytes_checked(trimmed, direct_bypass).await
+        {
+            let parsed: Vec<String> = String::from_utf8_lossy(&bytes)
+                .lines()
+                .map(str::trim)
+                .filter(|line| {
+                    !line.is_empty()
+                        && (line.starts_with("udp://")
+                            || line.starts_with("http://")
+                            || line.starts_with("https://"))
+                })
+                .take(32)
+                .map(str::to_string)
+                .collect();
+            if !parsed.is_empty() {
+                let mut cache = self.retracker_cache.lock().await;
+                *cache = (Some(Instant::now()), trimmed.to_string(), parsed.clone());
+                return parsed;
+            }
+        }
+        DEFAULT_PUBLIC_UDP_TRACKERS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()
+    }
+
+    pub(crate) async fn effective_trackers_for(
+        &self,
+        base_trackers: &[String],
+        s: &StreamSettings,
+    ) -> Vec<String> {
+        // 0 = don't add retrackers, 1 = add default/list, 2 = remove all, 3 = replace all.
+        let mut out = Vec::new();
+        let add_unique = |list: &mut Vec<String>, item: String| {
+            if !item.trim().is_empty() && !list.iter().any(|existing| existing == &item) {
+                list.push(item);
+            }
+        };
+        match s.retrackers_mode {
+            0 => {
+                for t in base_trackers {
+                    add_unique(&mut out, t.clone());
+                }
+            }
+            2 => {}
+            3 => {
+                for t in self
+                    .fetch_extra_retrackers(&s.trackers_list_url, s.direct_bypass)
+                    .await
+                {
+                    add_unique(&mut out, t);
+                }
+            }
+            _ => {
+                for t in base_trackers {
+                    add_unique(&mut out, t.clone());
+                }
+                if s.enable_dht || !s.trackers_list_url.trim().is_empty() {
+                    for t in self
+                        .fetch_extra_retrackers(&s.trackers_list_url, s.direct_bypass)
+                        .await
+                    {
+                        add_unique(&mut out, t);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Preload the initial portion of a torrent file up to `preload_cache_pct`% of cache budget.
+    pub async fn preload_torrent(
+        self: &Arc<Self>,
+        hash: &str,
+        file_id: Option<usize>,
+    ) -> Result<TorrentPublicStatus> {
+        let (rt, st) = self.wait_for_storage(hash, Duration::from_secs(12)).await?;
+        let s = self.get_settings().await;
+        let file = st
+            .meta
+            .select_file(file_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("file not found in torrent"))?;
+        let cache_bytes = s.cache_size_mb * 1024 * 1024;
+        if s.preload_cache_pct > 0 && file.length > 0 {
+            let max_preload = (cache_bytes * s.preload_cache_pct) / 100;
+            let target_bytes = (max_preload as u64).min(file.length) as usize;
+            let (first_piece, _) = st.meta.file_piece_range(&file);
+            let lease = st.register_reader(first_piece);
+            st.pin_file_head_and_tail(Some(file.id));
+            let mut offset = 0u64;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+            while offset < target_bytes as u64 {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let step = (64 * 1024).min((target_bytes as u64 - offset) as usize);
+                let timeout = (deadline - now).min(Duration::from_secs(4));
+                match Self::stream_file_chunk(&rt, &st, &lease, &file, offset, step, timeout).await
+                {
+                    Ok(chunk) if !chunk.is_empty() => {
+                        offset = offset.saturating_add(chunk.len() as u64);
+                    }
+                    _ => break,
+                }
+            }
+        }
+        Ok(rt.public_status(cache_bytes, s.preload_cache_pct).await)
+    }
+
+    pub async fn cache_snapshot(
+        &self,
+        hash: &str,
+    ) -> Option<(
+        usize,
+        usize,
+        usize,
+        Vec<CachePieceState>,
+        TorrentPublicStatus,
+    )> {
+        let key = hash.trim().to_ascii_lowercase();
+        let rt = self.torrents.read().await.get(&key).cloned()?;
+        let s = self.get_settings().await;
+        let cache_bytes = s.cache_size_mb * 1024 * 1024;
+        let status = rt.public_status(cache_bytes, s.preload_cache_pct).await;
+        let storage_opt = rt.storage.read().await.clone();
+        if let Some(st) = storage_opt {
+            let (used, max_b, total_p, pieces) = st.cache_pieces_snapshot();
+            Some((used, max_b, total_p, pieces, status))
+        } else {
+            Some((0, cache_bytes, 0, Vec::new(), status))
+        }
+    }
+
+    pub async fn stream_file_chunk(
+        rt: &Arc<TorrentRuntime>,
+        st: &Arc<PieceStorage>,
+        lease: &ReaderLease,
+        file: &TorrentFileInfo,
+        file_offset: u64,
+        len: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
+        rt.touch();
+        let abs_start = file.offset.saturating_add(file_offset);
+        let pl = st.meta.piece_length as u64;
+        if pl == 0 || len == 0 {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(len);
+        let mut remaining = len;
+        let mut cursor = abs_start;
+        while remaining > 0 {
+            let piece_idx = (cursor / pl) as usize;
+            let within = (cursor % pl) as usize;
+            let piece_sz = st.meta.piece_size(piece_idx);
+            if piece_sz <= within {
+                break;
+            }
+            let take = (piece_sz - within).min(remaining);
+            let part = st
+                .read_piece_slice_blocking(lease, piece_idx, within, take, timeout)
+                .await?;
+            out.extend_from_slice(&part);
+            cursor = cursor.saturating_add(take as u64);
+            remaining -= take;
+        }
+        Ok(out)
+    }
+
+    pub async fn mark_viewed_with_progress(
+        &self,
+        hash: &str,
+        file_index: usize,
+        position_secs: u64,
+        duration_secs: u64,
+    ) {
+        let key = hash.trim().to_ascii_lowercase();
+        {
+            let mut g = self.viewed.write().await;
+            if let Some(existing) = g
+                .iter_mut()
+                .find(|e| e.hash == key && e.file_index == file_index)
+            {
+                existing.position_secs = position_secs;
+                existing.duration_secs = duration_secs;
+            } else {
+                g.push(ViewedEntry {
+                    hash: key,
+                    file_index,
+                    position_secs,
+                    duration_secs,
+                });
+            }
+        }
+        self.persist_viewed().await;
+    }
+
+    pub async fn mark_viewed(&self, hash: &str, file_index: usize) {
+        self.mark_viewed_with_progress(hash, file_index, 0, 0).await;
+    }
+
+    pub async fn remove_viewed(&self, hash: &str, file_index: Option<usize>) {
+        let key = hash.trim().to_ascii_lowercase();
+        {
+            let mut g = self.viewed.write().await;
+            g.retain(|e| e.hash != key || file_index.is_some_and(|fi| e.file_index != fi));
+        }
+        self.persist_viewed().await;
+    }
+
+    pub async fn list_viewed(&self, hash: Option<&str>) -> Vec<ViewedEntry> {
+        let g = self.viewed.read().await;
+        match hash.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(h) => {
+                let key = h.to_ascii_lowercase();
+                g.iter().filter(|e| e.hash == key).cloned().collect()
+            }
+            None => g.clone(),
+        }
+    }
+}
+
+async fn fetch_http_bytes_checked(url: &str, direct_bypass: bool) -> Result<Vec<u8>> {
+    let mut current_url = url.to_string();
+    for _redirect in 0..4u8 {
+        validate_public_http_url(&current_url).await?;
+        if current_url.starts_with("https://") {
+            return crate::tracker::fetch_url_via_curl(&current_url, 10).await;
+        }
+        let rest = current_url
+            .strip_prefix("http://")
+            .ok_or_else(|| anyhow::anyhow!("unsupported http url"))?;
+        let (host_port, path) = match rest.split_once('/') {
+            Some((hp, p)) => (hp, format!("/{p}")),
+            None => (rest, "/".to_string()),
+        };
+        let target = if host_port.contains(':') {
+            host_port.to_string()
+        } else {
+            format!("{host_port}:80")
+        };
+        let mut stream =
+            connect_tcp_host_marked(&target, direct_bypass, Duration::from_secs(5)).await?;
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: tachyon-stream/0.1\r\nConnection: close\r\n\r\n"
+        );
+        tokio::time::timeout(Duration::from_secs(4), stream.write_all(req.as_bytes())).await??;
+        let mut raw = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(8), stream.read_to_end(&mut raw)).await?;
+        let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+            bail!("invalid http response for .torrent fetch");
+        };
+        let head = String::from_utf8_lossy(&raw[..pos]);
+        let status_code = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(0);
+        if matches!(status_code, 301 | 302 | 303 | 307 | 308)
+            && let Some(loc) = crate::tracker::extract_http_header_value(&head, "location")
+        {
+            if loc.starts_with("http://") || loc.starts_with("https://") {
+                current_url = loc.to_string();
+            } else if loc.starts_with('/') {
+                current_url = format!("http://{host_port}{loc}");
+            } else {
+                bail!("unsupported relative redirect for .torrent fetch: {loc}");
+            }
+            continue;
+        }
+        if status_code != 200 {
+            bail!("http fetch failed: {}", head.lines().next().unwrap_or(""));
+        }
+        let raw_body = &raw[pos + 4..];
+        let is_chunked = crate::tracker::extract_http_header_value(&head, "transfer-encoding")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+        if is_chunked {
+            return crate::tracker::decode_http_chunked(raw_body)
+                .ok_or_else(|| anyhow::anyhow!("invalid chunked .torrent response"));
+        }
+        return Ok(raw_body.to_vec());
+    }
+    bail!("too many redirects for .torrent fetch")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn resumes_torrent_after_storage_is_closed() {
+        let settings = StreamSettings {
+            enable_dht: false,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(0, None, false, settings);
+        let info_hash = [1; 20];
+        let hash = to_hex(&info_hash);
+        engine
+            .add_torrent(&hash, TorrentExtra::default(), None, false)
+            .await
+            .unwrap();
+        let rt = engine.torrents.read().await.get(&hash).unwrap().clone();
+        let meta = TorrentMeta {
+            info_hash,
+            hash_hex: hash.clone(),
+            name: "sample".into(),
+            piece_length: 1,
+            total_size: 1,
+            piece_hashes: vec![[0; 20]],
+            files: vec![],
+            trackers: vec![],
+            raw_info: vec![],
+        };
+        engine.ensure_storage_for_meta(&rt, meta).await;
+        engine.stop_swarm(&rt).await;
+
+        let (_, storage) = tokio::time::timeout(
+            Duration::from_secs(1),
+            engine.wait_for_storage(&hash, Duration::from_secs(1)),
+        )
+        .await
+        .expect("resuming a torrent must not deadlock")
+        .unwrap();
+        assert!(!storage.is_closed());
+        assert_eq!(engine.list_torrents().await.len(), 1);
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn stop_swarm_never_underflows_active_peers() {
+        let settings = StreamSettings {
+            enable_dht: false,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(0, None, false, settings);
+        let hash = to_hex(&[7; 20]);
+        engine
+            .add_torrent(&hash, TorrentExtra::default(), None, false)
+            .await
+            .unwrap();
+        let rt = engine.torrents.read().await.get(&hash).unwrap().clone();
+        let addr: SocketAddr = "127.0.0.1:6881".parse().unwrap();
+        rt.connecting_peers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(addr);
+        let guard = ActivePeerGuard::new(Arc::clone(&rt), addr);
+        assert_eq!(rt.active_peers.load(Ordering::Relaxed), 1);
+
+        engine.stop_swarm(&rt).await;
+        assert_eq!(rt.active_peers.load(Ordering::Relaxed), 1);
+
+        drop(guard);
+        assert_eq!(rt.active_peers.load(Ordering::Relaxed), 0);
+        assert!(
+            !rt.connecting_peers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&addr)
+        );
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn stop_swarm_and_drop_all_free_ram_and_enforce_global_budget_across_torrents() {
+        use crate::bencode::{self, BValue};
+        use crate::sha1::Sha1;
+        use std::collections::BTreeMap;
+
+        fn build_torrent(tag: u8, num_pieces: usize, piece_len: usize) -> (Vec<u8>, Vec<Vec<u8>>) {
+            let mut pieces_bytes = Vec::new();
+            let mut raw_pieces = Vec::new();
+            for i in 0..num_pieces {
+                let chunk = vec![tag.wrapping_add(i as u8); piece_len];
+                pieces_bytes.extend_from_slice(&Sha1::digest(&chunk));
+                raw_pieces.push(chunk);
+            }
+            let total_size = (num_pieces * piece_len) as i64;
+            let mut info = BTreeMap::new();
+            info.insert(b"length".to_vec(), BValue::Int(total_size));
+            info.insert(
+                b"name".to_vec(),
+                BValue::Bytes(format!("vid_{tag}.mkv").into_bytes()),
+            );
+            info.insert(b"piece length".to_vec(), BValue::Int(piece_len as i64));
+            info.insert(b"pieces".to_vec(), BValue::Bytes(pieces_bytes));
+            let mut root = BTreeMap::new();
+            root.insert(b"info".to_vec(), BValue::Dict(info));
+            (bencode::encode(&BValue::Dict(root)), raw_pieces)
+        }
+
+        // 4 MiB global budget across TWO torrents with 1 MiB pieces (4 pieces total max).
+        let settings = StreamSettings {
+            cache_size_mb: 4,
+            readahead_pieces: 4,
+            enable_dht: false,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(0, None, false, settings);
+        let (t1_raw, t1_pieces) = build_torrent(1, 5, 1024 * 1024);
+        let (t2_raw, t2_pieces) = build_torrent(2, 5, 1024 * 1024);
+
+        let s1 = engine
+            .add_torrent("", TorrentExtra::default(), Some(&t1_raw), false)
+            .await
+            .unwrap();
+        let s2 = engine
+            .add_torrent("", TorrentExtra::default(), Some(&t2_raw), false)
+            .await
+            .unwrap();
+
+        let rt1 = engine.torrents.read().await.get(&s1.hash).unwrap().clone();
+        let rt2 = engine.torrents.read().await.get(&s2.hash).unwrap().clone();
+        let st1 = rt1.storage.read().await.clone().unwrap();
+        let st2 = rt2.storage.read().await.clone().unwrap();
+
+        for p in t1_pieces.iter().take(4).enumerate() {
+            st1.store_verified_piece(p.0, p.1.clone()).unwrap();
+        }
+        assert_eq!(st1.cached_bytes(), 4 * 1024 * 1024);
+
+        // Second torrent starts streaming -> inactive first torrent must yield RAM immediately.
+        let _lease2 = st2.register_reader(0);
+        for p in t2_pieces.iter().take(3).enumerate() {
+            st2.store_verified_piece(p.0, p.1.clone()).unwrap();
+        }
+        assert!(
+            engine.total_ram_usage_bytes() <= 4 * 1024 * 1024,
+            "total RAM {} exceeded 4 MiB global budget",
+            engine.total_ram_usage_bytes()
+        );
+        assert_eq!(st1.cached_bytes(), 0);
+
+        // Dropping cache frees RAM immediately while preserving the torrent entries.
+        drop(_lease2);
+        engine.drop_all_caches().await;
+        assert_eq!(engine.total_ram_usage_bytes(), 0);
+        assert_eq!(engine.list_torrents().await.len(), 2);
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn meta_info_persists_across_restart_and_remove_cleans_up() {
+        use crate::bencode::{self, BValue};
+        use crate::sha1::Sha1;
+        use std::collections::BTreeMap;
+
+        let dir = std::env::temp_dir().join(format!("ts_meta_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk_dir = dir.join("diskcache");
+        std::fs::create_dir_all(&disk_dir).unwrap();
+
+        let piece = vec![0x42u8; 16384];
+        let mut info = BTreeMap::new();
+        info.insert(b"length".to_vec(), BValue::Int(16384));
+        info.insert(b"name".to_vec(), BValue::Bytes(b"movie.mkv".to_vec()));
+        info.insert(b"piece length".to_vec(), BValue::Int(16384));
+        info.insert(
+            b"pieces".to_vec(),
+            BValue::Bytes(Sha1::digest(&piece).to_vec()),
+        );
+        let mut root = BTreeMap::new();
+        root.insert(b"info".to_vec(), BValue::Dict(info));
+        let raw_torrent = bencode::encode(&BValue::Dict(root));
+
+        let settings = StreamSettings {
+            enable_dht: false,
+            remove_cache_on_drop: true,
+            disk_cache_path: disk_dir.to_string_lossy().to_string(),
+            ..StreamSettings::default()
+        };
+        let eng1 = StreamEngine::new(0, Some(dir.clone()), false, settings.clone());
+        let st = eng1
+            .add_torrent("", TorrentExtra::default(), Some(&raw_torrent), true)
+            .await
+            .unwrap();
+        let hash = st.hash.clone();
+        assert!(dir.join("meta").join(format!("{hash}.info")).is_file());
+        let rt1 = eng1.torrents.read().await.get(&hash).unwrap().clone();
+        rt1.storage
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .store_verified_piece(0, piece.clone())
+            .unwrap();
+        assert!(disk_dir.join(&hash).exists());
+        assert!(eng1.drop_torrent(&hash).await);
+        assert!(!disk_dir.join(&hash).exists());
+        eng1.shutdown();
+
+        // Reload engine from disk_dir/torrents.json + meta/<hash>.info without peers.
+        let eng2 = StreamEngine::new(0, Some(dir.clone()), false, settings);
+        let loaded = eng2.get_torrent(&hash).await.unwrap();
+        assert_eq!(loaded.name, "movie.mkv");
+        assert_eq!(loaded.files.len(), 1);
+        assert!(eng2.remove_torrent(&hash).await);
+        assert!(!dir.join("meta").join(format!("{hash}.info")).is_file());
+        eng2.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn retrackers_mode_and_ssrf_guard_work_as_configured() {
+        let eng = StreamEngine::new(0, None, false, StreamSettings::default());
+        let base = vec!["udp://custom.example:6969/announce".to_string()];
+
+        let s0 = StreamSettings {
+            retrackers_mode: 0,
+            ..StreamSettings::default()
+        };
+        assert_eq!(eng.effective_trackers_for(&base, &s0).await, base);
+
+        let s1 = StreamSettings {
+            retrackers_mode: 1,
+            ..StreamSettings::default()
+        };
+        let out1 = eng.effective_trackers_for(&base, &s1).await;
+        assert!(out1.len() > 1 && out1[0] == base[0]);
+
+        let s2 = StreamSettings {
+            retrackers_mode: 2,
+            ..StreamSettings::default()
+        };
+        assert!(eng.effective_trackers_for(&base, &s2).await.is_empty());
+
+        let s3 = StreamSettings {
+            retrackers_mode: 3,
+            ..StreamSettings::default()
+        };
+        let out3 = eng.effective_trackers_for(&base, &s3).await;
+        assert!(!out3.is_empty() && !out3.contains(&base[0]));
+
+        assert!(
+            eng.add_torrent(
+                "http://127.0.0.1:80/secret.torrent",
+                TorrentExtra::default(),
+                None,
+                false,
+            )
+            .await
+            .is_err()
+        );
+        eng.shutdown();
+    }
+}

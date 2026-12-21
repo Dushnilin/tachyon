@@ -1464,6 +1464,27 @@
       }
     },
     {
+      "name": "fuzzer_apply_device",
+      "cli_command": "fuzzer_apply_device",
+      "category": "fuzzer",
+      "acl": "write",
+      "description": "apply_device (diagnostics/fuzzer.uc)",
+      "async": false,
+      "timeout_ms": 60000,
+      "params": [
+        {
+          "name": "arg1",
+          "type": "string",
+          "required": false,
+          "description": "positional argument 1 of fuzzer_apply_device"
+        }
+      ],
+      "returns": {
+        "type": "object",
+        "description": "command output"
+      }
+    },
+    {
       "name": "fuzzer_auto_apply",
       "cli_command": "fuzzer_auto_apply",
       "category": "fuzzer",
@@ -1492,6 +1513,20 @@
       "description": "clear_history (diagnostics/fuzzer.uc)",
       "async": false,
       "timeout_ms": 60000,
+      "params": [],
+      "returns": {
+        "type": "object",
+        "description": "command output"
+      }
+    },
+    {
+      "name": "fuzzer_device_profiles",
+      "cli_command": "fuzzer_device_profiles",
+      "category": "fuzzer",
+      "acl": "read",
+      "description": "device_profiles (diagnostics/fuzzer.uc)",
+      "async": false,
+      "timeout_ms": 15000,
       "params": [],
       "returns": {
         "type": "object",
@@ -1582,6 +1617,79 @@
           "description": "positional argument 1 of fuzzer_history"
         }
       ],
+      "returns": {
+        "type": "object",
+        "description": "command output"
+      }
+    },
+    {
+      "name": "fuzzer_inspect_start",
+      "cli_command": "fuzzer_inspect_start",
+      "category": "fuzzer",
+      "acl": "write",
+      "description": "start embedded tachyon-core inspect path analysis",
+      "async": false,
+      "timeout_ms": 60000,
+      "params": [
+        {
+          "name": "arg1",
+          "type": "string",
+          "required": false,
+          "description": "target preset or trs:<file>"
+        },
+        {
+          "name": "arg2",
+          "type": "string",
+          "required": false,
+          "description": "custom comma-separated domains or URLs"
+        },
+        {
+          "name": "arg3",
+          "type": "string",
+          "required": false,
+          "description": "brute mode flag (0 or 1)"
+        },
+        {
+          "name": "arg4",
+          "type": "string",
+          "required": false,
+          "description": "verification payload size in KiB (33..256)"
+        },
+        {
+          "name": "arg5",
+          "type": "string",
+          "required": false,
+          "description": "probe tunnel protocols flag (0 or 1)"
+        }
+      ],
+      "returns": {
+        "type": "object",
+        "description": "command output"
+      }
+    },
+    {
+      "name": "fuzzer_inspect_status",
+      "cli_command": "fuzzer_inspect_status",
+      "category": "fuzzer",
+      "acl": "read",
+      "description": "read embedded inspect progress and structured report",
+      "async": false,
+      "timeout_ms": 5000,
+      "params": [],
+      "returns": {
+        "type": "object",
+        "description": "command output"
+      }
+    },
+    {
+      "name": "fuzzer_inspect_stop",
+      "cli_command": "fuzzer_inspect_stop",
+      "category": "fuzzer",
+      "acl": "write",
+      "description": "abort running embedded inspect job",
+      "async": false,
+      "timeout_ms": 15000,
+      "params": [],
       "returns": {
         "type": "object",
         "description": "command output"
@@ -1686,6 +1794,12 @@
           "type": "string",
           "required": false,
           "description": "positional argument 7 of fuzzer_start"
+        },
+        {
+          "name": "arg8",
+          "type": "string",
+          "required": false,
+          "description": "positional argument 8 of fuzzer_start"
         }
       ],
       "returns": {
@@ -1858,6 +1972,27 @@
       "returns": {
         "type": "object",
         "description": "command output"
+      }
+    },
+    {
+      "name": "get_keenetic_policies",
+      "cli_command": "get_keenetic_policies",
+      "category": "diagnostics",
+      "acl": "read",
+      "description": "Discover Keenetic connection policies and check RCI access",
+      "async": false,
+      "timeout_ms": 10000,
+      "params": [
+        {
+          "name": "arg1",
+          "type": "string",
+          "required": false,
+          "description": "refresh to manually retry a previously rejected RCI credential"
+        }
+      ],
+      "returns": {
+        "type": "object",
+        "description": "Policies, active marks, manual exclusion conflicts and access status"
       }
     },
     {

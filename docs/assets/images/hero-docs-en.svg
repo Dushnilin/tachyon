@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="ty-hero-title-en ty-hero-desc-en">
   <title id="ty-hero-title-en">Tachyon 2.0 — Full and Light Editions Documentation</title>
-  <desc id="ty-hero-desc-en">Selective routing, Smart DNS, tunneling, and native packet desynchronization in Pure Rust for OpenWrt and Entware across Full and Light editions.</desc>
+  <desc id="ty-hero-desc-en">Selective routing, Tachyon DNS, tunneling, and native packet desynchronization in Pure Rust for OpenWrt and Entware across Full and Light editions.</desc>
 
   <rect width="1200" height="340" rx="14" fill="#141415"/>
   <rect x="0.5" y="0.5" width="1199" height="339" rx="13.5" fill="none" stroke="#2e2e32" stroke-width="1"/>
@@ -11,7 +11,7 @@
     <text x="28" y="20" fill="#a1a1a6" font-family="JetBrains Mono, ui-monospace, Menlo, Consolas, monospace" font-size="14">OpenWrt · Entware · Pure Rust · 8 arch</text>
 
     <text x="0" y="78" fill="#ededed" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="46" font-weight="600" letter-spacing="-1">tachyon 2.0</text>
-    <text x="0" y="110" fill="#a1a1a6" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="19">Selective routing, Smart DNS, and tunneling</text>
+    <text x="0" y="110" fill="#a1a1a6" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="19">Selective routing, Tachyon DNS, and tunneling</text>
     <text x="0" y="136" fill="#a1a1a6" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="19">in Full and Light editions powered by tachyon-core</text>
 
     <g transform="translate(0, 166)">

@@ -46,6 +46,8 @@ interface IRenderAvailableActionsProps {
   stabilityReport?: ActionProps;
   speedtest?: ActionProps;
   mtuScan?: ActionProps;
+  probeTls?: ActionProps;
+  prometheusMetrics?: ActionProps;
 }
 
 function renderActionBentoGroup(
@@ -91,6 +93,8 @@ export function renderAvailableActions({
   stabilityReport,
   speedtest,
   mtuScan,
+  probeTls,
+  prometheusMetrics,
 }: IRenderAvailableActionsProps) {
   // 1. Service Control Group
   const serviceButtons: HTMLElement[] = [
@@ -228,6 +232,16 @@ export function renderAvailableActions({
         disabled: mtuScan!.disabled,
       }),
     ]),
+    ...insertIf(!!probeTls?.visible, [
+      renderButton({
+        classNames: ['cbi-button-action'],
+        onClick: probeTls!.onClick,
+        icon: renderGlobeIcon,
+        text: probeTls!.text || _('TLS / Donor Probe (probe-tls)'),
+        loading: probeTls!.loading,
+        disabled: probeTls!.disabled,
+      }),
+    ]),
   ];
 
   // 3. AI & Automated Repair Group
@@ -309,6 +323,15 @@ export function renderAvailableActions({
         text: _('Generate bug report'),
         loading: generateBugReport.loading,
         disabled: generateBugReport.disabled,
+      }),
+    ]),
+    ...insertIf(!!prometheusMetrics?.visible, [
+      renderButton({
+        onClick: prometheusMetrics!.onClick,
+        icon: renderSquareChartGanttIcon24,
+        text: prometheusMetrics!.text || _('Prometheus Metrics (/metrics)'),
+        loading: prometheusMetrics!.loading,
+        disabled: prometheusMetrics!.disabled,
       }),
     ]),
   ];

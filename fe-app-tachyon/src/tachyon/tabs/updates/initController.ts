@@ -39,6 +39,10 @@ import {
   shouldConfirmComponentAction,
 } from './reinstallConfirm';
 import { renderEditionCard } from './editionCard';
+import {
+  refreshSafeUpdateStatus,
+  renderSafeUpdateBanner,
+} from './safeUpdateBanner';
 import { TachyonShellMethods } from '../../methods';
 import {
   logger,
@@ -70,6 +74,7 @@ import {
   getErrorMessage,
   getExpectedLatestVersionForAction as getExpectedLatestVersionHelper,
   isComponentActionAlreadyRunningError,
+  resolvePinnedTargetVersionForAction,
   type UpdateStatus,
 } from './notifications';
 import { computeSystemInfoMutation } from './mutations';
@@ -119,6 +124,8 @@ let componentActionStateRefreshPromise: Promise<void> | null = null;
 const followedComponentJobs = new Set<string>();
 const handledComponentJobs = new Set<string>();
 
+type UpdateChannelValue = 'auto' | 'stable' | 'beta';
+
 let activeVersionPickerComponent: Tachyon.ComponentName | null = null;
 let versionPickerPage = 1;
 let versionPickerLoading = false;
@@ -126,8 +133,232 @@ let versionPickerError: string | null = null;
 let versionPickerReleases: Tachyon.ComponentRelease[] = [];
 let versionPickerModalBody: HTMLElement | null = null;
 let checkingAllUpdates = false;
+let updatingChannel = false;
 let openMenuComponent: Tachyon.ComponentName | null = null;
+let activeUpdateChannel: UpdateChannelValue | null = null;
+let lastKnownUpdateChannel: UpdateChannelValue | null = null;
+const autoCheckedChannelsInSession = new Set<string>();
 const versionPickerReleasesCache = createVersionPickerCache();
+
+function normalizeUpdateChannel(raw: unknown): UpdateChannelValue {
+  const val = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (val === 'stable') {
+    return 'stable';
+  }
+  if (val === 'beta' || val === 'rc' || val === 'prerelease') {
+    return 'beta';
+  }
+  return 'auto';
+}
+
+function getClientUci(): {
+  get?: (pkg: string, sec: string, opt: string) => unknown;
+  set?: (pkg: string, sec: string, opt: string, val: string) => unknown;
+} | null {
+  const g = globalThis as {
+    uci?: {
+      get?: (pkg: string, sec: string, opt: string) => unknown;
+      set?: (pkg: string, sec: string, opt: string, val: string) => unknown;
+    };
+    L?: {
+      uci?: {
+        get?: (pkg: string, sec: string, opt: string) => unknown;
+        set?: (pkg: string, sec: string, opt: string, val: string) => unknown;
+      };
+    };
+  };
+  return g.uci || g.L?.uci || null;
+}
+
+function getActiveUpdateChannel(): UpdateChannelValue {
+  if (activeUpdateChannel) {
+    return activeUpdateChannel;
+  }
+  const fromSys = store.get().diagnosticsSystemInfo.component_update_channel;
+  if (fromSys) {
+    return normalizeUpdateChannel(fromSys);
+  }
+  const fromCache = componentUpdateCheckCacheSnapshot?.update_channel;
+  if (fromCache) {
+    return normalizeUpdateChannel(fromCache);
+  }
+  try {
+    const clientUci = getClientUci();
+    const fromUci = clientUci?.get?.(
+      'tachyon',
+      'settings',
+      'component_update_channel',
+    );
+    if (fromUci !== undefined && fromUci !== null && String(fromUci).trim()) {
+      return normalizeUpdateChannel(fromUci);
+    }
+  } catch {
+    // ignore missing client UCI
+  }
+  return 'auto';
+}
+
+function getPrereleaseTagLabel(
+  version: string | undefined,
+  prerelease?: boolean,
+): string | null {
+  const raw = String(version || '').trim();
+  const dashIdx = raw.indexOf('-');
+  if (dashIdx !== -1) {
+    const pre = raw.slice(dashIdx + 1).toLowerCase();
+    if (pre.includes('rc')) {
+      return 'RC';
+    }
+    if (pre.includes('beta')) {
+      return 'Beta';
+    }
+    if (pre.includes('alpha')) {
+      return 'Alpha';
+    }
+    return 'Pre';
+  }
+  return prerelease ? 'Pre' : null;
+}
+
+function renderUpdateChannelSelect(
+  mode: 'header' | 'picker',
+): HTMLSelectElement {
+  const currentChannel = getActiveUpdateChannel();
+  const options: Array<{ value: UpdateChannelValue; label: string }> =
+    mode === 'header'
+      ? [
+          { value: 'auto', label: tr('Канал: Авто', 'Channel: Auto') },
+          {
+            value: 'stable',
+            label: tr('Канал: Стабильные', 'Channel: Stable'),
+          },
+          {
+            value: 'beta',
+            label: tr('Канал: Beta и RC', 'Channel: Beta & RC'),
+          },
+        ]
+      : [
+          {
+            value: 'auto',
+            label: tr(
+              'Авто (по текущей сборке)',
+              'Auto (match installed build)',
+            ),
+          },
+          {
+            value: 'stable',
+            label: tr('Только стабильные', 'Stable releases only'),
+          },
+          {
+            value: 'beta',
+            label: tr('Beta и RC (предрелизные)', 'Beta and RC (pre-releases)'),
+          },
+        ];
+
+  const select = E(
+    'select',
+    {
+      class:
+        mode === 'header'
+          ? 'cbi-input-select tachyon_updates-channel-select'
+          : 'cbi-input-select tachyon-version-picker__channel-select',
+      'aria-label': tr('Канал обновлений', 'Update channel'),
+      title: tr('Канал обновлений', 'Update channel'),
+      disabled: updatingChannel || isAnyActionLoading() || undefined,
+      change: (e: Event) => {
+        const target = e.target as HTMLSelectElement | null;
+        if (!target) {
+          return;
+        }
+        const next = normalizeUpdateChannel(target.value);
+        void handleUpdateChannelChange(next);
+      },
+    },
+    options.map((opt) =>
+      E(
+        'option',
+        {
+          value: opt.value,
+          selected: opt.value === currentChannel || undefined,
+        },
+        opt.label,
+      ),
+    ),
+  ) as HTMLSelectElement;
+  select.value = currentChannel;
+  return select;
+}
+
+async function handleUpdateChannelChange(nextChannel: UpdateChannelValue) {
+  if (updatingChannel || nextChannel === getActiveUpdateChannel()) {
+    return;
+  }
+  updatingChannel = true;
+  const prevChannel = activeUpdateChannel;
+  activeUpdateChannel = nextChannel;
+  renderUpdatesComponents();
+  refreshVersionPickerModalContent();
+
+  try {
+    const res = await TachyonShellMethods.componentActionStart(
+      'tachyon',
+      'set_update_channel',
+      nextChannel,
+    );
+    if (!res.success) {
+      throw new Error(
+        res.error || tr('Не удалось сменить канал', 'Failed to switch channel'),
+      );
+    }
+
+    lastKnownUpdateChannel = nextChannel;
+    componentUpdateCheckCacheSnapshot = null;
+    versionPickerReleasesCache.invalidate();
+    store.reset(['updatesChecks']);
+    const curSys = store.get().diagnosticsSystemInfo;
+    store.set({
+      diagnosticsSystemInfo: {
+        ...curSys,
+        component_update_channel: nextChannel,
+      },
+    });
+    try {
+      getClientUci()?.set?.(
+        'tachyon',
+        'settings',
+        'component_update_channel',
+        nextChannel,
+      );
+    } catch {
+      // ignore if UCI section not loaded on this view
+    }
+
+    if (activeVersionPickerComponent && versionPickerModalBody) {
+      void loadVersionPickerReleases(activeVersionPickerComponent, 1);
+    }
+    if (!isAnyActionLoading()) {
+      void checkAllUpdates();
+    }
+  } catch (error) {
+    activeUpdateChannel = prevChannel;
+    showToast(
+      getErrorMessage(
+        error,
+        tr(
+          'Не удалось сменить канал обновлений',
+          'Failed to switch update channel',
+        ),
+      ),
+      'error',
+    );
+  } finally {
+    updatingChannel = false;
+    renderUpdatesComponents();
+    refreshVersionPickerModalContent();
+  }
+}
 
 for (const savedJob of loadHandledJobsFromSession()) {
   handledComponentJobs.add(savedJob);
@@ -240,6 +471,8 @@ function setCheckResult(
   latestSha: string = '',
   releaseNotes: string = '',
   currentVersion: string = '',
+  prerelease?: boolean,
+  latestTag: string = '',
 ) {
   const updatesChecks = store.get().updatesChecks;
   const existingCurrent = updatesChecks[component]?.current_version || '';
@@ -250,11 +483,13 @@ function setCheckResult(
       [component]: {
         status,
         latest_version: latestVersion,
+        ...(latestTag ? { latest_tag: latestTag } : {}),
         ...(currentVersion || existingCurrent
           ? { current_version: currentVersion || existingCurrent }
           : {}),
         release_url: releaseUrl,
         ...(releaseNotes ? { release_notes: releaseNotes } : {}),
+        ...(prerelease !== undefined ? { prerelease } : {}),
         ...(currentSha ? { current_sha: currentSha } : {}),
         ...(latestSha ? { latest_sha: latestSha } : {}),
       },
@@ -285,6 +520,8 @@ function applyCachedCheckResults(results: Tachyon.ComponentActionResult[]) {
         result.latest_sha || '',
         result.release_notes || '',
         result.current_version || '',
+        result.prerelease,
+        result.latest_tag || '',
       );
     }
   });
@@ -342,16 +579,45 @@ async function refreshSystemInfoAfterMutation() {
   await ensureSystemInfo({ force: true, silent: true });
 }
 
-const RELOAD_POLL_INTERVAL_MS = 1000;
-const RELOAD_POLL_MAX_WAIT_MS = 30000;
+const RELOAD_POLL_INITIAL_DELAY_MS = 3500;
+const RELOAD_POLL_INTERVAL_MS = 1200;
+const RELOAD_POLL_MAX_WAIT_MS = 45000;
 
-async function waitForTachyonResponsive() {
+function normalizeShortSha(sha?: string): string {
+  const clean = (sha || '').trim().toLowerCase();
+  return clean.length >= 7 ? clean.slice(0, 7) : clean;
+}
+
+async function waitForTachyonResponsive(expected?: {
+  expectedVersion?: string;
+  expectedSha?: string;
+}) {
+  await new Promise((resolve) =>
+    setTimeout(resolve, RELOAD_POLL_INITIAL_DELAY_MS),
+  );
+  const targetVer = (expected?.expectedVersion || '').replace(/^v/i, '').trim();
+  const targetSha = normalizeShortSha(expected?.expectedSha);
   const deadline = Date.now() + RELOAD_POLL_MAX_WAIT_MS;
   while (Date.now() < deadline) {
     try {
-      const response = await TachyonShellMethods.getUiState();
+      const response = await TachyonShellMethods.getSystemInfo();
       if (response.success) {
-        return true;
+        const currentVer = (response.data?.tachyon_version || '')
+          .replace(/^v/i, '')
+          .trim();
+        const currentSha = normalizeShortSha(response.data?.tachyon_commit_sha);
+        const verMismatch = Boolean(
+          targetVer && currentVer && currentVer !== targetVer,
+        );
+        const shaMismatch = Boolean(
+          targetSha &&
+            currentSha &&
+            currentSha !== targetSha &&
+            (!targetVer || targetVer === currentVer),
+        );
+        if (!verMismatch && !shaMismatch) {
+          return true;
+        }
       }
     } catch {
       // Backend is restarting — keep polling until it answers again.
@@ -363,14 +629,20 @@ async function waitForTachyonResponsive() {
   return false;
 }
 
-function reloadPageAfterTachyonUpdate(jobId?: string) {
+function reloadPageAfterTachyonUpdate(
+  jobId?: string,
+  expected?: {
+    expectedVersion?: string;
+    expectedSha?: string;
+  },
+) {
   if (jobId) {
     saveHandledJobToSession(jobId);
   }
-  // Reload only after the restarted backend actually answers get_ui_state:
+  // Reload only after the restarted backend actually answers with the new build:
   // a fixed delay either reloaded too early (tab hung on stale component
   // action state) or wasted seconds on fast routers.
-  void waitForTachyonResponsive().finally(() => {
+  void waitForTachyonResponsive(expected).finally(() => {
     void safeReloadPage();
   });
 }
@@ -446,6 +718,8 @@ async function applyCompletedComponentAction({
         result.latest_sha || '',
         result.release_notes || '',
         result.current_version || '',
+        result.prerelease,
+        result.latest_tag || '',
       );
       if (!silent) {
         modalController?.updateVersions({
@@ -501,6 +775,8 @@ async function applyCompletedComponentAction({
       result.latest_sha || '',
       result.release_notes || '',
       result.current_version || '',
+      result.prerelease,
+      result.latest_tag || '',
     );
     modalController?.updateVersions({
       currentVersion:
@@ -540,6 +816,8 @@ async function applyCompletedComponentAction({
       result.latest_sha || '',
       result.release_notes || '',
       result.current_version || '',
+      result.prerelease,
+      result.latest_tag || '',
     );
   } else {
     resetCheckResult(result.component);
@@ -561,14 +839,23 @@ async function applyCompletedComponentAction({
         ? _('Tachyon updated to') + ' ' + (result.latest_version || '')
         : _('Tachyon has been installed');
 
+    const expectedVersion =
+      result.latest_version || result.current_version || '';
+    const expectedSha = result.latest_sha || result.current_sha || '';
+
     if (notify) {
       showToast(tachyonSuccessMsg, 'success', 1200);
       if (modalController) {
         modalController.completeSuccess(tachyonSuccessMsg, {
           reloadPage: true,
+          expectedVersion,
+          expectedSha,
         });
       } else {
-        reloadPageAfterTachyonUpdate(result.job_id);
+        reloadPageAfterTachyonUpdate(result.job_id, {
+          expectedVersion,
+          expectedSha,
+        });
       }
     } else {
       modalController?.completeSuccess(tachyonSuccessMsg);
@@ -854,23 +1141,31 @@ async function handleComponentAction(
 
   const cardTitle = getComponentCardTitle(button.component);
   const currentVersion = getComponentCurrentVersion(button.component);
-  const targetVersion = getExpectedLatestVersionForAction(button);
+  const targetVersion =
+    button.action === 'reinstall'
+      ? button.targetVersion || currentVersion
+      : getExpectedLatestVersionForAction(button);
   const checkResult = getVisibleCheckResult(button.component);
+  const pinnedTargetVersion = resolvePinnedTargetVersionForAction(
+    button,
+    checkResult,
+    targetVersion,
+  );
   const currentSha = checkResult?.current_sha;
-  const targetSha = checkResult?.latest_sha;
+  const targetSha =
+    button.action === 'reinstall' && !button.targetVersion
+      ? undefined
+      : checkResult?.latest_sha;
 
-  let modalController = getActiveProgressModalController();
-  if (!modalController) {
-    modalController = showUpdateProgressModal({
-      component: button.component,
-      action: button.action,
-      componentTitle: cardTitle,
-      currentVersion,
-      targetVersion,
-      currentSha,
-      targetSha,
-    });
-  }
+  const modalController = showUpdateProgressModal({
+    component: button.component,
+    action: button.action,
+    componentTitle: cardTitle,
+    currentVersion,
+    targetVersion,
+    currentSha,
+    targetSha,
+  });
 
   let jobId = '';
   let ownsJobFollow = false;
@@ -879,7 +1174,7 @@ async function handleComponentAction(
     const startResponse = await TachyonShellMethods.componentActionStart(
       button.component,
       button.action,
-      button.targetVersion,
+      pinnedTargetVersion,
     );
 
     if (!startResponse.success) {
@@ -1288,8 +1583,14 @@ async function loadVersionPickerReleases(
 ) {
   versionPickerError = null;
   versionPickerPage = page;
+  const channel = getActiveUpdateChannel();
 
-  const cachedReleases = versionPickerReleasesCache.get(component, page);
+  const cachedReleases = versionPickerReleasesCache.get(
+    component,
+    page,
+    Date.now(),
+    channel,
+  );
   if (cachedReleases) {
     versionPickerReleases = cachedReleases;
     versionPickerLoading = false;
@@ -1324,7 +1625,13 @@ async function loadVersionPickerReleases(
       versionPickerReleases = [];
     } else {
       versionPickerReleases = response.data;
-      versionPickerReleasesCache.set(component, page, response.data);
+      versionPickerReleasesCache.set(
+        component,
+        page,
+        response.data,
+        Date.now(),
+        channel,
+      );
       versionPickerError = null;
     }
   } catch (_error) {
@@ -1689,6 +1996,20 @@ function renderVersionPickerDropdown(
 ): HTMLElement {
   const container = E('div', { class: 'tachyon-version-picker' });
 
+  const channelRow = E(
+    'div',
+    { class: 'tachyon-version-picker__channel-row' },
+    [
+      E(
+        'span',
+        { class: 'tachyon-version-picker__channel-label' },
+        tr('Канал:', 'Channel:'),
+      ),
+      renderUpdateChannelSelect('picker'),
+    ],
+  );
+  container.appendChild(channelRow);
+
   // Custom version manual tag input row
   const customInput = E('input', {
     type: 'text',
@@ -1917,7 +2238,11 @@ function renderComponentStatusCell(card: ComponentCard): HTMLElement {
   if (checkResult.status === 'outdated') {
     const versionToShow =
       checkResult.latest_version || card.latestVersion || card.version;
-    return E('div', { class: 'tachyon_updates-row__status' }, [
+    const preLabel = getPrereleaseTagLabel(
+      versionToShow,
+      checkResult.prerelease,
+    );
+    const outdatedNodes: Node[] = [
       E('span', {
         class: 'tachyon_updates-status-dot tachyon_updates-status-dot--update',
       }),
@@ -1944,7 +2269,13 @@ function renderComponentStatusCell(card: ComponentCard): HTMLElement {
         },
         versionToShow,
       ),
-    ]);
+    ];
+    if (preLabel) {
+      outdatedNodes.push(
+        E('span', { class: 'tachyon-version-picker__prerelease' }, preLabel),
+      );
+    }
+    return E('div', { class: 'tachyon_updates-row__status' }, outdatedNodes);
   }
 
   if (checkResult.status === 'outdated_same_release') {
@@ -2340,7 +2671,7 @@ function renderUpdatesPanelHeader(): HTMLElement {
     );
   }
 
-  const rightChildren: Node[] = [];
+  const rightChildren: Node[] = [renderUpdateChannelSelect('header')];
   if (bothOutdated) {
     rightChildren.push(
       renderButton({
@@ -2414,7 +2745,11 @@ function renderUpdatesComponents() {
     disabled: anyActionLoading,
     onRerender: () => renderUpdatesComponents(),
   });
-  const allBlocks = [componentsPanel, editionCard];
+  const safeUpdatePanel = renderSafeUpdateBanner({
+    disabled: anyActionLoading,
+    onRerender: () => renderUpdatesComponents(),
+  });
+  const allBlocks = [safeUpdatePanel, componentsPanel, editionCard];
 
   return preserveScrollForPage(() => {
     const activeEl =
@@ -2472,6 +2807,27 @@ function applyComponentUpdateCheckCache(
 ) {
   componentUpdateCheckCacheResolved = true;
 
+  const resolvedChannel = componentUpdateCheckCache.update_channel
+    ? normalizeUpdateChannel(componentUpdateCheckCache.update_channel)
+    : store.get().diagnosticsSystemInfo.component_update_channel
+      ? normalizeUpdateChannel(
+          store.get().diagnosticsSystemInfo.component_update_channel,
+        )
+      : null;
+
+  const channelChanged = Boolean(
+    resolvedChannel &&
+      lastKnownUpdateChannel &&
+      resolvedChannel !== lastKnownUpdateChannel,
+  );
+  if (resolvedChannel) {
+    activeUpdateChannel = resolvedChannel;
+    lastKnownUpdateChannel = resolvedChannel;
+  }
+  if (channelChanged) {
+    versionPickerReleasesCache.invalidate();
+  }
+
   if (componentUpdateCheckCache.enabled) {
     store.reset(['updatesChecks']);
     applyCachedCheckResults(componentUpdateCheckCache.results);
@@ -2486,6 +2842,12 @@ function applyComponentUpdateCheckCache(
   ) {
     store.reset(['updatesChecks']);
   }
+
+  return {
+    channelChanged,
+    resolvedChannel: resolvedChannel || getActiveUpdateChannel(),
+    hasCachedResults: componentUpdateCheckCache.results.length > 0,
+  };
 }
 
 function handleDocumentClickForMenu(e: MouseEvent) {
@@ -2537,6 +2899,7 @@ async function onPageMount() {
   store.subscribe(onStoreUpdate);
   startComponentActionStateWatcher();
   void ensureSystemInfo();
+  void refreshSafeUpdateStatus(() => renderUpdatesComponents());
   renderUpdatesComponents();
 
   const componentUpdateCheckCache = await loadComponentUpdateCheckCache({
@@ -2547,9 +2910,22 @@ async function onPageMount() {
     return;
   }
 
-  applyComponentUpdateCheckCache(componentUpdateCheckCache);
+  const { channelChanged, resolvedChannel, hasCachedResults } =
+    applyComponentUpdateCheckCache(componentUpdateCheckCache);
   preserveCheckResultsOnNextMount = false;
   renderUpdatesComponents();
+
+  if (
+    !hasCachedResults &&
+    (channelChanged ||
+      (resolvedChannel === 'beta' &&
+        !autoCheckedChannelsInSession.has(resolvedChannel))) &&
+    !isAnyActionLoading() &&
+    !checkingAllUpdates
+  ) {
+    autoCheckedChannelsInSession.add(resolvedChannel);
+    void checkAllUpdates();
+  }
 
   if (runtimeStateRefreshPromise) {
     await runtimeStateRefreshPromise;

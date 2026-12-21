@@ -80,6 +80,7 @@ export interface ICoreTelemetryFailoverGroup {
   on_backup?: boolean;
   primary_healthy?: boolean;
   primary_rtt_ms?: number | null;
+  current_rtt_ms?: number | null;
   primary_failures?: number;
   primary_quarantine_rem_s?: number;
   member_count?: number;
@@ -451,9 +452,10 @@ export function renderCoreTelemetry(
   const rssBytes = Number(memory.rss_bytes) || 0;
   const vmBytes = Number(memory.vm_bytes) || 0;
   const sysAvailBytes = Number(memory.system_available_bytes) || 0;
+  const hasSysAvail = sysAvailBytes > 0;
   const totalRamBytes = (Number(memory.total_ram_mb) || 0) * 1024 * 1024;
   const usedSysPct =
-    totalRamBytes > 0
+    totalRamBytes > 0 && hasSysAvail
       ? Math.min(
           100,
           Math.max(
@@ -552,7 +554,7 @@ export function renderCoreTelemetry(
           E(
             'span',
             {},
-            `${tr('Свободно ОЗУ', 'Free RAM')}: ${formatBytes(sysAvailBytes)}`,
+            `${tr('Свободно ОЗУ', 'Free RAM')}: ${hasSysAvail ? formatBytes(sysAvailBytes) : 'N/A'}`,
           ),
         ]),
         E('div', { class: 'tachyon_diag-telemetry__progress-track' }, [
@@ -698,23 +700,43 @@ export function renderCoreTelemetry(
       ? tr('Через прокси', 'Via proxy')
       : tr('Под контролем', 'Protected');
   const dnsEnabled = leak.dns?.engine_enabled !== false;
+  const isSelectorGroup = (g: (typeof failoverGroups)[number]): boolean => {
+    const mode = String(g.mode || '').toLowerCase();
+    const type = String(g.type || '').toLowerCase();
+    return mode === 'selector' || type === 'selector';
+  };
+  const isExplicitFailoverGroup = (
+    g: (typeof failoverGroups)[number],
+  ): boolean => {
+    const mode = String(g.mode || '').toLowerCase();
+    const type = String(g.type || '').toLowerCase();
+    return (
+      mode === 'priority' ||
+      mode === 'failover' ||
+      mode === 'fallback' ||
+      type === 'priority' ||
+      type === 'failover' ||
+      type === 'fallback'
+    );
+  };
   const isBackupWarn = (g: (typeof failoverGroups)[number]): boolean =>
-    Boolean(g.on_backup) &&
-    (!g.primary_healthy || String(g.type || '').toLowerCase() !== 'urltest');
+    !isSelectorGroup(g) && Boolean(g.on_backup) && isExplicitFailoverGroup(g);
   const anyWarnBackup = failoverGroups.some(isBackupWarn);
 
-  const restoreBtn = E(
-    'button',
-    {
-      type: 'button',
-      class: 'cbi-button tachyon_diag-telemetry__mini-btn',
-      click: () => {
-        if (typeof actions.onRestoreFailover === 'function')
-          actions.onRestoreFailover();
-      },
-    },
-    tr('Восстановить основные', 'Restore Primary'),
-  );
+  const restoreBtn = anyWarnBackup
+    ? E(
+        'button',
+        {
+          type: 'button',
+          class: 'cbi-button tachyon_diag-telemetry__mini-btn',
+          click: () => {
+            if (typeof actions.onRestoreFailover === 'function')
+              actions.onRestoreFailover();
+          },
+        },
+        tr('Восстановить основные', 'Restore Primary'),
+      )
+    : null;
 
   const clearFlightBtn = E(
     'button',
@@ -858,15 +880,20 @@ export function renderCoreTelemetry(
           { class: 'tachyon_diag-telemetry__section-caption' },
           `${tr('Группы балансировки и резерва', 'Failover & Balancer Groups')} (${failoverGroups.length})`,
         ),
-        restoreBtn,
+        ...(restoreBtn ? [restoreBtn] : []),
       ]),
       failoverGroups.length > 0
         ? E(
             'div',
             { class: 'tachyon_diag-telemetry__failover-list' },
             failoverGroups.map((g) => {
-              const rtt =
-                g.primary_rtt_ms != null ? `${g.primary_rtt_ms} ms` : '—';
+              const displayRttMs =
+                typeof g.current_rtt_ms === 'number' && g.current_rtt_ms > 0
+                  ? g.current_rtt_ms
+                  : typeof g.primary_rtt_ms === 'number' && g.primary_rtt_ms > 0
+                    ? g.primary_rtt_ms
+                    : null;
+              const rtt = displayRttMs != null ? `${displayRttMs} ms` : '—';
               const rawTarget = g.current || g.primary || '';
               const targetDisplay = rawTarget
                 ? formatTelemetryTagDisplay(
@@ -874,8 +901,20 @@ export function renderCoreTelemetry(
                     g.current ? g.current_display_name : g.primary_display_name,
                   )
                 : '—';
-              const quarantineRemS = Number(g.primary_quarantine_rem_s || 0);
-              const failuresCount = Number(g.primary_failures || 0);
+              const explicitFailover = isExplicitFailoverGroup(g);
+              const quarantineRemS = explicitFailover
+                ? Number(g.primary_quarantine_rem_s || 0)
+                : 0;
+              const failuresCount = explicitFailover
+                ? Number(g.primary_failures || 0)
+                : 0;
+              const statusText = isBackupWarn(g)
+                ? tr('Резерв', 'Backup')
+                : isSelectorGroup(g)
+                  ? tr('Выбран', 'Selected')
+                  : explicitFailover
+                    ? tr('Основной', 'Primary')
+                    : tr('Автовыбор', 'Auto');
               return E(
                 'div',
                 { class: 'tachyon_diag-telemetry__failover-item' },
@@ -939,11 +978,7 @@ export function renderCoreTelemetry(
                         {
                           class: `tachyon_diag-telemetry__backup-pill ${isBackupWarn(g) ? 'is-warn' : 'is-ok'}`,
                         },
-                        isBackupWarn(g)
-                          ? tr('Резерв', 'Backup')
-                          : g.on_backup
-                            ? tr('Автовыбор', 'Auto')
-                            : tr('Основной', 'Primary'),
+                        statusText,
                       ),
                     ],
                   ),

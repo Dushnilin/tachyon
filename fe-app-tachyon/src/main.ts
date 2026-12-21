@@ -48,17 +48,23 @@ export { validateOutboundJson } from './validators/validateOutboundJson';
 export { validateProxyUrl } from './validators/validateProxyUrl';
 export {
   compactVpnUri,
+  isAmneziaPremiumVpnKey,
   splitAmneziaTextEntries,
   supportsVpnUrl,
+  validateAmneziaPremiumVpnUrl,
   validateVpnUrl,
 } from './validators/validateVpnUrl';
 export {
   applyAmneziaConfTextUpdate,
   applyAmneziaFileUpload,
   dedupeAmneziaEntries,
+  detectAwgVersionFromConf,
+  extractWarpAwgFields,
   parseAmneziaEntryMeta,
+  parseAwgConfigText,
   promoteAmneziaEntryToPrimary,
   removeAmneziaEntryAt,
+  splitWgAddresses,
 } from './helpers/amneziaConfigList';
 export {
   applyMasqueBatchImportToSource,
@@ -69,7 +75,7 @@ export {
   deriveMasqueNodeNameFromFilename,
   extractMasqueEntries,
   extractMasqueNodeNames,
-  extractPortFromWarpScoutFilename,
+  extractPortFromMasqueFilename,
   formatMasqueEffectiveTag,
   formatMasqueImportSummary,
   getMasqueEntryDedupKey,
@@ -88,6 +94,35 @@ export {
   validateMasqueEntry,
 } from './helpers/masqueConfigList';
 export { parseValueList } from './helpers/parseValueList';
+export {
+  FALLBACK_SERVICE_CATALOG,
+  WARP_AUTO_AWG20_DEFAULTS,
+  WARP_AUTO_AWG31_DEFAULTS,
+  WARP_AUTO_DEFAULT_AWG_I1,
+  WARP_AUTO_DEFAULT_MASQUE_SNI,
+  WARP_AUTO_OVERRIDE_OPTION_KEYS,
+  buildDeployPayload,
+  classifyServiceBadge,
+  filterServiceCatalog,
+  formatServiceCsv,
+  formatWarpAutoAwgDefaultsSummary,
+  formatWarpAutoErrorBanner,
+  getWarpAutoAwgPlaceholders,
+  getWarpAutoTransportVisibility,
+  normalizeWarpAutoProtocol,
+  parseServiceCsv,
+  summarizePoolServiceMatches,
+  validateWarpAutoAwgHInput,
+  validateWarpAutoHostname,
+  validateWarpAutoOverrideInt,
+} from './helpers/warpAutoServiceUi';
+export {
+  buildStreamWebUrl,
+  formatStreamCacheSize,
+  normalizeStreamPortInput,
+  normalizeStreamSettingsInput,
+  summarizeStreamStatus,
+} from './helpers/streamStatusUi';
 export { getProxyUrlName } from './helpers/getProxyUrlName';
 export { formatOutboundType } from './helpers/formatOutboundType';
 export { getProxyUrlTransport } from './helpers/getProxyUrlTransport';
@@ -114,9 +149,16 @@ export {
   normalizeMultiSelectChoices,
 } from './helpers/searchableCheckboxMultiSelect';
 export {
+  createKeeneticPolicyDynamicListWidget,
+  invalidateKeeneticPolicyChoices,
+  normalizeKeeneticPolicyPayload,
+  policyChoiceLabel,
+} from './helpers/keeneticPolicyChoices';
+export {
   attachPriorityTiersEditor,
   reorderPriorityTierValues,
   resolvePriorityTierDescriptor,
+  resolvePriorityTierInheritance,
 } from './helpers/priorityTiersEditor';
 export { TachyonShellMethods } from './tachyon/methods/shell';
 export { coreService } from './tachyon/services/core.service';
@@ -132,9 +174,12 @@ export {
   openDashboardCustomizeModal,
   renderDashboardLayoutSettingsPanel,
   saveDashboardLayoutConfig,
+  syncDashboardLayoutFromRouterPrefs,
 } from './tachyon/tabs/dashboard/dashboardLayout';
+export { hydrateRouterUiPrefs } from './tachyon/helpers/uiPrefs';
 export {
   navigateToServerInbound,
+  openServerClientsModalForSection,
   openServerInfoModalForSection,
   registerServerSectionController,
   renderInboundServersDashboardWidget,
@@ -193,11 +238,27 @@ export {
   isTabAllowedInEdition,
 } from './tachyon/helpers/edition';
 export { detectOutboundCountry } from './tachyon/helpers/country';
+export {
+  SMART_DETECT_AUTO_COLLAPSE_THRESHOLD,
+  SMART_DETECT_RENDER_LIMIT,
+  collectSmartDetectDomains,
+  filterSmartDetectDomains,
+  summarizeSmartDetectSections,
+} from './tachyon/helpers/smartDetectDomains';
 export { formatSnapshotStamp } from './helpers/formatSnapshotStamp';
+export {
+  extractRawTvPairingDigits,
+  formatPlaybackSeconds,
+  formatTvDeviceStatus,
+  normalizeTvPairingCode,
+  parseChannelWhitelist,
+  TV_SKIP_CATEGORIES,
+} from './helpers/tvSkipUi';
 export {
   formatPlatformBadge,
   getPlatformInfo,
   isEntwarePlatform,
+  isKeeneticPlatform,
   isOpenWrtOnlyFixCode,
   isOpenWrtOnlyNotice,
   validateEntwareDnsPort,

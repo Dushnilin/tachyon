@@ -62,8 +62,11 @@ import { getConfigSections } from '../../methods/custom/getConfigSections';
 import { fetchServicesInfo } from '../../fetchers/fetchServicesInfo';
 import { normalizeCompiledVersion } from '../../../helpers/normalizeCompiledVersion';
 import { renderModal, renderButton } from '../../../partials';
+import {
+  fetchCoreMetrics,
+  runCoreProbeTls,
+} from '../../services/corePanelApi.service';
 import { renderRotateCcwIcon24 } from '../../../icons';
-import { TACHYON_LUCI_APP_VERSION } from '../../../constants';
 import { renderWikiDisclaimer } from './partials/renderWikiDisclaimer';
 import { runSectionsCheck } from './checks/runSectionsCheck';
 import { Tachyon } from '../../types';
@@ -1118,9 +1121,16 @@ async function handleRunAiDoctor() {
       (aiRes as { success?: boolean }).success ||
       (data && data.success !== false)
     ) {
-      const report = data
+      const baseReport = data
         ? String(data.report ?? data.summary ?? rawData ?? '')
         : String(rawData ?? '');
+      const llmErr =
+        typeof data?.llm_error === 'string' && data.llm_error.trim()
+          ? data.llm_error.trim()
+          : '';
+      const report = llmErr
+        ? `> ⚠️ **LLM:** ${llmErr}\n\n${baseReport}`
+        : baseReport;
       const quickFixes: string[] = Array.isArray(data?.quick_fixes)
         ? (data!.quick_fixes as string[])
         : String(data?.quick_fix ?? '')
@@ -1150,9 +1160,11 @@ async function handleRunAiDoctor() {
           }),
       });
     } else {
+      const rawError =
+        (aiRes as { error?: unknown }).error ?? data?.error ?? data?.message;
       const errorMsg =
-        typeof (aiRes as { error?: string }).error === 'string'
-          ? (aiRes as { error?: string }).error
+        typeof rawError === 'string' && rawError.trim()
+          ? rawError.trim()
           : _('Unknown error');
       showToast(_('AI Doctor failed') + ': ' + errorMsg, 'error');
     }
@@ -1408,18 +1420,189 @@ function handleRestoreNativeInternet() {
   );
 }
 
+async function handleOpenProbeTlsModal() {
+  const hostInput = E('input', {
+    type: 'text',
+    class: 'cbi-input-text',
+    placeholder: 'www.microsoft.com',
+    value: 'www.microsoft.com',
+    style: 'width:100%;',
+  }) as HTMLInputElement;
+  const sniInput = E('input', {
+    type: 'text',
+    class: 'cbi-input-text',
+    placeholder: tr(
+      'Необязательно (по умолчанию host)',
+      'Optional (defaults to host)',
+    ),
+    style: 'width:100%;',
+  }) as HTMLInputElement;
+  const fpSelect = E(
+    'select',
+    { class: 'cbi-input-select', style: 'width:100%;' },
+    [
+      E('option', { value: 'chrome' }, 'chrome'),
+      E('option', { value: 'firefox' }, 'firefox'),
+      E('option', { value: 'safari' }, 'safari'),
+      E('option', { value: 'ios' }, 'ios'),
+      E('option', { value: 'randomized' }, 'randomized'),
+      E('option', { value: '' }, 'default'),
+    ],
+  ) as HTMLSelectElement;
+  const httpGetInput = E('input', {
+    type: 'text',
+    class: 'cbi-input-text',
+    placeholder: '/ (optional --http-get path)',
+    style: 'width:100%;',
+  }) as HTMLInputElement;
+  const markInput = E('input', {
+    type: 'text',
+    class: 'cbi-input-text',
+    placeholder: tr('Например: 0x1 (optional)', 'Optional routing mark'),
+    style: 'width:100%;',
+  }) as HTMLInputElement;
+  const resultPre = E(
+    'pre',
+    {
+      style:
+        'margin-top:10px;padding:10px;border-radius:6px;background:var(--background-color-low,#0f172a);color:inherit;max-height:280px;overflow:auto;font-size:12px;white-space:pre-wrap;',
+    },
+    tr(
+      'Укажите домен/узел и нажмите «Запустить probe-tls».',
+      'Enter target host and click "Run probe-tls".',
+    ),
+  );
+  const runBtn = E(
+    'button',
+    {
+      type: 'button',
+      class: 'btn cbi-button cbi-button-action',
+      click: async () => {
+        const target = hostInput.value.trim();
+        if (!target) {
+          resultPre.textContent = tr(
+            'Укажите target хост.',
+            'Target host is required.',
+          );
+          return;
+        }
+        runBtn.disabled = true;
+        runBtn.textContent = tr('Проверка...', 'Probing...');
+        resultPre.textContent = tr(
+          'Выполняется tachyon-core probe-tls...',
+          'Running tachyon-core probe-tls...',
+        );
+        try {
+          const res = await runCoreProbeTls({
+            target,
+            sni: sniInput.value.trim() || undefined,
+            fingerprint: fpSelect.value || undefined,
+            httpGet: httpGetInput.value.trim() || undefined,
+            routingMark: markInput.value.trim() || undefined,
+          });
+          if (res.success) {
+            resultPre.textContent = JSON.stringify(res.data, null, 2);
+          } else {
+            resultPre.textContent =
+              res.error ||
+              tr('Ошибка выполнения probe-tls.', 'probe-tls failed.');
+          }
+        } catch (err: unknown) {
+          resultPre.textContent =
+            (err instanceof Error ? err.message : String(err || '')) ||
+            tr('Ошибка выполнения probe-tls.', 'probe-tls failed.');
+        } finally {
+          runBtn.disabled = false;
+          runBtn.textContent = tr('Запустить probe-tls', 'Run probe-tls');
+        }
+      },
+    } as Record<string, unknown>,
+    tr('Запустить probe-tls', 'Run probe-tls'),
+  ) as HTMLButtonElement;
+
+  const closeBtn = E(
+    'button',
+    {
+      type: 'button',
+      class: 'btn cbi-button',
+      click: () => ui.hideModal(),
+    },
+    _('Close'),
+  );
+
+  ui.showModal(_('TLS / Donor Probe (probe-tls)'), [
+    E('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;' }, [
+      E('div', {}, [
+        E('label', {}, tr('Хост / Цель', 'Target Host')),
+        hostInput,
+      ]),
+      E('div', {}, [E('label', {}, 'SNI'), sniInput]),
+      E('div', {}, [E('label', {}, 'uTLS Fingerprint'), fpSelect]),
+      E('div', {}, [E('label', {}, 'HTTP GET (--http-get)'), httpGetInput]),
+      E('div', {}, [
+        E('label', {}, 'Routing Mark (--routing-mark)'),
+        markInput,
+      ]),
+    ]),
+    resultPre,
+    E(
+      'div',
+      {
+        class: 'right',
+        style: 'margin-top:12px;display:flex;gap:8px;justify-content:flex-end;',
+      },
+      [runBtn, closeBtn],
+    ),
+  ]);
+}
+
+async function handleOpenMetricsModal() {
+  try {
+    const res = await fetchCoreMetrics();
+    const initialText = res.success
+      ? res.data?.metrics || _('Prometheus metrics unavailable')
+      : res.error || _('Prometheus metrics unavailable');
+    ui.showModal(
+      _('Prometheus Metrics (/metrics)'),
+      renderModal(initialText, 'prometheus_metrics', {
+        getText: async () => {
+          const next = await fetchCoreMetrics();
+          return next.success
+            ? next.data?.metrics || _('Prometheus metrics unavailable')
+            : next.error || _('Prometheus metrics unavailable');
+        },
+        refreshMs: 5000,
+        initialAutoRefresh: false,
+        showAutoRefreshToggle: true,
+      }),
+    );
+  } catch (e) {
+    notifyActionFailure(
+      'handleOpenMetricsModal',
+      e,
+      _('Failed to fetch Prometheus metrics'),
+    );
+  }
+}
+
 async function handleShowTachyonCoreConfig() {
   setDiagnosticActionLoading('showTachyonCoreConfig', true);
 
   try {
-    const showTachyonCoreConfig =
-      await TachyonShellMethods.showTachyonCoreConfig(false);
+    const [rawRes, maskedRes] = await Promise.all([
+      TachyonShellMethods.showTachyonCoreConfig(false),
+      TachyonShellMethods.showTachyonCoreConfig(true),
+    ]);
 
-    if (showTachyonCoreConfig.success) {
-      const rawCoreConfigText = stringifyCoreConfig(showTachyonCoreConfig.data);
-      const maskedCoreConfigText = formatMaskedCoreConfig(
-        showTachyonCoreConfig.data,
-      );
+    if (rawRes.success || maskedRes.success) {
+      const rawCoreConfigText = rawRes.success
+        ? stringifyCoreConfig(rawRes.data)
+        : maskedRes.success
+          ? stringifyCoreConfig(maskedRes.data)
+          : '';
+      const maskedCoreConfigText = maskedRes.success
+        ? stringifyCoreConfig(maskedRes.data)
+        : formatMaskedCoreConfig(rawCoreConfigText);
 
       ui.showModal(
         _('Show Tachyon Core config'),
@@ -1432,7 +1615,7 @@ async function handleShowTachyonCoreConfig() {
     } else {
       notifyActionFailure(
         'handleShowTachyonCoreConfig',
-        showTachyonCoreConfig,
+        rawRes,
         _('Show Tachyon Core config failed'),
       );
     }
@@ -1450,102 +1633,139 @@ async function handleShowTachyonCoreConfig() {
 async function handleGenerateBugReport() {
   setDiagnosticActionLoading('generateBugReport', true);
   try {
-    const showConfigRes = await TachyonShellMethods.showConfig(true).catch(
+    let reportYaml = '';
+
+    const bugReportRes = await TachyonShellMethods.generateBugReport().catch(
       () => null,
     );
-    let configHeader = '--- TACHYON CONFIG ---';
-    let maskedConfigText = '';
+    if (
+      bugReportRes?.success &&
+      typeof bugReportRes.data === 'string' &&
+      bugReportRes.data.trim()
+    ) {
+      reportYaml = bugReportRes.data;
+    }
 
-    if (showConfigRes?.success && showConfigRes.data != null) {
-      configHeader = '--- TACHYON CONFIG (JSON) ---';
-      maskedConfigText = stringifyCoreConfig(showConfigRes.data);
-    } else {
-      const jsonFile = await fs
-        .read('/etc/tachyon/tachyon.json')
-        .catch(() => '');
-      if (jsonFile.trim()) {
-        configHeader = '--- TACHYON CONFIG (JSON) ---';
-        maskedConfigText = formatMaskedCoreConfig(jsonFile);
+    if (!reportYaml && typeof fetch === 'function') {
+      try {
+        const resp = await fetch('/api/diagnostics/bugreport', {
+          credentials: 'same-origin',
+        });
+        if (resp.ok) {
+          const text = await resp.text();
+          if (text.trim()) {
+            reportYaml = text;
+          }
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    if (!reportYaml) {
+      const showConfigRes = await TachyonShellMethods.showConfig(true).catch(
+        () => null,
+      );
+      let maskedConfigYaml = '';
+      if (showConfigRes?.success && showConfigRes.data != null) {
+        maskedConfigYaml = stringifyCoreConfig(showConfigRes.data);
       } else {
-        const uciFile = await fs.read('/etc/config/tachyon').catch(() => '');
-        maskedConfigText = uciFile
-          ? maskLogText(maskGlobalCheckText(uciFile))
+        const yamlFile = await fs
+          .read('/etc/tachyon/tachyon.yaml')
+          .catch(() => '');
+        maskedConfigYaml = yamlFile.trim()
+          ? formatMaskedCoreConfig(yamlFile)
           : 'Failed to fetch config';
       }
-    }
 
-    const logsResult = await executeShellCommand({
-      command: '/sbin/logread',
-      args: ['-e', 'tachyon', '-l', '1000'],
-    });
-    const coreLogsResult = await executeShellCommand({
-      command: '/sbin/logread',
-      args: ['-e', 'tachyon-core', '-l', '1000'],
-    });
+      const logsResult = await executeShellCommand({
+        command: '/sbin/logread',
+        args: ['-e', 'tachyon', '-l', '1000'],
+      });
+      const coreLogsResult = await executeShellCommand({
+        command: '/sbin/logread',
+        args: ['-e', 'tachyon-core', '-l', '1000'],
+      });
 
-    const filterUdpErrors = (text: string) => {
-      if (!text || !text.includes('UDP is not supported by outbound:'))
-        return text;
-      const lines = text.split('\n');
-      const filtered: string[] = [];
-      let noticeEmitted = false;
-      for (const line of lines) {
-        if (line.includes('UDP is not supported by outbound:')) {
-          if (!noticeEmitted) {
-            filtered.push(
-              'UDP traffic through HTTP outbounds is not supported by tachyon-core; repeated UDP warnings for HTTP outbounds are hidden by Tachyon.',
-            );
-            noticeEmitted = true;
+      const filterUdpErrors = (text: string) => {
+        if (!text || !text.includes('UDP is not supported by outbound:'))
+          return text;
+        const lines = text.split('\n');
+        const filtered: string[] = [];
+        let noticeEmitted = false;
+        for (const line of lines) {
+          if (line.includes('UDP is not supported by outbound:')) {
+            if (!noticeEmitted) {
+              filtered.push(
+                'UDP traffic through HTTP outbounds is not supported by tachyon-core; repeated UDP warnings for HTTP outbounds are hidden by Tachyon.',
+              );
+              noticeEmitted = true;
+            }
+            continue;
           }
-          continue;
+          filtered.push(line);
         }
-        filtered.push(line);
-      }
-      return filtered.join('\n');
-    };
+        return filtered.join('\n');
+      };
 
-    let coreLogsRaw = coreLogsResult.code === 0 ? coreLogsResult.stdout : '';
-    if (!coreLogsRaw.trim()) {
-      for (const fallbackLogPath of [
-        '/tmp/tachyon-core/tachyon-core.log',
-        '/tmp/tachyon-core.log',
-      ]) {
-        const fileLog = await fs.read(fallbackLogPath).catch(() => '');
-        if (fileLog && fileLog.trim()) {
-          coreLogsRaw = fileLog.slice(-32768);
-          break;
+      let coreLogsRaw = coreLogsResult.code === 0 ? coreLogsResult.stdout : '';
+      if (!coreLogsRaw.trim()) {
+        for (const fallbackLogPath of [
+          '/tmp/tachyon-core/tachyon-core.log',
+          '/tmp/tachyon-core.log',
+        ]) {
+          const fileLog = await fs.read(fallbackLogPath).catch(() => '');
+          if (fileLog && fileLog.trim()) {
+            coreLogsRaw = fileLog.slice(-32768);
+            break;
+          }
         }
       }
+
+      const indentYamlBlock = (text: string) =>
+        text
+          .split('\n')
+          .map((line) => `    ${line}`)
+          .join('\n');
+
+      const maskedTachyonLogs =
+        logsResult.code === 0
+          ? maskLogText(
+              maskGlobalCheckText(filterUdpErrors(logsResult.stdout)),
+            ).replace(/\*{7}/g, '***')
+          : 'Failed to fetch tachyon logs';
+      const maskedCoreLogs = coreLogsRaw.trim()
+        ? maskLogText(
+            maskGlobalCheckText(filterUdpErrors(coreLogsRaw)),
+          ).replace(/\*{7}/g, '***')
+        : coreLogsResult.code === 0
+          ? ''
+          : 'Failed to fetch tachyon-core logs';
+
+      reportYaml = [
+        '# Tachyon Bug Report (YAML) - private data masked with ***',
+        'meta:',
+        '  schema: "tachyon-bugreport/v1"',
+        `  generated_at: "${new Date().toISOString()}"`,
+        'config:',
+        '  yaml: |',
+        indentYamlBlock(maskedConfigYaml || 'Failed to fetch config'),
+        'logs:',
+        '  tachyon: |',
+        indentYamlBlock(maskedTachyonLogs),
+        '  tachyon_core: |',
+        indentYamlBlock(maskedCoreLogs),
+        '',
+      ].join('\n');
     }
 
-    const maskedTachyonLogs =
-      logsResult.code === 0
-        ? maskLogText(maskGlobalCheckText(filterUdpErrors(logsResult.stdout)))
-        : 'Failed to fetch tachyon logs';
-    const maskedCoreLogs = coreLogsRaw.trim()
-      ? maskLogText(maskGlobalCheckText(filterUdpErrors(coreLogsRaw)))
-      : coreLogsResult.code === 0
-        ? ''
-        : 'Failed to fetch tachyon-core logs';
-
-    const maskedReport = [
-      configHeader,
-      maskedConfigText || 'Failed to fetch config',
-      '',
-      '--- TACHYON LOGS ---',
-      maskedTachyonLogs,
-      '',
-      '--- TACHYON-CORE LOGS ---',
-      maskedCoreLogs,
-    ].join('\n');
-
-    // Download as a text file instead of using clipboard, because navigator.clipboard
+    // Download as a YAML file instead of using clipboard, because navigator.clipboard
     // is undefined in insecure contexts (HTTP) which is common for router web interfaces.
-    const blob = new Blob([maskedReport], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([reportYaml], { type: 'text/yaml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tachyon-bugreport-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+    a.download = `tachyon-bugreport-${new Date().toISOString().replace(/[:.]/g, '-')}.yaml`;
     a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
@@ -1757,6 +1977,18 @@ function renderDiagnosticAvailableActionsWidget() {
       text: _('MtuAutoScan (1460..1280)'),
       onClick: () => renderMtuScanModal(),
     },
+    probeTls: {
+      visible: true,
+      loading: false,
+      disabled: false,
+      text: tr(
+        'TLS / донор-проба (probe-tls)',
+        'TLS / Donor Probe (probe-tls)',
+      ),
+      onClick: () => {
+        void handleOpenProbeTlsModal();
+      },
+    },
     viewLogs: {
       loading: diagnosticsActions.viewLogs.loading,
       visible: true,
@@ -1774,6 +2006,18 @@ function renderDiagnosticAvailableActionsWidget() {
       loading: diagnosticsActions.generateBugReport.loading,
       visible: true,
       onClick: handleGenerateBugReport,
+      disabled: utilityActionsDisabled,
+    },
+    prometheusMetrics: {
+      loading: false,
+      visible: true,
+      text: tr(
+        'Метрики Prometheus (/metrics)',
+        'Prometheus Metrics (/metrics)',
+      ),
+      onClick: () => {
+        void handleOpenMetricsModal();
+      },
       disabled: utilityActionsDisabled,
     },
   });
@@ -1797,6 +2041,27 @@ function formatUptimePretty(seconds: number | undefined): string {
     return `${hours}${tr('ч', 'h')} ${minutes}${tr('м', 'm')}`;
   }
   return `${Math.max(1, minutes)}${tr('м', 'm')}`;
+}
+
+let lastRenderedSystemInfoSignature = '';
+
+function hasActiveTextSelectionInside(container: HTMLElement): boolean {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.getSelection !== 'function'
+  ) {
+    return false;
+  }
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+    return false;
+  }
+  const anchor = sel.anchorNode;
+  const focus = sel.focusNode;
+  return Boolean(
+    (anchor && container.contains(anchor)) ||
+      (focus && container.contains(focus)),
+  );
 }
 
 function renderDiagnosticSystemInfoWidget() {
@@ -1833,31 +2098,39 @@ function renderDiagnosticSystemInfoWidget() {
     );
   }
 
-  const luciAppVerRaw = normalizeCompiledVersion(TACHYON_LUCI_APP_VERSION);
-  const luciAppVer =
-    luciAppVerRaw === 'dev' &&
-    diagnosticsSystemInfo.tachyon_version &&
-    !diagnosticsSystemInfo.tachyon_version.includes('COMPILED')
-      ? normalizeCompiledVersion(diagnosticsSystemInfo.tachyon_version)
-      : luciAppVerRaw;
-
   const platformInfo = getPlatformInfo(
     diagnosticsSystemInfo.platform_info || svcData.platformInfo,
   );
-  const isEntware = Boolean(platformInfo?.is_entware);
 
   const subtitleEl = document.getElementById(
     'tachyon_diagnostic-page-subtitle',
   );
   if (subtitleEl) {
+    const rawMode = String(
+      diagnosticsSystemInfo.inbound_mode ||
+        diagnosticsSystemInfo.proxy_mode ||
+        'tproxy',
+    )
+      .trim()
+      .toLowerCase();
+    const modeTag =
+      rawMode === 'tun'
+        ? 'TUN'
+        : rawMode === 'socks'
+          ? 'SOCKS'
+          : rawMode === 'ebpf'
+            ? 'eBPF'
+            : rawMode === 'redirect'
+              ? 'REDIRECT'
+              : 'TPROXY';
     subtitleEl.textContent = isIptablesFirewall(platformInfo)
       ? tr(
-          'DNS · TPROXY · iptables · FakeIP · Маршруты',
-          'DNS · TPROXY · iptables · FakeIP · Outbounds',
+          `DNS · ${modeTag} · iptables · FakeIP · Маршруты`,
+          `DNS · ${modeTag} · iptables · FakeIP · Outbounds`,
         )
       : tr(
-          'DNS · TPROXY · Nftables · FakeIP · Маршруты',
-          'DNS · TPROXY · Nftables · FakeIP · Outbounds',
+          `DNS · ${modeTag} · Nftables · FakeIP · Маршруты`,
+          `DNS · ${modeTag} · Nftables · FakeIP · Outbounds`,
         );
   }
 
@@ -1874,17 +2147,17 @@ function renderDiagnosticSystemInfoWidget() {
       },
       subvalue: tachyonSubParts.join(' · '),
     },
-    ...(!isEntware
-      ? [
-          {
-            key: 'Luci App',
-            value: luciAppVer,
-            subvalue: svcData.watchdogRunning
-              ? tr('Watchdog: активен', 'Watchdog: active')
-              : tr('Watchdog: выкл', 'Watchdog: off'),
-          },
-        ]
-      : []),
+    {
+      key: 'Watchdog',
+      value: svcData.watchdogRunning
+        ? tr('Активен', 'Active')
+        : tr('Выключен', 'Disabled'),
+      tag: {
+        label: svcData.watchdogRunning ? _('active') : tr('выкл', 'off'),
+        kind: svcData.watchdogRunning ? 'success' : 'neutral',
+      },
+      subvalue: tr('Автоконтроль сервисов', 'Service health monitor'),
+    },
   ];
 
   if (platformInfo?.is_entware) {
@@ -2022,11 +2295,31 @@ function renderDiagnosticSystemInfoWidget() {
 
   const ipv6 = getIPv6RuntimeSnapshot(diagnosticsSystemInfo);
 
-  if (diagnosticsSystemInfo.dns_type || diagnosticsSystemInfo.inbound_mode) {
+  if (
+    diagnosticsSystemInfo.dns_type ||
+    diagnosticsSystemInfo.inbound_mode ||
+    diagnosticsSystemInfo.proxy_mode
+  ) {
     const dnsMode = (diagnosticsSystemInfo.dns_type || 'udp').toUpperCase();
-    const inboundMode = (
-      diagnosticsSystemInfo.inbound_mode || 'tproxy'
-    ).toUpperCase();
+    const rawInbound = String(
+      diagnosticsSystemInfo.inbound_mode ||
+        diagnosticsSystemInfo.proxy_mode ||
+        'tproxy',
+    )
+      .trim()
+      .toLowerCase();
+    const inboundMode =
+      rawInbound === 'tun' && diagnosticsSystemInfo.tun_stack
+        ? `TUN (${String(diagnosticsSystemInfo.tun_stack).trim().toUpperCase()})`
+        : rawInbound === 'ebpf'
+          ? 'eBPF TC'
+          : rawInbound.toUpperCase();
+    const interceptEndpoint =
+      rawInbound === 'tun'
+        ? diagnosticsSystemInfo.tun_interface || 'tun0'
+        : rawInbound === 'socks'
+          ? ':1080'
+          : ':1602';
     const fakeIpOn = ipv6.fakeIpEnabled;
     const dnsStrategyNote =
       ipv6.dnsStrategy === 'ipv6_only' ? ' (ipv6_only)' : '';
@@ -2034,7 +2327,7 @@ function renderDiagnosticSystemInfoWidget() {
       typeof svcData.dnsmasqCacheSize === 'number' &&
       svcData.dnsmasqCacheSize > 0
         ? `dnsmasq: ${svcData.dnsmasqCacheSize} ${tr('записей', 'entries')}`
-        : '127.0.0.42:53 · :1602',
+        : `127.0.0.42:53 · ${interceptEndpoint}`,
     ];
     if (fakeIpOn) {
       dnsSubParts.push(`FakeIPv6: ${ipv6.fakeIp6Range}`);
@@ -2125,6 +2418,16 @@ function renderDiagnosticSystemInfoWidget() {
       subvalue: conntrackSub,
     });
   }
+
+  const signature = JSON.stringify(items);
+  if (
+    container.childElementCount > 0 &&
+    (signature === lastRenderedSystemInfoSignature ||
+      hasActiveTextSelectionInside(container))
+  ) {
+    return;
+  }
+  lastRenderedSystemInfoSignature = signature;
 
   const renderedSystemInfo = renderSystemInfo({
     items,

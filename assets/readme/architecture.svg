@@ -73,7 +73,7 @@
     <g transform="translate(16, 212)">
       <rect x="0" y="0" width="312" height="60" rx="8" fill="#141415" stroke="#2e2e32" stroke-width="1"/>
       <text x="16" y="24" fill="#ededed" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="14" font-weight="500">Таблица inet TachyonTable</text>
-      <text x="16" y="44" fill="#a1a1a6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400">TProxy :1602 · fwmark 0x04000000</text>
+      <text x="16" y="44" fill="#a1a1a6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400">TProxy :1602 · fwmark 0x20000000</text>
     </g>
 
     <!-- Core block 4 -->

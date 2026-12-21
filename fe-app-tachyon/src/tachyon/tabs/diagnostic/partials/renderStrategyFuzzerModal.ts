@@ -16,6 +16,13 @@ import {
 } from '../../../../icons';
 import { showToast } from '../../../../helpers/showToast';
 import { renderClientHelloSliceVisualizer } from '../../../../helpers/clientHelloVisualizer';
+import {
+  FALLBACK_DEVICE_PROFILES,
+  SelectedLanDeviceForFuzzer,
+  buildFuzzerApplyDevicePayload,
+  inferDeviceProfileFromClient,
+  resolveEffectiveDeviceProfile,
+} from '../../../../helpers/fuzzerDeviceUi';
 import { Tachyon } from '../../../types';
 
 export interface FuzzerRuleSection {
@@ -140,6 +147,15 @@ export function renderStrategyFuzzerModal(
   );
   let pollingInterval: ReturnType<typeof setInterval> | null = null;
   let isPolling = false;
+  let inspectPollingInterval: ReturnType<typeof setInterval> | null = null;
+  let isInspectPolling = false;
+  let inspectTarget = 'youtube_suite';
+  let inspectCustomTargets = '';
+  let inspectBrute = false;
+  let inspectVerifyKb = 64;
+  let inspectProbeProtocols = true;
+  let inspectState: Tachyon.FuzzerInspectStatusResponse | null = null;
+  let inspectTabInitialized = false;
   let availableEngines: Record<Tachyon.FuzzerEngine, boolean> = {
     desync:
       typeof options.availableEngines?.desync === 'boolean'
@@ -151,6 +167,7 @@ export function renderStrategyFuzzerModal(
   // Modal State
   let activeTab:
     | 'benchmark'
+    | 'inspector'
     | 'patterns'
     | 'custom'
     | 'ai'
@@ -167,6 +184,8 @@ export function renderStrategyFuzzerModal(
   let userChangedRuleSection = Boolean(options.initialRuleSection);
   let selectedMode: Tachyon.FuzzerMode = 'presets';
   let selectedTimeout = 2700;
+  let selectedDeviceProfile = 'auto';
+  let selectedLanDevices: SelectedLanDeviceForFuzzer[] = [];
   let isRunning = false;
   let currentState: Tachyon.FuzzerState | null = null;
   let resultFilter: 'all' | 'success' | 'fast' = 'all';
@@ -202,7 +221,14 @@ export function renderStrategyFuzzerModal(
   const tabButtons: Record<string, HTMLElement> = {};
 
   const createTabButton = (
-    id: 'benchmark' | 'patterns' | 'custom' | 'ai' | 'history' | 'scoreboard',
+    id:
+      | 'benchmark'
+      | 'inspector'
+      | 'patterns'
+      | 'custom'
+      | 'ai'
+      | 'history'
+      | 'scoreboard',
     iconRenderer: (size?: number) => SVGElement,
     label: string,
   ) => {
@@ -232,6 +258,7 @@ export function renderStrategyFuzzerModal(
     },
     [
       createTabButton('benchmark', renderZapIcon, _('Benchmark & Test')),
+      createTabButton('inspector', renderGlobeIcon, _('Path Inspector')),
       createTabButton('patterns', renderWrenchIcon, _('Pattern Builder')),
       createTabButton('custom', renderPlusIcon, _('My Strategies')),
       createTabButton('ai', renderBrainIcon, _('AI Doctor RAG')),
@@ -242,6 +269,10 @@ export function renderStrategyFuzzerModal(
 
   const tabContentBenchmark = E('div', {
     style: 'display: flex; flex-direction: column; gap: 14px;',
+  });
+  const tabContentInspector = E('div', {
+    style:
+      'display: none; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%; box-sizing: border-box;',
   });
   const tabContentPatterns = E('div', {
     style: 'display: none; flex-direction: column; gap: 14px;',
@@ -266,6 +297,8 @@ export function renderStrategyFuzzerModal(
     }
     tabContentBenchmark.style.display =
       activeTab === 'benchmark' ? 'flex' : 'none';
+    tabContentInspector.style.display =
+      activeTab === 'inspector' ? 'flex' : 'none';
     tabContentPatterns.style.display =
       activeTab === 'patterns' ? 'flex' : 'none';
     tabContentCustom.style.display = activeTab === 'custom' ? 'flex' : 'none';
@@ -274,6 +307,7 @@ export function renderStrategyFuzzerModal(
     tabContentScoreboard.style.display =
       activeTab === 'scoreboard' ? 'flex' : 'none';
 
+    if (activeTab === 'inspector') void openInspectorTab();
     if (activeTab === 'patterns') renderPatternsTab();
     if (activeTab === 'custom') renderCustomTab();
     if (activeTab === 'history') renderHistoryTab();
@@ -289,7 +323,7 @@ export function renderStrategyFuzzerModal(
       'display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; align-items: start;',
   });
 
-  const selectStyle = 'width: 100%; height: 36px; font-size: 13px;';
+  const selectStyle = 'width: 100%; min-height: 36px;';
   const labelStyle =
     'font-size: 11px; font-weight: 600; color: var(--tachyon-text-secondary, var(--text-color-medium, #52525b)); letter-spacing: 0.02em;';
   const groupStyle = 'display: flex; flex-direction: column; gap: 5px;';
@@ -743,7 +777,206 @@ export function renderStrategyFuzzerModal(
     [E('label', { style: labelStyle }, _('Apply Strategy To')), ruleSelect],
   );
 
-  controlsGrid.append(modeGroup, timeoutGroup, ruleGroup, targetGroup);
+  // 6. Device Profile & LAN Device Binding Group
+  let deviceProfilesCatalog: Tachyon.FuzzerDeviceProfile[] = [
+    ...FALLBACK_DEVICE_PROFILES,
+  ];
+  const deviceProfileSelect = E(
+    'select',
+    { class: 'cbi-input-select', style: selectStyle },
+    deviceProfilesCatalog.map((p) =>
+      E(
+        'option',
+        { value: p.id, selected: p.id === selectedDeviceProfile },
+        p.name || p.name_en || p.id,
+      ),
+    ),
+  );
+  const deviceProfileHint = E(
+    'div',
+    {
+      style:
+        'font-size: 11px; margin-top: 4px; color: var(--tachyon-text-secondary, var(--text-color-medium, #64748b)); line-height: 1.35;',
+    },
+    deviceProfilesCatalog[0]?.description || '',
+  );
+  const syncDeviceProfileHint = () => {
+    const effective = resolveEffectiveDeviceProfile(
+      selectedDeviceProfile,
+      selectedLanDevices,
+    );
+    const meta =
+      deviceProfilesCatalog.find((p) => p.id === effective) ||
+      deviceProfilesCatalog[0];
+    if (!meta) return;
+    const prefix =
+      selectedDeviceProfile === 'auto' &&
+      effective !== 'auto' &&
+      selectedLanDevices.length > 0
+        ? `[${_('Auto')}: ${meta.name}] `
+        : '';
+    deviceProfileHint.textContent = `${prefix}${meta.description || ''}`;
+  };
+  deviceProfileSelect.addEventListener('change', () => {
+    selectedDeviceProfile = (deviceProfileSelect as HTMLSelectElement).value;
+    syncDeviceProfileHint();
+  });
+
+  const deviceProfileGroup = E(
+    'div',
+    { style: `${groupStyle} grid-column: 1 / -1;` },
+    [
+      E('label', { style: labelStyle }, _('Device Profile')),
+      deviceProfileSelect,
+      deviceProfileHint,
+    ],
+  );
+
+  const lanDevicesListEl = E('div', {
+    style: 'display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;',
+  });
+  const lanDevicesHintEl = E(
+    'div',
+    {
+      style:
+        'font-size: 11px; margin-top: 4px; color: var(--tachyon-text-secondary, var(--text-color-medium, #64748b)); line-height: 1.35;',
+    },
+    _(
+      'Optional: select specific LAN devices to create a priority per-device rule above general desync sections.',
+    ),
+  );
+  const lanDevicesGroup = E(
+    'div',
+    {
+      style: hideSectionPicker
+        ? `${groupStyle} display: none;`
+        : `${groupStyle} grid-column: 1 / -1;`,
+    },
+    [
+      E('label', { style: labelStyle }, _('Bind Strategy to LAN Devices')),
+      lanDevicesListEl,
+      lanDevicesHintEl,
+    ],
+  );
+
+  const renderLanDeviceChips = (clients: Tachyon.LanClient[]) => {
+    lanDevicesListEl.replaceChildren();
+    if (!Array.isArray(clients) || clients.length === 0) {
+      lanDevicesListEl.appendChild(
+        E(
+          'span',
+          { style: 'font-size: 11px; opacity: 0.72;' },
+          _('No active LAN devices reported yet'),
+        ),
+      );
+      return;
+    }
+    for (const c of clients) {
+      const ip = String(c.ip || '').trim();
+      const mac = String(c.mac || '').trim();
+      if (!ip && !mac) continue;
+      const key = `${ip}|${mac}`;
+      const inferred = inferDeviceProfileFromClient({
+        hostname: c.hostname,
+        mac,
+      });
+      const displayName = c.hostname || ip || mac;
+      const chip = E(
+        'button',
+        {
+          type: 'button',
+          class: 'cbi-button',
+          style:
+            'padding: 3px 8px; font-size: 11px; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; transition: all 0.15s ease;',
+          title: `${displayName} (${ip || mac}) · ${inferred}`,
+        },
+        [
+          E('span', {}, displayName),
+          ...(ip && displayName !== ip
+            ? [E('span', { style: 'opacity: 0.7;' }, ip)]
+            : []),
+        ],
+      );
+      const applyChipVisual = () => {
+        const active = selectedLanDevices.some(
+          (d) => `${d.ip}|${d.mac}` === key,
+        );
+        (chip as HTMLElement).style.background = active
+          ? 'var(--tachyon-accent, #0a84ff)'
+          : 'transparent';
+        (chip as HTMLElement).style.color = active ? '#fff' : 'inherit';
+        (chip as HTMLElement).style.borderColor = active
+          ? 'var(--tachyon-accent, #0a84ff)'
+          : 'var(--border-color-low, rgba(128,128,128,0.3))';
+      };
+      applyChipVisual();
+      chip.addEventListener('click', () => {
+        const exists = selectedLanDevices.some(
+          (d) => `${d.ip}|${d.mac}` === key,
+        );
+        if (exists) {
+          selectedLanDevices = selectedLanDevices.filter(
+            (d) => `${d.ip}|${d.mac}` !== key,
+          );
+        } else {
+          selectedLanDevices = [
+            ...selectedLanDevices,
+            {
+              ip,
+              mac,
+              name: displayName,
+              inferredProfile: inferred,
+            },
+          ];
+        }
+        applyChipVisual();
+        syncDeviceProfileHint();
+      });
+      lanDevicesListEl.appendChild(chip);
+    }
+  };
+
+  void TachyonShellMethods.getFuzzerDeviceProfiles()
+    .then((res) => {
+      if (
+        res.success &&
+        Array.isArray(res.data?.profiles) &&
+        res.data.profiles.length > 0
+      ) {
+        const profiles = res.data.profiles;
+        deviceProfilesCatalog = profiles;
+        deviceProfileSelect.replaceChildren(
+          ...profiles.map((p) =>
+            E(
+              'option',
+              { value: p.id, selected: p.id === selectedDeviceProfile },
+              p.name || p.name_en || p.id,
+            ),
+          ),
+        );
+        syncDeviceProfileHint();
+      }
+    })
+    .catch(() => undefined);
+
+  if (!hideSectionPicker) {
+    void TachyonShellMethods.getLanClients()
+      .then((res) => {
+        renderLanDeviceChips(
+          res.success && res.data?.clients ? res.data.clients : [],
+        );
+      })
+      .catch(() => renderLanDeviceChips([]));
+  }
+
+  controlsGrid.append(
+    modeGroup,
+    timeoutGroup,
+    deviceProfileGroup,
+    lanDevicesGroup,
+    ruleGroup,
+    targetGroup,
+  );
 
   // Auto-Apply Toggle
   const autoApplyCheckbox = E('input', {
@@ -1024,6 +1257,7 @@ export function renderStrategyFuzzerModal(
   const closeModal = () => {
     isDisposed = true;
     stopPolling();
+    stopInspectPolling();
     if (onEscKey && typeof document !== 'undefined') {
       document.removeEventListener('keydown', onEscKey);
       onEscKey = null;
@@ -1869,6 +2103,1236 @@ export function renderStrategyFuzzerModal(
     tabContentScoreboard.append(table);
   };
 
+  // ═════════════════════════════════════════════════════════════════════════════
+  // TAB 7: PATH INSPECTOR (EMBEDDED `tachyon-core inspect`, MANUAL APPLY ONLY)
+  // ═════════════════════════════════════════════════════════════════════════════
+
+  const stopInspectPolling = () => {
+    if (inspectPollingInterval) {
+      clearInterval(inspectPollingInterval);
+      inspectPollingInterval = null;
+    }
+  };
+
+  const inspectResultBox = E('div', {
+    class: 'tachyon-inspector-results',
+    style:
+      'display: flex; flex-direction: column; gap: 12px; min-width: 0; max-width: 100%; box-sizing: border-box;',
+  });
+
+  const localizeInspectBackend = (backend: string | undefined): string => {
+    if (backend === 'standalone') return _('standalone');
+    return _('built-in');
+  };
+
+  const localizeInspectVerdictSummary = (
+    verdict: string,
+    rawSummary: string | undefined,
+  ): string => {
+    const map: Record<string, string> = {
+      not_needed: _(
+        'All targets work cleanly over plain TCP without packet segmentation.',
+      ),
+      confirmed_100: _(
+        'Packet segmentation confirmed across consecutive verification runs for all affected targets.',
+      ),
+      partial: _(
+        'Packet segmentation resolves part of the targets; remaining targets require a tunnel protocol.',
+      ),
+      impossible_use_tunnel: _(
+        'Packet segmentation could not restore traffic even with RAW sockets; use a recommended tunnel protocol.',
+      ),
+      unconfirmed_need_root: _(
+        'Userspace packet segmentation failed and RAW sockets are unavailable; run with root privileges or use a tunnel protocol.',
+      ),
+    };
+    return map[verdict] || rawSummary || '';
+  };
+
+  const localizeInspectQuicAction = (rawAction: string | undefined): string => {
+    if (!rawAction) return '-';
+    if (rawAction.startsWith('block_quic_udp_443')) {
+      return _('Block QUIC UDP/443 (enforce TCP fallback)');
+    }
+    if (rawAction === 'keep_default') {
+      return _('Keep QUIC enabled');
+    }
+    return rawAction;
+  };
+
+  const localizeInspectStatus = (status: string): string => {
+    const map: Record<string, string> = {
+      ok_plain: _('OK (direct)'),
+      solved_by_desync: _('Solved (desync)'),
+      needs_tunnel: _('Needs tunnel'),
+      skipped_dns: _('DNS skip'),
+    };
+    return map[status] || status;
+  };
+
+  const localizeInspectCause = (cause: string | undefined): string => {
+    if (!cause) return '-';
+    if (cause.startsWith('dns_answer_mismatch')) {
+      return _('DNS answer mismatch (use DoH/DoT or clean resolver)');
+    }
+    const map: Record<string, string> = {
+      none: _('No restrictions'),
+      silent_drop_or_timeout_sni_specific: _('SNI silent drop / timeout'),
+      silent_drop_or_timeout_ip_or_path: _('IP/path silent drop / timeout'),
+      silent_drop_or_timeout: _('Silent drop / timeout'),
+      tcp_rst_or_eof_sni_specific: _('SNI TCP RST / close'),
+      tcp_rst_or_eof_ip_or_path: _('IP/path TCP RST / close'),
+      tcp_rst_or_eof: _('TCP RST / close'),
+      tls_alert_sni_specific: _('SNI TLS alert'),
+      tls_alert_ip_or_path: _('IP/path TLS alert'),
+      tls_alert: _('TLS alert'),
+      '16kb_window_limit': _('16 KiB flow limit'),
+      bandwidth_shaper: _('Bandwidth throttling'),
+      early_close: _('Early connection close'),
+      tls_cert_or_sni_mismatch: _('TLS certificate / SNI mismatch'),
+      tls_1_2_only_or_unsupported: _('TLS 1.3 unsupported'),
+      desync_unstable: _('Segmentation unstable (failed confirmation)'),
+      dns_no_records_apex: _('No A/AAAA DNS records for apex'),
+      dns_parked_loopback: _('Parked domain (loopback DNS)'),
+      dns_synthetic_or_hijacked: _('DNS returned FakeIP or local address'),
+      dns_unresolved: _('DNS resolution failed'),
+      system_dns_failed: _('System DNS failed'),
+      control_dns_failed: _('Direct DNS failed'),
+      no_reachable_ip: _('No reachable IP'),
+    };
+    return map[cause] || cause;
+  };
+
+  const localizeInspectStage = (stage: string | undefined): string => {
+    if (!stage) return '';
+    const map: Record<string, string> = {
+      stage0_dns: _('Stage 0: DNS'),
+      stage1_tcp_syn: _('Stage 1: TCP connect'),
+      stage2_client_hello: _('Stage 2: ClientHello'),
+      stage2_server_hello: _('Stage 2: TLS ServerHello'),
+      stage3_cert_hs: _('Stage 3: TLS handshake'),
+      stage3_finished: _('Stage 3: TLS Finished'),
+      stage4_app_req: _('Stage 4: HTTP request'),
+      stage4_app_wait: _('Stage 4: HTTP response'),
+      stage4_app_closed: _('Stage 4: Early close'),
+      stage4_mid_stall: _('Stage 4: Mid-stream stall'),
+      stage4_cap_16k: _('Stage 4: 16 KiB limit'),
+      stage4_http_closed_ok: _(
+        'Stage 4: Short HTTP response (closed by server)',
+      ),
+      stage4_http_idle_ok: _('Stage 4: Short HTTP response'),
+      stage4_http_tiny_ok: _('Stage 4: Short HTTP stream OK'),
+      stage4_close_notify: _('Stage 4: TLS close_notify'),
+      stage5_shaper: _('Stage 5: Bandwidth throttling'),
+      stage5_deadline: _('Stage 5: Stream timeout'),
+      stage5_verified: _('Stage 5: Payload verified'),
+    };
+    return map[stage] || stage;
+  };
+
+  const localizeInspectProtoText = (raw: string | undefined): string => {
+    if (!raw) return '';
+    const map: Record<string, string> = {
+      'TCP/443 unreachable in direct probe; requires alternative entry or CDN':
+        _(
+          'TCP/443 unreachable in direct probe; requires alternative entry or CDN',
+        ),
+      'TCP/443 passes TLS 1.3 handshake, but global 16 KiB flow limit reduces long-stream stability':
+        _(
+          'TCP/443 passes TLS 1.3 handshake, but global 16 KiB flow limit reduces long-stream stability',
+        ),
+      'TCP/443 clean on neutral hosts; keep Vision + clean ASN/SNI mask': _(
+        'TCP/443 clean on neutral hosts; keep Vision + clean ASN/SNI mask',
+      ),
+      'TCP/443 TLS 1.3 passes without truncation on independent hosts': _(
+        'TCP/443 TLS 1.3 passes without truncation on independent hosts',
+      ),
+      'TCP/443 blocked in active probe': _('TCP/443 blocked in active probe'),
+      'Short HTTP request/response bursts via CDN/XHTTP resist 16 KiB per-flow limits':
+        _(
+          'Short HTTP request/response bursts via CDN/XHTTP resist 16 KiB per-flow limits',
+        ),
+      'TCP/443 open; XHTTP works cleanly both direct and behind CDN/XMUX': _(
+        'TCP/443 open; XHTTP works cleanly both direct and behind CDN/XMUX',
+      ),
+      'Adaptive TLS padding mitigates length-based traffic fingerprints on TCP/443':
+        _(
+          'Adaptive TLS padding mitigates length-based traffic fingerprints on TCP/443',
+        ),
+      'TCP/443 path failed in neutral probe': _(
+        'TCP/443 path failed in neutral probe',
+      ),
+      'Uses genuine TLS 1.3 handshake to an unblocked domain before switching to tunnel':
+        _(
+          'Uses genuine TLS 1.3 handshake to an unblocked domain before switching to tunnel',
+        ),
+      'TCP/443 handshake did not complete cleanly': _(
+        'TCP/443 handshake did not complete cleanly',
+      ),
+      'Both UDP/443 and non-443 UDP (STUN/DNS) timed out; network likely drops UDP':
+        _(
+          'Both UDP/443 and non-443 UDP (STUN/DNS) timed out; network likely drops UDP',
+        ),
+      'UDP/443 QUIC is filtered, but general UDP passes; Salamander + hopping avoids port 443':
+        _(
+          'UDP/443 QUIC is filtered, but general UDP passes; Salamander + hopping avoids port 443',
+        ),
+      'Both QUIC/443 and general UDP pass cleanly with full obfuscation support':
+        _(
+          'Both QUIC/443 and general UDP pass cleanly with full obfuscation support',
+        ),
+      'General UDP (STUN/DNS) failed; UDP-only WireGuard extensions cannot pass':
+        _(
+          'General UDP (STUN/DNS) failed; UDP-only WireGuard extensions cannot pass',
+        ),
+      'Custom magic headers, junk packets and S1..S4 sizes hide protocol signature over UDP':
+        _(
+          'Custom magic headers, junk packets and S1..S4 sizes hide protocol signature over UDP',
+        ),
+      'UDP traffic blocked in active probe': _(
+        'UDP traffic blocked in active probe',
+      ),
+      'Standard QUIC Initial on UDP/443 timed out; unobfuscated QUIC faces high drop risk':
+        _(
+          'Standard QUIC Initial on UDP/443 timed out; unobfuscated QUIC faces high drop risk',
+        ),
+      'QUIC/443 and general UDP both open with zero-RTT BBR support': _(
+        'QUIC/443 and general UDP both open with zero-RTT BBR support',
+      ),
+      'Non-443 TCP port reachable; encrypted multi-port multiplexing works cleanly':
+        _(
+          'Non-443 TCP port reachable; encrypted multi-port multiplexing works cleanly',
+        ),
+      'Alternative TCP port timed out; restrict Mieru to working transport only':
+        _(
+          'Alternative TCP port timed out; restrict Mieru to working transport only',
+        ),
+      'UDP transport blocked on this network': _(
+        'UDP transport blocked on this network',
+      ),
+      'Active L7 protocol filtering detected; unmasked WireGuard handshake is often dropped':
+        _(
+          'Active L7 protocol filtering detected; unmasked WireGuard handshake is often dropped',
+        ),
+      'No active L7 UDP filtering observed in neutral probe': _(
+        'No active L7 UDP filtering observed in neutral probe',
+      ),
+      'port 443 + flow xtls-rprx-vision + uTLS chrome + nearby SNI mask': _(
+        'port 443 + flow xtls-rprx-vision + uTLS chrome + nearby SNI mask',
+      ),
+      'mode packet-up or stream-one behind CDN if 16 KiB flow cap occurs': _(
+        'mode packet-up or stream-one behind CDN if 16 KiB flow cap occurs',
+      ),
+      'TCP/443 with custom TLS certificate and idle session pooling': _(
+        'TCP/443 with custom TLS certificate and idle session pooling',
+      ),
+      'pair with a clean TLS 1.3 handshake server and strict v3': _(
+        'pair with a clean TLS 1.3 handshake server and strict v3',
+      ),
+      'enable obfuscation: salamander and port hopping (e.g. 20000-50000), avoid bare 443':
+        _(
+          'enable obfuscation: salamander and port hopping (e.g. 20000-50000), avoid bare 443',
+        ),
+      'use random non-51820 port with nonzero Jc/Jmin/Jmax and S1-S4/H1-H4': _(
+        'use random non-51820 port with nonzero Jc/Jmin/Jmax and S1-S4/H1-H4',
+      ),
+      'move away from UDP/443 onto high UDP port if QUIC/443 is throttled': _(
+        'move away from UDP/443 onto high UDP port if QUIC/443 is throttled',
+      ),
+      'use TCP multi-port mode if UDP is unstable or blocked': _(
+        'use TCP multi-port mode if UDP is unstable or blocked',
+      ),
+      'prefer AmneziaWG 2.0 or wrap WireGuard inside TCP/443 tunnel on filtered ISPs':
+        _(
+          'prefer AmneziaWG 2.0 or wrap WireGuard inside TCP/443 tunnel on filtered ISPs',
+        ),
+    };
+    return map[raw] || raw;
+  };
+
+  const formatInspectDesyncSummary = (
+    p: Tachyon.FuzzerInspectDesyncProfile | null | undefined,
+  ): string => {
+    if (!p) return '';
+    const bits: string[] = [`mode=${p.desync_mode}`];
+    if (p.desync_fooling) bits.push(`fooling=${p.desync_fooling}`);
+    if (p.desync_split_pos) bits.push(`split_pos=${p.desync_split_pos}`);
+    if (p.desync_tlsrec_first) bits.push('tlsrec_first=1');
+    if (p.desync_host_fake) bits.push('host_fake=1');
+    if (p.desync_wsize > 0) bits.push(`wsize=${p.desync_wsize}`);
+    if (p.desync_wscale !== null && p.desync_wscale !== undefined) {
+      bits.push(`wscale=${p.desync_wscale}`);
+    }
+    if (p.desync_fake_sni) bits.push(`fake_sni=${p.desync_fake_sni}`);
+    if (p.desync_repeats > 0) bits.push(`repeats=${p.desync_repeats}`);
+    return bits.join(' · ');
+  };
+
+  const renderInspectOutput = (
+    st: Tachyon.FuzzerInspectStatusResponse | null,
+  ) => {
+    inspectResultBox.replaceChildren();
+    if (!st || (st.phase === 'idle' && !st.report && !st.error)) {
+      inspectResultBox.append(
+        E(
+          'div',
+          {
+            style:
+              'padding: 16px; border-radius: 8px; border: 1px dashed var(--tachyon-border-subtle, rgba(128,128,128,0.28)); font-size: 12px; color: var(--tachyon-text-muted, #888);',
+          },
+          _(
+            'Run Path Inspector to diagnose exact stage/hop restrictions, verify working packet segmentation (2/2 consecutive runs), and rank tunnel protocols. Strategies are never applied automatically. Review the report and click Apply only if you want to save them.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (st.running) {
+      const done = Number(st.completed || 0);
+      const total = Number(st.total || 0);
+      const pct =
+        total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 8;
+      const lines = st.progress_lines || [];
+      inspectResultBox.append(
+        E(
+          'div',
+          {
+            style:
+              'padding: 12px 14px; border-radius: 8px; border: 1px solid var(--tachyon-border-subtle, rgba(128,128,128,0.25)); display: flex; flex-direction: column; gap: 8px;',
+          },
+          [
+            E(
+              'div',
+              {
+                style:
+                  'display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600;',
+              },
+              [
+                E(
+                  'span',
+                  {},
+                  `${_('Path Inspector running')} (${localizeInspectBackend(st.backend)})...`,
+                ),
+                E(
+                  'span',
+                  { style: 'font-variant-numeric: tabular-nums;' },
+                  total > 0 ? `${done} / ${total} (${pct}%)` : _('Probing...'),
+                ),
+              ],
+            ),
+            E(
+              'div',
+              {
+                style:
+                  'height: 7px; border-radius: 4px; overflow: hidden; background: rgba(128,128,128,0.2);',
+              },
+              [
+                E('div', {
+                  style: `height: 100%; width: ${pct}%; background: var(--tachyon-accent, #2563eb); transition: width 0.25s ease;`,
+                }),
+              ],
+            ),
+            E(
+              'div',
+              {
+                style:
+                  'font-family: monospace; font-size: 11px; color: var(--tachyon-text-muted, #888);',
+              },
+              st.current_line || _('Starting probe...'),
+            ),
+            ...(lines.length > 0
+              ? [
+                  E(
+                    'pre',
+                    {
+                      style:
+                        'margin: 0; max-height: 150px; overflow-y: auto; padding: 8px; border-radius: 6px; background: rgba(0,0,0,0.22); font-size: 11px; line-height: 1.45; white-space: pre-wrap;',
+                    },
+                    lines.slice(-14).join('\n'),
+                  ),
+                ]
+              : []),
+          ],
+        ),
+      );
+      return;
+    }
+
+    if (st.error) {
+      inspectResultBox.append(
+        E(
+          'div',
+          {
+            style:
+              'padding: 12px 14px; border-radius: 8px; border: 1px solid rgba(220,38,38,0.4); background: rgba(220,38,38,0.08); color: var(--tachyon-danger, #dc2626); font-size: 12px;',
+          },
+          st.error,
+        ),
+      );
+    }
+
+    const rep = st.report;
+    if (!rep) {
+      if (st.aborted) {
+        inspectResultBox.append(
+          E(
+            'div',
+            {
+              style: 'font-size: 12px; color: var(--tachyon-text-muted, #888);',
+            },
+            _('Path Inspector run was stopped.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    const sum = rep.summary;
+    const rec = rep.recommendation;
+    const verdictMeta: Record<string, { label: string; color: string }> = {
+      confirmed_100: {
+        label: _('Confirmed 100% (2/2 consecutive runs)'),
+        color: '#16a34a',
+      },
+      partial: {
+        label: _('Partial (some targets require tunnel)'),
+        color: '#d97706',
+      },
+      not_needed: {
+        label: _('No restrictions detected on plain TCP'),
+        color: '#2563eb',
+      },
+      impossible_use_tunnel: {
+        label: _('Desync ineffective: tunnel recommended'),
+        color: '#dc2626',
+      },
+      unconfirmed_need_root: {
+        label: _('Unconfirmed (RAW sockets unavailable)'),
+        color: '#6b7280',
+      },
+    };
+    const vm = verdictMeta[sum.desync_verdict] || {
+      label: sum.desync_verdict,
+      color: '#6b7280',
+    };
+
+    // Verdict Summary Card
+    const routeLineEl = sum.routing_mark
+      ? sum.direct_mark_ok === false
+        ? E(
+            'div',
+            {
+              style:
+                'font-size: 11px; color: var(--tachyon-danger, #dc2626); font-weight: 500;',
+            },
+            `${_('Direct route warning: failed to apply routing mark')} (${sum.routing_mark})`,
+          )
+        : E(
+            'div',
+            {
+              style:
+                'font-size: 11px; color: var(--tachyon-text-muted, #888); overflow-wrap: anywhere;',
+            },
+            `${_('Direct WAN path')}: ${sum.egress_src_ip ? `${sum.egress_src_ip} · ` : ''}SO_MARK ${sum.routing_mark} (${_('bypassing proxy and FakeIP')})`,
+          )
+      : null;
+
+    inspectResultBox.append(
+      E(
+        'div',
+        {
+          style: `padding: 12px 14px; border-radius: 8px; border: 1px solid ${vm.color}55; background: ${vm.color}12; display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; box-sizing: border-box;`,
+        },
+        [
+          E(
+            'div',
+            {
+              style:
+                'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;',
+            },
+            [
+              E(
+                'strong',
+                { style: `color: ${vm.color}; font-size: 13px;` },
+                vm.label,
+              ),
+              E(
+                'span',
+                {
+                  style:
+                    'font-size: 11px; color: var(--tachyon-text-muted, #888); font-variant-numeric: tabular-nums;',
+                },
+                `${_('Total')}: ${sum.total_targets} · ${_('OK')}: ${sum.ok_plain} · ${_('Desync')}: ${sum.solved_by_desync} · ${_('Tunnel')}: ${sum.needs_tunnel} · ${_('DNS skip')}: ${sum.skipped_dns}`,
+              ),
+            ],
+          ),
+          E(
+            'div',
+            { style: 'font-size: 12px; overflow-wrap: break-word;' },
+            localizeInspectVerdictSummary(
+              sum.desync_verdict,
+              sum.verdict_summary,
+            ),
+          ),
+          E(
+            'div',
+            {
+              style:
+                'font-size: 11px; color: var(--tachyon-text-muted, #888); overflow-wrap: break-word;',
+            },
+            `QUIC: ${localizeInspectQuicAction(rec.quic_action)} · ${sum.raw_sockets ? _('RAW sockets: available') : _('RAW sockets: unavailable')}${sum.mem_available_mb ? ` · ${_('Free RAM')}: ${sum.mem_available_mb} ${_('MiB')}` : ''}`,
+          ),
+          ...(routeLineEl ? [routeLineEl] : []),
+        ],
+      ),
+    );
+
+    // Recommended Strategy Card (Manual Apply ONLY)
+    if (rec.primary_strategy && rec.primary_apply_args) {
+      const makeManualApplyBtn = (
+        label: string,
+        stratName: string,
+        applyArgs: string,
+        primaryStyle: boolean,
+      ) =>
+        renderButton({
+          classNames: [
+            'cbi-button',
+            primaryStyle ? 'cbi-button-apply' : 'cbi-button-action',
+          ],
+          text: label,
+          icon: () => renderCheckIcon(13),
+          onClick: () => {
+            const syntheticItem: Tachyon.FuzzerStrategyResult = {
+              id: `inspect:${stratName}`,
+              name: `Inspector: ${stratName}`,
+              engine: 'desync',
+              args: applyArgs,
+              description: formatInspectDesyncSummary(rec.tachyon_desync),
+              success: true,
+              handshake_ms: 0,
+              ttfb_ms: 0,
+              speed_kbps: 0,
+              http_code: 200,
+              score: 100,
+            };
+            void handleApplySingle(syntheticItem);
+          },
+        });
+
+      const actionButtons: HTMLElement[] = [
+        makeManualApplyBtn(
+          _('Apply Primary Strategy'),
+          rec.primary_strategy,
+          rec.primary_apply_args,
+          true,
+        ),
+      ];
+      if (rec.secondary_strategy && rec.secondary_apply_args) {
+        actionButtons.push(
+          makeManualApplyBtn(
+            _('Apply Fallback Strategy'),
+            rec.secondary_strategy,
+            rec.secondary_apply_args,
+            false,
+          ),
+        );
+      }
+
+      inspectResultBox.append(
+        E(
+          'div',
+          {
+            style:
+              'padding: 12px 14px; border-radius: 8px; border: 1px solid var(--tachyon-border-subtle, rgba(128,128,128,0.28)); display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; box-sizing: border-box;',
+          },
+          [
+            E(
+              'div',
+              {
+                style:
+                  'display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0;',
+              },
+              [
+                E(
+                  'div',
+                  {
+                    style:
+                      'display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 260px;',
+                  },
+                  [
+                    E(
+                      'div',
+                      {
+                        style:
+                          'font-size: 12px; font-weight: 600; overflow-wrap: anywhere;',
+                      },
+                      `${_('Recommended strategy')}: ${rec.primary_strategy}`,
+                    ),
+                    E(
+                      'div',
+                      {
+                        style:
+                          'font-family: monospace; font-size: 11px; color: var(--tachyon-text-muted, #888); overflow-wrap: anywhere; word-break: break-word;',
+                      },
+                      formatInspectDesyncSummary(rec.tachyon_desync) ||
+                        rec.primary_apply_args,
+                    ),
+                  ],
+                ),
+                E(
+                  'div',
+                  {
+                    style:
+                      'display: flex; gap: 8px; flex-wrap: wrap; flex-shrink: 0;',
+                  },
+                  actionButtons,
+                ),
+              ],
+            ),
+            E(
+              'div',
+              {
+                style:
+                  'font-size: 11px; color: var(--tachyon-text-muted, #888);',
+              },
+              _(
+                'Manual apply only: nothing is modified until you click Apply. Target rule section is selected above.',
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Per-Target Results Table
+    const rows = rep.failures || [];
+    if (rows.length > 0) {
+      const compactThStyle =
+        'padding: 8px 6px; font-size: 11px; white-space: normal; line-height: 1.25; box-sizing: border-box;';
+      const compactTdStyle =
+        'padding: 7px 6px; vertical-align: middle; box-sizing: border-box;';
+      const targetTable = E(
+        'table',
+        {
+          class: 'table cbi-section-table',
+          style:
+            'width: 100%; table-layout: fixed; word-break: break-word; border-collapse: collapse; font-size: 12px; text-align: left; margin: 0;',
+        },
+        [
+          E('colgroup', {}, [
+            E('col', { style: 'width: 20%;' }),
+            E('col', { style: 'width: 14%;' }),
+            E('col', { style: 'width: 20%;' }),
+            E('col', { style: 'width: 6%;' }),
+            E('col', { style: 'width: 10%;' }),
+            E('col', { style: 'width: 17%;' }),
+            E('col', { style: 'width: 13%;' }),
+          ]),
+          E(
+            'thead',
+            {
+              class: 'cbi-section-table-titles',
+              style:
+                'background: var(--surface, #16161a); color: var(--text2, #a1a1aa); border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.18));',
+            },
+            [
+              E('tr', { class: 'tr table-titles' }, [
+                E(
+                  'th',
+                  { class: 'th', style: `${compactThStyle} width: 20%;` },
+                  _('Target'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${compactThStyle} width: 14%;` },
+                  _('Status'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${compactThStyle} width: 20%;` },
+                  _('Stage / Cause'),
+                ),
+                E(
+                  'th',
+                  {
+                    class: 'th',
+                    style: `${compactThStyle} width: 6%; text-align: center;`,
+                  },
+                  _('Hop'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${compactThStyle} width: 10%;` },
+                  _('Speed'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${compactThStyle} width: 17%;` },
+                  _('Strategy'),
+                ),
+                E(
+                  'th',
+                  {
+                    class: 'th',
+                    style: `${compactThStyle} width: 13%; text-align: right;`,
+                  },
+                  _('Action'),
+                ),
+              ]),
+            ],
+          ),
+          E(
+            'tbody',
+            {},
+            rows.map((item) => {
+              const kbps =
+                item.solved_kbps > 0 ? item.solved_kbps : item.baseline_kbps;
+              const statusColor =
+                item.status === 'ok_plain' || item.status === 'solved_by_desync'
+                  ? '#16a34a'
+                  : item.status === 'needs_tunnel'
+                    ? '#dc2626'
+                    : 'var(--tachyon-text-muted, #888)';
+              const rowAction =
+                item.solved_by && item.apply_args
+                  ? renderButton({
+                      classNames: ['cbi-button', 'cbi-button-action'],
+                      text: _('Apply'),
+                      onClick: () => {
+                        const syntheticItem: Tachyon.FuzzerStrategyResult = {
+                          id: `inspect:${item.host}:${item.solved_by}`,
+                          name: `Inspector (${item.host}): ${item.solved_by}`,
+                          engine: 'desync',
+                          args: item.apply_args || '',
+                          description: formatInspectDesyncSummary(
+                            item.tachyon_desync,
+                          ),
+                          success: true,
+                          handshake_ms: 0,
+                          ttfb_ms: 0,
+                          speed_kbps: kbps,
+                          http_code: 200,
+                          score: 100,
+                        };
+                        void handleApplySingle(syntheticItem);
+                      },
+                    })
+                  : E(
+                      'span',
+                      { style: 'color: var(--tachyon-text-muted, #888);' },
+                      '-',
+                    );
+
+              return E('tr', { class: 'tr' }, [
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${compactTdStyle} font-family: monospace; font-size: 11px; overflow-wrap: anywhere; word-break: break-word;`,
+                  },
+                  [
+                    E('div', {}, item.host),
+                    ...(item.ip
+                      ? [
+                          E(
+                            'div',
+                            {
+                              style:
+                                'font-size: 10px; color: var(--tachyon-text-muted, #888);',
+                            },
+                            item.ip,
+                          ),
+                        ]
+                      : []),
+                  ],
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    title: item.status,
+                    style: `${compactTdStyle} font-weight: 600; font-size: 11px; color: ${statusColor}; overflow-wrap: break-word;`,
+                  },
+                  localizeInspectStatus(item.status),
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    title: [item.cause, item.stage].filter(Boolean).join(' / '),
+                    style: `${compactTdStyle} font-size: 11px; overflow-wrap: anywhere; word-break: break-word;`,
+                  },
+                  [
+                    E('div', {}, localizeInspectCause(item.cause)),
+                    E(
+                      'div',
+                      {
+                        style:
+                          'font-size: 10px; color: var(--tachyon-text-muted, #888);',
+                      },
+                      localizeInspectStage(item.stage),
+                    ),
+                  ],
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${compactTdStyle} font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap;`,
+                  },
+                  item.filter_hop ? String(item.filter_hop) : '-',
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${compactTdStyle} font-variant-numeric: tabular-nums; font-size: 11px; overflow-wrap: break-word;`,
+                  },
+                  kbps > 0 ? `${kbps} ${_('kbps')}` : '-',
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    title: item.solved_by || '',
+                    style: `${compactTdStyle} font-family: monospace; font-size: 11px; overflow-wrap: anywhere; word-break: break-word;`,
+                  },
+                  item.solved_by || '-',
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${compactTdStyle} text-align: right;`,
+                  },
+                  [rowAction],
+                ),
+              ]);
+            }),
+          ),
+        ],
+      );
+      inspectResultBox.append(
+        E(
+          'div',
+          {
+            class: 'tachyon-inspector-table-wrap',
+            style:
+              'width: 100%; max-width: 100%; overflow-x: auto; box-sizing: border-box; border: 1px solid var(--border, rgba(128, 128, 128, 0.18)); border-radius: 6px;',
+          },
+          [targetTable],
+        ),
+      );
+    }
+
+    // Tunnel Protocol Ranking
+    const protos = rep.protocol_top || [];
+    if (protos.length > 0) {
+      const protoThStyle =
+        'padding: 8px 6px; font-size: 11px; white-space: normal; line-height: 1.25; box-sizing: border-box;';
+      const protoTdStyle =
+        'padding: 7px 6px; vertical-align: middle; box-sizing: border-box;';
+      const protoTable = E(
+        'table',
+        {
+          class: 'table cbi-section-table',
+          style:
+            'width: 100%; table-layout: fixed; word-break: break-word; border-collapse: collapse; font-size: 12px; text-align: left; margin: 0;',
+        },
+        [
+          E('colgroup', {}, [
+            E('col', { style: 'width: 24%;' }),
+            E('col', { style: 'width: 11%;' }),
+            E('col', { style: 'width: 17%;' }),
+            E('col', { style: 'width: 48%;' }),
+          ]),
+          E(
+            'thead',
+            {
+              class: 'cbi-section-table-titles',
+              style:
+                'background: var(--surface, #16161a); color: var(--text2, #a1a1aa); border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.18));',
+            },
+            [
+              E('tr', { class: 'tr table-titles' }, [
+                E(
+                  'th',
+                  { class: 'th', style: `${protoThStyle} width: 24%;` },
+                  _('Tunnel Protocol'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${protoThStyle} width: 11%;` },
+                  _('Probability'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${protoThStyle} width: 17%;` },
+                  _('Transport'),
+                ),
+                E(
+                  'th',
+                  { class: 'th', style: `${protoThStyle} width: 48%;` },
+                  _('Recommendation'),
+                ),
+              ]),
+            ],
+          ),
+          E(
+            'tbody',
+            {},
+            protos.map((pr) => {
+              const tierColor =
+                pr.tier === 'top'
+                  ? '#16a34a'
+                  : pr.tier === 'good'
+                    ? '#2563eb'
+                    : pr.tier === 'fallback'
+                      ? '#d97706'
+                      : '#dc2626';
+              return E('tr', { class: 'tr' }, [
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${protoTdStyle} font-weight: 600; overflow-wrap: break-word;`,
+                  },
+                  pr.name,
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${protoTdStyle} font-weight: 600; font-variant-numeric: tabular-nums; color: ${tierColor}; white-space: nowrap;`,
+                  },
+                  `${pr.probability_pct}%`,
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${protoTdStyle} font-family: monospace; font-size: 11px; overflow-wrap: anywhere;`,
+                  },
+                  pr.transport,
+                ),
+                E(
+                  'td',
+                  {
+                    class: 'td',
+                    style: `${protoTdStyle} font-size: 11px; overflow-wrap: break-word;`,
+                  },
+                  [
+                    E('div', {}, localizeInspectProtoText(pr.reason)),
+                    E(
+                      'div',
+                      {
+                        style:
+                          'font-size: 10px; color: var(--tachyon-text-muted, #888);',
+                      },
+                      localizeInspectProtoText(pr.hint),
+                    ),
+                  ],
+                ),
+              ]);
+            }),
+          ),
+        ],
+      );
+      inspectResultBox.append(
+        E(
+          'div',
+          { style: 'font-size: 12px; font-weight: 600; margin-top: 4px;' },
+          _('Recommended Tunnel Protocols (if Desync is not enough)'),
+        ),
+        E(
+          'div',
+          {
+            class: 'tachyon-inspector-table-wrap',
+            style:
+              'width: 100%; max-width: 100%; overflow-x: auto; box-sizing: border-box; border: 1px solid var(--border, rgba(128, 128, 128, 0.18)); border-radius: 6px;',
+          },
+          [protoTable],
+        ),
+      );
+    }
+  };
+
+  let inspectStartBtnRef: HTMLButtonElement | null = null;
+  let inspectStopBtnRef: HTMLButtonElement | null = null;
+
+  const updateInspectActionButtons = (running: boolean) => {
+    if (inspectStartBtnRef) inspectStartBtnRef.disabled = running;
+    if (inspectStopBtnRef) inspectStopBtnRef.disabled = !running;
+  };
+
+  const pollInspectStatusOnce = async () => {
+    if (isDisposed || isInspectPolling) return;
+    isInspectPolling = true;
+    try {
+      const res = await TachyonShellMethods.getFuzzerInspectStatus();
+      if (isDisposed) return;
+      if (res.success && res.data) {
+        inspectState = res.data;
+        updateInspectActionButtons(Boolean(res.data.running));
+        renderInspectOutput(res.data);
+        if (!res.data.running) {
+          stopInspectPolling();
+        }
+      }
+    } finally {
+      isInspectPolling = false;
+    }
+  };
+
+  const startInspectPolling = () => {
+    stopInspectPolling();
+    inspectPollingInterval = setInterval(() => {
+      void pollInspectStatusOnce();
+    }, 1200);
+  };
+
+  const initInspectorTabDom = () => {
+    if (inspectTabInitialized) return;
+    inspectTabInitialized = true;
+
+    const inspectTargetSelect = E(
+      'select',
+      { class: 'cbi-input-select', style: selectStyle },
+      [
+        E(
+          'option',
+          { value: 'youtube_suite', selected: true },
+          _('YouTube (community-youtube.trs)'),
+        ),
+        E(
+          'option',
+          { value: 'discord_suite' },
+          _('Discord (community-discord.trs)'),
+        ),
+        E('option', { value: 'cloudfront' }, _('CloudFront CDN')),
+        E('option', { value: 'cloudflare' }, _('Cloudflare CDN')),
+        E('option', { value: 'meta' }, _('Meta / Instagram')),
+        E('option', { value: 'telegram' }, _('Telegram')),
+        E('option', { value: 'twitter' }, _('X / Twitter')),
+        E('option', { value: 'twitch' }, _('Twitch')),
+        E('option', { value: 'roblox' }, _('Roblox')),
+        E('option', { value: 'ai_all' }, _('AI Services')),
+        E('option', { value: 'custom' }, _('Custom Domains')),
+      ],
+    ) as HTMLSelectElement;
+
+    const inspectCustomInput = E('input', {
+      type: 'text',
+      class: 'cbi-input-text',
+      style: `${selectStyle} display: none;`,
+      placeholder: 'youtube.com, soundcloud.com, aws.amazon.com',
+      value: inspectCustomTargets,
+    }) as HTMLInputElement;
+
+    inspectTargetSelect.addEventListener('change', () => {
+      inspectTarget = inspectTargetSelect.value;
+      inspectCustomInput.style.display =
+        inspectTarget === 'custom' ? 'block' : 'none';
+    });
+    inspectCustomInput.addEventListener('input', () => {
+      inspectCustomTargets = inspectCustomInput.value;
+    });
+
+    const inspectVerifySelect = E(
+      'select',
+      { class: 'cbi-input-select', style: selectStyle },
+      [
+        E(
+          'option',
+          { value: '64', selected: true },
+          _('64 KiB (Fast, detects 16 KiB cap)'),
+        ),
+        E('option', { value: '128' }, _('128 KiB (Balanced)')),
+        E('option', { value: '192' }, _('192 KiB (Deep streaming check)')),
+      ],
+    ) as HTMLSelectElement;
+    inspectVerifySelect.addEventListener('change', () => {
+      inspectVerifyKb = Number(inspectVerifySelect.value) || 64;
+    });
+
+    const inspectBruteCb = E('input', {
+      type: 'checkbox',
+      checked: inspectBrute,
+    }) as HTMLInputElement;
+    inspectBruteCb.addEventListener('change', () => {
+      inspectBrute = inspectBruteCb.checked;
+    });
+
+    const inspectProtoCb = E('input', {
+      type: 'checkbox',
+      checked: inspectProbeProtocols,
+    }) as HTMLInputElement;
+    inspectProtoCb.addEventListener('change', () => {
+      inspectProbeProtocols = inspectProtoCb.checked;
+    });
+
+    const inspectRuleSelect = E(
+      'select',
+      { class: 'cbi-input-select', style: selectStyle },
+      [
+        E(
+          'option',
+          { value: '' },
+          _('-- Select rule section for manual apply --'),
+        ),
+        ...normalizedRules.map((r) =>
+          E(
+            'option',
+            {
+              value: r.id,
+              selected: r.id === selectedRuleSection,
+            },
+            r.label,
+          ),
+        ),
+      ],
+    ) as HTMLSelectElement;
+    inspectRuleSelect.addEventListener('change', () => {
+      selectedRuleSection = inspectRuleSelect.value;
+      userChangedRuleSection = true;
+      if (ruleSelect) {
+        (ruleSelect as HTMLSelectElement).value = selectedRuleSection;
+      }
+    });
+
+    const startBtn = renderButton({
+      classNames: ['cbi-button', 'cbi-button-action'],
+      text: _('Run Path Inspector'),
+      icon: () => renderGlobeIcon(14),
+      onClick: async () => {
+        if (inspectTarget === 'custom' && !inspectCustomTargets.trim()) {
+          showToast(_('Please enter at least one domain or URL'), 'error');
+          return;
+        }
+        updateInspectActionButtons(true);
+        const res = await TachyonShellMethods.startFuzzerInspect(
+          inspectTarget,
+          inspectCustomTargets,
+          inspectBrute,
+          inspectVerifyKb,
+          inspectProbeProtocols,
+        );
+        if (!res.success) {
+          updateInspectActionButtons(false);
+          showToast(
+            `${_('Path Inspector error')}: ${res.error || _('Unknown error')}`,
+            'error',
+          );
+          return;
+        }
+        startInspectPolling();
+        await pollInspectStatusOnce();
+      },
+    }) as HTMLButtonElement;
+    inspectStartBtnRef = startBtn;
+
+    const stopBtn = renderButton({
+      classNames: ['cbi-button', 'cbi-button-remove'],
+      text: _('Stop'),
+      icon: () => renderCircleStopIcon(14),
+      onClick: async () => {
+        stopInspectPolling();
+        await TachyonShellMethods.stopFuzzerInspect();
+        updateInspectActionButtons(false);
+        await pollInspectStatusOnce();
+      },
+    }) as HTMLButtonElement;
+    stopBtn.disabled = true;
+    inspectStopBtnRef = stopBtn;
+
+    const controls = E(
+      'div',
+      {
+        style:
+          'display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; align-items: end; min-width: 0;',
+      },
+      [
+        E('div', { style: groupStyle }, [
+          E('label', { style: labelStyle }, _('Target Ruleset / Service')),
+          inspectTargetSelect,
+        ]),
+        E('div', { style: groupStyle }, [
+          E('label', { style: labelStyle }, _('Verification Payload')),
+          inspectVerifySelect,
+        ]),
+        ...(options.onApplyStrategy
+          ? []
+          : [
+              E('div', { style: `${groupStyle} grid-column: 1 / -1;` }, [
+                E(
+                  'label',
+                  { style: labelStyle },
+                  _('Target Section (for manual Apply button)'),
+                ),
+                inspectRuleSelect,
+              ]),
+            ]),
+      ],
+    );
+
+    const optionsRow = E(
+      'div',
+      {
+        style:
+          'display: flex; gap: 16px; align-items: center; flex-wrap: wrap; justify-content: space-between;',
+      },
+      [
+        E(
+          'div',
+          {
+            style:
+              'display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px;',
+          },
+          [
+            E(
+              'label',
+              {
+                style:
+                  'display: inline-flex; align-items: center; gap: 6px; cursor: pointer;',
+              },
+              [
+                inspectBruteCb,
+                E('span', {}, _('Brute mode (test all 22 strategies)')),
+              ],
+            ),
+            E(
+              'label',
+              {
+                style:
+                  'display: inline-flex; align-items: center; gap: 6px; cursor: pointer;',
+              },
+              [inspectProtoCb, E('span', {}, _('Rank tunnel protocols'))],
+            ),
+          ],
+        ),
+        E('div', { style: 'display: flex; gap: 8px;' }, [startBtn, stopBtn]),
+      ],
+    );
+
+    tabContentInspector.append(
+      controls,
+      inspectCustomInput,
+      optionsRow,
+      inspectResultBox,
+    );
+    renderInspectOutput(inspectState);
+  };
+
+  const openInspectorTab = async () => {
+    initInspectorTabDom();
+    await pollInspectStatusOnce();
+    if (inspectState?.running && !isDisposed) {
+      startInspectPolling();
+    }
+  };
+
   // ── Results Rendering ─────────────────────────────────────────────────────
   const renderResults = (state: Tachyon.FuzzerState) => {
     const tbody = document.getElementById('tachyon-fuzzer-results-tbody');
@@ -2475,7 +3939,7 @@ export function renderStrategyFuzzerModal(
           if (
             !options.onApplyStrategy &&
             autoApplyEnabled &&
-            Boolean(selectedRuleSection) &&
+            (Boolean(selectedRuleSection) || selectedLanDevices.length > 0) &&
             currentState?.progress_pct === 100 &&
             !currentState?.aborted &&
             !currentState?.error &&
@@ -2485,20 +3949,45 @@ export function renderStrategyFuzzerModal(
           ) {
             autoAppliedJobId = currentState.job_id;
             try {
-              const applyRes =
-                await TachyonShellMethods.autoApplyFuzzerStrategy(
-                  selectedRuleSection,
-                );
-              if (applyRes.success) {
-                showToast(
-                  `${_('Auto-applied best strategy')}: ${currentState.best_strategy.name}`,
-                  'success',
-                );
+              if (selectedLanDevices.length > 0) {
+                const payload = buildFuzzerApplyDevicePayload({
+                  args: currentState.best_strategy.args,
+                  selectedProfile: selectedDeviceProfile,
+                  selectedDevices: selectedLanDevices,
+                  target: selectedTarget,
+                  baseSectionId: selectedRuleSection,
+                  strategyName: currentState.best_strategy.name,
+                });
+                const applyRes =
+                  await TachyonShellMethods.applyFuzzerDeviceStrategy(payload);
+                if (applyRes.success) {
+                  showToast(
+                    applyRes.data?.message ||
+                      `${_('Auto-applied best strategy')}: ${currentState.best_strategy.name}`,
+                    'success',
+                  );
+                } else {
+                  showToast(
+                    `${_('Auto-apply failed')}: ${applyRes.error || _('Unknown error')}`,
+                    'error',
+                  );
+                }
               } else {
-                showToast(
-                  `${_('Auto-apply failed')}: ${applyRes.error || _('Unknown error')}`,
-                  'error',
-                );
+                const applyRes =
+                  await TachyonShellMethods.autoApplyFuzzerStrategy(
+                    selectedRuleSection,
+                  );
+                if (applyRes.success) {
+                  showToast(
+                    `${_('Auto-applied best strategy')}: ${currentState.best_strategy.name}`,
+                    'success',
+                  );
+                } else {
+                  showToast(
+                    `${_('Auto-apply failed')}: ${applyRes.error || _('Unknown error')}`,
+                    'error',
+                  );
+                }
               }
             } catch {
               showToast(_('Auto-apply failed'), 'error');
@@ -2669,6 +4158,7 @@ export function renderStrategyFuzzerModal(
         tls12_not_supported_by_server: _('TLS 1.2 Unsupported by Server'),
         tls13_not_supported_by_server: _('TLS 1.3 Unsupported by Server'),
         ip_level_loss: _('IP-Level Loss'),
+        tcp_syn_ok_tls_filtered: _('TCP SYN OK · TLS Filtered'),
         post_handshake_cap: _('Post-Handshake Cap (16-32 KB)'),
         adaptive_repeat_failed: _('Adaptive Repeat Restriction'),
         tls13_only_snifilter: _('TLS 1.3 Only SNI Filtering'),
@@ -2689,6 +4179,12 @@ export function renderStrategyFuzzerModal(
       const probeParts: string[] = [];
       if (probes) {
         const msSuffix = (ms?: number) => (ms && ms > 0 ? ` (${ms} ms)` : '');
+        if (probes.host) {
+          const hostLabel = probes.resolved_ip
+            ? `${probes.host} (${probes.resolved_ip})`
+            : String(probes.host);
+          probeParts.push(`${_('Target')}: ${hostLabel}`);
+        }
         probeParts.push(
           `Phase 0 (${probes.control_sni || 'control'}): ${probes.phase0_ok ? 'OK' : 'FAIL'}${probes.phase0_ok ? msSuffix(probes.phase0_ms) : ''}`,
         );
@@ -2980,6 +4476,7 @@ export function renderStrategyFuzzerModal(
       '',
       selectedMode,
       selectedTimeout,
+      resolveEffectiveDeviceProfile(selectedDeviceProfile, selectedLanDevices),
     );
 
     if (res.success) {
@@ -3095,6 +4592,10 @@ export function renderStrategyFuzzerModal(
           res.data.custom_file,
           'ai_custom',
           selectedTimeout,
+          resolveEffectiveDeviceProfile(
+            selectedDeviceProfile,
+            selectedLanDevices,
+          ),
         );
 
         if (startRes.success) {
@@ -3132,6 +4633,53 @@ export function renderStrategyFuzzerModal(
     if (!selectedRuleSection && (ruleSelect as HTMLSelectElement).value) {
       selectedRuleSection = (ruleSelect as HTMLSelectElement).value;
     }
+    if (selectedLanDevices.length > 0) {
+      const payload = buildFuzzerApplyDevicePayload({
+        args: item.args,
+        selectedProfile: selectedDeviceProfile,
+        selectedDevices: selectedLanDevices,
+        target: selectedTarget,
+        baseSectionId: selectedRuleSection,
+        strategyName: item.name,
+      });
+      const devRes =
+        await TachyonShellMethods.applyFuzzerDeviceStrategy(payload);
+      if (devRes.success) {
+        const targetLabel =
+          devRes.data?.label || payload.device_label || selectedDeviceProfile;
+        if (typeof ui?.addNotification === 'function') {
+          ui.addNotification(
+            _('Tachyon'),
+            E(
+              'p',
+              {},
+              devRes.data?.message ||
+                `${_('Strategy applied successfully and service reloaded!')} (${item.name} -> ${targetLabel})`,
+            ),
+            'info',
+          );
+        } else {
+          showToast(
+            devRes.data?.message ||
+              `${_('Applied')} "${item.name}" -> ${targetLabel}`,
+            'success',
+          );
+        }
+        closeModal();
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.location?.reload === 'function'
+        ) {
+          window.location.reload();
+        }
+      } else {
+        const errMsg =
+          !devRes.success && devRes.error ? `: ${devRes.error}` : '';
+        showToast(`${_('Failed to apply strategy')}${errMsg}`, 'error');
+      }
+      return;
+    }
+
     if (!selectedRuleSection) {
       showToast(
         _('Please select an applicable rule section to apply this strategy'),
@@ -3233,6 +4781,7 @@ export function renderStrategyFuzzerModal(
   modalContainer.append(
     tabBar,
     tabContentBenchmark,
+    tabContentInspector,
     tabContentPatterns,
     tabContentCustom,
     tabContentAi,

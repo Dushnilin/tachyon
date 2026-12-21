@@ -4,6 +4,7 @@ import { Tachyon } from '../../types';
 interface CallBaseMethodOptions {
   allowNonZeroWithStdout?: boolean;
   allowEmptyStdout?: boolean;
+  rawText?: boolean;
   timeout?: number;
 }
 
@@ -95,6 +96,12 @@ export async function callBaseMethod<T>(
     }
 
     if (response.stdout) {
+      if (options.rawText) {
+        return {
+          success: true,
+          data: response.stdout as T,
+        };
+      }
       const text = response.stdout.trim();
       try {
         return {

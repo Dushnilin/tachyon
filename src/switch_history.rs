@@ -33,6 +33,8 @@ enum Reason {
     ActiveIneligible,
     HigherPriorityEligible,
     ManualRestore,
+    #[serde(alias = "native_desync_degradation")]
+    DesyncDegradation,
     #[default]
     #[serde(other)]
     Unknown,
@@ -47,6 +49,50 @@ pub(crate) enum Source {
     CoreFailover,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct SwitchProbeDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    member: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latency_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elapsed_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stability_cost_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stability_limit_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct SwitchPolicyDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tolerance_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tolerance_applied: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority_cost_limit_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interval_s: Option<u64>,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct Event {
@@ -58,6 +104,12 @@ pub(crate) struct Event {
     reason: Reason,
     #[serde(skip_serializing_if = "Option::is_none")]
     decided_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trigger: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe: Option<SwitchProbeDetails>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy: Option<SwitchPolicyDetails>,
     source: Source,
     observed: bool,
     priority: Option<bool>,
@@ -129,18 +181,107 @@ fn sample_time(value: &str) -> bool {
             .all(|c| c.is_ascii_digit() || b"TtZz+-:.".contains(&c))
 }
 
+fn parse_probe_details(raw: Option<&Value>) -> Option<SwitchProbeDetails> {
+    let obj = raw?.as_object()?;
+    let member = obj
+        .get("member")
+        .and_then(Value::as_str)
+        .filter(|s| identifier(s))
+        .map(str::to_owned);
+    let url = obj.get("url").and_then(Value::as_str).and_then(check_url);
+    let checked_at = obj
+        .get("checked_at")
+        .and_then(Value::as_str)
+        .filter(|s| sample_time(s))
+        .map(str::to_owned);
+    let outcome = obj
+        .get("outcome")
+        .and_then(Value::as_str)
+        .filter(|s| identifier(s))
+        .map(str::to_owned);
+    let category = obj
+        .get("category")
+        .and_then(Value::as_str)
+        .filter(|s| identifier(s))
+        .map(str::to_owned);
+    let diagnostic_available = obj
+        .get("diagnostic_available")
+        .and_then(Value::as_bool)
+        .or_else(|| category.as_deref().map(|c| c != "no_result"));
+    let http_status = obj
+        .get("http_status")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|&v| v > 0);
+    let latency_ms = obj.get("latency_ms").and_then(number);
+    let elapsed_ms = obj.get("elapsed_ms").and_then(number);
+    let stability_cost_ms = obj.get("stability_cost_ms").and_then(number);
+    let stability_limit_ms = obj.get("stability_limit_ms").and_then(number);
+    if category.is_none() && outcome.is_none() && member.is_none() {
+        return None;
+    }
+    Some(SwitchProbeDetails {
+        member,
+        url,
+        checked_at,
+        outcome,
+        category,
+        diagnostic_available,
+        http_status,
+        latency_ms,
+        elapsed_ms,
+        stability_cost_ms,
+        stability_limit_ms,
+    })
+}
+
+fn parse_policy_details(raw: Option<&Value>) -> Option<SwitchPolicyDetails> {
+    let obj = raw?.as_object()?;
+    let mode = obj
+        .get("mode")
+        .and_then(Value::as_str)
+        .filter(|s| identifier(s))
+        .map(str::to_owned);
+    let tolerance_ms = obj.get("tolerance_ms").and_then(number);
+    let tolerance_applied = obj.get("tolerance_applied").and_then(Value::as_bool);
+    let priority_cost_limit_ms = obj.get("priority_cost_limit_ms").and_then(number);
+    let url = obj.get("url").and_then(Value::as_str).and_then(check_url);
+    let interval_s = obj.get("interval_s").and_then(Value::as_u64);
+    if mode.is_none() && tolerance_applied.is_none() && tolerance_ms.is_none() {
+        return None;
+    }
+    Some(SwitchPolicyDetails {
+        mode,
+        tolerance_ms,
+        tolerance_applied,
+        priority_cost_limit_ms,
+        url,
+        interval_s,
+    })
+}
+
 fn parse_known_reason(raw: &str) -> Option<Reason> {
     match raw.trim() {
         "initial" => Some(Reason::Initial),
         "failover" => Some(Reason::Failover),
         "recovery" => Some(Reason::Recovery),
-        "switch" => Some(Reason::Switch),
+        "switch" | "api_select" | "manual_select" => Some(Reason::Switch),
         "active_ineligible" | "active_member_ineligible" | "active_unhealthy" => {
             Some(Reason::ActiveIneligible)
         }
         "higher_priority_eligible" => Some(Reason::HigherPriorityEligible),
         "faster_same_tier" | "better_candidate_selected" => Some(Reason::FasterSameTier),
-        "manual_restore" => Some(Reason::ManualRestore),
+        "manual_restore" | "api_restore" => Some(Reason::ManualRestore),
+        "desync_degradation" | "native_desync_degradation" => Some(Reason::DesyncDegradation),
+        _ => None,
+    }
+}
+
+fn parse_trigger_reason(raw: &str) -> Option<Reason> {
+    match raw.trim() {
+        "api_select" | "manual_select" => Some(Reason::Switch),
+        "api_restore" => Some(Reason::ManualRestore),
+        "early_abort" | "passive_failure" => Some(Reason::ActiveIneligible),
         _ => None,
     }
 }
@@ -390,7 +531,11 @@ pub(crate) struct Groups(HashMap<String, Group>);
 
 impl Groups {
     pub(crate) fn from_config(config: &Value) -> Self {
-        let Some(outbounds) = config.get("outbounds").and_then(Value::as_array) else {
+        let Some(outbounds) = config
+            .get("outbounds")
+            .or_else(|| config.get("upstreams"))
+            .and_then(Value::as_array)
+        else {
             return Self::default();
         };
         let mut tier_members_left = MAX_TIER_MEMBERS;
@@ -398,8 +543,15 @@ impl Groups {
             outbounds
                 .iter()
                 .filter_map(|outbound| {
-                    let tag = outbound.get("tag")?.as_str()?.trim();
-                    if !identifier(tag) || outbound.get("type")?.as_str()? != "urltest" {
+                    let tag = outbound
+                        .get("tag")
+                        .or_else(|| outbound.get("id"))?
+                        .as_str()?
+                        .trim();
+                    let ty = outbound.get("type")?.as_str()?;
+                    if !identifier(tag)
+                        || !matches!(ty, "urltest" | "auto" | "priority" | "balance")
+                    {
                         return None;
                     }
                     let mut levels = HashMap::new();
@@ -529,6 +681,15 @@ impl Observer {
                     );
                     return;
                 }
+                Some(prev)
+                    if source == Source::ClashProxies
+                        && prev.generation.is_some()
+                        && generation.is_none() =>
+                {
+                    // `/proxies` can omit failover generation metadata; defer to `CoreFailover`
+                    // so we neither clobber the cursor nor emit a bogus `Reason::Unknown`.
+                    return;
+                }
                 Some(prev) if prev.selected == to => {
                     self.cursors.insert(
                         tag.to_owned(),
@@ -557,32 +718,71 @@ impl Observer {
             );
 
             let from = prev.selected;
-            let (reason, decided_at) = match (
+            let last_switch_obj = status.get("last_switch").and_then(Value::as_object);
+            if let (Some(pg), Some(cg)) = (prev.generation.as_deref(), generation.as_deref())
+                && pg != cg
+                && (sequence == Some(0) || last_switch_obj.is_none())
+            {
+                return;
+            }
+            let extract_last_switch = |last: &serde_json::Map<String, Value>| {
+                let trig = last
+                    .get("trigger")
+                    .and_then(Value::as_str)
+                    .filter(|s| identifier(s))
+                    .map(str::to_owned);
+                let parsed_reason = last
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .and_then(parse_known_reason)
+                    .or_else(|| trig.as_deref().and_then(parse_trigger_reason));
+                match parsed_reason {
+                    Some(r) => {
+                        let d_at = last.get("timestamp").and_then(parse_decision_timestamp);
+                        let probe = parse_probe_details(last.get("probe"));
+                        (r, d_at, trig, probe)
+                    }
+                    None => (Reason::Unknown, None, None, None),
+                }
+            };
+            let (reason, decided_at, trigger, probe) = match (
                 prev.generation.as_deref(),
                 generation.as_deref(),
                 prev.sequence,
                 sequence,
-                status.get("last_switch").and_then(Value::as_object),
+                last_switch_obj,
             ) {
-                (Some(pg), Some(cg), Some(ps), Some(cs), Some(last))
-                    if pg == cg && cs == ps.saturating_add(1) =>
-                {
+                (Some(pg), Some(cg), Some(ps), Some(cs), Some(last)) if pg == cg && cs > ps => {
                     let ls_from = last.get("from").and_then(Value::as_str).unwrap_or("");
                     let ls_to = last.get("to").and_then(Value::as_str).unwrap_or("");
-                    let parsed_reason = last
-                        .get("reason")
-                        .and_then(Value::as_str)
-                        .and_then(parse_known_reason);
-                    match parsed_reason {
-                        Some(r) if ls_from == from && ls_to == to => {
-                            let d_at = last.get("timestamp").and_then(parse_decision_timestamp);
-                            (r, d_at)
-                        }
-                        _ => (Reason::Unknown, None),
+                    if (cs == ps.saturating_add(1) && ls_from == from && ls_to == to)
+                        || (cs > ps.saturating_add(1) && ls_to == to)
+                    {
+                        extract_last_switch(last)
+                    } else {
+                        (Reason::Unknown, None, None, None)
                     }
                 }
-                _ => (Reason::Unknown, None),
+                (Some(pg), Some(cg), _, Some(cs), Some(last)) if pg != cg && cs > 0 => {
+                    let ls_to = last.get("to").and_then(Value::as_str).unwrap_or("");
+                    if ls_to == to {
+                        extract_last_switch(last)
+                    } else {
+                        (Reason::Unknown, None, None, None)
+                    }
+                }
+                (None, Some(_), _, Some(cs), Some(last)) if cs > 0 => {
+                    let ls_from = last.get("from").and_then(Value::as_str).unwrap_or("");
+                    let ls_to = last.get("to").and_then(Value::as_str).unwrap_or("");
+                    if ls_from == from && ls_to == to {
+                        extract_last_switch(last)
+                    } else {
+                        (Reason::Unknown, None, None, None)
+                    }
+                }
+                _ => (Reason::Unknown, None, None, None),
             };
+            let policy = parse_policy_details(status.get("policy"));
 
             let (from_delay_ms, from_delay_at) = delay(proxies, status, &from);
             let (to_delay_ms, to_delay_at) = delay(proxies, status, to);
@@ -612,6 +812,9 @@ impl Observer {
                 to: to.to_owned(),
                 reason,
                 decided_at,
+                trigger,
+                probe,
+                policy,
                 source,
                 observed: true,
                 priority: Some(group.priority),
@@ -739,6 +942,50 @@ impl Recorder {
             && !events.is_empty()
             && let Err(err) = self.tx.try_send(events)
         {
+            self.counters
+                .dropped
+                .fetch_add(err.into_inner().len() as u64, Relaxed);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_desync_degradation_switch(
+        &self,
+        timestamp: u64,
+        group: &str,
+        from: &str,
+        to: &str,
+        old_level: u32,
+        new_level: u32,
+        on_backup: bool,
+        primary: Option<&str>,
+        is_recovery: bool,
+    ) {
+        let reason = if is_recovery {
+            Reason::HigherPriorityEligible
+        } else if old_level >= 2 && new_level >= 2 && on_backup {
+            Reason::ActiveIneligible
+        } else {
+            Reason::DesyncDegradation
+        };
+        let ev = Event {
+            timestamp,
+            group: group.to_string(),
+            from: from.to_string(),
+            to: to.to_string(),
+            reason,
+            decided_at: Some(timestamp),
+            source: Source::LegacyPriority,
+            observed: false,
+            priority: Some(true),
+            old_level: Some(old_level),
+            new_level: Some(new_level),
+            on_backup: Some(on_backup),
+            primary: primary.map(str::to_string),
+            primary_healthy: Some(!on_backup),
+            ..Event::default()
+        };
+        if let Err(err) = self.tx.try_send(vec![ev]) {
             self.counters
                 .dropped
                 .fetch_add(err.into_inner().len() as u64, Relaxed);
@@ -1267,7 +1514,7 @@ mod tests {
     }
 
     #[test]
-    fn core_last_switch_rejected_on_sequence_gap() {
+    fn core_last_switch_accepted_on_sequence_gap() {
         let groups = config();
         let mut observer = Observer::default();
         observe(
@@ -1282,11 +1529,12 @@ mod tests {
                 "now": "B",
                 "switch_generation": "g1",
                 "switch_sequence": 3,
-                "last_switch": {"from": "A", "to": "B", "reason": "manual_restore", "timestamp": 1000}
+                "last_switch": {"from": "Fast", "to": "B", "reason": "manual_restore", "timestamp": 1000}
             }}}),
         );
-        assert!(evs[0].reason == Reason::Unknown);
-        assert_eq!(evs[0].decided_at, None);
+        assert_eq!(evs.len(), 1);
+        assert!(evs[0].reason == Reason::ManualRestore);
+        assert_eq!(evs[0].decided_at, Some(1000));
     }
 
     #[test]
@@ -1313,7 +1561,7 @@ mod tests {
     }
 
     #[test]
-    fn core_last_switch_rejected_on_generation_change() {
+    fn core_generation_change_handles_clean_reset_and_post_reload_switch() {
         let groups = config();
         let mut observer = Observer::default();
         observe(
@@ -1321,18 +1569,200 @@ mod tests {
             &groups,
             &json!({"proxies": {"priority": {"now": "A", "switch_generation": "g1", "switch_sequence": 1}}}),
         );
-        let evs = observe(
+        // In-place reload reset (`seq == 0` or `last_switch: None`) advances cursor without `Unknown`.
+        let reset_evs = observe(
             &mut observer,
             &groups,
             &json!({"proxies": {"priority": {
                 "now": "B",
                 "switch_generation": "g2",
-                "switch_sequence": 2,
-                "last_switch": {"from": "A", "to": "B", "reason": "failover", "timestamp": 1000}
+                "switch_sequence": 0
             }}}),
         );
-        assert!(evs[0].reason == Reason::Unknown);
-        assert_eq!(evs[0].decided_at, None);
+        assert!(reset_evs.is_empty());
+
+        let reset_no_last_evs = observe(
+            &mut observer,
+            &groups,
+            &json!({"proxies": {"priority": {
+                "now": "Fast",
+                "switch_generation": "g2b",
+                "switch_sequence": 1
+            }}}),
+        );
+        assert!(reset_no_last_evs.is_empty());
+
+        // Generation reset where a new switch already happened (`seq > 0` and `ls_to == to`).
+        let switch_evs = observe(
+            &mut observer,
+            &groups,
+            &json!({"proxies": {"priority": {
+                "now": "A",
+                "switch_generation": "g3",
+                "switch_sequence": 2,
+                "last_switch": {"from": "Fast", "to": "A", "reason": "failover", "timestamp": 1000}
+            }}}),
+        );
+        assert_eq!(switch_evs.len(), 1);
+        assert!(switch_evs[0].reason == Reason::Failover);
+        assert_eq!(switch_evs[0].decided_at, Some(1000));
+    }
+
+    #[test]
+    fn core_last_switch_maps_api_reasons_and_trigger_fallbacks() {
+        let groups = config();
+        let mut observer = Observer::default();
+        observe(
+            &mut observer,
+            &groups,
+            &json!({"proxies": {"priority": {"now": "A", "switch_generation": "g1", "switch_sequence": 1}}}),
+        );
+
+        let ev_api_sel = observe(
+            &mut observer,
+            &groups,
+            &json!({"proxies": {"priority": {
+                "now": "B",
+                "switch_generation": "g1",
+                "switch_sequence": 2,
+                "last_switch": {"from": "A", "to": "B", "reason": "api_select", "timestamp": 100}
+            }}}),
+        );
+        assert!(ev_api_sel[0].reason == Reason::Switch);
+
+        let ev_manual_sel = observe(
+            &mut observer,
+            &groups,
+            &json!({"proxies": {"priority": {
+                "now": "Fast",
+                "switch_generation": "g1",
+                "switch_sequence": 3,
+                "last_switch": {"from": "B", "to": "Fast", "reason": "manual_select", "timestamp": 200}
+            }}}),
+        );
+        assert!(ev_manual_sel[0].reason == Reason::Switch);
+
+        let ev_api_restore = observe(
+            &mut observer,
+            &groups,
+            &json!({"proxies": {"priority": {
+                "now": "A",
+                "switch_generation": "g1",
+                "switch_sequence": 4,
+                "last_switch": {"from": "Fast", "to": "A", "reason": "api_restore", "timestamp": 300}
+            }}}),
+        );
+        assert!(ev_api_restore[0].reason == Reason::ManualRestore);
+
+        // Absent or unmapped reason falls back to trigger.
+        for (seq, from, to, reason_val, trig, expected) in [
+            (
+                5u64,
+                "A",
+                "B",
+                json!(null),
+                "early_abort",
+                Reason::ActiveIneligible,
+            ),
+            (
+                6,
+                "B",
+                "Fast",
+                json!("unmapped_new"),
+                "passive_failure",
+                Reason::ActiveIneligible,
+            ),
+            (7, "Fast", "B", json!(null), "api_select", Reason::Switch),
+            (
+                8,
+                "B",
+                "A",
+                json!(null),
+                "api_restore",
+                Reason::ManualRestore,
+            ),
+        ] {
+            let evs = observe(
+                &mut observer,
+                &groups,
+                &json!({"proxies": {"priority": {
+                    "now": to,
+                    "switch_generation": "g1",
+                    "switch_sequence": seq,
+                    "last_switch": {"from": from, "to": to, "reason": reason_val, "trigger": trig, "timestamp": 400 + seq}
+                }}}),
+            );
+            assert_eq!(evs.len(), 1);
+            assert!(evs[0].reason == expected);
+            assert_eq!(evs[0].trigger.as_deref(), Some(trig));
+        }
+    }
+
+    #[test]
+    fn clash_proxies_without_generation_defers_to_core_failover_without_unknown() {
+        let groups = config();
+        let mut observer = Observer::default();
+        // CoreFailover establishes generation-tracked cursor.
+        let init = observer
+            .transitions(
+                Arc::clone(&groups),
+                (1, 10),
+                Instant::now(),
+                Source::CoreFailover,
+                &json!({"groups": [{
+                    "tag": "priority",
+                    "current": "A",
+                    "switch_generation": "g1",
+                    "switch_sequence": 1
+                }]}),
+            )
+            .unwrap();
+        assert!(init.is_empty());
+
+        // `/proxies` missing `switch_generation` on both unchanged and changed selection defers cleanly.
+        assert!(
+            observe(
+                &mut observer,
+                &groups,
+                &json!({"proxies": {"priority": {"now": "A"}}}),
+            )
+            .is_empty()
+        );
+        assert!(
+            observe(
+                &mut observer,
+                &groups,
+                &json!({"proxies": {"priority": {"now": "B"}}}),
+            )
+            .is_empty()
+        );
+
+        // Subsequent `CoreFailover` sees the intact `A -> B` cursor and records the true reason.
+        let failover_evs = observer
+            .transitions(
+                Arc::clone(&groups),
+                (1, 10),
+                Instant::now(),
+                Source::CoreFailover,
+                &json!({"groups": [{
+                    "tag": "priority",
+                    "current": "B",
+                    "switch_generation": "g1",
+                    "switch_sequence": 2,
+                    "last_switch": {
+                        "from": "A",
+                        "to": "B",
+                        "trigger": "passive_failure",
+                        "timestamp": 1700000200
+                    }
+                }]}),
+            )
+            .unwrap();
+        assert_eq!(failover_evs.len(), 1);
+        assert_eq!(failover_evs[0].from, "A");
+        assert_eq!(failover_evs[0].to, "B");
+        assert!(failover_evs[0].reason == Reason::ActiveIneligible);
+        assert_eq!(failover_evs[0].decided_at, Some(1700000200));
     }
 
     #[test]
@@ -1537,5 +1967,117 @@ mod tests {
         );
         assert_eq!(evs_better.len(), 1);
         assert!(evs_better[0].reason == Reason::FasterSameTier);
+    }
+
+    #[test]
+    fn core_last_switch_captures_probe_outcome_and_policy_details() {
+        let groups = config();
+        let mut observer = Observer::default();
+        observe(
+            &mut observer,
+            &groups,
+            &json!({"proxies": {"priority": {"now": "A", "switch_generation": "g10", "switch_sequence": 1}}}),
+        );
+        let evs = observe(
+            &mut observer,
+            &groups,
+            &json!({"proxies": {"priority": {
+                "now": "B",
+                "switch_generation": "g10",
+                "switch_sequence": 2,
+                "policy": {
+                    "mode": "priority",
+                    "tolerance_ms": 50,
+                    "tolerance_applied": false,
+                    "priority_cost_limit_ms": 1500,
+                    "url": "https://www.gstatic.com/generate_204",
+                    "interval_s": 180
+                },
+                "last_switch": {
+                    "from": "A",
+                    "to": "B",
+                    "reason": "active_member_ineligible",
+                    "trigger": "probe",
+                    "timestamp": 1700000100,
+                    "probe": {
+                        "member": "A",
+                        "url": "https://www.gstatic.com/generate_204?secret=1",
+                        "checked_at": "2026-12-07T10:00:00Z",
+                        "outcome": "error",
+                        "category": "timeout",
+                        "elapsed_ms": 6000
+                    }
+                }
+            }}}),
+        );
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].trigger.as_deref(), Some("probe"));
+        let probe = evs[0].probe.as_ref().expect("probe");
+        assert_eq!(probe.member.as_deref(), Some("A"));
+        assert_eq!(probe.category.as_deref(), Some("timeout"));
+        assert_eq!(
+            probe.url.as_deref(),
+            Some("https://www.gstatic.com/generate_204")
+        );
+        assert_eq!(probe.elapsed_ms, Some(6000));
+        let policy = evs[0].policy.as_ref().expect("policy");
+        assert_eq!(policy.mode.as_deref(), Some("priority"));
+        assert_eq!(policy.tolerance_applied, Some(false));
+        assert_eq!(policy.tolerance_ms, Some(50));
+        assert_eq!(policy.priority_cost_limit_ms, Some(1500));
+    }
+
+    #[tokio::test]
+    async fn desync_switch_recorder_distinguishes_degradation_rotation_and_recovery() {
+        let dir = TestDir::new();
+        let journal = dir.0.join("switch_history.json");
+        let rec = Recorder::spawn(journal.clone());
+        rec.record_desync_degradation_switch(
+            1_700_000_010,
+            "sel-media",
+            "desync-primary",
+            "wg-backup-1",
+            1,
+            2,
+            true,
+            Some("desync-primary"),
+            false,
+        );
+        rec.record_desync_degradation_switch(
+            1_700_000_020,
+            "sel-media",
+            "wg-backup-1",
+            "wg-backup-2",
+            2,
+            2,
+            true,
+            Some("desync-primary"),
+            false,
+        );
+        rec.record_desync_degradation_switch(
+            1_700_000_140,
+            "sel-media",
+            "wg-backup-2",
+            "desync-primary",
+            2,
+            1,
+            false,
+            Some("desync-primary"),
+            true,
+        );
+        for _ in 0..40 {
+            if rec.stats().written >= 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        let events = recent(&journal, LIMIT, "sel-media", "").expect("read events");
+        assert_eq!(events.len(), 3);
+        assert!(events[0].reason == Reason::HigherPriorityEligible);
+        assert_eq!(events[0].primary_healthy, Some(true));
+        assert!(events[1].reason == Reason::ActiveIneligible);
+        assert_eq!(events[1].primary_healthy, Some(false));
+        assert!(events[2].reason == Reason::DesyncDegradation);
+        assert_eq!(events[2].primary_healthy, Some(false));
     }
 }

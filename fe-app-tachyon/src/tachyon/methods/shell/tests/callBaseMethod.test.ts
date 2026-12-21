@@ -104,4 +104,25 @@ describe('callBaseMethod', () => {
       error: 'Read-only file system',
     });
   });
+
+  it('preserves YAML text containing inline braces when rawText is enabled', async () => {
+    const yamlStdout =
+      'schema: tachyon/v1\nlog:\n  level: info\nnote: "{ok: true}"\n';
+    mocks.executeShellCommand.mockResolvedValue({
+      stdout: yamlStdout,
+      stderr: '',
+      code: 0,
+    });
+
+    const response = await callBaseMethod<string>(
+      Tachyon.AvailableMethods.SHOW_CONFIG,
+      ['masked'],
+      { rawText: true },
+    );
+
+    expect(response).toEqual({
+      success: true,
+      data: yamlStdout,
+    });
+  });
 });

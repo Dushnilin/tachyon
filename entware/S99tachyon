@@ -8,15 +8,6 @@ TACHYON_ROOT="${TACHYON_ROOT:-/opt}"
 TACHYON_DATA_DIR="${TACHYON_DATA_DIR:-${TACHYON_ROOT}/etc/tachyon}"
 PROG="${TACHYON_ROOT}/bin/tachyon"
 
-RUN_DIR="/tmp/tachyon-rs"
-if [ -r /proc/mounts ] && grep -q ' /var/run tmpfs ' /proc/mounts 2>/dev/null; then
-    RUN_DIR="/var/run/tachyon"
-fi
-PID_FILE="${RUN_DIR}/tachyon.pid"
-DAEMON_PID_FILE="${RUN_DIR}/daemon.pid"
-LOG_FILE="${RUN_DIR}/daemon.log"
-WAIT_NET_SECS="${TACHYON_WAIT_NET_SECS:-10}"
-
 _prepend_path() {
     case ":${PATH:-}:" in
         *":$1:"*) ;;
@@ -32,6 +23,53 @@ if [ "$TACHYON_ROOT" != "/opt" ]; then
 fi
 export PATH TACHYON_ROOT TACHYON_DATA_DIR
 
+_mount_is_tmpfs() {
+    _target="$1"
+    [ -r /proc/mounts ] || return 1
+    if command -v awk >/dev/null 2>&1; then
+        awk -v tgt="$_target" '
+            {
+                mp = $2
+                fs = $3
+                if (mp == "/" || mp == tgt || index(tgt, mp "/") == 1) {
+                    if (length(mp) >= best_len) {
+                        best_len = length(mp)
+                        best_fs = fs
+                    }
+                }
+            }
+            END {
+                if (tolower(best_fs) == "tmpfs") exit 0
+                exit 1
+            }
+        ' /proc/mounts 2>/dev/null
+        return $?
+    fi
+    _best_len=0
+    _best_fs=""
+    while read -r _dev _mp _fs _rest; do
+        case "$_target" in
+            "$_mp"|"${_mp%/}"/*)
+                _len="${#_mp}"
+                if [ "$_len" -ge "$_best_len" ]; then
+                    _best_len="$_len"
+                    _best_fs="$_fs"
+                fi
+                ;;
+        esac
+    done < /proc/mounts
+    [ "$_best_fs" = "tmpfs" ] || [ "$_best_fs" = "TMPFS" ]
+}
+
+RUN_DIR="/tmp/tachyon-rs"
+if _mount_is_tmpfs "/var/run" || _mount_is_tmpfs "/run"; then
+    RUN_DIR="/var/run/tachyon"
+fi
+PID_FILE="${RUN_DIR}/tachyon.pid"
+DAEMON_PID_FILE="${RUN_DIR}/daemon.pid"
+LOG_FILE="${RUN_DIR}/daemon.log"
+WAIT_NET_SECS="${TACHYON_WAIT_NET_SECS:-10}"
+
 _log_warn() {
     printf '[WARN] S99tachyon: %s\n' "$1" >&2
     if command -v logger >/dev/null 2>&1; then
@@ -46,32 +84,11 @@ _log_info() {
     fi
 }
 
-_mount_is_tmpfs() {
-    _target="$1"
-    [ -r /proc/mounts ] || return 1
-    awk -v tgt="$_target" '
-        {
-            mp = $2
-            fs = $3
-            if (mp == "/" || mp == tgt || index(tgt, mp "/") == 1) {
-                if (length(mp) >= best_len) {
-                    best_len = length(mp)
-                    best_fs = fs
-                }
-            }
-        }
-        END {
-            if (best_fs == "tmpfs" || best_fs == "ramfs") exit 0
-            exit 1
-        }
-    ' /proc/mounts 2>/dev/null
-}
-
 _check_runtime_tmpfs() {
-    if _mount_is_tmpfs "/tmp" || _mount_is_tmpfs "/var/run"; then
+    if _mount_is_tmpfs "/tmp" || _mount_is_tmpfs "/var/run" || _mount_is_tmpfs "/run"; then
         return 0
     fi
-    _log_warn "Neither /tmp nor /var/run appears to be mounted on tmpfs; runtime PID stays in ${RUN_DIR} (never on ${TACHYON_ROOT}/var)"
+    _log_warn "Neither /tmp, /var/run, nor /run appears to be mounted on tmpfs; runtime PID stays in ${RUN_DIR} (never on ${TACHYON_ROOT}/var)"
     return 0
 }
 
@@ -152,13 +169,16 @@ _pid_from_file() {
 
 _read_pid() {
     # The daemon writes daemon.pid itself, the launcher writes tachyon.pid.
-    _rpid="$(_pid_from_file "$PID_FILE" 2>/dev/null || true)"
-    if [ -z "$_rpid" ]; then
-        _rpid="$(_pid_from_file "$DAEMON_PID_FILE" 2>/dev/null || true)"
-    fi
-    [ -n "$_rpid" ] || return 1
-    printf '%s' "$_rpid"
-    return 0
+    # Check both tmpfs candidates so stop/status still find a daemon started
+    # before a RUN_DIR layout change.
+    for _cand in "$PID_FILE" "$DAEMON_PID_FILE" /var/run/tachyon/daemon.pid /var/run/tachyon/tachyon.pid /tmp/tachyon-rs/daemon.pid /tmp/tachyon-rs/tachyon.pid; do
+        _rpid="$(_pid_from_file "$_cand" 2>/dev/null || true)"
+        if [ -n "$_rpid" ]; then
+            printf '%s' "$_rpid"
+            return 0
+        fi
+    done
+    return 1
 }
 
 _pid_is_tachyon() {
@@ -211,20 +231,53 @@ do_start() {
     fi
 
     rm -f "$PID_FILE" "${DAEMON_PID_FILE}" "${RUN_DIR}/manual_stop" /var/run/tachyon/manual_stop /tmp/tachyon-rs/manual_stop 2>/dev/null || true
+    # Cap daemon log size on tmpfs so RAM-constrained Entware routers never fill /tmp.
+    if [ -f "$LOG_FILE" ]; then
+        _log_sz="$(wc -c < "$LOG_FILE" 2>/dev/null || printf '0')"
+        case "$_log_sz" in
+            ''|*[!0-9]*) _log_sz=0 ;;
+        esac
+        if [ "$_log_sz" -gt 2097152 ] 2>/dev/null; then
+            : >"$LOG_FILE" 2>/dev/null || true
+        fi
+    fi
+    # Ensure main-thread stack is not artificially capped by Keenetic/NDM init.
+    ulimit -s 8192 2>/dev/null || true
     _prepare_kernel
     _wait_for_network
 
-    if command -v nohup >/dev/null 2>&1; then
+    # Detach from the caller's session / SIGHUP (interactive SSH PTYs on Entware without nohup).
+    trap '' HUP
+    _new_pid=""
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$PROG" daemon >>"$LOG_FILE" 2>&1 </dev/null &
+        _new_pid=$!
+    elif command -v nohup >/dev/null 2>&1; then
         nohup "$PROG" daemon >>"$LOG_FILE" 2>&1 </dev/null &
         _new_pid=$!
+    elif command -v start-stop-daemon >/dev/null 2>&1; then
+        start-stop-daemon -S -b -m -p "$PID_FILE" -x "$PROG" -- daemon >>"$LOG_FILE" 2>&1 || true
+        _new_pid="$(_pid_from_file "$PID_FILE" 2>/dev/null || true)"
     else
-        "$PROG" daemon >>"$LOG_FILE" 2>&1 </dev/null &
+        (
+            trap '' HUP
+            exec "$PROG" daemon >>"$LOG_FILE" 2>&1 </dev/null
+        ) &
         _new_pid=$!
     fi
+    trap - HUP
 
-    printf '%s\n' "$_new_pid" >"$PID_FILE"
+    [ -n "$_new_pid" ] && printf '%s\n' "$_new_pid" >"$PID_FILE"
     sleep 1
-    if _pid_is_tachyon "$_new_pid"; then
+    if [ -z "$_new_pid" ] || ! _pid_is_tachyon "$_new_pid"; then
+        # setsid/start-stop-daemon may fork on some BusyBox builds; fall back to daemon.pid.
+        _dpid="$(_pid_from_file "$DAEMON_PID_FILE" 2>/dev/null || true)"
+        if [ -n "$_dpid" ] && _pid_is_tachyon "$_dpid"; then
+            _new_pid="$_dpid"
+            printf '%s\n' "$_new_pid" >"$PID_FILE"
+        fi
+    fi
+    if [ -n "$_new_pid" ] && _pid_is_tachyon "$_new_pid"; then
         _log_info "Started tachyon daemon (PID ${_new_pid})"
         return 0
     fi

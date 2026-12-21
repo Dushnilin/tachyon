@@ -1,3 +1,22 @@
+const MAX_VISIBLE_TOASTS = 4;
+
+type ToastElement = HTMLElement & {
+  __toastMsg?: string;
+  __toastTimer?: ReturnType<typeof setTimeout>;
+};
+
+function removeToastNode(container: HTMLElement, el: ToastElement): void {
+  if (el.__toastTimer !== undefined) {
+    clearTimeout(el.__toastTimer);
+    el.__toastTimer = undefined;
+  }
+  if (typeof el.remove === 'function') {
+    el.remove();
+  } else if (typeof container.removeChild === 'function') {
+    container.removeChild(el);
+  }
+}
+
 export function showToast(
   message: string,
   type: 'success' | 'error' | 'warning' | 'info' = 'success',
@@ -18,8 +37,27 @@ export function showToast(
     document.body.appendChild(container);
   }
 
-  const toast = document.createElement('div');
+  const children = Array.from(
+    (container.children ?? []) as unknown as ArrayLike<ToastElement>,
+  );
+  const remaining: ToastElement[] = [];
+  for (const existing of children) {
+    if (existing.__toastMsg === message) {
+      removeToastNode(container, existing);
+    } else {
+      remaining.push(existing);
+    }
+  }
+
+  while (remaining.length >= MAX_VISIBLE_TOASTS) {
+    const oldest = remaining.shift();
+    if (!oldest) break;
+    removeToastNode(container, oldest);
+  }
+
+  const toast = document.createElement('div') as ToastElement;
   toast.className = `toast toast-${type}`;
+  toast.__toastMsg = message;
 
   const dot = document.createElement('span');
   dot.className = `toast-dot toast-dot-${type}`;
@@ -28,24 +66,41 @@ export function showToast(
   textSpan.className = 'toast-text';
   textSpan.textContent = message;
 
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'toast-close';
+  if (typeof closeBtn.setAttribute === 'function') {
+    closeBtn.setAttribute('aria-label', 'Close');
+  }
+  closeBtn.textContent = '×';
+
   toast.appendChild(dot);
   toast.appendChild(textSpan);
+  toast.appendChild(closeBtn);
 
   let dismissed = false;
   const dismiss = () => {
     if (dismissed) return;
     dismissed = true;
+    if (toast.__toastTimer !== undefined) {
+      clearTimeout(toast.__toastTimer);
+      toast.__toastTimer = undefined;
+    }
     toast.classList.remove('visible');
-    setTimeout(() => toast.remove(), 220);
+    setTimeout(() => removeToastNode(container, toast), 220);
   };
 
+  closeBtn.addEventListener('click', (e) => {
+    e?.stopPropagation?.();
+    dismiss();
+  });
   toast.addEventListener('click', dismiss);
 
   container.appendChild(toast);
   setTimeout(() => toast.classList.add('visible'), 16);
 
   if (duration > 0) {
-    setTimeout(dismiss, duration);
+    toast.__toastTimer = setTimeout(dismiss, duration);
   }
 }
 
@@ -93,7 +148,8 @@ export function installLuciNotificationInterceptor(): void {
       const t = extractText(title);
       const body = extractText(children);
       const msg = [t, body].filter(Boolean).join(': ') || _('Notification');
-      showToast(msg, mapType(classes), 3600);
+      const mapped = mapType(classes);
+      showToast(msg, mapped, mapped === 'error' ? 4500 : 3600);
       return [];
     };
     uiObj.addTimeLimitedNotification = (

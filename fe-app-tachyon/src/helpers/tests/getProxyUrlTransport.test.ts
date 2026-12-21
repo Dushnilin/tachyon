@@ -68,5 +68,15 @@ describe('getProxyUrlTransport', () => {
         'tewfai://uuid:pass@example.com:8443?transport=quic%2Ctcp#TewFai',
       ),
     ).toBe('quic');
+    expect(
+      getProxyUrlTransport(
+        'vless://uuid@example.com:4000?security=none&type=kcp&headerType=srtp#KCP',
+      ),
+    ).toBe('kcp');
+    expect(
+      getProxyUrlTransport(
+        'vless://uuid@example.com:443?security=tls&type=quic#QUIC',
+      ),
+    ).toBe('quic');
   });
 });

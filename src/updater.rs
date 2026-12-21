@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -42,6 +42,18 @@ const STALE_JOB_SECS: i64 = 300;
 
 static AUTO_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static LIST_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static LAST_CORE_CHECK_FAIL_AT: store::PortableAtomicU64 = store::PortableAtomicU64::new(0);
+static LAST_TACHYON_CHECK_FAIL_AT: store::PortableAtomicU64 = store::PortableAtomicU64::new(0);
+const CHECK_FAIL_BACKOFF_SECS: u64 = 30 * 60;
+
+// A failed replacement interrupts DNS because the core is stopped before the swap.
+// Keep the cooldown in memory so a full filesystem cannot prevent recording it.
+const CORE_SPACE_BACKOFF: Duration = Duration::from_secs(6 * 60 * 60);
+static CORE_SPACE_FAILURE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+fn core_auto_install_allowed(failure: Option<Instant>, now: Instant) -> bool {
+    failure.is_none_or(|at| now.saturating_duration_since(at) >= CORE_SPACE_BACKOFF)
+}
 
 pub fn resolve_known_component(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -185,6 +197,22 @@ pub fn classify_version_status(current: &str, latest: &str) -> &'static str {
 
 pub fn is_update_available_status(status: &str) -> bool {
     matches!(status, "outdated" | "outdated_same_release")
+}
+
+pub(crate) fn sort_release_items_desc(items: &mut Vec<Value>) {
+    items.sort_by(|a, b| {
+        let va = release_tag_str(a).trim_start_matches(['v', 'V']);
+        let vb = release_tag_str(b).trim_start_matches(['v', 'V']);
+        compare_versions(vb, va)
+    });
+    let mut seen = HashSet::new();
+    items.retain(|item| {
+        let tag = release_tag_str(item);
+        if tag.is_empty() {
+            return false;
+        }
+        seen.insert(tag.to_ascii_lowercase())
+    });
 }
 
 pub fn is_valid_commit_sha(raw: &str) -> bool {
@@ -419,20 +447,30 @@ pub fn same_release_build_differs(
     local_fp: &str,
     remote_fp: &str,
 ) -> bool {
-    let l_sha = local_sha.trim().to_ascii_lowercase();
-    let r_sha = remote_sha.trim().to_ascii_lowercase();
-    if is_valid_commit_sha(&l_sha) && is_valid_commit_sha(&r_sha) {
-        let prefix_len = l_sha.len().min(r_sha.len());
-        return l_sha[..prefix_len] != r_sha[..prefix_len];
+    fn compare_sha(left: &str, right: &str) -> Option<bool> {
+        let (a, b) = (left.trim(), right.trim());
+        if !is_valid_commit_sha(a) || !is_valid_commit_sha(b) {
+            return None;
+        }
+        let len = a.len().min(b.len());
+        Some(!a[..len].eq_ignore_ascii_case(&b[..len]))
+    }
+    if let Some(differs) = compare_sha(local_sha, remote_sha) {
+        return differs;
     }
 
     let l_fp = local_fp.trim();
     let r_fp = remote_fp.trim();
-    if !l_fp.is_empty() && !r_fp.is_empty() {
-        return l_fp != r_fp;
+    // A missing tag SHA can turn a sha: identity into build: metadata.
+    // Different sources alone are not evidence of a same-version rebuild.
+    match (l_fp.split_once(':'), r_fp.split_once(':')) {
+        (Some(("sha", a)), Some(("sha", b))) => compare_sha(a, b).unwrap_or(false),
+        (Some((kind, a)), Some((other, b))) => {
+            kind == other && !a.is_empty() && !b.is_empty() && a != b
+        }
+        (None, None) => !l_fp.is_empty() && !r_fp.is_empty() && l_fp != r_fp,
+        _ => false,
     }
-
-    false
 }
 
 fn build_state_path(data_dir: &Path) -> PathBuf {
@@ -627,7 +665,27 @@ pub fn parse_entware_opkg_arch(raw: &str) -> Option<String> {
     best.map(|(_, a)| a)
 }
 
+pub fn cpuinfo_lacks_arm_vfp(cpuinfo: &str) -> bool {
+    let mut saw_features = false;
+    for line in cpuinfo.lines() {
+        let Some((key, val)) = line.trim().split_once(':') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("features") {
+            saw_features = true;
+            for tok in val.split_whitespace() {
+                let f = tok.to_ascii_lowercase();
+                if f == "vfp" || f == "neon" || f == "vfpd32" || f.starts_with("vfpv") {
+                    return false;
+                }
+            }
+        }
+    }
+    saw_features
+}
+
 pub fn detect_arch_keywords() -> Vec<&'static str> {
+    let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").ok();
     if crate::platform::is_entware() {
         let mut ent_raw = String::new();
         let opkg_path = crate::platform::paths().bin_dir.join("opkg");
@@ -659,7 +717,7 @@ pub fn detect_arch_keywords() -> Vec<&'static str> {
             }
         }
         if !ent_raw.trim().is_empty() {
-            return map_arch_str_to_keywords(&ent_raw);
+            return map_arch_str_to_keywords_with_cpuinfo(&ent_raw, cpuinfo.as_deref());
         }
     }
 
@@ -677,10 +735,18 @@ pub fn detect_arch_keywords() -> Vec<&'static str> {
         raw.push('\n');
     }
     raw.push_str(std::env::consts::ARCH);
-    map_arch_str_to_keywords(&raw)
+    map_arch_str_to_keywords_with_cpuinfo(&raw, cpuinfo.as_deref())
 }
 
+#[cfg(test)]
 pub fn map_arch_str_to_keywords(raw: &str) -> Vec<&'static str> {
+    map_arch_str_to_keywords_with_cpuinfo(raw, None)
+}
+
+pub fn map_arch_str_to_keywords_with_cpuinfo(
+    raw: &str,
+    cpuinfo: Option<&str>,
+) -> Vec<&'static str> {
     let lower = raw.to_ascii_lowercase();
     let has_entware_x64 = lower.contains("x64-")
         || lower.contains("x64_")
@@ -703,7 +769,11 @@ pub fn map_arch_str_to_keywords(raw: &str) -> Vec<&'static str> {
     } else if lower.contains("mips") {
         vec!["mips"]
     } else if lower.contains("armv7") || lower.contains("arm_cortex") {
-        vec!["armv7", "armv7l", "armv6", "arm"]
+        if cpuinfo.is_some_and(cpuinfo_lacks_arm_vfp) {
+            vec!["armv6", "armel", "arm"]
+        } else {
+            vec!["armv7", "armv7l", "armv6", "arm"]
+        }
     } else if lower.contains("arm") {
         vec!["armv6", "armel", "arm"]
     } else if lower.contains("i386")
@@ -926,7 +996,10 @@ pub fn find_sha256sums_url(assets: &[Value]) -> Option<String> {
     for a in assets {
         let name = a.get("name").and_then(Value::as_str).unwrap_or("");
         let lower = name.to_ascii_lowercase();
-        if (lower == "sha256sums" || lower == "sha256sums.txt" || lower.ends_with(".sha256"))
+        if (lower == "sha256sums"
+            || lower == "sha256sums.txt"
+            || (lower.contains("checksums") && lower.ends_with(".txt"))
+            || lower.ends_with(".sha256"))
             && let Some(u) = a.get("browser_download_url").and_then(Value::as_str)
             && !u.is_empty()
         {
@@ -989,6 +1062,21 @@ fn sha256_hex_bytes(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     crypto_gen::bytes_to_hex(&h.finalize())
+}
+
+fn sha256_hex_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(crypto_gen::bytes_to_hex(&hasher.finalize()))
 }
 
 pub fn verify_sha256_for_candidates(
@@ -1270,6 +1358,49 @@ pub fn is_within_update_window(now_hhmm: &str, start_hhmm: &str, end_hhmm: &str)
     }
 }
 
+pub fn is_auto_update_mode_scheduled(mode: &str) -> bool {
+    matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "schedule" | "scheduled"
+    )
+}
+
+fn format_minutes_hhmm(minutes: u16) -> String {
+    let m = minutes % (24 * 60);
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+pub fn resolve_auto_update_window(
+    scheduled_hhmm: &str,
+    win_start_hhmm: &str,
+    win_end_hhmm: &str,
+) -> Option<(String, String)> {
+    let start_m = parse_hhmm_minutes(win_start_hhmm).or_else(|| parse_hhmm_minutes(scheduled_hhmm));
+    let end_m = match parse_hhmm_minutes(win_end_hhmm) {
+        Some(e) if Some(e) != start_m => Some(e),
+        _ => start_m.map(|s| (s + 60) % (24 * 60)),
+    };
+    match (start_m, end_m) {
+        (Some(s), Some(e)) => Some((format_minutes_hhmm(s), format_minutes_hhmm(e))),
+        (None, Some(e)) => Some(("00:00".to_string(), format_minutes_hhmm(e))),
+        _ => None,
+    }
+}
+
+pub fn is_auto_update_schedule_due(
+    now_hhmm: &str,
+    scheduled_hhmm: &str,
+    win_start_hhmm: &str,
+    win_end_hhmm: &str,
+) -> bool {
+    let Some((start, end)) =
+        resolve_auto_update_window(scheduled_hhmm, win_start_hhmm, win_end_hhmm)
+    else {
+        return true;
+    };
+    is_within_update_window(now_hhmm, &start, &end)
+}
+
 pub fn read_conntrack_load() -> (u32, u32) {
     let Ok(raw) = std::fs::read_to_string("/proc/net/nf_conntrack") else {
         return (0, 0);
@@ -1379,6 +1510,31 @@ fn invalidate_releases_cache_in_dir(dir: &Path, comp: &str) {
 
 fn invalidate_releases_cache_for_component(comp: &str) {
     invalidate_releases_cache_in_dir(&releases_cache_dir(), comp);
+}
+
+fn remove_json_files_in_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn invalidate_all_update_caches_in(check_dir: &Path, releases_dir: &Path) {
+    remove_json_files_in_dir(check_dir);
+    remove_json_files_in_dir(releases_dir);
+}
+
+pub fn invalidate_all_update_caches() {
+    invalidate_all_update_caches_in(&check_cache_dir(), &releases_cache_dir());
 }
 
 fn format_check_update_msg(
@@ -1503,12 +1659,41 @@ fn reconcile_cached_check_entry(
     (val, true)
 }
 
+pub(crate) fn cached_check_matches_channel(
+    val: &Value,
+    update_channel: &str,
+    actual_version: &str,
+    tachyon_version: &str,
+) -> bool {
+    let expected_channel = normalize_update_channel(update_channel);
+    let expected_inc =
+        resolve_component_include_prerelease(expected_channel, actual_version, tachyon_version);
+
+    if let Some(cached_inc) = val.get("include_prerelease").and_then(Value::as_bool) {
+        let channel_ok = val
+            .get("update_channel")
+            .and_then(Value::as_str)
+            .is_none_or(|c| normalize_update_channel(c) == expected_channel);
+        return cached_inc == expected_inc && channel_ok;
+    }
+
+    let latest_ver = val
+        .get("latest_version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let latest_is_pre = split_version_parts(latest_ver).1.is_some();
+    !(expected_inc && !latest_is_pre || !expected_inc && latest_is_pre)
+}
+
 fn read_component_check_cache_from_dir(
     dir: &Path,
     tachyon_ver: &str,
     tachyon_sha: &str,
     core_ver: Option<&str>,
+    update_channel: &str,
 ) -> Value {
+    let channel_norm = normalize_update_channel(update_channel);
     let mut results = Vec::new();
     for name in ["tachyon", "sing_box"] {
         let path = dir.join(format!("{name}.json"));
@@ -1520,6 +1705,9 @@ fn read_component_check_cache_from_dir(
             } else {
                 (core_ver.unwrap_or(""), "")
             };
+            if !cached_check_matches_channel(&val, channel_norm, actual_ver, tachyon_ver) {
+                continue;
+            }
             let (reconciled, _) = reconcile_cached_check_entry(name, val, actual_ver, actual_sha);
             val = reconciled;
             if name == "sing_box"
@@ -1532,6 +1720,7 @@ fn read_component_check_cache_from_dir(
     }
     json!({
         "enabled": true,
+        "update_channel": channel_norm,
         "results": results,
     })
 }
@@ -1540,8 +1729,15 @@ pub fn read_component_check_cache_for(
     tachyon_ver: &str,
     tachyon_sha: &str,
     core_ver: Option<&str>,
+    update_channel: &str,
 ) -> Value {
-    read_component_check_cache_from_dir(&check_cache_dir(), tachyon_ver, tachyon_sha, core_ver)
+    read_component_check_cache_from_dir(
+        &check_cache_dir(),
+        tachyon_ver,
+        tachyon_sha,
+        core_ver,
+        update_channel,
+    )
 }
 
 fn reconcile_dead_self_update_status(
@@ -1915,47 +2111,112 @@ pub(crate) fn merge_atom_fresh_releases(
     if per_page == 0 {
         return Vec::new();
     }
-    if rest_page.is_empty() {
-        return atom_items.into_iter().take(per_page).collect();
+    let mut combined = Vec::with_capacity(rest_page.len() + atom_items.len());
+    combined.extend(rest_page);
+    combined.extend(atom_items);
+    sort_release_items_desc(&mut combined);
+    combined.truncate(per_page);
+    combined
+}
+
+pub(crate) fn sync_check_cache_with_fresher_release_in(
+    check_dir: &Path,
+    canon: &str,
+    top_item: &Value,
+    current_ver: &str,
+    channel_norm: &str,
+    include_prerelease: bool,
+    now: i64,
+) -> bool {
+    if current_ver.trim().is_empty() || current_ver == "0.0.0" {
+        return false;
     }
-    let mut seen_tags: HashSet<String> = HashSet::new();
-    let mut max_rest_ver: Option<String> = None;
-    for item in &rest_page {
-        let tag = release_tag_str(item);
-        if tag.is_empty() {
-            continue;
-        }
-        seen_tags.insert(tag.to_ascii_lowercase());
-        let ver = tag.trim_start_matches(['v', 'V']).to_string();
-        if max_rest_ver
-            .as_deref()
-            .is_none_or(|best| compare_versions(best, &ver) == std::cmp::Ordering::Less)
-        {
-            max_rest_ver = Some(ver);
-        }
+    let canon = canonical_component(canon);
+    if !release_matches_policy(top_item, include_prerelease, canon == "tachyon") {
+        return false;
     }
-    let mut fresh = Vec::new();
-    for item in atom_items {
-        let tag = release_tag_str(&item);
-        if tag.is_empty() {
-            continue;
-        }
-        let key = tag.to_ascii_lowercase();
-        if seen_tags.contains(&key) {
-            continue;
-        }
-        let ver = tag.trim_start_matches(['v', 'V']);
-        let newer = max_rest_ver
-            .as_deref()
-            .is_none_or(|best| compare_versions(best, ver) == std::cmp::Ordering::Less);
-        if newer {
-            seen_tags.insert(key);
-            fresh.push(item);
-        }
+    let tag = release_tag_str(top_item);
+    let latest_ver = tag.trim_start_matches(['v', 'V']).trim().to_string();
+    if latest_ver.is_empty() {
+        return false;
     }
-    fresh.extend(rest_page);
-    fresh.truncate(per_page);
-    fresh
+    let cache_path = check_dir.join(format!("{canon}.json"));
+    let Ok(raw) = std::fs::read_to_string(&cache_path) else {
+        return false;
+    };
+    let Ok(mut cached) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let Some(obj) = cached.as_object_mut() else {
+        return false;
+    };
+    let cached_channel = obj
+        .get("update_channel")
+        .and_then(Value::as_str)
+        .map(normalize_update_channel);
+    if cached_channel.is_some_and(|ch| ch != channel_norm) {
+        return false;
+    }
+    let cached_latest = obj
+        .get("latest_version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let new_status = classify_version_status(current_ver, &latest_ver);
+    let cached_status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let fresher_than_cached = cached_latest.is_empty()
+        || compare_versions(&cached_latest, &latest_ver) == std::cmp::Ordering::Less;
+    let fixes_stale_latest = new_status == "outdated" && cached_status != "outdated";
+    if !fresher_than_cached && !fixes_stale_latest {
+        return false;
+    }
+    let prerelease = top_item
+        .get("prerelease")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| split_version_parts(&latest_ver).1.is_some());
+    let release_url = top_item
+        .get("release_url")
+        .or_else(|| top_item.get("html_url"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let release_notes = top_item
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let disp = component_display_name(canon);
+    let msg = format_check_update_msg(disp, new_status, current_ver, &latest_ver, "", "");
+    obj.insert("current_version".to_string(), json!(current_ver));
+    obj.insert("latest_version".to_string(), json!(latest_ver));
+    obj.insert("status".to_string(), json!(new_status));
+    obj.insert(
+        "changed".to_string(),
+        json!(is_update_available_status(new_status)),
+    );
+    obj.insert("prerelease".to_string(), json!(prerelease));
+    obj.insert("message".to_string(), json!(msg));
+    obj.insert("updated_at".to_string(), json!(now));
+    if !release_url.is_empty() {
+        obj.insert("release_url".to_string(), json!(release_url));
+    }
+    if !release_notes.is_empty() {
+        obj.insert("release_notes".to_string(), json!(release_notes));
+    }
+    if new_status == "outdated" {
+        obj.remove("latest_sha");
+        obj.remove("latest_build");
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&cached) {
+        let _ = std::fs::write(&cache_path, serialized);
+        return true;
+    }
+    false
 }
 
 fn build_check_update_error_payload(
@@ -2210,8 +2471,9 @@ pub async fn list_releases(
     let rest_fut = tokio::time::timeout(Duration::from_secs(20), async {
         const RAW_PAGE_SIZE: usize = 15;
         const MAX_RAW_PAGES: usize = 10;
-        let mut pending = Vec::new();
-        let mut picker_page = 1;
+        let mut collected = Vec::new();
+        let mut exhausted = false;
+        let min_needed = offset + per_page + 10;
         for raw_page in 1..=MAX_RAW_PAGES {
             let api_url = format!(
                 "https://api.github.com/repos/{repo}/releases?per_page={RAW_PAGE_SIZE}&page={raw_page}"
@@ -2220,50 +2482,55 @@ pub async fn list_releases(
                 .await
                 .ok()?;
             let raw_list: Vec<Value> = serde_json::from_slice(&bytes).ok()?;
-            let exhausted = raw_list.len() < RAW_PAGE_SIZE;
-            let complete = append_release_pages(
+            let is_last = raw_list.len() < RAW_PAGE_SIZE;
+            collected.extend(
                 raw_list
                     .iter()
                     .filter(|r| !r.get("draft").and_then(Value::as_bool).unwrap_or(false))
                     .filter_map(map_github_release_to_item)
                     .filter(|item| release_catalog_matches(item, canon, include_prerelease)),
-                per_page,
-                &mut pending,
             );
-            let mut selected = None;
-            for items in complete {
-                let out = Value::Array(items);
-                if !(page == 1 && picker_page == 1)
-                    && should_cache_release_page(page, picker_page, per_page)
-                    && let Ok(raw) = serde_json::to_string(&out)
-                {
-                    let _ = std::fs::write(page_cache_path(picker_page), raw);
-                }
-                if picker_page == page {
-                    selected = Some(out);
-                }
-                picker_page += 1;
+            if is_last {
+                exhausted = true;
+                break;
             }
-            if selected.is_some() {
-                return selected;
-            }
-            if exhausted {
-                let out = if picker_page == page {
-                    Value::Array(pending)
-                } else {
-                    json!([])
-                };
-                if page > 1
-                    && let Ok(raw) = serde_json::to_string(&out)
-                {
-                    let _ = std::fs::write(&cache_path, raw);
-                }
-                return Some(out);
+            if collected.len() >= min_needed {
+                break;
             }
         }
-        // The hard raw-page cap is not catalogue exhaustion. Preserve a final
-        // partial picker page for this request, but do not cache it as complete.
-        final_partial_release_page(page, picker_page, pending)
+        sort_release_items_desc(&mut collected);
+        let mut pending = Vec::new();
+        let complete = append_release_pages(collected, per_page, &mut pending);
+        let full_pages = complete.len();
+        let mut selected = None;
+        for (idx, items) in complete.into_iter().enumerate() {
+            let picker_page = idx + 1;
+            let out = Value::Array(items);
+            if !(page == 1 && picker_page == 1)
+                && should_cache_release_page(page, picker_page, per_page)
+                && let Ok(raw) = serde_json::to_string(&out)
+            {
+                let _ = std::fs::write(page_cache_path(picker_page), raw);
+            }
+            if picker_page == page {
+                selected = Some(out);
+            }
+        }
+        if selected.is_some() {
+            return selected;
+        }
+        let next_page = full_pages + 1;
+        if exhausted {
+            let out =
+                final_partial_release_page(page, next_page, pending).unwrap_or_else(|| json!([]));
+            if page > 1
+                && let Ok(raw) = serde_json::to_string(&out)
+            {
+                let _ = std::fs::write(&cache_path, raw);
+            }
+            return Some(out);
+        }
+        final_partial_release_page(page, next_page, pending)
     });
 
     if page == 1 {
@@ -2272,7 +2539,7 @@ pub async fn list_releases(
             fetch_github_no_cache(core, &atom_url, 10, proxy.as_deref(), false),
         );
         let (rest_res, atom_res) = tokio::join!(rest_fut, atom_fut);
-        let atom_matched: Vec<Value> = match atom_res {
+        let mut atom_matched: Vec<Value> = match atom_res {
             Ok(Ok(atom_bytes)) => {
                 let xml = String::from_utf8_lossy(&atom_bytes);
                 parse_releases_atom(&xml, &repo)
@@ -2282,12 +2549,21 @@ pub async fn list_releases(
             }
             _ => Vec::new(),
         };
+        sort_release_items_desc(&mut atom_matched);
         if let Ok(Some(Value::Array(rest_items))) = rest_res {
-            let merged = Value::Array(merge_atom_fresh_releases(
-                rest_items,
-                atom_matched,
-                per_page,
-            ));
+            let merged_vec = merge_atom_fresh_releases(rest_items, atom_matched, per_page);
+            if let Some(top_item) = merged_vec.first() {
+                sync_check_cache_with_fresher_release_in(
+                    &check_cache_dir(),
+                    canon,
+                    top_item,
+                    &cur_ver,
+                    channel_norm,
+                    include_prerelease,
+                    now,
+                );
+            }
+            let merged = Value::Array(merged_vec);
             if !merged.as_array().is_some_and(Vec::is_empty)
                 && let Ok(raw) = serde_json::to_string(&merged)
             {
@@ -2296,6 +2572,17 @@ pub async fn list_releases(
             return merged;
         }
         if !atom_matched.is_empty() {
+            if let Some(top_item) = atom_matched.first() {
+                sync_check_cache_with_fresher_release_in(
+                    &check_cache_dir(),
+                    canon,
+                    top_item,
+                    &cur_ver,
+                    channel_norm,
+                    include_prerelease,
+                    now,
+                );
+            }
             return Value::Array(atom_matched.into_iter().take(per_page).collect());
         }
     } else {
@@ -2310,12 +2597,12 @@ pub async fn list_releases(
         .await
         {
             let xml = String::from_utf8_lossy(&atom_bytes);
-            let parsed: Vec<Value> = parse_releases_atom(&xml, &repo)
+            let mut parsed: Vec<Value> = parse_releases_atom(&xml, &repo)
                 .into_iter()
                 .filter(|item| release_catalog_matches(item, canon, include_prerelease))
-                .skip(offset)
-                .take(per_page)
                 .collect();
+            sort_release_items_desc(&mut parsed);
+            let parsed: Vec<Value> = parsed.into_iter().skip(offset).take(per_page).collect();
             // An Atom feed is a limited recent history, not proof of exhaustion.
             // Do not cache it as an authoritative REST page.
             if parsed.len() == per_page {
@@ -2341,7 +2628,7 @@ pub async fn list_releases(
             "name": format!("{disp} v{}", cur.trim_start_matches(['v', 'V'])),
             "published": "",
             "published_at": "",
-            "prerelease": false,
+            "prerelease": split_version_parts(&cur).1.is_some(),
             "release_url": format!("https://github.com/{repo}/releases"),
             "body": if canon == "tachyon" {
                 "Локальная pure-Rust сборка Tachyon (репозиторий релизов недоступен или не опубликован)."
@@ -2352,14 +2639,105 @@ pub async fn list_releases(
     ])
 }
 
+fn select_target_asset_with_env(
+    assets: &[Value],
+    canon: &str,
+    arch_kws: &[&str],
+    prefer_ext: &str,
+    edition: &str,
+    is_entware: bool,
+) -> Option<(String, String)> {
+    if is_entware {
+        match canon {
+            "tachyon" => select_entware_tachyon_asset_for_edition(assets, arch_kws, edition),
+            "sing_box" => select_entware_core_asset_for_edition(assets, arch_kws, edition),
+            _ => select_release_asset_for_edition(assets, arch_kws, edition),
+        }
+    } else {
+        select_openwrt_package_asset_for_edition(assets, arch_kws, prefer_ext, edition)
+    }
+}
+
+fn select_target_asset_for_component(
+    assets: &[Value],
+    canon: &str,
+    arch_kws: &[&str],
+    edition: &str,
+) -> Option<(String, String)> {
+    select_target_asset_with_env(
+        assets,
+        canon,
+        arch_kws,
+        preferred_openwrt_pkg_ext(),
+        edition,
+        crate::platform::is_entware(),
+    )
+}
+
+fn release_has_asset_for_target_with_env(
+    rel: &Value,
+    canon: &str,
+    arch_kws: &[&str],
+    prefer_ext: &str,
+    edition: &str,
+    is_entware: bool,
+) -> bool {
+    let Some(assets) = rel.get("assets").and_then(Value::as_array) else {
+        return true;
+    };
+    select_target_asset_with_env(assets, canon, arch_kws, prefer_ext, edition, is_entware).is_some()
+}
+
+fn release_has_asset_for_target(
+    rel: &Value,
+    canon: &str,
+    arch_kws: &[&str],
+    edition: &str,
+) -> bool {
+    release_has_asset_for_target_with_env(
+        rel,
+        canon,
+        arch_kws,
+        preferred_openwrt_pkg_ext(),
+        edition,
+        crate::platform::is_entware(),
+    )
+}
+
 pub fn pick_best_release(
     releases: &[Value],
     include_prerelease: bool,
     require_tachyon_v2: bool,
 ) -> Option<Value> {
+    pick_best_release_filtered(releases, include_prerelease, require_tachyon_v2, |_| true)
+}
+
+pub fn pick_best_ready_release(
+    releases: &[Value],
+    include_prerelease: bool,
+    require_tachyon_v2: bool,
+    canon: &str,
+    arch_kws: &[&str],
+    edition: &str,
+) -> Option<Value> {
+    pick_best_release_filtered(releases, include_prerelease, require_tachyon_v2, |rel| {
+        release_has_asset_for_target(rel, canon, arch_kws, edition)
+    })
+}
+
+fn pick_best_release_filtered<F>(
+    releases: &[Value],
+    include_prerelease: bool,
+    require_tachyon_v2: bool,
+    extra_pred: F,
+) -> Option<Value>
+where
+    F: Fn(&Value) -> bool,
+{
     let mut best: Option<(String, Value)> = None;
     for rel in releases {
-        if !release_matches_policy(rel, include_prerelease, require_tachyon_v2) {
+        if !release_matches_policy(rel, include_prerelease, require_tachyon_v2) || !extra_pred(rel)
+        {
             continue;
         }
         let tag = release_tag_str(rel);
@@ -2413,6 +2791,26 @@ async fn build_release_json_from_atom_entry(
     })
 }
 
+fn expand_tag_candidates(raw_tag: &str) -> Vec<String> {
+    let clean = raw_tag.trim();
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![clean.to_string()];
+    let bare = clean.trim_start_matches(['v', 'V']);
+    if clean == bare {
+        out.push(format!("v{bare}"));
+    } else if !bare.is_empty() {
+        out.push(bare.to_string());
+    }
+    out
+}
+
+fn normalize_release_tag(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("latest"))
+}
+
 async fn fetch_component_release_json(
     core: &Arc<CoreManager>,
     canon: &str,
@@ -2437,16 +2835,20 @@ async fn fetch_component_release_json(
     };
     let include_prerelease =
         resolve_component_include_prerelease(&channel, &cur_ver, store::TACHYON_VERSION);
-    let wanted_tag = tag.map(str::trim).filter(|s| !s.is_empty());
+    let target_edition = resolve_target_edition_for_component(core, canon).await;
+    let arch_kws = detect_arch_keywords();
+    let wanted_tag = normalize_release_tag(tag);
     let atom_url = format!("https://github.com/{repo}/releases.atom");
 
     if let Some(clean) = wanted_tag {
-        let url = format!("https://api.github.com/repos/{repo}/releases/tags/{clean}");
-        if let Ok(bytes) = fetch_github_no_cache(core, &url, 12, proxy, true).await
-            && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
-            && val.get("tag_name").is_some()
-        {
-            return Ok(val);
+        for cand in expand_tag_candidates(clean) {
+            let url = format!("https://api.github.com/repos/{repo}/releases/tags/{cand}");
+            if let Ok(bytes) = fetch_github_no_cache(core, &url, 12, proxy, true).await
+                && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+                && val.get("tag_name").is_some()
+            {
+                return Ok(val);
+            }
         }
 
         // Fallback without GitHub REST API rate limits: Atom feed + expanded_assets fragment.
@@ -2478,25 +2880,60 @@ async fn fetch_component_release_json(
         .await);
     }
 
-    let atom_best = match fetch_github_no_cache(core, &atom_url, 10, proxy, false).await {
-        Ok(atom_bytes) => {
-            let atom_xml = String::from_utf8_lossy(&atom_bytes);
-            let entries = parse_releases_atom(&atom_xml, repo);
-            pick_best_release(&entries, include_prerelease, is_tachyon_self)
-        }
-        Err(_) => None,
-    };
-
-    let mut rest_best: Option<Value> = None;
-    if !include_prerelease {
+    let (atom_best, mut rest_best) = if include_prerelease {
+        let list_url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
+        let (atom_res, list_res) = tokio::join!(
+            fetch_github_no_cache(core, &atom_url, 10, proxy, false),
+            fetch_github_no_cache(core, &list_url, 15, proxy, true),
+        );
+        let atom_best = match atom_res {
+            Ok(atom_bytes) => {
+                let atom_xml = String::from_utf8_lossy(&atom_bytes);
+                let entries = parse_releases_atom(&atom_xml, repo);
+                pick_best_release(&entries, true, is_tachyon_self)
+            }
+            Err(_) => None,
+        };
+        let rest_best = match list_res {
+            Ok(bytes) => serde_json::from_slice::<Vec<Value>>(&bytes)
+                .ok()
+                .and_then(|list| {
+                    pick_best_ready_release(
+                        &list,
+                        true,
+                        is_tachyon_self,
+                        canon,
+                        &arch_kws,
+                        &target_edition,
+                    )
+                }),
+            Err(_) => None,
+        };
+        (atom_best, rest_best)
+    } else {
         let latest_url = format!("https://api.github.com/repos/{repo}/releases/latest");
-        if let Ok(bytes) = fetch_github_no_cache(core, &latest_url, 10, proxy, true).await
+        let (atom_res, latest_res) = tokio::join!(
+            fetch_github_no_cache(core, &atom_url, 10, proxy, false),
+            fetch_github_no_cache(core, &latest_url, 10, proxy, true),
+        );
+        let atom_best = match atom_res {
+            Ok(atom_bytes) => {
+                let atom_xml = String::from_utf8_lossy(&atom_bytes);
+                let entries = parse_releases_atom(&atom_xml, repo);
+                pick_best_release(&entries, false, is_tachyon_self)
+            }
+            Err(_) => None,
+        };
+        let mut rest_best = None;
+        if let Ok(bytes) = latest_res
             && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
             && release_matches_policy(&val, false, is_tachyon_self)
+            && release_has_asset_for_target(&val, canon, &arch_kws, &target_edition)
         {
             rest_best = Some(val);
         }
-    }
+        (atom_best, rest_best)
+    };
 
     if let Some(atom_tag) = atom_best
         .as_ref()
@@ -2513,20 +2950,28 @@ async fn fetch_component_release_json(
             if let Ok(bytes) = fetch_github_no_cache(core, &tag_url, 10, proxy, true).await
                 && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
                 && release_matches_policy(&val, include_prerelease, is_tachyon_self)
+                && release_has_asset_for_target(&val, canon, &arch_kws, &target_edition)
             {
                 rest_best = Some(val);
             }
         }
     }
 
-    if rest_best.is_none() && atom_best.is_none() {
+    if rest_best.is_none() {
         for (per_page, timeout_secs) in [(15usize, 15u64), (30usize, 18u64)] {
             let list_url =
                 format!("https://api.github.com/repos/{repo}/releases?per_page={per_page}");
             if let Ok(bytes) =
                 fetch_github_no_cache(core, &list_url, timeout_secs, proxy, true).await
                 && let Ok(list) = serde_json::from_slice::<Vec<Value>>(&bytes)
-                && let Some(best) = pick_best_release(&list, include_prerelease, is_tachyon_self)
+                && let Some(best) = pick_best_ready_release(
+                    &list,
+                    include_prerelease,
+                    is_tachyon_self,
+                    canon,
+                    &arch_kws,
+                    &target_edition,
+                )
             {
                 rest_best = Some(best);
                 break;
@@ -2563,6 +3008,18 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
     invalidate_releases_cache_for_component(canon);
     let disp = component_display_name(canon);
     let current = current_component_version(core, canon).await;
+    let channel_norm = {
+        let ch = &core
+            .state
+            .data
+            .read()
+            .await
+            .settings
+            .component_update_channel;
+        normalize_update_channel(ch)
+    };
+    let include_prerelease =
+        resolve_component_include_prerelease(channel_norm, &current, store::TACHYON_VERSION);
     let target_edition = resolve_target_edition_for_component(core, canon).await;
     let installed_edition = resolve_installed_edition_for_component(core, canon).await;
     let repo = component_repo(canon);
@@ -2584,6 +3041,10 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 .unwrap_or("")
                 .trim();
             let latest = tag.trim_start_matches(['v', 'V']).to_string();
+            let is_latest_prerelease = rel
+                .get("prerelease")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| split_version_parts(&latest).1.is_some());
             let release_url = rel
                 .get("html_url")
                 .and_then(Value::as_str)
@@ -2604,12 +3065,18 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 &target_edition,
             )
             .await;
+            let arch_kws = detect_arch_keywords();
+            let has_ready_assets =
+                release_has_asset_for_target(&rel, canon, &arch_kws, &target_edition);
             let mut status = classify_version_status(&current, &latest);
             if status == "latest"
                 && (target_edition != installed_edition
                     || same_release_build_differs(&local_sha, &remote_sha, &local_fp, &remote_fp))
             {
                 status = "outdated_same_release";
+            }
+            if !has_ready_assets {
+                status = "latest";
             }
             let msg =
                 format_check_update_msg(disp, status, &current, &latest, &local_sha, &remote_sha);
@@ -2626,9 +3093,13 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 "action": "check_update",
                 "edition": installed_edition,
                 "target_edition": target_edition,
+                "update_channel": channel_norm,
+                "include_prerelease": include_prerelease,
+                "prerelease": is_latest_prerelease,
                 "message": msg,
                 "current_version": current,
                 "latest_version": latest,
+                "latest_tag": tag,
                 "release_url": release_url,
                 "release_notes": release_notes,
                 "changed": is_update_available_status(status),
@@ -2637,7 +3108,9 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 "updated_at": now,
             });
             attach_build_metadata(&mut payload, &local_sha, &remote_sha, &local_fp, &remote_fp);
-            write_component_check_cache(canon, &payload);
+            if has_ready_assets {
+                write_component_check_cache(canon, &payload);
+            }
             payload
         }
         Err(e) => {
@@ -2965,25 +3438,39 @@ pub fn collect_staged_entware_sync_pairs(
                 .trim_start_matches("./")
                 .strip_prefix("opt/")
                 .unwrap_or(rel_slash.trim_start_matches("./"));
-            let dst = if let Some(sub) = trimmed.strip_prefix("share/tachyon/www/") {
+            let mut dsts: Vec<PathBuf> = Vec::new();
+            if let Some(sub) = trimmed.strip_prefix("share/tachyon/www/") {
                 let mut out = paths.share_dir.join("www");
                 for seg in sub.split('/').filter(|s| !s.is_empty()) {
                     out.push(seg);
                 }
-                Some(out)
+                dsts.push(out);
+            } else if let Some(sub) = trimmed.strip_prefix("share/tachyon/hooks/") {
+                let mut share_out = paths.share_dir.join("hooks");
+                for seg in sub.split('/').filter(|s| !s.is_empty()) {
+                    share_out.push(seg);
+                }
+                dsts.push(share_out);
+                if let Some(ndm_sub) = sub.strip_prefix("ndm/")
+                    && paths.ndm_dir.is_dir()
+                {
+                    let mut ndm_out = paths.ndm_dir.clone();
+                    for seg in ndm_sub.split('/').filter(|s| !s.is_empty()) {
+                        ndm_out.push(seg);
+                    }
+                    dsts.push(ndm_out);
+                }
             } else if trimmed == "etc/init.d/S99tachyon" {
-                Some(paths.init_script.clone())
+                dsts.push(paths.init_script.clone());
             } else if let Some(sub) = trimmed.strip_prefix("etc/ndm/") {
                 let mut out = paths.ndm_dir.clone();
                 for seg in sub.split('/').filter(|s| !s.is_empty()) {
                     out.push(seg);
                 }
-                Some(out)
-            } else {
-                None
-            };
-            if let Some(target) = dst {
-                pairs.push((p, target));
+                dsts.push(out);
+            }
+            for target in dsts {
+                pairs.push((p.clone(), target));
             }
         }
     }
@@ -3003,17 +3490,80 @@ fn set_unix_mode(path: &Path, mode: u32) {
     }
 }
 
+fn snapshot_existing_ndm_templates(
+    share_dir: &Path,
+) -> std::collections::BTreeMap<PathBuf, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let base = share_dir.join("hooks/ndm");
+    if !base.is_dir() {
+        return out;
+    }
+    let mut stack = vec![base.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.is_file()
+                && let Ok(rel) = p.strip_prefix(&base)
+                && let Ok(text) = std::fs::read_to_string(&p)
+            {
+                out.insert(rel.to_path_buf(), text);
+            }
+        }
+    }
+    out
+}
+
 pub fn sync_staged_entware_assets(
     stage_dir: &Path,
     paths: &crate::platform::PlatformPaths,
 ) -> usize {
     let mut updated = 0usize;
+    let prev_ndm_templates = snapshot_existing_ndm_templates(&paths.share_dir);
     for (src, dst) in collect_staged_entware_sync_pairs(stage_dir, paths) {
         let dst_slash = dst.to_string_lossy().replace('\\', "/");
         let is_exec = dst == paths.init_script
             || dst_slash.ends_with(".sh")
             || dst_slash.contains("/etc/ndm/");
-        if let Ok(bytes) = std::fs::read(&src) {
+        if let Ok(mut bytes) = std::fs::read(&src) {
+            if dst.starts_with(&paths.ndm_dir)
+                && let Ok(text) = std::str::from_utf8(&bytes)
+            {
+                let rendered =
+                    crate::net_stack_iptables::render_ndm_hook_for_root(text, &paths.root);
+                if dst.symlink_metadata().is_ok() {
+                    let Ok(existing) = std::fs::read_to_string(&dst) else {
+                        continue;
+                    };
+                    if existing == rendered {
+                        set_unix_mode(&dst, 0o755);
+                        continue;
+                    }
+                    let rel_ndm = dst.strip_prefix(&paths.ndm_dir).ok();
+                    let prev_tpl =
+                        rel_ndm.and_then(|r| prev_ndm_templates.get(r).map(String::as_str));
+                    let rel_key = rel_ndm
+                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default();
+                    if !crate::net_stack_iptables::is_unmodified_shipped_ndm_hook(
+                        &existing,
+                        &paths.root,
+                        &rel_key,
+                        prev_tpl,
+                    ) {
+                        eprintln!(
+                            "[tachyon] preserving user-modified NDM hook during update: {}",
+                            dst.display()
+                        );
+                        continue;
+                    }
+                }
+                bytes = rendered.into_bytes();
+            }
             let changed =
                 crate::platform::write_file_if_changed_durable(&dst, &bytes).unwrap_or(false);
             if is_exec {
@@ -3029,10 +3579,46 @@ pub fn sync_staged_entware_assets(
     updated
 }
 
+fn prepare_binary_durable<'a>(
+    source: &Path,
+    target: &'a Path,
+) -> std::io::Result<Option<crate::platform::PendingWrite<'a>>> {
+    use std::io::Write;
+    let bytes = std::fs::read(source)?;
+    if crate::platform::file_bytes_equal(target, &bytes) {
+        set_unix_mode(target, 0o755);
+        return Ok(None);
+    }
+    crate::platform::prepare_durable_write(target, |file| {
+        file.write_all(&bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    })
+    .map(Some)
+}
+
 fn install_binary_durable(extracted_bin: &Path, target_bin: &Path) -> std::io::Result<()> {
-    let bytes = std::fs::read(extracted_bin)?;
-    let _ = crate::platform::write_file_if_changed_durable(target_bin, &bytes)?;
-    set_unix_mode(target_bin, 0o755);
+    prepare_binary_durable(extracted_bin, target_bin)?.map_or(Ok(()), |write| write.commit())
+}
+
+fn restore_core_binary(data_dir: &Path, target: &Path, ram: Option<&Path>) -> anyhow::Result<()> {
+    if let Some(copy) = ram {
+        // The flash backup can be from an earlier release.
+        if let Err(err) = atomic_swap_binary(copy, target) {
+            if !is_enospc(&err) || !copy.is_file() {
+                return Err(err.into());
+            }
+            // A small overlay may only fit one binary. Keep the RAM copy until recovery succeeds.
+            std::fs::remove_file(target)?;
+            atomic_swap_binary(copy, target)?;
+        }
+    } else {
+        snapshots::rollback_binary(data_dir, "tachyon-core", target)?;
+    }
     Ok(())
 }
 
@@ -3050,6 +3636,37 @@ pub fn resolve_tachyon_self_bin_path() -> PathBuf {
     std::env::current_exe().unwrap_or(default_bin)
 }
 
+fn format_exit_status_failure(status: std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("Код выхода {code}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(sig) = status.signal() {
+            let hint = match sig {
+                4 => "SIGILL — несовместимые инструкции CPU (например VFP/NEON)",
+                6 => "SIGABRT",
+                9 => "SIGKILL — процесс завершён системой (возможна нехватка RAM/tmpfs)",
+                11 => "SIGSEGV",
+                15 => "SIGTERM",
+                _ => "сигнал ОС",
+            };
+            return format!("Прервано сигналом {sig} ({hint})");
+        }
+    }
+    "Код выхода None".to_string()
+}
+
+fn is_sigill_error_msg(err: &str) -> bool {
+    err.contains("SIGILL") || err.contains("сигналом 4")
+}
+
+fn is_armv7_asset_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("armv7")
+}
+
 async fn run_command_checked(bin: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new(bin)
         .args(args)
@@ -3064,7 +3681,7 @@ async fn run_command_checked(bin: &Path, args: &[&str]) -> Result<String, String
         } else if !stdout.is_empty() {
             stdout
         } else {
-            format!("Код выхода {:?}", out.status.code())
+            format_exit_status_failure(out.status)
         });
     }
     Ok(if !stdout.is_empty() { stdout } else { stderr })
@@ -3109,6 +3726,49 @@ fn component_error_payload(
         "exit_code": 1,
         "updated_at": store::unix_now_secs(),
     })
+}
+
+fn is_enospc(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::StorageFull || err.raw_os_error() == Some(28)
+}
+
+fn core_install_error(context: &str, err: &std::io::Error, target: &Path, source: &Path) -> String {
+    if !is_enospc(err) {
+        return format!("{context}: {err}");
+    }
+    *CORE_SPACE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    let mut msg = format!(
+        "{context}: недостаточно места для {} ({err}).",
+        target.display()
+    );
+    if let Some(free) = query_available_space_bytes(target) {
+        msg.push_str(&format!(" Свободно {:.1} МиБ.", free as f64 / 1048576.0));
+    }
+    if let Ok(meta) = source.metadata() {
+        msg.push_str(&format!(
+            " Размер файла {:.1} МиБ.",
+            meta.len() as f64 / 1048576.0
+        ));
+    }
+    format!(
+        "{msg} Автоустановка отложена на {} ч. Повторить вручную можно сразу.",
+        CORE_SPACE_BACKOFF.as_secs() / 3600
+    )
+}
+
+pub(crate) fn should_write_flash_backup(
+    avail_bytes: Option<u64>,
+    cur_size: u64,
+    new_size: u64,
+    existing_backup_size: u64,
+) -> bool {
+    let Some(avail) = avail_bytes else {
+        return true;
+    };
+    avail.saturating_add(existing_backup_size)
+        >= cur_size
+            .saturating_add(new_size)
+            .saturating_add(2 * 1024 * 1024)
 }
 
 fn atomic_swap_binary(extracted_bin: &Path, target_bin: &Path) -> std::io::Result<()> {
@@ -3181,6 +3841,34 @@ pub(crate) fn evaluate_install_precheck(
     }
 }
 
+pub(crate) fn resolve_effective_release_tag(
+    action: &str,
+    tag_opt: Option<&str>,
+    current_version: &str,
+) -> Option<String> {
+    if let Some(tag) = normalize_release_tag(tag_opt) {
+        return Some(tag.to_string());
+    }
+    if action != "reinstall" {
+        return None;
+    }
+    let clean = current_version
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches(['v', 'V']);
+    if clean.is_empty()
+        || clean == "0.0.0"
+        || clean.eq_ignore_ascii_case("unknown")
+        || clean.eq_ignore_ascii_case("not")
+        || current_version.trim().eq_ignore_ascii_case("not installed")
+    {
+        return None;
+    }
+    Some(format!("v{clean}"))
+}
+
 async fn stage_release_binary(
     core: &Arc<CoreManager>,
     job_id: &str,
@@ -3197,13 +3885,14 @@ async fn stage_release_binary(
     } = *spec;
     let now = store::unix_now_secs();
     let current = current_component_version(core, canon).await;
+    let effective_tag = resolve_effective_release_tag(action, tag_opt, &current);
     let target_edition = resolve_target_edition_for_component(core, canon).await;
     let installed_edition = resolve_installed_edition_for_component(core, canon).await;
     let proxy = resolve_component_proxy(core).await;
     let (backup_enabled, mirror) = {
         let d = core.state.data.read().await;
         (
-            d.settings.component_backup_enabled,
+            d.settings.component_backup_enabled || d.settings.safe_update_enabled,
             d.settings.github_mirror.clone(),
         )
     };
@@ -3213,20 +3902,26 @@ async fn stage_release_binary(
         Some("checking"),
         &format!(
             "[INFO] Получение метаданных релиза {disp} ({}, edition={target_edition})...",
-            tag_opt.unwrap_or("latest")
+            effective_tag.as_deref().unwrap_or("latest")
         ),
     );
-    let rel = fetch_component_release_json(core, canon, repo, tag_opt, proxy.as_deref())
-        .await
-        .map_err(|e| {
-            component_error_payload(
-                canon,
-                action,
-                job_id,
-                &current,
-                format!("Не удалось получить релиз {disp}: {e}"),
-            )
-        })?;
+    let rel = fetch_component_release_json(
+        core,
+        canon,
+        repo,
+        effective_tag.as_deref(),
+        proxy.as_deref(),
+    )
+    .await
+    .map_err(|e| {
+        component_error_payload(
+            canon,
+            action,
+            job_id,
+            &current,
+            format!("Не удалось получить релиз {disp}: {e}"),
+        )
+    })?;
 
     let tag = rel
         .get("tag_name")
@@ -3285,6 +3980,7 @@ async fn stage_release_binary(
                 "message": msg,
                 "current_version": current,
                 "latest_version": target_ver,
+                "latest_tag": tag,
                 "release_url": release_url,
                 "release_notes": release_notes,
                 "changed": false,
@@ -3332,22 +4028,7 @@ async fn stage_release_binary(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let arch_kws = detect_arch_keywords();
-    let selected = if crate::platform::is_entware() {
-        match canon {
-            "tachyon" => {
-                select_entware_tachyon_asset_for_edition(assets, &arch_kws, &target_edition)
-            }
-            "sing_box" => select_entware_core_asset_for_edition(assets, &arch_kws, &target_edition),
-            _ => select_release_asset_for_edition(assets, &arch_kws, &target_edition),
-        }
-    } else {
-        select_openwrt_package_asset_for_edition(
-            assets,
-            &arch_kws,
-            preferred_openwrt_pkg_ext(),
-            &target_edition,
-        )
-    };
+    let selected = select_target_asset_for_component(assets, canon, &arch_kws, &target_edition);
     let Some((asset_name, asset_url)) = selected else {
         return Err(component_error_payload(
             canon,
@@ -3358,34 +4039,7 @@ async fn stage_release_binary(
         ));
     };
 
-    append_job_log(
-        job_id,
-        Some("downloading"),
-        &format!("[INFO] Скачивание {asset_name}..."),
-    );
-    let archive_bytes =
-        fetch_url_with_mirror_and_proxy(core, &asset_url, &mirror, proxy.as_deref(), 90)
-            .await
-            .map_err(|e| {
-                component_error_payload(
-                    canon,
-                    action,
-                    job_id,
-                    &current,
-                    format!("Ошибка загрузки {asset_name}: {e}"),
-                )
-            })?;
-    if archive_bytes.is_empty() {
-        return Err(component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("Скачан пустой файл {asset_name}"),
-        ));
-    }
-
-    let sums_manifest: String = if let Some(sums_url) = find_sha256sums_url(assets) {
+    let sums_manifest: Option<String> = if let Some(sums_url) = find_sha256sums_url(assets) {
         append_job_log(
             job_id,
             Some("verifying"),
@@ -3403,27 +4057,9 @@ async fn stage_release_binary(
                         format!("Не удалось загрузить SHA256SUMS для проверки: {e}"),
                     )
                 })?;
-        String::from_utf8_lossy(&sums_bytes).into_owned()
-    } else if let Some(hex_digest) = assets.iter().find_map(|a| {
-        if a.get("name").and_then(Value::as_str) == Some(asset_name.as_str()) {
-            a.get("digest")
-                .and_then(Value::as_str)
-                .and_then(|d| d.strip_prefix("sha256:"))
-                .map(str::trim)
-                .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
-        } else {
-            None
-        }
-    }) {
-        format!("{hex_digest}  {asset_name}\n")
+        Some(String::from_utf8_lossy(&sums_bytes).into_owned())
     } else {
-        return Err(component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("В релизе {tag} отсутствует файл контрольных сумм SHA256SUMS"),
-        ));
+        None
     };
 
     let stage_dir = if cfg!(target_os = "linux") {
@@ -3433,114 +4069,195 @@ async fn stage_release_binary(
     } else {
         std::env::temp_dir().join(format!("tachyon-update-{job_id}"))
     };
-    let _ = std::fs::remove_dir_all(&stage_dir);
-    if let Err(e) = std::fs::create_dir_all(&stage_dir) {
-        return Err(component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("Не удалось создать каталог распаковки: {e}"),
-        ));
-    }
 
-    let archive_path = stage_dir.join(&asset_name);
-    if let Err(e) = std::fs::write(&archive_path, &archive_bytes) {
-        let _ = std::fs::remove_dir_all(&stage_dir);
-        return Err(component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("Не удалось записать архив во временный каталог: {e}"),
-        ));
-    }
+    let mut candidate_asset = (asset_name, asset_url);
+    let mut allow_armv6_fallback = is_armv7_asset_name(&candidate_asset.0);
 
-    append_job_log(
-        job_id,
-        Some("extracting"),
-        "[INFO] Распаковка и проверка бинарного файла...",
-    );
-    let lower_asset = asset_name.to_ascii_lowercase();
-    let is_archive = lower_asset.ends_with(".tar.gz")
-        || lower_asset.ends_with(".tgz")
-        || lower_asset.ends_with(".ipk")
-        || lower_asset.ends_with(".apk");
-    let extracted_bin = if is_archive {
-        if let Err(err) = extract_package_archive(&archive_path, &stage_dir).await {
-            let _ = std::fs::remove_dir_all(&stage_dir);
+    let (archive_path, extracted_bin, ver_output) = loop {
+        let (cur_asset_name, cur_asset_url) = candidate_asset.clone();
+        append_job_log(
+            job_id,
+            Some("downloading"),
+            &format!("[INFO] Скачивание {cur_asset_name}..."),
+        );
+        let archive_bytes =
+            fetch_url_with_mirror_and_proxy(core, &cur_asset_url, &mirror, proxy.as_deref(), 90)
+                .await
+                .map_err(|e| {
+                    component_error_payload(
+                        canon,
+                        action,
+                        job_id,
+                        &current,
+                        format!("Ошибка загрузки {cur_asset_name}: {e}"),
+                    )
+                })?;
+        if archive_bytes.is_empty() {
             return Err(component_error_payload(
-                canon, action, job_id, &current, err,
+                canon,
+                action,
+                job_id,
+                &current,
+                format!("Скачан пустой файл {cur_asset_name}"),
             ));
         }
-        match find_extracted_binary(&stage_dir, expected_bin_name).await {
-            Some(p) => p,
-            None => {
-                let _ = std::fs::remove_dir_all(&stage_dir);
-                return Err(component_error_payload(
-                    canon,
-                    action,
-                    job_id,
-                    &current,
-                    format!("В архиве не найден бинарный файл {expected_bin_name}"),
-                ));
-            }
-        }
-    } else {
-        archive_path.clone()
-    };
 
-    {
-        let bin_name = extracted_bin
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&asset_name);
-        let mut candidates = vec![(asset_name.as_str(), sha256_hex_bytes(&archive_bytes))];
-        if bin_name != asset_name {
-            let Ok(bin_bytes) = std::fs::read(&extracted_bin) else {
-                let _ = std::fs::remove_dir_all(&stage_dir);
-                return Err(component_error_payload(
-                    canon,
-                    action,
-                    job_id,
-                    &current,
-                    "Не удалось прочитать распакованный бинарный файл для проверки SHA-256"
-                        .to_string(),
-                ));
-            };
-            candidates.push((bin_name, sha256_hex_bytes(&bin_bytes)));
-        }
-        match verify_sha256_for_candidates(&sums_manifest, &candidates) {
-            Ok(matched_hash) => append_job_log(
+        let effective_sums: String = if let Some(ref manifest) = sums_manifest {
+            manifest.clone()
+        } else if let Some(hex_digest) = assets.iter().find_map(|a| {
+            if a.get("name").and_then(Value::as_str) == Some(cur_asset_name.as_str()) {
+                a.get("digest")
+                    .and_then(Value::as_str)
+                    .and_then(|d| d.strip_prefix("sha256:"))
+                    .map(str::trim)
+                    .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+            } else {
+                None
+            }
+        }) {
+            format!("{hex_digest}  {cur_asset_name}\n")
+        } else {
+            return Err(component_error_payload(
+                canon,
+                action,
                 job_id,
-                Some("verifying"),
-                &format!("[OK] SHA-256 подтверждён: {matched_hash}"),
-            ),
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&stage_dir);
-                return Err(component_error_payload(
-                    canon, action, job_id, &current, err,
-                ));
-            }
-        }
-    }
+                &current,
+                format!("В релизе {tag} отсутствует файл контрольных сумм SHA256SUMS"),
+            ));
+        };
 
-    let _ = Command::new("chmod")
-        .arg("755")
-        .arg(&extracted_bin)
-        .output()
-        .await;
-    let ver_output = match run_command_checked(&extracted_bin, version_check_args).await {
-        Ok(s) => s,
-        Err(e) => {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        if let Err(e) = std::fs::create_dir_all(&stage_dir) {
+            return Err(component_error_payload(
+                canon,
+                action,
+                job_id,
+                &current,
+                format!("Не удалось создать каталог распаковки: {e}"),
+            ));
+        }
+
+        let cur_archive_path = stage_dir.join(&cur_asset_name);
+        if let Err(e) = std::fs::write(&cur_archive_path, &archive_bytes) {
             let _ = std::fs::remove_dir_all(&stage_dir);
             return Err(component_error_payload(
                 canon,
                 action,
                 job_id,
                 &current,
-                format!("Новый бинарный файл не прошёл проверку версии: {e}"),
+                format!("Не удалось записать архив во временный каталог: {e}"),
             ));
+        }
+        let archive_sha = sha256_hex_bytes(&archive_bytes);
+        drop(archive_bytes);
+
+        append_job_log(
+            job_id,
+            Some("extracting"),
+            "[INFO] Распаковка и проверка бинарного файла...",
+        );
+        let lower_asset = cur_asset_name.to_ascii_lowercase();
+        let is_archive = lower_asset.ends_with(".tar.gz")
+            || lower_asset.ends_with(".tgz")
+            || lower_asset.ends_with(".ipk")
+            || lower_asset.ends_with(".apk");
+        let cur_extracted_bin = if is_archive {
+            if let Err(err) = extract_package_archive(&cur_archive_path, &stage_dir).await {
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                return Err(component_error_payload(
+                    canon, action, job_id, &current, err,
+                ));
+            }
+            let found = find_extracted_binary(&stage_dir, expected_bin_name).await;
+            match found {
+                Some(p) => p,
+                None => {
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    return Err(component_error_payload(
+                        canon,
+                        action,
+                        job_id,
+                        &current,
+                        format!("В архиве не найден бинарный файл {expected_bin_name}"),
+                    ));
+                }
+            }
+        } else {
+            cur_archive_path.clone()
+        };
+
+        {
+            let bin_name = cur_extracted_bin
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&cur_asset_name);
+            let mut candidates = vec![(cur_asset_name.as_str(), archive_sha)];
+            if bin_name != cur_asset_name {
+                let Ok(bin_sha) = sha256_hex_file(&cur_extracted_bin) else {
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    return Err(component_error_payload(
+                        canon,
+                        action,
+                        job_id,
+                        &current,
+                        "Не удалось прочитать распакованный бинарный файл для проверки SHA-256"
+                            .to_string(),
+                    ));
+                };
+                candidates.push((bin_name, bin_sha));
+            }
+            match verify_sha256_for_candidates(&effective_sums, &candidates) {
+                Ok(matched_hash) => append_job_log(
+                    job_id,
+                    Some("verifying"),
+                    &format!("[OK] SHA-256 подтверждён: {matched_hash}"),
+                ),
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    return Err(component_error_payload(
+                        canon, action, job_id, &current, err,
+                    ));
+                }
+            }
+        }
+
+        let _ = Command::new("chmod")
+            .arg("755")
+            .arg(&cur_extracted_bin)
+            .output()
+            .await;
+        match run_command_checked(&cur_extracted_bin, version_check_args).await {
+            Ok(s) => break (cur_archive_path, cur_extracted_bin, s),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                if allow_armv6_fallback && is_sigill_error_msg(&e) {
+                    allow_armv6_fallback = false;
+                    if let Some((fb_name, fb_url)) = select_target_asset_for_component(
+                        assets,
+                        canon,
+                        &["armv6", "armel", "arm"],
+                        &target_edition,
+                    ) && fb_name != cur_asset_name
+                    {
+                        append_job_log(
+                            job_id,
+                            Some("verifying"),
+                            &format!(
+                                "[WARN] Сборка {cur_asset_name} не запустилась на этом CPU ({e}); пробую soft-float сборку {fb_name}..."
+                            ),
+                        );
+                        candidate_asset = (fb_name, fb_url);
+                        continue;
+                    }
+                }
+                return Err(component_error_payload(
+                    canon,
+                    action,
+                    job_id,
+                    &current,
+                    format!("Новый бинарный файл не прошёл проверку версии: {e}"),
+                ));
+            }
         }
     };
     append_job_log(
@@ -3576,11 +4293,11 @@ async fn install_core_binary_release(
 ) -> Value {
     let canon = "sing_box";
     let disp = "Tachyon Core";
-    let (core_bin_cfg, core_cfg_str) = {
+    let (core_bin_cfg, core_config_path) = {
         let d = core.state.data.read().await;
         (
             d.settings.core_bin_path.clone(),
-            d.settings.core_config_path.clone(),
+            CoreManager::effective_core_config_path_for(&core.state, &d.settings),
         )
     };
     let p_layout = crate::platform::paths();
@@ -3589,11 +4306,23 @@ async fn install_core_binary_release(
     } else {
         p_layout.bin_dir.join("tachyon-core")
     };
-    let core_config_path = if !core_cfg_str.trim().is_empty() {
-        PathBuf::from(core_cfg_str.trim())
-    } else {
-        p_layout.core_config_dir.join("config.json")
-    };
+
+    if matches!(
+        action,
+        "install"
+            | "reinstall"
+            | "install_version"
+            | "install_tachyon_core"
+            | "install_stable"
+            | "install_extended"
+            | "install_extended_compressed"
+            | "install_tiny"
+            | "install_lx"
+    ) && let Some(err_payload) =
+        check_safe_update_gate(core, job_id, canon, action, &core_bin_path).await
+    {
+        return err_payload;
+    }
 
     let staged = match stage_release_binary(
         core,
@@ -3640,19 +4369,87 @@ async fn install_core_binary_release(
     }
 
     let data_dir = snapshots::data_dir_for_state(&core.state);
-    if staged.backup_enabled && core_bin_path.is_file() {
+    let freed_tmp = snapshots::cleanup_stale_backup_temps(&data_dir, "tachyon-core");
+    if freed_tmp > 0 {
         append_job_log(
             job_id,
             Some("backup"),
-            &format!("[INFO] Создание резервной копии текущей версии ({current})..."),
+            &format!(
+                "[INFO] Очищены незавершённые временные файлы резервной копии ({:.1} МБ)",
+                freed_tmp as f64 / (1024.0 * 1024.0)
+            ),
         );
-        let dd = data_dir.clone();
-        let src = core_bin_path.clone();
-        let cv = current.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            snapshots::backup_binary(&dd, "tachyon-core", &src, &cv)
-        })
-        .await;
+    }
+    let ram_rollback = stage_dir.join("rollback-tachyon-core");
+    let mut ram_backup_ready = false;
+    if staged.backup_enabled && core_bin_path.is_file() {
+        let new_size = std::fs::metadata(&extracted_bin)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let cur_size = std::fs::metadata(&core_bin_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let existing_backup_size =
+            std::fs::metadata(snapshots::backups_dir(&data_dir).join("tachyon-core/binary"))
+                .map(|m| m.len())
+                .unwrap_or(0);
+        let avail_flash = query_available_space_bytes(&core_bin_path);
+        let use_ram = if should_write_flash_backup(
+            avail_flash,
+            cur_size,
+            new_size,
+            existing_backup_size,
+        ) {
+            append_job_log(
+                job_id,
+                Some("backup"),
+                &format!("[INFO] Создание резервной копии текущей версии ({current})..."),
+            );
+            let dd = data_dir.clone();
+            let src = core_bin_path.clone();
+            let cv = current.clone();
+            let backup_res = tokio::task::spawn_blocking(move || {
+                snapshots::backup_binary(&dd, "tachyon-core", &src, &cv)
+            })
+            .await;
+            let backup_err = match backup_res {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(err_str) = backup_err {
+                append_job_log(
+                    job_id,
+                    Some("backup"),
+                    &format!(
+                        "[WARN] Не удалось сохранить резервную копию во флеш ({err_str}) — использую временную копию в RAM для отката"
+                    ),
+                );
+                true
+            } else {
+                false
+            }
+        } else {
+            true
+        };
+        if use_ram {
+            if let Err(e) = std::fs::copy(&core_bin_path, &ram_rollback) {
+                let msg = core_install_error(
+                    "Ошибка копирования ядра в RAM",
+                    &e,
+                    &ram_rollback,
+                    &core_bin_path,
+                );
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                return component_error_payload(canon, action, job_id, &current, msg);
+            }
+            ram_backup_ready = true;
+            append_job_log(
+                job_id,
+                Some("backup"),
+                "[INFO] Резервная копия для отката сохранена в RAM (/tmp)",
+            );
+        }
     }
 
     append_job_log(
@@ -3663,29 +4460,130 @@ async fn install_core_binary_release(
             core_bin_path.display()
         ),
     );
-    let _ = core.stop().await;
-    let install_res = if crate::platform::is_entware() {
-        install_binary_durable(&extracted_bin, &core_bin_path)
+    // On compressed UBIFS only writing and syncing the actual file proves it fits.
+    let entware = crate::platform::is_entware();
+    let pending = if entware {
+        match prepare_binary_durable(&extracted_bin, &core_bin_path) {
+            Ok(write) => write,
+            Err(e) => {
+                let msg = core_install_error(
+                    "Ошибка подготовки ядра",
+                    &e,
+                    &core_bin_path,
+                    &extracted_bin,
+                );
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                return component_error_payload(canon, action, job_id, &current, msg);
+            }
+        }
     } else {
-        atomic_swap_binary(&extracted_bin, &core_bin_path)
+        None
+    };
+    let _ = core.stop().await;
+    if core_config_path.is_file() {
+        let cfg_for_ct = core_config_path.clone();
+        let flushed =
+            tokio::task::spawn_blocking(move || flush_stale_wg_udp_conntrack(&cfg_for_ct))
+                .await
+                .unwrap_or(0);
+        if flushed > 0 {
+            append_job_log(
+                job_id,
+                Some("installing"),
+                &format!(
+                    "[INFO] Очищены устаревшие UDP conntrack-записи для WireGuard/AWG ({flushed})"
+                ),
+            );
+        }
+    }
+    let install_res = if entware {
+        pending.map_or(Ok(()), |write| write.commit())
+    } else {
+        match atomic_swap_binary(&extracted_bin, &core_bin_path) {
+            Ok(()) => Ok(()),
+            Err(e) if is_enospc(&e) => {
+                append_job_log(
+                    job_id,
+                    Some("installing"),
+                    "[WARN] Недостаточно места для атомарной копии рядом со старым файлом — выполняю замену на месте (с откатом из RAM)...",
+                );
+                let rollback = if ram_backup_ready || !core_bin_path.is_file() {
+                    Ok(ram_backup_ready)
+                } else {
+                    std::fs::copy(&core_bin_path, &ram_rollback).map(|_| true)
+                };
+                match rollback {
+                    Ok(true) => {
+                        ram_backup_ready = true;
+                        let _ = std::fs::remove_file(&core_bin_path);
+                        match atomic_swap_binary(&extracted_bin, &core_bin_path) {
+                            Ok(()) => Ok(()),
+                            Err(e2) if is_enospc(&e2) => {
+                                let freed =
+                                    snapshots::remove_binary_backup(&data_dir, "tachyon-core");
+                                if freed > 0 {
+                                    append_job_log(
+                                        job_id,
+                                        Some("installing"),
+                                        &format!(
+                                            "[WARN] Удалена старая дисковая резервная копия ядра ({:.1} МБ) для освобождения места во флеш-памяти",
+                                            freed as f64 / (1024.0 * 1024.0)
+                                        ),
+                                    );
+                                }
+                                match atomic_swap_binary(&extracted_bin, &core_bin_path) {
+                                    Ok(()) => Ok(()),
+                                    Err(e3) => {
+                                        if ram_rollback.is_file() {
+                                            let _ =
+                                                atomic_swap_binary(&ram_rollback, &core_bin_path);
+                                        }
+                                        Err(e3)
+                                    }
+                                }
+                            }
+                            Err(e2) => {
+                                if ram_rollback.is_file() {
+                                    let _ = atomic_swap_binary(&ram_rollback, &core_bin_path);
+                                }
+                                Err(e2)
+                            }
+                        }
+                    }
+                    Ok(false) => atomic_swap_binary(&extracted_bin, &core_bin_path),
+                    Err(ram_err) => {
+                        append_job_log(
+                            job_id,
+                            Some("installing"),
+                            &format!(
+                                "[WARN] Не удалось создать копию отката в RAM ({ram_err}) — исходный бинарный файл сохранён"
+                            ),
+                        );
+                        Err(e)
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        }
     };
 
     if let Err(e) = install_res {
+        let msg = core_install_error(
+            "Ошибка замены бинарного файла ядра",
+            &e,
+            &core_bin_path,
+            &extracted_bin,
+        );
         let _ = std::fs::remove_dir_all(&stage_dir);
         let _ = core.start().await;
-        return component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("Ошибка замены бинарного файла ядра: {e}"),
-        );
+        return component_error_payload(canon, action, job_id, &current, msg);
     }
 
     if !crate::platform::is_entware() && core_bin_path == Path::new("/usr/bin/tachyon-core") {
         sync_apk_pkg_db(job_id, &archive_path, true).await;
     }
-    let _ = std::fs::remove_dir_all(&stage_dir);
+    let _ = std::fs::remove_file(&archive_path);
+    let _ = std::fs::remove_file(&extracted_bin);
 
     let core_ver_path = store::runtime_state_dir().join("tachyon-core-version");
     let _ = crypto_gen::write_file_if_changed(&core_ver_path, format!("{target_ver}\n").as_bytes());
@@ -3715,13 +4613,33 @@ async fn install_core_binary_release(
         );
         let dd = data_dir.clone();
         let dst = core_bin_path.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            snapshots::rollback_binary(&dd, "tachyon-core", &dst)
-        })
-        .await;
+        let ram = ram_backup_ready.then(|| ram_rollback.clone());
+        let rollback =
+            tokio::task::spawn_blocking(move || restore_core_binary(&dd, &dst, ram.as_deref()))
+                .await
+                .unwrap_or_else(|err| Err(err.into()));
+        if let Err(err) = rollback {
+            let mut msg = format!("Новое ядро не запустилось ({e}). Ошибка отката: {err}");
+            if ram_backup_ready {
+                msg.push_str(&format!(" Копия сохранена: {}", ram_rollback.display()));
+            } else {
+                let _ = std::fs::remove_dir_all(&stage_dir);
+            }
+            return component_error_payload(canon, action, job_id, &current, msg);
+        }
+        let _ = std::fs::remove_dir_all(&stage_dir);
         let _ =
             crypto_gen::write_file_if_changed(&core_ver_path, format!("{current}\n").as_bytes());
-        let _ = core.start().await;
+        if let Err(restart) = core.start().await {
+            return component_error_payload(
+                canon,
+                action,
+                job_id,
+                &current,
+                format!("После отката на {current} ядро не запустилось: {restart}"),
+            );
+        }
+
         core.refresh_core_version().await;
         return component_error_payload(
             canon,
@@ -3731,7 +4649,9 @@ async fn install_core_binary_release(
             format!("Новое ядро не запустилось ({e}); выполнен откат на {current}"),
         );
     }
+    let _ = std::fs::remove_dir_all(&stage_dir);
 
+    *CORE_SPACE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     write_installed_build_entry(
         &data_dir,
         canon,
@@ -3739,6 +4659,24 @@ async fn install_core_binary_release(
         &staged.remote_sha,
         &staged.remote_fingerprint,
     );
+    if core_config_path.is_file() {
+        let wg_tags = std::fs::read_to_string(&core_config_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .map(|cfg| collect_wg_endpoints_from_config_json(&cfg).0)
+            .unwrap_or_default();
+        if !wg_tags.is_empty() {
+            append_job_log(
+                job_id,
+                Some("restarting"),
+                &format!(
+                    "[INFO] Переинициализация WireGuard/AWG источников ({})...",
+                    wg_tags.len()
+                ),
+            );
+            rebind_wg_endpoints_after_core_upgrade(core, &wg_tags).await;
+        }
+    }
     let final_ver = core.refresh_core_version().await;
     let detected_ed = core.detect_core_edition().await;
     let display_ver = if final_ver.is_empty() {
@@ -3788,6 +4726,20 @@ async fn install_core_binary_release(
     );
     write_component_check_cache(canon, &ok);
     invalidate_releases_cache_for_component(canon);
+    if let Some(pending) = maybe_arm_safe_update_after_install(
+        core,
+        job_id,
+        canon,
+        &display_ver,
+        &current,
+        &core_bin_path,
+    )
+    .await
+    {
+        ok["safe_update_pending"] = json!(true);
+        ok["safe_update_deadline_at"] = json!(pending.deadline_at);
+        ok["safe_update_confirm_mins"] = json!(pending.confirm_mins);
+    }
     ok
 }
 
@@ -3823,16 +4775,7 @@ async fn sync_apk_pkg_db(job_id: &str, archive_path: &Path, is_core: bool) {
             if is_core {
                 let _ = std::fs::remove_file("/etc/tachyon-core/config.json.apk-new");
                 let _ = std::fs::remove_file("/etc/config/tachyon-core.apk-new");
-                if let Ok(entries) = std::fs::read_dir("/etc/rc.d") {
-                    for entry in entries.flatten() {
-                        let name = entry.file_name();
-                        let s = name.to_string_lossy();
-                        if (s.starts_with('S') || s.starts_with('K')) && s.contains("tachyon-core")
-                        {
-                            let _ = std::fs::remove_file(entry.path());
-                        }
-                    }
-                }
+                crate::core_mgr::CoreManager::stop_and_disable_stock_core_service().await;
             }
             append_job_log(
                 job_id,
@@ -3865,30 +4808,221 @@ async fn sync_apk_pkg_db(job_id: &str, archive_path: &Path, is_core: bool) {
     }
 }
 
-fn schedule_tachyon_service_restart() {
-    let init = crate::platform::paths().init_script.clone();
-    if !init.exists() {
-        return;
+#[cfg_attr(not(unix), allow(dead_code))]
+fn build_tachyon_service_restart_script() -> &'static str {
+    concat!(
+        "export PATH=\"/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}\"; ",
+        "INIT=\"$1\"; ",
+        "OLD_PID=\"$2\"; ",
+        "PID_FILE=\"$3\"; ",
+        "IS_OPENWRT=\"$4\"; ",
+        "SELF_BIN=\"$5\"; ",
+        "trap '' HUP TERM INT; ",
+        "[ -w /sys/fs/cgroup/cgroup.procs ] && { printf '0\\n' > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; printf '%s\\n' \"$$\" > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; }; ",
+        "old_alive() { [ -n \"$OLD_PID\" ] && kill -0 \"$OLD_PID\" 2>/dev/null; }; ",
+        "daemon_ready() { ",
+        "  [ -n \"$PID_FILE\" ] && [ -r \"$PID_FILE\" ] || return 1; ",
+        "  _dp=\"$(head -n 1 \"$PID_FILE\" 2>/dev/null | tr -d ' \\t\\r\\n')\"; ",
+        "  case \"$_dp\" in ",
+        "    ''|*[!0-9]*|0) return 1 ;; ",
+        "  esac; ",
+        "  [ \"$_dp\" != \"$OLD_PID\" ] || return 1; ",
+        "  kill -0 \"$_dp\" 2>/dev/null || return 1; ",
+        "  if [ -r \"/proc/$_dp/comm\" ] && [ \"$(cat \"/proc/$_dp/comm\" 2>/dev/null)\" != \"tachyon\" ]; then ",
+        "    return 1; ",
+        "  fi; ",
+        "  if command -v readlink >/dev/null 2>&1; then ",
+        "    case \"$(readlink \"/proc/$_dp/exe\" 2>/dev/null)\" in *' (deleted)') return 1 ;; esac; ",
+        "  fi; ",
+        "  return 0; ",
+        "}; ",
+        "sleep 3; ",
+        "if [ -n \"$INIT\" ] && [ -f \"$INIT\" ]; then ",
+        "  if [ -x \"$INIT\" ]; then \"$INIT\" stop >/dev/null 2>&1 || sh \"$INIT\" stop >/dev/null 2>&1 || true; ",
+        "  else sh \"$INIT\" stop >/dev/null 2>&1 || true; fi; ",
+        "fi; ",
+        "_i=0; ",
+        "while [ \"$_i\" -lt 10 ]; do ",
+        "  old_alive || break; ",
+        "  sleep 1; ",
+        "  _i=$((_i + 1)); ",
+        "done; ",
+        "if old_alive; then ",
+        "  kill -TERM \"$OLD_PID\" 2>/dev/null || true; ",
+        "  sleep 2; ",
+        "  old_alive && kill -KILL \"$OLD_PID\" 2>/dev/null || true; ",
+        "  sleep 1; ",
+        "fi; ",
+        "if [ -n \"$PID_FILE\" ] && [ -r \"$PID_FILE\" ]; then ",
+        "  _old_pf=\"$(head -n 1 \"$PID_FILE\" 2>/dev/null | tr -d ' \\t\\r\\n')\"; ",
+        "  [ \"$_old_pf\" = \"$OLD_PID\" ] && rm -f \"$PID_FILE\" 2>/dev/null || true; ",
+        "fi; ",
+        "if [ \"$IS_OPENWRT\" = \"1\" ]; then sleep 1; fi; ",
+        "_attempt=0; ",
+        "while [ \"$_attempt\" -lt 3 ]; do ",
+        "  if [ -n \"$INIT\" ] && [ -f \"$INIT\" ]; then ",
+        "    if [ -x \"$INIT\" ]; then \"$INIT\" start >/dev/null 2>&1 || sh \"$INIT\" start >/dev/null 2>&1 || true; ",
+        "    else sh \"$INIT\" start >/dev/null 2>&1 || true; fi; ",
+        "  elif [ -n \"$SELF_BIN\" ] && [ -x \"$SELF_BIN\" ]; then ",
+        "    if command -v setsid >/dev/null 2>&1; then setsid \"$SELF_BIN\" daemon >/dev/null 2>&1 </dev/null & ",
+        "    else \"$SELF_BIN\" daemon >/dev/null 2>&1 </dev/null & fi; ",
+        "  fi; ",
+        "  _w=0; ",
+        "  while [ \"$_w\" -lt 12 ]; do ",
+        "    if daemon_ready; then exit 0; fi; ",
+        "    sleep 1; ",
+        "    _w=$((_w + 1)); ",
+        "  done; ",
+        "  if [ \"$IS_OPENWRT\" = \"1\" ] && command -v ubus >/dev/null 2>&1; then ",
+        "    ubus call service delete '{\"name\":\"tachyon\"}' >/dev/null 2>&1 || true; ",
+        "    sleep 1; ",
+        "  elif [ -n \"$INIT\" ] && [ -f \"$INIT\" ]; then ",
+        "    if [ -x \"$INIT\" ]; then \"$INIT\" stop >/dev/null 2>&1 || sh \"$INIT\" stop >/dev/null 2>&1 || true; ",
+        "    else sh \"$INIT\" stop >/dev/null 2>&1 || true; fi; ",
+        "    sleep 1; ",
+        "  fi; ",
+        "  _attempt=$((_attempt + 1)); ",
+        "done; ",
+        "if ! daemon_ready && [ -n \"$SELF_BIN\" ] && [ -x \"$SELF_BIN\" ]; then ",
+        "  if command -v setsid >/dev/null 2>&1; then setsid \"$SELF_BIN\" daemon >/dev/null 2>&1 </dev/null & ",
+        "  else \"$SELF_BIN\" daemon >/dev/null 2>&1 </dev/null & fi; ",
+        "fi"
+    )
+}
+
+#[cfg(unix)]
+fn select_detached_shell_bin_for(
+    is_entware: bool,
+    opt_sh_exists: bool,
+    bin_sh_exists: bool,
+) -> &'static str {
+    if is_entware && opt_sh_exists {
+        "/opt/bin/sh"
+    } else if bin_sh_exists {
+        "/bin/sh"
+    } else if opt_sh_exists {
+        "/opt/bin/sh"
+    } else {
+        "sh"
     }
-    let init_str = init.to_string_lossy().into_owned();
-    let detached = std::process::Command::new("setsid")
-        .args(["sh", "-c", "sleep 3; exec \"$1\" restart", "_", &init_str])
+}
+
+#[cfg(unix)]
+fn spawn_detached_unix_shell(script: &str, args: &[&str]) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    unsafe extern "C" {
+        fn setsid() -> i32;
+    }
+
+    let wrapped = format!("({script}) </dev/null >/dev/null 2>&1 &");
+    let sh_bin = select_detached_shell_bin_for(
+        crate::platform::is_entware(),
+        Path::new("/opt/bin/sh").exists(),
+        Path::new("/bin/sh").exists(),
+    );
+    let current_path = std::env::var("PATH").unwrap_or_default();
+    let merged_path = if current_path.is_empty() {
+        "/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string()
+    } else {
+        format!("/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin:{current_path}")
+    };
+    let extra_high_fds =
+        crate::platform::collect_open_high_fds(crate::platform::PRE_EXEC_LOW_FD_MAX + 1);
+    let mut cmd = std::process::Command::new(sh_bin);
+    cmd.env("PATH", &merged_path)
+        .arg("-c")
+        .arg(&wrapped)
+        .arg("_")
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if detached.is_err() {
-        let _ = std::process::Command::new("sh")
-            .args([
-                "-c",
-                "(sleep 3; exec \"$1\" restart) </dev/null >/dev/null 2>&1 &",
-                "_",
+        .stderr(Stdio::null());
+    // SAFETY: `setsid`, `close_inherited_fds_async_signal_safe`, and
+    // `move_self_to_root_cgroup_async_signal_safe` invoke only async-signal-safe POSIX syscalls
+    // without allocating or locking after `fork()`.
+    unsafe {
+        cmd.pre_exec(move || {
+            let _ = setsid();
+            crate::platform::close_inherited_fds_async_signal_safe(&extra_high_fds);
+            crate::platform::move_self_to_root_cgroup_async_signal_safe();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn()?;
+    let _ = child.wait();
+    Ok(())
+}
+
+/// Detect whether the currently running `tachyon` binary has already been replaced on disk
+/// (for instance after a self-update whose background service restart did not take effect).
+pub(crate) fn is_self_binary_replaced_on_disk() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(target) = std::fs::read_link("/proc/self/exe") {
+            let s = target.to_string_lossy();
+            if s.ends_with(" (deleted)") {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+pub(crate) fn schedule_tachyon_service_restart() -> Result<(), String> {
+    let init = crate::platform::paths().init_script.clone();
+    let self_bin = resolve_tachyon_self_bin_path();
+    let has_init = init.exists();
+    let has_self = self_bin.exists();
+    if !has_init && !has_self {
+        return Err(format!(
+            "Ни init-скрипт ({}), ни бинарник ({}) не найдены",
+            init.display(),
+            self_bin.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        let init_str = if has_init {
+            init.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        let old_pid = std::process::id().to_string();
+        let pid_file_str = store::runtime_state_dir()
+            .join("daemon.pid")
+            .to_string_lossy()
+            .into_owned();
+        let is_openwrt = if crate::platform::is_entware() {
+            "0"
+        } else {
+            "1"
+        };
+        let self_bin_str = if has_self {
+            self_bin.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        spawn_detached_unix_shell(
+            build_tachyon_service_restart_script(),
+            &[
                 &init_str,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+                &old_pid,
+                &pid_file_str,
+                is_openwrt,
+                &self_bin_str,
+            ],
+        )
+        .map_err(|e| format!("Не удалось запустить фоновый перезапуск службы: {e}"))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (init, self_bin, has_init, has_self);
+        Ok(())
     }
 }
 
@@ -3902,6 +5036,13 @@ async fn install_tachyon_release(
     let disp = "Tachyon";
     let repo = tachyon_release_repo();
     let self_bin_path = resolve_tachyon_self_bin_path();
+
+    if matches!(action, "install" | "reinstall" | "install_version")
+        && let Some(err_payload) =
+            check_safe_update_gate(core, job_id, canon, action, &self_bin_path).await
+    {
+        return err_payload;
+    }
 
     let staged = match stage_release_binary(
         core,
@@ -3929,19 +5070,62 @@ async fn install_tachyon_release(
     let current = staged.current;
 
     let data_dir = snapshots::data_dir_for_state(&core.state);
-    if staged.backup_enabled && self_bin_path.is_file() {
+    let freed_tmp = snapshots::cleanup_stale_backup_temps(&data_dir, "tachyon");
+    if freed_tmp > 0 {
         append_job_log(
             job_id,
             Some("backup"),
-            &format!("[INFO] Создание резервной копии текущей версии ({current})..."),
+            &format!(
+                "[INFO] Очищены незавершённые временные файлы резервной копии ({:.1} МБ)",
+                freed_tmp as f64 / (1024.0 * 1024.0)
+            ),
         );
-        let dd = data_dir.clone();
-        let src = self_bin_path.clone();
-        let cv = current.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            snapshots::backup_binary(&dd, "tachyon", &src, &cv)
-        })
-        .await;
+    }
+    if staged.backup_enabled && self_bin_path.is_file() {
+        let new_size = std::fs::metadata(&extracted_bin)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let cur_size = std::fs::metadata(&self_bin_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let existing_backup_size =
+            std::fs::metadata(snapshots::backups_dir(&data_dir).join("tachyon/binary"))
+                .map(|m| m.len())
+                .unwrap_or(0);
+        let avail_flash = query_available_space_bytes(&self_bin_path);
+        if should_write_flash_backup(avail_flash, cur_size, new_size, existing_backup_size) {
+            append_job_log(
+                job_id,
+                Some("backup"),
+                &format!("[INFO] Создание резервной копии текущей версии ({current})..."),
+            );
+            let dd = data_dir.clone();
+            let src = self_bin_path.clone();
+            let cv = current.clone();
+            match tokio::task::spawn_blocking(move || {
+                snapshots::backup_binary(&dd, "tachyon", &src, &cv)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => append_job_log(
+                    job_id,
+                    Some("backup"),
+                    &format!("[WARN] Не удалось сохранить резервную копию во флеш ({e})"),
+                ),
+                Err(e) => append_job_log(
+                    job_id,
+                    Some("backup"),
+                    &format!("[WARN] Задача резервного копирования прервалась ({e})"),
+                ),
+            }
+        } else {
+            append_job_log(
+                job_id,
+                Some("backup"),
+                "[INFO] Во флеш-памяти ограничен запас места — постоянный бэкап на диске пропущен для успешного обновления",
+            );
+        }
     }
 
     append_job_log(
@@ -4023,7 +5207,7 @@ async fn install_tachyon_release(
     }
 
     let init_script = &p_layout.init_script;
-    let restart_scheduled = init_script.exists();
+    let restart_scheduled = init_script.exists() || self_bin_path.exists();
     if restart_scheduled {
         append_job_log_line_only(
             job_id,
@@ -4065,9 +5249,25 @@ async fn install_tachyon_release(
     );
     write_component_check_cache(canon, &ok);
     invalidate_releases_cache_for_component(canon);
+    if let Some(pending) = maybe_arm_safe_update_after_install(
+        core,
+        job_id,
+        canon,
+        &target_ver,
+        &current,
+        &self_bin_path,
+    )
+    .await
+    {
+        ok["safe_update_pending"] = json!(true);
+        ok["safe_update_deadline_at"] = json!(pending.deadline_at);
+        ok["safe_update_confirm_mins"] = json!(pending.confirm_mins);
+    }
     write_job_status(job_id, &ok);
-    if restart_scheduled {
-        schedule_tachyon_service_restart();
+    if restart_scheduled && let Err(e) = schedule_tachyon_service_restart() {
+        append_job_log_line_only(job_id, &format!("[WARN] {e}"));
+        ok["restart_scheduled"] = json!(false);
+        write_job_status(job_id, &ok);
     }
     ok
 }
@@ -4079,6 +5279,7 @@ async fn run_component_job(
     action: String,
     arg: Option<String>,
 ) {
+    let pinned_tag = normalize_release_tag(arg.as_deref());
     let result = match (canon.as_str(), action.as_str()) {
         (_, "check_update" | "check") => perform_check_update(&core, &canon, Some(&job_id)).await,
         (
@@ -4090,16 +5291,11 @@ async fn run_component_job(
             | "install_extended"
             | "install_extended_compressed"
             | "install_tiny"
-            | "install_lx",
-        ) => install_core_binary_release(&core, &job_id, &action, None).await,
-        ("sing_box", "install_version") => {
-            install_core_binary_release(&core, &job_id, &action, arg.as_deref()).await
-        }
-        ("tachyon", "install" | "reinstall") => {
-            install_tachyon_release(&core, &job_id, &action, None).await
-        }
-        ("tachyon", "install_version") => {
-            install_tachyon_release(&core, &job_id, &action, arg.as_deref()).await
+            | "install_lx"
+            | "install_version",
+        ) => install_core_binary_release(&core, &job_id, &action, pinned_tag).await,
+        ("tachyon", "install" | "reinstall" | "install_version") => {
+            install_tachyon_release(&core, &job_id, &action, pinned_tag).await
         }
         _ => {
             let sync_res = core.component_action(&canon, &action, arg.as_deref()).await;
@@ -4227,6 +5423,7 @@ pub async fn check_edition_switch_preflight(
     let telegram_enabled = d.is_telegram_enabled();
     let hosts_lists = d.settings.hosts_list_urls.len();
     let smart_detect = d.settings.smart_detect;
+    let (warp_auto_sources, enabled_warp_auto_sources) = d.preserved_warp_auto_sources_counts();
     drop(d);
 
     let total_preserved = servers
@@ -4235,7 +5432,8 @@ pub async fn check_edition_switch_preflight(
         + usize::from(guest_enabled)
         + usize::from(telegram_enabled)
         + hosts_lists
-        + usize::from(smart_detect);
+        + usize::from(smart_detect)
+        + warp_auto_sources;
 
     let mut warnings: Vec<String> = Vec::new();
     if target == "light" {
@@ -4255,6 +5453,11 @@ pub async fn check_edition_switch_preflight(
                 "Telegram-бот, компилятор hosts-списков и автоопределение доменов недоступны в Light (конфигурация сохраняется без потерь)."
                     .to_string(),
             );
+        }
+        if enabled_warp_auto_sources > 0 {
+            warnings.push(format!(
+                "Источники WARP Auto ({enabled_warp_auto_sources}) отключаются в Light (настройки сохраняются для возврата на Full)."
+            ));
         }
     } else if target == "full" && !with_core && core_edition == "light" && enabled_servers > 0 {
         warnings.push(format!(
@@ -4282,6 +5485,7 @@ pub async fn check_edition_switch_preflight(
             "telegram_enabled": telegram_enabled,
             "hosts_lists": hosts_lists,
             "smart_detect": smart_detect,
+            "warp_auto_sources": warp_auto_sources,
         }
     })
 }
@@ -4726,6 +5930,244 @@ pub(crate) async fn fetch_list_conditionally(
     Err(last_err.unwrap_or_else(|| format!("all sources unreachable for {label}")))
 }
 
+const TACHYON_LISTS_CATALOG_URL: &str =
+    "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/catalog.json";
+const TACHYON_LISTS_CATALOG_RELEASE_URL: &str =
+    "https://github.com/Dushnilin/tachyon-lists/releases/latest/download/catalog.json";
+
+fn extract_tachyon_lists_trs_id(url: &str) -> Option<String> {
+    let base = url.split(['?', '#']).next().unwrap_or(url).trim();
+    if !base.contains("Dushnilin/tachyon-lists") && !base.contains("tachyon-lists") {
+        return None;
+    }
+    let file = base.rsplit('/').next()?.trim();
+    let stem = file.strip_suffix(".trs")?;
+    if stem.is_empty() {
+        return None;
+    }
+    Some(stem.to_string())
+}
+
+pub(crate) async fn fetch_tachyon_lists_catalog(
+    core: &CoreManager,
+    github_mirror: &str,
+    proxy_opt: Option<&str>,
+    dead_hosts: &mut HashSet<String>,
+) -> Option<crate::tdlt::CatalogIndex> {
+    let mut candidates = build_ruleset_fetch_candidates(TACHYON_LISTS_CATALOG_URL, github_mirror);
+    let rel_mirrored = apply_github_mirror(github_mirror, TACHYON_LISTS_CATALOG_RELEASE_URL);
+    if !rel_mirrored.is_empty() && !candidates.contains(&rel_mirrored) {
+        candidates.push(rel_mirrored);
+    }
+    if !candidates
+        .iter()
+        .any(|c| c == TACHYON_LISTS_CATALOG_RELEASE_URL)
+    {
+        candidates.push(TACHYON_LISTS_CATALOG_RELEASE_URL.to_string());
+    }
+    for cand in candidates {
+        let host = extract_url_host(&cand);
+        if !host.is_empty() && dead_hosts.contains(&host) {
+            continue;
+        }
+        match core
+            .curl_fetch_detailed(&cand, true, 12, proxy_opt, None, None, &[], false)
+            .await
+        {
+            Ok(res) => {
+                let (status, body, _, _) = parse_list_response(&res.raw);
+                let status = if status == 0 { res.status_code } else { status };
+                if status >= 400 || body.is_empty() {
+                    continue;
+                }
+                if let Some(catalog) = crate::tdlt::parse_catalog_json(body) {
+                    return Some(catalog);
+                }
+            }
+            Err(e) => {
+                if !host.is_empty()
+                    && !e.message.contains("HTTP 404")
+                    && !e.message.contains("HTTP 400")
+                    && !e.message.contains("HTTP 410")
+                {
+                    dead_hosts.insert(host);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn try_apply_tdlt_delta_with_catalog_entry(
+    local_bytes: &[u8],
+    patch_bytes: &[u8],
+    entry: &crate::tdlt::CatalogEntry,
+) -> Result<Vec<u8>, String> {
+    if !CoreManager::bytes_have_valid_trs_magic(local_bytes) {
+        return Err("local .trs file has invalid TSRS header".to_string());
+    }
+    if patch_bytes.len() < 72 || &patch_bytes[0..4] != crate::tdlt::TDLT_MAGIC {
+        return Err("delta patch missing TDLT header".to_string());
+    }
+    if let Some(expected_delta_sha) = entry
+        .sha256_trs_delta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let actual_delta_sha = crate::tdlt::sha256_hex(patch_bytes);
+        if !actual_delta_sha.eq_ignore_ascii_case(expected_delta_sha) {
+            return Err("delta payload sha256 mismatch".to_string());
+        }
+    }
+    if let Some(expected_base_sha) = entry
+        .base_sha256_trs_delta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let actual_base_sha = crate::tdlt::sha256_hex(local_bytes);
+        if !actual_base_sha.eq_ignore_ascii_case(expected_base_sha) {
+            return Err("local base sha256 does not match catalog delta base".to_string());
+        }
+    }
+    let patched = crate::tdlt::apply_delta(local_bytes, patch_bytes)
+        .map_err(|e| format!("tdlt apply_delta failed: {e}"))?;
+    if !CoreManager::bytes_have_valid_trs_magic(&patched) {
+        return Err("patched output failed TSRS header validation".to_string());
+    }
+    if let Some(expected_target_sha) = entry
+        .sha256_trs
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let actual_target_sha = crate::tdlt::sha256_hex(&patched);
+        if !actual_target_sha.eq_ignore_ascii_case(expected_target_sha) {
+            return Err("patched target sha256 mismatch".to_string());
+        }
+    }
+    Ok(patched)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TrsDeltaAttempt {
+    UpToDate,
+    DeltaApplied(Vec<u8>),
+    FallbackFull,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn try_sync_trs_via_catalog_delta(
+    core: &CoreManager,
+    catalog: Option<&crate::tdlt::CatalogIndex>,
+    canonical_id: &str,
+    local_paths: &[&Path],
+    full_trs_candidates: &[String],
+    github_mirror: &str,
+    proxy_opt: Option<&str>,
+    dead_hosts: &mut HashSet<String>,
+    validators: &mut ListValidatorMap,
+) -> TrsDeltaAttempt {
+    let Some(cat) = catalog else {
+        return TrsDeltaAttempt::FallbackFull;
+    };
+    let Some(entry) = cat.lists.iter().find(|e| e.id == canonical_id) else {
+        return TrsDeltaAttempt::FallbackFull;
+    };
+    let Some(local_bytes) = local_paths.iter().find_map(|p| {
+        std::fs::read(p)
+            .ok()
+            .filter(|b| CoreManager::bytes_have_valid_trs_magic(b))
+    }) else {
+        return TrsDeltaAttempt::FallbackFull;
+    };
+    let local_sha = crate::tdlt::sha256_hex(&local_bytes);
+    if entry
+        .sha256_trs
+        .as_deref()
+        .is_some_and(|exp| !exp.trim().is_empty() && exp.trim().eq_ignore_ascii_case(&local_sha))
+    {
+        return TrsDeltaAttempt::UpToDate;
+    }
+    let Some(base_sha) = entry
+        .base_sha256_trs_delta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return TrsDeltaAttempt::FallbackFull;
+    };
+    if !base_sha.eq_ignore_ascii_case(&local_sha) {
+        return TrsDeltaAttempt::FallbackFull;
+    }
+    let Some(rel_delta) = entry
+        .files
+        .trs_delta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return TrsDeltaAttempt::FallbackFull;
+    };
+
+    let delta_raw_url = format!(
+        "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/{}",
+        rel_delta.trim_start_matches('/')
+    );
+    let mut delta_candidates = build_ruleset_fetch_candidates(&delta_raw_url, github_mirror);
+    if let Some(file_name) = rel_delta.rsplit('/').next().filter(|s| !s.is_empty()) {
+        let gh_rel = format!(
+            "https://github.com/Dushnilin/tachyon-lists/releases/latest/download/{file_name}"
+        );
+        let gh_mirrored = apply_github_mirror(github_mirror, &gh_rel);
+        if !gh_mirrored.is_empty() && !delta_candidates.contains(&gh_mirrored) {
+            delta_candidates.push(gh_mirrored);
+        }
+        if !delta_candidates.contains(&gh_rel) {
+            delta_candidates.push(gh_rel);
+        }
+    }
+
+    for cand in delta_candidates {
+        let host = extract_url_host(&cand);
+        if !host.is_empty() && dead_hosts.contains(&host) {
+            continue;
+        }
+        match core
+            .curl_fetch_detailed(&cand, true, 12, proxy_opt, None, None, &[], false)
+            .await
+        {
+            Ok(res) => {
+                let (status, body, _, _) = parse_list_response(&res.raw);
+                let status = if status == 0 { res.status_code } else { status };
+                if status >= 400 {
+                    continue;
+                }
+                if let Ok(patched) =
+                    try_apply_tdlt_delta_with_catalog_entry(&local_bytes, body, entry)
+                {
+                    for full_cand in full_trs_candidates {
+                        validators.remove(full_cand);
+                    }
+                    return TrsDeltaAttempt::DeltaApplied(patched);
+                }
+            }
+            Err(e) => {
+                if !host.is_empty()
+                    && !e.message.contains("HTTP 404")
+                    && !e.message.contains("HTTP 400")
+                    && !e.message.contains("HTTP 410")
+                {
+                    dead_hosts.insert(host);
+                }
+            }
+        }
+    }
+
+    TrsDeltaAttempt::FallbackFull
+}
+
 pub(crate) struct SubnetSyncOutcome {
     pub any_changed: bool,
     pub downloaded: u64,
@@ -5091,6 +6533,345 @@ pub(crate) async fn sync_remote_plain_lists(
     outcome
 }
 
+pub(crate) fn collect_remote_subnet_ruleset_urls(d: &crate::store::RouterStoreData) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    let mut push_url = |raw: &str| {
+        let clean = raw.trim();
+        if crate::config_gen::is_remote_ruleset_url(clean)
+            && matches!(
+                crate::config_gen::infer_ruleset_format(clean),
+                Some("binary" | "source")
+            )
+            && !urls.iter().any(|existing| existing == clean)
+        {
+            urls.push(clean.to_string());
+        }
+    };
+    for c in &d.conditions {
+        if !c.enabled {
+            continue;
+        }
+        for r in c
+            .rule_set_with_subnets
+            .iter()
+            .chain(c.remote_subnet_lists.iter())
+        {
+            push_url(r);
+        }
+    }
+    for s in &d.sections {
+        if !s.enabled {
+            continue;
+        }
+        for r in &s.rule_set_with_subnets {
+            push_url(r);
+        }
+    }
+    urls
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync_community_trs_lists_with_catalog(
+    core: &CoreManager,
+    rulesets_dir: &Path,
+    github_mirror: &str,
+    proxy_opt: Option<&str>,
+    list_names: &[String],
+    low_ram: bool,
+    dead_hosts: &mut HashSet<String>,
+    validators: &mut ListValidatorMap,
+    catalog: Option<&crate::tdlt::CatalogIndex>,
+) -> SubnetSyncOutcome {
+    let mut outcome = SubnetSyncOutcome {
+        any_changed: false,
+        downloaded: 0,
+        not_modified: 0,
+        unchanged: 0,
+        cached: 0,
+        failed: 0,
+        last_error: None,
+    };
+    if list_names.is_empty() {
+        return outcome;
+    }
+    let _ = std::fs::create_dir_all(rulesets_dir);
+    for clean in list_names {
+        let canonical = crate::config_gen::resolve_tachyon_list_canonical_name(clean, low_ram);
+        let base_url = format!(
+            "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon/{canonical}.trs"
+        );
+        let candidates = build_ruleset_fetch_candidates(&base_url, github_mirror);
+        let dst = rulesets_dir.join(format!("{clean}.trs"));
+        let stale_srs = rulesets_dir.join(format!("{clean}.srs"));
+        let _ = std::fs::remove_file(&stale_srs);
+        match try_sync_trs_via_catalog_delta(
+            core,
+            catalog,
+            &canonical,
+            &[dst.as_path()],
+            &candidates,
+            github_mirror,
+            proxy_opt,
+            dead_hosts,
+            validators,
+        )
+        .await
+        {
+            TrsDeltaAttempt::UpToDate => {
+                outcome.not_modified += 1;
+                continue;
+            }
+            TrsDeltaAttempt::DeltaApplied(patched) => {
+                if matches!(crypto_gen::write_file_if_changed(&dst, &patched), Ok(true)) {
+                    outcome.any_changed = true;
+                }
+                outcome.downloaded += 1;
+                continue;
+            }
+            TrsDeltaAttempt::FallbackFull => {}
+        }
+        let existing_ok = CoreManager::file_has_valid_trs_magic(&dst);
+        let expected_trs_sha = catalog
+            .and_then(|c| c.lists.iter().find(|e| e.id == canonical))
+            .and_then(|e| e.sha256_trs.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        match fetch_list_conditionally(
+            core,
+            &candidates,
+            &dst,
+            existing_ok,
+            proxy_opt,
+            dead_hosts,
+            validators,
+            ".trs",
+            |bytes| {
+                CoreManager::bytes_have_valid_trs_magic(bytes)
+                    && expected_trs_sha
+                        .as_deref()
+                        .is_none_or(|exp| crate::tdlt::sha256_hex(bytes).eq_ignore_ascii_case(exp))
+            },
+        )
+        .await
+        {
+            Ok(result @ ListFetchResult::Changed(_)) => {
+                if apply_list_fetch(&dst, &result) {
+                    outcome.any_changed = true;
+                }
+                outcome.downloaded += 1;
+            }
+            Ok(ListFetchResult::NotModified) => {
+                outcome.not_modified += 1;
+            }
+            Ok(ListFetchResult::Unchanged(_)) => {
+                outcome.unchanged += 1;
+            }
+            Err(item_err) => {
+                outcome.failed += 1;
+                if outcome.last_error.is_none() {
+                    outcome.last_error = Some(format!(
+                        "{item_err} (все источники недоступны для {canonical}.trs)"
+                    ));
+                }
+                if CoreManager::file_has_valid_trs_magic(&dst) {
+                    outcome.cached += 1;
+                } else if dst.exists() {
+                    let _ = std::fs::remove_file(&dst);
+                }
+            }
+        }
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync_remote_subnet_rulesets(
+    core: &CoreManager,
+    rulesets_dir: &Path,
+    github_mirror: &str,
+    proxy_opt: Option<&str>,
+    urls: &[String],
+    dead_hosts: &mut HashSet<String>,
+    validators: &mut ListValidatorMap,
+    catalog: Option<&crate::tdlt::CatalogIndex>,
+) -> SubnetSyncOutcome {
+    let mut outcome = SubnetSyncOutcome {
+        any_changed: false,
+        downloaded: 0,
+        not_modified: 0,
+        unchanged: 0,
+        cached: 0,
+        failed: 0,
+        last_error: None,
+    };
+    if urls.is_empty() {
+        return outcome;
+    }
+    let rulesets_dir_str = rulesets_dir.to_string_lossy();
+    let _ = std::fs::create_dir_all(rulesets_dir);
+    for url in urls {
+        let Some(persist_dst) =
+            crate::config_gen::remote_ruleset_cache_path(&rulesets_dir_str, url)
+        else {
+            continue;
+        };
+        let tmp_dst =
+            crate::config_gen::remote_ruleset_tmp_path(url).unwrap_or_else(|| persist_dst.clone());
+        let use_tmp_dir = cfg!(target_os = "linux") && tmp_dst != persist_dst;
+        if let Some(parent) = persist_dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if use_tmp_dir && let Some(parent) = tmp_dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let fmt = crate::config_gen::infer_ruleset_format(url);
+        let is_trs = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .trim()
+            .to_ascii_lowercase()
+            .ends_with(".trs");
+        let is_srs = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .trim()
+            .to_ascii_lowercase()
+            .ends_with(".srs");
+        let validator = |bytes: &[u8]| -> bool {
+            if is_trs {
+                CoreManager::bytes_have_valid_trs_magic(bytes)
+            } else if is_srs {
+                bytes.len() >= 4 && bytes.starts_with(b"SRS")
+            } else if fmt == Some("source") {
+                serde_json::from_slice::<Value>(bytes).is_ok()
+            } else {
+                !bytes.is_empty()
+            }
+        };
+        let existing_ok = std::fs::read(&persist_dst).is_ok_and(|b| validator(&b));
+        let candidates = build_ruleset_fetch_candidates(url, github_mirror);
+        if is_trs && let Some(canonical_id) = extract_tachyon_lists_trs_id(url) {
+            match try_sync_trs_via_catalog_delta(
+                core,
+                catalog,
+                &canonical_id,
+                &[tmp_dst.as_path(), persist_dst.as_path()],
+                &candidates,
+                github_mirror,
+                proxy_opt,
+                dead_hosts,
+                validators,
+            )
+            .await
+            {
+                TrsDeltaAttempt::UpToDate => {
+                    if use_tmp_dir {
+                        sync_cached_subnet_copy(&persist_dst, &tmp_dst);
+                    }
+                    outcome.not_modified += 1;
+                    continue;
+                }
+                TrsDeltaAttempt::DeltaApplied(bytes) => {
+                    if use_tmp_dir
+                        && matches!(
+                            crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
+                            Ok(true)
+                        )
+                    {
+                        outcome.any_changed = true;
+                    }
+                    if bytes.len() <= 524_288 {
+                        if matches!(
+                            crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                            Ok(true)
+                        ) {
+                            outcome.any_changed = true;
+                        }
+                    } else {
+                        let _ = std::fs::remove_file(&persist_dst);
+                    }
+                    outcome.downloaded += 1;
+                    continue;
+                }
+                TrsDeltaAttempt::FallbackFull => {}
+            }
+        }
+        let fetched = fetch_list_conditionally(
+            core,
+            &candidates,
+            &persist_dst,
+            existing_ok,
+            proxy_opt,
+            dead_hosts,
+            validators,
+            if fmt == Some("source") {
+                "json"
+            } else {
+                "ruleset"
+            },
+            validator,
+        )
+        .await;
+
+        match fetched {
+            Ok(ListFetchResult::Changed(bytes)) => {
+                if use_tmp_dir
+                    && matches!(
+                        crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
+                        Ok(true)
+                    )
+                {
+                    outcome.any_changed = true;
+                }
+                if bytes.len() <= 524_288 {
+                    if matches!(
+                        crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                        Ok(true)
+                    ) {
+                        outcome.any_changed = true;
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&persist_dst);
+                }
+                outcome.downloaded += 1;
+            }
+            Ok(ListFetchResult::NotModified) => {
+                if use_tmp_dir {
+                    sync_cached_subnet_copy(&persist_dst, &tmp_dst);
+                }
+                outcome.not_modified += 1;
+            }
+            Ok(ListFetchResult::Unchanged(bytes)) => {
+                if use_tmp_dir
+                    && matches!(
+                        crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
+                        Ok(true)
+                    )
+                {
+                    outcome.any_changed = true;
+                }
+                outcome.unchanged += 1;
+            }
+            Err(last_err) => {
+                outcome.failed += 1;
+                if outcome.last_error.is_none() {
+                    outcome.last_error = Some(last_err);
+                }
+                if persist_dst.exists() {
+                    if use_tmp_dir {
+                        sync_cached_subnet_copy(&persist_dst, &tmp_dst);
+                    }
+                    outcome.cached += 1;
+                }
+            }
+        }
+    }
+    outcome
+}
+
 pub(crate) async fn sync_missing_remote_plain_lists(
     core: &CoreManager,
     d: &crate::store::RouterStoreData,
@@ -5100,39 +6881,71 @@ pub(crate) async fn sync_missing_remote_plain_lists(
     }
     let rulesets_dir = crate::diagnostics::effective_rulesets_dir(&d.settings);
     let rulesets_dir_str = rulesets_dir.to_string_lossy().into_owned();
-    let missing: Vec<String> = collect_remote_plain_list_urls(d)
+    let missing_plain: Vec<String> = collect_remote_plain_list_urls(d)
         .into_iter()
         .filter(|u| {
             crate::config_gen::find_remote_plain_cached_file(&rulesets_dir_str, u).is_none()
         })
         .collect();
-    if missing.is_empty() {
+    let missing_subnet: Vec<String> = collect_remote_subnet_ruleset_urls(d)
+        .into_iter()
+        .filter(|u| {
+            crate::config_gen::find_remote_ruleset_cached_file(&rulesets_dir_str, u).is_none()
+        })
+        .collect();
+    if missing_plain.is_empty() && missing_subnet.is_empty() {
         return false;
     }
     let proxy_opt = CoreManager::resolve_lists_download_proxy_url(&core.state, d);
     let mut dead_hosts = HashSet::new();
     let mut validators = read_list_validators();
-    let budget_secs = (6 * missing.len() as u64).clamp(6, 18);
-    let outcome = tokio::time::timeout(
-        std::time::Duration::from_secs(budget_secs),
-        sync_remote_plain_lists(
+    let total_missing = missing_plain.len() + missing_subnet.len();
+    let budget_secs = (6 * total_missing as u64).clamp(6, 18);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(budget_secs), async {
+        let p_res = sync_remote_plain_lists(
             core,
             &rulesets_dir,
             &d.settings.github_mirror,
             proxy_opt.as_deref(),
-            &missing,
+            &missing_plain,
             &mut dead_hosts,
             &mut validators,
-        ),
-    )
+        )
+        .await;
+        let s_res = sync_remote_subnet_rulesets(
+            core,
+            &rulesets_dir,
+            &d.settings.github_mirror,
+            proxy_opt.as_deref(),
+            &missing_subnet,
+            &mut dead_hosts,
+            &mut validators,
+            None,
+        )
+        .await;
+        p_res.any_changed || s_res.any_changed
+    })
     .await;
     match outcome {
-        Ok(res) => {
+        Ok(changed) => {
             write_list_validators(&validators);
-            res.any_changed
+            changed
         }
         Err(_) => false,
     }
+}
+
+fn report_list_apply(mut report: Value, apply: anyhow::Result<()>) -> Value {
+    if apply.is_err() {
+        // Core errors may include private URLs or configuration details.
+        report["ok"] = json!(false);
+        report["result"]["apply_failed"] = json!(true);
+        let summary = report["result"]["message"].as_str().unwrap_or_default();
+        report["result"]["message"] = json!(format!(
+            "Не удалось применить изменения списков в Tachyon Core. {summary}"
+        ));
+    }
+    report
 }
 
 async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
@@ -5147,17 +6960,26 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
                         .and_then(|rest| rest.split_whitespace().next())
                         .and_then(|tok| tok.parse::<u64>().ok())
                 })
-                .is_some_and(|kb| kb > 0 && kb < 256 * 1024)
+                .is_some_and(|kb| kb > 0 && kb <= 256 * 1024)
         }
         #[cfg(not(target_os = "linux"))]
         {
             false
         }
     };
-    let (rulesets_dir, github_mirror, list_names, subnet_services, remote_plain_urls, proxy_opt) = {
+    let (
+        rulesets_dir,
+        github_mirror,
+        list_names,
+        subnet_services,
+        remote_plain_urls,
+        remote_subnet_urls,
+        proxy_opt,
+    ) = {
         let d = core.state.data.read().await;
         let (names, subnets) = collect_community_sync_targets(&d);
         let plain_urls = collect_remote_plain_list_urls(&d);
+        let subnet_urls = collect_remote_subnet_ruleset_urls(&d);
         let px = CoreManager::resolve_lists_download_proxy_url(&core.state, &d);
         (
             crate::diagnostics::effective_rulesets_dir(&d.settings),
@@ -5165,6 +6987,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             names,
             subnets,
             plain_urls,
+            subnet_urls,
             px,
         )
     };
@@ -5177,62 +7000,49 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
     let mut last_error: Option<String> = None;
     let mut dead_hosts: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut validators = read_list_validators();
-    let attempted_lists =
-        (list_names.len() + subnet_services.len() + remote_plain_urls.len()) as u64;
-    if !list_names.is_empty() {
-        let _ = std::fs::create_dir_all(&rulesets_dir);
-        for clean in &list_names {
-            let canonical = crate::config_gen::resolve_tachyon_list_canonical_name(clean, low_ram);
-            let base_url = format!(
-                "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon/{canonical}.trs"
-            );
-            let candidates = build_ruleset_fetch_candidates(&base_url, &github_mirror);
-            let dst = rulesets_dir.join(format!("{clean}.trs"));
-            let stale_srs = rulesets_dir.join(format!("{clean}.srs"));
-            let _ = std::fs::remove_file(&stale_srs);
-            let existing_ok = CoreManager::file_has_valid_trs_magic(&dst);
-            match fetch_list_conditionally(
-                core.as_ref(),
-                &candidates,
-                &dst,
-                existing_ok,
-                proxy_opt.as_deref(),
-                &mut dead_hosts,
-                &mut validators,
-                ".trs",
-                CoreManager::bytes_have_valid_trs_magic,
-            )
-            .await
-            {
-                Ok(result @ ListFetchResult::Changed(_)) => {
-                    if apply_list_fetch(&dst, &result) {
-                        any_changed = true;
-                    }
-                    downloaded_fresh += 1;
-                }
-                Ok(ListFetchResult::NotModified) => {
-                    not_modified_count += 1;
-                }
-                Ok(ListFetchResult::Unchanged(_)) => {
-                    unchanged_count += 1;
-                }
-                Err(item_err) => {
-                    failed_count += 1;
-                    if last_error.is_none() {
-                        last_error = Some(format!(
-                            "{item_err} (все источники недоступны для {canonical}.trs)"
-                        ));
-                    }
-                    if CoreManager::file_has_valid_trs_magic(&dst) {
-                        kept_cached += 1;
-                    } else if dst.exists() {
-                        let _ = std::fs::remove_file(&dst);
-                    }
-                }
-            }
-        }
+    let has_any_trs_targets = !list_names.is_empty()
+        || remote_subnet_urls
+            .iter()
+            .any(|u| extract_tachyon_lists_trs_id(u).is_some());
+    let catalog = if has_any_trs_targets {
+        fetch_tachyon_lists_catalog(
+            core.as_ref(),
+            &github_mirror,
+            proxy_opt.as_deref(),
+            &mut dead_hosts,
+        )
+        .await
+    } else {
+        None
+    };
+    let attempted_lists = (list_names.len()
+        + subnet_services.len()
+        + remote_plain_urls.len()
+        + remote_subnet_urls.len()) as u64;
+    let trs_outcome = Box::pin(sync_community_trs_lists_with_catalog(
+        core.as_ref(),
+        &rulesets_dir,
+        &github_mirror,
+        proxy_opt.as_deref(),
+        &list_names,
+        low_ram,
+        &mut dead_hosts,
+        &mut validators,
+        catalog.as_ref(),
+    ))
+    .await;
+    if trs_outcome.any_changed {
+        any_changed = true;
     }
-    let sub_outcome = sync_community_subnet_lists(
+    downloaded_fresh += trs_outcome.downloaded;
+    unchanged_count += trs_outcome.unchanged;
+    not_modified_count += trs_outcome.not_modified;
+    kept_cached += trs_outcome.cached;
+    failed_count += trs_outcome.failed;
+    if last_error.is_none() {
+        last_error = trs_outcome.last_error.clone();
+    }
+    let sub_outcome = Box::pin(sync_community_subnet_lists(
         core.as_ref(),
         &rulesets_dir,
         &github_mirror,
@@ -5240,9 +7050,9 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         &subnet_services,
         &mut dead_hosts,
         &mut validators,
-    )
+    ))
     .await;
-    let plain_outcome = sync_remote_plain_lists(
+    let plain_outcome = Box::pin(sync_remote_plain_lists(
         core.as_ref(),
         &rulesets_dir,
         &github_mirror,
@@ -5250,10 +7060,21 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         &remote_plain_urls,
         &mut dead_hosts,
         &mut validators,
-    )
+    ))
+    .await;
+    let subnet_ruleset_outcome = Box::pin(sync_remote_subnet_rulesets(
+        core.as_ref(),
+        &rulesets_dir,
+        &github_mirror,
+        proxy_opt.as_deref(),
+        &remote_subnet_urls,
+        &mut dead_hosts,
+        &mut validators,
+        catalog.as_ref(),
+    ))
     .await;
     write_list_validators(&validators);
-    for outcome in [&sub_outcome, &plain_outcome] {
+    for outcome in [&sub_outcome, &plain_outcome, &subnet_ruleset_outcome] {
         if outcome.any_changed {
             any_changed = true;
         }
@@ -5266,9 +7087,11 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             last_error = outcome.last_error.clone();
         }
     }
-    if any_changed && !core.is_manually_stopped() {
-        let _ = core.apply_or_reload().await;
-    }
+    let apply = if any_changed && !core.is_manually_stopped() {
+        Box::pin(core.apply_or_reload()).await
+    } else {
+        Ok(())
+    };
     let synced_total = downloaded_fresh + unchanged_count + not_modified_count + kept_cached;
     let cnt = if synced_total > 0 {
         synced_total
@@ -5313,8 +7136,8 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             }
         });
     }
-    if failed_count > 0 {
-        return json!({
+    let report = if failed_count > 0 {
+        json!({
             "ok": true,
             "result": {
                 "lists_count": cnt,
@@ -5329,22 +7152,24 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
                 "rulesets_dir": rulesets_dir.to_string_lossy(),
                 "message": format!("Обновлено списков: {downloaded_fresh}, без изменений: {}, из кеша: {kept_cached}, ошибок загрузки: {failed_count}", unchanged_count + not_modified_count)
             }
-        });
-    }
-    json!({
-        "ok": true,
-        "result": {
-            "lists_count": cnt,
-            "downloaded_count": downloaded_fresh,
-            "not_modified": not_modified_count,
-            "unchanged": unchanged_count,
-            "cached_count": kept_cached,
-            "failed_count": 0,
-            "changed": any_changed,
-            "rulesets_dir": rulesets_dir.to_string_lossy(),
-            "message": format!("Списки проверены: обновлено {downloaded_fresh}, без изменений {}", unchanged_count + not_modified_count)
-        }
-    })
+        })
+    } else {
+        json!({
+            "ok": true,
+            "result": {
+                "lists_count": cnt,
+                "downloaded_count": downloaded_fresh,
+                "not_modified": not_modified_count,
+                "unchanged": unchanged_count,
+                "cached_count": kept_cached,
+                "failed_count": 0,
+                "changed": any_changed,
+                "rulesets_dir": rulesets_dir.to_string_lossy(),
+                "message": format!("Списки проверены: обновлено {downloaded_fresh}, без изменений {}", unchanged_count + not_modified_count)
+            }
+        })
+    };
+    report_list_apply(report, apply)
 }
 
 pub async fn start_list_update_async(core: &Arc<CoreManager>) -> Value {
@@ -5376,7 +7201,7 @@ pub async fn start_list_update_async(core: &Arc<CoreManager>) -> Value {
             "message": "Скачивание списков и наборов правил...",
             "started_at": now,
         }));
-        let res = perform_list_update(&core_c).await;
+        let res = Box::pin(perform_list_update(&core_c)).await;
         let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
         let msg = res
             .pointer("/result/message")
@@ -5417,6 +7242,57 @@ pub async fn start_list_update_async(core: &Arc<CoreManager>) -> Value {
         LIST_UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
     });
     initial
+}
+
+/// Run a synchronous one-shot rule-set update for CLI (`tachyon update-lists`).
+pub async fn run_list_update_now(core: &Arc<CoreManager>) -> Value {
+    if LIST_UPDATE_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return json!({
+            "ok": false,
+            "error": "List update already in progress"
+        });
+    }
+    let now = store::unix_now_secs();
+    let res = perform_list_update(core).await;
+    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let msg = res
+        .pointer("/result/message")
+        .and_then(Value::as_str)
+        .unwrap_or("Списки обновлены")
+        .to_string();
+    let cnt = res
+        .pointer("/result/lists_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let downloaded = res
+        .pointer("/result/downloaded_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let not_modified = res
+        .pointer("/result/not_modified")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let unchanged = res
+        .pointer("/result/unchanged")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    write_list_update_status(&json!({
+        "success": ok,
+        "job_id": format!("rust-list-cli-{now}"),
+        "running": false,
+        "completed": true,
+        "status": if ok { "completed" } else { "failed" },
+        "progress": if ok { "done" } else { "failed" },
+        "message": msg,
+        "updated": cnt,
+        "downloaded": downloaded,
+        "not_modified": not_modified,
+        "unchanged": unchanged,
+        "updated_at": store::unix_now_secs(),
+        "exit_code": if ok { 0 } else { 1 },
+    }));
+    LIST_UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
+    res
 }
 
 pub async fn run_list_updates_if_due(core: &Arc<CoreManager>) -> bool {
@@ -5524,6 +7400,7 @@ pub(crate) fn should_notify_update_available(_d: &store::RouterStoreData, _comp:
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn is_check_cache_stale_for(
     cache_path: &Path,
     now: i64,
@@ -5531,6 +7408,8 @@ fn is_check_cache_stale_for(
     canon: &str,
     actual_version: &str,
     actual_sha: &str,
+    update_channel: &str,
+    tachyon_version: &str,
 ) -> bool {
     let Ok(raw) = std::fs::read_to_string(cache_path) else {
         return true;
@@ -5538,6 +7417,9 @@ fn is_check_cache_stale_for(
     let Ok(val) = serde_json::from_str::<Value>(&raw) else {
         return true;
     };
+    if !cached_check_matches_channel(&val, update_channel, actual_version, tachyon_version) {
+        return true;
+    }
     let expired = val
         .get("updated_at")
         .and_then(Value::as_i64)
@@ -5583,10 +7465,12 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
     let _guard = ResetBoolOnDrop(&AUTO_UPDATE_IN_FLIGHT);
 
     let (
+        update_channel,
         check_enabled,
         check_interval,
         auto_enabled,
         auto_mode,
+        auto_time,
         win_start,
         win_end,
         max_conns,
@@ -5595,10 +7479,12 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
     ) = {
         let d = core.state.data.read().await;
         (
+            d.settings.component_update_channel.clone(),
             d.settings.component_update_check_enabled,
             d.settings.component_update_check_interval.clone(),
             d.settings.component_auto_update_enabled,
             d.settings.component_auto_update_mode.clone(),
+            d.settings.component_auto_update_time.clone(),
             d.settings.component_auto_update_window_start.clone(),
             d.settings.component_auto_update_window_end.clone(),
             d.settings.component_auto_update_max_connections,
@@ -5617,8 +7503,16 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
     let core_cache = cdir.join("sing_box.json");
     let tachyon_cache = cdir.join("tachyon.json");
     let core_ver = current_component_version(core, "sing_box").await;
-    let core_stale =
-        is_check_cache_stale_for(&core_cache, now, check_ttl, "sing_box", &core_ver, "");
+    let core_stale = is_check_cache_stale_for(
+        &core_cache,
+        now,
+        check_ttl,
+        "sing_box",
+        &core_ver,
+        "",
+        &update_channel,
+        store::TACHYON_VERSION,
+    );
     let tachyon_stale = is_check_cache_stale_for(
         &tachyon_cache,
         now,
@@ -5626,51 +7520,83 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
         "tachyon",
         store::TACHYON_VERSION,
         store::TACHYON_COMMIT_SHA,
+        &update_channel,
+        store::TACHYON_VERSION,
     );
 
-    if core_stale || tachyon_stale {
-        if core_stale {
-            let _ = perform_check_update(core, "sing_box", None).await;
+    let now_u64 = u64::try_from(now).unwrap_or(0);
+    let last_core_fail = LAST_CORE_CHECK_FAIL_AT.load(Ordering::Relaxed);
+    let core_due = core_stale
+        && (last_core_fail == 0
+            || now_u64.saturating_sub(last_core_fail) >= CHECK_FAIL_BACKOFF_SECS);
+    let last_tachyon_fail = LAST_TACHYON_CHECK_FAIL_AT.load(Ordering::Relaxed);
+    let tachyon_due = tachyon_stale
+        && (last_tachyon_fail == 0
+            || now_u64.saturating_sub(last_tachyon_fail) >= CHECK_FAIL_BACKOFF_SECS);
+
+    if core_due || tachyon_due {
+        let mut checked_comps: Vec<&'static str> = Vec::new();
+        if core_due {
+            let res = perform_check_update(core, "sing_box", None).await;
+            if res.get("success").and_then(Value::as_bool) == Some(true) {
+                LAST_CORE_CHECK_FAIL_AT.store(0, Ordering::Relaxed);
+                checked_comps.push("sing_box");
+            } else {
+                LAST_CORE_CHECK_FAIL_AT.store(now_u64, Ordering::Relaxed);
+            }
         }
-        if tachyon_stale {
-            let _ = perform_check_update(core, "tachyon", None).await;
+        if tachyon_due {
+            let res = perform_check_update(core, "tachyon", None).await;
+            if res.get("success").and_then(Value::as_bool) == Some(true) {
+                LAST_TACHYON_CHECK_FAIL_AT.store(0, Ordering::Relaxed);
+                checked_comps.push("tachyon");
+            } else {
+                LAST_TACHYON_CHECK_FAIL_AT.store(now_u64, Ordering::Relaxed);
+            }
         }
 
-        let d_snap = core.state.data.read().await.clone();
-        for comp in ["sing_box", "tachyon"] {
-            if !should_notify_update_available(&d_snap, comp) {
-                continue;
-            }
-            let cpath = cdir.join(format!("{comp}.json"));
-            if let Ok(raw) = std::fs::read_to_string(&cpath)
-                && let Ok(v) = serde_json::from_str::<Value>(&raw)
-                && let Some(st) = v.get("status").and_then(Value::as_str)
-                && is_update_available_status(st)
-            {
-                let cur = v
-                    .get("current_version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let latest = v
-                    .get("latest_version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let latest_sha = v
-                    .get("latest_sha")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let latest_label = if st == "outdated_same_release" && !latest_sha.is_empty() {
-                    format!("{latest} ({})", short_sha(latest_sha))
-                } else if st == "outdated_same_release" {
-                    format!("{latest} (новая сборка)")
-                } else {
-                    latest.to_string()
-                };
-                #[cfg(feature = "tg-bot")]
-                crate::tg_bot::submit_update_available_notice(&d_snap, comp, cur, &latest_label);
-                #[cfg(not(feature = "tg-bot"))]
-                let _ = (&d_snap, comp, cur, &latest_label);
+        if !checked_comps.is_empty() {
+            let d_snap = core.state.data.read().await.clone();
+            for comp in checked_comps {
+                if !should_notify_update_available(&d_snap, comp) {
+                    continue;
+                }
+                let cpath = cdir.join(format!("{comp}.json"));
+                if let Ok(raw) = std::fs::read_to_string(&cpath)
+                    && let Ok(v) = serde_json::from_str::<Value>(&raw)
+                    && let Some(st) = v.get("status").and_then(Value::as_str)
+                    && is_update_available_status(st)
+                {
+                    let cur = v
+                        .get("current_version")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let latest = v
+                        .get("latest_version")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let latest_sha = v
+                        .get("latest_sha")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let latest_label = if st == "outdated_same_release" && !latest_sha.is_empty() {
+                        format!("{latest} ({})", short_sha(latest_sha))
+                    } else if st == "outdated_same_release" {
+                        format!("{latest} (новая сборка)")
+                    } else {
+                        latest.to_string()
+                    };
+                    #[cfg(feature = "tg-bot")]
+                    crate::tg_bot::submit_update_available_notice(
+                        &d_snap,
+                        comp,
+                        cur,
+                        &latest_label,
+                    );
+                    #[cfg(not(feature = "tg-bot"))]
+                    let _ = (&d_snap, comp, cur, &latest_label);
+                }
             }
         }
     }
@@ -5679,9 +7605,9 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
         return;
     }
 
-    if auto_mode.eq_ignore_ascii_case("scheduled") {
+    if is_auto_update_mode_scheduled(&auto_mode) {
         let hhmm = local_hhmm_now();
-        if !is_within_update_window(&hhmm, &win_start, &win_end) {
+        if !is_auto_update_schedule_due(&hhmm, &auto_time, &win_start, &win_end) {
             return;
         }
     }
@@ -5697,7 +7623,11 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
     let wants_core = wants_all || targets.iter().any(|t| canonical_component(t) == "sing_box");
     let wants_tachyon = wants_all || targets.iter().any(|t| canonical_component(t) == "tachyon");
 
-    if wants_core && is_cache_outdated(&core_cache) {
+    let space_failure = *CORE_SPACE_FAILURE.lock().unwrap_or_else(|e| e.into_inner());
+    if wants_core
+        && core_auto_install_allowed(space_failure, Instant::now())
+        && is_cache_outdated(&core_cache)
+    {
         run_component_install_and_wait(core, "sing_box").await;
     }
     if wants_tachyon && is_cache_outdated(&tachyon_cache) {
@@ -5712,9 +7642,777 @@ impl Drop for ResetBoolOnDrop<'_> {
     }
 }
 
+pub const SAFE_UPDATE_PENDING_FILE: &str = "safe_update_pending.json";
+pub const SAFE_UPDATE_GUARD_FILE: &str = "safe_update_guard.sh";
+pub const SAFE_UPDATE_CONFIG_BACKUP_FILE: &str = "safe_update_config.yaml";
+pub const SAFE_UPDATE_GUARD_PID_FILE: &str = "safe_update_guard.pid";
+pub const SAFE_UPDATE_MIN_FREE_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SafeUpdatePendingState {
+    pub component: String,
+    pub target_version: String,
+    pub previous_version: String,
+    pub target_bin_path: String,
+    pub backup_bin_path: String,
+    pub config_path: String,
+    pub config_backup_path: String,
+    pub started_at: i64,
+    pub deadline_at: i64,
+    pub confirm_mins: u16,
+    pub rollback_attempts: u32,
+    pub max_rollback_attempts: u32,
+    pub status: String,
+    #[serde(default)]
+    pub last_error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SafeUpdatePreflightReport {
+    pub ready: bool,
+    pub component: String,
+    pub has_existing_backup: bool,
+    pub can_create_backup: bool,
+    pub has_saved_config: bool,
+    pub free_bytes: Option<u64>,
+    pub required_bytes: u64,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl SafeUpdatePreflightReport {
+    pub fn summary_error(&self) -> String {
+        if self.errors.is_empty() {
+            "Предварительная проверка безопасного обновления не пройдена".to_string()
+        } else {
+            format!(
+                "Безопасное обновление заблокировано: {}",
+                self.errors.join("; ")
+            )
+        }
+    }
+}
+
+pub fn safe_update_pending_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(SAFE_UPDATE_PENDING_FILE)
+}
+
+pub fn safe_update_guard_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(SAFE_UPDATE_GUARD_FILE)
+}
+
+pub fn safe_update_config_backup_path(data_dir: &Path) -> PathBuf {
+    data_dir
+        .join("backups")
+        .join(SAFE_UPDATE_CONFIG_BACKUP_FILE)
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn parse_df_avail_bytes(df_output: &str) -> Option<u64> {
+    for line in df_output.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 4
+            && let Ok(avail_kb) = cols[3].parse::<u64>()
+        {
+            return Some(avail_kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+pub fn query_available_space_bytes(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let probe_path = if path.exists() {
+            path
+        } else {
+            path.parent().unwrap_or_else(|| Path::new("/"))
+        };
+        let out = std::process::Command::new("df")
+            .args(["-kP"])
+            .arg(probe_path)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let txt = String::from_utf8_lossy(&out.stdout);
+        parse_df_avail_bytes(&txt)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+pub fn evaluate_safe_update_preflight(
+    data_dir: &Path,
+    config_path: &Path,
+    component: &str,
+    target_bin_path: Option<&Path>,
+    avail_bytes: Option<u64>,
+    min_free_bytes: u64,
+) -> SafeUpdatePreflightReport {
+    let norm_comp = snapshots::normalize_backup_component(component)
+        .unwrap_or(component)
+        .to_string();
+    let has_existing_backup = snapshots::read_backup_meta(data_dir, &norm_comp).is_some();
+    let can_create_backup = target_bin_path.is_some_and(|p| p.is_file());
+    let has_saved_config = config_path.is_file();
+
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    if !has_existing_backup && !can_create_backup {
+        errors.push(format!(
+            "отсутствует резервный комплект для '{norm_comp}' и исходный бинарный файл"
+        ));
+    } else if !has_existing_backup && can_create_backup {
+        warnings.push(format!(
+            "предыдущий резервный комплект '{norm_comp}' отсутствует и будет создан перед установкой"
+        ));
+    }
+
+    if !has_saved_config {
+        errors.push(format!(
+            "отсутствует сохранённая конфигурация '{}'",
+            config_path.display()
+        ));
+    }
+
+    if let Some(avail) = avail_bytes {
+        if avail < min_free_bytes {
+            errors.push(format!(
+                "недостаточно свободного места: доступно {} КБ, требуется {} КБ",
+                avail / 1024,
+                min_free_bytes / 1024
+            ));
+        }
+    } else {
+        warnings.push("не удалось проверить свободное место на разделе".to_string());
+    }
+
+    SafeUpdatePreflightReport {
+        ready: errors.is_empty(),
+        component: norm_comp,
+        has_existing_backup,
+        can_create_backup,
+        has_saved_config,
+        free_bytes: avail_bytes,
+        required_bytes: min_free_bytes,
+        errors,
+        warnings,
+    }
+}
+
+fn write_atomic_with_mode(path: &Path, bytes: &[u8], mode: u32) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    if std::fs::rename(&tmp, path).is_err() {
+        std::fs::copy(&tmp, path)?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+pub fn write_safe_update_pending(
+    data_dir: &Path,
+    pending: &SafeUpdatePendingState,
+) -> anyhow::Result<PathBuf> {
+    let path = safe_update_pending_path(data_dir);
+    let body = serde_json::to_vec_pretty(pending)?;
+    write_atomic_with_mode(&path, &body, 0o600)?;
+    Ok(path)
+}
+
+pub fn read_safe_update_pending(data_dir: &Path) -> Option<SafeUpdatePendingState> {
+    let path = safe_update_pending_path(data_dir);
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn clear_safe_update_pending(data_dir: &Path) {
+    let _ = std::fs::remove_file(safe_update_pending_path(data_dir));
+    let _ = std::fs::remove_file(safe_update_config_backup_path(data_dir));
+    let _ = std::fs::remove_file(data_dir.join(SAFE_UPDATE_GUARD_PID_FILE));
+    remove_safe_update_cron_entry(data_dir);
+}
+
+pub fn render_safe_update_guard_script(
+    data_dir: &Path,
+    init_tachyon: &Path,
+    init_core: &Path,
+) -> String {
+    let data_dir_s = data_dir.display();
+    let init_t_s = init_tachyon.display();
+    let init_c_s = init_core.display();
+    format!(
+        r#"#!/bin/sh
+set -eu
+
+DATA_DIR="${{TACHYON_SAFE_UPDATE_DIR:-{data_dir_s}}}"
+PENDING_FILE="$DATA_DIR/safe_update_pending.json"
+PID_FILE="$DATA_DIR/safe_update_guard.pid"
+INIT_TACHYON="{init_t_s}"
+INIT_CORE="{init_c_s}"
+MODE="${{1:-daemon}}"
+
+extract_json_str() {{
+    key="$1"
+    sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$PENDING_FILE" | head -n 1
+}}
+
+extract_json_num() {{
+    key="$1"
+    sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$PENDING_FILE" | head -n 1
+}}
+
+perform_rollback() {{
+    status="$(extract_json_str status || true)"
+    [ "$status" = "pending" ] || exit 0
+
+    attempts="$(extract_json_num rollback_attempts || echo 0)"
+    max_attempts="$(extract_json_num max_rollback_attempts || echo 1)"
+    [ -n "$attempts" ] || attempts=0
+    [ -n "$max_attempts" ] || max_attempts=1
+    if [ "$attempts" -ge "$max_attempts" ]; then
+        exit 0
+    fi
+
+    target_bin="$(extract_json_str target_bin_path || true)"
+    backup_bin="$(extract_json_str backup_bin_path || true)"
+    config_path="$(extract_json_str config_path || true)"
+    config_backup="$(extract_json_str config_backup_path || true)"
+    component="$(extract_json_str component || true)"
+
+    next_attempts=$((attempts + 1))
+    tmp_pending="$PENDING_FILE.tmp.$$"
+    sed -e "s/\"status\"[[:space:]]*:[[:space:]]*\"pending\"/\"status\": \"rolled_back\"/" \
+        -e "s/\"rollback_attempts\"[[:space:]]*:[[:space:]]*$attempts/\"rollback_attempts\": $next_attempts/" \
+        "$PENDING_FILE" > "$tmp_pending"
+    chmod 600 "$tmp_pending" 2>/dev/null || true
+    mv -f "$tmp_pending" "$PENDING_FILE"
+
+    if [ -n "$backup_bin" ] && [ -f "$backup_bin" ] && [ -n "$target_bin" ]; then
+        cp "$backup_bin" "$target_bin.rollback.tmp"
+        chmod 755 "$target_bin.rollback.tmp" 2>/dev/null || true
+        mv -f "$target_bin.rollback.tmp" "$target_bin"
+    fi
+
+    if [ -n "$config_backup" ] && [ -f "$config_backup" ] && [ -n "$config_path" ]; then
+        cp "$config_backup" "$config_path.rollback.tmp"
+        chmod 600 "$config_path.rollback.tmp" 2>/dev/null || true
+        mv -f "$config_path.rollback.tmp" "$config_path"
+    fi
+
+    if [ -f /etc/crontabs/root ]; then
+        grep -v "safe_update_guard.sh" /etc/crontabs/root > /etc/crontabs/root.tmp.$$ 2>/dev/null || true
+        mv -f /etc/crontabs/root.tmp.$$ /etc/crontabs/root 2>/dev/null || true
+    fi
+
+    if [ "$component" = "tachyon-core" ] && [ -x "$INIT_CORE" ]; then
+        "$INIT_CORE" restart >/dev/null 2>&1 || true
+    elif [ -x "$INIT_TACHYON" ]; then
+        "$INIT_TACHYON" restart >/dev/null 2>&1 || true
+    elif [ -x "$INIT_CORE" ]; then
+        "$INIT_CORE" restart >/dev/null 2>&1 || true
+    fi
+    exit 0
+}}
+
+check_once() {{
+    [ -f "$PENDING_FILE" ] || exit 0
+    status="$(extract_json_str status || true)"
+    [ "$status" = "pending" ] || exit 0
+    deadline="$(extract_json_num deadline_at || echo 0)"
+    [ -n "$deadline" ] || deadline=0
+    now="$(date +%s)"
+    if [ "$now" -ge "$deadline" ]; then
+        perform_rollback
+    fi
+}}
+
+if [ "$MODE" = "--once" ]; then
+    check_once
+    exit 0
+fi
+
+echo "$$" > "$PID_FILE" 2>/dev/null || true
+while [ -f "$PENDING_FILE" ]; do
+    check_once
+    sleep 15
+done
+rm -f "$PID_FILE" 2>/dev/null || true
+"#
+    )
+}
+
+pub fn write_safe_update_guard_script(
+    data_dir: &Path,
+    init_tachyon: &Path,
+    init_core: &Path,
+) -> anyhow::Result<PathBuf> {
+    let path = safe_update_guard_path(data_dir);
+    let script = render_safe_update_guard_script(data_dir, init_tachyon, init_core);
+    write_atomic_with_mode(&path, script.as_bytes(), 0o755)?;
+    Ok(path)
+}
+
+fn ensure_safe_update_cron_entry(guard_path: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        let crontab = Path::new("/etc/crontabs/root");
+        if !crontab.parent().is_some_and(|p| p.is_dir()) {
+            return;
+        }
+        let existing = std::fs::read_to_string(crontab).unwrap_or_default();
+        let line = format!(
+            "* * * * * /bin/sh \"{}\" --once >/dev/null 2>&1",
+            guard_path.display()
+        );
+        if existing.lines().any(|l| l.contains(SAFE_UPDATE_GUARD_FILE)) {
+            return;
+        }
+        let mut next = existing;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(&line);
+        next.push('\n');
+        let _ = write_atomic_with_mode(crontab, next.as_bytes(), 0o600);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = guard_path;
+}
+
+fn remove_safe_update_cron_entry(data_dir: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = data_dir;
+        let crontab = Path::new("/etc/crontabs/root");
+        if let Ok(existing) = std::fs::read_to_string(crontab)
+            && existing.lines().any(|l| l.contains(SAFE_UPDATE_GUARD_FILE))
+        {
+            let filtered: Vec<&str> = existing
+                .lines()
+                .filter(|l| !l.contains(SAFE_UPDATE_GUARD_FILE))
+                .collect();
+            let mut next = filtered.join("\n");
+            if !next.is_empty() {
+                next.push('\n');
+            }
+            let _ = write_atomic_with_mode(crontab, next.as_bytes(), 0o600);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = data_dir;
+}
+
+fn kill_safe_update_guard_process(data_dir: &Path) {
+    #[cfg(unix)]
+    {
+        let pid_file = data_dir.join(SAFE_UPDATE_GUARD_PID_FILE);
+        if let Ok(raw) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+            && pid > 1
+        {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = std::fs::remove_file(pid_file);
+    }
+    #[cfg(not(unix))]
+    let _ = data_dir;
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn build_safe_update_guard_launch_script() -> &'static str {
+    concat!(
+        "trap '' HUP TERM INT; ",
+        "[ -w /sys/fs/cgroup/cgroup.procs ] && { printf '0\\n' > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; printf '%s\\n' \"$$\" > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; }; ",
+        "exec /bin/sh \"$1\" daemon"
+    )
+}
+
+fn spawn_safe_update_guard(guard_path: &Path) {
+    #[cfg(unix)]
+    {
+        let guard_str = guard_path.display().to_string();
+        let _ = spawn_detached_unix_shell(build_safe_update_guard_launch_script(), &[&guard_str]);
+    }
+    #[cfg(not(unix))]
+    let _ = guard_path;
+}
+
+async fn check_safe_update_gate(
+    core: &Arc<CoreManager>,
+    job_id: &str,
+    canon: &str,
+    action: &str,
+    target_bin_path: &Path,
+) -> Option<Value> {
+    let safe_enabled = core.state.data.read().await.settings.safe_update_enabled;
+    if !safe_enabled {
+        return None;
+    }
+    let data_dir = snapshots::data_dir_for_state(&core.state);
+    let config_path = core.state.path.clone();
+    let avail = query_available_space_bytes(&data_dir);
+    let report = evaluate_safe_update_preflight(
+        &data_dir,
+        &config_path,
+        canon,
+        Some(target_bin_path),
+        avail,
+        SAFE_UPDATE_MIN_FREE_BYTES,
+    );
+    if !report.ready {
+        let current = current_component_version(core, canon).await;
+        let msg = report.summary_error();
+        append_job_log(job_id, Some("preflight"), &format!("[ERR] {msg}"));
+        return Some(component_error_payload(
+            canon, action, job_id, &current, msg,
+        ));
+    }
+    for warn in &report.warnings {
+        append_job_log(job_id, Some("preflight"), &format!("[WARN] {warn}"));
+    }
+    None
+}
+
+async fn maybe_arm_safe_update_after_install(
+    core: &Arc<CoreManager>,
+    job_id: &str,
+    canon: &str,
+    target_ver: &str,
+    previous_ver: &str,
+    target_bin_path: &Path,
+) -> Option<SafeUpdatePendingState> {
+    let (safe_enabled, raw_confirm_mins) = {
+        let d = core.state.data.read().await;
+        (
+            d.settings.safe_update_enabled,
+            d.settings.safe_update_confirm_mins,
+        )
+    };
+    if !safe_enabled {
+        return None;
+    }
+    let confirm_mins = store::normalize_safe_update_confirm_mins(raw_confirm_mins);
+    let data_dir = snapshots::data_dir_for_state(&core.state);
+    let norm_comp = snapshots::normalize_backup_component(canon).unwrap_or(canon);
+    let backup_bin_path = snapshots::backups_dir(&data_dir)
+        .join(norm_comp)
+        .join("binary");
+    let config_path = core.state.path.clone();
+    let config_backup_path = safe_update_config_backup_path(&data_dir);
+    if let Ok(cfg_bytes) = std::fs::read(&config_path) {
+        let _ = write_atomic_with_mode(&config_backup_path, &cfg_bytes, 0o600);
+    }
+
+    let now = store::unix_now_secs();
+    let deadline_at = now + i64::from(confirm_mins) * 60;
+    let pending = SafeUpdatePendingState {
+        component: norm_comp.to_string(),
+        target_version: target_ver.to_string(),
+        previous_version: previous_ver.to_string(),
+        target_bin_path: target_bin_path.display().to_string(),
+        backup_bin_path: backup_bin_path.display().to_string(),
+        config_path: config_path.display().to_string(),
+        config_backup_path: config_backup_path.display().to_string(),
+        started_at: now,
+        deadline_at,
+        confirm_mins,
+        rollback_attempts: 0,
+        max_rollback_attempts: 1,
+        status: "pending".to_string(),
+        last_error: String::new(),
+    };
+    if let Err(e) = write_safe_update_pending(&data_dir, &pending) {
+        append_job_log(
+            job_id,
+            Some("safe_update"),
+            &format!("[WARN] Не удалось записать safe_update_pending.json: {e}"),
+        );
+        return None;
+    }
+    let p_layout = crate::platform::paths();
+    let init_core = p_layout.init_script.with_file_name("tachyon-core");
+    if let Ok(guard_path) =
+        write_safe_update_guard_script(&data_dir, &p_layout.init_script, &init_core)
+    {
+        ensure_safe_update_cron_entry(&guard_path);
+        spawn_safe_update_guard(&guard_path);
+    }
+    append_job_log(
+        job_id,
+        Some("safe_update"),
+        &format!(
+            "[INFO] Активировано окно подтверждения безопасного обновления: {confirm_mins} мин"
+        ),
+    );
+    Some(pending)
+}
+
+pub async fn safe_update_status(state: &Arc<store::AppState>) -> Value {
+    let data_dir = snapshots::data_dir_for_state(state);
+    let (enabled, confirm_mins, core_bin_cfg) = {
+        let d = state.data.read().await;
+        (
+            d.settings.safe_update_enabled,
+            store::normalize_safe_update_confirm_mins(d.settings.safe_update_confirm_mins),
+            d.settings.core_bin_path.clone(),
+        )
+    };
+    let pending = read_safe_update_pending(&data_dir);
+    let now = store::unix_now_secs();
+    let is_active = pending.as_ref().is_some_and(|p| p.status == "pending");
+    let remaining_secs = pending
+        .as_ref()
+        .filter(|p| p.status == "pending")
+        .map(|p| (p.deadline_at - now).max(0))
+        .unwrap_or(0);
+
+    let p_layout = crate::platform::paths();
+    let core_bin_path = if !core_bin_cfg.trim().is_empty() {
+        PathBuf::from(core_bin_cfg.trim())
+    } else {
+        p_layout.bin_dir.join("tachyon-core")
+    };
+    let avail = query_available_space_bytes(&data_dir);
+    let preflight_core = evaluate_safe_update_preflight(
+        &data_dir,
+        &state.path,
+        "tachyon-core",
+        Some(&core_bin_path),
+        avail,
+        SAFE_UPDATE_MIN_FREE_BYTES,
+    );
+
+    json!({
+        "success": true,
+        "ok": true,
+        "safe_update_enabled": enabled,
+        "safe_update_confirm_mins": confirm_mins,
+        "pending": is_active,
+        "remaining_secs": remaining_secs,
+        "state": pending,
+        "preflight": preflight_core,
+    })
+}
+
+pub async fn safe_update_confirm(state: &Arc<store::AppState>) -> Value {
+    let data_dir = snapshots::data_dir_for_state(state);
+    let prev = read_safe_update_pending(&data_dir);
+    kill_safe_update_guard_process(&data_dir);
+    clear_safe_update_pending(&data_dir);
+    let msg = match prev {
+        Some(p) if p.status == "pending" => format!(
+            "Обновление {} ({}) подтверждено, автоматический откат отменён",
+            p.component, p.target_version
+        ),
+        _ => "Активного ожидания подтверждения безопасного обновления нет".to_string(),
+    };
+    state
+        .live
+        .write()
+        .await
+        .push_event("info", "safe_update", &msg);
+    json!({
+        "success": true,
+        "ok": true,
+        "confirmed": true,
+        "pending": false,
+        "message": msg,
+    })
+}
+
+pub async fn safe_update_rollback(state: &Arc<store::AppState>, core: &Arc<CoreManager>) -> Value {
+    let data_dir = snapshots::data_dir_for_state(state);
+    let Some(pending) = read_safe_update_pending(&data_dir) else {
+        return json!({
+            "success": false,
+            "ok": false,
+            "error": "Нет активного обновления для отката",
+            "message": "Нет активного обновления для отката",
+        });
+    };
+
+    kill_safe_update_guard_process(&data_dir);
+
+    let target_bin = PathBuf::from(&pending.target_bin_path);
+    if pending.component == "tachyon-core" {
+        let _ = core.stop().await;
+    }
+    let rb_res = tokio::task::spawn_blocking({
+        let dd = data_dir.clone();
+        let comp = pending.component.clone();
+        let dst = target_bin.clone();
+        move || snapshots::rollback_binary(&dd, &comp, &dst)
+    })
+    .await
+    .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+
+    if let Err(e) = rb_res {
+        if pending.component == "tachyon-core" {
+            let _ = core.start().await;
+        }
+        let msg = format!("Ошибка отката бинарного файла: {e}");
+        return json!({
+            "success": false,
+            "ok": false,
+            "error": msg,
+            "message": msg,
+        });
+    }
+
+    let cfg_backup = PathBuf::from(&pending.config_backup_path);
+    if cfg_backup.is_file()
+        && let Ok(cfg_bytes) = std::fs::read(&cfg_backup)
+    {
+        let cfg_dst = PathBuf::from(&pending.config_path);
+        let _ = write_atomic_with_mode(&cfg_dst, &cfg_bytes, 0o600);
+        if let Ok(reloaded) = store::AppState::load_or_create(&cfg_dst) {
+            let restored_data = reloaded.data.read().await.clone();
+            let mut cur = state.data.write().await;
+            *cur = restored_data;
+        }
+    }
+
+    clear_safe_update_pending(&data_dir);
+
+    let restart_scheduled = if pending.component == "tachyon-core" {
+        let _ = core.start().await;
+        core.refresh_core_version().await;
+        false
+    } else {
+        schedule_tachyon_service_restart().is_ok()
+    };
+
+    let msg = format!(
+        "Выполнен откат {} к версии {}",
+        pending.component, pending.previous_version
+    );
+    state
+        .live
+        .write()
+        .await
+        .push_event("warn", "safe_update", &msg);
+
+    json!({
+        "success": true,
+        "ok": true,
+        "rolled_back": true,
+        "pending": false,
+        "component": pending.component,
+        "restored_version": pending.previous_version,
+        "restart_scheduled": restart_scheduled,
+        "message": msg,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn core_binary_changes_only_on_commit() {
+        let dir = std::env::temp_dir().join(format!("tachyon-core-stage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("core");
+        let source = dir.join("release");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&source, b"new").unwrap();
+        let pending = prepare_binary_durable(&source, &target).unwrap().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        pending.commit().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(prepare_binary_durable(&source, &target).unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn core_rollback_prefers_current_ram_copy_over_stale_flash() {
+        let dir = std::env::temp_dir().join(format!("tachyon-core-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("core");
+        let ram = dir.join("rollback");
+        std::fs::write(&target, b"stale").unwrap();
+        snapshots::backup_binary(&dir, "tachyon-core", &target, "1").unwrap();
+        std::fs::write(&target, b"broken").unwrap();
+        assert!(restore_core_binary(&dir, &target, Some(&ram)).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"broken");
+        std::fs::write(&ram, b"previous").unwrap();
+        restore_core_binary(&dir, &target, Some(&ram)).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+        restore_core_binary(&dir, &target, None).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"stale");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_storage_errors_pause_core_auto_install() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let msg = core_install_error("test", &denied, &path, &path);
+        assert_eq!(msg, format!("test: {denied}"));
+        assert!(CORE_SPACE_FAILURE.lock().unwrap().is_none());
+        let full = std::io::Error::from_raw_os_error(28);
+        let msg = core_install_error("test", &full, &path, &path);
+        let failure = CORE_SPACE_FAILURE.lock().unwrap().take();
+        assert!(!core_auto_install_allowed(failure, Instant::now()));
+        assert!(msg.contains("Размер файла"));
+        assert!(msg.contains("отложена на 6 ч"));
+    }
+
+    #[test]
+    fn core_space_backoff_expires_without_extending_on_poll() {
+        let start = Instant::now();
+        assert!(core_auto_install_allowed(None, start));
+        assert!(!core_auto_install_allowed(
+            Some(start),
+            start + Duration::from_secs(600)
+        ));
+        let expiry = start + CORE_SPACE_BACKOFF;
+        assert!(!core_auto_install_allowed(
+            Some(start),
+            expiry - Duration::from_secs(1)
+        ));
+        assert!(core_auto_install_allowed(Some(start), expiry));
+    }
+
+    #[test]
+    fn list_update_reports_apply_failure_without_leaking_core_error() {
+        for partial in [false, true] {
+            let report = json!({"ok": true, "result": {
+                "message": "download summary", "partial": partial, "downloaded_count": 2
+            }});
+            assert_eq!(report_list_apply(report.clone(), Ok(())), report);
+            let failed = report_list_apply(report, Err(anyhow::anyhow!("private-url")));
+            assert_eq!(failed["ok"], false);
+            assert_eq!(failed["result"]["apply_failed"], true);
+            assert_eq!(failed["result"]["partial"], partial);
+            assert_eq!(failed["result"]["downloaded_count"], 2);
+            let message = failed["result"]["message"].as_str().unwrap();
+            assert!(message.contains("Tachyon Core") && message.contains("download summary"));
+            assert!(!failed.to_string().contains("private-url"));
+        }
+    }
 
     #[test]
     fn test_version_comparison_and_status() {
@@ -5736,6 +8434,48 @@ mod tests {
         );
         assert_eq!(classify_version_status("0.4.8", "0.5.1"), "outdated");
         assert_eq!(classify_version_status("0.5.1", "0.5.1"), "latest");
+    }
+
+    #[test]
+    fn should_write_flash_backup_respects_tight_overlay_space() {
+        let core_sz = 10_500_000;
+        let mb = 1024 * 1024;
+        assert!(!should_write_flash_backup(
+            Some(15 * mb),
+            core_sz,
+            core_sz,
+            0
+        ));
+        assert!(should_write_flash_backup(
+            Some(30 * mb),
+            core_sz,
+            core_sz,
+            0
+        ));
+        assert!(!should_write_flash_backup(
+            Some(12 * mb),
+            core_sz,
+            core_sz,
+            core_sz
+        ));
+        assert!(should_write_flash_backup(
+            Some(25 * mb),
+            core_sz,
+            core_sz,
+            0
+        ));
+        assert!(should_write_flash_backup(None, core_sz, core_sz, 0));
+    }
+
+    #[test]
+    fn is_enospc_detects_storage_full_and_errno_28() {
+        assert!(is_enospc(&std::io::Error::from(
+            std::io::ErrorKind::StorageFull
+        )));
+        assert!(is_enospc(&std::io::Error::from_raw_os_error(28)));
+        assert!(!is_enospc(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
     }
 
     #[test]
@@ -5785,6 +8525,60 @@ mod tests {
     }
 
     #[test]
+    fn test_armv7_without_vfp_falls_back_to_armv6_softfloat() {
+        let cpuinfo_no_vfp = "\
+processor\t: 0
+model name\t: ARMv7 Processor rev 5 (v7l)
+Features\t: half thumb fastmult edsp tls idiva idivt lpae evtstrm
+CPU implementer\t: 0x41
+";
+        let cpuinfo_with_vfp = "\
+processor\t: 0
+model name\t: ARMv7 Processor rev 5 (v7l)
+Features\t: half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt vfpd32 lpae evtstrm
+CPU implementer\t: 0x41
+";
+        assert!(cpuinfo_lacks_arm_vfp(cpuinfo_no_vfp));
+        assert!(!cpuinfo_lacks_arm_vfp(cpuinfo_with_vfp));
+        assert!(!cpuinfo_lacks_arm_vfp(""));
+
+        let kws_no_vfp = map_arch_str_to_keywords_with_cpuinfo(
+            "DISTRIB_ARCH='arm_cortex-a7'\narmv7l",
+            Some(cpuinfo_no_vfp),
+        );
+        assert_eq!(kws_no_vfp, vec!["armv6", "armel", "arm"]);
+
+        let kws_with_vfp = map_arch_str_to_keywords_with_cpuinfo(
+            "DISTRIB_ARCH='arm_cortex-a7_neon-vfpv4'\narmv7l",
+            Some(cpuinfo_with_vfp),
+        );
+        assert_eq!(kws_with_vfp, vec!["armv7", "armv7l", "armv6", "arm"]);
+
+        let assets = vec![
+            json!({
+                "name": "tachyon-core-armv7-v0.7.1.apk",
+                "browser_download_url": "https://example/tachyon-core-armv7-v0.7.1.apk",
+            }),
+            json!({
+                "name": "tachyon-core-armv6-v0.7.1.apk",
+                "browser_download_url": "https://example/tachyon-core-armv6-v0.7.1.apk",
+            }),
+        ];
+        assert_eq!(
+            select_openwrt_package_asset(&assets, &kws_no_vfp, ".apk")
+                .unwrap()
+                .0,
+            "tachyon-core-armv6-v0.7.1.apk"
+        );
+        assert_eq!(
+            select_openwrt_package_asset(&assets, &kws_with_vfp, ".apk")
+                .unwrap()
+                .0,
+            "tachyon-core-armv7-v0.7.1.apk"
+        );
+    }
+
+    #[test]
     fn test_sha256_manifest_verification() {
         let digest = sha256_hex_bytes(b"tachyon");
         let manifest = format!("{digest}  tachyon-core-aarch64-v0.5.1.tar.gz\n");
@@ -5813,6 +8607,52 @@ mod tests {
         assert!(is_within_update_window("23:45", "23:00", "05:00"));
         assert!(is_within_update_window("04:15", "23:00", "05:00"));
         assert!(!is_within_update_window("18:00", "23:00", "05:00"));
+    }
+
+    #[test]
+    fn test_scheduled_auto_update_mode_and_time_window() {
+        assert!(is_auto_update_mode_scheduled("schedule"));
+        assert!(is_auto_update_mode_scheduled("scheduled"));
+        assert!(is_auto_update_mode_scheduled(" Schedule "));
+        assert!(is_auto_update_mode_scheduled("SCHEDULED"));
+        assert!(!is_auto_update_mode_scheduled("immediate"));
+        assert!(!is_auto_update_mode_scheduled(""));
+
+        // Explicit distinct window overrides scheduled time.
+        assert!(is_auto_update_schedule_due(
+            "03:30", "04:00", "02:00", "06:00"
+        ));
+        assert!(!is_auto_update_schedule_due(
+            "12:00", "04:00", "02:00", "06:00"
+        ));
+
+        // Empty window falls back to scheduled_time .. scheduled_time + 1h.
+        assert!(!is_auto_update_schedule_due("03:59", "04:00", "", ""));
+        assert!(is_auto_update_schedule_due("04:00", "04:00", "", ""));
+        assert!(is_auto_update_schedule_due("04:30", "04:00", "", ""));
+        assert!(is_auto_update_schedule_due("05:00", "04:00", "", ""));
+        assert!(!is_auto_update_schedule_due("05:01", "04:00", "", ""));
+        assert!(!is_auto_update_schedule_due("14:00", "04:00", "", ""));
+
+        // Equal window_start and window_end does not bypass schedule all day.
+        assert!(is_auto_update_schedule_due(
+            "04:30", "04:00", "04:00", "04:00"
+        ));
+        assert!(!is_auto_update_schedule_due(
+            "14:00", "04:00", "04:00", "04:00"
+        ));
+
+        // Midnight wrap when scheduled_time is 23:30 and window fields are empty.
+        assert!(is_auto_update_schedule_due("23:45", "23:30", "", ""));
+        assert!(is_auto_update_schedule_due("00:15", "23:30", "", ""));
+        assert!(!is_auto_update_schedule_due("01:00", "23:30", "", ""));
+
+        // Empty start uses scheduled_time; empty end uses start + 1h.
+        assert!(!is_auto_update_schedule_due("03:59", "04:00", "", "06:00"));
+        assert!(is_auto_update_schedule_due("05:45", "04:00", "", "06:00"));
+        assert!(!is_auto_update_schedule_due("06:01", "04:00", "", "06:00"));
+        assert!(is_auto_update_schedule_due("22:30", "04:00", "22:00", ""));
+        assert!(!is_auto_update_schedule_due("23:01", "04:00", "22:00", ""));
     }
 
     #[test]
@@ -6321,6 +9161,19 @@ mod tests {
     }
 
     #[test]
+    fn test_normalize_release_tag_treats_latest_and_empty_as_none() {
+        assert_eq!(normalize_release_tag(None), None);
+        assert_eq!(normalize_release_tag(Some("")), None);
+        assert_eq!(normalize_release_tag(Some("   ")), None);
+        assert_eq!(normalize_release_tag(Some("latest")), None);
+        assert_eq!(normalize_release_tag(Some(" LATEST ")), None);
+        assert_eq!(
+            normalize_release_tag(Some("v2.0.3-beta.19")),
+            Some("v2.0.3-beta.19")
+        );
+    }
+
+    #[test]
     fn test_select_openwrt_package_asset_for_tachyon_core_prefers_apk_ipk_then_targz() {
         let assets = vec![
             json!({
@@ -6477,6 +9330,27 @@ mod tests {
 
     #[test]
     fn test_same_release_build_differs_matrix() {
+        for (left, right) in [
+            ("sha:1842964c", "build:2026-12-12T13:43:35Z"),
+            ("sha:1842964c", "digest:abcd"),
+            ("digest:abcd", "build:2026-12-12T13:43:35Z"),
+            ("sha:1842964c", "sha:1842964CAAAA"),
+        ] {
+            assert!(!same_release_build_differs("1842964c", "", left, right));
+            assert!(!same_release_build_differs("", "1842964c", right, left));
+        }
+        assert!(same_release_build_differs(
+            "",
+            "",
+            "digest:aaa",
+            "digest:bbb"
+        ));
+        assert!(same_release_build_differs(
+            "",
+            "",
+            "sha:1842964c",
+            "sha:abcdef0"
+        ));
         assert!(!same_release_build_differs(
             "6c85a10",
             "6C85A10EB4CA6C0E4C38368E0428212B0B3ADEE2",
@@ -6746,6 +9620,79 @@ arch mipsel-3.4_kn 20
         let second = sync_staged_entware_assets(&stage, &paths);
         assert_eq!(second, 0);
 
+        // Real Entware release archive layout stores NDM hooks under `share/tachyon/hooks/ndm/`.
+        // Upgrading from a previous release must:
+        // 1. Upgrade an unmodified shipped hook in `etc/ndm/` while preserving custom `--root`
+        //    and keeping `/opt` in `share/tachyon/hooks/ndm/`.
+        // 2. Preserve both completely custom scripts and locally modified copies of the shipped hook.
+        let ndm_netfilter = paths.ndm_dir.join("netfilter.d");
+        let share_ndm_netfilter = paths.share_dir.join("hooks/ndm/netfilter.d");
+        std::fs::create_dir_all(&ndm_netfilter).unwrap();
+        std::fs::create_dir_all(&share_ndm_netfilter).unwrap();
+        let prev_shipped_tpl = "#!/bin/sh\n\
+             # Keenetic NDM netfilter.d hook: re-applies Tachyon iptables/ipset/policy rules\n\
+             TACHYON_ROOT=\"${TACHYON_ROOT:-/opt}\"\n\
+             FINGERPRINT_FILE=\"/tmp/tachyon-rs/ndm-netfilter.fingerprint\"\n\
+             _rules_fingerprint() { :; }\n\
+             _partial_flush_detected() { ip -4 rule show | grep -qE '0x0?4000000.*lookup (100|tachyon)'; }\n";
+        std::fs::write(share_ndm_netfilter.join("100-tachyon.sh"), prev_shipped_tpl).unwrap();
+        let new_shipped_tpl = "#!/bin/sh\n\
+             # Keenetic NDM netfilter.d hook: re-applies Tachyon iptables/ipset/policy rules\n\
+             TACHYON_ROOT=\"${TACHYON_ROOT:-/opt}\"\n\
+             # updated hook 0x20000000\n";
+        std::fs::create_dir_all(stage.join("share/tachyon/hooks/ndm/netfilter.d")).unwrap();
+        std::fs::write(
+            stage.join("share/tachyon/hooks/ndm/netfilter.d/100-tachyon.sh"),
+            new_shipped_tpl,
+        )
+        .unwrap();
+
+        // Case A: completely custom user script -> preserved untouched; only share/ template updates.
+        let custom_script = "#!/bin/sh\n# my custom user hook\necho keep-custom\n";
+        std::fs::write(ndm_netfilter.join("100-tachyon.sh"), custom_script).unwrap();
+        let custom_sync = sync_staged_entware_assets(&stage, &paths);
+        assert_eq!(custom_sync, 1);
+        assert_eq!(
+            std::fs::read_to_string(ndm_netfilter.join("100-tachyon.sh")).unwrap(),
+            custom_script
+        );
+
+        // Case B: locally modified copy of the shipped hook (retains all markers + user tweak) -> preserved untouched.
+        std::fs::write(share_ndm_netfilter.join("100-tachyon.sh"), prev_shipped_tpl).unwrap();
+        let modified_shipped = format!(
+            "{}# user local tweak\n",
+            crate::net_stack_iptables::render_ndm_hook_for_root(prev_shipped_tpl, &paths.root)
+        );
+        std::fs::write(ndm_netfilter.join("100-tachyon.sh"), &modified_shipped).unwrap();
+        let modified_sync = sync_staged_entware_assets(&stage, &paths);
+        assert_eq!(modified_sync, 1);
+        assert_eq!(
+            std::fs::read_to_string(ndm_netfilter.join("100-tachyon.sh")).unwrap(),
+            modified_shipped
+        );
+
+        // Case C: unmodified shipped hook rendered for custom --root -> upgraded cleanly, preserving --root.
+        std::fs::write(share_ndm_netfilter.join("100-tachyon.sh"), prev_shipped_tpl).unwrap();
+        let unmodified_shipped =
+            crate::net_stack_iptables::render_ndm_hook_for_root(prev_shipped_tpl, &paths.root);
+        std::fs::write(ndm_netfilter.join("100-tachyon.sh"), &unmodified_shipped).unwrap();
+        let hook_sync = sync_staged_entware_assets(&stage, &paths);
+        assert_eq!(hook_sync, 2);
+        let live_hook = std::fs::read_to_string(ndm_netfilter.join("100-tachyon.sh")).unwrap();
+        assert!(live_hook.contains("0x20000000"));
+        assert!(
+            live_hook.contains(&format!(
+                "TACHYON_ROOT=\"${{TACHYON_ROOT:-{}}}\"",
+                root.display()
+            )),
+            "custom --root must be substituted into installed NDM hook: {live_hook}"
+        );
+        let template_hook =
+            std::fs::read_to_string(paths.share_dir.join("hooks/ndm/netfilter.d/100-tachyon.sh"))
+                .unwrap();
+        assert!(template_hook.contains("TACHYON_ROOT=\"${TACHYON_ROOT:-/opt}\""));
+        assert_eq!(sync_staged_entware_assets(&stage, &paths), 0);
+
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -6913,6 +9860,65 @@ arch mipsel-3.4_kn 20
     }
 
     #[test]
+    fn test_tdlt_delta_updater_verification_and_fallback() {
+        let mut base_c = crate::tdlt::RuleSetCompiler::new();
+        base_c.add_suffix("alpha.example.com");
+        let base_bytes = base_c.finish();
+        let base_sha_bytes = crate::tdlt::sha256_digest(&base_bytes);
+        let base_sha_hex = crate::tdlt::sha256_hex(&base_bytes);
+
+        let mut target_c = crate::tdlt::RuleSetCompiler::new();
+        target_c.add_suffix("alpha.example.com");
+        target_c.add_suffix("beta.example.com");
+        let target_bytes = target_c.finish();
+        let target_sha_bytes = crate::tdlt::sha256_digest(&target_bytes);
+        let target_sha_hex = crate::tdlt::sha256_hex(&target_bytes);
+
+        let domain = b"beta.example.com";
+        let mut patch = Vec::new();
+        patch.extend_from_slice(crate::tdlt::TDLT_MAGIC);
+        patch.extend_from_slice(&crate::tdlt::TDLT_VERSION.to_le_bytes());
+        patch.extend_from_slice(&base_sha_bytes);
+        patch.extend_from_slice(&target_sha_bytes);
+        patch.push(crate::tdlt::OP_ADD_SUFFIX);
+        patch.extend_from_slice(&(domain.len() as u16).to_le_bytes());
+        patch.extend_from_slice(domain);
+        let patch_sha_hex = crate::tdlt::sha256_hex(&patch);
+
+        let entry = crate::tdlt::CatalogEntry {
+            id: "test_list".to_string(),
+            kind: "domains".to_string(),
+            files: crate::tdlt::CatalogFiles {
+                trs: Some("release/tachyon/test_list.trs".to_string()),
+                trs_delta: Some("release/tachyon/test_list.trs.delta".to_string()),
+            },
+            sha256_trs: Some(target_sha_hex.clone()),
+            size_trs: Some(target_bytes.len() as u64),
+            base_sha256_trs_delta: Some(base_sha_hex),
+            sha256_trs_delta: Some(patch_sha_hex),
+            size_trs_delta: Some(patch.len() as u64),
+        };
+
+        let patched = try_apply_tdlt_delta_with_catalog_entry(&base_bytes, &patch, &entry)
+            .expect("delta with valid base/patch/target hashes should succeed");
+        assert_eq!(patched, target_bytes);
+
+        let mut wrong_base_entry = entry.clone();
+        wrong_base_entry.base_sha256_trs_delta =
+            Some("0000000000000000000000000000000000000000000000000000000000000000".to_string());
+        assert!(
+            try_apply_tdlt_delta_with_catalog_entry(&base_bytes, &patch, &wrong_base_entry)
+                .is_err()
+        );
+
+        let mut wrong_patch = patch.clone();
+        wrong_patch[0] = b'X';
+        assert!(
+            try_apply_tdlt_delta_with_catalog_entry(&base_bytes, &wrong_patch, &entry).is_err()
+        );
+    }
+
+    #[test]
     fn test_bug007_atomic_swap_binary_replaces_cleanly() {
         let dir = std::env::temp_dir().join(format!("tachyon_bug007_up_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6960,6 +9966,38 @@ arch mipsel-3.4_kn 20
     }
 
     #[test]
+    fn test_resolve_effective_release_tag_pins_current_version_on_reinstall() {
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", None, "1.9.15").as_deref(),
+            Some("v1.9.15")
+        );
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", None, "2.0.4-beta.8 (4bb788a)").as_deref(),
+            Some("v2.0.4-beta.8")
+        );
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", None, "v0.7.7-beta.6").as_deref(),
+            Some("v0.7.7-beta.6")
+        );
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", Some("v2.0.3"), "2.0.4-beta.8").as_deref(),
+            Some("v2.0.3")
+        );
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", None, "not installed"),
+            None
+        );
+        assert_eq!(
+            resolve_effective_release_tag("reinstall", None, "0.0.0"),
+            None
+        );
+        assert_eq!(
+            resolve_effective_release_tag("install", None, "1.9.15"),
+            None
+        );
+    }
+
+    #[test]
     fn test_reconcile_cached_check_cache_after_out_of_band_opkg_install() {
         let dir = std::env::temp_dir().join(format!("tachyon_issue627_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6989,6 +10027,7 @@ arch mipsel-3.4_kn 20
             "2.0.0-rc.6",
             "ff063e49f2541111222233334444555566667777",
             None,
+            "auto",
         );
         let entry = &res_fwd["results"][0];
         assert_eq!(entry["status"], "latest");
@@ -7004,6 +10043,8 @@ arch mipsel-3.4_kn 20
             "tachyon",
             "2.0.0-rc.6",
             "ff063e49f2541111222233334444555566667777",
+            "auto",
+            "2.0.0-rc.6",
         ));
         assert!(!is_check_cache_stale_for(
             &tachyon_cache,
@@ -7012,6 +10053,8 @@ arch mipsel-3.4_kn 20
             "tachyon",
             "2.0.0-rc.6",
             "b83ac7ccc13e1111222233334444555566667777",
+            "auto",
+            "2.0.0-rc.6",
         ));
 
         // Reverse case (#627): cache recorded latest at b83ac7cc, then older 5cca7960 was installed.
@@ -7035,6 +10078,7 @@ arch mipsel-3.4_kn 20
             "2.0.0-rc.6",
             "5cca7960abcd1111222233334444555566667777",
             None,
+            "auto",
         );
         let entry_rev = &res_rev["results"][0];
         assert_eq!(entry_rev["status"], "outdated_same_release");
@@ -7190,6 +10234,68 @@ arch mipsel-3.4_kn 20
                 "v2.0.0-rc.5"
             ]
         );
+
+        let reordered_rest = vec![
+            json!({ "tag": "v2.0.1-rc.9" }),
+            json!({ "tag": "v2.0.1-rc.8" }),
+            json!({ "tag": "v2.0.1-rc.10" }),
+            json!({ "tag": "v2.0.1-rc.7" }),
+        ];
+        let sorted = merge_atom_fresh_releases(reordered_rest, vec![], 5);
+        let sorted_tags: Vec<&str> = sorted.iter().filter_map(|v| v["tag"].as_str()).collect();
+        assert_eq!(
+            sorted_tags,
+            vec!["v2.0.1-rc.10", "v2.0.1-rc.9", "v2.0.1-rc.8", "v2.0.1-rc.7"]
+        );
+    }
+
+    #[test]
+    fn test_sync_check_cache_updates_stale_rc_cache_to_outdated() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sync_cache_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cache_file = dir.join("tachyon.json");
+        std::fs::write(
+            &cache_file,
+            json!({
+                "component": "tachyon",
+                "current_version": "2.0.1-rc.9",
+                "latest_version": "2.0.1-rc.9",
+                "status": "latest",
+                "changed": false,
+                "update_channel": "beta",
+                "updated_at": 1_700_000_000i64
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let updated = sync_check_cache_with_fresher_release_in(
+            &dir,
+            "tachyon",
+            &json!({
+                "tag": "v2.0.1-rc.10",
+                "prerelease": true,
+                "release_url": "https://github.com/Dushnilin/tachyon/releases/tag/v2.0.1-rc.10"
+            }),
+            "2.0.1-rc.9",
+            "beta",
+            true,
+            1_700_000_500,
+        );
+        assert!(updated);
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(&cache_file).unwrap()).unwrap();
+        assert_eq!(parsed["latest_version"], "2.0.1-rc.10");
+        assert_eq!(parsed["status"], "outdated");
+        assert_eq!(parsed["changed"], true);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7411,5 +10517,798 @@ arch mipsel-3.4_kn 20
             assert_eq!(d_disk.settings.preferred_core_edition, "light");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_check_cache_invalidates_and_filters_on_update_channel_change() {
+        let base = std::env::temp_dir().join(format!(
+            "tachyon_channel_cache_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let check_dir = base.join("checks");
+        let rel_dir = base.join("releases");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&check_dir).unwrap();
+        std::fs::create_dir_all(&rel_dir).unwrap();
+
+        let tachyon_cache = check_dir.join("tachyon.json");
+        std::fs::write(
+            &tachyon_cache,
+            serde_json::to_string(&json!({
+                "component": "tachyon",
+                "status": "latest",
+                "changed": false,
+                "current_version": "2.0.0",
+                "latest_version": "2.0.0",
+                "update_channel": "auto",
+                "include_prerelease": false,
+                "updated_at": 1_700_000_000i64
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let same_channel =
+            read_component_check_cache_from_dir(&check_dir, "2.0.0", "", None, "auto");
+        assert_eq!(same_channel["update_channel"], "auto");
+        assert_eq!(same_channel["results"].as_array().unwrap().len(), 1);
+        assert!(!is_check_cache_stale_for(
+            &tachyon_cache,
+            1_700_000_010,
+            3600,
+            "tachyon",
+            "2.0.0",
+            "",
+            "auto",
+            "2.0.0",
+        ));
+
+        // Switching channel to beta must ignore and mark stale the previous auto/stable cache.
+        let beta_channel =
+            read_component_check_cache_from_dir(&check_dir, "2.0.0", "", None, "beta");
+        assert_eq!(beta_channel["update_channel"], "beta");
+        assert!(beta_channel["results"].as_array().unwrap().is_empty());
+        assert!(is_check_cache_stale_for(
+            &tachyon_cache,
+            1_700_000_010,
+            3600,
+            "tachyon",
+            "2.0.0",
+            "",
+            "beta",
+            "2.0.0",
+        ));
+
+        // Legacy cache entry without explicit include_prerelease must also be rejected under beta.
+        std::fs::write(
+            &tachyon_cache,
+            serde_json::to_string(&json!({
+                "component": "tachyon",
+                "status": "latest",
+                "changed": false,
+                "current_version": "2.0.0",
+                "latest_version": "2.0.0",
+                "updated_at": 1_700_000_000i64
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let legacy_under_beta =
+            read_component_check_cache_from_dir(&check_dir, "2.0.0", "", None, "beta");
+        assert!(legacy_under_beta["results"].as_array().unwrap().is_empty());
+        assert!(is_check_cache_stale_for(
+            &tachyon_cache,
+            1_700_000_010,
+            3600,
+            "tachyon",
+            "2.0.0",
+            "",
+            "beta",
+            "2.0.0",
+        ));
+
+        // Invalidate helper wipes both check and release catalog caches cleanly.
+        let rel_file = rel_dir.join("v3_tachyon_abc_auto_false_5_1.json");
+        std::fs::write(&rel_file, "[]").unwrap();
+        invalidate_all_update_caches_in(&check_dir, &rel_dir);
+        assert!(!tachyon_cache.exists());
+        assert!(!rel_file.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_safe_update_preflight_checks_backup_config_and_space() {
+        let base =
+            std::env::temp_dir().join(format!("tachyon-safe-upd-preflight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let cfg_path = base.join("tachyon.yaml");
+        let bin_path = base.join("tachyon-core");
+
+        // 1. Missing everything -> not ready
+        let rep1 = evaluate_safe_update_preflight(
+            &data_dir,
+            &cfg_path,
+            "tachyon-core",
+            Some(&bin_path),
+            Some(1024 * 1024),
+            SAFE_UPDATE_MIN_FREE_BYTES,
+        );
+        assert!(!rep1.ready);
+        assert!(!rep1.has_existing_backup);
+        assert!(!rep1.has_saved_config);
+        assert!(rep1.errors.len() >= 3);
+
+        // 2. Create config + binary + backup -> ready when space is sufficient
+        std::fs::write(&cfg_path, "settings: {}\n").unwrap();
+        std::fs::write(&bin_path, b"elf-core-binary").unwrap();
+        snapshots::backup_binary(&data_dir, "tachyon-core", &bin_path, "0.4.8").unwrap();
+
+        let rep2 = evaluate_safe_update_preflight(
+            &data_dir,
+            &cfg_path,
+            "tachyon-core",
+            Some(&bin_path),
+            Some(32 * 1024 * 1024),
+            SAFE_UPDATE_MIN_FREE_BYTES,
+        );
+        assert!(
+            rep2.ready,
+            "expected preflight ready, got: {:?}",
+            rep2.errors
+        );
+        assert!(rep2.has_existing_backup);
+        assert!(rep2.has_saved_config);
+
+        // 3. Insufficient space -> blocked
+        let rep3 = evaluate_safe_update_preflight(
+            &data_dir,
+            &cfg_path,
+            "tachyon-core",
+            Some(&bin_path),
+            Some(1024),
+            SAFE_UPDATE_MIN_FREE_BYTES,
+        );
+        assert!(!rep3.ready);
+
+        // 4. df -kP parser works
+        let df_sample = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 32768 12000 20768 37% /\n";
+        assert_eq!(parse_df_avail_bytes(df_sample), Some(20768 * 1024));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_safe_update_pending_state_and_guard_script_generation() {
+        let base =
+            std::env::temp_dir().join(format!("tachyon-safe-upd-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let pending = SafeUpdatePendingState {
+            component: "tachyon-core".to_string(),
+            target_version: "0.4.9".to_string(),
+            previous_version: "0.4.8".to_string(),
+            target_bin_path: "/usr/bin/tachyon-core".to_string(),
+            backup_bin_path: data_dir
+                .join("backups/tachyon-core/binary")
+                .display()
+                .to_string(),
+            config_path: "/etc/tachyon/tachyon.yaml".to_string(),
+            config_backup_path: safe_update_config_backup_path(&data_dir)
+                .display()
+                .to_string(),
+            started_at: 1_700_000_000,
+            deadline_at: 1_700_000_600,
+            confirm_mins: 10,
+            rollback_attempts: 0,
+            max_rollback_attempts: 1,
+            status: "pending".to_string(),
+            last_error: String::new(),
+        };
+
+        let pending_path = write_safe_update_pending(&data_dir, &pending).unwrap();
+        assert!(pending_path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&pending_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let loaded = read_safe_update_pending(&data_dir).unwrap();
+        assert_eq!(loaded.component, "tachyon-core");
+        assert_eq!(loaded.deadline_at, 1_700_000_600);
+        assert_eq!(loaded.status, "pending");
+
+        let guard_path = write_safe_update_guard_script(
+            &data_dir,
+            Path::new("/etc/init.d/tachyon"),
+            Path::new("/etc/init.d/tachyon-core"),
+        )
+        .unwrap();
+        assert!(guard_path.is_file());
+        let script = std::fs::read_to_string(&guard_path).unwrap();
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains("safe_update_pending.json"));
+        assert!(script.contains("rollback_attempts"));
+        assert!(script.contains("max_rollback_attempts"));
+        assert!(script.contains("rolled_back"));
+        assert!(!script.contains("[[ "));
+
+        clear_safe_update_pending(&data_dir);
+        assert!(read_safe_update_pending(&data_dir).is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn collect_wg_endpoints_from_config_json_and_conntrack_args() {
+        let cfg = json!({
+            "endpoints": [
+                {
+                    "type": "wireguard",
+                    "tag": "wg-src_warp",
+                    "peers": [
+                        { "address": "162.159.192.1", "port": 2408 },
+                        { "address": "engage.cloudflareclient.com", "port": 1701 }
+                    ]
+                },
+                {
+                    "type": "tun",
+                    "tag": "tun-in"
+                }
+            ],
+            "outbounds": [
+                {
+                    "type": "wireguard",
+                    "tag": "wg-legacy",
+                    "server": "198.51.100.10",
+                    "server_port": 51820
+                }
+            ]
+        });
+
+        let (tags, peers) = collect_wg_endpoints_from_config_json(&cfg);
+        assert_eq!(tags, vec!["wg-src_warp", "wg-legacy"]);
+        assert_eq!(
+            peers,
+            vec![
+                ("162.159.192.1".to_string(), 2408),
+                ("engage.cloudflareclient.com".to_string(), 1701),
+                ("198.51.100.10".to_string(), 51820),
+            ]
+        );
+        assert_eq!(
+            build_conntrack_udp_delete_args("162.159.192.1", 2408),
+            vec![
+                "-D",
+                "-p",
+                "udp",
+                "--dst",
+                "162.159.192.1",
+                "--dport",
+                "2408"
+            ]
+        );
+        assert_eq!(
+            build_conntrack_udp_delete_args("engage.cloudflareclient.com", 1701),
+            vec!["-D", "-p", "udp", "--dport", "1701"]
+        );
+
+        let yaml_cfg = crate::yaml_codec::parse_json_or_yaml(
+            "schema: tachyon/v1\nupstreams:\n  - id: awg-main\n    type: awg\n    peers:\n      - address: 162.159.193.1\n        port: 2408\n",
+        )
+        .expect("parse yaml");
+        let (yaml_tags, yaml_peers) = collect_wg_endpoints_from_config_json(&yaml_cfg);
+        assert_eq!(yaml_tags, vec!["awg-main"]);
+        assert_eq!(yaml_peers, vec![("162.159.193.1".to_string(), 2408)]);
+    }
+
+    #[test]
+    fn updater_uses_effective_yaml_path_over_stale_legacy_core_config_path() {
+        let tmp =
+            std::env::temp_dir().join(format!("tachyon_updater_eff_yaml_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let yaml_path = tmp.join("tachyon.yaml");
+        let state = crate::store::AppState::load_or_create(&yaml_path).expect("state");
+        let settings = crate::store::GlobalSettings {
+            core_config_path: "/etc/tachyon-core/config.json".to_string(),
+            ..Default::default()
+        };
+        let resolved = CoreManager::effective_core_config_path_for(&state, &settings);
+        assert_eq!(resolved, yaml_path);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pick_best_ready_release_skips_incomplete_and_keeps_atom_entries() {
+        let ready_prev = json!({
+            "tag_name": "v2.0.1",
+            "prerelease": false,
+            "draft": false,
+            "assets": [
+                {
+                    "name": "tachyon-aarch64-v2.0.1_light.apk",
+                    "browser_download_url": "https://example/tachyon-aarch64-v2.0.1_light.apk"
+                }
+            ]
+        });
+        let incomplete_empty = json!({
+            "tag_name": "v2.0.2",
+            "prerelease": false,
+            "draft": false,
+            "assets": []
+        });
+        let incomplete_full_only = json!({
+            "tag_name": "v2.0.3",
+            "prerelease": false,
+            "draft": false,
+            "assets": [
+                {
+                    "name": "tachyon-aarch64-v2.0.3.apk",
+                    "browser_download_url": "https://example/tachyon-aarch64-v2.0.3.apk"
+                }
+            ]
+        });
+        let ready_new = json!({
+            "tag_name": "v2.0.4",
+            "prerelease": false,
+            "draft": false,
+            "assets": [
+                {
+                    "name": "tachyon-aarch64-v2.0.4.apk",
+                    "browser_download_url": "https://example/tachyon-aarch64-v2.0.4.apk"
+                },
+                {
+                    "name": "tachyon-aarch64-v2.0.4_light.apk",
+                    "browser_download_url": "https://example/tachyon-aarch64-v2.0.4_light.apk"
+                }
+            ]
+        });
+        let atom_entry = json!({
+            "tag": "v2.0.5",
+            "version": "2.0.5",
+            "prerelease": false,
+            "draft": false
+        });
+
+        // Empty or full-only assets must be skipped in favor of earlier complete light release.
+        let picked_fallback = pick_best_release_filtered(
+            &[
+                incomplete_empty.clone(),
+                incomplete_full_only.clone(),
+                ready_prev.clone(),
+            ],
+            false,
+            true,
+            |rel| {
+                release_has_asset_for_target_with_env(
+                    rel,
+                    "tachyon",
+                    &["aarch64", "arm64"],
+                    ".apk",
+                    "light",
+                    false,
+                )
+            },
+        )
+        .expect("must fall back to complete light release");
+        assert_eq!(picked_fallback["tag_name"], "v2.0.1");
+
+        // When target _light asset is present, the newer release is selected.
+        let picked_new = pick_best_release_filtered(
+            &[incomplete_full_only, ready_new.clone(), ready_prev.clone()],
+            false,
+            true,
+            |rel| {
+                release_has_asset_for_target_with_env(
+                    rel,
+                    "tachyon",
+                    &["aarch64", "arm64"],
+                    ".apk",
+                    "light",
+                    false,
+                )
+            },
+        )
+        .expect("must select complete newer light release");
+        assert_eq!(picked_new["tag_name"], "v2.0.4");
+
+        // Atom entries carry no assets array and must remain eligible.
+        let picked_atom = pick_best_ready_release(
+            &[ready_new, atom_entry],
+            false,
+            true,
+            "tachyon",
+            &["aarch64", "arm64"],
+            "light",
+        )
+        .expect("must keep Atom candidate without assets field");
+        assert_eq!(picked_atom["tag"], "v2.0.5");
+    }
+
+    #[test]
+    fn test_stable_vs_beta_selection_and_tag_candidates() {
+        let releases = vec![
+            json!({
+                "tag_name": "v2.0.2-beta.1",
+                "prerelease": true,
+                "draft": false,
+                "assets": [{ "name": "tachyon-aarch64-linux-musl.tar.gz" }]
+            }),
+            json!({
+                "tag_name": "v2.0.1",
+                "prerelease": false,
+                "draft": false,
+                "assets": [{ "name": "tachyon-aarch64-linux-musl.tar.gz" }]
+            }),
+        ];
+        let stable = pick_best_release(&releases, false, true).expect("stable release");
+        assert_eq!(stable["tag_name"], "v2.0.1");
+        let beta = pick_best_release(&releases, true, true).expect("beta release");
+        assert_eq!(beta["tag_name"], "v2.0.2-beta.1");
+
+        assert_eq!(expand_tag_candidates("2.0.1"), vec!["2.0.1", "v2.0.1"]);
+        assert_eq!(expand_tag_candidates("v2.0.1"), vec!["v2.0.1", "2.0.1"]);
+        assert!(expand_tag_candidates("   ").is_empty());
+    }
+
+    #[test]
+    fn test_tachyon_service_restart_script_waits_for_old_pid_and_verifies_start() {
+        let script = build_tachyon_service_restart_script();
+        assert!(script.contains("/opt/sbin:/opt/bin"));
+        assert!(script.contains("trap '' HUP TERM INT"));
+        assert!(script.contains("/sys/fs/cgroup/cgroup.procs"));
+        assert!(script.contains("\"$INIT\" stop"));
+        assert!(script.contains("old_alive"));
+        assert!(script.contains("\"$INIT\" start"));
+        assert!(script.contains("daemon_ready"));
+        assert!(script.contains(" (deleted)"));
+        assert!(script.contains("SELF_BIN=\"$5\""));
+        assert!(script.contains("sh \"$INIT\" start"));
+        assert!(script.contains("while [ \"$_w\" -lt 12 ]"));
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                select_detached_shell_bin_for(true, true, true),
+                "/opt/bin/sh"
+            );
+            assert_eq!(select_detached_shell_bin_for(true, false, true), "/bin/sh");
+            assert_eq!(select_detached_shell_bin_for(false, true, true), "/bin/sh");
+            assert_eq!(
+                select_detached_shell_bin_for(false, true, false),
+                "/opt/bin/sh"
+            );
+            assert_eq!(select_detached_shell_bin_for(true, false, false), "sh");
+        }
+        assert!(script.contains("ubus call service delete '{\"name\":\"tachyon\"}'"));
+        assert!(
+            !script.contains("/proc/[0-9]*"),
+            "daemon_ready must require PID_FILE after panel bind rather than any /proc tachyon process"
+        );
+        assert!(!script.contains("exec \"$1\" restart"));
+        assert!(!script.contains("sleep 0.2"));
+
+        let guard_launch = build_safe_update_guard_launch_script();
+        assert!(guard_launch.contains("trap '' HUP TERM INT"));
+        assert!(guard_launch.contains("/sys/fs/cgroup/cgroup.procs"));
+        assert!(guard_launch.contains("exec /bin/sh \"$1\" daemon"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_restart_script_daemon_ready_requires_new_live_pid_file_and_detached_shell_closes_fds() {
+        use std::os::fd::AsRawFd;
+
+        unsafe extern "C" {
+            fn dup2(oldfd: i32, newfd: i32) -> i32;
+            fn close(fd: i32) -> i32;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_restart_ready_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let pid_file = dir.join("daemon.pid");
+
+        // Extract `daemon_ready() { ... };` from the production restart script and run it via /bin/sh.
+        let full = build_tachyon_service_restart_script();
+        let start_idx = full.find("daemon_ready() {").expect("daemon_ready start");
+        let end_idx = full[start_idx..]
+            .find("sleep 3;")
+            .map(|off| start_idx + off)
+            .expect("daemon_ready end");
+        let daemon_ready_def = &full[start_idx..end_idx];
+
+        let eval_ready = |old_pid: &str, pf: &Path| -> bool {
+            std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "OLD_PID=\"$1\"; PID_FILE=\"$2\"; {daemon_ready_def} daemon_ready"
+                ))
+                .arg("_")
+                .arg(old_pid)
+                .arg(pf)
+                .status()
+                .expect("run /bin/sh daemon_ready")
+                .success()
+        };
+
+        // 1. Missing PID_FILE -> not ready.
+        assert!(!eval_ready("111", &pid_file));
+
+        // 2. PID_FILE still pointing at OLD_PID -> not ready.
+        let own_pid_str = std::process::id().to_string();
+        std::fs::write(&pid_file, format!("{own_pid_str}\n")).unwrap();
+        assert!(!eval_ready(&own_pid_str, &pid_file));
+
+        // 3. PID_FILE pointing at non-existent/dead PID -> not ready.
+        std::fs::write(&pid_file, "99999999\n").unwrap();
+        assert!(!eval_ready("111", &pid_file));
+
+        // 4. Spawn a short-lived process named `tachyon` (symlink to `/bin/sleep`) vs plain `sleep`.
+        if Path::new("/bin/sleep").exists() {
+            let mut wrong_comm = std::process::Command::new("/bin/sleep")
+                .arg("5")
+                .spawn()
+                .expect("spawn sleep");
+            std::fs::write(&pid_file, format!("{}\n", wrong_comm.id())).unwrap();
+            if Path::new(&format!("/proc/{}/comm", wrong_comm.id())).exists() {
+                assert!(
+                    !eval_ready("111", &pid_file),
+                    "PID reused by non-tachyon process must not count as daemon_ready"
+                );
+            }
+            let _ = wrong_comm.kill();
+            let _ = wrong_comm.wait();
+
+            let fake_tachyon = dir.join("tachyon");
+            std::os::unix::fs::symlink("/bin/sleep", &fake_tachyon).expect("symlink tachyon");
+            let mut right_comm = std::process::Command::new(&fake_tachyon)
+                .arg("5")
+                .spawn()
+                .expect("spawn fake tachyon");
+            std::fs::write(&pid_file, format!("{}\n", right_comm.id())).unwrap();
+            assert!(
+                eval_ready("111", &pid_file),
+                "new live tachyon PID written to PID_FILE must satisfy daemon_ready"
+            );
+            let _ = right_comm.kill();
+            let _ = right_comm.wait();
+        }
+
+        // 5. Verify `spawn_detached_unix_shell` does not inherit non-CLOEXEC `fd 1001`.
+        let leak_probe = std::fs::File::create(dir.join("leak.lock")).unwrap();
+        let leaked_fd = 1001;
+        assert_eq!(
+            unsafe { dup2(leak_probe.as_raw_fd(), leaked_fd) },
+            leaked_fd
+        );
+        drop(leak_probe);
+
+        let out_marker = dir.join("detached_fd_check");
+        let out_str = out_marker.to_string_lossy().into_owned();
+        spawn_detached_unix_shell(
+            "if [ -e /proc/self/fd/1001 ]; then printf leaked > \"$1\"; else printf clean > \"$1\"; fi",
+            &[&out_str],
+        )
+        .expect("spawn detached shell");
+        unsafe {
+            let _ = close(leaked_fd);
+        }
+
+        // The shell creates the file before printf writes the verdict. Wait for
+        // either complete result so a leaked descriptor fails immediately.
+        let mut verdict = std::fs::read_to_string(&out_marker);
+        for _ in 0..40 {
+            if matches!(verdict.as_deref(), Ok("clean" | "leaked")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            verdict = std::fs::read_to_string(&out_marker);
+        }
+        assert_eq!(verdict.expect("read detached shell verdict"), "clean");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sigill_detection_streaming_sha256_and_armv6_fallback_asset_issue_773() {
+        assert!(is_armv7_asset_name("tachyon-armv7-v2.0.2.apk"));
+        assert!(!is_armv7_asset_name("tachyon-armv6-v2.0.2.apk"));
+
+        assert!(is_sigill_error_msg(
+            "Прервано сигналом 4 (SIGILL — несовместимые инструкции CPU (например VFP/NEON))"
+        ));
+        assert!(!is_sigill_error_msg("Код выхода 1"));
+
+        let tmp = std::env::temp_dir().join(format!(
+            "tachyon_updater_sha_{}_{:08x}.bin",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let payload = vec![0x5Au8; 100_000];
+        std::fs::write(&tmp, &payload).unwrap();
+        assert_eq!(sha256_hex_file(&tmp).unwrap(), sha256_hex_bytes(&payload));
+        let _ = std::fs::remove_file(&tmp);
+
+        let assets = vec![
+            json!({
+                "name": "tachyon-armv7-v2.0.2.apk",
+                "browser_download_url": "https://example/tachyon-armv7-v2.0.2.apk"
+            }),
+            json!({
+                "name": "tachyon-armv6-v2.0.2.apk",
+                "browser_download_url": "https://example/tachyon-armv6-v2.0.2.apk"
+            }),
+        ];
+        let fb = select_target_asset_for_component(
+            &assets,
+            "tachyon",
+            &["armv6", "armel", "arm"],
+            "full",
+        )
+        .unwrap();
+        assert_eq!(fb.0, "tachyon-armv6-v2.0.2.apk");
+    }
+}
+
+pub(crate) fn collect_wg_endpoints_from_config_json(
+    cfg: &Value,
+) -> (Vec<String>, Vec<(String, u16)>) {
+    let mut tags: Vec<String> = Vec::new();
+    let mut seen_tags = std::collections::HashSet::new();
+    let mut peers: Vec<(String, u16)> = Vec::new();
+    let mut seen_peers = std::collections::HashSet::new();
+
+    let push_peer =
+        |host: &str,
+         port: u16,
+         peers: &mut Vec<(String, u16)>,
+         seen_peers: &mut std::collections::HashSet<(String, u16)>| {
+            let h = host.trim().to_string();
+            if port == 0 || h.is_empty() {
+                return;
+            }
+            if seen_peers.insert((h.clone(), port)) {
+                peers.push((h, port));
+            }
+        };
+
+    for section_key in ["endpoints", "outbounds", "upstreams"] {
+        let Some(arr) = cfg.get(section_key).and_then(Value::as_array) else {
+            continue;
+        };
+        for item in arr {
+            let ty = item
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if ty != "wireguard" && ty != "awg" {
+                continue;
+            }
+            if let Some(tag) = item
+                .get("tag")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && seen_tags.insert(tag.to_string())
+            {
+                tags.push(tag.to_string());
+            }
+            if let Some(plist) = item.get("peers").and_then(Value::as_array) {
+                for peer in plist {
+                    let host = peer.get("address").and_then(Value::as_str).unwrap_or("");
+                    let port = peer.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
+                    push_peer(host, port, &mut peers, &mut seen_peers);
+                }
+            }
+            let host = item.get("server").and_then(Value::as_str).unwrap_or("");
+            let port = item.get("server_port").and_then(Value::as_u64).unwrap_or(0) as u16;
+            if port > 0 {
+                push_peer(host, port, &mut peers, &mut seen_peers);
+            } else if let Some((h, p_str)) = host.rsplit_once(':')
+                && let Ok(p) = p_str.parse::<u16>()
+            {
+                push_peer(
+                    h.trim_matches(|c| c == '[' || c == ']'),
+                    p,
+                    &mut peers,
+                    &mut seen_peers,
+                );
+            }
+        }
+    }
+
+    (tags, peers)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn build_conntrack_udp_delete_args(host: &str, port: u16) -> Vec<String> {
+    let trimmed = host.trim();
+    if trimmed.parse::<std::net::IpAddr>().is_ok() {
+        vec![
+            "-D".to_string(),
+            "-p".to_string(),
+            "udp".to_string(),
+            "--dst".to_string(),
+            trimmed.to_string(),
+            "--dport".to_string(),
+            port.to_string(),
+        ]
+    } else {
+        vec![
+            "-D".to_string(),
+            "-p".to_string(),
+            "udp".to_string(),
+            "--dport".to_string(),
+            port.to_string(),
+        ]
+    }
+}
+
+fn flush_stale_wg_udp_conntrack(cfg_path: &Path) -> usize {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cfg_path;
+        0
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(raw) = std::fs::read_to_string(cfg_path) else {
+            return 0;
+        };
+        let Some(cfg) = crate::yaml_codec::parse_json_or_yaml(&raw) else {
+            return 0;
+        };
+        let (_, peers) = collect_wg_endpoints_from_config_json(&cfg);
+        if peers.is_empty() {
+            return 0;
+        }
+        let mut flushed = 0usize;
+        for (host, port) in peers.into_iter().take(16) {
+            let args = build_conntrack_udp_delete_args(&host, port);
+            if let Ok(out) = std::process::Command::new("conntrack").args(&args).output()
+                && out.status.success()
+            {
+                flushed += 1;
+            }
+        }
+        flushed
+    }
+}
+
+async fn rebind_wg_endpoints_after_core_upgrade(core: &Arc<CoreManager>, tags: &[String]) {
+    if tags.is_empty() {
+        return;
+    }
+    let mut clash_ready = false;
+    for _ in 0..20 {
+        if core.clash_request("GET", "/version", None).await.is_ok() {
+            clash_ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+    if !clash_ready {
+        return;
+    }
+    let _ = core.flush_core_dns("all").await;
+    for tag in tags.iter().take(32) {
+        let _ = core.reset_core_outbound(tag, true, None).await;
     }
 }

@@ -4,7 +4,7 @@
 //! configuration writes pass through `write_json_if_changed`, and all runtime telemetry rings/maps
 //! have strict capacity caps and automatic TTL eviction.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
-use crate::config_gen;
 use crate::crypto_gen;
 use crate::sys_info::{LanDevice, ProcessIdentity};
 
@@ -27,6 +26,13 @@ pub const MAX_HONEYPOT_STRIKES: usize = 2048;
 pub const MAX_SESSIONS: usize = 64;
 pub const MAX_NODE_LATENCIES: usize = 2048;
 pub const MAX_JOBS: usize = 16;
+pub const MAX_OUTBOUND_DELTA_ENTRIES: usize = 512;
+pub const OUTBOUND_DELTA_TTL_SECS: i64 = 300;
+pub const MAX_GROUP_FLAP_GROUPS: usize = 64;
+pub const MAX_GROUP_FLAP_EVENTS_PER_GROUP: usize = 16;
+pub const MAX_GROUP_FLAP_RECENT_TARGETS: usize = 8;
+pub const GROUP_FLAP_WINDOW_SECS: i64 = 600;
+pub const GROUP_FLAP_THRESHOLD: usize = 4;
 pub const LEGACY_UCI_BACKUP_PATH: &str = "/etc/tachyon/backup-pre-2.0/tachyon.uci";
 pub const LEGACY_UCI_IMPORTED_MIGRATION: &str = "legacy_uci_imported_v1";
 
@@ -123,6 +129,7 @@ pub const HAS_SMART_DETECT: bool = cfg!(feature = "smart-detect");
 pub const HAS_SWITCH_HISTORY: bool = cfg!(feature = "switch-history");
 pub const HAS_CONFIG_HISTORY: bool = cfg!(feature = "config-history");
 pub const HAS_MONITORING_FULL: bool = cfg!(feature = "monitoring-full");
+pub const HAS_WARP_AUTO: bool = cfg!(feature = "warp-auto");
 
 pub fn edition_capabilities_json() -> Value {
     json!({
@@ -138,6 +145,7 @@ pub fn edition_capabilities_json() -> Value {
         "switch_history": HAS_SWITCH_HISTORY,
         "config_history": HAS_CONFIG_HISTORY,
         "monitoring_full": HAS_MONITORING_FULL,
+        "warp_auto": HAS_WARP_AUTO,
     })
 }
 
@@ -201,6 +209,52 @@ pub fn normalize_panel_auth_mode(raw: &str) -> String {
     }
 }
 
+pub fn effective_panel_auth_mode_for(raw: &str, is_entware: bool) -> String {
+    if is_entware {
+        "custom".to_string()
+    } else {
+        normalize_panel_auth_mode(raw)
+    }
+}
+
+pub fn effective_panel_auth_mode(raw: &str) -> String {
+    effective_panel_auth_mode_for(raw, crate::platform::is_entware())
+}
+
+pub(crate) fn ensure_entware_default_panel_auth_for(
+    settings: &mut GlobalSettings,
+    is_entware: bool,
+) -> bool {
+    if !is_entware {
+        return false;
+    }
+    let mut changed = false;
+    if settings.panel_auth_mode != "custom" {
+        settings.panel_auth_mode = "custom".to_string();
+        changed = true;
+    }
+    if settings.admin_user.trim().is_empty() {
+        settings.admin_user = "admin".to_string();
+        changed = true;
+    }
+    if settings.admin_pass_hash.trim().is_empty() || settings.admin_pass_salt.trim().is_empty() {
+        let salt = crypto_gen::generate_hex(8);
+        let initial_pass = std::env::var("TACHYON_INITIAL_ADMIN_PASS")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| settings.admin_user.clone());
+        let hash = crypto_gen::hash_password(&initial_pass, &salt);
+        settings.admin_pass_salt = salt;
+        settings.admin_pass_hash = hash;
+        changed = true;
+    }
+    changed
+}
+
+pub(crate) fn ensure_entware_default_panel_auth(settings: &mut GlobalSettings) -> bool {
+    ensure_entware_default_panel_auth_for(settings, crate::platform::is_entware())
+}
+
 fn default_ui_mode() -> String {
     "simple".to_string()
 }
@@ -253,6 +307,46 @@ pub fn normalize_tcp_profile(raw: &str) -> String {
     }
 }
 
+pub fn validate_luci_launcher_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(
+            "LuCI launcher URL must not contain whitespace or control characters".to_string(),
+        );
+    }
+    let Some((scheme_raw, rest)) = trimmed.split_once("://") else {
+        return Err("LuCI launcher URL must start with http:// or https://".to_string());
+    };
+    let scheme = scheme_raw.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return Err("LuCI launcher URL must use http:// or https://".to_string());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(after_open) = host_port.strip_prefix('[') {
+        let Some((v6_host, tail)) = after_open.split_once(']') else {
+            return Err("LuCI launcher URL has malformed IPv6 host".to_string());
+        };
+        if !tail.is_empty() && !tail.starts_with(':') {
+            return Err("LuCI launcher URL has malformed host".to_string());
+        }
+        v6_host
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() || host.starts_with('.') {
+        return Err("LuCI launcher URL must contain a valid host".to_string());
+    }
+    Ok(format!("{scheme}://{rest}"))
+}
+
+pub fn normalize_luci_launcher_url(raw: &str) -> String {
+    validate_luci_launcher_url(raw).unwrap_or_default()
+}
+
 pub fn sanitize_cache_path(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.starts_with("/tmp/") || trimmed.starts_with("/var/run/") {
@@ -266,6 +360,139 @@ fn default_sidebar_pos() -> String {
     "left".to_string()
 }
 
+fn default_sub_wan_port() -> u16 {
+    8449
+}
+
+fn default_adaptive_checkpoint_interval_secs() -> u64 {
+    1800
+}
+
+pub(crate) fn parse_expected_status_rule_line(raw: &str) -> Option<(String, Vec<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (url_part, codes_part) = trimmed.rsplit_once('=')?;
+    let url = url_part.trim();
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return None;
+    }
+    let mut codes: Vec<u16> = codes_part
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .filter_map(|tok| tok.trim().parse::<u16>().ok())
+        .filter(|&c| (100..=599).contains(&c))
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+    if codes.is_empty() {
+        return None;
+    }
+    Some((url.to_string(), codes))
+}
+
+pub(crate) fn parse_expected_status_by_url_list(items: &[String]) -> BTreeMap<String, Vec<u16>> {
+    let mut map = BTreeMap::new();
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.starts_with('{')
+            && let Ok(obj) = serde_json::from_str::<BTreeMap<String, Vec<u16>>>(trimmed)
+        {
+            for (u, mut codes) in obj {
+                let u_trim = u.trim();
+                if !u_trim.starts_with("http://") && !u_trim.starts_with("https://") {
+                    continue;
+                }
+                codes.retain(|&c| (100..=599).contains(&c));
+                codes.sort_unstable();
+                codes.dedup();
+                if !codes.is_empty() {
+                    map.insert(u_trim.to_string(), codes);
+                }
+            }
+            continue;
+        }
+        if let Some((u, codes)) = parse_expected_status_rule_line(trimmed) {
+            map.insert(u, codes);
+        }
+    }
+    map
+}
+
+pub(crate) fn format_expected_status_by_url_uci(map: &BTreeMap<String, Vec<u16>>) -> Vec<String> {
+    map.iter()
+        .filter(|(_, codes)| !codes.is_empty())
+        .map(|(url, codes)| {
+            let joined = codes
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{url}={joined}")
+        })
+        .collect()
+}
+
+fn deserialize_expected_status_by_url<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Vec<u16>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Value::deserialize(deserializer)?;
+    let mut out = BTreeMap::new();
+    match val {
+        Value::Object(obj) => {
+            for (k, v) in obj {
+                let url = k.trim();
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    continue;
+                }
+                let mut codes = Vec::new();
+                if let Some(arr) = v.as_array() {
+                    for item in arr {
+                        let parsed = item
+                            .as_u64()
+                            .and_then(|n| u16::try_from(n).ok())
+                            .or_else(|| item.as_str().and_then(|s| s.trim().parse::<u16>().ok()));
+                        if let Some(c) = parsed
+                            && (100..=599).contains(&c)
+                        {
+                            codes.push(c);
+                        }
+                    }
+                } else if let Some(s) = v.as_str() {
+                    for tok in s.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+                        if let Ok(c) = tok.trim().parse::<u16>()
+                            && (100..=599).contains(&c)
+                        {
+                            codes.push(c);
+                        }
+                    }
+                }
+                codes.sort_unstable();
+                codes.dedup();
+                if !codes.is_empty() {
+                    out.insert(url.to_string(), codes);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            let lines: Vec<String> = arr
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            out = parse_expected_status_by_url_list(&lines);
+        }
+        Value::String(s) => {
+            let lines: Vec<String> = s.lines().map(str::to_string).collect();
+            out = parse_expected_status_by_url_list(&lines);
+        }
+        _ => {}
+    }
+    Ok(out)
+}
+
 fn default_accent_theme() -> String {
     "blue".to_string()
 }
@@ -276,6 +503,27 @@ fn default_lang() -> String {
 
 fn default_dashboard_preset() -> String {
     "standard".to_string()
+}
+
+/// Single QoS/DSCP or interception rule for native eBPF TC mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EbpfDscpRule {
+    #[serde(default = "default_ebpf_proto")]
+    pub protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_range: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cidr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dscp: Option<String>,
+}
+
+fn default_ebpf_proto() -> String {
+    "tcp,udp".to_string()
 }
 
 fn default_proxy_mode() -> String {
@@ -317,6 +565,40 @@ where
     }
 }
 
+fn deserialize_opt_bool_from_str_or_bool<'de, D>(de: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(de)? {
+        Value::Null => Ok(None),
+        Value::Bool(b) => Ok(Some(b)),
+        Value::Number(n) => Ok(Some(n.as_f64().is_some_and(|v| v != 0.0))),
+        Value::String(s) => {
+            let norm = s.trim().to_ascii_lowercase();
+            if norm.is_empty() || norm == "auto" {
+                Ok(None)
+            } else {
+                Ok(Some(!matches!(
+                    norm.as_str(),
+                    "none" | "0" | "false" | "off" | "disabled" | "no"
+                )))
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn deserialize_u32_from_str_or_num<'de, D>(de: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(de)? {
+        Value::Number(n) => Ok(n.as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or(0)),
+        Value::String(s) => Ok(s.trim().parse::<u32>().unwrap_or(0)),
+        _ => Ok(0),
+    }
+}
+
 fn parse_detect_server_country_uci(raw: Option<&str>) -> (bool, String) {
     let Some(val) = raw else {
         return (true, String::new());
@@ -351,6 +633,10 @@ fn default_entware_dns_port() -> u16 {
     1053
 }
 
+fn default_stream_port() -> u16 {
+    8090
+}
+
 fn default_dns_ttl() -> u32 {
     60
 }
@@ -383,6 +669,14 @@ pub fn normalize_core_log_level(raw: &str) -> &'static str {
 
 fn default_sub_format() -> String {
     "base64".to_string()
+}
+
+fn default_sub_mode() -> String {
+    "all".to_string()
+}
+
+fn default_sub_scheme() -> String {
+    "https".to_string()
 }
 
 fn default_sub_title() -> String {
@@ -453,6 +747,69 @@ where
     }
 }
 
+fn deserialize_opt_non_empty_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+        }
+        serde_json::Value::Number(n) => Ok(Some(n.to_string())),
+        _ => Err(serde::de::Error::custom("expected string or null")),
+    }
+}
+
+fn deserialize_opt_u16_from_str_or_num<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|val| u16::try_from(val).ok())
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("invalid u16")),
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                trimmed
+                    .parse::<u16>()
+                    .map(Some)
+                    .map_err(serde::de::Error::custom)
+            }
+        }
+        _ => Err(serde::de::Error::custom("expected u16, string, or null")),
+    }
+}
+
+fn deserialize_string_or_string_list<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::Null => Ok(String::new()),
+        serde_json::Value::String(s) => Ok(s),
+        serde_json::Value::Array(arr) => {
+            let parts: Vec<String> = arr
+                .into_iter()
+                .filter_map(|item| item.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            Ok(parts.join(", "))
+        }
+        _ => Ok(String::new()),
+    }
+}
+
 fn default_retention_24() -> u32 {
     24
 }
@@ -496,8 +853,11 @@ fn default_fakeip_exclude() -> Vec<String> {
         .collect()
 }
 
+pub const DEFAULT_FAKEIP_V6: &str = "2001:2::/48";
+pub const LEGACY_FAKEIP_V6: &str = "fc00::/18";
+
 fn default_fakeip_v6() -> String {
-    "fc00::/18".to_string()
+    DEFAULT_FAKEIP_V6.to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -913,7 +1273,7 @@ pub fn effective_tun_inet6(
         return None;
     }
     let fakeip_v6 = if settings.fakeip_inet6_range.trim().is_empty() {
-        "fc00::/18"
+        DEFAULT_FAKEIP_V6
     } else {
         settings.fakeip_inet6_range.trim()
     };
@@ -943,6 +1303,13 @@ fn default_comp_check_int() -> String {
 
 fn default_auto_upd_mode() -> String {
     "immediate".to_string()
+}
+
+pub fn normalize_component_auto_update_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "schedule" | "scheduled" => "schedule".to_string(),
+        _ => "immediate".to_string(),
+    }
 }
 
 fn default_auto_upd_time() -> String {
@@ -1053,12 +1420,365 @@ fn default_desync_addr_quarantine_secs() -> u64 {
     600
 }
 
+fn default_safe_update_confirm_mins() -> u16 {
+    10
+}
+
+fn default_clash_mode() -> String {
+    "rule".to_string()
+}
+
+fn default_routing_profile_mode() -> String {
+    "auto".to_string()
+}
+
+fn default_routing_profile_priority() -> i32 {
+    100
+}
+
+fn default_kick_connections() -> String {
+    "affected".to_string()
+}
+
+fn default_trigger_mode() -> String {
+    "manual".to_string()
+}
+
+fn default_override_behavior() -> String {
+    "inherit".to_string()
+}
+
+pub fn normalize_profile_slug(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = clean.trim_matches(['-', '_']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clipped: String = trimmed.chars().take(32).collect();
+    Some(clipped)
+}
+
+fn default_probe_interval_secs() -> u32 {
+    30
+}
+
+fn default_probe_timeout_ms() -> u32 {
+    3000
+}
+
+fn default_probe_threshold() -> u32 {
+    3
+}
+
+pub fn default_whitelist_baseline_targets() -> Vec<String> {
+    vec![
+        "77.88.8.8:443".to_string(),
+        "vk.com:443".to_string(),
+        "yandex.ru:443".to_string(),
+    ]
+}
+
+pub fn default_whitelist_restricted_targets() -> Vec<String> {
+    vec![
+        "1.1.1.1:443".to_string(),
+        "8.8.8.8:443".to_string(),
+        "9.9.9.9:443".to_string(),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoutingProfile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_trigger_mode")]
+    pub trigger_mode: String,
+    #[serde(default)]
+    pub trigger_ifaces: Vec<String>,
+    #[serde(default)]
+    pub routing_strategy_override: String,
+    #[serde(default)]
+    pub default_tunnel_section: String,
+    #[serde(default = "default_kick_connections")]
+    pub kick_connections: String,
+    #[serde(default = "default_routing_profile_priority")]
+    pub priority: i32,
+    #[serde(default)]
+    pub probe_baseline_targets: Vec<String>,
+    #[serde(default)]
+    pub probe_restricted_targets: Vec<String>,
+    #[serde(default = "default_probe_interval_secs")]
+    pub probe_interval_secs: u32,
+    #[serde(default = "default_probe_timeout_ms")]
+    pub probe_timeout_ms: u32,
+    #[serde(default = "default_probe_threshold")]
+    pub probe_activate_count: u32,
+    #[serde(default = "default_probe_threshold")]
+    pub probe_recover_count: u32,
+    #[serde(default = "default_true")]
+    pub probe_check_tunnel: bool,
+}
+
+impl Default for RoutingProfile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: true,
+            trigger_mode: default_trigger_mode(),
+            trigger_ifaces: Vec::new(),
+            routing_strategy_override: String::new(),
+            default_tunnel_section: String::new(),
+            kick_connections: default_kick_connections(),
+            priority: default_routing_profile_priority(),
+            probe_baseline_targets: Vec::new(),
+            probe_restricted_targets: Vec::new(),
+            probe_interval_secs: default_probe_interval_secs(),
+            probe_timeout_ms: default_probe_timeout_ms(),
+            probe_activate_count: default_probe_threshold(),
+            probe_recover_count: default_probe_threshold(),
+            probe_check_tunnel: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SectionModeOverride {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_override_behavior")]
+    pub behavior: String,
+    #[serde(default)]
+    pub target_section_id: String,
+    #[serde(default)]
+    pub target_outbound: String,
+    #[serde(default)]
+    pub replace_conditions: bool,
+    #[serde(default)]
+    pub domains: Vec<String>,
+    #[serde(default)]
+    pub condition_refs: Vec<String>,
+}
+
+impl Default for SectionModeOverride {
+    fn default() -> Self {
+        Self {
+            mode: String::new(),
+            behavior: default_override_behavior(),
+            target_section_id: String::new(),
+            target_outbound: String::new(),
+            replace_conditions: false,
+            domains: Vec::new(),
+            condition_refs: Vec::new(),
+        }
+    }
+}
+
+pub fn normalize_routing_profiles(items: Vec<RoutingProfile>) -> Vec<RoutingProfile> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for mut item in items {
+        let Some(slug) =
+            normalize_profile_slug(&item.id).or_else(|| normalize_profile_slug(&item.name))
+        else {
+            continue;
+        };
+        if slug == "rule" || !seen.insert(slug.clone()) {
+            continue;
+        }
+        item.id = slug.clone();
+        if item.name.trim().is_empty() {
+            item.name = slug;
+        } else {
+            item.name = item.name.trim().to_string();
+        }
+        item.trigger_mode = match item.trigger_mode.trim().to_ascii_lowercase().as_str() {
+            "wan_backup" | "backup" => "wan_backup".to_string(),
+            "wan_primary" | "primary" => "wan_primary".to_string(),
+            "wan_iface" | "iface" | "mwan3" => "wan_iface".to_string(),
+            "whitelist_probe" | "whitelist" | "probe" => "whitelist_probe".to_string(),
+            _ => "manual".to_string(),
+        };
+        let clean_target_list = |items: Vec<String>| -> Vec<String> {
+            let mut res = Vec::new();
+            for raw in items {
+                let t = raw.trim();
+                if !t.is_empty() && !res.iter().any(|x: &String| x.eq_ignore_ascii_case(t)) {
+                    res.push(t.to_string());
+                }
+            }
+            res
+        };
+        item.probe_baseline_targets = clean_target_list(item.probe_baseline_targets);
+        item.probe_restricted_targets = clean_target_list(item.probe_restricted_targets);
+        if item.trigger_mode == "whitelist_probe" {
+            if item.probe_baseline_targets.is_empty() {
+                item.probe_baseline_targets = default_whitelist_baseline_targets();
+            }
+            if item.probe_restricted_targets.is_empty() {
+                item.probe_restricted_targets = default_whitelist_restricted_targets();
+            }
+        }
+        item.probe_interval_secs = if item.probe_interval_secs == 0 {
+            default_probe_interval_secs()
+        } else {
+            item.probe_interval_secs.clamp(10, 600)
+        };
+        item.probe_timeout_ms = if item.probe_timeout_ms == 0 {
+            default_probe_timeout_ms()
+        } else {
+            item.probe_timeout_ms.clamp(500, 15_000)
+        };
+        item.probe_activate_count = if item.probe_activate_count == 0 {
+            default_probe_threshold()
+        } else {
+            item.probe_activate_count.clamp(1, 20)
+        };
+        item.probe_recover_count = if item.probe_recover_count == 0 {
+            default_probe_threshold()
+        } else {
+            item.probe_recover_count.clamp(1, 20)
+        };
+        let mut clean_ifaces = Vec::new();
+        for iface in item.trigger_ifaces {
+            let trimmed = iface.trim();
+            if !trimmed.is_empty()
+                && !clean_ifaces
+                    .iter()
+                    .any(|x: &String| x.eq_ignore_ascii_case(trimmed))
+            {
+                clean_ifaces.push(trimmed.to_string());
+            }
+        }
+        item.trigger_ifaces = clean_ifaces;
+        item.routing_strategy_override = match item
+            .routing_strategy_override
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "split" => "split".to_string(),
+            "full_tunnel" => "full_tunnel".to_string(),
+            _ => String::new(),
+        };
+        item.default_tunnel_section = item.default_tunnel_section.trim().to_string();
+        item.kick_connections = match item.kick_connections.trim().to_ascii_lowercase().as_str() {
+            "all" => "all".to_string(),
+            "none" | "off" => "none".to_string(),
+            _ => "affected".to_string(),
+        };
+        out.push(item);
+    }
+    out
+}
+
+pub fn parse_routing_profiles_json(raw: &str) -> Option<Vec<RoutingProfile>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(Vec::new());
+    }
+    serde_json::from_str::<Vec<RoutingProfile>>(trimmed)
+        .ok()
+        .map(normalize_routing_profiles)
+}
+
+pub fn normalize_section_mode_overrides(
+    items: Vec<SectionModeOverride>,
+) -> Vec<SectionModeOverride> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for mut ov in items {
+        let Some(mode) = normalize_profile_slug(&ov.mode) else {
+            continue;
+        };
+        if !seen.insert(mode.clone()) {
+            continue;
+        }
+        ov.mode = mode;
+        ov.behavior = match ov.behavior.trim().to_ascii_lowercase().as_str() {
+            "disable" | "off" => "disable".to_string(),
+            "direct" => "direct".to_string(),
+            "block" | "reject" => "block".to_string(),
+            "section" => "section".to_string(),
+            "outbound" => "outbound".to_string(),
+            _ => "inherit".to_string(),
+        };
+        ov.target_section_id = ov.target_section_id.trim().to_string();
+        ov.target_outbound = ov.target_outbound.trim().to_string();
+        ov.domains = ov
+            .domains
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        ov.condition_refs = ov
+            .condition_refs
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let trivial = ov.behavior == "inherit"
+            && !ov.replace_conditions
+            && ov.domains.is_empty()
+            && ov.condition_refs.is_empty();
+        if !trivial {
+            out.push(ov);
+        }
+    }
+    out
+}
+
+pub fn parse_section_mode_overrides_json(raw: &str) -> Option<Vec<SectionModeOverride>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(Vec::new());
+    }
+    serde_json::from_str::<Vec<SectionModeOverride>>(trimmed)
+        .ok()
+        .map(normalize_section_mode_overrides)
+}
+
+fn default_dns_spoof_rcodes() -> Vec<String> {
+    vec![
+        "NXDOMAIN".to_string(),
+        "REFUSED".to_string(),
+        "SERVFAIL".to_string(),
+    ]
+}
+
+pub fn normalize_safe_update_confirm_mins(mins: u16) -> u16 {
+    match mins {
+        0 => 10,
+        1..=7 => 5,
+        8..=12 => 10,
+        _ => 15,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalSettings {
     pub config_version: String,
     pub listen_addr: String,
     pub listen_port: u16,
     pub web_base_path: String,
+    #[serde(default)]
+    pub luci_launcher_url: String,
+    #[serde(default)]
+    pub luci_launcher_auto_open: bool,
     pub admin_user: String,
     pub admin_pass_hash: String,
     pub admin_pass_salt: String,
@@ -1113,6 +1833,24 @@ pub struct GlobalSettings {
     pub show_tab_updates: bool,
     #[serde(default = "default_true")]
     pub show_tab_telegram: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_outbounds: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_conditions: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_balancers: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_dns: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_network: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_services: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_advanced: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_ai: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_updates: bool,
 
     pub core_bin_path: String,
     pub core_config_path: String,
@@ -1131,6 +1869,18 @@ pub struct GlobalSettings {
     pub proxy_mode: String,
     #[serde(default = "default_true")]
     pub selective_tproxy: bool,
+    #[serde(default)]
+    pub ebpf_interfaces: Vec<String>,
+    #[serde(default = "default_true")]
+    pub ebpf_auto_fallback_tproxy: bool,
+    #[serde(default = "default_true")]
+    pub ebpf_stats_enabled: bool,
+    #[serde(default)]
+    pub ebpf_dscp_enabled: bool,
+    #[serde(default)]
+    pub ebpf_default_dscp: String,
+    #[serde(default)]
+    pub ebpf_dscp_rules: Vec<EbpfDscpRule>,
     #[serde(default = "default_tun_iface")]
     pub tun_interface: String,
     #[serde(default = "default_tun_stack")]
@@ -1159,6 +1909,10 @@ pub struct GlobalSettings {
     pub sqm_upload_kbps: u32,
     #[serde(default)]
     pub sqm_interface: String,
+    #[serde(default)]
+    pub qos_cake_diffserv: bool,
+    #[serde(default)]
+    pub qos_inbound_limit_kbps: u32,
     #[serde(default = "default_tcp_profile")]
     pub tcp_profile: String,
     #[serde(default = "default_true")]
@@ -1166,6 +1920,13 @@ pub struct GlobalSettings {
     #[serde(default = "default_true")]
     pub selector_auto_failover: bool,
     pub source_network_interfaces: Vec<String>,
+    #[serde(default = "crate::keenetic_policy::default_mode")]
+    pub keenetic_policy_mode: String,
+    #[serde(default)]
+    pub keenetic_policy_ids: Vec<String>,
+    // Resolved only for the firewall compiler, never accepted from YAML or RPC.
+    #[serde(skip)]
+    pub(crate) keenetic_scope: Option<crate::keenetic_policy::Scope>,
     #[serde(default)]
     pub enable_output_network_interface: bool,
     #[serde(default)]
@@ -1328,6 +2089,8 @@ pub struct GlobalSettings {
     #[serde(default)]
     pub recovery_bypass: bool,
     #[serde(default)]
+    pub router_name: String,
+    #[serde(default)]
     pub memory_limit_mb: u32,
     #[serde(default = "default_log_level")]
     pub log_level: String,
@@ -1387,6 +2150,10 @@ pub struct GlobalSettings {
     pub component_auto_update_targets: Vec<String>,
     #[serde(default)]
     pub component_backup_enabled: bool,
+    #[serde(default)]
+    pub safe_update_enabled: bool,
+    #[serde(default = "default_safe_update_confirm_mins")]
+    pub safe_update_confirm_mins: u16,
     #[serde(default = "default_latency_url")]
     pub latency_test_url: String,
     #[serde(default = "default_latency_mode")]
@@ -1404,6 +2171,32 @@ pub struct GlobalSettings {
     pub server_subscription_format: String,
     #[serde(default = "default_sub_title")]
     pub server_subscription_title: String,
+    #[serde(default = "default_sub_mode")]
+    pub server_subscription_mode: String,
+    #[serde(default)]
+    pub server_subscription_servers: Vec<String>,
+    #[serde(default = "default_sub_scheme")]
+    pub server_subscription_scheme: String,
+    #[serde(default)]
+    pub server_subscription_port: u16,
+
+    #[serde(default)]
+    pub server_sub_wan_enabled: bool,
+    #[serde(default = "default_sub_wan_port")]
+    pub server_sub_wan_port: u16,
+    #[serde(default)]
+    pub server_sub_wan_domain: String,
+    #[serde(default)]
+    pub server_sub_wan_cert: String,
+    #[serde(default)]
+    pub server_sub_wan_key: String,
+
+    #[serde(default)]
+    pub adaptive_checkpoint_enabled: bool,
+    #[serde(default)]
+    pub adaptive_checkpoint_dir: String,
+    #[serde(default = "default_adaptive_checkpoint_interval_secs")]
+    pub adaptive_checkpoint_interval_secs: u64,
 
     #[serde(default = "default_true")]
     pub honeypot_enabled: bool,
@@ -1489,6 +2282,12 @@ pub struct GlobalSettings {
     pub dns_fastest_ip: bool,
     #[serde(default = "default_dns_fastest_ip_timeout_ms")]
     pub dns_fastest_ip_timeout_ms: u64,
+    #[serde(default = "default_true")]
+    pub dns_reverse_mapping: bool,
+    #[serde(default)]
+    pub sniff_ips_excluded: Vec<String>,
+    #[serde(default)]
+    pub sniff_domains_excluded: Vec<String>,
     #[serde(default)]
     pub desync_addr_health: bool,
     #[serde(default = "default_desync_addr_fail_threshold")]
@@ -1497,6 +2296,8 @@ pub struct GlobalSettings {
     pub desync_addr_quarantine_secs: u64,
     #[serde(default = "default_true")]
     pub desync_addr_probe_attribution: bool,
+    #[serde(default)]
+    pub priority_desync_degradation_failover: bool,
     #[serde(default)]
     pub desync_extra: String,
     #[serde(default = "default_entware_dns_mode")]
@@ -1507,12 +2308,50 @@ pub struct GlobalSettings {
     pub preferred_edition: String,
     #[serde(default)]
     pub preferred_core_edition: String,
+    #[serde(default = "default_off_str")]
+    pub service_health_mode: String,
+    #[serde(default)]
+    pub adaptive_probes_enabled: bool,
+    #[serde(default)]
+    pub mwan3_compat: bool,
+    #[serde(default)]
+    pub stream_enabled: bool,
+    #[serde(default = "default_stream_port")]
+    pub stream_port: u16,
+    #[serde(default = "default_true")]
+    pub dns_optimistic: bool,
+    #[serde(default)]
+    pub dns_optimistic_timeout: String,
+    #[serde(default = "default_true")]
+    pub dns_serve_stale: bool,
+    #[serde(default)]
+    pub dns_serve_stale_timeout: String,
+    #[serde(default = "default_true")]
+    pub store_rdrc: bool,
+    #[serde(default = "default_true")]
+    pub dns_mdns_enabled: bool,
+    #[serde(default = "default_true")]
+    pub dns_dhcp_fallback: bool,
+    #[serde(default = "default_true")]
+    pub dns_response_guard: bool,
+    #[serde(default = "default_dns_spoof_rcodes")]
+    pub dns_response_spoof_rcodes: Vec<String>,
+    #[serde(default)]
+    pub dns_response_spoof_answers: Vec<String>,
+    #[serde(default)]
+    pub core_overlay_path: String,
+    #[serde(default = "default_clash_mode")]
+    pub clash_mode: String,
+    #[serde(default)]
+    pub routing_profiles: Vec<RoutingProfile>,
+    #[serde(default = "default_routing_profile_mode")]
+    pub routing_profile_mode: String,
+    #[serde(default)]
+    pub active_routing_profile: String,
 }
 
 impl Default for GlobalSettings {
     fn default() -> Self {
-        let salt = crypto_gen::generate_hex(8);
-        let pass_hash = crypto_gen::hash_password("admin", &salt);
         #[cfg(target_os = "linux")]
         let (default_core_bin, default_core_cfg, default_rulesets, default_lan) = {
             let p = crate::platform::paths();
@@ -1536,14 +2375,16 @@ impl Default for GlobalSettings {
             "/etc/tachyon/rulesets".to_string(),
             "br-lan".to_string(),
         );
-        Self {
+        let mut settings = Self {
             config_version: "2.0.0".to_string(),
             listen_addr: "0.0.0.0".to_string(),
             listen_port: 1680,
             web_base_path: "/".to_string(),
+            luci_launcher_url: String::new(),
+            luci_launcher_auto_open: false,
             admin_user: "admin".to_string(),
-            admin_pass_hash: pass_hash,
-            admin_pass_salt: salt,
+            admin_pass_hash: String::new(),
+            admin_pass_salt: String::new(),
             session_secret: crypto_gen::generate_hex(32),
             panel_auth_enabled: true,
             panel_auth_mode: "luci".to_string(),
@@ -1583,6 +2424,15 @@ impl Default for GlobalSettings {
             show_tab_diagnostic: true,
             show_tab_updates: true,
             show_tab_telegram: true,
+            show_tab_outbounds: true,
+            show_tab_conditions: true,
+            show_tab_balancers: true,
+            show_tab_settings_dns: true,
+            show_tab_settings_network: true,
+            show_tab_settings_services: true,
+            show_tab_settings_advanced: true,
+            show_tab_settings_ai: true,
+            show_tab_settings_updates: true,
             core_bin_path: default_core_bin,
             core_config_path: default_core_cfg,
             cache_path: "/tmp/tachyon-core/cache.db".to_string(),
@@ -1594,6 +2444,12 @@ impl Default for GlobalSettings {
             default_tunnel_section: "Main".to_string(),
             proxy_mode: "tproxy".to_string(),
             selective_tproxy: true,
+            ebpf_interfaces: Vec::new(),
+            ebpf_auto_fallback_tproxy: true,
+            ebpf_stats_enabled: true,
+            ebpf_dscp_enabled: false,
+            ebpf_default_dscp: String::new(),
+            ebpf_dscp_rules: Vec::new(),
             tun_interface: "tun0".to_string(),
             tun_stack: "mixed".to_string(),
             tun_auto_route: true,
@@ -1608,10 +2464,15 @@ impl Default for GlobalSettings {
             sqm_download_kbps: 0,
             sqm_upload_kbps: 0,
             sqm_interface: "wan".to_string(),
+            qos_cake_diffserv: false,
+            qos_inbound_limit_kbps: 0,
             tcp_profile: "default".to_string(),
             tcp_bbr: true,
             selector_auto_failover: true,
             source_network_interfaces: vec![default_lan],
+            keenetic_policy_mode:crate::keenetic_policy::default_mode(),
+            keenetic_policy_ids: Vec::new(),
+            keenetic_scope:None,
             enable_output_network_interface: false,
             excluded_ips: Vec::new(),
             output_network_interface: String::new(),
@@ -1674,7 +2535,7 @@ impl Default for GlobalSettings {
             dns_desync_doh_dot: false,
             fakeip_enabled: true,
             fakeip_inet4_range: "198.18.0.0/15".to_string(),
-            fakeip_inet6_range: "fc00::/18".to_string(),
+            fakeip_inet6_range: DEFAULT_FAKEIP_V6.to_string(),
             fakeip_exclude: default_fakeip_exclude(),
             hosts_enabled: false,
             hosts_list_urls: Vec::new(),
@@ -1692,6 +2553,7 @@ impl Default for GlobalSettings {
             wan_failover_failure_threshold: 3,
             wan_failover_recovery_threshold: 3,
             recovery_bypass: false,
+            router_name: String::new(),
             memory_limit_mb: 0,
             log_level: "warn".to_string(),
             smart_detect: false,
@@ -1715,12 +2577,14 @@ impl Default for GlobalSettings {
             component_auto_update_enabled: false,
             component_auto_update_mode: "immediate".to_string(),
             component_auto_update_time: "04:00".to_string(),
-            component_auto_update_window_start: "02:00".to_string(),
-            component_auto_update_window_end: "06:00".to_string(),
+            component_auto_update_window_start: String::new(),
+            component_auto_update_window_end: String::new(),
             component_auto_update_max_connections: 0,
             component_auto_update_max_clients: 0,
             component_auto_update_targets: Vec::new(),
             component_backup_enabled: false,
+            safe_update_enabled: false,
+            safe_update_confirm_mins: 10,
             latency_test_url: "https://www.gstatic.com/generate_204".to_string(),
             latency_test_mode: "standard".to_string(),
             engine_variant: "tachyon-core".to_string(),
@@ -1729,6 +2593,18 @@ impl Default for GlobalSettings {
             server_subscription_host: String::new(),
             server_subscription_format: "base64".to_string(),
             server_subscription_title: "Tachyon Router".to_string(),
+            server_subscription_mode: "all".to_string(),
+            server_subscription_servers: Vec::new(),
+            server_subscription_scheme: "https".to_string(),
+            server_subscription_port: 0,
+            server_sub_wan_enabled: false,
+            server_sub_wan_port: default_sub_wan_port(),
+            server_sub_wan_domain: String::new(),
+            server_sub_wan_cert: String::new(),
+            server_sub_wan_key: String::new(),
+            adaptive_checkpoint_enabled: false,
+            adaptive_checkpoint_dir: String::new(),
+            adaptive_checkpoint_interval_secs: default_adaptive_checkpoint_interval_secs(),
             honeypot_enabled: true,
             decoy_mode: "none".to_string(),
             auto_heal_enabled: false,
@@ -1770,16 +2646,42 @@ impl Default for GlobalSettings {
             ai_doctor_timeout: 30,
             dns_fastest_ip: false,
             dns_fastest_ip_timeout_ms: 200,
+            dns_reverse_mapping: true,
+            sniff_ips_excluded: Vec::new(),
+            sniff_domains_excluded: Vec::new(),
             desync_addr_health: false,
             desync_addr_fail_threshold: 3,
             desync_addr_quarantine_secs: 600,
             desync_addr_probe_attribution: true,
+            priority_desync_degradation_failover: false,
             desync_extra: String::new(),
             entware_dns_mode: default_entware_dns_mode(),
             entware_dns_port: default_entware_dns_port(),
             preferred_edition: String::new(),
             preferred_core_edition: String::new(),
-        }
+            service_health_mode: default_off_str(),
+            adaptive_probes_enabled: false,
+            mwan3_compat: false,
+            stream_enabled: false,
+            stream_port: default_stream_port(),
+            dns_optimistic: true,
+            dns_optimistic_timeout: String::new(),
+            dns_serve_stale: true,
+            dns_serve_stale_timeout: String::new(),
+            store_rdrc: true,
+            dns_mdns_enabled: true,
+            dns_dhcp_fallback: true,
+            dns_response_guard: true,
+            dns_response_spoof_rcodes: default_dns_spoof_rcodes(),
+            dns_response_spoof_answers: Vec::new(),
+            core_overlay_path: String::new(),
+            clash_mode: default_clash_mode(),
+            routing_profiles: Vec::new(),
+            routing_profile_mode: default_routing_profile_mode(),
+            active_routing_profile: String::new(),
+        };
+        ensure_entware_default_panel_auth(&mut settings);
+        settings
     }
 }
 
@@ -1973,12 +2875,16 @@ pub struct RoutingSection {
     pub domain_ip_lists: Vec<String>,
     #[serde(default)]
     pub domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domains_raw: Option<String>,
     #[serde(default)]
     pub user_domains: Vec<String>,
     #[serde(default, alias = "excluded_domains")]
     pub exclude_domains: Vec<String>,
     #[serde(default)]
     pub user_subnets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_subnets_raw: Option<String>,
     #[serde(default)]
     pub exclude_subnets: Vec<String>,
     #[serde(default)]
@@ -2059,6 +2965,8 @@ pub struct RoutingSection {
     pub mixed_proxy_password: String,
     #[serde(default)]
     pub dns_type: String,
+    #[serde(default, alias = "dns_query_mode")]
+    pub dns_upstream_mode: String,
     #[serde(default)]
     pub routed_dns_enabled: bool,
     #[serde(default)]
@@ -2282,6 +3190,30 @@ pub struct RoutingSection {
     /// Section IPv6 handling: `""` / `"auto"` / `"true"` / `"false"` (or `"1"` / `"0"`).
     #[serde(default)]
     pub ipv6_support: String,
+    #[serde(default)]
+    pub source_macs: Vec<String>,
+    #[serde(default)]
+    pub source_policies: Vec<String>,
+    #[allow(dead_code)]
+    #[serde(default, skip)]
+    pub resolved_policy_macs: Vec<String>,
+    #[allow(dead_code)]
+    #[serde(default, skip)]
+    pub unresolved_source_policies: Vec<String>,
+    #[serde(default)]
+    pub source_hostnames: Vec<String>,
+    #[serde(default)]
+    pub override_address: String,
+    #[serde(default)]
+    pub override_port: u16,
+    #[serde(default)]
+    pub udp_timeout: String,
+    #[serde(default)]
+    pub clash_modes: Vec<String>,
+    #[serde(default)]
+    pub dns_domains: Vec<String>,
+    #[serde(default)]
+    pub mode_overrides: Vec<SectionModeOverride>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2294,7 +3226,7 @@ pub struct TrafficCondition {
     /// `atomic`, `all`, `any`, or `not`
     #[serde(default, alias = "operator")]
     pub condition_type: String,
-    #[serde(default)]
+    #[serde(default, alias = "members")]
     pub children: Vec<String>,
     #[serde(default)]
     pub community_lists: Vec<String>,
@@ -2302,12 +3234,16 @@ pub struct TrafficCondition {
     pub community_subnets: bool,
     #[serde(default)]
     pub domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domains_raw: Option<String>,
     #[serde(default)]
     pub user_domains: Vec<String>,
     #[serde(default, alias = "excluded_domains")]
     pub exclude_domains: Vec<String>,
     #[serde(default, alias = "ip_cidrs")]
     pub user_subnets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_subnets_raw: Option<String>,
     #[serde(default)]
     pub exclude_subnets: Vec<String>,
     #[serde(default)]
@@ -2358,7 +3294,27 @@ pub struct TrafficCondition {
     #[serde(default)]
     pub source_macs: Vec<String>,
     #[serde(default)]
+    pub source_policies: Vec<String>,
+    #[allow(dead_code)]
+    #[serde(default, skip)]
+    pub resolved_policy_macs: Vec<String>,
+    #[allow(dead_code)]
+    #[serde(default, skip)]
+    pub unresolved_source_policies: Vec<String>,
+    #[serde(default)]
+    pub source_hostnames: Vec<String>,
+    #[serde(default)]
     pub source_inbounds: Vec<String>,
+    #[serde(default)]
+    pub override_address: String,
+    #[serde(default)]
+    pub override_port: u16,
+    #[serde(default)]
+    pub udp_timeout: String,
+    #[serde(default)]
+    pub clash_modes: Vec<String>,
+    #[serde(default)]
+    pub use_inline_ruleset: bool,
 }
 
 impl TrafficCondition {
@@ -2372,6 +3328,25 @@ impl TrafficCondition {
             "all" | "any" | "not" | "composite" | "and" | "or"
         ) || self.children.iter().any(|c| !c.trim().is_empty())
             || !self.expression.trim().is_empty()
+    }
+
+    /// Union of `source_macs` and `resolved_policy_macs`, normalized to lowercase and
+    /// deduplicated (invalid/bogus entries dropped).
+    #[allow(dead_code)]
+    pub fn effective_source_macs(&self) -> Vec<String> {
+        collect_normalized_lladdrs(
+            self.source_macs
+                .iter()
+                .chain(self.resolved_policy_macs.iter()),
+        )
+    }
+
+    /// Fail-closed: source policies were requested but none resolved to MACs, or some remain
+    /// unresolved.
+    #[allow(dead_code)]
+    pub fn source_scope_failed_closed(&self) -> bool {
+        !self.source_policies.is_empty()
+            && (self.resolved_policy_macs.is_empty() || !self.unresolved_source_policies.is_empty())
     }
 }
 
@@ -2388,14 +3363,66 @@ pub struct ParsedProxyNode {
     pub outbound_json: Value,
 }
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
+fn is_false_bool(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AmneziaPremiumLocation {
+    #[serde(default)]
+    pub country_code: String,
+    #[serde(default)]
+    pub country_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocols: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AmneziaPremiumMeta {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub api_endpoint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub service_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subscription_status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub end_date: String,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub expire_unix: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_device_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_device_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locations: Vec<AmneziaPremiumLocation>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_error: String,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub last_sync_unix: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OutboundSource {
     pub id: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub name: String,
-    /// `subscription`, `proxy_links`, `amnezia_config`, `awg`, `wireguard`, `warp`, `fptn`,
-    /// `openvpn`, `anytls`, `naive`, `mieru`, `snell`, `sudoku`, `masque`, `openconnect`,
+    /// `subscription`, `proxy_links`, `amnezia_config`, `amnezia_premium`, `awg`, `wireguard`, `warp`, `warp_auto`, `fptn`,
+    /// `openvpn`, `anytls`, `naive`, `mieru`, `snell`, `masque`, `openconnect`,
     /// `shadowtls`, `trusttunnel`, `tewfai`, `desync`, `zapret2`, `zapret`, `byedpi`,
     /// `tor`, `tailscale`, `interface`, `custom_json`, `mtproto`
     pub source_type: String,
@@ -2451,6 +3478,30 @@ pub struct OutboundSource {
     pub transport_path: String,
     #[serde(default)]
     pub transport_host: String,
+    #[serde(default)]
+    pub plugin: String,
+    #[serde(default)]
+    pub plugin_opts: String,
+    #[serde(default)]
+    pub kcp_header_type: String,
+    #[serde(default)]
+    pub kcp_seed: String,
+    #[serde(default)]
+    pub kcp_mtu: u16,
+    #[serde(default)]
+    pub kcp_tti: u16,
+    #[serde(default)]
+    pub kcp_uplink_capacity: u32,
+    #[serde(default)]
+    pub kcp_downlink_capacity: u32,
+    #[serde(default)]
+    pub kcp_congestion: bool,
+    #[serde(default)]
+    pub kcp_read_buffer_size: u16,
+    #[serde(default)]
+    pub kcp_write_buffer_size: u16,
+    #[serde(default)]
+    pub kcp_raw: bool,
     #[serde(default)]
     pub reality_public_key: String,
     #[serde(default)]
@@ -2546,8 +3597,10 @@ pub struct OutboundSource {
     pub wg_peer_public_key: String,
     #[serde(default)]
     pub wg_preshared_key: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_string_list")]
     pub wg_local_address: String,
+    #[serde(default, alias = "awg_reserved")]
+    pub wg_reserved: String,
     #[serde(default)]
     pub wg_mtu: u16,
     #[serde(default)]
@@ -2624,6 +3677,12 @@ pub struct OutboundSource {
     pub warp_device_id: String,
     #[serde(default)]
     pub warp_access_token: String,
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "deserialize_string_or_string_list"
+    )]
+    pub warp_local_address: String,
     #[serde(default)]
     pub warp_ipv4: String,
     #[serde(default)]
@@ -2648,6 +3707,178 @@ pub struct OutboundSource {
     pub warp_fake_packets_delay: String,
     #[serde(default)]
     pub warp_fake_packets_mode: String,
+
+    /// Managed WARP Auto pool & verification parameters.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_protocol: String,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub warp_auto_count: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp_auto_interval_mins: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub warp_auto_replace_degraded: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_scanner: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_sni: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_jc: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_jmin: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_jmax: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_s1: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_s2: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_s3: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_s4: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_h1: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_h2: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_h3: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_h4: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_mtu: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_j1: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_j2: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_j3: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_i1: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_i2: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_i3: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_i4: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_i5: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_custom_targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp_auto_conservative: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_pinned_slots: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_include_colos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_exclude_colos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_include_colo_countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_exclude_colo_countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_include_exit_countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_exclude_exit_countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub warp_auto_min_data_kb: u32,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub warp_auto_check_youtube: bool,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub warp_auto_check_discord: bool,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub warp_auto_check_telegram: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_check_custom_url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_services: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_match_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_resource_tier: String,
 
     /// FPTN
     #[serde(default)]
@@ -2725,16 +3956,6 @@ pub struct OutboundSource {
     #[serde(default)]
     pub naive_extra_headers: String,
 
-    /// Sudoku
-    #[serde(default)]
-    pub sudoku_aead: String,
-    #[serde(default)]
-    pub sudoku_ascii: bool,
-    #[serde(default)]
-    pub sudoku_http_mask: bool,
-    #[serde(default)]
-    pub sudoku_http_mask_host: String,
-
     /// MASQUE
     #[serde(default)]
     pub masque_vhttp: bool,
@@ -2768,6 +3989,13 @@ pub struct OutboundSource {
     pub openconnect_servercert: String,
     #[serde(default)]
     pub openconnect_no_dtls: bool,
+    #[serde(default)]
+    pub openconnect_hip_report: bool,
+    /// OpenVPN / OpenConnect split-DNS corporate domains.
+    #[serde(default)]
+    pub vpn_dns_domains: Vec<String>,
+    #[serde(default)]
+    pub vpn_disable_default_resolvers: bool,
 
     /// ShadowTLS
     #[serde(default)]
@@ -2850,6 +4078,14 @@ pub struct OutboundSource {
     /// MTProto `telegram-ws` / `kws` mode.
     #[serde(default)]
     pub mtproto_telegram_ws: bool,
+    #[serde(default)]
+    pub mtproto_ws_path: String,
+    #[serde(default)]
+    pub mtproto_ws_fallback: String,
+    #[serde(default)]
+    pub mtproto_ws_dc_ips: String,
+    #[serde(default)]
+    pub mtproto_transport: String,
 
     /// Tailscale native or embedded outbound config.
     #[serde(default)]
@@ -2989,12 +4225,63 @@ pub struct OutboundSource {
     pub sub_expire_unix: i64,
     #[serde(default)]
     pub sub_last_error: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub_guard_status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub_guard_reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_impacted_sections: Vec<String>,
     #[serde(default)]
     pub cached_nodes: Vec<ParsedProxyNode>,
     #[serde(default)]
     pub last_updated_unix: i64,
     #[serde(default)]
     pub hidden: bool,
+
+    /// Amnezia Premium Gateway subscription parameters & device credentials.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_premium_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_premium_endpoint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_premium_public_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_premium_protocol: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_device_uuid: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_wg_privkey: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub amnezia_xray_uuid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amnezia_premium_meta: Option<Box<AmneziaPremiumMeta>>,
+}
+
+pub(crate) fn subscription_fetch_settings_changed(
+    prev: &OutboundSource,
+    cur: &OutboundSource,
+) -> bool {
+    fn norm_urls(src: &OutboundSource) -> impl Iterator<Item = &str> {
+        src.subscription_urls
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    }
+    norm_urls(prev).ne(norm_urls(cur))
+        || prev.subscription_insecure != cur.subscription_insecure
+        || prev.download_via_proxy_enabled != cur.download_via_proxy_enabled
+        || prev.download_via_proxy_section.trim() != cur.download_via_proxy_section.trim()
+        || prev.auto_user_agent != cur.auto_user_agent
+        || prev.user_agent.trim() != cur.user_agent.trim()
+        || prev.auto_hwid != cur.auto_hwid
+        || prev.hwid.trim() != cur.hwid.trim()
+        || prev.custom_device_headers != cur.custom_device_headers
+        || prev.device_os.trim() != cur.device_os.trim()
+        || prev.ver_os.trim() != cur.ver_os.trim()
+        || prev.device_model.trim() != cur.device_model.trim()
+        || prev.device_locale.trim() != cur.device_locale.trim()
+        || prev.app_version.trim() != cur.app_version.trim()
+        || prev.accept_language.trim() != cur.accept_language.trim()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3059,6 +4346,12 @@ pub struct BalancerConfig {
     pub testing_url: String,
     #[serde(default)]
     pub testing_urls: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_expected_status_by_url"
+    )]
+    pub expected_status_by_url: BTreeMap<String, Vec<u16>>,
     #[serde(default)]
     pub multi_url_strategy: String,
     /// Probe interval in seconds (default 180).
@@ -3083,6 +4376,16 @@ pub struct BalancerConfig {
     pub balancer_pool: Vec<String>,
     #[serde(default = "default_true")]
     pub passive_check: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_bool_from_str_or_bool"
+    )]
+    pub early_abort: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_u32_from_str_or_num")]
+    pub early_abort_threshold: u32,
+    #[serde(default)]
+    pub early_abort_quarantine: String,
     #[serde(default)]
     pub interrupt_exist_connections: bool,
     #[serde(default)]
@@ -3176,6 +4479,7 @@ impl Default for BalancerConfig {
             mode: String::new(),
             testing_url: String::new(),
             testing_urls: Vec::new(),
+            expected_status_by_url: BTreeMap::new(),
             multi_url_strategy: String::new(),
             check_interval: 0,
             check_interval_jitter: 0,
@@ -3187,6 +4491,9 @@ impl Default for BalancerConfig {
             fallback_section: String::new(),
             balancer_pool: Vec::new(),
             passive_check: true,
+            early_abort: None,
+            early_abort_threshold: 0,
+            early_abort_quarantine: String::new(),
             interrupt_exist_connections: false,
             health_urls: Vec::new(),
             active_check_interval: String::new(),
@@ -3398,8 +4705,12 @@ pub struct InboundServer {
     pub listen_port_range: String,
     #[serde(default)]
     pub public_host: String,
+    #[serde(default, alias = "external_port")]
+    pub public_port: u16,
     #[serde(default = "default_true")]
     pub open_firewall_port: bool,
+    #[serde(default, alias = "reverse_proxy")]
+    pub behind_reverse_proxy: bool,
     /// `rules`, `direct`, or `section`
     #[serde(default)]
     pub routing_mode: String,
@@ -3455,6 +4766,30 @@ pub struct InboundServer {
     pub transport_hosts: Vec<String>,
     #[serde(default)]
     pub transport_service_name: String,
+    #[serde(default)]
+    pub plugin: String,
+    #[serde(default)]
+    pub plugin_opts: String,
+    #[serde(default)]
+    pub kcp_header_type: String,
+    #[serde(default)]
+    pub kcp_seed: String,
+    #[serde(default)]
+    pub kcp_mtu: u16,
+    #[serde(default)]
+    pub kcp_tti: u16,
+    #[serde(default)]
+    pub kcp_uplink_capacity: u32,
+    #[serde(default)]
+    pub kcp_downlink_capacity: u32,
+    #[serde(default)]
+    pub kcp_congestion: bool,
+    #[serde(default)]
+    pub kcp_read_buffer_size: u16,
+    #[serde(default)]
+    pub kcp_write_buffer_size: u16,
+    #[serde(default)]
+    pub kcp_raw: bool,
 
     // Protocol-specific fields (TewFai, Hysteria2, TUIC, AnyTLS, ShadowTLS, Mieru, TrustTunnel, MASQUE, OpenConnect, MTProto, AmneziaWG, Tailscale)
     #[serde(default)]
@@ -3481,6 +4816,8 @@ pub struct InboundServer {
     pub tewfai_shaper_enabled: bool,
     #[serde(default)]
     pub tewfai_mtu: u16,
+    #[serde(default)]
+    pub tewfai_max_streams: u32,
     #[serde(default)]
     pub wdtt_mode: String,
     #[serde(default)]
@@ -3513,6 +4850,8 @@ pub struct InboundServer {
     pub shadowtls_handshake_server_port: u16,
     #[serde(default)]
     pub shadowtls_version: u8,
+    #[serde(default)]
+    pub shadowtls_detour: String,
     #[serde(default)]
     pub mieru_transport: String,
     #[serde(default)]
@@ -3597,14 +4936,14 @@ pub struct InboundServer {
     pub awg_s3: u16,
     #[serde(default)]
     pub awg_s4: u16,
-    #[serde(default)]
-    pub awg_h1: u32,
-    #[serde(default)]
-    pub awg_h2: u32,
-    #[serde(default)]
-    pub awg_h3: u32,
-    #[serde(default)]
-    pub awg_h4: u32,
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
+    pub awg_h1: String,
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
+    pub awg_h2: String,
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
+    pub awg_h3: String,
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
+    pub awg_h4: String,
     #[serde(default)]
     pub awg_i1: String,
     #[serde(default)]
@@ -3700,6 +5039,8 @@ pub struct InboundServer {
     #[serde(default)]
     pub isolated_subnets: Vec<String>,
     #[serde(default)]
+    pub clients_managed: bool,
+    #[serde(default)]
     pub clients: Vec<InboundClient>,
     #[serde(default)]
     pub inbound_json: String,
@@ -3753,6 +5094,14 @@ pub struct DeviceMeta {
     pub limit_up_bps: u64,
     #[serde(default)]
     pub limit_down_bps: u64,
+    #[serde(default)]
+    pub qos_profile: String,
+    #[serde(default)]
+    pub qos_base_profile: String,
+    #[serde(default)]
+    pub qos_boost_until: i64,
+    #[serde(default)]
+    pub qos_boost_duration_mins: u32,
 }
 
 #[cfg(feature = "parental")]
@@ -3871,6 +5220,28 @@ pub struct ManagedRouter {
 }
 
 #[cfg(feature = "tg-bot")]
+fn default_daily_report_hour() -> u8 {
+    9
+}
+
+#[cfg(feature = "tg-bot")]
+fn default_alert_cooldown_secs() -> u32 {
+    300
+}
+
+#[cfg(feature = "tg-bot")]
+pub(crate) fn dedup_admin_ids(ids: impl IntoIterator<Item = i64>) -> Vec<i64> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for id in ids {
+        if id != 0 && seen.insert(id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+#[cfg(feature = "tg-bot")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TgBotConfig {
     #[serde(default)]
@@ -3919,12 +5290,28 @@ pub struct TgBotConfig {
     pub notify_update_available: bool,
     #[serde(default = "default_true")]
     pub notify_route_alert: bool,
+    #[serde(default = "default_true")]
+    pub notify_fleet: bool,
     #[serde(default)]
     pub bot_proxy_section: String,
     #[serde(default = "default_true")]
     pub bot_direct_fallback: bool,
     #[serde(default)]
+    pub fallback_socks: String,
+    #[serde(default)]
+    pub daily_report_enabled: bool,
+    #[serde(default = "default_daily_report_hour")]
+    pub daily_report_hour: u8,
+    #[serde(default = "default_alert_cooldown_secs")]
+    pub alert_cooldown_secs: u32,
+    #[serde(default = "default_true")]
+    pub quiet_hours_critical_bypass: bool,
+    #[serde(default)]
     pub language: String,
+    /// Status markers in bot messages: "" / "text" = `[OK]`, `[!]`, `[ON]`;
+    /// "emoji" = ✅, ⚠️, 🟢. See `tg_bot::markers`.
+    #[serde(default)]
+    pub marker_style: String,
     #[serde(default)]
     pub quiet_hours_enabled: bool,
     #[serde(default = "default_quiet_start")]
@@ -3960,9 +5347,16 @@ impl Default for TgBotConfig {
             notify_wan: true,
             notify_update_available: true,
             notify_route_alert: true,
+            notify_fleet: true,
             bot_proxy_section: String::new(),
             bot_direct_fallback: true,
+            fallback_socks: String::new(),
+            daily_report_enabled: false,
+            daily_report_hour: default_daily_report_hour(),
+            alert_cooldown_secs: default_alert_cooldown_secs(),
+            quiet_hours_critical_bypass: true,
             language: "ru".to_string(),
+            marker_style: String::new(),
             quiet_hours_enabled: false,
             quiet_hours_start: default_quiet_start(),
             quiet_hours_end: default_quiet_end(),
@@ -4065,6 +5459,20 @@ impl RouterStoreData {
         }
     }
 
+    pub fn preserved_warp_auto_sources_counts(&self) -> (usize, usize) {
+        let total = self
+            .outbound_sources
+            .iter()
+            .filter(|s| s.source_type == "warp_auto")
+            .count();
+        let enabled = self
+            .outbound_sources
+            .iter()
+            .filter(|s| s.source_type == "warp_auto" && s.enabled)
+            .count();
+        (total, enabled)
+    }
+
     pub fn preserved_profiles_count(&self) -> usize {
         self.profiles.len()
     }
@@ -4145,15 +5553,29 @@ impl RouterStoreData {
         }
     }
 
+    pub fn effective_custom_router_name(&self) -> String {
+        let custom = self.settings.router_name.trim();
+        if !custom.is_empty() {
+            return custom.to_string();
+        }
+        let tg = self.preserved_telegram_router_name();
+        if !tg.is_empty() && !tg.eq_ignore_ascii_case("OpenWrt Tachyon") {
+            return tg;
+        }
+        String::new()
+    }
+
     pub fn factory_defaults() -> Self {
         let mut s = Self::empty_base();
         s.seed_defaults();
         s.apply_relax_probe_intervals_v1();
         s.apply_fail_closed_auto_defaults();
         s.apply_selective_tproxy_default_v1();
+        s.apply_disable_luci_launcher_auto_open_v1();
         s.apply_ai_lists_1_8();
         s.apply_strip_redundant_composite_parent_domains_v1();
         s.apply_separate_condition_domains_v1(None);
+        s.apply_section_condition_operator_default_or_v1();
         s
     }
 }
@@ -4167,9 +5589,11 @@ impl Default for RouterStoreData {
         s.apply_relax_probe_intervals_v1();
         s.apply_fail_closed_auto_defaults();
         s.apply_selective_tproxy_default_v1();
+        s.apply_disable_luci_launcher_auto_open_v1();
         s.apply_ai_lists_1_8();
         s.apply_strip_redundant_composite_parent_domains_v1();
         s.apply_separate_condition_domains_v1(None);
+        s.apply_section_condition_operator_default_or_v1();
         s
     }
 }
@@ -4253,7 +5677,7 @@ fn condition_rule_signature(cond: &TrafficCondition) -> Option<String> {
         ("condition_type", vec![norm_type.to_string()]),
     ];
 
-    let list_fields: [(&str, &[String]); 25] = [
+    let list_fields: [(&str, &[String]); 28] = [
         ("community_lists", &cond.community_lists),
         ("domains", &cond.domains),
         ("user_domains", &cond.user_domains),
@@ -4278,7 +5702,10 @@ fn condition_rule_signature(cond: &TrafficCondition) -> Option<String> {
         ("domain_ip_lists", &cond.domain_ip_lists),
         ("fully_routed_ips", &cond.fully_routed_ips),
         ("source_macs", &cond.source_macs),
+        ("source_hostnames", &cond.source_hostnames),
         ("source_inbounds", &cond.source_inbounds),
+        ("clash_modes", &cond.clash_modes),
+        ("source_policies", &cond.source_policies),
     ];
 
     for (name, slice) in list_fields {
@@ -4292,6 +5719,8 @@ fn condition_rule_signature(cond: &TrafficCondition) -> Option<String> {
     for (name, raw) in [
         ("l4_proto", cond.l4_proto.as_str()),
         ("time_window", cond.time_window.as_str()),
+        ("override_address", cond.override_address.as_str()),
+        ("udp_timeout", cond.udp_timeout.as_str()),
     ] {
         let tokens = normalize_sig_tokens([raw]);
         if !tokens.is_empty() {
@@ -4402,6 +5831,170 @@ fn remap_cond_ref_vec(items: Vec<String>, id_remap: &HashMap<String, String>) ->
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConditionBoolExpr {
+    Cond(String),
+    Not(Box<ConditionBoolExpr>),
+    And(Vec<ConditionBoolExpr>),
+    Or(Vec<ConditionBoolExpr>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CondBoolToken {
+    LParen,
+    RParen,
+    And,
+    Or,
+    Not,
+    Ident(String),
+}
+
+fn tokenize_condition_bool_expr(raw: &str) -> Option<Vec<CondBoolToken>> {
+    let mut tokens = Vec::new();
+    let mut chars = raw.char_indices().peekable();
+    while let Some(&(idx, ch)) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        match ch {
+            '(' => {
+                chars.next();
+                tokens.push(CondBoolToken::LParen);
+            }
+            ')' => {
+                chars.next();
+                tokens.push(CondBoolToken::RParen);
+            }
+            '!' => {
+                chars.next();
+                tokens.push(CondBoolToken::Not);
+            }
+            '&' => {
+                chars.next();
+                if chars.peek().is_some_and(|&(_, next)| next == '&') {
+                    chars.next();
+                }
+                tokens.push(CondBoolToken::And);
+            }
+            '|' => {
+                chars.next();
+                if chars.peek().is_some_and(|&(_, next)| next == '|') {
+                    chars.next();
+                }
+                tokens.push(CondBoolToken::Or);
+            }
+            c if is_cond_expr_ident_char(c) => {
+                let start = idx;
+                let mut end = idx + c.len_utf8();
+                chars.next();
+                while let Some(&(next_idx, next_ch)) = chars.peek() {
+                    if is_cond_expr_ident_char(next_ch) {
+                        end = next_idx + next_ch.len_utf8();
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                let word = &raw[start..end];
+                if word.eq_ignore_ascii_case("and") {
+                    tokens.push(CondBoolToken::And);
+                } else if word.eq_ignore_ascii_case("or") {
+                    tokens.push(CondBoolToken::Or);
+                } else if word.eq_ignore_ascii_case("not") {
+                    tokens.push(CondBoolToken::Not);
+                } else {
+                    tokens.push(CondBoolToken::Ident(word.to_string()));
+                }
+            }
+            _ => return None,
+        }
+    }
+    (!tokens.is_empty()).then_some(tokens)
+}
+
+pub fn parse_condition_bool_expr(raw: &str) -> Option<ConditionBoolExpr> {
+    const MAX_EXPR_DEPTH: usize = 16;
+
+    fn parse_or(
+        tokens: &[CondBoolToken],
+        pos: &mut usize,
+        depth: usize,
+    ) -> Option<ConditionBoolExpr> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        let first = parse_and(tokens, pos, depth)?;
+        let mut items = vec![first];
+        while tokens.get(*pos) == Some(&CondBoolToken::Or) {
+            *pos += 1;
+            items.push(parse_and(tokens, pos, depth)?);
+        }
+        if items.len() == 1 {
+            items.pop()
+        } else {
+            Some(ConditionBoolExpr::Or(items))
+        }
+    }
+
+    fn parse_and(
+        tokens: &[CondBoolToken],
+        pos: &mut usize,
+        depth: usize,
+    ) -> Option<ConditionBoolExpr> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        let first = parse_unary(tokens, pos, depth)?;
+        let mut items = vec![first];
+        while tokens.get(*pos) == Some(&CondBoolToken::And) {
+            *pos += 1;
+            items.push(parse_unary(tokens, pos, depth)?);
+        }
+        if items.len() == 1 {
+            items.pop()
+        } else {
+            Some(ConditionBoolExpr::And(items))
+        }
+    }
+
+    fn parse_unary(
+        tokens: &[CondBoolToken],
+        pos: &mut usize,
+        depth: usize,
+    ) -> Option<ConditionBoolExpr> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        match tokens.get(*pos)? {
+            CondBoolToken::Not => {
+                *pos += 1;
+                let inner = parse_unary(tokens, pos, depth + 1)?;
+                Some(ConditionBoolExpr::Not(Box::new(inner)))
+            }
+            CondBoolToken::LParen => {
+                *pos += 1;
+                let inner = parse_or(tokens, pos, depth + 1)?;
+                if tokens.get(*pos) != Some(&CondBoolToken::RParen) {
+                    return None;
+                }
+                *pos += 1;
+                Some(inner)
+            }
+            CondBoolToken::Ident(id) => {
+                *pos += 1;
+                Some(ConditionBoolExpr::Cond(id.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    let tokens = tokenize_condition_bool_expr(raw.trim())?;
+    let mut pos = 0usize;
+    let expr = parse_or(&tokens, &mut pos, 0)?;
+    (pos == tokens.len()).then_some(expr)
+}
+
 pub fn validate_tailscale_network_options(
     relay_port_raw: &str,
     mtu_raw: &str,
@@ -4498,6 +6091,25 @@ impl RoutingSection {
     pub fn is_embedded_tailscale(&self) -> bool {
         self.is_tailscale() && !self.is_native_tailscale()
     }
+
+    /// Union of `source_macs` and `resolved_policy_macs`, normalized to lowercase and
+    /// deduplicated (invalid/bogus entries dropped).
+    #[allow(dead_code)]
+    pub fn effective_source_macs(&self) -> Vec<String> {
+        collect_normalized_lladdrs(
+            self.source_macs
+                .iter()
+                .chain(self.resolved_policy_macs.iter()),
+        )
+    }
+
+    /// Fail-closed: source policies were requested but none resolved to MACs, or some remain
+    /// unresolved.
+    #[allow(dead_code)]
+    pub fn source_scope_failed_closed(&self) -> bool {
+        !self.source_policies.is_empty()
+            && (self.resolved_policy_macs.is_empty() || !self.unresolved_source_policies.is_empty())
+    }
 }
 
 #[cfg(feature = "server-inbounds")]
@@ -4513,6 +6125,84 @@ impl InboundServer {
     pub fn is_embedded_tailscale(&self) -> bool {
         self.is_tailscale() && !self.is_native_tailscale()
     }
+
+    pub fn is_loopback_listen(&self) -> bool {
+        matches!(
+            self.listen.trim(),
+            "127.0.0.1" | "::1" | "[::1]" | "localhost"
+        )
+    }
+
+    pub fn effective_public_port(&self) -> u16 {
+        if self.public_port > 0 {
+            self.public_port
+        } else {
+            self.listen_port
+        }
+    }
+
+    pub fn is_non_wan_listen_addr(addr: &str) -> bool {
+        let clean = addr.trim().trim_start_matches('[').trim_end_matches(']');
+        if clean.eq_ignore_ascii_case("localhost") {
+            return true;
+        }
+        let Ok(ip) = clean.parse::<std::net::IpAddr>() else {
+            return false;
+        };
+        match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                v6.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+            }
+        }
+    }
+
+    pub fn effective_firewall_listen_port_proto(&self) -> (String, u16, String) {
+        if !self.protocol.trim().eq_ignore_ascii_case("json_inbound") {
+            return (self.listen.clone(), self.listen_port, self.protocol.clone());
+        }
+        let Ok(val) = serde_json::from_str::<Value>(self.inbound_json.trim()) else {
+            return (self.listen.clone(), 0, "json_inbound".to_string());
+        };
+        let listen = val
+            .get("listen")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.listen.clone());
+        let port = val
+            .get("listen_port")
+            .and_then(Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap_or(0);
+        let proto = val
+            .get("type")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "json_inbound".to_string());
+        (listen, port, proto)
+    }
+}
+
+#[cfg(feature = "server-inbounds")]
+pub(crate) fn port_in_range_spec(port: u16, spec: &str) -> bool {
+    if port == 0 {
+        return false;
+    }
+    for tok in spec.split([',', ' ', '\t']).filter(|s| !s.is_empty()) {
+        if let Some((a, b)) = tok.split_once('-').or_else(|| tok.split_once(':'))
+            && let (Ok(lo), Ok(hi)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>())
+            && lo <= port
+            && port <= hi
+        {
+            return true;
+        } else if tok.trim().parse::<u16>().ok() == Some(port) {
+            return true;
+        }
+    }
+    false
 }
 
 impl RouterStoreData {
@@ -4579,9 +6269,70 @@ impl RouterStoreData {
                 connection_type: "desync".to_string(),
                 action: "desync".to_string(),
                 condition_refs: vec!["cond_media".to_string()],
+                condition_operator: "or".to_string(),
                 outbound_source_refs: vec!["src_adaptive_desync".to_string()],
                 ..Default::default()
             });
+        }
+    }
+
+    /// Remove all dangling references to a deleted routing section ID across the store.
+    pub fn cleanup_dangling_section_refs(&mut self, removed_id: &str) {
+        let target = removed_id.trim();
+        if target.is_empty() {
+            return;
+        }
+        for sec in &mut self.sections {
+            if sec.outbound_detour_section.trim() == target {
+                sec.outbound_detour_section.clear();
+                sec.outbound_detour_enabled = false;
+            }
+            if sec.dns_detour_section.trim() == target {
+                sec.dns_detour_section.clear();
+            }
+            sec.mode_overrides
+                .retain(|ov| ov.target_section_id.trim() != target);
+        }
+        for bal in &mut self.balancers {
+            if bal.fallback_section.trim() == target {
+                bal.fallback_section.clear();
+            }
+        }
+        for src in &mut self.outbound_sources {
+            if src.download_via_proxy_section.trim() == target {
+                src.download_via_proxy_section.clear();
+            }
+            if src.outbound_detour_section.trim() == target {
+                src.outbound_detour_section.clear();
+            }
+        }
+        #[cfg(feature = "server-inbounds")]
+        for srv in &mut self.servers {
+            if srv.routing_section.trim() == target {
+                srv.routing_section.clear();
+            }
+        }
+        #[cfg(feature = "tg-bot")]
+        if self.telegram.bot_proxy_section.trim() == target {
+            self.telegram.bot_proxy_section.clear();
+        }
+        for field in [
+            &mut self.settings.default_tunnel_section,
+            &mut self.settings.route_router_traffic_section,
+            &mut self.settings.dns_detour_section,
+            &mut self.settings.smart_detect_section,
+            &mut self.settings.download_lists_via_proxy_section,
+            &mut self.settings.download_components_via_proxy_section,
+            &mut self.settings.warp_proxy_section,
+        ] {
+            if field.trim() == target {
+                field.clear();
+            }
+        }
+        for prof in &mut self.settings.routing_profiles {
+            if prof.default_tunnel_section.trim() == target {
+                prof.default_tunnel_section.clear();
+            }
         }
     }
 
@@ -4670,6 +6421,19 @@ impl RouterStoreData {
             return false;
         }
         self.settings.selective_tproxy = true;
+        self.applied_migrations.push(MIGRATION_ID.to_string());
+        true
+    }
+
+    /// One-shot migration disabling `luci_launcher_auto_open` on upgraded installs
+    /// so visiting Services -> Tachyon in LuCI shows the manual launch page instead
+    /// of popping open a new tab automatically.
+    pub fn apply_disable_luci_launcher_auto_open_v1(&mut self) -> bool {
+        const MIGRATION_ID: &str = "disable_luci_launcher_auto_open_v1";
+        if self.applied_migrations.iter().any(|m| m == MIGRATION_ID) {
+            return false;
+        }
+        self.settings.luci_launcher_auto_open = false;
         self.applied_migrations.push(MIGRATION_ID.to_string());
         true
     }
@@ -5093,6 +6857,211 @@ impl RouterStoreData {
         true
     }
 
+    /// One-shot migration (`section_condition_operator_default_or_v1`):
+    /// - Switch sections with `< 2` condition_refs and `condition_operator == "and"` (or `""`) to `"or"`.
+    /// - Switch sections with `>= 2` condition_refs, `condition_operator == "and"`, and empty
+    ///   `condition_expression` to `"or"` when `>= 2` active referenced conditions contain only
+    ///   destination criteria without source/L4 filters (preserving intentional `device AND dest`
+    ///   or `TCP AND port` intersections).
+    /// - Restore default `community_lists = ["openai", "anthropic", "google_ai"]` on `cond_ai`
+    ///   (`name == "AI & Cloud Services"`) if all of its matchers, `children`, and `expression`
+    ///   were wiped empty.
+    pub fn apply_section_condition_operator_default_or_v1(&mut self) -> bool {
+        self.apply_section_condition_operator_default_or_v1_with_json(None)
+    }
+
+    pub fn apply_section_condition_operator_default_or_v1_with_json(
+        &mut self,
+        sections_json_path: Option<&Path>,
+    ) -> bool {
+        const MIGRATION_ID: &str = "section_condition_operator_default_or_v1";
+        if self.applied_migrations.iter().any(|m| m == MIGRATION_ID) {
+            return false;
+        }
+
+        fn has_tokens(items: &[String]) -> bool {
+            items.iter().any(|s| !s.trim().is_empty())
+        }
+
+        fn is_empty_builtin_cond_ai(cond: &TrafficCondition) -> bool {
+            cond.id.trim() == "cond_ai"
+                && cond.name.trim() == "AI & Cloud Services"
+                && !cond.invert
+                && !has_tokens(&cond.children)
+                && cond.expression.trim().is_empty()
+                && !has_tokens(&cond.community_lists)
+                && !has_tokens(&cond.domains)
+                && !cond
+                    .domains_raw
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                && !has_tokens(&cond.user_domains)
+                && !has_tokens(&cond.exclude_domains)
+                && !has_tokens(&cond.user_subnets)
+                && !cond
+                    .user_subnets_raw
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                && !has_tokens(&cond.exclude_subnets)
+                && !has_tokens(&cond.asn_list)
+                && !has_tokens(&cond.remote_domain_lists)
+                && !has_tokens(&cond.remote_subnet_lists)
+                && !has_tokens(&cond.geoip_codes)
+                && !has_tokens(&cond.geosite_codes)
+                && !has_tokens(&cond.client_ips)
+                && !has_tokens(&cond.exclude_client_ips)
+                && !has_tokens(&cond.ports)
+                && !has_tokens(&cond.source_ports)
+                && !has_tokens(&cond.exclude_ports)
+                && cond.l4_proto.trim().is_empty()
+                && !has_tokens(&cond.protocol)
+                && !has_tokens(&cond.excluded_protocol)
+                && !has_tokens(&cond.dscp)
+                && cond.time_window.trim().is_empty()
+                && !has_tokens(&cond.rule_set)
+                && !has_tokens(&cond.rule_set_with_subnets)
+                && !has_tokens(&cond.domain_ip_lists)
+                && !has_tokens(&cond.fully_routed_ips)
+                && !has_tokens(&cond.source_macs)
+                && !has_tokens(&cond.source_hostnames)
+                && !has_tokens(&cond.source_inbounds)
+                && !has_tokens(&cond.clash_modes)
+        }
+
+        fn is_dest_only_active_condition(cond: &TrafficCondition) -> bool {
+            if !cond.enabled || cond.invert || cond.is_composite() {
+                return false;
+            }
+            let has_dest = has_tokens(&cond.community_lists)
+                || has_tokens(&cond.domains)
+                || cond
+                    .domains_raw
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || has_tokens(&cond.user_domains)
+                || has_tokens(&cond.rule_set)
+                || has_tokens(&cond.remote_domain_lists)
+                || has_tokens(&cond.rule_set_with_subnets)
+                || has_tokens(&cond.domain_ip_lists)
+                || has_tokens(&cond.remote_subnet_lists)
+                || has_tokens(&cond.user_subnets)
+                || cond
+                    .user_subnets_raw
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || has_tokens(&cond.geoip_codes)
+                || has_tokens(&cond.geosite_codes);
+            let has_source_or_l4 = has_tokens(&cond.client_ips)
+                || has_tokens(&cond.exclude_client_ips)
+                || has_tokens(&cond.source_macs)
+                || has_tokens(&cond.source_hostnames)
+                || has_tokens(&cond.fully_routed_ips)
+                || has_tokens(&cond.ports)
+                || has_tokens(&cond.source_ports)
+                || has_tokens(&cond.exclude_ports)
+                || !cond.l4_proto.trim().is_empty()
+                || has_tokens(&cond.protocol)
+                || has_tokens(&cond.excluded_protocol)
+                || has_tokens(&cond.dscp)
+                || has_tokens(&cond.clash_modes)
+                || has_tokens(&cond.source_inbounds)
+                || !cond.time_window.trim().is_empty();
+            has_dest && !has_source_or_l4
+        }
+
+        let mut restored_cond_ai = false;
+        for cond in &mut self.conditions {
+            if is_empty_builtin_cond_ai(cond) {
+                cond.community_lists = vec![
+                    "openai".to_string(),
+                    "anthropic".to_string(),
+                    "google_ai".to_string(),
+                ];
+                restored_cond_ai = true;
+            }
+        }
+
+        let cond_by_id: HashMap<&str, &TrafficCondition> = self
+            .conditions
+            .iter()
+            .filter_map(|c| {
+                let cid = c.id.trim();
+                (!cid.is_empty()).then_some((cid, c))
+            })
+            .collect();
+
+        let mut migrated_section_ids: Vec<String> = Vec::new();
+        for sec in &mut self.sections {
+            let op = sec.condition_operator.trim();
+            let non_empty_refs: Vec<&str> = sec
+                .condition_refs
+                .iter()
+                .map(|r| r.trim())
+                .filter(|r| !r.is_empty())
+                .collect();
+            let should_switch_to_or = if non_empty_refs.len() < 2 {
+                op.is_empty() || op.eq_ignore_ascii_case("and")
+            } else if op.is_empty() {
+                true
+            } else if op.eq_ignore_ascii_case("and") && sec.condition_expression.trim().is_empty() {
+                let dest_only_cnt = non_empty_refs
+                    .iter()
+                    .filter(|&&cid| {
+                        cond_by_id
+                            .get(cid)
+                            .copied()
+                            .is_some_and(is_dest_only_active_condition)
+                    })
+                    .count();
+                dest_only_cnt >= 2
+            } else {
+                false
+            };
+
+            if should_switch_to_or {
+                sec.condition_operator = "or".to_string();
+                migrated_section_ids.push(sec.id.clone());
+            }
+        }
+
+        self.applied_migrations.push(MIGRATION_ID.to_string());
+
+        if let Some(sec_path) = sections_json_path
+            && sec_path.exists()
+            && let Ok(raw) = std::fs::read_to_string(sec_path)
+            && let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&raw)
+        {
+            let mut json_dirty = false;
+            if restored_cond_ai
+                && let Some(cond_obj) = map.get_mut("cond_ai").and_then(Value::as_object_mut)
+            {
+                cond_obj.insert(
+                    "community_lists".to_string(),
+                    json!(["openai", "anthropic", "google_ai"]),
+                );
+                json_dirty = true;
+            }
+            for sid in &migrated_section_ids {
+                if let Some(sec_obj) = map.get_mut(sid).and_then(Value::as_object_mut) {
+                    sec_obj.insert("condition_operator".to_string(), json!("or"));
+                    json_dirty = true;
+                }
+            }
+            if let Some(settings_obj) = map.get_mut("settings").and_then(Value::as_object_mut) {
+                settings_obj.insert(
+                    "applied_migrations".to_string(),
+                    json!(self.applied_migrations),
+                );
+                json_dirty = true;
+            }
+            if json_dirty {
+                let _ = crypto_gen::write_json_if_changed(sec_path, &Value::Object(map));
+            }
+        }
+
+        true
+    }
+
     /// Collapse duplicate cloned atomic `TrafficCondition` entries (`*_copy*`, `*_2*`, or
     /// matching `"<X> Rules"` labels with identical rule signatures) and rewrite condition
     /// references in sections and composite conditions using token-boundary matching.
@@ -5315,21 +7284,27 @@ impl RouterStoreData {
                         options.insert(k.clone(), n.to_string());
                     }
                     Value::Array(arr) => {
-                        let vec_str: Vec<String> = arr
-                            .iter()
-                            .filter_map(|item| match item {
-                                Value::String(s) => Some(s.clone()),
-                                Value::Number(n) => Some(n.to_string()),
-                                Value::Bool(b) => {
-                                    Some(if *b { "1".to_string() } else { "0".to_string() })
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        if let Some(first) = vec_str.first() {
-                            options.insert(k.clone(), first.clone());
+                        if arr.iter().any(|item| item.is_object()) {
+                            if let Ok(serialized) = serde_json::to_string(v) {
+                                options.insert(k.clone(), serialized);
+                            }
+                        } else {
+                            let vec_str: Vec<String> = arr
+                                .iter()
+                                .filter_map(|item| match item {
+                                    Value::String(s) => Some(s.clone()),
+                                    Value::Number(n) => Some(n.to_string()),
+                                    Value::Bool(b) => {
+                                        Some(if *b { "1".to_string() } else { "0".to_string() })
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            if let Some(first) = vec_str.first() {
+                                options.insert(k.clone(), first.clone());
+                            }
+                            lists.insert(k.clone(), vec_str);
                         }
-                        lists.insert(k.clone(), vec_str);
                     }
                     Value::Object(m) => {
                         if !m.is_empty()
@@ -5397,6 +7372,13 @@ impl RouterStoreData {
             .iter()
             .filter(|s| !s.active_selected_tag.trim().is_empty())
             .map(|s| (s.id.clone(), s.active_selected_tag.trim().to_string()))
+            .collect();
+
+        let prev_mode_overrides: HashMap<String, Vec<SectionModeOverride>> = self
+            .sections
+            .iter()
+            .filter(|s| !s.mode_overrides.is_empty())
+            .map(|s| (s.id.clone(), s.mode_overrides.clone()))
             .collect();
 
         let prev_sources: HashMap<String, OutboundSource> = self
@@ -5478,6 +7460,11 @@ impl RouterStoreData {
                         self.settings.section_failover_enabled = prev.section_failover_enabled;
                         self.settings.section_failover_threshold = prev.section_failover_threshold;
                         self.settings.qos_priority_engine = prev.qos_priority_engine;
+                        self.settings.service_health_mode = prev.service_health_mode;
+                        self.settings.adaptive_probes_enabled = prev.adaptive_probes_enabled;
+                        self.settings.routing_profiles = prev.routing_profiles;
+                        self.settings.routing_profile_mode = prev.routing_profile_mode;
+                        self.settings.active_routing_profile = prev.active_routing_profile;
                     }
                     let has_key = |k: &str| b.lists.contains_key(k) || b.options.contains_key(k);
                     if let Some(v) = b.opt("proxy_mode") {
@@ -5485,6 +7472,21 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("selective_tproxy") {
                         self.settings.selective_tproxy = parse_bool(v);
+                    }
+                    if has_key("ebpf_interfaces") {
+                        self.settings.ebpf_interfaces = b.list("ebpf_interfaces");
+                    }
+                    if let Some(v) = b.opt("ebpf_auto_fallback_tproxy") {
+                        self.settings.ebpf_auto_fallback_tproxy = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ebpf_stats_enabled") {
+                        self.settings.ebpf_stats_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ebpf_dscp_enabled") {
+                        self.settings.ebpf_dscp_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ebpf_default_dscp") {
+                        self.settings.ebpf_default_dscp = v.trim().to_string();
                     }
                     if let Some(v) = b
                         .opt("routing_strategy")
@@ -5540,6 +7542,15 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("sqm_interface") {
                         self.settings.sqm_interface = v.to_string();
                     }
+                    if let Some(v) = b.opt("qos_cake_diffserv") {
+                        self.settings.qos_cake_diffserv = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("qos_inbound_limit_kbps")
+                        .and_then(|s| s.trim().parse().ok())
+                    {
+                        self.settings.qos_inbound_limit_kbps = v;
+                    }
                     if let Some(v) = b.opt("tcp_profile") {
                         self.settings.tcp_profile = normalize_tcp_profile(v);
                     }
@@ -5554,6 +7565,14 @@ impl RouterStoreData {
                         || (reset_omitted_fields && has_key("source_network_interfaces"))
                     {
                         self.settings.source_network_interfaces = src_ifaces;
+                    }
+                    if let Some(mode) = b.opt("keenetic_policy_mode") {
+                        self.settings.keenetic_policy_mode = mode.to_string();
+                    }
+                    if has_key("keenetic_policy_ids") || self.settings.keenetic_policy_mode == "all"
+                    {
+                        self.settings.keenetic_policy_ids =
+                            b.clean_tokens(&["keenetic_policy_ids"]);
                     }
                     let excluded_ips = b.clean_tokens(&["excluded_ips"]);
                     if !excluded_ips.is_empty() || (reset_omitted_fields && has_key("excluded_ips"))
@@ -5570,6 +7589,9 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("enable_output_network_interface") {
                         self.settings.enable_output_network_interface = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("mwan3_compat") {
+                        self.settings.mwan3_compat = parse_bool(v);
                     }
                     if let Some(v) = b.opt("show_router_connections") {
                         self.settings.show_router_connections = parse_bool(v);
@@ -5672,6 +7694,68 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("dns_doq_ech") {
                         self.settings.dns_doq_ech = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_optimistic") {
+                        self.settings.dns_optimistic = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_optimistic_timeout") {
+                        self.settings.dns_optimistic_timeout = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("dns_serve_stale") {
+                        self.settings.dns_serve_stale = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_serve_stale_timeout") {
+                        self.settings.dns_serve_stale_timeout = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("store_rdrc") {
+                        self.settings.store_rdrc = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_mdns_enabled") {
+                        self.settings.dns_mdns_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_dhcp_fallback") {
+                        self.settings.dns_dhcp_fallback = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_response_guard") {
+                        self.settings.dns_response_guard = parse_bool(v);
+                    }
+                    if has_key("dns_response_spoof_rcodes") {
+                        let list = b.clean_tokens(&["dns_response_spoof_rcodes"]);
+                        if !list.is_empty() || reset_omitted_fields {
+                            self.settings.dns_response_spoof_rcodes = list;
+                        }
+                    }
+                    if has_key("dns_response_spoof_answers") {
+                        self.settings.dns_response_spoof_answers =
+                            b.raw_list("dns_response_spoof_answers");
+                    }
+                    if let Some(v) = b.opt("core_overlay_path") {
+                        self.settings.core_overlay_path = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("clash_mode") {
+                        let clean = v.trim();
+                        if !clean.is_empty() {
+                            self.settings.clash_mode = clean.to_string();
+                        }
+                    }
+                    if let Some(raw_profiles) = b
+                        .opt("routing_profiles_json")
+                        .or_else(|| b.opt("routing_profiles"))
+                        && let Some(parsed) = parse_routing_profiles_json(raw_profiles)
+                    {
+                        self.settings.routing_profiles = parsed;
+                    }
+                    if let Some(v) = b.opt("routing_profile_mode") {
+                        self.settings.routing_profile_mode =
+                            if v.trim().eq_ignore_ascii_case("manual") {
+                                "manual".to_string()
+                            } else {
+                                "auto".to_string()
+                            };
+                    }
+                    if let Some(v) = b.opt("active_routing_profile") {
+                        self.settings.active_routing_profile =
+                            normalize_profile_slug(v).unwrap_or_default();
                     }
                     if let Some(v) = b.opt("dns_strip_svcb_hints") {
                         self.settings.dns_strip_svcb_hints = parse_bool(v);
@@ -5789,6 +7873,33 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("show_tab_telegram") {
                         self.settings.show_tab_telegram = parse_bool(v);
                     }
+                    if let Some(v) = b.opt("show_tab_outbounds") {
+                        self.settings.show_tab_outbounds = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_conditions") {
+                        self.settings.show_tab_conditions = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_balancers") {
+                        self.settings.show_tab_balancers = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_dns") {
+                        self.settings.show_tab_settings_dns = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_network") {
+                        self.settings.show_tab_settings_network = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_services") {
+                        self.settings.show_tab_settings_services = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_advanced") {
+                        self.settings.show_tab_settings_advanced = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_ai") {
+                        self.settings.show_tab_settings_ai = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_updates") {
+                        self.settings.show_tab_settings_updates = parse_bool(v);
+                    }
                     if let Some(v) = b.opt("disable_quic_mode") {
                         let m = v.trim().to_ascii_lowercase();
                         match m.as_str() {
@@ -5848,6 +7959,12 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("tailscale_web_access") {
                         self.settings.tailscale_web_access = normalize_auto_mode(v);
                     }
+                    if let Some(v) = b.opt("luci_launcher_url") {
+                        self.settings.luci_launcher_url = normalize_luci_launcher_url(v);
+                    }
+                    if let Some(v) = b.opt("luci_launcher_auto_open") {
+                        self.settings.luci_launcher_auto_open = parse_bool(v);
+                    }
                     if let Some(v) = b.opt("route_router_traffic") {
                         self.settings.route_router_traffic = parse_bool(v);
                     }
@@ -5900,6 +8017,16 @@ impl RouterStoreData {
                     {
                         self.settings.torrserver_direct_enabled = parse_bool(v);
                     }
+                    if let Some(v) = b.opt("stream_enabled") {
+                        self.settings.stream_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("stream_port")
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                        && v >= 1
+                    {
+                        self.settings.stream_port = v;
+                    }
                     if let Some(v) = b.opt("enable_watchdog") {
                         self.settings.enable_watchdog = parse_bool(v);
                     }
@@ -5930,6 +8057,12 @@ impl RouterStoreData {
                     {
                         self.settings.section_failover_threshold = v;
                     }
+                    if let Some(v) = b.opt("service_health_mode") {
+                        self.settings.service_health_mode = v.to_string();
+                    }
+                    if let Some(v) = b.opt("adaptive_probes_enabled") {
+                        self.settings.adaptive_probes_enabled = parse_bool(v);
+                    }
                     if let Some(v) = b.opt("wan_failover_primary") {
                         self.settings.wan_failover_primary = v.to_string();
                     }
@@ -5944,6 +8077,11 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("recovery_bypass") {
                         self.settings.recovery_bypass = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("router_name") {
+                        self.settings.router_name = v.trim().to_string();
+                    } else if reset_omitted_fields {
+                        self.settings.router_name.clear();
                     }
                     if let Some(v) = b.opt("memory_limit_mb").and_then(|s| s.parse().ok()) {
                         self.settings.memory_limit_mb = v;
@@ -6012,16 +8150,21 @@ impl RouterStoreData {
                         self.settings.component_auto_update_enabled = parse_bool(v);
                     }
                     if let Some(v) = b.opt("component_auto_update_mode") {
-                        self.settings.component_auto_update_mode = v.to_string();
+                        self.settings.component_auto_update_mode =
+                            normalize_component_auto_update_mode(v);
                     }
                     if let Some(v) = b.opt("component_auto_update_time") {
-                        self.settings.component_auto_update_time = v.to_string();
+                        self.settings.component_auto_update_time = v.trim().to_string();
                     }
                     if let Some(v) = b.opt("component_auto_update_window_start") {
-                        self.settings.component_auto_update_window_start = v.to_string();
+                        self.settings.component_auto_update_window_start = v.trim().to_string();
+                    } else if reset_omitted_fields {
+                        self.settings.component_auto_update_window_start.clear();
                     }
                     if let Some(v) = b.opt("component_auto_update_window_end") {
-                        self.settings.component_auto_update_window_end = v.to_string();
+                        self.settings.component_auto_update_window_end = v.trim().to_string();
+                    } else if reset_omitted_fields {
+                        self.settings.component_auto_update_window_end.clear();
                     }
                     if let Some(v) = b.opt("component_auto_update_max_connections")
                         && let Ok(n) = v.trim().parse::<u32>()
@@ -6041,6 +8184,16 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("component_backup_enabled") {
                         self.settings.component_backup_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("safe_update_enabled") {
+                        self.settings.safe_update_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("safe_update_confirm_mins")
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                    {
+                        self.settings.safe_update_confirm_mins =
+                            normalize_safe_update_confirm_mins(v);
                     }
                     if let Some(v) = b.opt("latency_test_url") {
                         self.settings.latency_test_url = v.to_string();
@@ -6099,6 +8252,21 @@ impl RouterStoreData {
                     {
                         self.settings.dns_fastest_ip_timeout_ms = v.clamp(50, 5000);
                     }
+                    if let Some(v) = b.opt("dns_reverse_mapping") {
+                        self.settings.dns_reverse_mapping = parse_bool(v);
+                    }
+                    let sniff_ips_excluded = b.clean_tokens(&["sniff_ips_excluded"]);
+                    if !sniff_ips_excluded.is_empty()
+                        || (reset_omitted_fields && has_key("sniff_ips_excluded"))
+                    {
+                        self.settings.sniff_ips_excluded = sniff_ips_excluded;
+                    }
+                    let sniff_domains_excluded = b.clean_tokens(&["sniff_domains_excluded"]);
+                    if !sniff_domains_excluded.is_empty()
+                        || (reset_omitted_fields && has_key("sniff_domains_excluded"))
+                    {
+                        self.settings.sniff_domains_excluded = sniff_domains_excluded;
+                    }
                     if let Some(v) = b.opt("desync_addr_health") {
                         self.settings.desync_addr_health = parse_bool(v);
                     }
@@ -6116,6 +8284,9 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("desync_addr_probe_attribution") {
                         self.settings.desync_addr_probe_attribution = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("priority_desync_degradation_failover") {
+                        self.settings.priority_desync_degradation_failover = parse_bool(v);
                     }
                     if let Some(v) = b.opt("desync_extra") {
                         self.settings.desync_extra = v.to_string();
@@ -6239,6 +8410,64 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("server_subscription_title") {
                         self.settings.server_subscription_title = v.to_string();
                     }
+                    if let Some(v) = b.opt("server_subscription_mode") {
+                        self.settings.server_subscription_mode =
+                            if v.trim().eq_ignore_ascii_case("selected") {
+                                "selected".to_string()
+                            } else {
+                                "all".to_string()
+                            };
+                    }
+                    let sub_srvs = b.list("server_subscription_servers");
+                    if !sub_srvs.is_empty()
+                        || has_key("server_subscription_servers")
+                        || (has_key("server_subscription_mode")
+                            && self.settings.server_subscription_mode == "selected")
+                    {
+                        self.settings.server_subscription_servers = sub_srvs;
+                    }
+                    if let Some(v) = b.opt("server_subscription_scheme") {
+                        let s = v.trim().to_ascii_lowercase();
+                        self.settings.server_subscription_scheme =
+                            if s == "http" { "http" } else { "https" }.to_string();
+                    }
+                    if let Some(v) = b
+                        .opt("server_subscription_port")
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                    {
+                        self.settings.server_subscription_port = v;
+                    }
+                    if let Some(v) = b.opt("server_sub_wan_enabled") {
+                        self.settings.server_sub_wan_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("server_sub_wan_port")
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                    {
+                        self.settings.server_sub_wan_port = v;
+                    }
+                    if let Some(v) = b.opt("server_sub_wan_domain") {
+                        self.settings.server_sub_wan_domain = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("server_sub_wan_cert") {
+                        self.settings.server_sub_wan_cert = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("server_sub_wan_key") {
+                        self.settings.server_sub_wan_key = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("adaptive_checkpoint_enabled") {
+                        self.settings.adaptive_checkpoint_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("adaptive_checkpoint_dir") {
+                        self.settings.adaptive_checkpoint_dir = v.trim().to_string();
+                    }
+                    if let Some(v) = b
+                        .opt("adaptive_checkpoint_interval_secs")
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                    {
+                        self.settings.adaptive_checkpoint_interval_secs =
+                            crate::adaptive_checkpoints::effective_interval_secs(v);
+                    }
                     if let Some(v) = b.opt("agent_api_token") {
                         self.settings.agent_api_token = v.to_string();
                     }
@@ -6283,11 +8512,12 @@ impl RouterStoreData {
                     if id_tokens.is_empty() {
                         id_tokens = b.list("admin_id");
                     }
-                    self.telegram.admin_ids = id_tokens
-                        .iter()
-                        .flat_map(|s| s.split([',', ' ']))
-                        .filter_map(|s| s.trim().parse::<i64>().ok())
-                        .collect();
+                    self.telegram.admin_ids = dedup_admin_ids(
+                        id_tokens
+                            .iter()
+                            .flat_map(|s| s.split([',', ' ']))
+                            .filter_map(|s| s.trim().parse::<i64>().ok()),
+                    );
                     self.telegram.router_name = b.opt("router_name").unwrap_or("").to_string();
                     self.telegram.poll_interval = b
                         .opt("poll_interval")
@@ -6299,6 +8529,8 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("language") {
                         self.telegram.language = v.to_string();
                     }
+                    self.telegram.marker_style =
+                        b.opt("marker_style").unwrap_or("").trim().to_string();
                     if let Some(v) = b.opt("notify_crash") {
                         self.telegram.notify_crash = parse_bool(v);
                     }
@@ -6364,17 +8596,90 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("bot_direct_fallback") {
                         self.telegram.bot_direct_fallback = parse_bool(v);
                     }
+                    if let Some(v) = b.opt("fallback_socks") {
+                        self.telegram.fallback_socks = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("daily_report_enabled") {
+                        self.telegram.daily_report_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("daily_report_hour")
+                        .and_then(|s| s.trim().parse::<u8>().ok())
+                    {
+                        self.telegram.daily_report_hour = v.min(23);
+                    }
+                    if let Some(v) = b.opt("notify_fleet") {
+                        self.telegram.notify_fleet = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("alert_cooldown_secs")
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                    {
+                        self.telegram.alert_cooldown_secs = v.clamp(30, 86_400);
+                    }
+                    if let Some(v) = b.opt("quiet_hours_critical_bypass") {
+                        self.telegram.quiet_hours_critical_bypass = parse_bool(v);
+                    }
                     imported += 1;
                 }
                 "condition" => {
                     let domains = b.explicit_domain_tokens();
+                    let domains_raw = b.raw_text_with_comments(
+                        &[
+                            "domain",
+                            "domains",
+                            "domain_suffix",
+                            "domain_suffix_text",
+                            "domain_text",
+                        ],
+                        &domains,
+                    );
                     let user_domains = b.clean_tokens(&["user_domains", "user_domains_text"]);
-                    let user_subnets =
-                        b.clean_tokens(&["user_subnets", "ip_cidr", "ip_cidrs", "subnets"]);
-                    let mut children = b.list("children");
-                    if children.is_empty() {
-                        children = b.list("condition_refs");
+                    let user_subnets = b.explicit_subnet_tokens();
+                    let user_subnets_raw = b.raw_text_with_comments(
+                        &["ip_cidr", "user_subnets", "ip_cidrs", "subnets"],
+                        &user_subnets,
+                    );
+                    let mut children = Vec::new();
+                    let push_unique_trimmed = |target: &mut Vec<String>, items: Vec<String>| {
+                        for item in items {
+                            let trimmed = item.trim();
+                            if !trimmed.is_empty()
+                                && !target.iter().any(|existing| existing == trimmed)
+                            {
+                                target.push(trimmed.to_string());
+                            }
+                        }
+                    };
+                    if b.lists.contains_key("members") || b.options.contains_key("members") {
+                        push_unique_trimmed(&mut children, b.list("members"));
+                    } else {
+                        push_unique_trimmed(&mut children, b.list("children"));
+                        push_unique_trimmed(&mut children, b.list("condition_refs"));
                     }
+                    let raw_ctype = b
+                        .opt("condition_type")
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let raw_op = b.opt("operator").unwrap_or("").trim().to_ascii_lowercase();
+                    let condition_type = if raw_ctype == "composite" {
+                        match raw_op.as_str() {
+                            "or" | "any" => "any".to_string(),
+                            "not" => "not".to_string(),
+                            _ => "all".to_string(),
+                        }
+                    } else if !raw_ctype.is_empty() {
+                        raw_ctype
+                    } else if !raw_op.is_empty() {
+                        match raw_op.as_str() {
+                            "and" => "all".to_string(),
+                            "or" => "any".to_string(),
+                            other => other.to_string(),
+                        }
+                    } else {
+                        "atomic".to_string()
+                    };
                     let mut time_window = b.opt("time_window").unwrap_or("").trim().to_string();
                     if time_window.is_empty()
                         && let (Some(st), Some(et)) = (b.opt("start_time"), b.opt("end_time"))
@@ -6408,18 +8713,16 @@ impl RouterStoreData {
                         id: b.name.clone(),
                         enabled: b.opt("enabled").is_none_or(parse_bool),
                         name: b.opt("name").unwrap_or(&b.name).to_string(),
-                        condition_type: b
-                            .opt("condition_type")
-                            .or_else(|| b.opt("operator"))
-                            .unwrap_or("atomic")
-                            .to_string(),
+                        condition_type,
                         children,
                         community_lists: comm_lists,
                         community_subnets: comm_subnets,
                         domains,
+                        domains_raw,
                         user_domains,
                         exclude_domains: b.excluded_domain_tokens(),
                         user_subnets,
+                        user_subnets_raw,
                         exclude_subnets: b.clean_tokens(&["exclude_subnets"]),
                         asn_list: b.clean_tokens(&["asn_list"]),
                         remote_domain_lists: b.clean_tokens(&[
@@ -6465,195 +8768,32 @@ impl RouterStoreData {
                         expression: b.opt("expression").unwrap_or("").to_string(),
                         invert: b.opt("invert").is_some_and(parse_bool),
                         fully_routed_ips: b.clean_tokens(&["fully_routed_ips"]),
-                        source_macs: {
-                            let mut macs: Vec<String> = b
-                                .clean_tokens(&["source_macs"])
-                                .into_iter()
-                                .filter(|t| is_mac_address(t))
-                                .map(|t| t.to_ascii_lowercase())
-                                .collect();
-                            for t in &client_ip_tokens {
-                                if is_mac_address(t) {
-                                    let m = t.to_ascii_lowercase();
-                                    if !macs.contains(&m) {
-                                        macs.push(m);
-                                    }
-                                }
-                            }
-                            macs
-                        },
-                        source_inbounds: b.list("source_inbounds"),
-                    });
-                    imported += 1;
-                }
-                "balancer" | "urltest" | "priority_group" => {
-                    let check_interval = b
-                        .opt("check_interval")
-                        .or_else(|| b.opt("interval"))
-                        .map(parse_duration_secs)
-                        .unwrap_or(180);
-                    let default_btype = if b.kind == "priority_group" {
-                        "priority"
-                    } else {
-                        "urltest"
-                    };
-                    let balancer_type = b.opt("balancer_type").unwrap_or(default_btype).to_string();
-                    let default_mode = if balancer_type == "priority" {
-                        "priority"
-                    } else {
-                        "least_test"
-                    };
-                    let bal_name = b.opt("name").unwrap_or(&b.name).to_string();
-                    let sec_ref = b.opt("section").unwrap_or("");
-                    let bal_id = if b.kind == "urltest"
-                        && (b.name.is_empty() || b.name.starts_with("cfg"))
-                    {
-                        let expected = format!("bal_{sec_ref}_{bal_name}");
-                        let dup_in_blocks = blocks.iter().any(|other| {
-                            other.kind == "balancer"
-                                && (other.name == expected
-                                    || (other.opt("name").unwrap_or(&other.name) == bal_name
-                                        && other.opt("balancer_type").unwrap_or("urltest")
-                                            == "urltest"))
-                        });
-                        if dup_in_blocks
-                            || self.balancers.iter().any(|existing| {
-                                existing.id == expected || existing.name == bal_name
-                            })
-                        {
-                            continue;
-                        }
-                        if sec_ref.is_empty() {
-                            format!("bal_{}", bal_name.to_ascii_lowercase().replace(' ', "_"))
-                        } else {
-                            expected
-                        }
-                    } else {
-                        b.name.clone()
-                    };
-                    let balancer_mode = if balancer_type.eq_ignore_ascii_case("priority") {
-                        "priority".to_string()
-                    } else {
-                        b.opt("mode").unwrap_or(default_mode).to_string()
-                    };
-                    let default_interrupt = default_balancer_interrupt_exist_connections(
-                        &balancer_type,
-                        &balancer_mode,
-                    );
-                    let default_pick_fastest = balancer_type.eq_ignore_ascii_case("priority");
-                    let (detect_server_country, detect_server_country_mode) =
-                        parse_detect_server_country_uci(b.opt("detect_server_country"));
-                    balancer_section_links.push((bal_id.clone(), b.list("section")));
-                    self.balancers.push(BalancerConfig {
-                        id: bal_id,
-                        enabled: b.opt("enabled").is_none_or(parse_bool),
-                        name: bal_name,
-                        balancer_type,
-                        mode: balancer_mode,
-                        testing_url: b
-                            .opt("testing_url")
-                            .or_else(|| b.opt("health_url"))
-                            .or_else(|| b.opt("url"))
-                            .unwrap_or("https://www.gstatic.com/generate_204")
-                            .to_string(),
-                        testing_urls: b.list("testing_urls"),
-                        multi_url_strategy: b
-                            .opt("multi_url_strategy")
-                            .or_else(|| b.opt("url_aggregation"))
+                        source_macs: collect_normalized_lladdrs(
+                            b.clean_tokens(&["source_macs"])
+                                .iter()
+                                .chain(client_ip_tokens.iter()),
+                        ),
+                        source_policies: b.clean_tokens(&["source_policies", "source_policy"]),
+                        resolved_policy_macs: Vec::new(),
+                        unresolved_source_policies: Vec::new(),
+                        source_hostnames: b.clean_tokens(&["source_hostnames", "source_hostname"]),
+                        source_inbounds: b.csv_list("source_inbounds"),
+                        override_address: b
+                            .opt("override_address")
                             .unwrap_or("")
+                            .trim()
                             .to_string(),
-                        check_interval,
-                        check_interval_jitter: b
-                            .opt("check_interval_jitter")
-                            .and_then(|s| s.trim().trim_end_matches('%').trim().parse().ok())
+                        override_port: b
+                            .opt("override_port")
+                            .and_then(|s| s.trim().parse::<u16>().ok())
                             .unwrap_or(0),
-                        urltest_active_check_interval: b
-                            .opt("urltest_active_check_interval")
-                            .or_else(|| {
-                                if b.kind == "urltest" {
-                                    b.opt("interval")
-                                } else {
-                                    None
-                                }
-                            })
-                            .unwrap_or("")
-                            .to_string(),
-                        idle_timeout: b.opt("idle_timeout").unwrap_or("").to_string(),
-                        tolerance: b
-                            .opt("tolerance")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(50),
-                        sticky_hash: b
-                            .opt("sticky_hash")
-                            .or_else(|| b.opt("sticky_hash_field"))
-                            .unwrap_or("")
-                            .to_string(),
-                        quota_mib: b.opt("quota_mib").and_then(|s| s.parse().ok()).unwrap_or(0),
-                        fallback_section: b.opt("fallback_section").unwrap_or("").to_string(),
-                        balancer_pool: b.list("balancer_pool"),
-                        passive_check: b.opt("passive_check").is_none_or(parse_bool),
-                        interrupt_exist_connections: b
-                            .opt("interrupt_exist_connections")
-                            .map(parse_bool)
-                            .unwrap_or(default_interrupt),
-                        health_urls: b.list("health_urls"),
-                        active_check_interval: b
-                            .opt("active_check_interval")
-                            .unwrap_or("15s")
-                            .to_string(),
-                        check_timeout: b.opt("check_timeout").unwrap_or("2s").to_string(),
-                        recovery_check_interval: b
-                            .opt("recovery_check_interval")
-                            .unwrap_or("30s")
-                            .to_string(),
-                        pick_fastest: b
-                            .opt("pick_fastest")
-                            .map(parse_bool)
-                            .unwrap_or(default_pick_fastest),
-                        switch_to_faster_same_priority: b
-                            .opt("switch_to_faster_same_priority")
-                            .is_some_and(parse_bool),
-                        fastest_check_interval: b
-                            .opt("fastest_check_interval")
-                            .unwrap_or("10m")
-                            .to_string(),
-                        filter_mode: b.opt("filter_mode").unwrap_or("").to_string(),
-                        detect_server_country,
-                        detect_server_country_mode,
-                        pin_dashboard: b.opt("pin_dashboard").is_some_and(parse_bool),
-                        include_proxy_parameters: b
-                            .opt("include_proxy_parameters")
-                            .is_some_and(parse_bool),
-                        exclude_proxy_parameters: b
-                            .opt("exclude_proxy_parameters")
-                            .is_some_and(parse_bool),
-                        include_prefixes: b.list("include_prefixes"),
-                        include_country_flags: b
-                            .merge_lists("include_countries", "include_country_flags"),
-                        include_servers: b.merge_raw_lists("include_outbounds", "include_servers"),
-                        include_regex: b.raw_list("include_regex"),
-                        include_name_regex: b.opt("include_name_regex").unwrap_or("").to_string(),
-                        include_protocols: b.list("include_protocols"),
-                        include_transports: b.list("include_transports"),
-                        include_security_types: b
-                            .merge_lists("include_securities", "include_security_types"),
-                        include_ports: b.list("include_ports"),
-                        exclude_prefixes: b.list("exclude_prefixes"),
-                        exclude_country_flags: b
-                            .merge_lists("exclude_countries", "exclude_country_flags"),
-                        exclude_servers: b.merge_raw_lists("exclude_outbounds", "exclude_servers"),
-                        exclude_regex: b.raw_list("exclude_regex"),
-                        exclude_name_regex: b.opt("exclude_name_regex").unwrap_or("").to_string(),
-                        exclude_protocols: b.list("exclude_protocols"),
-                        exclude_transports: b.list("exclude_transports"),
-                        exclude_security_types: b
-                            .merge_lists("exclude_securities", "exclude_security_types"),
-                        exclude_ports: b.list("exclude_ports"),
-                        outbound_group_levels: b.list("outbound_group_levels"),
-                        ..Default::default()
+                        udp_timeout: b.opt("udp_timeout").unwrap_or("").trim().to_string(),
+                        clash_modes: b.clean_tokens(&["clash_modes", "clash_mode"]),
+                        use_inline_ruleset: b.opt("use_inline_ruleset").is_some_and(parse_bool),
                     });
                     imported += 1;
                 }
+                "balancer" | "urltest" | "priority_group" => {}
                 "outbound_source" => {
                     let stype = b.opt("source_type").unwrap_or("subscription").to_string();
                     let mut urls = b.list("subscription_urls");
@@ -6729,6 +8869,30 @@ impl RouterStoreData {
                         transport: b.opt("transport").unwrap_or("").to_string(),
                         transport_path: b.opt("transport_path").unwrap_or("").to_string(),
                         transport_host: b.opt("transport_host").unwrap_or("").to_string(),
+                        plugin: b.opt("plugin").unwrap_or("").to_string(),
+                        plugin_opts: b.opt("plugin_opts").unwrap_or("").to_string(),
+                        kcp_header_type: b.opt("kcp_header_type").unwrap_or("").to_string(),
+                        kcp_seed: b.opt("kcp_seed").unwrap_or("").to_string(),
+                        kcp_mtu: b.opt("kcp_mtu").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        kcp_tti: b.opt("kcp_tti").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        kcp_uplink_capacity: b
+                            .opt("kcp_uplink_capacity")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_downlink_capacity: b
+                            .opt("kcp_downlink_capacity")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_congestion: b.opt("kcp_congestion").is_some_and(parse_bool),
+                        kcp_read_buffer_size: b
+                            .opt("kcp_read_buffer_size")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_write_buffer_size: b
+                            .opt("kcp_write_buffer_size")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_raw: b.opt("kcp_raw").is_some_and(parse_bool),
                         reality_public_key: b.opt("reality_public_key").unwrap_or("").to_string(),
                         reality_short_id: b.opt("reality_short_id").unwrap_or("").to_string(),
                         tcp_fast_open: b.opt("tcp_fast_open").is_some_and(parse_bool),
@@ -6775,6 +8939,26 @@ impl RouterStoreData {
                         bind_interface: b.opt("bind_interface").unwrap_or("").to_string(),
                         amnezia_configs: b.list("amnezia_configs"),
                         amnezia_conf_text: b.opt("amnezia_conf_text").unwrap_or("").to_string(),
+                        amnezia_premium_key: b.opt("amnezia_premium_key").unwrap_or("").to_string(),
+                        amnezia_premium_endpoint: b
+                            .opt("amnezia_premium_endpoint")
+                            .unwrap_or("")
+                            .to_string(),
+                        amnezia_premium_public_key: b
+                            .opt("amnezia_premium_public_key")
+                            .unwrap_or("")
+                            .to_string(),
+                        amnezia_premium_protocol: b
+                            .opt("amnezia_premium_protocol")
+                            .unwrap_or("")
+                            .to_string(),
+                        amnezia_device_uuid: b.opt("amnezia_device_uuid").unwrap_or("").to_string(),
+                        amnezia_wg_privkey: b.opt("amnezia_wg_privkey").unwrap_or("").to_string(),
+                        amnezia_xray_uuid: b.opt("amnezia_xray_uuid").unwrap_or("").to_string(),
+                        amnezia_premium_meta: b
+                            .opt("amnezia_premium_meta")
+                            .and_then(|raw| serde_json::from_str::<AmneziaPremiumMeta>(raw).ok())
+                            .map(Box::new),
                         awg_version: b.opt("awg_version").unwrap_or("").to_string(),
                         awg_keepalive: b.opt("awg_keepalive").unwrap_or("").to_string(),
                         awg_jc: b.opt("awg_jc").and_then(|s| s.parse().ok()).unwrap_or(0),
@@ -6828,6 +9012,7 @@ impl RouterStoreData {
                         hop_interval_max: b.opt("hop_interval_max").unwrap_or("").to_string(),
                         warp_device_id: b.opt("warp_device_id").unwrap_or("").to_string(),
                         warp_access_token: b.opt("warp_access_token").unwrap_or("").to_string(),
+                        warp_local_address: b.csv_list_any(&["warp_local_address"]).join(", "),
                         warp_ipv4: b.opt("warp_ipv4").unwrap_or("").to_string(),
                         warp_ipv6: b.opt("warp_ipv6").unwrap_or("").to_string(),
                         warp_peer_public_key: b
@@ -6847,6 +9032,150 @@ impl RouterStoreData {
                             .to_string(),
                         warp_fake_packets_mode: b
                             .opt("warp_fake_packets_mode")
+                            .unwrap_or("")
+                            .to_string(),
+                        warp_auto_protocol: b.opt("warp_auto_protocol").unwrap_or("").to_string(),
+                        warp_auto_count: b
+                            .opt("warp_auto_count")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        warp_auto_interval_mins: b
+                            .opt("warp_auto_interval_mins")
+                            .and_then(|s| s.trim().parse::<u32>().ok()),
+                        warp_auto_replace_degraded: b
+                            .opt("warp_auto_replace_degraded")
+                            .is_some_and(parse_bool),
+                        warp_auto_scanner: b.opt("warp_auto_scanner").unwrap_or("").to_string(),
+                        warp_auto_sni: b
+                            .opt("warp_auto_sni")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_jc: b
+                            .opt("warp_auto_awg_jc")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_jmin: b
+                            .opt("warp_auto_awg_jmin")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_jmax: b
+                            .opt("warp_auto_awg_jmax")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_s1: b
+                            .opt("warp_auto_awg_s1")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_s2: b
+                            .opt("warp_auto_awg_s2")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_s3: b
+                            .opt("warp_auto_awg_s3")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_s4: b
+                            .opt("warp_auto_awg_s4")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_h1: b
+                            .opt("warp_auto_awg_h1")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_h2: b
+                            .opt("warp_auto_awg_h2")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_h3: b
+                            .opt("warp_auto_awg_h3")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_h4: b
+                            .opt("warp_auto_awg_h4")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_mtu: b
+                            .opt("warp_auto_awg_mtu")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_j1: b
+                            .opt("warp_auto_awg_j1")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_j2: b
+                            .opt("warp_auto_awg_j2")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_j3: b
+                            .opt("warp_auto_awg_j3")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_i1: b
+                            .opt("warp_auto_awg_i1")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_i2: b
+                            .opt("warp_auto_awg_i2")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_i3: b
+                            .opt("warp_auto_awg_i3")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_i4: b
+                            .opt("warp_auto_awg_i4")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_i5: b
+                            .opt("warp_auto_awg_i5")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_custom_targets: b.csv_list("warp_auto_custom_targets"),
+                        warp_auto_conservative: b.opt("warp_auto_conservative").map(parse_bool),
+                        warp_auto_pinned_slots: b
+                            .csv_list("warp_auto_pinned_slots")
+                            .into_iter()
+                            .filter_map(|v| v.parse::<u8>().ok())
+                            .collect(),
+                        warp_auto_include_colos: b.csv_list("warp_auto_include_colos"),
+                        warp_auto_exclude_colos: b.csv_list("warp_auto_exclude_colos"),
+                        warp_auto_include_colo_countries: b
+                            .csv_list("warp_auto_include_colo_countries"),
+                        warp_auto_exclude_colo_countries: b
+                            .csv_list("warp_auto_exclude_colo_countries"),
+                        warp_auto_include_exit_countries: b
+                            .csv_list("warp_auto_include_exit_countries"),
+                        warp_auto_exclude_exit_countries: b
+                            .csv_list("warp_auto_exclude_exit_countries"),
+                        warp_auto_min_data_kb: b
+                            .opt("warp_auto_min_data_kb")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        warp_auto_check_youtube: b
+                            .opt("warp_auto_check_youtube")
+                            .is_some_and(parse_bool),
+                        warp_auto_check_discord: b
+                            .opt("warp_auto_check_discord")
+                            .is_some_and(parse_bool),
+                        warp_auto_check_telegram: b
+                            .opt("warp_auto_check_telegram")
+                            .is_some_and(parse_bool),
+                        warp_auto_check_custom_url: b
+                            .opt("warp_auto_check_custom_url")
+                            .unwrap_or("")
+                            .to_string(),
+                        warp_auto_services: b.csv_list("warp_auto_services"),
+                        warp_auto_match_mode: b
+                            .opt("warp_auto_match_mode")
+                            .unwrap_or("")
+                            .to_string(),
+                        warp_auto_resource_tier: b
+                            .opt("warp_auto_resource_tier")
                             .unwrap_or("")
                             .to_string(),
                         fptn_access_token: b
@@ -6877,6 +9206,15 @@ impl RouterStoreData {
                             .opt("openvpn_mtu")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0),
+                        openvpn_ca: b.opt("openvpn_ca").unwrap_or("").to_string(),
+                        openvpn_cert: b.opt("openvpn_cert").unwrap_or("").to_string(),
+                        openvpn_key: b.opt("openvpn_key").unwrap_or("").to_string(),
+                        openvpn_tls_auth: b.opt("openvpn_tls_auth").unwrap_or("").to_string(),
+                        openvpn_tls_crypt: b.opt("openvpn_tls_crypt").unwrap_or("").to_string(),
+                        openvpn_key_direction: b
+                            .opt("openvpn_key_direction")
+                            .unwrap_or("")
+                            .to_string(),
                         openvpn_config: b.opt("openvpn_config").unwrap_or("").to_string(),
                         anytls_alpn: b.list("anytls_alpn"),
                         anytls_idle_session_check_interval: b
@@ -6917,12 +9255,6 @@ impl RouterStoreData {
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0),
                         naive_extra_headers: b.opt("naive_extra_headers").unwrap_or("").to_string(),
-                        sudoku_ascii: b.opt("sudoku_ascii").is_some_and(parse_bool),
-                        sudoku_http_mask: b.opt("sudoku_http_mask").is_some_and(parse_bool),
-                        sudoku_http_mask_host: b
-                            .opt("sudoku_http_mask_host")
-                            .unwrap_or("")
-                            .to_string(),
                         masque_vhttp: b.opt("masque_vhttp").is_some_and(|v| {
                             parse_bool(v)
                                 || matches!(
@@ -7001,6 +9333,10 @@ impl RouterStoreData {
                             .unwrap_or(if stype == "tor" { 9050 } else { 0 }),
                         tor_bridges: b.list("tor_bridges"),
                         mtproto_telegram_ws: b.opt("mtproto_telegram_ws").is_some_and(parse_bool),
+                        mtproto_ws_path: b.opt_str("mtproto_ws_path"),
+                        mtproto_ws_fallback: b.opt_str("mtproto_ws_fallback"),
+                        mtproto_ws_dc_ips: b.opt_str("mtproto_ws_dc_ips"),
+                        mtproto_transport: b.opt_str("mtproto_transport"),
                         tailscale_mode: b.opt("tailscale_mode").unwrap_or("").to_string(),
                         tailscale_auth_key: b.opt("tailscale_auth_key").unwrap_or("").to_string(),
                         tailscale_control_url: b
@@ -7199,6 +9535,7 @@ impl RouterStoreData {
                                 .collect();
                             prev_urls.sort_unstable();
                             cur_urls.sort_unstable();
+                            let fetch_changed = subscription_fetch_settings_changed(prev, &src);
                             if prev_urls == cur_urls {
                                 src.cached_nodes = prev.cached_nodes.clone();
                                 src.sub_title = decode_sub_header_value(&prev.sub_title);
@@ -7210,15 +9547,65 @@ impl RouterStoreData {
                                 src.sub_total_bytes = prev.sub_total_bytes;
                                 src.sub_expire_unix = prev.sub_expire_unix;
                                 src.sub_last_error = prev.sub_last_error.clone();
+                                src.sub_guard_status = prev.sub_guard_status.clone();
+                                src.sub_guard_reason = prev.sub_guard_reason.clone();
+                                src.sub_impacted_sections = prev.sub_impacted_sections.clone();
                                 src.last_updated_unix = prev.last_updated_unix;
-                                if src.sub_preferred_user_agent.is_empty() {
+                                if fetch_changed || !src.auto_user_agent {
+                                    src.sub_preferred_user_agent.clear();
+                                } else if src.sub_preferred_user_agent.is_empty() {
                                     src.sub_preferred_user_agent =
                                         prev.sub_preferred_user_agent.clone();
                                 }
+                            } else if fetch_changed || !src.auto_user_agent {
+                                src.sub_preferred_user_agent.clear();
                             }
+                        }
+                        if !src.auto_user_agent {
+                            src.sub_preferred_user_agent.clear();
                         }
                         if src.cached_nodes.is_empty() {
                             load_cached_subscription_nodes_from(&mut src, sub_cache_dir);
+                        }
+                    } else if stype == "warp_auto" {
+                        if let Some(prev) = prev_sources.get(&src.id)
+                            && prev.source_type == "warp_auto"
+                        {
+                            src.cached_nodes = prev.cached_nodes.clone();
+                            src.last_updated_unix = prev.last_updated_unix;
+                            src.sub_last_error = prev.sub_last_error.clone();
+                        }
+                        if src.cached_nodes.is_empty() {
+                            #[cfg(feature = "warp-auto")]
+                            crate::warp_auto::hydrate_source_cached_nodes(&mut src, sub_cache_dir);
+                        }
+                    } else if stype == "amnezia_premium"
+                        && let Some(prev) = prev_sources.get(&src.id)
+                        && prev.source_type == "amnezia_premium"
+                    {
+                        if src.amnezia_device_uuid.trim().is_empty() {
+                            src.amnezia_device_uuid = prev.amnezia_device_uuid.clone();
+                        }
+                        if src.amnezia_wg_privkey.trim().is_empty() {
+                            src.amnezia_wg_privkey = prev.amnezia_wg_privkey.clone();
+                        }
+                        if src.amnezia_xray_uuid.trim().is_empty() {
+                            src.amnezia_xray_uuid = prev.amnezia_xray_uuid.clone();
+                        }
+                        if src.amnezia_premium_key.trim() == prev.amnezia_premium_key.trim()
+                            && src.amnezia_premium_protocol.trim()
+                                == prev.amnezia_premium_protocol.trim()
+                            && src.amnezia_premium_endpoint.trim()
+                                == prev.amnezia_premium_endpoint.trim()
+                        {
+                            src.cached_nodes = prev.cached_nodes.clone();
+                            src.last_updated_unix = prev.last_updated_unix;
+                            src.sub_last_error = prev.sub_last_error.clone();
+                            src.sub_expire_unix = prev.sub_expire_unix;
+                            src.sub_title = prev.sub_title.clone();
+                            if src.amnezia_premium_meta.is_none() {
+                                src.amnezia_premium_meta = prev.amnezia_premium_meta.clone();
+                            }
                         }
                     }
                     self.outbound_sources.push(src);
@@ -7318,6 +9705,16 @@ impl RouterStoreData {
                         }
                     };
                     let domains = b.explicit_domain_tokens();
+                    let domains_raw = b.raw_text_with_comments(
+                        &[
+                            "domain",
+                            "domains",
+                            "domain_suffix",
+                            "domain_suffix_text",
+                            "domain_text",
+                        ],
+                        &domains,
+                    );
                     let user_domains = b.clean_tokens(&["user_domains", "user_domains_text"]);
                     let exclude_domains = b.excluded_domain_tokens();
                     let (sec_comm_subnets, sec_extra_comm_lists) = b.community_subnets_and_lists();
@@ -7327,8 +9724,11 @@ impl RouterStoreData {
                             sec_comm_lists.push(c);
                         }
                     }
-                    let user_subnets =
-                        b.clean_tokens(&["user_subnets", "ip_cidr", "ip_cidrs", "subnets"]);
+                    let user_subnets = b.explicit_subnet_tokens();
+                    let user_subnets_raw = b.raw_text_with_comments(
+                        &["ip_cidr", "user_subnets", "ip_cidrs", "subnets"],
+                        &user_subnets,
+                    );
                     let exclude_subnets = b.clean_tokens(&["exclude_subnets", "excluded_ip_cidr"]);
                     let active_sel = b
                         .opt("active_selected_tag")
@@ -7344,6 +9744,8 @@ impl RouterStoreData {
                                 .cloned()
                         })
                         .unwrap_or_default();
+
+                    let source_ip_tokens = b.clean_tokens(&["source_ip_cidr"]);
 
                     self.sections.push(RoutingSection {
                         id: b.name.clone(),
@@ -7390,7 +9792,9 @@ impl RouterStoreData {
                         condition_refs: b.list("condition_refs"),
                         condition_operator: b
                             .opt("condition_operator")
-                            .unwrap_or("and")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("or")
                             .to_string(),
                         condition_expression: b
                             .opt("condition_expression")
@@ -7483,9 +9887,11 @@ impl RouterStoreData {
                             "local_subnet_lists",
                         ]),
                         domains,
+                        domains_raw,
                         user_domains,
                         exclude_domains,
                         user_subnets,
+                        user_subnets_raw,
                         exclude_subnets,
                         asn_list: b.clean_tokens(&["asn_list"]),
                         geoip_codes: {
@@ -7506,10 +9912,10 @@ impl RouterStoreData {
                             }
                         },
                         global_rules: b.list("global_rules"),
-                        source_ip_cidr: b
-                            .clean_tokens(&["source_ip_cidr"])
-                            .into_iter()
+                        source_ip_cidr: source_ip_tokens
+                            .iter()
                             .filter(|t| !is_mac_address(t))
+                            .cloned()
                             .collect(),
                         fully_routed_ips: {
                             let l = b.clean_tokens(&["fully_routed_ips"]);
@@ -7520,7 +9926,7 @@ impl RouterStoreData {
                             }
                         },
                         excluded_ips: b.clean_tokens(&["excluded_ips"]),
-                        source_inbounds: b.list("source_inbounds"),
+                        source_inbounds: b.csv_list("source_inbounds"),
                         default_interface_address: b.list("default_interface_address"),
                         interface_address: b.list("interface_address"),
                         ports: b.list("ports"),
@@ -7598,6 +10004,11 @@ impl RouterStoreData {
                             .unwrap_or("")
                             .to_string(),
                         dns_type: b.opt("dns_type").unwrap_or("").to_string(),
+                        dns_upstream_mode: b
+                            .opt("dns_upstream_mode")
+                            .or_else(|| b.opt("dns_query_mode"))
+                            .unwrap_or("")
+                            .to_string(),
                         routed_dns_enabled: b.opt("routed_dns_enabled").is_some_and(parse_bool),
                         routed_dns_use_global: b
                             .opt("routed_dns_use_global")
@@ -7809,6 +10220,45 @@ impl RouterStoreData {
                             .unwrap_or("")
                             .to_string(),
                         ipv6_support: b.opt("ipv6_support").unwrap_or("").trim().to_string(),
+                        source_macs: collect_normalized_lladdrs(
+                            b.clean_tokens(&["source_macs", "source_mac_address"])
+                                .iter()
+                                .chain(source_ip_tokens.iter()),
+                        ),
+                        source_policies: b.clean_tokens(&["source_policies", "source_policy"]),
+                        resolved_policy_macs: Vec::new(),
+                        unresolved_source_policies: Vec::new(),
+                        source_hostnames: b.clean_tokens(&["source_hostnames", "source_hostname"]),
+                        override_address: b
+                            .opt("override_address")
+                            .unwrap_or("")
+                            .trim()
+                            .to_string(),
+                        override_port: b
+                            .opt("override_port")
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                            .unwrap_or(0),
+                        udp_timeout: b.opt("udp_timeout").unwrap_or("").trim().to_string(),
+                        clash_modes: b.clean_tokens(&["clash_modes", "clash_mode"]),
+                        dns_domains: b.clean_tokens(&["dns_domains", "vpn_dns_domains"]),
+                        mode_overrides: {
+                            if let Some(raw_ov) = b
+                                .opt("mode_overrides_json")
+                                .or_else(|| b.opt("mode_overrides"))
+                            {
+                                parse_section_mode_overrides_json(raw_ov).unwrap_or_default()
+                            } else if b.options.contains_key("mode_overrides_json")
+                                || b.options.contains_key("mode_overrides")
+                                || b.lists.contains_key("mode_overrides")
+                            {
+                                Vec::new()
+                            } else {
+                                prev_mode_overrides
+                                    .get(&b.name)
+                                    .cloned()
+                                    .unwrap_or_default()
+                            }
+                        },
                     });
                     imported += 1;
                 }
@@ -7819,6 +10269,8 @@ impl RouterStoreData {
                         "46000"
                     } else if proto == "tailscale" {
                         "0"
+                    } else if matches!(proto.as_str(), "awg" | "wireguard") {
+                        "51820"
                     } else {
                         "443"
                     };
@@ -7826,25 +10278,46 @@ impl RouterStoreData {
                         46000
                     } else if proto == "tailscale" {
                         0
+                    } else if matches!(proto.as_str(), "awg" | "wireguard") {
+                        51820
                     } else {
                         443
                     };
-                    let raw_port = b.opt("listen_port").unwrap_or(default_port_str);
-                    let listen_port = raw_port
-                        .split('-')
-                        .next()
-                        .and_then(|s| s.parse::<u16>().ok())
-                        .unwrap_or(default_port_num);
-                    let listen_port_range = b
-                        .opt("listen_port_range")
-                        .map(String::from)
-                        .unwrap_or_else(|| {
-                            if raw_port.contains('-') {
-                                raw_port.to_string()
+                    let explicit_raw_port = b
+                        .opt("listen_port")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            if matches!(proto.as_str(), "awg" | "wireguard") {
+                                b.opt("awg_server_port")
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
                             } else {
-                                String::new()
+                                None
                             }
                         });
+                    let raw_port = explicit_raw_port.unwrap_or(default_port_str);
+                    let listen_port = raw_port
+                        .split(['-', ':', ',', ' ', '\t'])
+                        .find(|s| !s.is_empty())
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .unwrap_or(default_port_num);
+                    let raw_port_is_multi = explicit_raw_port.is_some_and(|rp| {
+                        rp.contains(['-', ':', ',']) || rp.chars().any(char::is_whitespace)
+                    });
+                    let mut listen_port_range = b
+                        .opt("listen_port_range")
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
+                    if raw_port_is_multi {
+                        listen_port_range = raw_port.to_string();
+                    } else if proto.eq_ignore_ascii_case("mieru")
+                        && explicit_raw_port.is_some()
+                        && !listen_port_range.is_empty()
+                        && !port_in_range_spec(listen_port, &listen_port_range)
+                    {
+                        listen_port_range.clear();
+                    }
                     let label = b.opt("label").unwrap_or(&b.name).to_string();
                     let srv_uuid = b
                         .opt("server_uuid")
@@ -7858,58 +10331,109 @@ impl RouterStoreData {
                         .unwrap_or("")
                         .to_string();
                     let flow = b.opt("vless_flow").unwrap_or("none").to_string();
+                    let clients_managed = b.opt("clients_managed").is_some_and(parse_bool);
 
-                    let parsed_clients: Vec<InboundClient> = b
+                    let parsed_from_json = b
                         .opt("clients_json")
-                        .and_then(|raw_c| serde_json::from_str::<Vec<InboundClient>>(raw_c).ok())
-                        .filter(|v| !v.is_empty())
-                        .unwrap_or_else(|| {
-                            vec![InboundClient {
-                                id: format!("cli-{}", b.name),
-                                name: b.opt("server_username").unwrap_or(&label).to_string(),
-                                enabled: true,
-                                uuid: if srv_uuid.is_empty() {
-                                    crypto_gen::generate_uuid_v4()
-                                } else {
-                                    srv_uuid.clone()
-                                },
-                                password: srv_pw.clone(),
-                                flow: if flow == "none" {
-                                    String::new()
-                                } else {
-                                    flow.clone()
-                                },
-                                sub_id: "default".to_string(),
-                                up: 0,
-                                down: 0,
-                                total_limit_bytes: b
-                                    .opt("client_limit_bytes")
-                                    .and_then(|s| s.parse().ok())
-                                    .unwrap_or(0),
-                                expiry_time: b
-                                    .opt("client_expiry_time")
-                                    .and_then(|s| s.parse().ok())
-                                    .unwrap_or(0),
-                                ip_limit: b
-                                    .opt("client_ip_limit")
-                                    .and_then(|s| s.parse().ok())
-                                    .unwrap_or(0),
-                                wg_public_key: b
-                                    .opt("awg_peer_public_key")
-                                    .unwrap_or("")
-                                    .to_string(),
-                                wg_private_key: b
-                                    .opt("awg_client_private_key")
-                                    .unwrap_or("")
-                                    .to_string(),
-                                wg_client_ip: b
-                                    .opt("awg_client_address")
-                                    .unwrap_or("10.8.0.2/32")
-                                    .to_string(),
-                            }]
-                        });
+                        .and_then(|raw_c| serde_json::from_str::<Vec<InboundClient>>(raw_c).ok());
+                    let parsed_clients: Vec<InboundClient> = match parsed_from_json {
+                        Some(v) if clients_managed || !v.is_empty() => v,
+                        _ if clients_managed => Vec::new(),
+                        _ => vec![InboundClient {
+                            id: format!("cli-{}", b.name),
+                            name: b.opt("server_username").unwrap_or(&label).to_string(),
+                            enabled: true,
+                            uuid: if srv_uuid.is_empty() {
+                                crypto_gen::generate_uuid_v4()
+                            } else {
+                                srv_uuid.clone()
+                            },
+                            password: srv_pw.clone(),
+                            flow: if flow == "none" {
+                                String::new()
+                            } else {
+                                flow.clone()
+                            },
+                            sub_id: "default".to_string(),
+                            up: 0,
+                            down: 0,
+                            total_limit_bytes: b
+                                .opt("client_limit_bytes")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0),
+                            expiry_time: b
+                                .opt("client_expiry_time")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0),
+                            ip_limit: b
+                                .opt("client_ip_limit")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0),
+                            wg_public_key: b.opt("awg_peer_public_key").unwrap_or("").to_string(),
+                            wg_private_key: b
+                                .opt("awg_client_private_key")
+                                .unwrap_or("")
+                                .to_string(),
+                            wg_client_ip: b
+                                .csv_any(&[
+                                    "awg_client_address",
+                                    "awg_peer_allowed_ips",
+                                    "awg_allowed_ips",
+                                ])
+                                .unwrap_or_else(|| "10.8.0.2/32".to_string()),
+                        }],
+                    };
 
                     let is_tailscale_proto = proto.eq_ignore_ascii_case("tailscale");
+                    let is_json_inbound_proto = proto.eq_ignore_ascii_case("json_inbound");
+                    let default_security = match proto.to_ascii_lowercase().as_str() {
+                        "vless" => "reality",
+                        "trojan" | "hysteria2" | "tuic" | "anytls" | "naive" | "fptn"
+                        | "trusttunnel" | "tewfai" | "masque" | "openconnect" => "tls",
+                        _ => "none",
+                    };
+                    let security = b
+                        .opt("security")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(default_security)
+                        .to_string();
+                    let socks_auth_enabled = match b.opt("socks_auth_enabled") {
+                        Some(v) => parse_bool(v),
+                        None => proto.eq_ignore_ascii_case("socks"),
+                    };
+                    let reality_short_id = b.csv_list("reality_short_id").join(",");
+                    let awg_version = b
+                        .opt("awg_version")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            let has_v31 = b
+                                .opt_any(&[
+                                    "awg_rekey_after_time",
+                                    "awg_rekey_timeout",
+                                    "awg_reject_after_time",
+                                    "awg_keepalive_timeout",
+                                    "awg_max_handshake_attempts",
+                                ])
+                                .is_some()
+                                || b.opt("awg_random_trailers").is_some_and(parse_bool)
+                                || b.opt("awg_disable_cookies").is_some_and(parse_bool);
+                            if has_v31 {
+                                "3.1".to_string()
+                            } else if b
+                                .opt_any(&[
+                                    "awg_header_protection_key",
+                                    "awg_content_padding_addition",
+                                ])
+                                .is_some()
+                            {
+                                "3.0".to_string()
+                            } else {
+                                "2.0".to_string()
+                            }
+                        });
                     self.servers.push(InboundServer {
                         id: b.name.clone(),
                         enabled: b.opt("enabled").is_none_or(parse_bool),
@@ -7920,14 +10444,23 @@ impl RouterStoreData {
                         listen_port,
                         listen_port_range,
                         public_host: b.opt("public_host").unwrap_or("").to_string(),
-                        open_firewall_port: if is_tailscale_proto {
+                        public_port: b
+                            .opt("public_port")
+                            .or_else(|| b.opt("external_port"))
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                            .unwrap_or(0),
+                        open_firewall_port: if is_tailscale_proto || is_json_inbound_proto {
                             b.opt("open_firewall_port").is_some_and(parse_bool)
                         } else {
                             b.opt("open_firewall_port").is_none_or(parse_bool)
                         },
+                        behind_reverse_proxy: b
+                            .opt("behind_reverse_proxy")
+                            .or_else(|| b.opt("reverse_proxy"))
+                            .is_some_and(parse_bool),
                         routing_mode: b.opt("routing_mode").unwrap_or("rules").to_string(),
                         routing_section: b.opt("routing_section").unwrap_or("").to_string(),
-                        security: b.opt("security").unwrap_or("none").to_string(),
+                        security,
                         server_uuid: srv_uuid,
                         server_username: b.opt("server_username").unwrap_or("").to_string(),
                         password: srv_pw,
@@ -7940,7 +10473,7 @@ impl RouterStoreData {
                             .opt("vmess_alter_id")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0),
-                        socks_auth_enabled: b.opt("socks_auth_enabled").is_some_and(parse_bool),
+                        socks_auth_enabled,
                         vless_flow: flow,
                         tls_server_name: b.opt("tls_server_name").unwrap_or("").to_string(),
                         tls_certificate_path: b
@@ -7963,7 +10496,7 @@ impl RouterStoreData {
                             .unwrap_or(443),
                         reality_private_key: b.opt("reality_private_key").unwrap_or("").to_string(),
                         reality_public_key: b.opt("reality_public_key").unwrap_or("").to_string(),
-                        reality_short_id: b.opt("reality_short_id").unwrap_or("").to_string(),
+                        reality_short_id,
                         reality_max_time_difference: b
                             .opt("reality_max_time_difference")
                             .unwrap_or("")
@@ -7980,6 +10513,30 @@ impl RouterStoreData {
                             .opt("transport_service_name")
                             .unwrap_or("")
                             .to_string(),
+                        plugin: b.opt("plugin").unwrap_or("").to_string(),
+                        plugin_opts: b.opt("plugin_opts").unwrap_or("").to_string(),
+                        kcp_header_type: b.opt("kcp_header_type").unwrap_or("").to_string(),
+                        kcp_seed: b.opt("kcp_seed").unwrap_or("").to_string(),
+                        kcp_mtu: b.opt("kcp_mtu").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        kcp_tti: b.opt("kcp_tti").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        kcp_uplink_capacity: b
+                            .opt("kcp_uplink_capacity")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_downlink_capacity: b
+                            .opt("kcp_downlink_capacity")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_congestion: b.opt("kcp_congestion").is_some_and(parse_bool),
+                        kcp_read_buffer_size: b
+                            .opt("kcp_read_buffer_size")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_write_buffer_size: b
+                            .opt("kcp_write_buffer_size")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_raw: b.opt("kcp_raw").is_some_and(parse_bool),
                         anytls_padding_scheme: b
                             .opt("anytls_padding_scheme")
                             .unwrap_or("")
@@ -7988,7 +10545,7 @@ impl RouterStoreData {
                         tewfai_password: b.opt("tewfai_password").unwrap_or("").to_string(),
                         tewfai_inbound_transport: b
                             .opt("tewfai_inbound_transport")
-                            .unwrap_or("quic")
+                            .unwrap_or("tcp")
                             .to_string(),
                         tewfai_inner_cipher: b
                             .opt("tewfai_inner_cipher")
@@ -8012,6 +10569,10 @@ impl RouterStoreData {
                             .is_some_and(parse_bool),
                         tewfai_mtu: b
                             .opt("tewfai_mtu")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        tewfai_max_streams: b
+                            .opt("tewfai_max_streams")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0),
                         hysteria2_obfs_type: b.opt("hysteria2_obfs_type").unwrap_or("").to_string(),
@@ -8043,6 +10604,7 @@ impl RouterStoreData {
                             .opt("shadowtls_version")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(3),
+                        shadowtls_detour: b.opt("shadowtls_detour").unwrap_or("").to_string(),
                         mieru_transport: b.opt("mieru_transport").unwrap_or("TCP").to_string(),
                         trusttunnel_quic: b.opt("trusttunnel_quic").is_some_and(parse_bool),
                         masque_ipv4_pool: b
@@ -8127,43 +10689,53 @@ impl RouterStoreData {
                             .opt("mtproto_handshake_timeout")
                             .unwrap_or("")
                             .to_string(),
-                        awg_version: b.opt("awg_version").unwrap_or("1.5").to_string(),
+                        awg_version,
                         awg_mtu: b
                             .opt("awg_mtu")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(1280),
                         awg_local_address: b
-                            .opt("awg_local_address")
-                            .unwrap_or("10.8.0.1/24")
-                            .to_string(),
+                            .csv_any(&["awg_local_address"])
+                            .unwrap_or_else(|| "10.8.0.1/24".to_string()),
                         awg_client_address: b
-                            .opt("awg_client_address")
-                            .unwrap_or("10.8.0.2/32")
-                            .to_string(),
+                            .csv_any(&[
+                                "awg_client_address",
+                                "awg_peer_allowed_ips",
+                                "awg_allowed_ips",
+                            ])
+                            .unwrap_or_else(|| "10.8.0.2/32".to_string()),
                         awg_dns: b.opt("awg_dns").unwrap_or("1.1.1.1").to_string(),
-                        awg_jc: b.opt("awg_jc").and_then(|s| s.parse().ok()).unwrap_or(5),
+                        awg_jc: b.opt("awg_jc").and_then(|s| s.parse().ok()).unwrap_or(4),
                         awg_jmin: b.opt("awg_jmin").and_then(|s| s.parse().ok()).unwrap_or(40),
                         awg_jmax: b.opt("awg_jmax").and_then(|s| s.parse().ok()).unwrap_or(70),
-                        awg_s1: b.opt("awg_s1").and_then(|s| s.parse().ok()).unwrap_or(17),
-                        awg_s2: b.opt("awg_s2").and_then(|s| s.parse().ok()).unwrap_or(26),
+                        awg_s1: b.opt("awg_s1").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        awg_s2: b.opt("awg_s2").and_then(|s| s.parse().ok()).unwrap_or(0),
                         awg_s3: b.opt("awg_s3").and_then(|s| s.parse().ok()).unwrap_or(0),
                         awg_s4: b.opt("awg_s4").and_then(|s| s.parse().ok()).unwrap_or(0),
                         awg_h1: b
                             .opt("awg_h1")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(448892597),
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("1")
+                            .to_string(),
                         awg_h2: b
                             .opt("awg_h2")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(523644185),
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("2")
+                            .to_string(),
                         awg_h3: b
                             .opt("awg_h3")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(1107499361),
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("3")
+                            .to_string(),
                         awg_h4: b
                             .opt("awg_h4")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(1965444834),
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("4")
+                            .to_string(),
                         awg_i1: b.opt("awg_i1").unwrap_or("").to_string(),
                         awg_i2: b.opt("awg_i2").unwrap_or("").to_string(),
                         awg_i3: b.opt("awg_i3").unwrap_or("").to_string(),
@@ -8283,6 +10855,7 @@ impl RouterStoreData {
                         wdtt_raw_ipv4_pool: b.opt("wdtt_raw_ipv4_pool").unwrap_or("").to_string(),
                         wdtt_client_dns: b.opt("wdtt_client_dns").unwrap_or("").to_string(),
                         wdtt_mtu: b.opt("wdtt_mtu").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        clients_managed,
                         clients: parsed_clients,
                         inbound_json: b.opt("inbound_json").unwrap_or("").to_string(),
                     });
@@ -8444,7 +11017,17 @@ impl RouterStoreData {
                 }
             }
         }
-        imported += self.apply_legacy_priority_and_links_migration(blocks, &balancer_section_links);
+        let mut legacy_balancer_aliases: HashMap<String, String> = HashMap::new();
+        imported += self.import_balancer_blocks_from_uci(
+            blocks,
+            &mut balancer_section_links,
+            &mut legacy_balancer_aliases,
+        );
+        imported += self.apply_legacy_priority_and_links_migration(
+            blocks,
+            &balancer_section_links,
+            &legacy_balancer_aliases,
+        );
         self.reconcile_masque_node_renames(&prev_sources);
         self.apply_relax_probe_intervals_v1();
         self.apply_fail_closed_auto_defaults();
@@ -8452,13 +11035,262 @@ impl RouterStoreData {
         self.apply_ai_lists_1_8();
         self.apply_strip_redundant_composite_parent_domains_v1();
         self.apply_separate_condition_domains_v1(None);
+        self.apply_section_condition_operator_default_or_v1();
         imported
     }
 
+    #[inline(never)]
+    fn import_balancer_blocks_from_uci(
+        &mut self,
+        blocks: &[LegacyUciBlock],
+        balancer_section_links: &mut Vec<(String, Vec<String>)>,
+        legacy_balancer_aliases: &mut HashMap<String, String>,
+    ) -> usize {
+        let parse_bool = |v: &str| v == "1" || v.eq_ignore_ascii_case("true") || v == "yes";
+        let mut imported = 0usize;
+
+        let parse_one = |b: &LegacyUciBlock,
+                         bal_id: String,
+                         bal_name: String,
+                         balancer_type: String| {
+            let check_interval = b
+                .opt("check_interval")
+                .or_else(|| b.opt("interval"))
+                .map(parse_duration_secs)
+                .unwrap_or(180);
+            let default_mode = if balancer_type.eq_ignore_ascii_case("priority") {
+                "priority"
+            } else {
+                "least_test"
+            };
+            let balancer_mode = if balancer_type.eq_ignore_ascii_case("priority") {
+                "priority".to_string()
+            } else {
+                b.opt("mode").unwrap_or(default_mode).to_string()
+            };
+            let default_interrupt =
+                default_balancer_interrupt_exist_connections(&balancer_type, &balancer_mode);
+            let default_pick_fastest = balancer_type.eq_ignore_ascii_case("priority");
+            let (detect_server_country, detect_server_country_mode) =
+                parse_detect_server_country_uci(b.opt("detect_server_country"));
+            Box::new(BalancerConfig {
+                id: bal_id,
+                enabled: b.opt("enabled").is_none_or(parse_bool),
+                name: bal_name,
+                balancer_type,
+                mode: balancer_mode,
+                testing_url: b
+                    .opt("testing_url")
+                    .or_else(|| b.opt("health_url"))
+                    .or_else(|| b.opt("url"))
+                    .unwrap_or("https://www.gstatic.com/generate_204")
+                    .to_string(),
+                testing_urls: b.list("testing_urls"),
+                expected_status_by_url: parse_expected_status_by_url_list(
+                    &b.list("expected_status_by_url"),
+                ),
+                multi_url_strategy: b
+                    .opt("multi_url_strategy")
+                    .or_else(|| b.opt("url_aggregation"))
+                    .unwrap_or("")
+                    .to_string(),
+                check_interval,
+                check_interval_jitter: b
+                    .opt("check_interval_jitter")
+                    .and_then(|s| s.trim().trim_end_matches('%').trim().parse().ok())
+                    .unwrap_or(0),
+                urltest_active_check_interval: b
+                    .opt("urltest_active_check_interval")
+                    .or_else(|| {
+                        if b.kind == "urltest" {
+                            b.opt("interval")
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or("")
+                    .to_string(),
+                idle_timeout: b.opt("idle_timeout").unwrap_or("").to_string(),
+                tolerance: b
+                    .opt("tolerance")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(50),
+                sticky_hash: b
+                    .opt("sticky_hash")
+                    .or_else(|| b.opt("sticky_hash_field"))
+                    .unwrap_or("")
+                    .to_string(),
+                quota_mib: b.opt("quota_mib").and_then(|s| s.parse().ok()).unwrap_or(0),
+                fallback_section: b.opt("fallback_section").unwrap_or("").to_string(),
+                balancer_pool: b.list("balancer_pool"),
+                passive_check: b.opt("passive_check").is_none_or(parse_bool),
+                early_abort: b
+                    .opt("early_abort")
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty() && s != "auto")
+                    .map(|s| parse_bool(&s)),
+                early_abort_threshold: b
+                    .opt("early_abort_threshold")
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0),
+                early_abort_quarantine: b
+                    .opt("early_abort_quarantine")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+                interrupt_exist_connections: b
+                    .opt("interrupt_exist_connections")
+                    .map(parse_bool)
+                    .unwrap_or(default_interrupt),
+                health_urls: b.list("health_urls"),
+                active_check_interval: if default_pick_fastest {
+                    b.opt("active_check_interval").unwrap_or("15s").to_string()
+                } else {
+                    b.opt("active_check_interval").unwrap_or("").to_string()
+                },
+                check_timeout: b.opt("check_timeout").unwrap_or("2s").to_string(),
+                recovery_check_interval: b
+                    .opt("recovery_check_interval")
+                    .unwrap_or("30s")
+                    .to_string(),
+                pick_fastest: b
+                    .opt("pick_fastest")
+                    .map(parse_bool)
+                    .unwrap_or(default_pick_fastest),
+                switch_to_faster_same_priority: b
+                    .opt("switch_to_faster_same_priority")
+                    .is_some_and(parse_bool),
+                fastest_check_interval: b
+                    .opt("fastest_check_interval")
+                    .unwrap_or("10m")
+                    .to_string(),
+                filter_mode: b.opt("filter_mode").unwrap_or("").to_string(),
+                detect_server_country,
+                detect_server_country_mode,
+                pin_dashboard: b.opt("pin_dashboard").is_some_and(parse_bool),
+                include_proxy_parameters: b.opt("include_proxy_parameters").is_some_and(parse_bool),
+                exclude_proxy_parameters: b.opt("exclude_proxy_parameters").is_some_and(parse_bool),
+                include_prefixes: b.list("include_prefixes"),
+                include_country_flags: b.merge_lists("include_countries", "include_country_flags"),
+                include_servers: b.merge_raw_lists("include_outbounds", "include_servers"),
+                include_regex: b.raw_list("include_regex"),
+                include_name_regex: b.opt("include_name_regex").unwrap_or("").to_string(),
+                include_protocols: b.list("include_protocols"),
+                include_transports: b.list("include_transports"),
+                include_security_types: b
+                    .merge_lists("include_securities", "include_security_types"),
+                include_ports: b.list("include_ports"),
+                exclude_prefixes: b.list("exclude_prefixes"),
+                exclude_country_flags: b.merge_lists("exclude_countries", "exclude_country_flags"),
+                exclude_servers: b.merge_raw_lists("exclude_outbounds", "exclude_servers"),
+                exclude_regex: b.raw_list("exclude_regex"),
+                exclude_name_regex: b.opt("exclude_name_regex").unwrap_or("").to_string(),
+                exclude_protocols: b.list("exclude_protocols"),
+                exclude_transports: b.list("exclude_transports"),
+                exclude_security_types: b
+                    .merge_lists("exclude_securities", "exclude_security_types"),
+                exclude_ports: b.list("exclude_ports"),
+                outbound_group_levels: b.list("outbound_group_levels"),
+                ..Default::default()
+            })
+        };
+
+        // Pass A: import canonical 2.0 `balancer` blocks first so legacy blocks never shadow or duplicate them.
+        for b in blocks.iter().filter(|b| b.kind == "balancer") {
+            let balancer_type = b.opt("balancer_type").unwrap_or("urltest").to_string();
+            let bal_name = b.opt("name").unwrap_or(&b.name).to_string();
+            let sec_ref = b.opt("section").unwrap_or("").trim();
+            let bal_id = if !b.name.trim().is_empty() {
+                b.name.clone()
+            } else if sec_ref.is_empty() {
+                format!(
+                    "bal_{}",
+                    bal_name.trim().to_ascii_lowercase().replace(' ', "_")
+                )
+            } else {
+                format!("bal_{sec_ref}_{bal_name}")
+            };
+            let sec_links = b.list("section");
+            if let Some(existing) = self.balancers.iter().find(|e| e.id == bal_id) {
+                if !sec_links.is_empty() {
+                    balancer_section_links.push((existing.id.clone(), sec_links));
+                }
+                continue;
+            }
+            balancer_section_links.push((bal_id.clone(), sec_links));
+            self.balancers
+                .push(*parse_one(b, bal_id, bal_name, balancer_type));
+            imported += 1;
+        }
+
+        // Pass B: import legacy `urltest` / `priority_group` only if no equivalent balancer already exists (#731).
+        for b in blocks
+            .iter()
+            .filter(|b| matches!(b.kind.as_str(), "urltest" | "priority_group"))
+        {
+            let default_btype = if b.kind == "priority_group" {
+                "priority"
+            } else {
+                "urltest"
+            };
+            let balancer_type = b.opt("balancer_type").unwrap_or(default_btype).to_string();
+            let bal_name = b.opt("name").unwrap_or(&b.name).to_string();
+            let sec_ref = b.opt("section").unwrap_or("").trim();
+            let sec_links = b.list("section");
+            let expected_id = if sec_ref.is_empty() {
+                format!(
+                    "bal_{}",
+                    bal_name.trim().to_ascii_lowercase().replace(' ', "_")
+                )
+            } else {
+                format!("bal_{sec_ref}_{bal_name}")
+            };
+            let norm_name = bal_name.trim();
+            let canonical_id = self
+                .balancers
+                .iter()
+                .find(|existing| {
+                    (!b.name.is_empty() && existing.id == b.name)
+                        || existing.id == expected_id
+                        || (existing.balancer_type.eq_ignore_ascii_case(&balancer_type)
+                            && !norm_name.is_empty()
+                            && existing.name.trim().eq_ignore_ascii_case(norm_name))
+                })
+                .map(|existing| existing.id.clone());
+
+            if let Some(canon_id) = canonical_id {
+                if !b.name.is_empty() && b.name != canon_id {
+                    legacy_balancer_aliases.insert(b.name.clone(), canon_id.clone());
+                }
+                if !sec_links.is_empty() {
+                    balancer_section_links.push((canon_id, sec_links));
+                }
+                continue;
+            }
+
+            let bal_id = if b.kind == "urltest" && (b.name.is_empty() || b.name.starts_with("cfg"))
+            {
+                expected_id
+            } else if !b.name.trim().is_empty() {
+                b.name.clone()
+            } else {
+                expected_id
+            };
+            balancer_section_links.push((bal_id.clone(), sec_links));
+            self.balancers
+                .push(*parse_one(b, bal_id, bal_name, balancer_type));
+            imported += 1;
+        }
+
+        imported
+    }
+
+    #[inline(never)]
     fn apply_legacy_priority_and_links_migration(
         &mut self,
         blocks: &[LegacyUciBlock],
         balancer_section_links: &[(String, Vec<String>)],
+        legacy_balancer_aliases: &HashMap<String, String>,
     ) -> usize {
         let mut added = 0usize;
         let push_unique = |vec: &mut Vec<String>, item: String| {
@@ -8701,16 +11533,20 @@ impl RouterStoreData {
         levels_by_group.sort_by_key(|(idx, order, _)| (*order, *idx));
 
         for (_, _, b) in levels_by_group {
-            let group_id = b.opt("group").map(str::trim).unwrap_or("");
-            if group_id.is_empty() {
+            let raw_group_id = b.opt("group").map(str::trim).unwrap_or("");
+            if raw_group_id.is_empty() {
                 continue;
             }
+            let group_id = legacy_balancer_aliases
+                .get(raw_group_id)
+                .map(String::as_str)
+                .unwrap_or(raw_group_id);
             let Some(bal_idx) = self.balancers.iter().position(|bal| bal.id == group_id) else {
                 continue;
             };
             let mut linked_sec_ids: Vec<String> = Vec::new();
             for (bid, srefs) in balancer_section_links {
-                if bid == group_id {
+                if bid == group_id || bid == raw_group_id {
                     for sid in srefs {
                         push_unique(&mut linked_sec_ids, sid.clone());
                     }
@@ -8805,19 +11641,25 @@ impl RouterStoreData {
                     }
                 });
 
-            self.balancers[bal_idx]
+            if !self.balancers[bal_idx]
                 .priority_levels
-                .push(PriorityLevelConfig {
-                    name: lvl_name.clone(),
-                    direct: is_direct,
-                    filter_mode: filter_mode.clone(),
-                    include_countries: include_countries.clone(),
-                    exclude_countries: exclude_countries.clone(),
-                    include_servers: include_servers.clone(),
-                    exclude_servers: exclude_servers.clone(),
-                    include_regex: include_regex.join("\n"),
-                    exclude_regex: exclude_regex.join("\n"),
-                });
+                .iter()
+                .any(|lvl| lvl.name == lvl_name)
+            {
+                self.balancers[bal_idx]
+                    .priority_levels
+                    .push(PriorityLevelConfig {
+                        name: lvl_name.clone(),
+                        direct: is_direct,
+                        filter_mode: filter_mode.clone(),
+                        include_countries: include_countries.clone(),
+                        exclude_countries: exclude_countries.clone(),
+                        include_servers: include_servers.clone(),
+                        exclude_servers: exclude_servers.clone(),
+                        include_regex: include_regex.join("\n"),
+                        exclude_regex: exclude_regex.join("\n"),
+                    });
+            }
 
             if is_direct {
                 if lvl_enabled {
@@ -9254,6 +12096,10 @@ fn struct_to_json_section<T: Serialize>(
                                 | "daily_time_limit"
                                 | "daily_traffic_limit"
                                 | "bandwidth_limit_mbps"
+                                | "wg_mtu"
+                                | "warp_mtu"
+                                | "awg_itime"
+                                | "early_abort_threshold"
                         );
                     if !omit_zero {
                         obj.insert(out_key.to_string(), Value::String(n.to_string()));
@@ -9409,7 +12255,15 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         "webrtc_leak_protect_mode",
         "disable_quic",
         "disable_quic_mode",
+        "routing_profiles",
     ];
+    if !store.settings.routing_profiles.is_empty()
+        && let Ok(serialized) = serde_json::to_string(&store.settings.routing_profiles)
+    {
+        settings_extra.push(("routing_profiles_json", Value::String(serialized)));
+    } else {
+        settings_extra.push(("routing_profiles_json", Value::Null));
+    }
     if !has_main_sec {
         if store.settings.download_lists_via_proxy_section == "Main" {
             settings_skip.push("download_lists_via_proxy_section");
@@ -9505,23 +12359,58 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             continue;
         }
         let ex_obj = existing_obj(&sec.id);
-        let domain_extra = resolve_json_domain_field(ex_obj, &sec.domains)
-            .into_iter()
-            .map(|val| ("domain", val))
-            .collect::<Vec<_>>();
+        let mut domain_extra =
+            resolve_json_domain_field(ex_obj, sec.domains_raw.as_deref(), &sec.domains)
+                .into_iter()
+                .map(|val| ("domain", val))
+                .collect::<Vec<_>>();
+        if let Some(ip_val) =
+            resolve_json_subnet_field(ex_obj, sec.user_subnets_raw.as_deref(), &sec.user_subnets)
+        {
+            domain_extra.push(("ip_cidr", ip_val));
+        }
+        if !sec.mode_overrides.is_empty()
+            && let Ok(serialized) = serde_json::to_string(&sec.mode_overrides)
+        {
+            domain_extra.push(("mode_overrides_json", Value::String(serialized)));
+        } else {
+            domain_extra.push(("mode_overrides_json", Value::Null));
+        }
         let is_desync_sec = matches!(
             sec.connection_type.as_str(),
             "desync" | "zapret" | "zapret2"
         ) || matches!(sec.action.as_str(), "desync" | "zapret" | "zapret2");
         let sec_skip: &[&str] = if is_desync_sec {
-            &["domains"]
+            &[
+                "domains",
+                "domains_raw",
+                "user_subnets",
+                "user_subnets_raw",
+                "mode_overrides",
+            ]
         } else {
-            &["domains", "nfqws2_opt", "nfqws_opt", "byedpi_cmd_opts"]
+            &[
+                "domains",
+                "domains_raw",
+                "user_subnets",
+                "user_subnets_raw",
+                "mode_overrides",
+                "nfqws2_opt",
+                "nfqws_opt",
+                "byedpi_cmd_opts",
+            ]
         };
         let sec_omit: &[&str] = if is_desync_sec {
             &[
                 "domain",
                 "domains",
+                "domains_raw",
+                "user_subnets",
+                "user_subnets_raw",
+                "ip_cidr",
+                "ip_cidr_text",
+                "ip_cidrs",
+                "subnets",
                 "domain_suffix",
                 "domain_suffix_text",
                 "domain_text",
@@ -9533,6 +12422,13 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             &[
                 "domain",
                 "domains",
+                "domains_raw",
+                "user_subnets",
+                "user_subnets_raw",
+                "ip_cidr",
+                "ip_cidr_text",
+                "ip_cidrs",
+                "subnets",
                 "domain_suffix",
                 "domain_suffix_text",
                 "domain_text",
@@ -9576,10 +12472,36 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             continue;
         }
         let ex_obj = existing_obj(&cond.id);
-        let domain_extra = resolve_json_domain_field(ex_obj, &cond.domains)
-            .into_iter()
-            .map(|val| ("domain", val))
-            .collect::<Vec<_>>();
+        let mut cond_extra =
+            resolve_json_domain_field(ex_obj, cond.domains_raw.as_deref(), &cond.domains)
+                .into_iter()
+                .map(|val| ("domain", val))
+                .collect::<Vec<_>>();
+        if let Some(ip_val) =
+            resolve_json_subnet_field(ex_obj, cond.user_subnets_raw.as_deref(), &cond.user_subnets)
+        {
+            cond_extra.push(("ip_cidr", ip_val));
+        }
+        let ctype_lc = cond.condition_type.trim().to_ascii_lowercase();
+        let composite_op = match ctype_lc.as_str() {
+            "all" | "and" => Some("and"),
+            "any" | "or" => Some("or"),
+            "not" => Some("not"),
+            "composite" => Some(
+                ex_obj
+                    .and_then(|o| o.get("operator"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("and"),
+            ),
+            _ => None,
+        };
+        if let Some(op) = composite_op {
+            cond_extra.push(("condition_type", json!("composite")));
+            cond_extra.push(("operator", json!(op)));
+        }
+        if !cond.children.is_empty() {
+            cond_extra.push(("members", json!(cond.children)));
+        }
         out.insert(
             cond.id.clone(),
             struct_to_json_section(
@@ -9595,19 +12517,28 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                     ("exclude_client_ips", "excluded_ips"),
                     ("exclude_domains", "excluded_domains"),
                 ],
-                &["domains"],
+                &["domains", "domains_raw", "user_subnets", "user_subnets_raw"],
                 &[
                     "domain",
                     "domains",
+                    "domains_raw",
+                    "user_subnets",
+                    "user_subnets_raw",
+                    "ip_cidr",
+                    "ip_cidr_text",
+                    "ip_cidrs",
+                    "subnets",
                     "domain_suffix",
                     "domain_suffix_text",
                     "domain_text",
                     "domain_keyword",
                     "domain_regex",
                     "user_domains_text",
+                    "members",
+                    "operator",
                 ],
                 ex_obj,
-                &domain_extra,
+                &cond_extra,
             ),
         );
         idx += 1;
@@ -9617,27 +12548,181 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         if src.id.trim().is_empty() {
             continue;
         }
-        let src_fptn_extra = if src.source_type == "fptn"
-            && src.sni.trim().is_empty()
-            && !src.fptn_sni.trim().is_empty()
+        let mut src_extra: Vec<(&str, Value)> = Vec::new();
+        if src.source_type == "fptn" && src.sni.trim().is_empty() && !src.fptn_sni.trim().is_empty()
         {
-            vec![("sni", json!(src.fptn_sni.trim()))]
-        } else {
-            Vec::new()
-        };
+            src_extra.push(("sni", json!(src.fptn_sni.trim())));
+        }
+        if !src.sni.trim().is_empty() {
+            src_extra.push(("sni", json!(src.sni.trim())));
+            src_extra.push(("tls_sni", json!(src.sni.trim())));
+        } else if !src.tls_sni.trim().is_empty() {
+            src_extra.push(("sni", json!(src.tls_sni.trim())));
+            src_extra.push(("tls_sni", json!(src.tls_sni.trim())));
+        }
+        if matches!(
+            src.source_type.trim().to_ascii_lowercase().as_str(),
+            "custom_json" | "json"
+        ) {
+            src_extra.push(("source_type", json!("outbound_json")));
+            if src.outbound_jsons.is_empty() && !src.custom_json.trim().is_empty() {
+                src_extra.push(("outbound_jsons", json!([src.custom_json.trim()])));
+            }
+        }
+        let is_awg_src = src.source_type.eq_ignore_ascii_case("awg")
+            || src.source_type.eq_ignore_ascii_case("wireguard");
+        let is_warp_src = src.source_type.eq_ignore_ascii_case("warp");
+        if is_awg_src {
+            let normalized = crate::config_gen::normalize_wg_local_addresses(
+                std::slice::from_ref(&src.wg_local_address),
+                "",
+            );
+            let addrs: Vec<Value> = normalized.into_iter().map(|s| json!(s)).collect();
+            if !addrs.is_empty() {
+                src_extra.push(("awg_local_address", Value::Array(addrs)));
+            }
+            if !src.wg_reserved.trim().is_empty() {
+                src_extra.push(("awg_reserved", json!(src.wg_reserved.trim())));
+            }
+            if !src.wg_private_key.trim().is_empty() {
+                src_extra.push(("awg_private_key", json!(src.wg_private_key.trim())));
+            }
+            if !src.wg_peer_public_key.trim().is_empty() {
+                src_extra.push(("awg_peer_public_key", json!(src.wg_peer_public_key.trim())));
+            }
+            if !src.wg_preshared_key.trim().is_empty() {
+                src_extra.push(("awg_preshared_key", json!(src.wg_preshared_key.trim())));
+            }
+            let (ep_host, ep_port) = split_wg_endpoint_host_port(&src.wg_endpoint);
+            if !ep_host.is_empty() {
+                src_extra.push(("awg_server_address", json!(ep_host)));
+            }
+            if let Some(port) = ep_port {
+                src_extra.push(("awg_server_port", json!(port)));
+            }
+            if src.wg_mtu > 0 {
+                src_extra.push(("awg_mtu", json!(src.wg_mtu.to_string())));
+            }
+        }
+        if is_warp_src {
+            let normalized = if !src.warp_local_address.trim().is_empty() {
+                let mut cand = vec![src.warp_local_address.clone()];
+                if !src.warp_local_address.contains(':') && !src.warp_ipv6.trim().is_empty() {
+                    cand.push(src.warp_ipv6.clone());
+                }
+                crate::config_gen::normalize_wg_local_addresses(&cand, "")
+            } else if !src.warp_ipv4.trim().is_empty() || !src.warp_ipv6.trim().is_empty() {
+                crate::config_gen::normalize_wg_local_addresses(
+                    &[src.warp_ipv4.clone(), src.warp_ipv6.clone()],
+                    "",
+                )
+            } else {
+                crate::config_gen::normalize_wg_local_addresses(
+                    std::slice::from_ref(&src.wg_local_address),
+                    "",
+                )
+            };
+            if !normalized.is_empty() {
+                src_extra.push((
+                    "warp_local_address",
+                    Value::Array(normalized.into_iter().map(|s| json!(s)).collect()),
+                ));
+            }
+        }
         let is_desync_src = matches!(
             src.source_type.trim().to_ascii_lowercase().as_str(),
             "desync" | "zapret" | "zapret2"
         );
         let src_skip: &[&str] = if is_desync_src {
-            &["cached_nodes"]
+            &["cached_nodes", "warp_local_address"]
         } else {
-            &["cached_nodes", "nfqws2_opt", "nfqws_opt", "byedpi_cmd_opts"]
+            &[
+                "cached_nodes",
+                "warp_local_address",
+                "nfqws2_opt",
+                "nfqws_opt",
+                "byedpi_cmd_opts",
+            ]
         };
         let src_omit: &[&str] = if is_desync_src {
-            &["url"]
+            &["url", "awg_local_address", "warp_local_address"]
+        } else if is_awg_src {
+            &[
+                "url",
+                "nfqws2_opt",
+                "nfqws_opt",
+                "byedpi_cmd_opts",
+                "awg_local_address",
+                "awg_reserved",
+                "awg_private_key",
+                "awg_peer_public_key",
+                "awg_preshared_key",
+                "awg_server_address",
+                "awg_server_port",
+                "awg_mtu",
+                "warp_local_address",
+            ]
+        } else if is_warp_src {
+            &[
+                "url",
+                "nfqws2_opt",
+                "nfqws_opt",
+                "byedpi_cmd_opts",
+                "warp_local_address",
+                "awg_local_address",
+            ]
         } else {
-            &["url", "nfqws2_opt", "nfqws_opt", "byedpi_cmd_opts"]
+            &[
+                "url",
+                "nfqws2_opt",
+                "nfqws_opt",
+                "byedpi_cmd_opts",
+                "warp_auto_protocol",
+                "warp_auto_count",
+                "warp_auto_interval_mins",
+                "warp_auto_replace_degraded",
+                "warp_auto_scanner",
+                "warp_auto_sni",
+                "warp_auto_awg_jc",
+                "warp_auto_awg_jmin",
+                "warp_auto_awg_jmax",
+                "warp_auto_awg_s1",
+                "warp_auto_awg_s2",
+                "warp_auto_awg_s3",
+                "warp_auto_awg_s4",
+                "warp_auto_awg_h1",
+                "warp_auto_awg_h2",
+                "warp_auto_awg_h3",
+                "warp_auto_awg_h4",
+                "warp_auto_awg_mtu",
+                "warp_auto_awg_j1",
+                "warp_auto_awg_j2",
+                "warp_auto_awg_j3",
+                "warp_auto_awg_i1",
+                "warp_auto_awg_i2",
+                "warp_auto_awg_i3",
+                "warp_auto_awg_i4",
+                "warp_auto_awg_i5",
+                "warp_auto_custom_targets",
+                "warp_auto_conservative",
+                "warp_auto_pinned_slots",
+                "warp_auto_include_colos",
+                "warp_auto_exclude_colos",
+                "warp_auto_include_colo_countries",
+                "warp_auto_exclude_colo_countries",
+                "warp_auto_include_exit_countries",
+                "warp_auto_exclude_exit_countries",
+                "warp_auto_min_data_kb",
+                "warp_auto_check_youtube",
+                "warp_auto_check_discord",
+                "warp_auto_check_telegram",
+                "warp_auto_check_custom_url",
+                "warp_auto_services",
+                "warp_auto_match_mode",
+                "warp_auto_resource_tier",
+                "awg_local_address",
+                "warp_local_address",
+            ]
         };
         out.insert(
             src.id.clone(),
@@ -9656,7 +12741,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 src_skip,
                 src_omit,
                 existing_obj(&src.id),
-                &src_fptn_extra,
+                &src_extra,
             ),
         );
         idx += 1;
@@ -9690,6 +12775,10 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 json!(format!("{}%", bal.check_interval_jitter)),
             ));
         }
+        let expected_status_uci = format_expected_status_by_url_uci(&bal.expected_status_by_url);
+        if !expected_status_uci.is_empty() {
+            bal_extra.push(("expected_status_by_url", json!(expected_status_uci)));
+        }
         bal_extra.push((
             "detect_server_country",
             json!(format_detect_server_country_uci(
@@ -9697,6 +12786,30 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 &bal.detect_server_country_mode
             )),
         ));
+        let is_priority_bal = bal.balancer_type.eq_ignore_ascii_case("priority");
+        let bal_skip: &[&str] = if is_priority_bal {
+            &[
+                "check_interval",
+                "check_interval_jitter",
+                "detect_server_country",
+                "detect_server_country_mode",
+                "expected_status_by_url",
+            ]
+        } else {
+            &[
+                "check_interval",
+                "check_interval_jitter",
+                "detect_server_country",
+                "detect_server_country_mode",
+                "expected_status_by_url",
+                "active_check_interval",
+            ]
+        };
+        let bal_omit: &[&str] = if is_priority_bal {
+            &["section"]
+        } else {
+            &["section", "active_check_interval"]
+        };
         out.insert(
             bal.id.clone(),
             struct_to_json_section(
@@ -9705,13 +12818,8 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 idx,
                 bal,
                 &filter_rename_keys,
-                &[
-                    "check_interval",
-                    "check_interval_jitter",
-                    "detect_server_country",
-                    "detect_server_country_mode",
-                ],
-                &["section"],
+                bal_skip,
+                bal_omit,
                 existing_obj(&bal.id),
                 &bal_extra,
             ),
@@ -9752,6 +12860,29 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         if srv.id.trim().is_empty() {
             continue;
         }
+        let srv_skip: &[&str] = if srv.public_port == 0 {
+            &["public_port", "clients"]
+        } else {
+            &["clients"]
+        };
+        let clients_json = serde_json::to_string(&srv.clients).unwrap_or_else(|_| "[]".to_string());
+        let srv_extra: Vec<(&str, Value)> = if srv.clients_managed || !srv.clients.is_empty() {
+            vec![
+                ("clients_json", Value::String(clients_json)),
+                (
+                    "clients_managed",
+                    Value::String(if srv.clients_managed { "1" } else { "0" }.to_string()),
+                ),
+            ]
+        } else {
+            Vec::new()
+        };
+        let srv_rename_keys: &[(&str, &str)] = &[
+            ("password", "server_password"),
+            ("method", "shadowsocks_method"),
+            ("country", "server_country"),
+            ("tailscale_use_exit_node", "tailscale_exit_node"),
+        ];
         out.insert(
             srv.id.clone(),
             struct_to_json_section(
@@ -9759,11 +12890,11 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 &srv.id,
                 idx,
                 srv,
-                &[],
-                &[],
+                srv_rename_keys,
+                srv_skip,
                 &[],
                 existing_obj(&srv.id),
-                &[],
+                &srv_extra,
             ),
         );
         idx += 1;
@@ -9937,16 +13068,52 @@ where
     out
 }
 
-pub fn is_mac_address(s: &str) -> bool {
-    let t = s.trim();
+fn valid_lladdr_separator(t: &str) -> Option<char> {
+    if t.len() != 17 {
+        return None;
+    }
+    let sep = match t.as_bytes()[2] {
+        b':' => ':',
+        b'-' => '-',
+        _ => return None,
+    };
     let mut count = 0usize;
-    for part in t.split(':') {
+    for part in t.split(sep) {
         if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return false;
+            return None;
         }
         count += 1;
     }
-    count == 6
+    (count == 6).then_some(sep)
+}
+
+pub fn normalize_lladdr(s: &str) -> Option<String> {
+    let t = s.trim();
+    let sep = valid_lladdr_separator(t)?;
+    let mut lower = t.to_ascii_lowercase();
+    if sep == '-' {
+        lower = lower.replace('-', ":");
+    }
+    Some(lower)
+}
+
+pub(crate) fn collect_normalized_lladdrs<'a, I>(tokens: I) -> Vec<String>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let mut addrs = Vec::new();
+    for t in tokens {
+        if let Some(m) = normalize_lladdr(t)
+            && !addrs.contains(&m)
+        {
+            addrs.push(m);
+        }
+    }
+    addrs
+}
+
+pub fn is_mac_address(s: &str) -> bool {
+    valid_lladdr_separator(s.trim()).is_some()
 }
 
 fn strip_uci_inline_comment(line: &str) -> &str {
@@ -10096,8 +13263,16 @@ fn extract_explicit_domain_tokens_from_json_obj(
     })
 }
 
+fn raw_lines_have_comments(raw: &str) -> bool {
+    raw.lines().any(|line| {
+        let t = line.trim();
+        t.contains('#') || t.contains("//")
+    })
+}
+
 fn resolve_json_domain_field(
     existing_obj: Option<&serde_json::Map<String, Value>>,
+    stored_raw: Option<&str>,
     domains: &[String],
 ) -> Option<Value> {
     if domains.is_empty() {
@@ -10108,7 +13283,39 @@ fn resolve_json_domain_field(
     {
         return Some(ex_val.clone());
     }
+    if let Some(raw) = stored_raw {
+        let mut parsed = Vec::new();
+        push_clean_tokens_from_str(raw, &mut parsed);
+        if parsed == domains {
+            return Some(Value::String(raw.to_string()));
+        }
+    }
     Some(Value::String(domains.join("\n")))
+}
+
+fn resolve_json_subnet_field(
+    existing_obj: Option<&serde_json::Map<String, Value>>,
+    stored_raw: Option<&str>,
+    subnets: &[String],
+) -> Option<Value> {
+    if subnets.is_empty() {
+        return None;
+    }
+    if let Some(ex_val) =
+        existing_obj.and_then(|o| o.get("ip_cidr").or_else(|| o.get("user_subnets")))
+        && clean_domain_tokens_from_json_value(ex_val) == subnets
+        && matches!(ex_val, Value::String(s) if raw_lines_have_comments(s))
+    {
+        return Some(ex_val.clone());
+    }
+    if let Some(raw) = stored_raw {
+        let mut parsed = Vec::new();
+        push_clean_tokens_from_str(raw, &mut parsed);
+        if parsed == subnets {
+            return Some(Value::String(raw.to_string()));
+        }
+    }
+    Some(Value::String(subnets.join("\n")))
 }
 
 fn source_type_server_key(stype: &str) -> Option<&'static str> {
@@ -10122,7 +13329,6 @@ fn source_type_server_key(stype: &str) -> Option<&'static str> {
         "openconnect" => Some("openconnect_server"),
         "shadowtls" => Some("shadowtls_server"),
         "snell" => Some("snell_server"),
-        "sudoku" => Some("sudoku_server"),
         "openvpn" => Some("openvpn_server"),
         "mtproto" => Some("mtproto_server"),
         _ => None,
@@ -10140,8 +13346,7 @@ fn source_type_port_keys(stype: &str) -> &'static [&'static str] {
         "openconnect" => &["openconnect_server_port", "openconnect_port"],
         "shadowtls" => &["shadowtls_server_port", "shadowtls_port"],
         "snell" => &["snell_server_port", "snell_port"],
-        "sudoku" => &["sudoku_server_port", "sudoku_port"],
-        "openvpn" => &["openvpn_port"],
+        "openvpn" => &["openvpn_server_port", "openvpn_port"],
         "mtproto" => &["mtproto_port"],
         _ => &[],
     }
@@ -10199,8 +13404,7 @@ fn extract_uci_source_port_specs(
             "shadowtls_port",
             "snell_server_port",
             "snell_port",
-            "sudoku_server_port",
-            "sudoku_port",
+            "openvpn_server_port",
             "openvpn_port",
             "mtproto_port",
         ]);
@@ -10231,14 +13435,79 @@ fn extract_uci_source_port_specs(
     (single_port, ports)
 }
 
-fn extract_uci_wg_endpoint(b: &LegacyUciBlock) -> String {
-    if let Some(ep) = b.opt_any(&["wg_endpoint", "awg_endpoint"]) {
+fn split_wg_endpoint_host_port(endpoint: &str) -> (String, Option<String>) {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return (String::new(), None);
+    }
+    if let Some(after_open) = trimmed.strip_prefix('[')
+        && let Some((host, tail)) = after_open.split_once(']')
+    {
+        let port = tail
+            .strip_prefix(':')
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_string);
+        return (host.trim().to_string(), port);
+    }
+    if trimmed.matches(':').count() == 1
+        && let Some((host, port)) = trimmed.rsplit_once(':')
+    {
+        let h = host.trim();
+        let p = port.trim();
+        if !h.is_empty() && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+            return (h.to_string(), Some(p.to_string()));
+        }
+    }
+    (trimmed.to_string(), None)
+}
+
+fn extract_uci_wg_endpoint(b: &LegacyUciBlock, prefer_awg: bool) -> String {
+    if prefer_awg && b.options.contains_key("awg_endpoint") {
+        return b
+            .opt("awg_endpoint")
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+    }
+    if prefer_awg
+        && (b.options.contains_key("awg_server_address")
+            || b.options.contains_key("awg_server_port"))
+    {
+        let host = b.opt("awg_server_address").map(str::trim).unwrap_or("");
+        if host.is_empty() {
+            return String::new();
+        }
+        let port = b.opt_nonzero_u16(&["awg_server_port", "wg_server_port", "server_port", "port"]);
+        return if port > 0 {
+            if host.contains(':') && !host.starts_with('[') {
+                format!("[{host}]:{port}")
+            } else {
+                format!("{host}:{port}")
+            }
+        } else {
+            host.to_string()
+        };
+    }
+    if let Some(ep) = b.opt_any(if prefer_awg {
+        &["awg_endpoint", "wg_endpoint"]
+    } else {
+        &["wg_endpoint", "awg_endpoint"]
+    }) {
         return ep.to_string();
     }
-    let Some(host) = b.opt_any(&["awg_server_address", "wg_server", "wg_server_address"]) else {
+    let Some(host) = b.opt_any(if prefer_awg {
+        &["awg_server_address", "wg_server", "wg_server_address"]
+    } else {
+        &["wg_server", "wg_server_address", "awg_server_address"]
+    }) else {
         return String::new();
     };
-    let port = b.opt_u16(&["awg_server_port", "wg_server_port", "server_port", "port"]);
+    let port = b.opt_nonzero_u16(if prefer_awg {
+        &["awg_server_port", "wg_server_port", "server_port", "port"]
+    } else {
+        &["wg_server_port", "awg_server_port", "server_port", "port"]
+    });
     if port > 0 {
         if host.contains(':') && !host.starts_with('[') {
             format!("[{host}]:{port}")
@@ -10276,7 +13545,6 @@ fn fill_outbound_source_from_uci_block(
                 "openconnect_server",
                 "shadowtls_server",
                 "snell_server",
-                "sudoku_server",
                 "openvpn_server",
                 "mtproto_server",
             ]);
@@ -10303,12 +13571,15 @@ fn fill_outbound_source_from_uci_block(
             "mieru" => keys.push("mieru_username"),
             "trusttunnel" => keys.push("trusttunnel_username"),
             "openconnect" => keys.extend_from_slice(&["openconnect_username", "openconnect_user"]),
+            "openvpn" => keys.extend_from_slice(&["openvpn_username", "openvpn_user"]),
             _ if !from_section => keys.extend_from_slice(&[
                 "naive_username",
                 "mieru_username",
                 "trusttunnel_username",
                 "openconnect_username",
                 "openconnect_user",
+                "openvpn_username",
+                "openvpn_user",
             ]),
             _ => {}
         }
@@ -10328,8 +13599,8 @@ fn fill_outbound_source_from_uci_block(
             "trusttunnel" => keys.push("trusttunnel_password"),
             "tewfai" => keys.push("tewfai_password"),
             "openconnect" => keys.push("openconnect_password"),
+            "openvpn" => keys.push("openvpn_password"),
             "shadowtls" => keys.push("shadowtls_password"),
-            "sudoku" => keys.push("sudoku_key"),
             "masque" => keys.push("masque_access_token"),
             _ if !from_section => keys.extend_from_slice(&[
                 "anytls_password",
@@ -10338,8 +13609,8 @@ fn fill_outbound_source_from_uci_block(
                 "trusttunnel_password",
                 "tewfai_password",
                 "openconnect_password",
+                "openvpn_password",
                 "shadowtls_password",
-                "sudoku_key",
                 "masque_access_token",
             ]),
             _ => {}
@@ -10386,10 +13657,12 @@ fn fill_outbound_source_from_uci_block(
             src.username.clear();
         }
     }
-    if src.tls_sni.is_empty() {
+    if !src.sni.trim().is_empty() {
+        src.tls_sni = src.sni.trim().to_string();
+    } else if src.tls_sni.is_empty() {
         let mut keys: Vec<&'static str> = Vec::new();
         if !from_section || allow_generic {
-            keys.extend_from_slice(&["tls_sni", "tls_server_name", "sni"]);
+            keys.extend_from_slice(&["sni", "tls_sni", "tls_server_name"]);
         }
         match st {
             "anytls" => keys.push("anytls_sni"),
@@ -10412,7 +13685,12 @@ fn fill_outbound_source_from_uci_block(
         }
         if let Some(v) = b.opt_any(&keys) {
             src.tls_sni = v.to_string();
+            if src.sni.is_empty() {
+                src.sni = v.to_string();
+            }
         }
+    } else if src.sni.is_empty() {
+        src.sni = src.tls_sni.trim().to_string();
     }
     if !src.tls_insecure {
         let mut keys: Vec<&'static str> = Vec::new();
@@ -10441,44 +13719,134 @@ fn fill_outbound_source_from_uci_block(
         }
     }
     if !from_section || matches!(st, "wireguard" | "awg" | "warp") {
+        let prefer_awg = st == "awg";
         if src.wg_endpoint.trim().is_empty() {
-            let ep = extract_uci_wg_endpoint(b);
+            let ep = extract_uci_wg_endpoint(b, prefer_awg);
             if !ep.is_empty() {
                 src.wg_endpoint = ep;
             }
         }
-        if src.wg_private_key.is_empty()
-            && let Some(v) = b.opt_any(&["wg_private_key", "awg_private_key", "private_key"])
-        {
-            src.wg_private_key = v.to_string();
+        if src.wg_private_key.is_empty() {
+            if prefer_awg && b.options.contains_key("awg_private_key") {
+                src.wg_private_key = b
+                    .opt("awg_private_key")
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+            } else if let Some(v) = b.opt_any(if prefer_awg {
+                &["awg_private_key", "wg_private_key", "private_key"]
+            } else {
+                &["wg_private_key", "awg_private_key", "private_key"]
+            }) {
+                src.wg_private_key = v.to_string();
+            }
         }
-        if src.wg_peer_public_key.is_empty()
-            && let Some(v) = b.opt_any(&[
-                "wg_peer_public_key",
-                "awg_peer_public_key",
-                "awg_public_key",
-                "peer_public_key",
-            ])
-        {
-            src.wg_peer_public_key = v.to_string();
+        if src.wg_peer_public_key.is_empty() {
+            if prefer_awg && b.options.contains_key("awg_peer_public_key") {
+                src.wg_peer_public_key = b
+                    .opt("awg_peer_public_key")
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+            } else if let Some(v) = b.opt_any(if prefer_awg {
+                &[
+                    "awg_peer_public_key",
+                    "awg_public_key",
+                    "wg_peer_public_key",
+                    "peer_public_key",
+                ]
+            } else {
+                &[
+                    "wg_peer_public_key",
+                    "awg_peer_public_key",
+                    "awg_public_key",
+                    "peer_public_key",
+                ]
+            }) {
+                src.wg_peer_public_key = v.to_string();
+            }
         }
-        if src.wg_preshared_key.is_empty()
-            && let Some(v) = b.opt_any(&["wg_preshared_key", "awg_preshared_key", "preshared_key"])
-        {
-            src.wg_preshared_key = v.to_string();
+        if src.wg_preshared_key.is_empty() {
+            if prefer_awg && b.options.contains_key("awg_preshared_key") {
+                src.wg_preshared_key = b
+                    .opt("awg_preshared_key")
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+            } else if let Some(v) = b.opt_any(if prefer_awg {
+                &["awg_preshared_key", "wg_preshared_key", "preshared_key"]
+            } else {
+                &["wg_preshared_key", "awg_preshared_key", "preshared_key"]
+            }) {
+                src.wg_preshared_key = v.to_string();
+            }
         }
-        if src.wg_local_address.is_empty()
-            && let Some(v) = b.opt_any(&[
-                "wg_local_address",
-                "awg_local_address",
-                "awg_address",
-                "local_address",
-            ])
-        {
-            src.wg_local_address = v.to_string();
+        if src.wg_local_address.is_empty() {
+            let raw_addrs = if st == "awg"
+                && (b.lists.contains_key("awg_local_address")
+                    || b.options.contains_key("awg_local_address"))
+            {
+                b.csv_list("awg_local_address")
+            } else {
+                let keys: &[&str] = if st == "awg" {
+                    &[
+                        "awg_local_address",
+                        "wg_local_address",
+                        "awg_address",
+                        "local_address",
+                    ]
+                } else if st == "warp" {
+                    &[
+                        "warp_local_address",
+                        "wg_local_address",
+                        "awg_local_address",
+                        "awg_address",
+                        "local_address",
+                    ]
+                } else {
+                    &[
+                        "wg_local_address",
+                        "awg_local_address",
+                        "awg_address",
+                        "local_address",
+                    ]
+                };
+                b.csv_list_any(keys)
+            };
+            if !raw_addrs.is_empty() {
+                src.wg_local_address =
+                    crate::config_gen::normalize_wg_local_addresses(&raw_addrs, "").join(", ");
+            }
+        }
+        if src.wg_reserved.is_empty() {
+            if st == "awg"
+                && (b.lists.contains_key("awg_reserved") || b.options.contains_key("awg_reserved"))
+            {
+                src.wg_reserved = b.csv_list("awg_reserved").join(", ");
+            } else {
+                let keys: &[&str] = if st == "awg" {
+                    &["awg_reserved", "wg_reserved", "reserved"]
+                } else {
+                    &["wg_reserved", "awg_reserved", "reserved"]
+                };
+                if let Some(v) = b.csv_any(keys) {
+                    src.wg_reserved = v;
+                }
+            }
         }
         if src.wg_mtu == 0 {
-            src.wg_mtu = b.opt_u16(&["wg_mtu", "awg_mtu", "mtu"]);
+            if prefer_awg && b.options.contains_key("awg_mtu") {
+                src.wg_mtu = b
+                    .opt("awg_mtu")
+                    .and_then(|v| v.trim().parse::<u16>().ok())
+                    .unwrap_or(0);
+            } else {
+                src.wg_mtu = b.opt_nonzero_u16(if prefer_awg {
+                    &["awg_mtu", "wg_mtu", "mtu"]
+                } else {
+                    &["wg_mtu", "awg_mtu", "mtu"]
+                });
+            }
         }
         if src.awg_version.is_empty()
             && let Some(v) = b.opt_any(&["awg_version"])
@@ -10625,7 +13993,7 @@ fn fill_outbound_source_from_uci_block(
             src.awg_max_handshake_attempts = v.to_string();
         }
     }
-    if !from_section || st == "warp" {
+    if matches!(st, "warp" | "masque") {
         if src.warp_private_key.is_empty()
             && let Some(v) = b.opt_any(&["warp_private_key", "awg_private_key"])
         {
@@ -10640,6 +14008,68 @@ fn fill_outbound_source_from_uci_block(
             src.warp_server_port = b.opt_u16(&["warp_server_port"]);
         }
     }
+    if st == "warp" {
+        if b.lists.contains_key("warp_local_address")
+            || b.options.contains_key("warp_local_address")
+        {
+            let mut addrs = b.csv_list("warp_local_address");
+            if !b.lists.contains_key("warp_local_address")
+                && !b.options.contains_key("warp_ipv4")
+                && !addrs.is_empty()
+                && !src.warp_ipv6.trim().is_empty()
+                && !addrs.iter().any(|a| a.contains(':'))
+            {
+                addrs.push(src.warp_ipv6.clone());
+            }
+            let normalized = crate::config_gen::normalize_wg_local_addresses(&addrs, "");
+            src.warp_local_address = normalized.join(", ");
+            src.warp_ipv4 = normalized
+                .iter()
+                .filter(|a| !a.contains(':'))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            src.warp_ipv6 = normalized
+                .iter()
+                .filter(|a| a.contains(':'))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            src.wg_local_address = src.warp_local_address.clone();
+        } else if src.warp_ipv4.trim().is_empty()
+            && src.warp_ipv6.trim().is_empty()
+            && !src.wg_local_address.trim().is_empty()
+        {
+            let normalized = crate::config_gen::normalize_wg_local_addresses(
+                std::slice::from_ref(&src.wg_local_address),
+                "",
+            );
+            src.warp_local_address = normalized.join(", ");
+            src.warp_ipv4 = normalized
+                .iter()
+                .filter(|a| !a.contains(':'))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            src.warp_ipv6 = normalized
+                .iter()
+                .filter(|a| a.contains(':'))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+        } else if !src.warp_ipv4.trim().is_empty() || !src.warp_ipv6.trim().is_empty() {
+            let normalized = crate::config_gen::normalize_wg_local_addresses(
+                &[src.warp_ipv4.clone(), src.warp_ipv6.clone()],
+                "",
+            );
+            if !normalized.is_empty() {
+                src.warp_local_address = normalized.join(", ");
+                if src.wg_local_address.trim().is_empty() {
+                    src.wg_local_address = src.warp_local_address.clone();
+                }
+            }
+        }
+    }
     if (!from_section || st == "mieru")
         && src.mieru_transport.is_empty()
         && let Some(v) = b.opt_any(&["mieru_transport"])
@@ -10651,12 +14081,6 @@ fn fill_outbound_source_from_uci_block(
         && b.bool_any(&["naive_udp_over_tcp", "naive_uot"])
     {
         src.naive_udp_over_tcp = true;
-    }
-    if (!from_section || st == "sudoku")
-        && src.sudoku_aead.is_empty()
-        && let Some(v) = b.opt_any(&["sudoku_aead", "sudoku_aead_method"])
-    {
-        src.sudoku_aead = v.to_string();
     }
     if (!from_section || st == "masque")
         && src.masque_local_address.is_empty()
@@ -10685,6 +14109,82 @@ fn fill_outbound_source_from_uci_block(
         {
             src.openconnect_no_dtls = true;
         }
+        if !src.openconnect_hip_report
+            && b.opt("openconnect_hip_report").is_some_and(parse_uci_bool)
+        {
+            src.openconnect_hip_report = true;
+        }
+    }
+    if !from_section || st == "openvpn" {
+        if src.openvpn_proto.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_proto"])
+        {
+            src.openvpn_proto = v.to_string();
+        }
+        if src.openvpn_cipher.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_cipher"])
+        {
+            src.openvpn_cipher = v.to_string();
+        }
+        if src.openvpn_auth.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_auth"])
+        {
+            src.openvpn_auth = v.to_string();
+        }
+        if src.openvpn_mtu == 0 {
+            let mtu = b.opt_u16(&["openvpn_mtu"]);
+            if mtu > 0 {
+                src.openvpn_mtu = mtu;
+            }
+        }
+        if src.openvpn_ca.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_ca"])
+        {
+            src.openvpn_ca = v.to_string();
+        }
+        if src.openvpn_cert.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_cert"])
+        {
+            src.openvpn_cert = v.to_string();
+        }
+        if src.openvpn_key.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_key"])
+        {
+            src.openvpn_key = v.to_string();
+        }
+        if src.openvpn_tls_auth.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_tls_auth"])
+        {
+            src.openvpn_tls_auth = v.to_string();
+        }
+        if src.openvpn_tls_crypt.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_tls_crypt"])
+        {
+            src.openvpn_tls_crypt = v.to_string();
+        }
+        if src.openvpn_key_direction.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_key_direction"])
+        {
+            src.openvpn_key_direction = v.to_string();
+        }
+        if src.openvpn_config.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_config"])
+        {
+            src.openvpn_config = v.to_string();
+        }
+    }
+    if (!from_section || st == "openvpn" || st == "openconnect") && src.vpn_dns_domains.is_empty() {
+        let doms = b.clean_tokens(&["vpn_dns_domains", "dns_domains"]);
+        if !doms.is_empty() {
+            src.vpn_dns_domains = doms;
+        }
+    }
+    if (!from_section || st == "openvpn" || st == "openconnect")
+        && !src.vpn_disable_default_resolvers
+        && b.opt("vpn_accept_default_resolvers")
+            .is_some_and(|v| !parse_uci_bool(v))
+    {
+        src.vpn_disable_default_resolvers = true;
     }
     if !from_section || st == "tewfai" {
         if src.tewfai_transport.is_empty() {
@@ -10728,6 +14228,15 @@ impl LegacyUciBlock {
         keys.iter()
             .find_map(|k| self.opt(k).map(str::trim).filter(|v| !v.is_empty()))
     }
+    fn csv_any(&self, keys: &[&str]) -> Option<String> {
+        for &k in keys {
+            let items = self.csv_list(k);
+            if !items.is_empty() {
+                return Some(items.join(", "));
+            }
+        }
+        None
+    }
     fn bool_any(&self, keys: &[&str]) -> bool {
         keys.iter().any(|k| self.opt(k).is_some_and(parse_uci_bool))
     }
@@ -10735,6 +14244,21 @@ impl LegacyUciBlock {
         keys.iter()
             .find_map(|k| self.opt(k).and_then(|v| v.trim().parse::<u16>().ok()))
             .unwrap_or(0)
+    }
+    fn opt_nonzero_u16(&self, keys: &[&str]) -> u16 {
+        keys.iter()
+            .find_map(|k| {
+                self.opt(k)
+                    .and_then(|v| v.trim().parse::<u16>().ok())
+                    .filter(|&n| n > 0)
+            })
+            .unwrap_or(0)
+    }
+    fn csv_list_any(&self, keys: &[&str]) -> Vec<String> {
+        keys.iter()
+            .map(|k| self.csv_list(k))
+            .find(|v| !v.is_empty())
+            .unwrap_or_default()
     }
     fn opt_str(&self, key: &str) -> String {
         self.opt(key).unwrap_or("").to_string()
@@ -10867,6 +14391,41 @@ impl LegacyUciBlock {
     }
     fn explicit_domain_tokens(&self) -> Vec<String> {
         extract_explicit_domain_tokens_with(|key| self.clean_tokens(&[key]))
+    }
+    fn explicit_subnet_tokens(&self) -> Vec<String> {
+        if self.lists.contains_key("ip_cidr")
+            || self.options.contains_key("ip_cidr")
+            || self.lists.contains_key("ip_cidr_text")
+            || self.options.contains_key("ip_cidr_text")
+        {
+            self.clean_tokens(&["ip_cidr", "ip_cidr_text"])
+        } else {
+            self.clean_tokens(&["user_subnets", "ip_cidrs", "subnets"])
+        }
+    }
+    fn raw_text_with_comments(&self, keys: &[&str], expected_tokens: &[String]) -> Option<String> {
+        if expected_tokens.is_empty() {
+            return None;
+        }
+        for &key in keys {
+            let candidate = if let Some(arr) = self.lists.get(key)
+                && !arr.is_empty()
+            {
+                Some(arr.join("\n"))
+            } else {
+                self.options.get(key).cloned()
+            };
+            if let Some(raw) = candidate
+                && raw_lines_have_comments(&raw)
+            {
+                let mut parsed = Vec::new();
+                push_clean_tokens_from_str(&raw, &mut parsed);
+                if parsed == expected_tokens {
+                    return Some(raw);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -11165,7 +14724,7 @@ pub fn load_cached_subscription_nodes_from(src: &mut OutboundSource, cache_dir: 
             if let Some(obj) = outbound_json.as_object_mut() {
                 obj.remove("share_link");
             }
-            let country = config_gen::detect_country_code(&tag);
+            let country = crate::geo::detect_country_code(&tag);
             src.cached_nodes.push(ParsedProxyNode {
                 tag,
                 protocol: proto,
@@ -11232,6 +14791,23 @@ pub struct OutboundHealthEntry {
     pub wg_last_handshake_age_secs: Option<u64>,
     #[serde(default)]
     pub selected: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OutboundDialDelta {
+    pub prev_ok: u64,
+    pub prev_fail: u64,
+    pub dial_ok_delta: u64,
+    pub dial_fail_delta: u64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GroupSelectionHistory {
+    pub last_selected: String,
+    pub switch_timestamps: Vec<i64>,
+    pub recent_targets: Vec<String>,
+    pub last_seen_ts: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -11335,12 +14911,29 @@ pub struct LiveTelemetry {
     pub watchdog_last_action_ts: i64,
     pub watchdog_restarts_10m: u32,
     pub outbound_health: Vec<OutboundHealthEntry>,
+    /// Always-on bounded per-outbound recent dial deltas (independent of `service_health_mode`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub outbound_deltas: HashMap<String, OutboundDialDelta>,
+    /// Bounded rolling 10-minute `selected` transition tracker per outbound group.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub group_selection_history: HashMap<String, GroupSelectionHistory>,
+    /// Last core identity observed by outbound delta/flap tracking to detect counter resets.
+    #[serde(skip)]
+    pub last_outbound_poll_core_pid: Option<u32>,
+    #[serde(skip)]
+    pub last_outbound_poll_uptime_secs: u64,
     pub anomalies_count: usize,
     pub recent_flight_failures: usize,
     pub blackboxes: Vec<BlackboxSummary>,
     pub incidents: Vec<IncidentRecord>,
     #[serde(default)]
     pub last_store_recovery_warning: Option<String>,
+    #[cfg(feature = "monitoring-full")]
+    #[serde(default)]
+    pub service_health: crate::service_health::ServiceHealthSummary,
+    #[cfg(feature = "monitoring-full")]
+    #[serde(default)]
+    pub adaptive_probe_stats: crate::adaptive_probes::AdaptiveProbeStats,
 }
 
 impl LiveTelemetry {
@@ -11441,6 +15034,177 @@ impl LiveTelemetry {
             banned,
         });
     }
+
+    /// Update always-on per-outbound dial counter deltas and per-group `selected`
+    /// transition history from a `/tachyon/health` snapshot.
+    pub fn record_outbound_poll_at(
+        &mut self,
+        entries: &[OutboundHealthEntry],
+        has_health_snapshot: bool,
+        core_alive: bool,
+        core_pid: Option<u32>,
+        core_uptime_secs: u64,
+        now: i64,
+    ) {
+        let pid_changed = match (self.last_outbound_poll_core_pid, core_pid) {
+            (Some(prev), Some(curr)) => prev != curr,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let uptime_regressed = core_uptime_secs < self.last_outbound_poll_uptime_secs;
+        if !core_alive || pid_changed || uptime_regressed {
+            self.outbound_deltas.clear();
+            self.group_selection_history.clear();
+        }
+        self.last_outbound_poll_core_pid = if core_alive { core_pid } else { None };
+        self.last_outbound_poll_uptime_secs = if core_alive { core_uptime_secs } else { 0 };
+
+        if !core_alive || !has_health_snapshot {
+            return;
+        }
+
+        let active_tags: HashSet<&str> = entries
+            .iter()
+            .map(|e| e.tag.trim())
+            .filter(|t| !t.is_empty())
+            .collect();
+        self.outbound_deltas
+            .retain(|tag, _| active_tags.contains(tag.as_str()));
+
+        for o in entries {
+            let tag = o.tag.trim();
+            if tag.is_empty() {
+                continue;
+            }
+            if let Some(delta) = self.outbound_deltas.get_mut(tag) {
+                if delta.updated_at > 0
+                    && now.saturating_sub(delta.updated_at) > OUTBOUND_DELTA_TTL_SECS
+                {
+                    delta.dial_ok_delta = 0;
+                    delta.dial_fail_delta = 0;
+                }
+                if o.dial_ok < delta.prev_ok || o.dial_fail < delta.prev_fail {
+                    // Counter reset (e.g. core restart without PID change): re-seed baseline cleanly.
+                    delta.prev_ok = o.dial_ok;
+                    delta.prev_fail = o.dial_fail;
+                    delta.dial_ok_delta = 0;
+                    delta.dial_fail_delta = 0;
+                    delta.updated_at = now;
+                    continue;
+                }
+                let inc_ok = o.dial_ok - delta.prev_ok;
+                let inc_fail = o.dial_fail - delta.prev_fail;
+                delta.prev_ok = o.dial_ok;
+                delta.prev_fail = o.dial_fail;
+                if inc_ok > 0 || inc_fail > 0 {
+                    if inc_fail > 0 {
+                        if delta.dial_fail_delta == 0 {
+                            // Start a fresh failure burst window so earlier healthy dials do not mask a sudden outage.
+                            delta.dial_ok_delta = inc_ok;
+                            delta.dial_fail_delta = inc_fail;
+                        } else {
+                            delta.dial_ok_delta = delta.dial_ok_delta.saturating_add(inc_ok);
+                            delta.dial_fail_delta = delta.dial_fail_delta.saturating_add(inc_fail);
+                        }
+                    } else {
+                        delta.dial_ok_delta = delta.dial_ok_delta.saturating_add(inc_ok);
+                        if delta.dial_fail_delta == 0 || delta.dial_ok_delta > delta.dial_fail_delta
+                        {
+                            delta.dial_ok_delta = inc_ok;
+                            delta.dial_fail_delta = 0;
+                        }
+                    }
+                    delta.updated_at = now;
+                }
+            } else {
+                if self.outbound_deltas.len() >= MAX_OUTBOUND_DELTA_ENTRIES
+                    && let Some(evict_key) = self
+                        .outbound_deltas
+                        .iter()
+                        .min_by_key(|(_, d)| d.updated_at)
+                        .map(|(k, _)| k.clone())
+                {
+                    self.outbound_deltas.remove(&evict_key);
+                }
+                self.outbound_deltas.insert(
+                    tag.to_string(),
+                    OutboundDialDelta {
+                        prev_ok: o.dial_ok,
+                        prev_fail: o.dial_fail,
+                        dial_ok_delta: 0,
+                        dial_fail_delta: 0,
+                        updated_at: now,
+                    },
+                );
+            }
+        }
+
+        let active_groups: HashSet<&str> = entries
+            .iter()
+            .filter_map(|e| {
+                let tag = e.tag.trim();
+                let sel = e.selected.as_deref().map(str::trim).unwrap_or("");
+                (!tag.is_empty() && !sel.is_empty()).then_some(tag)
+            })
+            .collect();
+        self.group_selection_history
+            .retain(|group, _| active_groups.contains(group.as_str()));
+
+        for o in entries {
+            let group = o.tag.trim();
+            let sel = o.selected.as_deref().map(str::trim).unwrap_or("");
+            if group.is_empty() || sel.is_empty() {
+                continue;
+            }
+            if let Some(hist) = self.group_selection_history.get_mut(group) {
+                hist.switch_timestamps.retain(|&ts| {
+                    ts <= now.saturating_add(60) && now.saturating_sub(ts) <= GROUP_FLAP_WINDOW_SECS
+                });
+                if hist.last_selected.is_empty() {
+                    hist.last_selected = sel.to_string();
+                    hist.last_seen_ts = now;
+                } else if hist.last_selected != sel {
+                    if hist.recent_targets.is_empty() {
+                        hist.recent_targets.push(hist.last_selected.clone());
+                    }
+                    if hist.recent_targets.len() >= MAX_GROUP_FLAP_RECENT_TARGETS {
+                        let excess = hist.recent_targets.len() + 1 - MAX_GROUP_FLAP_RECENT_TARGETS;
+                        hist.recent_targets.drain(..excess);
+                    }
+                    hist.recent_targets.push(sel.to_string());
+                    if hist.switch_timestamps.len() >= MAX_GROUP_FLAP_EVENTS_PER_GROUP {
+                        let excess =
+                            hist.switch_timestamps.len() + 1 - MAX_GROUP_FLAP_EVENTS_PER_GROUP;
+                        hist.switch_timestamps.drain(..excess);
+                    }
+                    hist.switch_timestamps.push(now);
+                    hist.last_selected = sel.to_string();
+                    hist.last_seen_ts = now;
+                } else {
+                    hist.last_seen_ts = now;
+                }
+            } else {
+                if self.group_selection_history.len() >= MAX_GROUP_FLAP_GROUPS
+                    && let Some(evict_key) = self
+                        .group_selection_history
+                        .iter()
+                        .min_by_key(|(_, h)| (h.switch_timestamps.len(), h.last_seen_ts))
+                        .map(|(k, _)| k.clone())
+                {
+                    self.group_selection_history.remove(&evict_key);
+                }
+                self.group_selection_history.insert(
+                    group.to_string(),
+                    GroupSelectionHistory {
+                        last_selected: sel.to_string(),
+                        switch_timestamps: Vec::new(),
+                        recent_targets: Vec::new(),
+                        last_seen_ts: now,
+                    },
+                );
+            }
+        }
+    }
 }
 
 pub fn unix_now_u64() -> u64 {
@@ -11448,6 +15212,32 @@ pub fn unix_now_u64() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiskFingerprint {
+    pub mtime_ns: u64,
+    pub len: u64,
+    pub ino: u64,
+}
+
+pub fn file_disk_fingerprint(path: &Path) -> Option<DiskFingerprint> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    let len = meta.len();
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0u64;
+    Some(DiskFingerprint { mtime_ns, len, ino })
 }
 
 pub fn file_mtime_ns(path: &Path) -> u64 {
@@ -11532,18 +15322,21 @@ pub fn sanitize_duplicate_alias_keys(val: &mut Value) -> usize {
         ("exclude_domains", &["excluded_domains"]),
         ("fully_routed_ips", &["client_ips"]),
         ("routed_dns_servers", &["routed_dns_server"]),
+        ("dns_upstream_mode", &["dns_query_mode"]),
         ("active_selected_tag", &["selected_node_tag"]),
         ("tailscale_use_exit_node", &["tailscale_exit_node"]),
     ];
     const CONDITION_ALIASES: &[(&str, &[&str])] = &[
         ("name", &["label"]),
         ("condition_type", &["operator"]),
+        ("children", &["members", "condition_refs"]),
         ("exclude_domains", &["excluded_domains"]),
         ("user_subnets", &["ip_cidrs"]),
     ];
     const SOURCE_ALIASES: &[(&str, &[&str])] = &[
         ("name", &["display_name", "label"]),
         ("tailscale_use_exit_node", &["tailscale_exit_node"]),
+        ("wg_reserved", &["awg_reserved"]),
     ];
     const BALANCER_ALIASES: &[(&str, &[&str])] = &[
         ("name", &["label"]),
@@ -11556,6 +15349,8 @@ pub fn sanitize_duplicate_alias_keys(val: &mut Value) -> usize {
     const SERVER_ALIASES: &[(&str, &[&str])] = &[
         ("label", &["name"]),
         ("country", &["server_country"]),
+        ("public_port", &["external_port"]),
+        ("behind_reverse_proxy", &["reverse_proxy"]),
         ("server_uuid", &["client_uuid"]),
         ("password", &["server_password"]),
         ("method", &["ss_method", "shadowsocks_method"]),
@@ -11679,20 +15474,167 @@ fn normalize_disable_quic_json(val: &mut Value) -> bool {
     true
 }
 
-/// Parse `RouterStoreData` strictly first; if that fails due to duplicate keys or
-/// canonical+alias collisions, normalize via `serde_json::Value` and retry.
+pub fn is_yaml_store_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+}
+
+fn sub_cache_path_for(store_path: &Path) -> PathBuf {
+    #[cfg(test)]
+    {
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("tachyon");
+        store_path.with_file_name(format!(".{stem}.sub_cache.json"))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = store_path;
+        runtime_state_dir().join("sub_cache.json")
+    }
+}
+
+fn hydrate_sub_cache_from_tmpfs(store_path: &Path, data: &mut RouterStoreData) {
+    let cache_path = sub_cache_path_for(store_path);
+    let Ok(raw) = std::fs::read_to_string(&cache_path) else {
+        return;
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    for src in &mut data.outbound_sources {
+        if src.cached_nodes.is_empty()
+            && let Some(nodes_val) = map.get(&src.id)
+            && let Ok(nodes) = serde_json::from_value::<Vec<ParsedProxyNode>>(nodes_val.clone())
+        {
+            src.cached_nodes = nodes;
+        }
+    }
+}
+
+fn build_control_plane_yaml_map(data: &RouterStoreData) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    let router_obj = json!({
+        "settings": data.settings,
+        "sections": data.sections,
+        "conditions": data.conditions,
+        "outbound_sources": data.outbound_sources,
+        "balancers": data.balancers,
+        "outbound_groups": data.outbound_groups,
+        "servers": data.servers,
+        "applied_migrations": data.applied_migrations,
+    });
+    map.insert("router".to_string(), router_obj);
+    map.insert(
+        "devices".to_string(),
+        serde_json::to_value(&data.device_registry).unwrap_or_else(|_| json!({})),
+    );
+    map.insert(
+        "policies".to_string(),
+        json!({
+            "profiles": data.profiles,
+            "schedules": data.schedules,
+            "guest_mode": data.guest_mode,
+        }),
+    );
+    map.insert(
+        "telegram".to_string(),
+        serde_json::to_value(&data.telegram).unwrap_or_else(|_| json!({})),
+    );
+    map
+}
+
+pub fn build_unified_tachyon_yaml_map(data: &RouterStoreData) -> serde_json::Map<String, Value> {
+    let mut doc = match crate::config_gen::compile_core_config_v1_yaml_with_wan6(
+        data,
+        detect_wan6_runtime_available(),
+    ) {
+        Ok(Value::Object(m)) => m,
+        _ => {
+            let mut fallback = serde_json::Map::new();
+            fallback.insert(
+                "schema".to_string(),
+                Value::String(crate::yaml_codec::SCHEMA_V1_ID.to_string()),
+            );
+            fallback
+        }
+    };
+
+    for (k, v) in build_control_plane_yaml_map(data) {
+        doc.insert(k, v);
+    }
+    doc
+}
+
+fn extract_router_store_value_from_v1(val: Value) -> Option<Value> {
+    let obj = val.as_object()?;
+    let router_obj = obj.get("router")?.as_object()?;
+    let mut flat = router_obj.clone();
+    if let Some(devices) = obj.get("devices") {
+        flat.entry("device_registry".to_string())
+            .or_insert_with(|| devices.clone());
+    }
+    if let Some(policies) = obj.get("policies").and_then(Value::as_object) {
+        for key in ["profiles", "schedules", "guest_mode"] {
+            if let Some(v) = policies.get(key) {
+                flat.entry(key.to_string()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+    if let Some(tg) = obj.get("telegram") {
+        flat.entry("telegram".to_string())
+            .or_insert_with(|| tg.clone());
+    }
+    Some(Value::Object(flat))
+}
+
+fn parse_store_value_tolerant(mut val: Value) -> anyhow::Result<(RouterStoreData, usize)> {
+    if val
+        .as_object()
+        .is_some_and(|m| m.contains_key("router") && m.get("settings").is_none())
+        && let Some(extracted) = extract_router_store_value_from_v1(val.clone())
+    {
+        val = extracted;
+    } else if val.as_object().is_some_and(|m| {
+        !m.contains_key("settings")
+            && (m.get("schema").and_then(Value::as_str) == Some(crate::yaml_codec::SCHEMA_V1_ID)
+                || m.contains_key("upstreams")
+                || m.contains_key("listeners"))
+    }) {
+        // Minimal hand-authored `tachyon/v1` YAML without explicit `router:` control plane
+        let base = RouterStoreData::empty_base();
+        return Ok((base, 1));
+    }
+
+    let mut fixed = sanitize_duplicate_alias_keys(&mut val);
+    fixed += usize::from(normalize_disable_quic_json(&mut val));
+    let parsed = serde_json::from_value::<RouterStoreData>(val)?;
+    Ok((parsed, fixed))
+}
+
+/// Parse `RouterStoreData` strictly first (JSON or `tachyon/v1` YAML); if that fails
+/// due to duplicate keys or canonical+alias collisions, normalize via `serde_json::Value` and retry.
 /// Returns `(parsed_store, normalized_count)` where `normalized_count > 0` indicates
 /// duplicate/alias keys were cleaned up without losing user data.
 pub fn parse_store_from_str_tolerant(raw: &str) -> anyhow::Result<(RouterStoreData, usize)> {
-    match serde_json::from_str::<RouterStoreData>(raw) {
-        Ok(parsed) => Ok((parsed, 0)),
-        Err(strict_err) => {
-            let mut val = serde_json::from_str::<Value>(raw).map_err(|_| strict_err)?;
-            let mut fixed = sanitize_duplicate_alias_keys(&mut val);
-            fixed += usize::from(normalize_disable_quic_json(&mut val));
-            let parsed = serde_json::from_value::<RouterStoreData>(val)?;
-            Ok((parsed, fixed.max(1)))
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim_start();
+    if trimmed.starts_with('{') {
+        match serde_json::from_str::<RouterStoreData>(trimmed) {
+            Ok(parsed) => Ok((parsed, 0)),
+            Err(strict_err) => {
+                let mut val = serde_json::from_str::<Value>(trimmed).map_err(|_| strict_err)?;
+                let mut fixed = sanitize_duplicate_alias_keys(&mut val);
+                fixed += usize::from(normalize_disable_quic_json(&mut val));
+                let parsed = serde_json::from_value::<RouterStoreData>(val)?;
+                Ok((parsed, fixed.max(1)))
+            }
         }
+    } else {
+        let yaml_val = crate::yaml_codec::parse_yaml(raw)
+            .map_err(|e| anyhow::anyhow!("YAML syntax error: {e}"))?;
+        parse_store_value_tolerant(yaml_val)
     }
 }
 
@@ -11700,11 +15642,17 @@ fn save_rejected_store_backup(path: &Path, corrupt_bytes: &[u8]) -> Option<PathB
     if corrupt_bytes.is_empty() {
         return None;
     }
-    let corrupt_backup = path.with_file_name("tachyon.json.corrupt");
+    let base_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tachyon.json");
+    let corrupt_name = format!("{base_name}.corrupt");
+    let corrupt_backup = path.with_file_name(&corrupt_name);
     let _ = crate::crypto_gen::write_file_if_changed(&corrupt_backup, corrupt_bytes);
 
     let ts = unix_now_u64();
-    let rejected_name = format!("tachyon.json.rejected.{ts}");
+    let rejected_prefix = format!("{base_name}.rejected.");
+    let rejected_name = format!("{rejected_prefix}{ts}");
     let rejected_path = path.with_file_name(&rejected_name);
     let _ = crate::crypto_gen::write_file_if_changed(&rejected_path, corrupt_bytes);
 
@@ -11716,7 +15664,7 @@ fn save_rejected_store_backup(path: &Path, corrupt_bytes: &[u8]) -> Option<PathB
             .filter_map(|e| {
                 let fname = e.file_name().to_string_lossy().to_string();
                 fname
-                    .starts_with("tachyon.json.rejected.")
+                    .starts_with(&rejected_prefix)
                     .then(|| (fname, e.path()))
             })
             .collect();
@@ -11822,6 +15770,7 @@ pub struct AppState {
     pub dirty: AtomicBool,
     pub last_telemetry_access_ts: PortableAtomicU64,
     pub last_disk_mtime_ns: PortableAtomicU64,
+    pub last_disk_fingerprint: std::sync::RwLock<Option<DiskFingerprint>>,
     pub last_disk_sha256: std::sync::RwLock<String>,
     pub store_generation: PortableAtomicU64,
 }
@@ -11863,13 +15812,28 @@ impl AppState {
     }
 
     pub fn refresh_disk_fingerprint(&self) {
+        let fp = file_disk_fingerprint(&self.path);
         self.last_disk_mtime_ns
-            .store(file_mtime_ns(&self.path), Ordering::Release);
+            .store(fp.map_or(0, |f| f.mtime_ns), Ordering::Release);
+        if let Ok(mut guard) = self.last_disk_fingerprint.write() {
+            *guard = fp;
+        }
         if let Some(sha) = file_sha256_hex(&self.path)
             && let Ok(mut guard) = self.last_disk_sha256.write()
         {
             *guard = sha;
         }
+    }
+
+    pub fn is_disk_fingerprint_unchanged(&self) -> bool {
+        let Some(cur_fp) = file_disk_fingerprint(&self.path) else {
+            return false;
+        };
+        self.last_disk_fingerprint
+            .read()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|prev_fp| prev_fp == cur_fp)
     }
 
     pub fn is_disk_modified_externally(&self) -> bool {
@@ -11970,9 +15934,18 @@ pub(crate) fn normalize_loaded_store_data(
         parsed.settings.panel_auth_mode = norm_auth_mode;
         migrated = true;
     }
+    if ensure_entware_default_panel_auth(&mut parsed.settings) {
+        migrated = true;
+    }
     let norm_v6 = normalize_ipv6_mode(&parsed.settings.ipv6_mode);
     if norm_v6 != parsed.settings.ipv6_mode {
         parsed.settings.ipv6_mode = norm_v6;
+        migrated = true;
+    }
+    let norm_safe_mins =
+        normalize_safe_update_confirm_mins(parsed.settings.safe_update_confirm_mins);
+    if norm_safe_mins != parsed.settings.safe_update_confirm_mins {
+        parsed.settings.safe_update_confirm_mins = norm_safe_mins;
         migrated = true;
     }
     if parsed.settings.ipv6_mode == "dual_stack" && !parsed.settings.enable_ipv6 {
@@ -12028,6 +16001,9 @@ pub(crate) fn normalize_loaded_store_data(
     if parsed.apply_selective_tproxy_default_v1() {
         migrated = true;
     }
+    if parsed.apply_disable_luci_launcher_auto_open_v1() {
+        migrated = true;
+    }
     if parsed.apply_ai_lists_1_8() {
         migrated = true;
     }
@@ -12036,6 +16012,9 @@ pub(crate) fn normalize_loaded_store_data(
     }
     let sections_json = path.parent().map(|p| p.join("config_sections.json"));
     if parsed.apply_separate_condition_domains_v1(sections_json.as_deref()) {
+        migrated = true;
+    }
+    if parsed.apply_section_condition_operator_default_or_v1_with_json(sections_json.as_deref()) {
         migrated = true;
     }
     if parsed.settings.subscription_engine != "core" {
@@ -12091,10 +16070,54 @@ pub(crate) fn normalize_loaded_store_data(
     migrated
 }
 
-fn write_store_json_if_changed(path: &Path, data: &RouterStoreData) -> anyhow::Result<bool> {
+pub(crate) fn write_store_json_if_changed(
+    path: &Path,
+    data: &RouterStoreData,
+) -> anyhow::Result<bool> {
+    let raw_bytes: Vec<u8> = if is_yaml_store_path(path) {
+        let is_known_good = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.contains("known_good"));
+        let yaml_text = match std::fs::read_to_string(path) {
+            Ok(existing)
+                if !is_known_good
+                    && !existing.trim().is_empty()
+                    && crate::yaml_codec::parse_yaml(&existing)
+                        .ok()
+                        .and_then(|v| v.as_object().cloned())
+                        .is_some_and(|m| {
+                            m.contains_key("listeners")
+                                || m.contains_key("upstreams")
+                                || m.contains_key("routing")
+                        }) =>
+            {
+                let cp_map = build_control_plane_yaml_map(data);
+                crate::yaml_codec::patch_yaml_sections(&existing, &cp_map, &[]).unwrap_or_else(
+                    |_| {
+                        crate::yaml_codec::to_yaml_string(&Value::Object(
+                            build_unified_tachyon_yaml_map(data),
+                        ))
+                    },
+                )
+            }
+            Ok(existing) if !existing.trim().is_empty() => {
+                let doc_map = build_unified_tachyon_yaml_map(data);
+                crate::yaml_codec::patch_yaml_document(&existing, &doc_map, true)
+                    .unwrap_or_else(|_| crate::yaml_codec::to_yaml_string(&Value::Object(doc_map)))
+            }
+            _ => {
+                let doc_map = build_unified_tachyon_yaml_map(data);
+                crate::yaml_codec::to_yaml_string(&Value::Object(doc_map))
+            }
+        };
+        yaml_text.into_bytes()
+    } else {
+        serde_json::to_vec_pretty(data)?
+    };
+
     if crate::platform::is_entware() {
-        let raw = serde_json::to_vec_pretty(data)?;
-        let written = crate::platform::write_file_if_changed_durable(path, &raw)?;
+        let written = crate::platform::write_file_if_changed_durable(path, &raw_bytes)?;
         #[cfg(unix)]
         if written {
             use std::os::unix::fs::PermissionsExt;
@@ -12102,7 +16125,7 @@ fn write_store_json_if_changed(path: &Path, data: &RouterStoreData) -> anyhow::R
         }
         Ok(written)
     } else {
-        let written = crypto_gen::write_json_if_changed(path, data)?;
+        let written = crypto_gen::write_bytes_with_mode_if_changed(path, &raw_bytes, 0o600)?;
         #[cfg(unix)]
         if written {
             crate::platform::sync_parent_dir(path);
@@ -12112,33 +16135,102 @@ fn write_store_json_if_changed(path: &Path, data: &RouterStoreData) -> anyhow::R
 }
 
 impl AppState {
-    pub fn load_or_create(path: impl AsRef<Path>) -> anyhow::Result<Arc<Self>> {
-        let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let lkg_path = path.with_file_name("tachyon.known_good.json");
-
-        let mut recovery_warning: Option<String> = None;
-        // Bootstrap defaults only on a fresh installation, where neither store exists.
-        let data = if path.try_exists()? || lkg_path.try_exists()? {
-            let (raw, mut parsed, needs_rewrite, warn_opt) =
-                recover_or_load_existing_store(&path, &lkg_path)?;
-            recovery_warning = warn_opt;
-            let migrated = normalize_loaded_store_data(&mut parsed, &raw, &path) || needs_rewrite;
-            if migrated {
-                let _ = write_store_json_if_changed(&path, &parsed);
+    #[inline(never)]
+    fn load_or_create_migrate_legacy(
+        path: &Path,
+        lkg_path: &Path,
+        legacy_json_path: &Path,
+        legacy_lkg_path: &Path,
+    ) -> anyhow::Result<(Box<RouterStoreData>, Option<String>)> {
+        let legacy_raw = std::fs::read_to_string(legacy_json_path)?;
+        if let Some(parent) = path.parent() {
+            let backup_dir = parent.join("backup-pre-yaml");
+            let backup_path = backup_dir.join("tachyon.json");
+            let _ = crypto_gen::write_file_if_changed(&backup_path, legacy_raw.as_bytes());
+            if legacy_lkg_path.is_file()
+                && let Ok(lkg_raw) = std::fs::read(legacy_lkg_path)
+            {
+                let _ = crypto_gen::write_file_if_changed(
+                    backup_dir.join("tachyon.known_good.json"),
+                    &lkg_raw,
+                );
             }
-            parsed
-        } else {
-            let default_data = RouterStoreData::default();
-            let _ = write_store_json_if_changed(&path, &default_data);
-            default_data
-        };
+            if path.is_file()
+                && let Ok(prev_yaml) = std::fs::read(path)
+            {
+                let _ = crypto_gen::write_file_if_changed(
+                    backup_dir.join("tachyon.yaml.prev"),
+                    &prev_yaml,
+                );
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        let (mut parsed, _) = parse_store_from_str_tolerant(&legacy_raw)?;
+        let _ = normalize_loaded_store_data(&mut parsed, &legacy_raw, path);
+        let written_yaml = write_store_json_if_changed(path, &parsed).unwrap_or(false);
+        let _ = write_store_json_if_changed(lkg_path, &parsed);
+        if path.is_file() && (written_yaml || std::fs::metadata(path).is_ok_and(|m| m.len() > 0)) {
+            let _ = std::fs::remove_file(legacy_json_path);
+            if legacy_lkg_path.is_file() {
+                let _ = std::fs::remove_file(legacy_lkg_path);
+            }
+        }
+        let recovery_warning = Some(format!(
+            "Автомиграция {} -> {} (резервная копия сохранена в backup-pre-yaml/tachyon.json)",
+            legacy_json_path.display(),
+            path.display()
+        ));
+        Ok((Box::new(parsed), recovery_warning))
+    }
 
-        let disk_mtime = file_mtime_ns(&path);
+    #[inline(never)]
+    fn load_or_create_existing(
+        path: &Path,
+        lkg_path: &Path,
+        yaml_mode: bool,
+    ) -> anyhow::Result<(Box<RouterStoreData>, Option<String>)> {
+        let (raw, mut parsed, needs_rewrite, warn_opt) =
+            recover_or_load_existing_store(path, lkg_path)?;
+        if yaml_mode {
+            hydrate_sub_cache_from_tmpfs(path, &mut parsed);
+        }
+        let migrated = normalize_loaded_store_data(&mut parsed, &raw, path) || needs_rewrite;
+        if migrated {
+            let _ = write_store_json_if_changed(path, &parsed);
+        }
+        Ok((Box::new(parsed), warn_opt))
+    }
+
+    #[inline(never)]
+    fn load_or_create_legacy_lkg(
+        path: &Path,
+        lkg_path: &Path,
+        legacy_lkg_path: &Path,
+    ) -> anyhow::Result<(Box<RouterStoreData>, Option<String>)> {
+        let (raw, mut parsed, _, warn_opt) = recover_or_load_existing_store(path, legacy_lkg_path)?;
+        hydrate_sub_cache_from_tmpfs(path, &mut parsed);
+        let _ = normalize_loaded_store_data(&mut parsed, &raw, path);
+        let _ = write_store_json_if_changed(path, &parsed);
+        let _ = write_store_json_if_changed(lkg_path, &parsed);
+        Ok((Box::new(parsed), warn_opt))
+    }
+
+    #[inline(never)]
+    fn load_or_create_default(path: &Path) -> Box<RouterStoreData> {
+        let default_data = Box::new(RouterStoreData::default());
+        let _ = write_store_json_if_changed(path, &default_data);
+        default_data
+    }
+
+    #[inline(never)]
+    fn build_initial_app_state(
+        path: PathBuf,
+        lkg_path: PathBuf,
+        data: Box<RouterStoreData>,
+        recovery_warning: Option<String>,
+    ) -> Arc<Self> {
+        let disk_fp = file_disk_fingerprint(&path);
+        let disk_mtime = disk_fp.map_or(0, |f| f.mtime_ns);
         let disk_sha = file_sha256_hex(&path).unwrap_or_default();
 
         let runtime_ver_path = runtime_state_dir().join("tachyon-core-version");
@@ -12170,10 +16262,10 @@ impl AppState {
         #[cfg(test)]
         let (loaded_sessions, loaded_users) = (HashMap::new(), HashMap::new());
 
-        Ok(Arc::new(Self {
+        Arc::new(Self {
             path,
             lkg_path,
-            data: RwLock::new(data),
+            data: RwLock::new(*data),
             live: RwLock::new(live),
             sessions: RwLock::new(loaded_sessions),
             session_users: RwLock::new(loaded_users),
@@ -12181,16 +16273,77 @@ impl AppState {
             dirty: AtomicBool::new(false),
             last_telemetry_access_ts: PortableAtomicU64::new(0),
             last_disk_mtime_ns: PortableAtomicU64::new(disk_mtime),
+            last_disk_fingerprint: std::sync::RwLock::new(disk_fp),
             last_disk_sha256: std::sync::RwLock::new(disk_sha),
             store_generation: PortableAtomicU64::new(1),
-        }))
+        })
+    }
+
+    pub fn load_or_create(path: impl AsRef<Path>) -> anyhow::Result<Arc<Self>> {
+        Self::load_or_create_impl(path.as_ref())
+    }
+
+    #[inline(never)]
+    fn load_or_create_impl(path_ref: &Path) -> anyhow::Result<Arc<Self>> {
+        let path = path_ref.to_path_buf();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let yaml_mode = is_yaml_store_path(&path);
+        let lkg_path = if yaml_mode {
+            path.with_file_name("tachyon.known_good.yaml")
+        } else {
+            path.with_file_name("tachyon.known_good.json")
+        };
+        let legacy_lkg_path = path.with_file_name("tachyon.known_good.json");
+        let legacy_json_path = path.with_file_name("tachyon.json");
+
+        // Live legacy `tachyon.json` always takes precedence over stale `tachyon.known_good.json`
+        // (and over an older `tachyon.yaml`, e.g. after a temporary rollback to JSON)
+        // when auto-migrating to unified `tachyon.yaml`.
+        let should_migrate_legacy = yaml_mode
+            && legacy_json_path.try_exists()?
+            && (!path.try_exists()? || file_mtime_ns(&legacy_json_path) > file_mtime_ns(&path));
+        let (mut data, recovery_warning) = if should_migrate_legacy {
+            Self::load_or_create_migrate_legacy(
+                &path,
+                &lkg_path,
+                &legacy_json_path,
+                &legacy_lkg_path,
+            )?
+        } else if path.try_exists()? || lkg_path.try_exists()? {
+            Self::load_or_create_existing(&path, &lkg_path, yaml_mode)?
+        } else if yaml_mode && legacy_lkg_path.try_exists()? {
+            Self::load_or_create_legacy_lkg(&path, &lkg_path, &legacy_lkg_path)?
+        } else {
+            (Self::load_or_create_default(&path), None)
+        };
+        if yaml_mode {
+            hydrate_sub_cache_from_tmpfs(&path, &mut data);
+        }
+        crate::keenetic_policy::apply_cached(&mut data, &path);
+
+        Ok(Self::build_initial_app_state(
+            path,
+            lkg_path,
+            data,
+            recovery_warning,
+        ))
     }
 
     /// Re-read and validate store JSON from disk (e.g. after an external edit via SSH/script).
     /// Preserves rejected file on error without silently rolling back to `known_good`.
     pub async fn reload_from_disk(&self) -> anyhow::Result<bool> {
+        if self.is_disk_fingerprint_unchanged() {
+            return Ok(false);
+        }
         // Read and publish under the same lock used by in-process store writers.
         let mut current = self.data.write().await;
+        if self.is_disk_fingerprint_unchanged() {
+            return Ok(false);
+        }
         let raw = std::fs::read_to_string(&self.path)?;
         let (mut parsed, normalized) = match parse_store_from_str_tolerant(&raw) {
             Ok(res) => res,
@@ -12200,10 +16353,24 @@ impl AppState {
             }
         };
         let migrated = normalize_loaded_store_data(&mut parsed, &raw, &self.path) || normalized > 0;
+        if is_yaml_store_path(&self.path) {
+            for src in &mut parsed.outbound_sources {
+                if src.cached_nodes.is_empty()
+                    && let Some(prev_src) = current.outbound_sources.iter().find(|prev| {
+                        prev.id == src.id
+                            && prev.subscription_urls == src.subscription_urls
+                            && !prev.cached_nodes.is_empty()
+                    })
+                {
+                    src.cached_nodes = prev_src.cached_nodes.clone();
+                }
+            }
+        }
         if migrated {
             let _ = write_store_json_if_changed(&self.path, &parsed);
         }
         *current = parsed;
+        crate::keenetic_policy::apply_cached(&mut current, &self.path);
         self.dirty.store(false, Ordering::Release);
         self.bump_generation();
         self.refresh_disk_fingerprint();
@@ -12804,6 +16971,27 @@ config schedule 'Nahui'
         assert!(cidrs_overlap("fc00::/18", "fc00:100::1/126"));
         assert!(!cidrs_overlap("fc00::/18", "fdfe:dcba:9876::1/126"));
         assert!(!cidrs_overlap("198.18.0.0/15", "fc00::/18"));
+        assert!(cidrs_overlap("2001:2::/48", "2001:2:0:1::1/126"));
+        assert!(!cidrs_overlap("2001:2::/48", "fdfe:dcba:9876::1/126"));
+        assert!(!cidrs_overlap("2001:2::/48", "fc00::/7"));
+        assert!(!cidrs_overlap("2001:2::/48", "2001:db8::/32"));
+
+        assert_eq!(
+            GlobalSettings::default().fakeip_inet6_range,
+            DEFAULT_FAKEIP_V6
+        );
+        let mut legacy_val = serde_json::to_value(GlobalSettings::default()).unwrap();
+        legacy_val["fakeip_inet6_range"] = serde_json::json!(LEGACY_FAKEIP_V6);
+        let legacy: GlobalSettings = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy.fakeip_inet6_range, LEGACY_FAKEIP_V6);
+
+        let mut omitted_val = serde_json::to_value(GlobalSettings::default()).unwrap();
+        omitted_val
+            .as_object_mut()
+            .unwrap()
+            .remove("fakeip_inet6_range");
+        let omitted: GlobalSettings = serde_json::from_value(omitted_val).unwrap();
+        assert_eq!(omitted.fakeip_inet6_range, DEFAULT_FAKEIP_V6);
 
         assert_eq!(
             mask_cidr("192.168.1.99/24").as_deref(),
@@ -14071,7 +18259,7 @@ config priority_level 'pl_direct'
             .find(|o| o["tag"] == "bal-proxy-pg_main")
             .expect("bal-proxy-pg_main outbound");
         assert_eq!(bal["type"], "urltest");
-        assert_eq!(bal["mode"], "priority");
+        assert_eq!(bal["mode"], "least_test");
         assert_eq!(bal["tolerance"], 50);
         let tiers = bal["balancer"]["tiers"].as_array().expect("priority tiers");
         assert_eq!(tiers.len(), 3);
@@ -14722,6 +18910,7 @@ config outbound_source 'awg31_src'
                 "connection_type": "dns",
                 "enabled": "1",
                 "dns_type": "dot",
+                "dns_upstream_mode": "parallel",
                 "dns_server": ["1.1.1.1"]
             }
         });
@@ -14747,6 +18936,7 @@ config outbound_source 'awg31_src'
             .find(|s| s.id == "custom_dot")
             .expect("custom_dot section");
         assert_eq!(sec_dot.dns_type, "dot");
+        assert_eq!(sec_dot.dns_upstream_mode, "parallel");
         assert_eq!(sec_dot.dns_servers, vec!["1.1.1.1".to_string()]);
 
         let synced_scalar = sync_store_to_json_sections(&store, Some(&scalar_json));
@@ -14755,6 +18945,7 @@ config outbound_source 'awg31_src'
             serde_json::json!(["https://dns.google/dns-query"])
         );
         assert_eq!(synced_scalar["custom_dot"]["dns_type"], "dot");
+        assert_eq!(synced_scalar["custom_dot"]["dns_upstream_mode"], "parallel");
         assert_eq!(
             synced_scalar["custom_dot"]["dns_server"],
             serde_json::json!(["1.1.1.1"])
@@ -14976,6 +19167,38 @@ config outbound_source 'awg31_src'
         assert!(
             store.settings.yacd_secret_key.is_empty(),
             "omitted yacd_secret_key must be cleared during JSON sections save"
+        );
+    }
+
+    #[cfg(feature = "tg-bot")]
+    #[test]
+    fn test_telegram_marker_style_imported_and_cleared_when_omitted() {
+        let mut store = RouterStoreData::default();
+
+        let with_style = serde_json::json!({
+            "telegram": {
+                ".type": "telegram",
+                ".name": "telegram",
+                "enabled": "1",
+                "marker_style": " emoji "
+            }
+        });
+        let imported = store.import_from_json_sections(with_style.as_object().unwrap());
+        assert!(imported >= 1);
+        assert_eq!(store.telegram.marker_style, "emoji");
+
+        let without_style = serde_json::json!({
+            "telegram": {
+                ".type": "telegram",
+                ".name": "telegram",
+                "enabled": "1"
+            }
+        });
+        let imported = store.import_from_json_sections(without_style.as_object().unwrap());
+        assert!(imported >= 1);
+        assert!(
+            store.telegram.marker_style.is_empty(),
+            "omitted marker_style must fall back to text markers"
         );
     }
 
@@ -15371,6 +19594,48 @@ config outbound_source 'awg31_src'
         assert_eq!(state.data.read().await.settings.log_level, "warn");
         assert!(!state.is_disk_modified_externally());
         std::fs::remove_dir_all(tmp_dir).expect("clean test files");
+    }
+
+    #[tokio::test]
+    async fn test_reload_from_disk_skips_unchanged_file_without_write_lock_or_gen_bump() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tachyon-reload-noop-{}-{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        let store_path = tmp_dir.join("tachyon.yaml");
+        let state = AppState::load_or_create(&store_path).expect("init yaml store");
+        let gen0 = state.store_generation();
+
+        // Hold a shared read lock: if reload_from_disk tries to take data.write(), it will deadlock/timeout.
+        let read_guard = state.data.read().await;
+        let reloaded = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            state.reload_from_disk(),
+        )
+        .await
+        .expect("unchanged reload_from_disk must return before taking write lock")
+        .expect("reload_from_disk succeeds");
+        assert!(!reloaded, "unchanged file must return Ok(false)");
+        assert_eq!(
+            state.store_generation(),
+            gen0,
+            "unchanged reload_from_disk must not bump store_generation"
+        );
+        drop(read_guard);
+
+        // External edit must still be detected and reloaded.
+        let raw = std::fs::read_to_string(&store_path).expect("read yaml");
+        let updated = format!("# external edit marker\n{raw}");
+        std::fs::write(&store_path, updated).expect("write external edit");
+        let reloaded_after_edit = state
+            .reload_from_disk()
+            .await
+            .expect("reload after external edit");
+        assert!(reloaded_after_edit);
+        assert_eq!(state.store_generation(), gen0 + 1);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
@@ -16526,5 +20791,2685 @@ config section 'discord_tcp'
         store.settings.selective_tproxy = false;
         assert!(!store.apply_selective_tproxy_default_v1());
         assert!(!store.settings.selective_tproxy);
+    }
+
+    #[test]
+    fn test_apply_disable_luci_launcher_auto_open_v1_migrates_once_and_respects_manual_on() {
+        let mut store = RouterStoreData::factory_defaults();
+        store
+            .applied_migrations
+            .retain(|m| m != "disable_luci_launcher_auto_open_v1");
+        store.settings.luci_launcher_auto_open = true;
+
+        assert!(store.apply_disable_luci_launcher_auto_open_v1());
+        assert!(!store.settings.luci_launcher_auto_open);
+        assert!(
+            store
+                .applied_migrations
+                .iter()
+                .any(|m| m == "disable_luci_launcher_auto_open_v1")
+        );
+
+        // User explicitly re-enables auto-open afterwards: migration must not override it again.
+        store.settings.luci_launcher_auto_open = true;
+        assert!(!store.apply_disable_luci_launcher_auto_open_v1());
+        assert!(store.settings.luci_launcher_auto_open);
+    }
+
+    #[test]
+    fn test_awg_multi_address_and_reserved_uci_json_roundtrip() {
+        let uci = "\
+config outbound_source 'awg_warp'
+\toption enabled '1'
+\toption name 'AWG WARP'
+\toption source_type 'awg'
+\toption wg_endpoint '162.159.192.1:2408'
+\toption wg_private_key 'PRIV=='
+\toption wg_peer_public_key 'PUB=='
+\tlist awg_local_address '172.16.0.2/32'
+\tlist awg_local_address '2606:4700:110:8a36::1/128'
+\toption awg_reserved '12,34,56'
+\toption awg_jc '4'
+\toption awg_jmin '40'
+\toption awg_jmax '70'
+";
+        let parsed = parse_uci_text_to_json_sections(uci);
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(&parsed);
+        let awg = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_warp")
+            .expect("awg_warp source");
+        assert_eq!(
+            awg.wg_local_address,
+            "172.16.0.2/32, 2606:4700:110:8a36::1/128"
+        );
+        assert_eq!(awg.wg_reserved, "12, 34, 56");
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert_eq!(
+            exported["awg_warp"]["awg_local_address"],
+            serde_json::json!(["172.16.0.2/32", "2606:4700:110:8a36::1/128"])
+        );
+        assert_eq!(exported["awg_warp"]["awg_reserved"], "12, 34, 56");
+        assert_eq!(exported["awg_warp"]["wg_reserved"], "12, 34, 56");
+
+        // Re-import from exported JSON sections: both IPv4+IPv6 and reserved must survive.
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(exported.as_object().unwrap());
+        let awg2 = reimported
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_warp")
+            .expect("reimported awg_warp");
+        assert_eq!(
+            awg2.wg_local_address,
+            "172.16.0.2/32, 2606:4700:110:8a36::1/128"
+        );
+        assert_eq!(awg2.wg_reserved, "12, 34, 56");
+
+        // Clearing awg_reserved / awg_local_address explicitly must not resurrect stale wg_* keys.
+        let mut cleared = exported.clone();
+        cleared["awg_warp"]["awg_reserved"] = serde_json::json!("");
+        cleared["awg_warp"]["awg_local_address"] = serde_json::json!([]);
+        let mut cleared_store = RouterStoreData::default();
+        cleared_store.import_from_json_sections(cleared.as_object().unwrap());
+        let awg_cleared = cleared_store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_warp")
+            .expect("cleared awg_warp");
+        assert!(awg_cleared.wg_reserved.is_empty());
+        assert!(awg_cleared.wg_local_address.is_empty());
+        let cleared_exported = sync_store_to_json_sections(&cleared_store, Some(&cleared));
+        assert!(cleared_exported["awg_warp"].get("awg_reserved").is_none());
+        assert!(cleared_exported["awg_warp"].get("wg_reserved").is_none());
+        assert!(
+            cleared_exported["awg_warp"]
+                .get("awg_local_address")
+                .is_none()
+        );
+        assert!(
+            cleared_exported["awg_warp"]
+                .get("wg_local_address")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_warp_local_address_uci_json_roundtrip() {
+        let uci = "\
+config outbound_source 'warp_ui'
+\toption enabled '1'
+\toption name 'WARP UI'
+\toption source_type 'warp'
+\toption warp_server '162.159.192.1'
+\toption warp_server_port '2408'
+\toption warp_private_key 'WPRIV=='
+\toption warp_peer_public_key 'WPUB=='
+\tlist warp_local_address '172.16.0.2/32'
+\tlist warp_local_address '2606:4700:110:8a36::2/128'
+\toption warp_reserved '7,8,9'
+";
+        let parsed = parse_uci_text_to_json_sections(uci);
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(&parsed);
+
+        let warp = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "warp_ui")
+            .expect("warp_ui source");
+        assert_eq!(warp.warp_ipv4, "172.16.0.2/32");
+        assert_eq!(warp.warp_ipv6, "2606:4700:110:8a36::2/128");
+        assert_eq!(
+            warp.wg_local_address,
+            "172.16.0.2/32, 2606:4700:110:8a36::2/128"
+        );
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert_eq!(
+            exported["warp_ui"]["warp_local_address"],
+            serde_json::json!(["172.16.0.2/32", "2606:4700:110:8a36::2/128"])
+        );
+
+        // Editing warp_local_address to IPv4-only must override stale warp_ipv4/warp_ipv6.
+        let mut edited = exported.clone();
+        edited["warp_ui"]["warp_local_address"] = serde_json::json!(["172.16.0.9/32"]);
+        edited["warp_ui"]["warp_ipv4"] = serde_json::json!("172.16.0.2/32");
+        edited["warp_ui"]["warp_ipv6"] = serde_json::json!("2606:4700:110:8a36::2/128");
+        let mut store2 = RouterStoreData::default();
+        store2.import_from_json_sections(edited.as_object().unwrap());
+        let warp2 = store2
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "warp_ui")
+            .expect("warp_ui after edit");
+        assert_eq!(warp2.warp_ipv4, "172.16.0.9/32");
+        assert!(warp2.warp_ipv6.is_empty());
+        assert_eq!(warp2.wg_local_address, "172.16.0.9/32");
+
+        let reexported = sync_store_to_json_sections(&store2, Some(&edited));
+        assert_eq!(
+            reexported["warp_ui"]["warp_local_address"],
+            serde_json::json!(["172.16.0.9/32"])
+        );
+
+        // Clearing warp_local_address must clear all tunnel addresses and omit stale key.
+        let mut cleared = reexported.clone();
+        cleared["warp_ui"]["warp_local_address"] = serde_json::json!([]);
+        let mut store3 = RouterStoreData::default();
+        store3.import_from_json_sections(cleared.as_object().unwrap());
+        let warp3 = store3
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "warp_ui")
+            .expect("warp_ui after clear");
+        assert!(warp3.warp_ipv4.is_empty());
+        assert!(warp3.warp_ipv6.is_empty());
+        assert!(warp3.wg_local_address.is_empty());
+        let cleared_exported = sync_store_to_json_sections(&store3, Some(&cleared));
+        assert!(
+            cleared_exported["warp_ui"]
+                .get("warp_local_address")
+                .is_none()
+        );
+
+        // Connection wizard scalar `option warp_local_address` (IPv4) + separate `option warp_ipv6`
+        // (without `warp_ipv4` or list form) must preserve IPv6.
+        let wizard_uci = "\
+config outbound_source 'warp_wizard'
+\toption enabled '1'
+\toption name 'WARP Wizard'
+\toption source_type 'warp'
+\toption warp_server '162.159.192.1'
+\toption warp_server_port '2408'
+\toption warp_private_key 'WPRIV=='
+\toption warp_peer_public_key 'WPUB=='
+\toption warp_local_address '172.16.0.2/32'
+\toption warp_ipv6 '2606:4700:110:8a36::5/128'
+";
+        let wizard_parsed = parse_uci_text_to_json_sections(wizard_uci);
+        let mut wizard_store = RouterStoreData::default();
+        wizard_store.import_from_json_sections(&wizard_parsed);
+        let warp_wiz = wizard_store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "warp_wizard")
+            .expect("warp_wizard source");
+        assert_eq!(warp_wiz.warp_ipv4, "172.16.0.2/32");
+        assert_eq!(warp_wiz.warp_ipv6, "2606:4700:110:8a36::5/128");
+        assert_eq!(
+            warp_wiz.wg_local_address,
+            "172.16.0.2/32, 2606:4700:110:8a36::5/128"
+        );
+    }
+
+    #[test]
+    fn test_condition_members_and_source_inbounds_uci_json_roundtrip() {
+        let initial = serde_json::json!({
+            "cond_inb": {
+                ".type": "condition",
+                ".name": "cond_inb",
+                ".index": 0,
+                "enabled": "1",
+                "name": "Inbound Servers",
+                "condition_type": "atomic",
+                "source_inbounds": ["srv_vless", "srv_hy2"]
+            },
+            "cond_dom": {
+                ".type": "condition",
+                ".name": "cond_dom",
+                ".index": 1,
+                "enabled": "1",
+                "name": "Domains",
+                "condition_type": "atomic",
+                "domain": ["example.org"]
+            },
+            "cond_comp": {
+                ".type": "condition",
+                ".name": "cond_comp",
+                ".index": 2,
+                "enabled": "1",
+                "name": "Composite OR",
+                "condition_type": "composite",
+                "operator": "or",
+                "members": ["cond_inb", "cond_dom", "cond_inb"]
+            }
+        });
+
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(initial.as_object().unwrap());
+
+        let inb = store
+            .conditions
+            .iter()
+            .find(|c| c.id == "cond_inb")
+            .expect("cond_inb");
+        assert_eq!(
+            inb.source_inbounds,
+            vec!["srv_vless".to_string(), "srv_hy2".to_string()]
+        );
+
+        let comp = store
+            .conditions
+            .iter()
+            .find(|c| c.id == "cond_comp")
+            .expect("cond_comp");
+        assert_eq!(comp.condition_type, "any");
+        assert_eq!(
+            comp.children,
+            vec!["cond_inb".to_string(), "cond_dom".to_string()]
+        );
+
+        // Export back to JSON sections and verify UI keys (`condition_type=composite`, `operator=or`, `members`, `source_inbounds`).
+        let exported = sync_store_to_json_sections(&store, Some(&initial));
+        assert_eq!(
+            exported["cond_inb"]["source_inbounds"],
+            serde_json::json!(["srv_vless", "srv_hy2"])
+        );
+        assert_eq!(exported["cond_comp"]["condition_type"], "composite");
+        assert_eq!(exported["cond_comp"]["operator"], "or");
+        assert_eq!(
+            exported["cond_comp"]["members"],
+            serde_json::json!(["cond_inb", "cond_dom"])
+        );
+        assert_eq!(
+            exported["cond_comp"]["children"],
+            serde_json::json!(["cond_inb", "cond_dom"])
+        );
+
+        // Re-import edited members where UI removed one child (even if stale `children` remained).
+        let mut edited = exported.clone();
+        edited["cond_comp"]["members"] = serde_json::json!(["cond_inb"]);
+        let mut store2 = RouterStoreData::default();
+        store2.import_from_json_sections(edited.as_object().unwrap());
+        let comp2 = store2
+            .conditions
+            .iter()
+            .find(|c| c.id == "cond_comp")
+            .expect("cond_comp after edit");
+        assert_eq!(comp2.children, vec!["cond_inb".to_string()]);
+        assert_eq!(comp2.condition_type, "any");
+    }
+
+    #[test]
+    fn test_luci_launcher_settings_validation_and_roundtrip() {
+        assert_eq!(validate_luci_launcher_url("").unwrap(), "");
+        assert_eq!(validate_luci_launcher_url("   ").unwrap(), "");
+        assert_eq!(
+            validate_luci_launcher_url("HTTPS://panel.example.com:8443/ui").unwrap(),
+            "https://panel.example.com:8443/ui"
+        );
+        assert_eq!(
+            validate_luci_launcher_url("http://192.168.1.1:1680/").unwrap(),
+            "http://192.168.1.1:1680/"
+        );
+        assert!(validate_luci_launcher_url("javascript:alert(1)").is_err());
+        assert!(validate_luci_launcher_url("ftp://example.com").is_err());
+        assert!(validate_luci_launcher_url("https://bad host.example").is_err());
+        assert!(validate_luci_launcher_url("https://").is_err());
+
+        let initial = serde_json::json!({
+            "settings": {
+                ".type": "settings",
+                ".name": "settings",
+                ".index": 0,
+                "luci_launcher_url": "HTTPS://tachyon.example.com/panel",
+                "luci_launcher_auto_open": "0"
+            }
+        });
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(initial.as_object().unwrap());
+        assert_eq!(
+            store.settings.luci_launcher_url,
+            "https://tachyon.example.com/panel"
+        );
+        assert!(!store.settings.luci_launcher_auto_open);
+
+        let exported = sync_store_to_json_sections(&store, Some(&initial));
+        assert_eq!(
+            exported["settings"]["luci_launcher_url"],
+            "https://tachyon.example.com/panel"
+        );
+        assert_eq!(exported["settings"]["luci_launcher_auto_open"], "0");
+
+        // Clearing `luci_launcher_url` and re-enabling auto-open in config_sections.json resets them cleanly.
+        let mut cleared = exported.clone();
+        cleared["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("luci_launcher_url");
+        cleared["settings"]["luci_launcher_auto_open"] = serde_json::json!("1");
+        let mut store_cleared = RouterStoreData::default();
+        store_cleared.import_from_json_sections(cleared.as_object().unwrap());
+        assert_eq!(store_cleared.settings.luci_launcher_url, "");
+        assert!(store_cleared.settings.luci_launcher_auto_open);
+        assert!(!GlobalSettings::default().luci_launcher_auto_open);
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_inbound_reverse_proxy_fields_aliases_and_roundtrip() {
+        let mut srv_rp: InboundServer = serde_json::from_value(serde_json::json!({
+            "id": "srv_rp",
+            "protocol": "vless",
+            "listen": "127.0.0.1",
+            "listen_port": 9443,
+            "public_host": "vpn.example.com",
+            "external_port": 443,
+            "open_firewall_port": false,
+            "reverse_proxy": true
+        }))
+        .expect("deserialize InboundServer aliases");
+        assert_eq!(srv_rp.public_port, 443);
+        assert!(srv_rp.behind_reverse_proxy);
+        assert!(!srv_rp.open_firewall_port);
+        assert!(srv_rp.is_loopback_listen());
+        assert_eq!(srv_rp.effective_public_port(), 443);
+
+        srv_rp.listen = "::1".to_string();
+        assert!(srv_rp.is_loopback_listen());
+        srv_rp.listen = "0.0.0.0".to_string();
+        assert!(!srv_rp.is_loopback_listen());
+
+        let mut store = RouterStoreData::default();
+        store.servers.push(srv_rp);
+        store.servers.push(InboundServer {
+            id: "srv_direct".to_string(),
+            enabled: true,
+            protocol: "vless".to_string(),
+            listen: "0.0.0.0".to_string(),
+            listen_port: 8443,
+            public_port: 0,
+            open_firewall_port: true,
+            behind_reverse_proxy: false,
+            ..Default::default()
+        });
+        assert_eq!(store.servers[1].effective_public_port(), 8443);
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert_eq!(exported["srv_rp"]["public_port"], "443");
+        assert_eq!(exported["srv_rp"]["behind_reverse_proxy"], "1");
+        assert_eq!(exported["srv_rp"]["open_firewall_port"], "0");
+        assert!(
+            exported["srv_direct"].get("public_port").is_none(),
+            "public_port=0 must not be serialized as \"0\" into config_sections.json"
+        );
+
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(exported.as_object().unwrap());
+        let re_rp = reimported
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_rp")
+            .expect("srv_rp reimported");
+        assert_eq!(re_rp.public_port, 443);
+        assert!(re_rp.behind_reverse_proxy);
+        assert!(!re_rp.open_firewall_port);
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_json_inbound_defaults_open_firewall_port_false_across_reimport_issue_631() {
+        let mut store = RouterStoreData::default();
+        let sections = json!({
+            "srv_lan_proxy": {
+                ".type": "server",
+                ".name": "srv_lan_proxy",
+                "enabled": "1",
+                "label": "LAN HTTPS Proxy",
+                "protocol": "json_inbound",
+                "listen": "0.0.0.0",
+                "listen_port": "443",
+                "inbound_json": "{\"type\":\"http\",\"tag\":\"srv-lan\",\"listen\":\"192.168.10.1\",\"listen_port\":8443}"
+            }
+        });
+        store.import_from_json_sections(sections.as_object().unwrap());
+        let srv = store
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_lan_proxy")
+            .expect("json_inbound server");
+        assert!(
+            !srv.open_firewall_port,
+            "json_inbound without explicit open_firewall_port must default to false"
+        );
+        let (eff_listen, eff_port, eff_proto) = srv.effective_firewall_listen_port_proto();
+        assert_eq!(eff_listen, "192.168.10.1");
+        assert_eq!(eff_port, 8443);
+        assert_eq!(eff_proto, "http");
+        assert!(InboundServer::is_non_wan_listen_addr(&eff_listen));
+        assert!(InboundServer::is_non_wan_listen_addr("127.0.0.1"));
+        assert!(InboundServer::is_non_wan_listen_addr("fd00::1"));
+        assert!(!InboundServer::is_non_wan_listen_addr("0.0.0.0"));
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert_eq!(exported["srv_lan_proxy"]["open_firewall_port"], "0");
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(exported.as_object().unwrap());
+        let srv2 = reimported
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_lan_proxy")
+            .expect("reimported json_inbound");
+        assert!(!srv2.open_firewall_port);
+    }
+
+    #[tokio::test]
+    async fn test_yaml_store_single_file_preserves_sub_nodes_comments_and_dataplane() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-yaml-store-test-{}-{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Seed legacy tachyon.json (with cached_nodes) + stale tachyon.known_good.json
+        //    and verify live tachyon.json wins migration into a single tachyon.yaml without extra sub_cache files.
+        let legacy_json_path = dir.join("tachyon.json");
+        let legacy_lkg_path = dir.join("tachyon.known_good.json");
+        let mut stale_lkg = RouterStoreData::factory_defaults();
+        stale_lkg.settings.tun_mtu = 1280;
+        std::fs::write(
+            &legacy_lkg_path,
+            serde_json::to_vec_pretty(&stale_lkg).unwrap(),
+        )
+        .unwrap();
+        let mut seed = RouterStoreData::factory_defaults();
+        seed.settings.tun_mtu = 1420;
+        if let Some(src) = seed.outbound_sources.first_mut() {
+            src.cached_nodes.push(ParsedProxyNode {
+                tag: "sub-node-1".to_string(),
+                protocol: "vless".to_string(),
+                server: "1.2.3.4".to_string(),
+                server_port: 443,
+                country: "DE".to_string(),
+                raw_uri: "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443".to_string(),
+                outbound_json: serde_json::json!({
+                    "type": "vless",
+                    "tag": "sub-node-1",
+                    "server": "1.2.3.4",
+                    "server_port": 443,
+                    "uuid": "11111111-1111-1111-1111-111111111111"
+                }),
+            });
+        }
+        std::fs::write(&legacy_json_path, serde_json::to_vec_pretty(&seed).unwrap()).unwrap();
+
+        let yaml_path = dir.join("tachyon.yaml");
+        let state = AppState::load_or_create(&yaml_path).expect("migrate legacy json to yaml");
+        assert!(yaml_path.exists());
+        assert!(dir.join("backup-pre-yaml").join("tachyon.json").exists());
+        assert!(
+            dir.join("backup-pre-yaml")
+                .join("tachyon.known_good.json")
+                .exists()
+        );
+        assert!(
+            !dir.join(".tachyon.sub_cache.json").exists(),
+            "cached_nodes must live inside unified tachyon.yaml without extra sub_cache files"
+        );
+        assert!(
+            !legacy_json_path.exists(),
+            "legacy tachyon.json must be removed after backup & migration"
+        );
+        assert!(
+            !legacy_lkg_path.exists(),
+            "legacy tachyon.known_good.json must be removed after backup & migration"
+        );
+        assert!(dir.join("tachyon.known_good.yaml").exists());
+        assert!(state.lkg_path.ends_with("tachyon.known_good.yaml"));
+        assert_eq!(state.data.read().await.settings.tun_mtu, 1420);
+
+        let yaml_raw = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(yaml_raw.contains("schema: tachyon/v1"));
+        assert!(yaml_raw.contains("router:"));
+        assert!(yaml_raw.contains("routing:"));
+        assert!(
+            yaml_raw.contains("sub-node-1"),
+            "cached_nodes must be persisted inside tachyon.yaml"
+        );
+
+        // 2. Cold reload from tachyon.yaml must keep cached_nodes directly from unified file
+        let reloaded = AppState::load_or_create(&yaml_path).expect("cold load yaml");
+        assert!(
+            reloaded
+                .data
+                .read()
+                .await
+                .outbound_sources
+                .first()
+                .is_some_and(|s| s.cached_nodes.iter().any(|n| n.tag == "sub-node-1"))
+        );
+
+        // 3. Inject user comment + x-* extension, simulate CoreManager DP update + refresh_disk_fingerprint,
+        //    then call state.save() and verify neither DP nor comments/x-* nor cached_nodes are clobbered.
+        let annotated = format!("# User header comment\n{yaml_raw}\nx-user-meta:\n  note: keep\n");
+        std::fs::write(&yaml_path, &annotated).unwrap();
+
+        let dp_cfg = serde_json::json!({
+            "log": { "level": "warn" },
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "vless", "tag": "dp-preserved-node", "server": "203.0.113.10", "server_port": 443, "uuid": "22222222-2222-2222-2222-222222222222" }
+            ],
+            "route": { "final": "direct" }
+        });
+        assert!(
+            crate::core_mgr::CoreManager::write_core_runtime_config_if_changed(&yaml_path, &dp_cfg)
+                .expect("write dp sections into unified yaml")
+        );
+        reloaded.refresh_disk_fingerprint();
+        assert!(
+            !reloaded.is_disk_modified_externally(),
+            "in-process fingerprint refresh must avoid false external-edit detection"
+        );
+
+        {
+            let mut d = reloaded.data.write().await;
+            d.settings.tun_mtu = 1408;
+        }
+        assert!(reloaded.save().await.unwrap());
+        let saved_raw = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(saved_raw.contains("# User header comment"));
+        assert!(saved_raw.contains("x-user-meta:"));
+        assert!(saved_raw.contains("tun_mtu: 1408"));
+        assert!(
+            saved_raw.contains("dp-preserved-node"),
+            "store.save() must patch Control Plane only and not clobber Data Plane"
+        );
+        assert!(
+            saved_raw.contains("sub-node-1"),
+            "store.save() must keep cached_nodes in unified tachyon.yaml"
+        );
+
+        // 4. External comment edit marks disk modified; reload_from_disk preserves cached_nodes even if wiped on disk
+        let with_ext_comment = format!("# External admin note\n{saved_raw}");
+        std::fs::write(&yaml_path, &with_ext_comment).unwrap();
+        assert!(reloaded.is_disk_modified_externally());
+        reloaded.reload_from_disk().await.unwrap();
+        assert!(
+            reloaded
+                .data
+                .read()
+                .await
+                .outbound_sources
+                .first()
+                .is_some_and(|s| s.cached_nodes.iter().any(|n| n.tag == "sub-node-1"))
+        );
+
+        // 5. effective_core_config_path_for with default legacy path resolves directly to unified tachyon.yaml
+        let eff_path = crate::core_mgr::CoreManager::effective_core_config_path_for(
+            &reloaded,
+            &reloaded.data.read().await.settings,
+        );
+        assert_eq!(
+            eff_path.file_name().and_then(|s| s.to_str()),
+            Some("tachyon.yaml")
+        );
+
+        // 6. Newer legacy tachyon.json appearing over older tachyon.yaml (temporary rollback scenario)
+        //    must migrate cleanly into tachyon.yaml and preserve prior yaml in backup-pre-yaml/tachyon.yaml.prev
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let mut rollback_seed = RouterStoreData::factory_defaults();
+        rollback_seed.settings.tun_mtu = 1492;
+        std::fs::write(
+            &legacy_json_path,
+            serde_json::to_vec_pretty(&rollback_seed).unwrap(),
+        )
+        .unwrap();
+        let remigrated =
+            AppState::load_or_create(&yaml_path).expect("re-migrate newer tachyon.json over yaml");
+        assert_eq!(remigrated.data.read().await.settings.tun_mtu, 1492);
+        assert!(
+            dir.join("backup-pre-yaml")
+                .join("tachyon.yaml.prev")
+                .exists(),
+            "old tachyon.yaml must be backed up as tachyon.yaml.prev on newer json re-migration"
+        );
+        assert!(!legacy_json_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_safe_update_and_desync_failover_settings_roundtrip() {
+        let def = GlobalSettings::default();
+        assert!(!def.safe_update_enabled);
+        assert_eq!(def.safe_update_confirm_mins, 10);
+        assert!(!def.priority_desync_degradation_failover);
+
+        assert_eq!(normalize_safe_update_confirm_mins(0), 10);
+        assert_eq!(normalize_safe_update_confirm_mins(3), 5);
+        assert_eq!(normalize_safe_update_confirm_mins(5), 5);
+        assert_eq!(normalize_safe_update_confirm_mins(9), 10);
+        assert_eq!(normalize_safe_update_confirm_mins(10), 10);
+        assert_eq!(normalize_safe_update_confirm_mins(15), 15);
+        assert_eq!(normalize_safe_update_confirm_mins(99), 15);
+
+        let mut store = RouterStoreData::factory_defaults();
+        let sections = serde_json::json!({
+            "settings": {
+                ".type": "settings",
+                ".name": "settings",
+                "safe_update_enabled": "1",
+                "safe_update_confirm_mins": "15",
+                "priority_desync_degradation_failover": "1"
+            }
+        });
+        assert!(store.import_from_json_sections(sections.as_object().unwrap()) > 0);
+        assert!(store.settings.safe_update_enabled);
+        assert_eq!(store.settings.safe_update_confirm_mins, 15);
+        assert!(store.settings.priority_desync_degradation_failover);
+
+        let dir =
+            std::env::temp_dir().join(format!("tachyon-safe-upd-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml_path = dir.join("tachyon.yaml");
+        let app = AppState::load_or_create(&yaml_path).unwrap();
+        {
+            let mut d = app.data.blocking_write();
+            d.settings.safe_update_enabled = true;
+            d.settings.safe_update_confirm_mins = 5;
+            d.settings.priority_desync_degradation_failover = true;
+            app.save_locked(&d).unwrap();
+        }
+        let reloaded = AppState::load_or_create(&yaml_path).unwrap();
+        let d2 = reloaded.data.blocking_read();
+        assert!(d2.settings.safe_update_enabled);
+        assert_eq!(d2.settings.safe_update_confirm_mins, 5);
+        assert!(d2.settings.priority_desync_degradation_failover);
+        drop(d2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_warp_auto_edition_capability_and_preserved_counts() {
+        let caps = edition_capabilities_json();
+        assert_eq!(caps["warp_auto"], json!(cfg!(feature = "warp-auto")));
+        let mut store = RouterStoreData::factory_defaults();
+        store.outbound_sources.push(OutboundSource {
+            id: "wa_1".to_string(),
+            enabled: true,
+            source_type: "warp_auto".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "wa_2".to_string(),
+            enabled: false,
+            source_type: "warp_auto".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(store.preserved_warp_auto_sources_counts(), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn test_yaml_store_preserves_awg_and_warp_auto_across_full_light_full() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-yaml-awg-wa-roundtrip-{}-{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml_path = dir.join("tachyon.yaml");
+
+        // 1. Seed a Full RouterStoreData with both AWG and WARP Auto + Full-only sections, save to tachyon.yaml.
+        let mut full_store = RouterStoreData::factory_defaults();
+        full_store.settings.preferred_edition = "full".to_string();
+        full_store.settings.preferred_core_edition = "full".to_string();
+        full_store.settings.tun_mtu = 1420;
+        full_store.outbound_sources = vec![
+            OutboundSource {
+                id: "awg_yaml".to_string(),
+                enabled: true,
+                name: "AWG YAML".to_string(),
+                source_type: "awg".to_string(),
+                server: "198.51.100.70".to_string(),
+                server_port: 51820,
+                wg_local_address: "10.200.0.2/32, fd00::2/128".to_string(),
+                wg_private_key: "PRIV_AWG".to_string(),
+                wg_peer_public_key: "PUB_AWG".to_string(),
+                wg_reserved: "12, 34, 56".to_string(),
+                wg_mtu: 1380,
+                awg_jc: 4,
+                awg_jmin: 40,
+                awg_jmax: 70,
+                awg_s1: 15,
+                awg_s2: 25,
+                awg_h1: "100-200".to_string(),
+                awg_i1: "<b 0xc700000001>".to_string(),
+                ..Default::default()
+            },
+            OutboundSource {
+                id: "wa_yaml".to_string(),
+                enabled: true,
+                name: "WARP Auto YAML".to_string(),
+                source_type: "warp_auto".to_string(),
+                warp_auto_protocol: "masque".to_string(),
+                warp_auto_count: 4,
+                warp_auto_interval_mins: Some(180),
+                warp_auto_replace_degraded: true,
+                warp_auto_scanner: "builtin".to_string(),
+                warp_auto_sni: Some("consumer-masque.cloudflareclient.com".to_string()),
+                warp_auto_awg_jc: Some(0),
+                warp_auto_awg_s3: Some(12),
+                warp_auto_awg_h1: Some("100-200".to_string()),
+                warp_auto_awg_mtu: Some(1360),
+                warp_auto_awg_j1: Some("<r 16>".to_string()),
+                warp_auto_awg_i1: Some("<b 0x112233>".to_string()),
+                warp_auto_awg_i5: Some("<c>".to_string()),
+                warp_auto_custom_targets: vec!["https://example.com/probe".to_string()],
+                warp_auto_conservative: Some(false),
+                warp_auto_pinned_slots: vec![1, 3],
+                warp_auto_include_colos: vec!["FRA".to_string(), "AMS".to_string()],
+                warp_auto_exclude_colos: vec!["DME".to_string()],
+                warp_auto_include_colo_countries: vec!["DE".to_string()],
+                warp_auto_exclude_colo_countries: vec!["RU".to_string()],
+                warp_auto_include_exit_countries: vec!["NL".to_string()],
+                warp_auto_exclude_exit_countries: vec!["US".to_string()],
+                warp_auto_min_data_kb: 2048,
+                warp_auto_check_youtube: true,
+                warp_auto_check_discord: true,
+                warp_auto_check_telegram: false,
+                warp_auto_check_custom_url: "https://example.org/app".to_string(),
+                warp_auto_services: vec!["telegram".to_string(), "youtube".to_string()],
+                warp_auto_match_mode: "and".to_string(),
+                warp_auto_resource_tier: "low".to_string(),
+                cached_nodes: vec![ParsedProxyNode {
+                    tag: "warp-auto-wa_yaml-1".to_string(),
+                    protocol: "masque".to_string(),
+                    server: "162.159.198.1".to_string(),
+                    server_port: 8095,
+                    outbound_json: serde_json::json!({
+                        "type": "masque",
+                        "tag": "warp-auto-wa_yaml-1",
+                        "server": "162.159.198.1",
+                        "server_port": 8095
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ];
+
+        // Also seed a Full-only section in legacy tachyon.json, then migrate to unified tachyon.yaml
+        // and inject user YAML comments + Data Plane keys before Light transition.
+        let mut seeded_val = serde_json::to_value(&full_store).unwrap();
+        seeded_val["servers"] = serde_json::json!([{
+            "id": "srv_yaml_keep",
+            "enabled": true,
+            "label": "YAML Full Server",
+            "protocol": "vless",
+            "listen_port": 8443
+        }]);
+        let seeded_store: RouterStoreData = serde_json::from_value(seeded_val).unwrap();
+        std::fs::write(
+            dir.join("tachyon.json"),
+            serde_json::to_vec_pretty(&seeded_store).unwrap(),
+        )
+        .unwrap();
+        let initial_yaml_state =
+            AppState::load_or_create(&yaml_path).expect("migrate seeded store to tachyon.yaml");
+        let dp_cfg = serde_json::json!({
+            "log": { "level": "warn" },
+            "outbounds": [{ "type": "direct", "tag": "direct" }],
+            "route": { "final": "direct" }
+        });
+        assert!(
+            crate::core_mgr::CoreManager::write_core_runtime_config_if_changed(&yaml_path, &dp_cfg)
+                .unwrap()
+        );
+        let with_comment = format!(
+            "# Full->Light->Full YAML preserve\n{}",
+            std::fs::read_to_string(&yaml_path).unwrap()
+        );
+        std::fs::write(&yaml_path, with_comment).unwrap();
+        drop(initial_yaml_state);
+
+        // 2. Load into Light-mode edition settings, perform a config edit & save to tachyon.yaml.
+        let light_state = AppState::load_or_create(&yaml_path).unwrap();
+        {
+            let mut d = light_state.data.write().await;
+            d.settings.preferred_edition = "light".to_string();
+            d.settings.preferred_core_edition = "light".to_string();
+            d.settings.tun_mtu = 1408;
+        }
+        assert!(light_state.save().await.unwrap());
+
+        // 3. Reload from tachyon.yaml back to Full, verifying every AWG/WARP Auto/cached_node/server survives.
+        let restored_state = AppState::load_or_create(&yaml_path).unwrap();
+        {
+            let mut d = restored_state.data.write().await;
+            d.settings.preferred_edition = "full".to_string();
+            d.settings.preferred_core_edition = "full".to_string();
+        }
+        assert!(restored_state.save().await.unwrap());
+
+        let d = restored_state.data.read().await;
+        assert_eq!(d.settings.tun_mtu, 1408);
+        assert_eq!(d.preserved_servers_counts(), (1, 1));
+        assert_eq!(
+            d.outbound_sources
+                .iter()
+                .filter(|s| s.source_type == "warp_auto" && s.enabled)
+                .count(),
+            1
+        );
+        let awg = d
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_yaml")
+            .expect("awg_yaml preserved");
+        assert_eq!(awg.awg_i1, "<b 0xc700000001>");
+        assert_eq!(awg.wg_reserved, "12, 34, 56");
+        assert_eq!(awg.wg_local_address, "10.200.0.2/32, fd00::2/128");
+        assert_eq!(awg.wg_mtu, 1380);
+
+        let wa = d
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "wa_yaml")
+            .expect("wa_yaml preserved");
+        assert_eq!(wa.warp_auto_protocol, "masque");
+        assert_eq!(wa.warp_auto_count, 4);
+        assert_eq!(wa.warp_auto_interval_mins, Some(180));
+        assert!(wa.warp_auto_replace_degraded);
+        assert_eq!(wa.warp_auto_scanner, "builtin");
+        assert_eq!(
+            wa.warp_auto_sni.as_deref(),
+            Some("consumer-masque.cloudflareclient.com")
+        );
+        assert_eq!(wa.warp_auto_awg_jc, Some(0));
+        assert_eq!(wa.warp_auto_awg_jmin, None);
+        assert_eq!(wa.warp_auto_awg_s3, Some(12));
+        assert_eq!(wa.warp_auto_awg_h1.as_deref(), Some("100-200"));
+        assert_eq!(wa.warp_auto_awg_mtu, Some(1360));
+        assert_eq!(wa.warp_auto_awg_j1.as_deref(), Some("<r 16>"));
+        assert_eq!(wa.warp_auto_awg_i1.as_deref(), Some("<b 0x112233>"));
+        assert_eq!(wa.warp_auto_awg_i5.as_deref(), Some("<c>"));
+        assert_eq!(
+            wa.warp_auto_custom_targets,
+            vec!["https://example.com/probe".to_string()]
+        );
+        assert_eq!(wa.warp_auto_conservative, Some(false));
+        assert_eq!(wa.warp_auto_pinned_slots, vec![1, 3]);
+        assert_eq!(wa.warp_auto_include_colos, vec!["FRA", "AMS"]);
+        assert_eq!(wa.warp_auto_exclude_colos, vec!["DME"]);
+        assert_eq!(wa.warp_auto_min_data_kb, 2048);
+        assert!(wa.warp_auto_check_youtube && wa.warp_auto_check_discord);
+        assert!(!wa.warp_auto_check_telegram);
+        assert_eq!(wa.warp_auto_check_custom_url, "https://example.org/app");
+        assert_eq!(
+            wa.warp_auto_services,
+            vec!["telegram".to_string(), "youtube".to_string()]
+        );
+        assert_eq!(wa.warp_auto_match_mode, "and");
+        assert_eq!(wa.warp_auto_resource_tier, "low");
+        assert_eq!(wa.cached_nodes.len(), 1);
+        assert_eq!(wa.cached_nodes[0].tag, "warp-auto-wa_yaml-1");
+
+        // 4. Verify sync_store_to_json_sections <-> import_from_blocks_impl roundtrip for both awg_* and warp_auto_*.
+        let exported = sync_store_to_json_sections(&d, None);
+        assert_eq!(exported["wa_yaml"]["warp_auto_protocol"], "masque");
+        assert_eq!(exported["wa_yaml"]["warp_auto_count"], "4");
+        assert_eq!(
+            exported["wa_yaml"]["warp_auto_pinned_slots"],
+            serde_json::json!(["1", "3"])
+        );
+        assert_eq!(
+            exported["wa_yaml"]["warp_auto_include_colos"],
+            serde_json::json!(["FRA", "AMS"])
+        );
+        assert_eq!(
+            exported["wa_yaml"]["warp_auto_services"],
+            serde_json::json!(["telegram", "youtube"])
+        );
+        assert_eq!(exported["wa_yaml"]["warp_auto_match_mode"], "and");
+        assert_eq!(exported["wa_yaml"]["warp_auto_resource_tier"], "low");
+        assert_eq!(exported["wa_yaml"]["warp_auto_scanner"], "builtin");
+        assert_eq!(exported["wa_yaml"]["warp_auto_awg_jc"], "0");
+        assert!(exported["wa_yaml"].get("warp_auto_awg_jmin").is_none());
+        assert_eq!(exported["awg_yaml"]["awg_i1"], "<b 0xc700000001>");
+
+        let mut via_sections = RouterStoreData::default();
+        via_sections.import_from_json_sections(exported.as_object().unwrap());
+        let wa_sec = via_sections
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "wa_yaml")
+            .unwrap();
+        assert_eq!(wa_sec.warp_auto_pinned_slots, vec![1, 3]);
+        assert_eq!(wa_sec.warp_auto_conservative, Some(false));
+        assert_eq!(wa_sec.warp_auto_interval_mins, Some(180));
+        assert_eq!(wa_sec.warp_auto_min_data_kb, 2048);
+        assert_eq!(
+            wa_sec.warp_auto_services,
+            vec!["telegram".to_string(), "youtube".to_string()]
+        );
+        assert_eq!(wa_sec.warp_auto_match_mode, "and");
+        assert_eq!(wa_sec.warp_auto_resource_tier, "low");
+        assert_eq!(wa_sec.warp_auto_scanner, "builtin");
+        assert_eq!(wa_sec.warp_auto_awg_jc, Some(0));
+        assert_eq!(wa_sec.warp_auto_awg_jmin, None);
+        assert_eq!(wa_sec.warp_auto_awg_s3, Some(12));
+        assert_eq!(wa_sec.warp_auto_awg_h1.as_deref(), Some("100-200"));
+        assert_eq!(wa_sec.warp_auto_awg_mtu, Some(1360));
+        assert_eq!(wa_sec.warp_auto_awg_j1.as_deref(), Some("<r 16>"));
+        assert_eq!(wa_sec.warp_auto_awg_i1.as_deref(), Some("<b 0x112233>"));
+        assert_eq!(wa_sec.warp_auto_awg_i5.as_deref(), Some("<c>"));
+
+        let mut cleared_store = d.clone();
+        if let Some(wa_mut) = cleared_store
+            .outbound_sources
+            .iter_mut()
+            .find(|s| s.id == "wa_yaml")
+        {
+            wa_mut.warp_auto_sni = None;
+            wa_mut.warp_auto_awg_jc = None;
+            wa_mut.warp_auto_awg_s3 = None;
+            wa_mut.warp_auto_awg_h1 = None;
+            wa_mut.warp_auto_awg_mtu = None;
+            wa_mut.warp_auto_awg_j1 = None;
+            wa_mut.warp_auto_awg_i1 = None;
+            wa_mut.warp_auto_awg_i5 = None;
+        }
+        let cleared_exported = sync_store_to_json_sections(&cleared_store, Some(&exported));
+        for omitted_key in [
+            "warp_auto_sni",
+            "warp_auto_awg_jc",
+            "warp_auto_awg_s3",
+            "warp_auto_awg_h1",
+            "warp_auto_awg_mtu",
+            "warp_auto_awg_j1",
+            "warp_auto_awg_i1",
+            "warp_auto_awg_i5",
+        ] {
+            assert!(
+                cleared_exported["wa_yaml"].get(omitted_key).is_none(),
+                "clearing {omitted_key} must omit it from config_sections instead of keeping stale value"
+            );
+        }
+        let serialized_json = serde_json::to_value(&cleared_store.outbound_sources[1]).unwrap();
+        assert!(serialized_json.get("warp_auto_sni").is_none());
+        assert!(serialized_json.get("warp_auto_awg_jc").is_none());
+        assert!(serialized_json.get("warp_auto_awg_i1").is_none());
+        let empty_parsed: OutboundSource = serde_json::from_value(serde_json::json!({
+            "id": "wa_empty_strings",
+            "name": "WA Empty",
+            "source_type": "warp_auto",
+            "warp_auto_sni": "   ",
+            "warp_auto_awg_jc": "",
+            "warp_auto_awg_mtu": null,
+            "warp_auto_awg_i1": "  "
+        }))
+        .unwrap();
+        assert_eq!(empty_parsed.warp_auto_sni, None);
+        assert_eq!(empty_parsed.warp_auto_awg_jc, None);
+        assert_eq!(empty_parsed.warp_auto_awg_mtu, None);
+        assert_eq!(empty_parsed.warp_auto_awg_i1, None);
+
+        drop(d);
+        let raw_yaml = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(raw_yaml.contains("# Full->Light->Full YAML preserve"));
+        assert!(raw_yaml.contains("srv_yaml_keep"));
+        assert!(raw_yaml.contains("warp-auto-wa_yaml-1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_issue689_multi_address_uci_roundtrip_and_wg_mtu_shadowing() {
+        let uci = r#"
+config outbound_source 'SenkoDigitalDE'
+	option name 'SenkoDigitalDE'
+	option enabled '1'
+	option source_type 'awg'
+	option awg_version '3.0'
+	option awg_server_address '198.51.100.10'
+	option awg_server_port '51820'
+	option awg_private_key 'cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ='
+	option awg_peer_public_key 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='
+	list awg_local_address '10.200.0.6/32'
+	list awg_local_address '2001:db8:cafe:1f8e:10:200:0:6/128'
+	option awg_mtu '1420'
+	option wg_local_address '10.200.0.6/32'
+	option wg_mtu '1420'
+
+config outbound_source 'WARP'
+	option name 'WARP'
+	option enabled '1'
+	option source_type 'awg'
+	option awg_version '3.1'
+	option awg_server_address '198.51.100.20'
+	option awg_server_port '2408'
+	option awg_private_key 'cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ='
+	option awg_peer_public_key 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='
+	list awg_local_address '172.16.0.2/32'
+	list awg_local_address '2606:4700:110:8000::6131/128'
+	list awg_local_address '10.8.1.2/32'
+	option awg_mtu '1280'
+	option wg_endpoint '198.51.100.20:2408'
+	option wg_local_address '172.16.0.2/32'
+	option wg_mtu '0'
+
+config outbound_source 'test_warp'
+	option name 'test-warp'
+	option enabled '1'
+	option source_type 'warp'
+	list warp_local_address '172.16.0.2/32'
+	list warp_local_address 'fd00:4700:110:8000::8443/128'
+	option warp_private_key 'cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ='
+	option warp_peer_public_key 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo='
+	option warp_server '198.51.100.30'
+	option warp_server_port '2408'
+	option warp_reserved '98,154,54'
+	option warp_mtu '1280'
+"#;
+        let blocks = parse_legacy_uci_blocks(uci);
+        let mut store = RouterStoreData::default();
+        store.import_from_blocks_with_cache(&blocks, Path::new("/nonexistent"));
+
+        let senko = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "SenkoDigitalDE")
+            .expect("SenkoDigitalDE");
+        assert!(
+            senko.wg_local_address.contains("10.200.0.6/32")
+                && senko
+                    .wg_local_address
+                    .contains("2001:db8:cafe:1f8e:10:200:0:6/128"),
+            "SenkoDigitalDE must preserve both IPv4 and IPv6 addresses, got: {}",
+            senko.wg_local_address
+        );
+        assert!(
+            senko.warp_private_key.is_empty(),
+            "awg source must not copy awg_private_key into warp_private_key"
+        );
+
+        let warp_awg = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "WARP")
+            .expect("WARP");
+        assert!(
+            warp_awg.wg_local_address.contains("172.16.0.2/32")
+                && warp_awg
+                    .wg_local_address
+                    .contains("2606:4700:110:8000::6131/128")
+                && warp_awg.wg_local_address.contains("10.8.1.2/32"),
+            "WARP awg source must preserve all 3 addresses, got: {}",
+            warp_awg.wg_local_address
+        );
+        assert_eq!(
+            warp_awg.wg_mtu, 1280,
+            "wg_mtu='0' must not shadow awg_mtu='1280'"
+        );
+
+        let test_warp = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "test_warp")
+            .expect("test_warp");
+        assert_eq!(test_warp.warp_ipv4, "172.16.0.2/32");
+        assert_eq!(test_warp.warp_ipv6, "fd00:4700:110:8000::8443/128");
+
+        let sections = sync_store_to_json_sections(&store, None);
+        assert_eq!(
+            sections["WARP"]["wg_mtu"], "1280",
+            "WARP must export resolved non-zero mtu instead of 0"
+        );
+        assert!(
+            sections["test_warp"].get("wg_mtu").is_none(),
+            "zero wg_mtu must be omitted on export"
+        );
+        assert_eq!(
+            sections["SenkoDigitalDE"]["awg_local_address"],
+            serde_json::json!(["10.200.0.6/32", "2001:db8:cafe:1f8e:10:200:0:6/128"])
+        );
+        assert_eq!(
+            sections["test_warp"]["warp_local_address"],
+            serde_json::json!(["172.16.0.2/32", "fd00:4700:110:8000::8443/128"])
+        );
+
+        let mut store_reimported = RouterStoreData::default();
+        store_reimported.import_from_json_sections(sections.as_object().unwrap());
+        let warp2 = store_reimported
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "WARP")
+            .unwrap();
+        assert!(
+            warp2
+                .wg_local_address
+                .contains("2606:4700:110:8000::6131/128")
+        );
+        assert_eq!(warp2.wg_mtu, 1280);
+
+        let arr_src: OutboundSource = serde_json::from_value(serde_json::json!({
+            "id": "legacy_arr",
+            "name": "Legacy Arr",
+            "source_type": "awg",
+            "wg_local_address": ["10.8.0.2/32", "fd00::2/128"]
+        }))
+        .expect("deserialize array wg_local_address");
+        assert_eq!(arr_src.wg_local_address, "10.8.0.2/32, fd00::2/128");
+    }
+
+    #[test]
+    fn test_issue689_awg_reserved_and_warp_uci_roundtrip() {
+        let uci = r#"
+config outbound_source 'awg_res'
+	option name 'AWG Reserved'
+	option enabled '1'
+	option source_type 'awg'
+	option awg_server_address '198.51.100.10'
+	option awg_server_port '51820'
+	option awg_private_key 'PRIV'
+	option awg_peer_public_key 'PUB'
+	list awg_local_address '172.16.0.2/32'
+	option awg_reserved '98,154,54'
+
+config outbound_source 'awg_legacy_res'
+	option name 'AWG Legacy Reserved'
+	option enabled '1'
+	option source_type 'awg'
+	option awg_server_address '198.51.100.11'
+	option awg_server_port '51820'
+	option awg_private_key 'PRIV2'
+	option awg_peer_public_key 'PUB2'
+	list awg_local_address '172.16.0.3/32'
+	option reserved 'Ypo2'
+"#;
+        let blocks = parse_legacy_uci_blocks(uci);
+        let mut store = RouterStoreData::default();
+        store.import_from_blocks_with_cache(&blocks, Path::new("/nonexistent"));
+
+        let s1 = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_res")
+            .expect("awg_res");
+        assert_eq!(s1.wg_reserved, "98, 154, 54");
+
+        let s2 = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_legacy_res")
+            .expect("awg_legacy_res");
+        assert_eq!(s2.wg_reserved, "Ypo2");
+
+        let sections = sync_store_to_json_sections(&store, None);
+        assert_eq!(sections["awg_res"]["awg_reserved"], "98, 154, 54");
+
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(sections.as_object().unwrap());
+        let s1_re = reimported
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_res")
+            .unwrap();
+        assert_eq!(s1_re.wg_reserved, "98, 154, 54");
+    }
+
+    #[tokio::test]
+    async fn test_yaml_sub_guard_fields_persist_across_full_light_full_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-yaml-sub-guard-flf-{}-{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml_path = dir.join("tachyon.yaml");
+
+        // Seed a Full-authored unified tachyon.yaml containing sub_guard_* metadata,
+        // cached_nodes, Data Plane sections, and Full-only sections (`servers`, `profiles`, `telegram`).
+        let mut seed = RouterStoreData::factory_defaults();
+        seed.settings.tun_mtu = 1420;
+        seed.outbound_sources.push(OutboundSource {
+            id: "sub_guard".to_string(),
+            enabled: true,
+            name: "MainSub".to_string(),
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.invalid/sub".to_string()],
+            sub_title: "LKG Feed".to_string(),
+            sub_guard_status: "kept_lkg_partial_shrink".to_string(),
+            sub_guard_reason: "Kept 6 cached LKG nodes instead of 1 partial/corrupt nodes"
+                .to_string(),
+            sub_impacted_sections: vec!["Main".to_string(), "Streaming".to_string()],
+            cached_nodes: vec![ParsedProxyNode {
+                tag: "sub-node-1".to_string(),
+                protocol: "vless".to_string(),
+                server: "203.0.113.10".to_string(),
+                server_port: 443,
+                country: "DE".to_string(),
+                raw_uri: "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#sub-node-1"
+                    .to_string(),
+                outbound_json: serde_json::json!({
+                    "type": "vless",
+                    "tag": "sub-node-1",
+                    "server": "203.0.113.10",
+                    "server_port": 443,
+                    "uuid": "11111111-1111-1111-1111-111111111111"
+                }),
+            }],
+            ..Default::default()
+        });
+        if let Some(main_sec) = seed.sections.first_mut() {
+            main_sec.enabled = true;
+            main_sec.outbound_source_refs = vec!["sub_guard".to_string()];
+        }
+        let mut doc = build_unified_tachyon_yaml_map(&seed);
+        doc.insert(
+            "upstreams".to_string(),
+            serde_json::json!([{ "id": "dp-preserved-node", "type": "direct" }]),
+        );
+        if let Some(router_obj) = doc.get_mut("router").and_then(Value::as_object_mut) {
+            router_obj.insert(
+                "servers".to_string(),
+                serde_json::json!([{
+                    "id": "srv-full-only",
+                    "enabled": true,
+                    "label": "Full Inbound",
+                    "protocol": "vless",
+                    "listen_port": 8443
+                }]),
+            );
+        }
+        if let Some(policies_obj) = doc.get_mut("policies").and_then(Value::as_object_mut) {
+            policies_obj.insert(
+                "profiles".to_string(),
+                serde_json::json!([{
+                    "id": "prof-full-only",
+                    "enabled": true,
+                    "name": "Kids"
+                }]),
+            );
+        }
+        doc.insert(
+            "telegram".to_string(),
+            serde_json::json!({ "enabled": true, "router_name": "TestRouter" }),
+        );
+        let full_yaml = crate::yaml_codec::to_yaml_string(&Value::Object(doc));
+        std::fs::write(&yaml_path, full_yaml).unwrap();
+
+        let state = AppState::load_or_create(&yaml_path).expect("load unified yaml");
+        {
+            let mut d = state.data.write().await;
+            let src = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == "sub_guard")
+                .expect("sub_guard source");
+            assert_eq!(src.sub_guard_status, "kept_lkg_partial_shrink");
+            assert!(src.sub_guard_reason.contains("Kept 6 cached LKG nodes"));
+            assert_eq!(
+                src.sub_impacted_sections,
+                vec!["Main".to_string(), "Streaming".to_string()]
+            );
+            assert_eq!(src.cached_nodes.len(), 1);
+            assert_eq!(d.preserved_servers_counts().0, 1);
+            assert_eq!(d.preserved_profiles_count(), 1);
+            assert!(d.is_telegram_enabled());
+            d.settings.tun_mtu = 1408;
+        }
+        assert!(state.save().await.unwrap());
+
+        let saved_raw = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(saved_raw.contains("dp-preserved-node"));
+        assert!(saved_raw.contains("srv-full-only"));
+        assert!(saved_raw.contains("prof-full-only"));
+        assert!(saved_raw.contains("kept_lkg_partial_shrink"));
+        assert!(saved_raw.contains("Streaming"));
+
+        let reloaded = AppState::load_or_create(&yaml_path).expect("reload after save");
+        {
+            let mut d = reloaded.data.write().await;
+            let src = d
+                .outbound_sources
+                .iter_mut()
+                .find(|s| s.id == "sub_guard")
+                .expect("reloaded sub_guard source");
+            assert_eq!(src.sub_guard_status, "kept_lkg_partial_shrink");
+            assert_eq!(
+                src.sub_impacted_sections,
+                vec!["Main".to_string(), "Streaming".to_string()]
+            );
+            assert_eq!(src.cached_nodes[0].tag, "sub-node-1");
+
+            // Clearing guard fields omits them cleanly from tachyon.yaml without touching other fields.
+            src.sub_guard_status.clear();
+            src.sub_guard_reason.clear();
+            src.sub_impacted_sections.clear();
+        }
+        assert!(reloaded.save().await.unwrap());
+        let cleared_raw = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(!cleared_raw.contains("sub_guard_status"));
+        assert!(!cleared_raw.contains("sub_guard_reason"));
+        assert!(!cleared_raw.contains("sub_impacted_sections"));
+        assert!(cleared_raw.contains("dp-preserved-node"));
+        assert!(cleared_raw.contains("srv-full-only"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_entware_default_panel_auth_seeds_admin_admin_and_preserves_custom() {
+        // OpenWrt (is_entware = false) leaves LuCI defaults and empty custom hash untouched.
+        let mut openwrt_settings = GlobalSettings {
+            panel_auth_mode: "luci".to_string(),
+            admin_user: "admin".to_string(),
+            ..Default::default()
+        };
+        openwrt_settings.admin_pass_hash.clear();
+        openwrt_settings.admin_pass_salt.clear();
+        assert!(!ensure_entware_default_panel_auth_for(
+            &mut openwrt_settings,
+            false
+        ));
+        assert_eq!(openwrt_settings.panel_auth_mode, "luci");
+        assert!(openwrt_settings.admin_pass_hash.is_empty());
+        assert!(openwrt_settings.admin_pass_salt.is_empty());
+
+        // Broken/fresh Entware config (luci mode, empty user/hash/salt) gets repaired to admin/admin + custom.
+        let mut entware_settings = GlobalSettings {
+            panel_auth_mode: "luci".to_string(),
+            ..Default::default()
+        };
+        entware_settings.admin_user.clear();
+        entware_settings.admin_pass_hash.clear();
+        entware_settings.admin_pass_salt.clear();
+        assert!(ensure_entware_default_panel_auth_for(
+            &mut entware_settings,
+            true
+        ));
+        assert_eq!(entware_settings.panel_auth_mode, "custom");
+        assert_eq!(entware_settings.admin_user, "admin");
+        assert!(!entware_settings.admin_pass_salt.is_empty());
+        assert!(!entware_settings.admin_pass_hash.is_empty());
+        assert!(crypto_gen::verify_password(
+            "admin",
+            &entware_settings.admin_pass_salt,
+            &entware_settings.admin_pass_hash,
+        ));
+
+        // Second call is idempotent and preserves user-configured credentials.
+        let salt = crypto_gen::generate_hex(8);
+        let hash = crypto_gen::hash_password("my-secret-pass", &salt);
+        entware_settings.admin_user = "routerop".to_string();
+        entware_settings.admin_pass_salt = salt.clone();
+        entware_settings.admin_pass_hash = hash.clone();
+        assert!(!ensure_entware_default_panel_auth_for(
+            &mut entware_settings,
+            true
+        ));
+        assert_eq!(entware_settings.admin_user, "routerop");
+        assert_eq!(entware_settings.admin_pass_salt, salt);
+        assert_eq!(entware_settings.admin_pass_hash, hash);
+        assert!(crypto_gen::verify_password(
+            "my-secret-pass",
+            &entware_settings.admin_pass_salt,
+            &entware_settings.admin_pass_hash,
+        ));
+    }
+
+    #[test]
+    fn test_effective_panel_auth_mode_for_platform() {
+        assert_eq!(effective_panel_auth_mode_for("luci", true), "custom");
+        assert_eq!(effective_panel_auth_mode_for("luci", false), "luci");
+        assert_eq!(effective_panel_auth_mode_for("custom", false), "custom");
+    }
+
+    #[test]
+    fn test_server_subscription_selection_uci_roundtrip() {
+        let mut store = RouterStoreData::default();
+        store.settings.server_subscription_mode = "selected".to_string();
+        store.settings.server_subscription_servers = vec!["srv_a".to_string()];
+        store.settings.server_subscription_scheme = "http".to_string();
+        store.settings.server_subscription_port = 8443;
+
+        let synced = sync_store_to_json_sections(&store, None);
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(synced.as_object().expect("sections object"));
+        assert_eq!(reimported.settings.server_subscription_mode, "selected");
+        assert_eq!(
+            reimported.settings.server_subscription_servers,
+            vec!["srv_a".to_string()]
+        );
+        assert_eq!(reimported.settings.server_subscription_scheme, "http");
+        assert_eq!(reimported.settings.server_subscription_port, 8443);
+
+        // Incremental UCI update with selected mode and cleared list must empty server_subscription_servers.
+        let incremental_uci = r#"
+config settings 'settings'
+	option server_subscription_mode 'selected'
+"#;
+        let blocks = parse_legacy_uci_blocks(incremental_uci);
+        reimported.import_from_blocks_impl(&blocks, std::path::Path::new("/nonexistent"), false);
+        assert_eq!(reimported.settings.server_subscription_mode, "selected");
+        assert!(reimported.settings.server_subscription_servers.is_empty());
+    }
+
+    #[test]
+    fn test_expected_status_by_url_and_adaptive_checkpoint_uci_roundtrip() {
+        let mut store = RouterStoreData::default();
+        store.settings.adaptive_checkpoint_enabled = true;
+        store.settings.adaptive_checkpoint_dir = "/mnt/usb/tachyon-adaptive".to_string();
+        store.settings.adaptive_checkpoint_interval_secs = 900;
+        store.settings.server_sub_wan_enabled = true;
+        store.settings.server_sub_wan_port = 8450;
+        store.settings.server_sub_wan_domain = "sub.example.com".to_string();
+        store.balancers.push(BalancerConfig {
+            id: "bal_http_codes".into(),
+            enabled: true,
+            name: "HTTP Status Balancer".into(),
+            balancer_type: "priority".into(),
+            mode: "priority".into(),
+            testing_url: "https://www.gstatic.com/generate_204".into(),
+            health_urls: vec!["https://sentry.io".into()],
+            expected_status_by_url: BTreeMap::from([
+                ("https://sentry.io".to_string(), vec![200, 302]),
+                (
+                    "https://www.gstatic.com/generate_204".to_string(),
+                    vec![204],
+                ),
+            ]),
+            ..Default::default()
+        });
+
+        let synced = sync_store_to_json_sections(&store, None);
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(synced.as_object().expect("sections object"));
+        assert!(reimported.settings.adaptive_checkpoint_enabled);
+        assert_eq!(
+            reimported.settings.adaptive_checkpoint_dir,
+            "/mnt/usb/tachyon-adaptive"
+        );
+        assert_eq!(reimported.settings.adaptive_checkpoint_interval_secs, 900);
+        assert!(reimported.settings.server_sub_wan_enabled);
+        assert_eq!(reimported.settings.server_sub_wan_port, 8450);
+        assert_eq!(reimported.settings.server_sub_wan_domain, "sub.example.com");
+        let bal = reimported
+            .balancers
+            .iter()
+            .find(|b| b.id == "bal_http_codes")
+            .expect("reimported balancer");
+        assert_eq!(
+            bal.expected_status_by_url.get("https://sentry.io"),
+            Some(&vec![200, 302])
+        );
+        assert_eq!(
+            bal.expected_status_by_url
+                .get("https://www.gstatic.com/generate_204"),
+            Some(&vec![204])
+        );
+    }
+
+    #[test]
+    fn test_uci_migration_dedups_legacy_priority_and_urltest_against_balancer() {
+        let uci_legacy_first = r#"
+config section 'Main'
+	option enabled '1'
+	option label 'Main'
+	option action 'proxy'
+
+config priority_group 'pg_main'
+	option name 'Priority Main'
+	option section 'Main'
+
+config priority_level 'lvl_1'
+	option group 'pg_main'
+	option order '1'
+	option name 'Tier 1'
+	list include_countries 'NL'
+
+config urltest 'legacy_auto'
+	option name 'Auto Main'
+	option section 'Main'
+	option interval '3m'
+
+config balancer 'bal_Main_prio'
+	option name 'Priority Main'
+	option balancer_type 'priority'
+	option mode 'priority'
+	list section 'Main'
+
+config balancer 'bal_Main_auto'
+	option name 'Auto Main'
+	option balancer_type 'urltest'
+	option mode 'least_test'
+	list section 'Main'
+"#;
+        let mut s1 = RouterStoreData::default();
+        let blocks1 = parse_legacy_uci_blocks(uci_legacy_first);
+        s1.import_from_blocks_with_cache(&blocks1, std::path::Path::new("/nonexistent"));
+        assert_eq!(
+            s1.balancers.len(),
+            2,
+            "legacy before balancer must not create duplicate balancers: {:?}",
+            s1.balancers
+                .iter()
+                .map(|b| (&b.id, &b.name, &b.balancer_type))
+                .collect::<Vec<_>>()
+        );
+        let prio1 = s1
+            .balancers
+            .iter()
+            .find(|b| b.id == "bal_Main_prio")
+            .expect("canonical priority");
+        assert_eq!(prio1.priority_levels.len(), 1);
+        assert_eq!(prio1.outbound_group_levels, vec!["lvl_1".to_string()]);
+        let main1 = s1.sections.iter().find(|s| s.id == "Main").unwrap();
+        assert_eq!(
+            main1.balancer_refs,
+            vec!["bal_Main_prio".to_string(), "bal_Main_auto".to_string()]
+        );
+
+        let uci_balancer_first = r#"
+config section 'Main'
+	option enabled '1'
+	option label 'Main'
+	option action 'proxy'
+
+config balancer 'bal_Main_prio'
+	option name 'Priority Main'
+	option balancer_type 'priority'
+	option mode 'priority'
+	list section 'Main'
+
+config balancer 'bal_Main_auto'
+	option name 'Auto Main'
+	option balancer_type 'urltest'
+	option mode 'least_test'
+	list section 'Main'
+
+config priority_group 'pg_main'
+	option name 'Priority Main'
+	option section 'Main'
+
+config priority_level 'lvl_1'
+	option group 'pg_main'
+	option order '1'
+	option name 'Tier 1'
+	list include_countries 'NL'
+
+config urltest 'legacy_auto'
+	option name 'Auto Main'
+	option section 'Main'
+	option interval '3m'
+"#;
+        let mut s2 = RouterStoreData::default();
+        let blocks2 = parse_legacy_uci_blocks(uci_balancer_first);
+        s2.import_from_blocks_with_cache(&blocks2, std::path::Path::new("/nonexistent"));
+        assert_eq!(
+            s2.balancers.len(),
+            2,
+            "balancer before legacy must not create duplicate balancers: {:?}",
+            s2.balancers
+                .iter()
+                .map(|b| (&b.id, &b.name, &b.balancer_type))
+                .collect::<Vec<_>>()
+        );
+        let main2 = s2.sections.iter().find(|s| s.id == "Main").unwrap();
+        assert_eq!(
+            main2.balancer_refs,
+            vec!["bal_Main_prio".to_string(), "bal_Main_auto".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_effective_custom_router_name_prefers_settings_and_ignores_factory_default() {
+        let mut store = RouterStoreData::factory_defaults();
+        assert_eq!(store.effective_custom_router_name(), "");
+
+        #[cfg(feature = "tg-bot")]
+        {
+            store.telegram.router_name = "DachaGW".to_string();
+        }
+        #[cfg(not(feature = "tg-bot"))]
+        {
+            store.telegram["router_name"] = json!("DachaGW");
+        }
+        assert_eq!(store.effective_custom_router_name(), "DachaGW");
+
+        store.settings.router_name = "MainHomeRouter".to_string();
+        assert_eq!(store.effective_custom_router_name(), "MainHomeRouter");
+    }
+
+    #[test]
+    fn hash_heading_comments_persist_across_reboot_without_existing_issue_761() {
+        let dom_raw = "#### 4pda ####\n4pda.ws\n4pda.to\n#### Gemini / Google AI ####\nai.google.dev\naida.googleapis.com";
+        let ip_raw = "#### Cloud ####\n1.1.1.0/24\n#### Home ####\n10.10.0.0/16";
+        let initial_sections = serde_json::json!({
+            "settings": {
+                ".type": "settings",
+                ".name": "settings",
+                ".index": 0,
+                "show_tab_outbounds": "0",
+                "show_tab_settings_advanced": "0",
+                "show_tab_settings_ai": "0"
+            },
+            "sec_custom": {
+                ".type": "section",
+                ".name": "sec_custom",
+                ".index": 1,
+                "label": "Custom",
+                "enabled": "1",
+                "action": "proxy",
+                "connection_type": "proxy",
+                "domain": dom_raw,
+                "ip_cidr": ip_raw
+            },
+            "cond_custom": {
+                ".type": "condition",
+                ".name": "cond_custom",
+                ".index": 2,
+                "name": "Grouped",
+                "condition_type": "atomic",
+                "domain": dom_raw,
+                "ip_cidr": ip_raw
+            }
+        });
+
+        let mut store = RouterStoreData::factory_defaults();
+        store.import_from_json_sections(initial_sections.as_object().unwrap());
+
+        assert!(!store.settings.show_tab_outbounds);
+        assert!(!store.settings.show_tab_settings_advanced);
+        assert!(!store.settings.show_tab_settings_ai);
+
+        // Simulate reboot: persist RouterStoreData (`tachyon.json`), reload it, and rebuild
+        // `config_sections.json` with `existing = None`.
+        let serialized_store = serde_json::to_string(&store).unwrap();
+        let reloaded_store: RouterStoreData = serde_json::from_str(&serialized_store).unwrap();
+
+        let rebuilt = sync_store_to_json_sections(&reloaded_store, None);
+        assert_eq!(
+            rebuilt["settings"]["show_tab_outbounds"].as_str(),
+            Some("0")
+        );
+        assert_eq!(
+            rebuilt["settings"]["show_tab_settings_advanced"].as_str(),
+            Some("0")
+        );
+        assert_eq!(
+            rebuilt["settings"]["show_tab_settings_ai"].as_str(),
+            Some("0")
+        );
+        assert_eq!(rebuilt["sec_custom"]["domain"].as_str(), Some(dom_raw));
+        assert_eq!(rebuilt["sec_custom"]["ip_cidr"].as_str(), Some(ip_raw));
+        assert_eq!(rebuilt["cond_custom"]["domain"].as_str(), Some(dom_raw));
+        assert_eq!(rebuilt["cond_custom"]["ip_cidr"].as_str(), Some(ip_raw));
+        assert!(rebuilt["sec_custom"].get("domains_raw").is_none());
+        assert!(rebuilt["sec_custom"].get("user_subnets_raw").is_none());
+
+        // Core config compilation must use only cleaned tokens without any `#` heading lines.
+        let compiled = crate::config_gen::compile_core_config(&reloaded_store).unwrap();
+        let compiled_str = compiled.to_string();
+        assert!(!compiled_str.contains("4pda ####"));
+        assert!(compiled_str.contains("4pda.ws"));
+        assert!(compiled_str.contains("1.1.1.0/24"));
+    }
+
+    #[test]
+    fn test_routing_profiles_and_section_mode_overrides_json_roundtrip() {
+        let initial_sections = json!({
+            "settings": {
+                ".type": "settings",
+                ".index": 0,
+                "routing_profile_mode": "auto",
+                "active_routing_profile": "Backup_WAN",
+                "routing_profiles": [
+                    {
+                        "id": "Backup_WAN",
+                        "name": "Резервный WAN",
+                        "trigger_mode": "wan_iface",
+                        "trigger_ifaces": ["wanb", "wanb", "wwan0"],
+                        "routing_strategy_override": "full_tunnel",
+                        "default_tunnel_section": "sec_vpn",
+                        "kick_connections": "affected",
+                        "priority": 200
+                    }
+                ]
+            },
+            "sec_vpn": {
+                ".type": "section",
+                ".index": 1,
+                "label": "VPN",
+                "connection_type": "proxy",
+                "action": "connection",
+                "mode_overrides": [
+                    {
+                        "mode": "backup_wan",
+                        "behavior": "section",
+                        "target_section_id": "sec_backup"
+                    },
+                    {
+                        "mode": "whitelist",
+                        "behavior": "inherit"
+                    }
+                ]
+            }
+        });
+
+        let mut store = RouterStoreData::factory_defaults();
+        store.import_from_json_sections(initial_sections.as_object().unwrap());
+
+        assert_eq!(store.settings.routing_profile_mode, "auto");
+        assert_eq!(store.settings.active_routing_profile, "backup_wan");
+        assert_eq!(store.settings.routing_profiles.len(), 1);
+        assert_eq!(store.settings.routing_profiles[0].id, "backup_wan");
+        assert_eq!(
+            store.settings.routing_profiles[0].trigger_ifaces,
+            vec!["wanb".to_string(), "wwan0".to_string()]
+        );
+
+        let sec = store
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_vpn")
+            .unwrap()
+            .clone();
+        assert_eq!(sec.mode_overrides.len(), 1);
+        assert_eq!(sec.mode_overrides[0].mode, "backup_wan");
+        assert_eq!(sec.mode_overrides[0].behavior, "section");
+        assert_eq!(sec.mode_overrides[0].target_section_id, "sec_backup");
+
+        // Re-import settings without profile keys (simulating another settings tab save)
+        let partial_settings = json!({
+            "settings": {
+                ".type": "settings",
+                ".index": 0,
+                "router_name": "TestRouter"
+            },
+            "sec_vpn": {
+                ".type": "section",
+                ".index": 1,
+                "label": "VPN Updated"
+            }
+        });
+        store.import_from_json_sections(partial_settings.as_object().unwrap());
+        assert_eq!(store.settings.routing_profiles.len(), 1);
+        assert_eq!(store.settings.active_routing_profile, "backup_wan");
+        assert_eq!(
+            store
+                .sections
+                .iter()
+                .find(|s| s.id == "sec_vpn")
+                .unwrap()
+                .mode_overrides
+                .len(),
+            1
+        );
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert!(exported["settings"]["routing_profiles_json"].is_string());
+        assert!(exported["sec_vpn"]["mode_overrides_json"].is_string());
+        assert!(exported["settings"].get("routing_profiles").is_none());
+        assert!(exported["sec_vpn"].get("mode_overrides").is_none());
+
+        let mut roundtrip = RouterStoreData::factory_defaults();
+        roundtrip.import_from_json_sections(exported.as_object().unwrap());
+        assert_eq!(
+            roundtrip.settings.routing_profiles,
+            store.settings.routing_profiles
+        );
+        assert_eq!(
+            roundtrip
+                .sections
+                .iter()
+                .find(|s| s.id == "sec_vpn")
+                .unwrap()
+                .mode_overrides,
+            sec.mode_overrides
+        );
+    }
+
+    #[test]
+    fn test_user_subnets_edit_and_clear_survives_uci_roundtrip() {
+        let mut store = RouterStoreData::default();
+        let initial = serde_json::json!({
+            "cond_ips": {
+                ".type": "condition",
+                ".name": "cond_ips",
+                ".index": 0,
+                "name": "Test IPs",
+                "condition_type": "atomic",
+                "ip_cidr": "162.159.207.0/32"
+            },
+            "sec_vpn": {
+                ".type": "section",
+                ".name": "sec_vpn",
+                ".index": 1,
+                "label": "VPN",
+                "action": "proxy",
+                "connection_type": "vless",
+                "ip_cidr": "162.159.207.0/32"
+            }
+        });
+        store.import_from_json_sections(initial.as_object().unwrap());
+
+        let cond_subnets = |s: &RouterStoreData| {
+            s.conditions
+                .iter()
+                .find(|c| c.id == "cond_ips")
+                .expect("cond_ips")
+                .user_subnets
+                .clone()
+        };
+        let sec_subnets = |s: &RouterStoreData| {
+            s.sections
+                .iter()
+                .find(|sec| sec.id == "sec_vpn")
+                .expect("sec_vpn")
+                .user_subnets
+                .clone()
+        };
+
+        assert_eq!(cond_subnets(&store), vec!["162.159.207.0/32".to_string()]);
+        assert_eq!(sec_subnets(&store), vec!["162.159.207.0/32".to_string()]);
+
+        let exported = sync_store_to_json_sections(&store, Some(&initial));
+        assert_eq!(exported["cond_ips"]["ip_cidr"], "162.159.207.0/32");
+        assert_eq!(exported["sec_vpn"]["ip_cidr"], "162.159.207.0/32");
+        assert!(exported["cond_ips"].get("user_subnets").is_none());
+        assert!(exported["sec_vpn"].get("user_subnets").is_none());
+
+        // Simulate replacing the IP in the UI even if a stale `user_subnets` key stayed in the mirror.
+        let mut replaced = exported.clone();
+        replaced["cond_ips"]["ip_cidr"] = serde_json::json!("104.20.26.136/32");
+        replaced["cond_ips"]["user_subnets"] = serde_json::json!(["162.159.207.0/32"]);
+        replaced["sec_vpn"]["ip_cidr"] = serde_json::json!("104.20.26.136/32");
+        replaced["sec_vpn"]["user_subnets"] = serde_json::json!(["162.159.207.0/32"]);
+        store.import_from_json_sections(replaced.as_object().unwrap());
+        assert_eq!(cond_subnets(&store), vec!["104.20.26.136/32".to_string()]);
+        assert_eq!(sec_subnets(&store), vec!["104.20.26.136/32".to_string()]);
+
+        let reexported = sync_store_to_json_sections(&store, Some(&replaced));
+        assert_eq!(reexported["cond_ips"]["ip_cidr"], "104.20.26.136/32");
+        assert_eq!(reexported["sec_vpn"]["ip_cidr"], "104.20.26.136/32");
+        assert!(reexported["cond_ips"].get("user_subnets").is_none());
+        assert!(reexported["sec_vpn"].get("user_subnets").is_none());
+
+        // Clearing `ip_cidr` (removal after re-export or empty string) must completely empty `user_subnets`.
+        let mut cleared = reexported.clone();
+        cleared["cond_ips"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ip_cidr");
+        cleared["sec_vpn"]["ip_cidr"] = serde_json::json!("");
+        cleared["sec_vpn"]["user_subnets"] = serde_json::json!(["104.20.26.136/32"]);
+        store.import_from_json_sections(cleared.as_object().unwrap());
+        assert!(cond_subnets(&store).is_empty());
+        assert!(sec_subnets(&store).is_empty());
+
+        let final_export = sync_store_to_json_sections(&store, Some(&cleared));
+        assert!(final_export["cond_ips"].get("ip_cidr").is_none());
+        assert!(final_export["cond_ips"].get("user_subnets").is_none());
+        assert!(final_export["sec_vpn"].get("ip_cidr").is_none());
+        assert!(final_export["sec_vpn"].get("user_subnets").is_none());
+    }
+
+    #[test]
+    fn test_routing_section_mac_in_source_ip_cidr_survives_uci_and_json_roundtrip() {
+        let mut store = RouterStoreData::default();
+        let initial = serde_json::json!({
+            "sec_tv": {
+                ".type": "section",
+                ".name": "sec_tv",
+                ".index": 0,
+                "label": "TV",
+                "enabled": "1",
+                "action": "connection",
+                "source_ip_cidr": ["192.168.1.50", "aa:bb:cc:dd:ee:ff", "11-22-33-44-55-66"]
+            }
+        });
+        store.import_from_json_sections(initial.as_object().unwrap());
+
+        let sec = store
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_tv")
+            .expect("sec_tv");
+        assert_eq!(sec.source_ip_cidr, vec!["192.168.1.50".to_string()]);
+        assert_eq!(
+            sec.source_macs,
+            vec![
+                "aa:bb:cc:dd:ee:ff".to_string(),
+                "11:22:33:44:55:66".to_string()
+            ]
+        );
+
+        let exported = sync_store_to_json_sections(&store, Some(&initial));
+        assert_eq!(
+            exported["sec_tv"]["source_ip_cidr"],
+            serde_json::json!(["192.168.1.50"])
+        );
+        assert_eq!(
+            exported["sec_tv"]["source_macs"],
+            serde_json::json!(["aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"])
+        );
+
+        let mut store_reimported = RouterStoreData::default();
+        store_reimported.import_from_json_sections(exported.as_object().unwrap());
+        let sec2 = store_reimported
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_tv")
+            .expect("sec_tv after roundtrip");
+        assert_eq!(sec2.source_ip_cidr, vec!["192.168.1.50".to_string()]);
+        assert_eq!(
+            sec2.source_macs,
+            vec![
+                "aa:bb:cc:dd:ee:ff".to_string(),
+                "11:22:33:44:55:66".to_string()
+            ]
+        );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_uci_import_mieru_listen_port_range_clears_stale_and_updates_multi_spec() {
+        let mut store = RouterStoreData::empty_base();
+        let sections = serde_json::json!({
+            "srv_stale": {
+                ".type": "server",
+                ".name": "srv_stale",
+                ".index": 0,
+                "protocol": "mieru",
+                "listen_port": "8443",
+                "listen_port_range": "2012-2022"
+            },
+            "srv_new_range": {
+                ".type": "server",
+                ".name": "srv_new_range",
+                ".index": 1,
+                "protocol": "mieru",
+                "listen_port": "3000-3010",
+                "listen_port_range": "2012-2022"
+            },
+            "srv_list": {
+                ".type": "server",
+                ".name": "srv_list",
+                ".index": 2,
+                "protocol": "mieru",
+                "listen_port": "4010, 4020"
+            },
+            "srv_valid_range": {
+                ".type": "server",
+                ".name": "srv_valid_range",
+                ".index": 3,
+                "protocol": "mieru",
+                "listen_port": "2012",
+                "listen_port_range": "2012-2022"
+            }
+        });
+        store.import_from_json_sections(sections.as_object().unwrap());
+
+        let stale = store
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_stale")
+            .expect("srv_stale");
+        assert_eq!(stale.listen_port, 8443);
+        assert_eq!(stale.listen_port_range, "");
+
+        let new_range = store
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_new_range")
+            .expect("srv_new_range");
+        assert_eq!(new_range.listen_port, 3000);
+        assert_eq!(new_range.listen_port_range, "3000-3010");
+
+        let list = store
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_list")
+            .expect("srv_list");
+        assert_eq!(list.listen_port, 4010);
+        assert_eq!(list.listen_port_range, "4010, 4020");
+
+        let valid = store
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_valid_range")
+            .expect("srv_valid_range");
+        assert_eq!(valid.listen_port, 2012);
+        assert_eq!(valid.listen_port_range, "2012-2022");
+    }
+
+    #[test]
+    fn test_issue_804_uci_import_and_migration_condition_operator_default_or_v1() {
+        // 1. UCI import without condition_operator or with empty condition_operator defaults to "or"
+        let uci_raw = "\
+config condition 'cond_one'
+\toption enabled '1'
+\toption name 'Set One'
+\tlist user_domains 'one.example'
+
+config condition 'cond_two'
+\toption enabled '1'
+\toption name 'Set Two'
+\tlist user_domains 'two.example'
+
+config section 'sec_two_sets'
+\toption enabled '1'
+\toption label 'Two Pool Sets'
+\toption action 'proxy'
+\tlist condition_refs 'cond_one'
+\tlist condition_refs 'cond_two'
+
+config section 'sec_empty_op'
+\toption enabled '1'
+\toption label 'Empty Op'
+\toption action 'proxy'
+\toption condition_operator ''
+\tlist condition_refs 'cond_one'
+";
+        let blocks = parse_legacy_uci_blocks(uci_raw);
+        let mut imported_store = RouterStoreData::empty_base();
+        imported_store.import_from_blocks_with_cache(&blocks, Path::new("/nonexistent-sub-cache"));
+        let s1 = imported_store
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_two_sets")
+            .expect("sec_two_sets");
+        assert_eq!(s1.condition_operator, "or");
+        let s2 = imported_store
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_empty_op")
+            .expect("sec_empty_op");
+        assert_eq!(s2.condition_operator, "or");
+
+        // 2. Migration section_condition_operator_default_or_v1:
+        //    - restores wiped empty cond_ai ("AI & Cloud Services")
+        //    - migrates <2 refs with "and"/"" to "or"
+        //    - migrates >=2 destination-only refs with "and" and empty expression to "or"
+        //    - preserves intentional device AND destination and TCP AND port intersections
+        //    - is idempotent via applied_migrations
+        let mut store = RouterStoreData::empty_base();
+        store.conditions = vec![
+            TrafficCondition {
+                id: "cond_ai".to_string(),
+                enabled: true,
+                name: "AI & Cloud Services".to_string(),
+                condition_type: "atomic".to_string(),
+                community_subnets: true,
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "cond_media".to_string(),
+                enabled: true,
+                name: "YouTube & Media".to_string(),
+                condition_type: "atomic".to_string(),
+                community_lists: vec!["youtube".to_string()],
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "cond_device".to_string(),
+                enabled: true,
+                name: "Gaming PC".to_string(),
+                condition_type: "atomic".to_string(),
+                client_ips: vec!["192.168.1.50/32".to_string()],
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "cond_tcp".to_string(),
+                enabled: true,
+                name: "TCP Only".to_string(),
+                condition_type: "atomic".to_string(),
+                l4_proto: "tcp".to_string(),
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "cond_port_443".to_string(),
+                enabled: true,
+                name: "Port 443".to_string(),
+                condition_type: "atomic".to_string(),
+                ports: vec!["443".to_string()],
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![
+            RoutingSection {
+                id: "sec_single_and".to_string(),
+                enabled: true,
+                condition_refs: vec!["cond_media".to_string()],
+                condition_operator: "and".to_string(),
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_two_dest_and".to_string(),
+                enabled: true,
+                condition_refs: vec!["cond_ai".to_string(), "cond_media".to_string()],
+                condition_operator: "and".to_string(),
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_device_and_dest".to_string(),
+                enabled: true,
+                condition_refs: vec!["cond_device".to_string(), "cond_media".to_string()],
+                condition_operator: "and".to_string(),
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_tcp_and_port".to_string(),
+                enabled: true,
+                condition_refs: vec!["cond_tcp".to_string(), "cond_port_443".to_string()],
+                condition_operator: "and".to_string(),
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_explicit_not".to_string(),
+                enabled: true,
+                condition_refs: vec!["cond_media".to_string()],
+                condition_operator: "not".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        assert!(store.apply_section_condition_operator_default_or_v1());
+        assert!(
+            store
+                .applied_migrations
+                .iter()
+                .any(|m| m == "section_condition_operator_default_or_v1")
+        );
+
+        let restored_ai = store
+            .conditions
+            .iter()
+            .find(|c| c.id == "cond_ai")
+            .expect("cond_ai");
+        assert_eq!(
+            restored_ai.community_lists,
+            vec![
+                "openai".to_string(),
+                "anthropic".to_string(),
+                "google_ai".to_string()
+            ]
+        );
+
+        let by_id = |id: &str| {
+            store
+                .sections
+                .iter()
+                .find(|s| s.id == id)
+                .expect(id)
+                .condition_operator
+                .as_str()
+        };
+        assert_eq!(by_id("sec_single_and"), "or");
+        assert_eq!(by_id("sec_two_dest_and"), "or");
+        assert_eq!(by_id("sec_device_and_dest"), "and");
+        assert_eq!(by_id("sec_tcp_and_port"), "and");
+        assert_eq!(by_id("sec_explicit_not"), "not");
+
+        // Idempotency: user can explicitly switch a 2-dest section back to "and" or clear cond_ai later
+        store.sections[1].condition_operator = "and".to_string();
+        store.conditions[0].community_lists.clear();
+        assert!(!store.apply_section_condition_operator_default_or_v1());
+        assert_eq!(store.sections[1].condition_operator, "and");
+        assert!(store.conditions[0].community_lists.is_empty());
+
+        // Boolean expression parser check
+        let expr =
+            parse_condition_bool_expr("cond_ai OR (cond_device AND NOT cond_media)").expect("expr");
+        assert_eq!(
+            expr,
+            ConditionBoolExpr::Or(vec![
+                ConditionBoolExpr::Cond("cond_ai".to_string()),
+                ConditionBoolExpr::And(vec![
+                    ConditionBoolExpr::Cond("cond_device".to_string()),
+                    ConditionBoolExpr::Not(Box::new(ConditionBoolExpr::Cond(
+                        "cond_media".to_string()
+                    ))),
+                ]),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_issue839_awg_outbound_fields_survive_yaml_reboot_and_edit_roundtrip() {
+        let uci = "\
+config outbound_source 'awg_v4'
+\toption enabled '1'
+\toption name 'AWG IPv4'
+\toption source_type 'awg'
+\toption awg_version '2.0'
+\toption awg_private_key 'PRIVKEY_V4=='
+\toption awg_peer_public_key 'PUBKEY_V4=='
+\toption awg_preshared_key 'PSK_V4=='
+\toption awg_server_address '203.0.113.10'
+\toption awg_server_port '51820'
+\toption awg_mtu '1408'
+\tlist awg_local_address '10.8.0.2/32'
+
+config outbound_source 'awg_v6'
+\toption enabled '1'
+\toption name 'AWG IPv6'
+\toption source_type 'awg'
+\toption awg_private_key 'PRIVKEY_V6=='
+\toption awg_peer_public_key 'PUBKEY_V6=='
+\toption awg_server_address '2001:db8::10'
+\toption awg_server_port '2408'
+\toption awg_mtu '1280'
+\tlist awg_local_address '10.9.0.2/32'
+";
+        let parsed = parse_uci_text_to_json_sections(uci);
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(&parsed);
+
+        // Simulate router reboot: YAML serialization/deserialization without `existing` UCI sections.
+        let store_val = serde_json::to_value(&store).expect("serialize store json");
+        let yaml = crate::yaml_codec::to_yaml_string(&store_val);
+        let parsed_val = crate::yaml_codec::parse_yaml(&yaml).expect("parse yaml after reboot");
+        let rebooted: RouterStoreData =
+            serde_json::from_value(parsed_val).expect("deserialize store after reboot");
+        let exported = sync_store_to_json_sections(&rebooted, None);
+
+        assert_eq!(exported["awg_v4"]["awg_private_key"], "PRIVKEY_V4==");
+        assert_eq!(exported["awg_v4"]["awg_peer_public_key"], "PUBKEY_V4==");
+        assert_eq!(exported["awg_v4"]["awg_preshared_key"], "PSK_V4==");
+        assert_eq!(exported["awg_v4"]["awg_server_address"], "203.0.113.10");
+        assert_eq!(exported["awg_v4"]["awg_server_port"], "51820");
+        assert_eq!(exported["awg_v4"]["awg_mtu"], "1408");
+        assert_eq!(exported["awg_v4"]["wg_endpoint"], "203.0.113.10:51820");
+
+        assert_eq!(exported["awg_v6"]["awg_private_key"], "PRIVKEY_V6==");
+        assert_eq!(exported["awg_v6"]["awg_peer_public_key"], "PUBKEY_V6==");
+        assert_eq!(exported["awg_v6"]["awg_server_address"], "2001:db8::10");
+        assert_eq!(exported["awg_v6"]["awg_server_port"], "2408");
+        assert_eq!(exported["awg_v6"]["awg_mtu"], "1280");
+        assert_eq!(exported["awg_v6"]["wg_endpoint"], "[2001:db8::10]:2408");
+
+        // Editing awg_* fields and clearing awg_preshared_key / awg_mtu must not resurrect old wg_* values.
+        let mut edited = exported.clone();
+        edited["awg_v4"]["awg_private_key"] = serde_json::json!("NEW_PRIV==");
+        edited["awg_v4"]["awg_server_address"] = serde_json::json!("198.51.100.77");
+        edited["awg_v4"]["awg_server_port"] = serde_json::json!("55555");
+        edited["awg_v4"]["awg_preshared_key"] = serde_json::json!("");
+        edited["awg_v4"]["awg_mtu"] = serde_json::json!("");
+
+        let mut edited_store = RouterStoreData::default();
+        edited_store.import_from_json_sections(edited.as_object().unwrap());
+        let src4 = edited_store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_v4")
+            .unwrap();
+        assert_eq!(src4.wg_private_key, "NEW_PRIV==");
+        assert_eq!(src4.wg_endpoint, "198.51.100.77:55555");
+        assert!(src4.wg_preshared_key.is_empty());
+        assert_eq!(src4.wg_mtu, 0);
+
+        let re_exported = sync_store_to_json_sections(&edited_store, Some(&edited));
+        assert_eq!(re_exported["awg_v4"]["awg_private_key"], "NEW_PRIV==");
+        assert_eq!(re_exported["awg_v4"]["awg_server_address"], "198.51.100.77");
+        assert_eq!(re_exported["awg_v4"]["awg_server_port"], "55555");
+        assert!(re_exported["awg_v4"].get("awg_preshared_key").is_none());
+        assert!(re_exported["awg_v4"].get("awg_mtu").is_none());
+    }
+
+    #[test]
+    fn test_source_policies_serde_roundtrip_skips_runtime() {
+        let cond = TrafficCondition {
+            source_macs: vec!["aa:bb:cc:dd:ee:01".into()],
+            source_policies: vec!["Policy1".into()],
+            resolved_policy_macs: vec!["11:22:33:44:55:66".into()],
+            unresolved_source_policies: vec!["Ghost".into()],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cond).unwrap();
+        assert!(!json.contains("resolved_policy_macs"));
+        assert!(!json.contains("unresolved_source_policies"));
+        let back: TrafficCondition = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.source_policies, vec!["Policy1".to_string()]);
+        assert!(back.resolved_policy_macs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_load_or_create_applies_policy_cache() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-policy-cache-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let mut data = RouterStoreData::empty_base();
+        data.conditions.push(TrafficCondition {
+            id: "c1".into(),
+            source_policies: vec!["Policy1".into()],
+            ..Default::default()
+        });
+        let store_path = dir.join("store.json");
+        std::fs::write(&store_path, serde_json::to_string(&data).unwrap()).unwrap();
+
+        let mut snap = crate::keenetic_policy::PolicySnapshot::default();
+        snap.policies
+            .push(crate::keenetic_policy::PolicyCacheEntry {
+                id: "Policy1".into(),
+                description: String::new(),
+                macs: vec!["aa:bb:cc:dd:ee:01".into()],
+            });
+        crate::keenetic_policy::save_cache(&dir.join("keenetic-policy-macs.json"), &mut snap)
+            .unwrap();
+
+        let state = AppState::load_or_create(&store_path).unwrap();
+        let d = state.data.read().await;
+        assert_eq!(
+            d.conditions[0].resolved_policy_macs,
+            vec!["aa:bb:cc:dd:ee:01".to_string()]
+        );
+        assert!(d.conditions[0].unresolved_source_policies.is_empty());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_effective_source_macs_unions_and_dedups() {
+        let mut s = RoutingSection {
+            source_macs: vec!["AA:BB:CC:DD:EE:01".into()],
+            resolved_policy_macs: vec![
+                "aa:bb:cc:dd:ee:01".into(),
+                "11:22:33:44:55:66".into(),
+                "bogus".into(),
+            ],
+            ..Default::default()
+        };
+        let eff = s.effective_source_macs();
+        assert_eq!(
+            eff,
+            vec![
+                "aa:bb:cc:dd:ee:01".to_string(),
+                "11:22:33:44:55:66".to_string()
+            ]
+        );
+        assert!(!s.source_scope_failed_closed());
+        s.source_policies = vec!["Ghost".into()];
+        s.unresolved_source_policies = vec!["Ghost".into()];
+        assert!(s.source_scope_failed_closed());
+    }
+
+    #[test]
+    fn test_cleanup_dangling_section_refs_removes_all_links() {
+        let mut data = RouterStoreData::default();
+        data.settings.default_tunnel_section = "S_YT_copy".to_string();
+        data.settings.dns_detour_section = "S_YT_copy".to_string();
+        data.settings.routing_profiles.push(RoutingProfile {
+            id: "backup".to_string(),
+            default_tunnel_section: "S_YT_copy".to_string(),
+            ..Default::default()
+        });
+        data.sections.push(RoutingSection {
+            id: "Main".to_string(),
+            outbound_detour_enabled: true,
+            outbound_detour_section: "S_YT_copy".to_string(),
+            dns_detour_section: "S_YT_copy".to_string(),
+            mode_overrides: vec![SectionModeOverride {
+                mode: "backup".to_string(),
+                target_section_id: "S_YT_copy".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        data.balancers.push(BalancerConfig {
+            id: "Bl_VPN".to_string(),
+            fallback_section: "S_YT_copy".to_string(),
+            ..Default::default()
+        });
+        data.outbound_sources.push(OutboundSource {
+            id: "src1".to_string(),
+            download_via_proxy_section: "S_YT_copy".to_string(),
+            outbound_detour_section: "S_YT_copy".to_string(),
+            ..Default::default()
+        });
+
+        data.cleanup_dangling_section_refs("S_YT_copy");
+
+        assert!(data.settings.default_tunnel_section.is_empty());
+        assert!(data.settings.dns_detour_section.is_empty());
+        assert!(
+            data.settings.routing_profiles[0]
+                .default_tunnel_section
+                .is_empty()
+        );
+        assert!(!data.sections[0].outbound_detour_enabled);
+        assert!(data.sections[0].outbound_detour_section.is_empty());
+        assert!(data.sections[0].dns_detour_section.is_empty());
+        assert!(data.sections[0].mode_overrides.is_empty());
+        assert!(data.balancers[0].fallback_section.is_empty());
+        assert!(
+            data.outbound_sources[0]
+                .download_via_proxy_section
+                .is_empty()
+        );
+        assert!(data.outbound_sources[0].outbound_detour_section.is_empty());
+    }
+
+    #[test]
+    fn test_issues_857_858_sni_custom_json_and_urltest_active_check_sync() {
+        let mut data = RouterStoreData::default();
+        data.outbound_sources.push(OutboundSource {
+            id: "src_naive".to_string(),
+            enabled: true,
+            source_type: "naive".to_string(),
+            server: "new.example.com".to_string(),
+            sni: "new.example.com".to_string(),
+            tls_sni: "old.example.com".to_string(),
+            ..Default::default()
+        });
+        data.outbound_sources.push(OutboundSource {
+            id: "src_legacy_json".to_string(),
+            enabled: true,
+            source_type: "custom_json".to_string(),
+            custom_json:
+                r#"{"type":"socks","tag":"legacy-socks","server":"127.0.0.1","server_port":1080}"#
+                    .to_string(),
+            ..Default::default()
+        });
+        data.balancers.push(BalancerConfig {
+            id: "bal_ut".to_string(),
+            enabled: true,
+            name: "Fast".to_string(),
+            balancer_type: "urltest".to_string(),
+            check_interval: 180,
+            active_check_interval: "15s".to_string(),
+            urltest_active_check_interval: String::new(),
+            ..Default::default()
+        });
+
+        let synced = sync_store_to_json_sections(&data, None);
+        assert_eq!(synced["src_naive"]["sni"], "new.example.com");
+        assert_eq!(synced["src_naive"]["tls_sni"], "new.example.com");
+        assert_eq!(synced["src_legacy_json"]["source_type"], "outbound_json");
+        assert_eq!(
+            synced["src_legacy_json"]["outbound_jsons"],
+            json!([
+                r#"{"type":"socks","tag":"legacy-socks","server":"127.0.0.1","server_port":1080}"#
+            ])
+        );
+        assert!(
+            synced["bal_ut"].get("active_check_interval").is_none(),
+            "urltest balancer must not export priority active_check_interval=15s"
+        );
+        assert_eq!(synced["bal_ut"]["check_interval"], "3m");
+    }
+
+    #[test]
+    fn test_amnezia_premium_source_serde_and_uci_roundtrip() {
+        let legacy_json = json!({
+            "id": "src_sub",
+            "name": "Legacy",
+            "source_type": "subscription"
+        });
+        let legacy: OutboundSource =
+            serde_json::from_value(legacy_json).expect("deserialize legacy source");
+        assert!(legacy.amnezia_premium_key.is_empty());
+        assert!(legacy.amnezia_premium_meta.is_none());
+        let serialized = serde_json::to_value(&legacy).expect("serialize legacy");
+        assert!(serialized.get("amnezia_premium_key").is_none());
+        assert!(serialized.get("amnezia_premium_meta").is_none());
+
+        let mut data = RouterStoreData::default();
+        data.outbound_sources.push(OutboundSource {
+            id: "amz_prem_1".to_string(),
+            enabled: true,
+            name: "Amnezia Premium".to_string(),
+            source_type: "amnezia_premium".to_string(),
+            amnezia_premium_key: "vpn://testkey".to_string(),
+            amnezia_premium_endpoint: "https://gw.example.invalid".to_string(),
+            amnezia_premium_public_key:
+                "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----".to_string(),
+            amnezia_premium_protocol: "all".to_string(),
+            amnezia_device_uuid: "11111111-1111-4111-8111-111111111111".to_string(),
+            amnezia_wg_privkey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+            amnezia_xray_uuid: "22222222-2222-4222-8222-222222222222".to_string(),
+            amnezia_premium_meta: Some(Box::new(AmneziaPremiumMeta {
+                description: "Premium Plan".to_string(),
+                api_endpoint: "https://gw.example.invalid".to_string(),
+                service_type: "amnezia-premium".to_string(),
+                subscription_status: "active".to_string(),
+                end_date: "2027-01-01T00:00:00Z".to_string(),
+                expire_unix: 1_798_761_600,
+                active_device_count: Some(1),
+                max_device_count: Some(5),
+                locations: vec![AmneziaPremiumLocation {
+                    country_code: "DE".to_string(),
+                    country_name: "Germany".to_string(),
+                    protocols: vec!["awg".to_string(), "xray".to_string()],
+                }],
+                last_error: String::new(),
+                last_sync_unix: 1_750_000_000,
+            })),
+            ..Default::default()
+        });
+
+        let synced = sync_store_to_json_sections(&data, None);
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(synced.as_object().expect("sections object"));
+        let got = reimported
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "amz_prem_1")
+            .expect("amz_prem_1");
+        assert_eq!(got.source_type, "amnezia_premium");
+        assert_eq!(got.amnezia_premium_key, "vpn://testkey");
+        assert_eq!(got.amnezia_premium_endpoint, "https://gw.example.invalid");
+        assert_eq!(got.amnezia_premium_protocol, "all");
+        assert_eq!(
+            got.amnezia_device_uuid,
+            "11111111-1111-4111-8111-111111111111"
+        );
+        assert_eq!(
+            got.amnezia_wg_privkey,
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        );
+        assert_eq!(
+            got.amnezia_xray_uuid,
+            "22222222-2222-4222-8222-222222222222"
+        );
+        let meta = got.amnezia_premium_meta.as_ref().expect("meta preserved");
+        assert_eq!(meta.subscription_status, "active");
+        assert_eq!(meta.locations.len(), 1);
+        assert_eq!(meta.locations[0].country_code, "DE");
+        assert_eq!(meta.locations[0].protocols, vec!["awg", "xray"]);
+    }
+
+    #[test]
+    fn test_subscription_fetch_settings_change_clears_preferred_user_agent_and_keeps_cache() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources.push(OutboundSource {
+            id: "sub_1".to_string(),
+            enabled: true,
+            name: "Sub 1".to_string(),
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.com/sub".to_string()],
+            auto_user_agent: true,
+            user_agent: String::new(),
+            auto_hwid: true,
+            hwid: String::new(),
+            sub_preferred_user_agent: "Happ/4.6.2".to_string(),
+            cached_nodes: vec![ParsedProxyNode {
+                tag: "node-1".to_string(),
+                protocol: "vless".to_string(),
+                server: "1.example.com".to_string(),
+                server_port: 443,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        // 1. Unchanged fetch settings preserve cached_nodes AND sub_preferred_user_agent.
+        let same_sections = sync_store_to_json_sections(&store, None);
+        store.import_from_json_sections(same_sections.as_object().unwrap());
+        let after_same = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_1")
+            .unwrap();
+        assert_eq!(after_same.cached_nodes.len(), 1);
+        assert_eq!(after_same.sub_preferred_user_agent, "Happ/4.6.2");
+
+        // 2. Switching to manual user_agent clears sub_preferred_user_agent while keeping cached_nodes.
+        let mut manual_sections = same_sections.clone();
+        manual_sections["sub_1"]["auto_user_agent"] = json!("0");
+        manual_sections["sub_1"]["user_agent"] = json!("v2rayNG/2.3.15");
+        store.import_from_json_sections(manual_sections.as_object().unwrap());
+        let after_manual = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_1")
+            .unwrap();
+        assert_eq!(after_manual.cached_nodes.len(), 1);
+        assert!(after_manual.sub_preferred_user_agent.is_empty());
+
+        // 3. Switching back to auto_user_agent=true even if a stale preferred UA remained clears it.
+        store.outbound_sources[0].sub_preferred_user_agent = "StaleManual/1.0".to_string();
+        let mut auto_sections = manual_sections.clone();
+        auto_sections["sub_1"]["auto_user_agent"] = json!("1");
+        store.import_from_json_sections(auto_sections.as_object().unwrap());
+        let after_auto = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_1")
+            .unwrap();
+        assert_eq!(after_auto.cached_nodes.len(), 1);
+        assert!(after_auto.sub_preferred_user_agent.is_empty());
+
+        // 4. Changing HWID / device headers / accept_language clears sub_preferred_user_agent.
+        store.outbound_sources[0].sub_preferred_user_agent = "Happ/4.6.2".to_string();
+        let mut hdr_sections = auto_sections.clone();
+        hdr_sections["sub_1"]["accept_language"] = json!("ru-RU");
+        store.import_from_json_sections(hdr_sections.as_object().unwrap());
+        let after_hdr = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_1")
+            .unwrap();
+        assert!(after_hdr.sub_preferred_user_agent.is_empty());
+
+        let base = OutboundSource {
+            subscription_urls: vec!["https://example.com/sub".to_string()],
+            auto_user_agent: true,
+            auto_hwid: true,
+            ..Default::default()
+        };
+        let mut changed = base.clone();
+        changed.device_os = "Android".to_string();
+        assert!(subscription_fetch_settings_changed(&base, &changed));
+        assert!(!subscription_fetch_settings_changed(&base, &base));
     }
 }

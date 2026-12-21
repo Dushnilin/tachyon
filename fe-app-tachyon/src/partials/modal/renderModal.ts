@@ -295,7 +295,7 @@ export function renderModal(
       onClick: () => copyToClipboard(`\`\`\`${name}\n${currentText}\n\`\`\``),
     }),
     renderButton({
-      classNames: ['cbi-button-remove'],
+      classNames: ['cbi-button-neutral'],
       text: _('Close'),
       onClick: () => {
         destroyLiveRefresh();

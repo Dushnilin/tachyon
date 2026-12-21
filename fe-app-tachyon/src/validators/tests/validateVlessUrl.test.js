@@ -60,6 +60,14 @@ const validUrls = [
     'tcp + ipv6',
     'vless://94792286-7bbe-4f33-8b36-18d1bbf70723@[2001:db8::1]:34520?type=tcp&encryption=none&security=none#vless-ipv6',
   ],
+  [
+    'kcp + none',
+    'vless://94792286-7bbe-4f33-8b36-18d1bbf70723@127.0.0.1:4000?type=kcp&headerType=srtp&seed=s1&security=none#vless-kcp',
+  ],
+  [
+    'quic + tls',
+    'vless://94792286-7bbe-4f33-8b36-18d1bbf70723@127.0.0.1:443?type=quic&security=tls&sni=example.com#vless-quic',
+  ],
 ];
 
 const invalidUrls = [
@@ -73,7 +81,7 @@ const invalidUrls = [
     'Unbracketed IPv6 with port',
     'vless://uuid@2001:db8::1:443?type=tcp&security=tls',
   ],
-  ['Unsupported type', 'vless://uuid@127.0.0.1:443?type=quic&security=tls'],
+  ['Unsupported type', 'vless://uuid@127.0.0.1:443?type=bogus&security=tls'],
   ['Missing security', 'vless://uuid@127.0.0.1:443?type=tcp'],
   [
     'reality without pbk',

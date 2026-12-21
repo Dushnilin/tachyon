@@ -82,7 +82,6 @@ const PROTOCOL_CHOICES = [
   ['openconnect', 'OpenConnect'],
   ['shadowtls', 'ShadowTLS'],
   ['snell', 'Snell'],
-  ['sudoku', 'Sudoku'],
   ['warp', 'WARP'],
   ['tewfai', 'TewFai'],
   ['csqtt', 'CSQTT'],
@@ -101,6 +100,7 @@ const TRANSPORT_CHOICES = [
   ['http', 'HTTP'],
   ['httpupgrade', 'HTTPUpgrade'],
   ['quic', 'QUIC'],
+  ['kcp', 'KCP (mKCP)'],
   ['xhttp', 'XHTTP'],
 ];
 
@@ -127,8 +127,6 @@ const URLTEST_URL_CHOICES = [
   'http://www.msftconnecttest.com/connecttest.txt',
   'https://captive.apple.com/hotspot-detect.html',
 ];
-
-const DPI_SOURCE_TYPES = new Set(['desync']);
 
 let cachedPoolChoices = null;
 let cachedPoolFetchedAt = 0;
@@ -516,36 +514,37 @@ function summarizeBalancer(sectionId) {
     );
   };
   if (btype === 'priority') {
-    let levelList = [];
+    const balLevels = parsePriorityLevelsList(
+      uci.get(UCI_PACKAGE, sectionId, 'outbound_group_levels'),
+    );
+    let fallbackSectionLevels = [];
+    let overrideCount = 0;
     for (const sid of sectionsUsingRef('balancer_refs', sectionId)) {
       const rawSettings = uci.get(UCI_PACKAGE, sid, 'balancer_settings');
+      let secConfigured = [];
       if (typeof rawSettings === 'string' && rawSettings.trim()) {
         try {
           const parsed = JSON.parse(rawSettings);
           const perBal =
             parsed && typeof parsed === 'object' ? parsed[sectionId] : null;
-          const configuredLevels = parsePriorityLevelsList(
+          secConfigured = parsePriorityLevelsList(
             perBal && perBal.outbound_group_levels,
           );
-          if (configuredLevels.length) {
-            levelList = configuredLevels;
-            break;
-          }
         } catch (_e) {}
       }
-      const secLevels = parsePriorityLevelsList(
-        uci.get(UCI_PACKAGE, sid, 'outbound_group_levels'),
-      );
-      if (secLevels.length) {
-        levelList = secLevels;
-        break;
+      if (!secConfigured.length) {
+        secConfigured = parsePriorityLevelsList(
+          uci.get(UCI_PACKAGE, sid, 'outbound_group_levels'),
+        );
+      }
+      if (secConfigured.length) {
+        overrideCount += 1;
+        if (!fallbackSectionLevels.length) {
+          fallbackSectionLevels = secConfigured;
+        }
       }
     }
-    if (!levelList.length) {
-      levelList = parsePriorityLevelsList(
-        uci.get(UCI_PACKAGE, sectionId, 'outbound_group_levels'),
-      );
-    }
+    const levelList = balLevels.length ? balLevels : fallbackSectionLevels;
     const levels = levelList.map(resolveEntityName);
     const interval =
       uci.get(UCI_PACKAGE, sectionId, 'active_check_interval') || '15s';
@@ -553,7 +552,13 @@ function summarizeBalancer(sectionId) {
     const multiPart = extraUrls.length
       ? `, +${extraUrls.length} URL (${uci.get(UCI_PACKAGE, sectionId, 'multi_url_strategy') || 'worst_case'})`
       : '';
-    return `${_('Priority Failover')} (${_('Tiers')}: ${levels.length ? levels.join(' → ') : _('Section Pool')}, ${_('Check')}: ${interval}${multiPart})`;
+    const overrideSuffix =
+      balLevels.length > 0 && overrideCount > 0
+        ? `, +${overrideCount} ${_('section overrides')}`
+        : balLevels.length === 0 && fallbackSectionLevels.length > 0
+          ? ` (${_('section override')})`
+          : '';
+    return `${_('Priority Failover')} (${_('Tiers')}: ${levels.length ? levels.join(' → ') : _('Section Pool')}${overrideSuffix}, ${_('Check')}: ${interval}${multiPart})`;
   }
   const url =
     uci.get(UCI_PACKAGE, sectionId, 'testing_url') ||
@@ -561,9 +566,7 @@ function summarizeBalancer(sectionId) {
   const interval = uci.get(UCI_PACKAGE, sectionId, 'check_interval') || '3m';
   const tol = uci.get(UCI_PACKAGE, sectionId, 'tolerance') || '50';
   const activeCheck =
-    uci.get(UCI_PACKAGE, sectionId, 'urltest_active_check_interval') ||
-    uci.get(UCI_PACKAGE, sectionId, 'active_check_interval') ||
-    '';
+    uci.get(UCI_PACKAGE, sectionId, 'urltest_active_check_interval') || '';
   const extraUrls = asArray(uci.get(UCI_PACKAGE, sectionId, 'testing_urls'));
   const activePart = activeCheck
     ? `, ${_('Active Check')}: ${activeCheck}`
@@ -654,6 +657,123 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function normalizeCachedPoolServerEntry(entry): [string, string] | null {
+  if (!entry) return null;
+  const srvName = Array.isArray(entry) ? entry[0] : entry.value;
+  const srvLabel = Array.isArray(entry) ? entry[1] : entry.label;
+  if (!srvName) return null;
+  return [String(srvName), String(srvLabel || srvName).trim()];
+}
+
+function currentBalancerPriorityTierChoices(
+  currentBalancerId,
+  selectedValues = [],
+) {
+  const seen = new Set();
+  const result = [];
+  const pushChoice = (value, label, extra = {}) => {
+    const v = `${value || ''}`.trim();
+    if (!v || seen.has(v)) return;
+    seen.add(v);
+    result.push({ value: v, label: `${label || v}`.trim(), ...extra });
+  };
+
+  (uci.sections(UCI_PACKAGE, 'outbound_group') || []).forEach((g) => {
+    const gid = g && g['.name'];
+    if (!gid || g.enabled === '0') return;
+    const tierName = `${g.name || g.label || gid}`.trim();
+    pushChoice(gid, `${_('Group')}: ${tierName}`, {
+      tierKind: 'group',
+      tierName,
+    });
+  });
+
+  (uci.sections(UCI_PACKAGE, 'balancer') || []).forEach((b) => {
+    const bid = b && b['.name'];
+    if (!bid || bid === currentBalancerId || b.enabled === '0') return;
+    const btype = String(b.balancer_type || 'urltest').toLowerCase();
+    if (btype === 'priority') return;
+    const tierName = `${b.name || b.label || bid}`.trim();
+    pushChoice(bid, `${_('Balancer')}: ${tierName} [URLTEST]`, {
+      tierKind: 'balancer',
+      tierName: `${tierName} [URLTEST]`,
+    });
+  });
+
+  (uci.sections(UCI_PACKAGE, 'outbound_source') || []).forEach((src) => {
+    const sid = src && src['.name'];
+    if (!sid || src.enabled === '0') return;
+    const stypeLower = String(src.source_type || 'subscription').toLowerCase();
+    const pfx = src.node_prefix
+      ? ` [${src.node_prefix}]`
+      : ` [${stypeLower.toUpperCase()}]`;
+    const tierName = `${src.name || src.label || sid}`.trim();
+    pushChoice(sid, `${_('Source')}: ${tierName}${pfx}`, {
+      tierKind: 'source',
+      tierName: `${tierName}${pfx}`,
+    });
+  });
+
+  if (cachedPoolChoices && Array.isArray(cachedPoolChoices.servers)) {
+    cachedPoolChoices.servers.forEach((entry) => {
+      const pair = normalizeCachedPoolServerEntry(entry);
+      if (!pair) return;
+      const [srvName, tierName] = pair;
+      pushChoice(`srv:${srvName}`, `${_('Server')}: ${tierName}`, {
+        tierKind: 'server',
+        tierName,
+      });
+    });
+  }
+
+  pushChoice('direct', _('Direct Connection (Fallback)'), {
+    tierKind: 'direct',
+    tierName: _('Direct Connection (Fallback)'),
+  });
+
+  parsePriorityLevelsList(selectedValues).forEach((val) => {
+    if (seen.has(val)) return;
+    if (val === 'direct') {
+      pushChoice('direct', _('Direct Connection (Fallback)'), {
+        tierKind: 'direct',
+        tierName: _('Direct Connection (Fallback)'),
+      });
+    } else if (val.startsWith('srv:')) {
+      const rawName = val.slice(4);
+      pushChoice(val, `${_('Server')}: ${rawName}`, {
+        tierKind: 'server',
+        tierName: rawName,
+      });
+    } else {
+      const secType = uci.get(UCI_PACKAGE, val, '.type');
+      const name =
+        uci.get(UCI_PACKAGE, val, 'name') ||
+        uci.get(UCI_PACKAGE, val, 'label') ||
+        val;
+      if (secType === 'outbound_group') {
+        pushChoice(val, `${_('Group')}: ${name}`, {
+          tierKind: 'group',
+          tierName: name,
+        });
+      } else if (secType === 'balancer') {
+        pushChoice(val, `${_('Balancer')}: ${name} [URLTEST]`, {
+          tierKind: 'balancer',
+          tierName: `${name} [URLTEST]`,
+        });
+      } else if (secType === 'outbound_source') {
+        pushChoice(val, `${_('Source')}: ${name}`, {
+          tierKind: 'source',
+          tierName: name,
+        });
+      } else {
+        pushChoice(val, name, { tierKind: 'other', tierName: name });
+      }
+    }
+  });
+
+  return result;
+}
+
 function createBalancersContent(section) {
   let o = section.option(form.Flag, 'enabled', _('Enable'));
   o.default = '1';
@@ -681,8 +801,8 @@ function createBalancersContent(section) {
     'balancer_type',
     _('Balancer Type'),
     _tr(
-      'Балансировщик задаёт только политику выбора. Состав серверов и стран настраивается в Секции (через подписки или Группы серверов в разделе «Узлы и подписки»). Один URLTest-балансировщик можно переиспользовать в разных секциях; Priority переключает упорядоченные уровни групп.',
-      'A balancer defines only the selection policy. Server and country sets are configured in each Section (via subscriptions or Outbound Groups in Nodes & Subscriptions). One URLTest balancer can be reused across sections; Priority fails over across ordered Outbound Group tiers.',
+      'Балансировщик задаёт политику выбора узлов. Один URLTest-балансировщик можно переиспользовать в разных секциях; в Priority-балансировщике общие уровни переключения можно задать прямо здесь (они применяются ко всем секциям с этим балансировщиком, если в секции не включено переопределение).',
+      'A balancer defines the selection policy. One URLTest balancer can be reused across sections; in a Priority balancer you can configure shared failover tiers right here (inherited by all sections using this balancer unless overridden per section).',
     ),
   );
   o.modalonly = true;
@@ -858,6 +978,89 @@ function createBalancersContent(section) {
     main.attachSearchableMultiSelectToOption(o, { allowCustom: true });
   }
 
+  o = section.option(
+    form.DynamicList,
+    'outbound_group_levels',
+    _('Shared Priority Tiers (Groups / Sources / Servers)'),
+    _tr(
+      'Упорядоченный список Групп, Источников, отдельных серверов или «direct». Уровень 1 используется первым, при недоступности — переход к Уровню 2 и т.д. Эти уровни автоматически наследуются всеми секциями, использующими балансировщик (если в секции не включено собственное переопределение).',
+      'Ordered list of Outbound Groups, Sources, individual Servers, or "direct". Tier 1 is tried first, then Tier 2, etc. Inherited automatically by all sections using this balancer unless overridden in a specific section.',
+    ),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.placeholder = _('-- Add tier --');
+  o.depends('balancer_type', 'priority');
+  o.cfgvalue = function (sectionId) {
+    return parsePriorityLevelsList(
+      uci.get(UCI_PACKAGE, sectionId, 'outbound_group_levels'),
+    );
+  };
+  o.write = function (sectionId, value) {
+    const vals = parsePriorityLevelsList(value);
+    if (vals.length) {
+      uci.set(UCI_PACKAGE, sectionId, 'outbound_group_levels', vals);
+    } else {
+      uci.unset(UCI_PACKAGE, sectionId, 'outbound_group_levels');
+    }
+  };
+  o.remove = function (sectionId) {
+    uci.unset(UCI_PACKAGE, sectionId, 'outbound_group_levels');
+  };
+  o.renderWidget = function (section_id, _option_index, cfgvalue) {
+    const values = parsePriorityLevelsList(
+      cfgvalue != null ? cfgvalue : this.cfgvalue(section_id),
+    );
+    const choices = currentBalancerPriorityTierChoices(section_id, values);
+    const labels = {};
+    choices.forEach((choice) => {
+      labels[choice.value] = choice.label;
+    });
+    const widget = new ui.DynamicList(values, labels, {
+      id: this.cbid(section_id),
+      sort: this.keylist,
+      allowduplicates: this.allowduplicates,
+      optional: true,
+      datatype: this.datatype,
+      placeholder: this.placeholder,
+      disabled: this.readonly != null ? this.readonly : this.map.readonly,
+    });
+    const node = widget.render();
+    let msHandle = null;
+    const refreshChoices = () => {
+      if (!node.isConnected) return;
+      const curVals = parsePriorityLevelsList(widget.getValue());
+      const nextChoices = currentBalancerPriorityTierChoices(
+        section_id,
+        curVals,
+      );
+      const nextLabels = {};
+      nextChoices.forEach((choice) => {
+        nextLabels[choice.value] = choice.label;
+      });
+      widget.choices = nextLabels;
+      if (msHandle && typeof msHandle.refreshChoices === 'function') {
+        msHandle.refreshChoices(nextChoices);
+      }
+    };
+    if (typeof main.attachPriorityTiersEditor === 'function') {
+      msHandle = main.attachPriorityTiersEditor(widget, node, {
+        choices,
+        allowCustom: true,
+        placeholder: this.placeholder,
+        disabled: this.readonly != null ? this.readonly : this.map.readonly,
+        option: this,
+        sectionId: section_id,
+        onBeforeOpen: () => {
+          loadGlobalPoolChoices().then(refreshChoices);
+          refreshChoices();
+        },
+      });
+    }
+    loadGlobalPoolChoices().then(refreshChoices);
+    return node;
+  };
+
   o = section.option(form.Value, 'health_url', _('Health Check URL'));
   o.modalonly = true;
   o.default = 'https://www.gstatic.com/generate_204';
@@ -907,6 +1110,49 @@ function createBalancersContent(section) {
   o.depends('balancer_type', 'priority');
 
   o = section.option(
+    form.DynamicList,
+    'expected_status_by_url',
+    _('Expected HTTP Status Codes by URL'),
+    _(
+      'Optional per-URL HTTP status validation without following redirects. Format: https://sentry.io=200,302. Leave empty to accept any HTTP response (100-599).',
+    ),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.placeholder = 'https://sentry.io=200,302';
+  o.depends('balancer_type', 'urltest');
+  o.depends('balancer_type', 'priority');
+  o.validate = function (_section_id, value) {
+    const raw = String(value || '').trim();
+    if (!raw) return true;
+    const eqIdx = raw.lastIndexOf('=');
+    if (eqIdx <= 0) {
+      return _(
+        'Use format URL=code1,code2 (for example https://sentry.io=200,302)',
+      );
+    }
+    const urlPart = raw.slice(0, eqIdx).trim();
+    const codesPart = raw.slice(eqIdx + 1).trim();
+    if (!/^https?:\/\/\S+$/i.test(urlPart)) {
+      return _('URL must start with http:// or https://');
+    }
+    const codes = codesPart
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!codes.length) {
+      return _('Specify at least one HTTP status code (100-599)');
+    }
+    for (const c of codes) {
+      const n = Number(c);
+      if (!Number.isInteger(n) || n < 100 || n > 599) {
+        return _('HTTP status codes must be integers between 100 and 599');
+      }
+    }
+    return true;
+  };
+
+  o = section.option(
     form.Value,
     'check_interval',
     _('Check Interval'),
@@ -915,6 +1161,7 @@ function createBalancersContent(section) {
   o.modalonly = true;
   o.default = '3m';
   o.placeholder = '3m';
+  o.rmempty = false;
   o.depends('balancer_type', 'urltest');
 
   o = section.option(
@@ -957,21 +1204,41 @@ function createBalancersContent(section) {
     } else {
       uci.unset(UCI_PACKAGE, sectionId, 'urltest_active_check_interval');
     }
+    if (
+      String(uci.get(UCI_PACKAGE, sectionId, 'balancer_type') || '')
+        .trim()
+        .toLowerCase() !== 'priority'
+    ) {
+      uci.unset(UCI_PACKAGE, sectionId, 'active_check_interval');
+    }
   };
   o.remove = function (sectionId) {
     uci.unset(UCI_PACKAGE, sectionId, 'urltest_active_check_interval');
+    if (
+      String(uci.get(UCI_PACKAGE, sectionId, 'balancer_type') || '')
+        .trim()
+        .toLowerCase() !== 'priority'
+    ) {
+      uci.unset(UCI_PACKAGE, sectionId, 'active_check_interval');
+    }
   };
 
   o = section.option(
     form.Value,
     'tolerance',
     _('Latency Tolerance (ms)'),
-    _('Minimum latency difference in ms required to switch servers.'),
+    _(
+      'Minimum latency difference in ms required to switch servers. In strict Priority mode without switching to a faster node in the same tier, latency tolerance is not applied.',
+    ),
   );
   o.modalonly = true;
   o.default = '50';
   o.placeholder = '50';
   o.depends('balancer_type', 'urltest');
+  o.depends({
+    balancer_type: 'priority',
+    switch_to_faster_same_priority: '1',
+  });
 
   o = section.option(form.Value, 'idle_timeout', _('Idle Timeout'));
   o.modalonly = true;
@@ -1044,6 +1311,68 @@ function createBalancersContent(section) {
 
   o = section.option(
     form.Flag,
+    'passive_check',
+    _tr('Пассивная детекция сбоев', 'Passive Failure Detection'),
+    _tr(
+      'Позволяет отслеживать неудачные подключения между активными проверками и понижать приоритет проблемных серверов.',
+      'Allow passive connection failure tracking to demote unhealthy servers between active health checks.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.option(
+    form.ListValue,
+    'early_abort',
+    _tr(
+      'Раннее переключение при серии сбоев',
+      'Early Abort on Consecutive Failures',
+    ),
+    _tr(
+      'Автоматически переключает с активного узла после серии быстрых ошибок подключения. Режим «Авто» следует за настройкой пассивной детекции.',
+      'Automatically switches away from the active node after consecutive early connection failures. Auto follows Passive Failure Detection.',
+    ),
+  );
+  o.modalonly = true;
+  o.value('', _tr('Авто', 'Auto'));
+  o.value('1', _tr('Включено', 'Enabled'));
+  o.value('0', _tr('Выключено', 'Disabled'));
+  o.default = '';
+  o.rmempty = true;
+
+  o = section.option(
+    form.Value,
+    'early_abort_threshold',
+    _tr(
+      'Порог ошибок для раннего переключения',
+      'Early Abort Failure Threshold',
+    ),
+    _tr(
+      'Число подряд идущих сбоев до переключения активного узла (пусто — значение ядра по умолчанию).',
+      'Consecutive failures before early abort switches the active node (leave empty for engine default).',
+    ),
+  );
+  o.modalonly = true;
+  o.datatype = 'uinteger';
+  o.placeholder = '2';
+  o.rmempty = true;
+
+  o = section.option(
+    form.Value,
+    'early_abort_quarantine',
+    _tr('Длительность карантина узла', 'Early Abort Quarantine Duration'),
+    _tr(
+      'Пауза перед повторной попыткой для узла, снятого по серии сбоев (например, 30s или 1m30s; пусто — по умолчанию).',
+      'Cooldown before retrying an early-aborted node (duration like 30s or 1m30s; leave empty for default).',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = '30s';
+  o.rmempty = true;
+
+  o = section.option(
+    form.Flag,
     'interrupt_exist_connections',
     _('Interrupt Existing Connections on Switch'),
     _(
@@ -1089,4 +1418,5 @@ function createBalancersContent(section) {
 export default baseclass.extend({
   configureBalancersSection,
   createBalancersContent,
+  normalizeCachedPoolServerEntry,
 });

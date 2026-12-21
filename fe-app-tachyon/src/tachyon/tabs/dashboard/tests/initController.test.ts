@@ -80,6 +80,51 @@ describe('dashboard initController', () => {
     );
   });
 
+  it('formats active traffic interception mode label for TUN, SOCKS and TProxy', async () => {
+    const { formatDashboardTrafficModeLabel } = await import(
+      '../initController'
+    );
+
+    expect(
+      formatDashboardTrafficModeLabel({
+        inbound_mode: 'tun',
+        tun_stack: 'mixed',
+        fakeip_enabled: 1,
+      }),
+    ).toBe('TUN (mixed) + Fake-IP');
+
+    expect(
+      formatDashboardTrafficModeLabel({
+        proxy_mode: 'tun',
+        tun_stack: 'system',
+        fakeip_enabled: 0,
+      }),
+    ).toBe('TUN (system)');
+
+    expect(
+      formatDashboardTrafficModeLabel({
+        inbound_mode: 'socks',
+        fakeip_enabled: 0,
+      }),
+    ).toBe('SOCKS/HTTP');
+
+    expect(
+      formatDashboardTrafficModeLabel({
+        inbound_mode: 'ebpf',
+        fakeip_enabled: 1,
+      }),
+    ).toBe('eBPF TC + Fake-IP');
+
+    expect(
+      formatDashboardTrafficModeLabel({
+        proxy_mode: 'ebpf',
+        fakeip_enabled: 0,
+      }),
+    ).toBe('eBPF TC');
+
+    expect(formatDashboardTrafficModeLabel(undefined)).toBe('TProxy + Fake-IP');
+  });
+
   it('formats service row values correctly', async () => {
     const { formatServiceRowValue } = await import('../initController');
 
@@ -1798,6 +1843,345 @@ describe('dashboard initController', () => {
       const thirdCall = (globalThis as any).ui.addNotification.mock.calls[2];
       expect(thirdCall[2]).toBe('error');
       expect(thirdCall[1].textContent).toBe('Invalid subscription URL');
+    });
+
+    describe('modal live check scheduling (active-only vs full-pool)', () => {
+      let savedWindow: any;
+      let activeModalBodies: any[];
+
+      beforeEach(() => {
+        savedWindow = (globalThis as any).window;
+        activeModalBodies = [];
+        (globalThis as any).window = globalThis;
+        (globalThis.document as any).removeEventListener = vi.fn();
+        bodyEl.classList.add('modal-overlay-active');
+        (globalThis as any).fs = undefined;
+        (globalThis as any).ui = {
+          showModal: vi.fn((_title: string, body: any) => {
+            body.isConnected = true;
+            activeModalBodies.push(body);
+          }),
+          hideModal: vi.fn(),
+          addNotification: vi.fn(),
+        };
+      });
+
+      afterEach(() => {
+        for (const b of activeModalBodies) {
+          b.isConnected = false;
+        }
+        vi.clearAllTimers();
+        (globalThis as any).window = savedWindow;
+      });
+
+      it('resolves active-only schedule only when activeCheckInterval is distinct and active target exists', async () => {
+        const { resolveModalLiveCheckSchedule } = await import(
+          '../initController'
+        );
+
+        expect(
+          resolveModalLiveCheckSchedule({
+            activeCheckInterval: '3m',
+            fullInterval: '10m',
+            hasActiveTarget: true,
+          }),
+        ).toEqual({
+          mode: 'active-only',
+          timerIntervalRaw: '3m',
+          timerIntervalSec: 180,
+          fullIntervalRaw: '10m',
+          fullIntervalSec: 600,
+        });
+
+        expect(
+          resolveModalLiveCheckSchedule({
+            activeCheckInterval: '3m',
+            fullInterval: '180s',
+            hasActiveTarget: true,
+          }),
+        ).toMatchObject({
+          mode: 'full-pool',
+          timerIntervalSec: 180,
+        });
+
+        expect(
+          resolveModalLiveCheckSchedule({
+            activeCheckInterval: undefined,
+            fullInterval: '10m',
+            hasActiveTarget: true,
+          }),
+        ).toMatchObject({
+          mode: 'full-pool',
+          timerIntervalRaw: '10m',
+          timerIntervalSec: 600,
+        });
+
+        expect(
+          resolveModalLiveCheckSchedule({
+            activeCheckInterval: '3m',
+            fullInterval: '10m',
+            hasActiveTarget: false,
+          }),
+        ).toMatchObject({
+          mode: 'full-pool',
+          timerIntervalRaw: '3m',
+          timerIntervalSec: 180,
+        });
+      });
+
+      it('URLTest modal probes only active server on activeCheckInterval and full pool on interval', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+        const { handleShowUrlTestInfo, customProxyLatencies } = await import(
+          '../initController'
+        );
+        const { TachyonShellMethods } = await import('../../../methods');
+        customProxyLatencies.clear();
+
+        const proxySpy = vi
+          .spyOn(TachyonShellMethods, 'getClashApiProxyLatency')
+          .mockResolvedValue({
+            success: true,
+            data: { delay: 55 },
+          } as any);
+        const groupSpy = vi
+          .spyOn(TachyonShellMethods, 'getClashApiGroupLatency')
+          .mockResolvedValue({
+            success: true,
+            data: { 'node-1': 50, 'node-2': 80, 'node-3': 120 },
+          } as any);
+
+        const outbound: any = {
+          code: 'bal-main-urltest',
+          displayName: 'Auto',
+          type: 'URLTest',
+          latency: 40,
+          urlTestInfo: {
+            code: 'bal-main-urltest',
+            displayName: 'Auto',
+            selectedCode: 'node-1',
+            url: 'https://www.gstatic.com/generate_204',
+            activeCheckInterval: '3m',
+            interval: '10m',
+            updatedAt: Math.floor(Date.now() / 1000),
+            outbounds: [
+              {
+                code: 'node-1',
+                displayName: 'Node 1',
+                latency: 40,
+                selected: true,
+              },
+              {
+                code: 'node-2',
+                displayName: 'Node 2',
+                latency: 75,
+                selected: false,
+              },
+              {
+                code: 'node-3',
+                displayName: 'Node 3',
+                latency: 110,
+                selected: false,
+              },
+            ],
+          },
+        };
+        const section: any = {
+          code: 'sel-main',
+          sectionName: 'main',
+          displayName: 'Main',
+          outbounds: [],
+        };
+
+        handleShowUrlTestInfo(section, outbound);
+
+        const modalBody = activeModalBodies[0];
+        expect(modalBody).toBeTruthy();
+        const liveCheckText =
+          modalBody.querySelector(
+            '.tachyon_dashboard-page__urltest-details__live-check',
+          )?.textContent || '';
+        expect(liveCheckText).toContain('Every 3m');
+        expect(liveCheckText).toContain('active node');
+        expect(liveCheckText).toContain('full pool every 10m');
+
+        // 3m tick: ONLY active node-1 is probed via per-proxy endpoint
+        await vi.advanceTimersByTimeAsync(180 * 1000);
+        expect(groupSpy).not.toHaveBeenCalled();
+        expect(proxySpy).toHaveBeenCalledTimes(1);
+        expect(proxySpy).toHaveBeenCalledWith(
+          'node-1',
+          '2500',
+          'https://www.gstatic.com/generate_204',
+        );
+        expect(outbound.urlTestInfo.outbounds[0].latency).toBe(55);
+
+        // 6m and 9m ticks: still ONLY node-1
+        await vi.advanceTimersByTimeAsync(180 * 1000);
+        await vi.advanceTimersByTimeAsync(180 * 1000);
+        expect(groupSpy).not.toHaveBeenCalled();
+        expect(proxySpy).toHaveBeenCalledTimes(3);
+
+        // 12m tick (>= 10m full interval): full-pool refresh via group endpoint
+        await vi.advanceTimersByTimeAsync(180 * 1000);
+        expect(groupSpy).toHaveBeenCalledTimes(1);
+        expect(proxySpy).toHaveBeenCalledTimes(3);
+      });
+
+      it('URLTest modal falls back to full-pool probe immediately when active server probe fails', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+        const { handleShowUrlTestInfo, customProxyLatencies } = await import(
+          '../initController'
+        );
+        const { TachyonShellMethods } = await import('../../../methods');
+        customProxyLatencies.clear();
+
+        const proxySpy = vi
+          .spyOn(TachyonShellMethods, 'getClashApiProxyLatency')
+          .mockResolvedValue({
+            success: false,
+            error: 'timeout',
+          } as any);
+        const groupSpy = vi
+          .spyOn(TachyonShellMethods, 'getClashApiGroupLatency')
+          .mockResolvedValue({
+            success: true,
+            data: { 'node-1': -1, 'node-2': 65 },
+          } as any);
+
+        const outbound: any = {
+          code: 'bal-main-urltest',
+          displayName: 'Auto',
+          type: 'URLTest',
+          latency: 40,
+          urlTestInfo: {
+            code: 'bal-main-urltest',
+            displayName: 'Auto',
+            selectedCode: 'node-1',
+            url: 'https://www.gstatic.com/generate_204',
+            activeCheckInterval: '3m',
+            interval: '10m',
+            updatedAt: Math.floor(Date.now() / 1000),
+            outbounds: [
+              {
+                code: 'node-1',
+                displayName: 'Node 1',
+                latency: 40,
+                selected: true,
+              },
+              {
+                code: 'node-2',
+                displayName: 'Node 2',
+                latency: 75,
+                selected: false,
+              },
+            ],
+          },
+        };
+        const section: any = {
+          code: 'sel-main',
+          sectionName: 'main',
+          displayName: 'Main',
+          outbounds: [],
+        };
+
+        handleShowUrlTestInfo(section, outbound);
+
+        await vi.advanceTimersByTimeAsync(180 * 1000);
+        expect(proxySpy).toHaveBeenNthCalledWith(
+          1,
+          'node-1',
+          '2500',
+          'https://www.gstatic.com/generate_204',
+        );
+        // Active probe returned dead -> immediate full-pool refresh
+        expect(groupSpy).toHaveBeenCalledTimes(1);
+        expect(outbound.urlTestInfo.outbounds[1].latency).toBe(65);
+      });
+
+      it('Priority modal probes only active node on activeCheckInterval', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+        const { handleShowPriorityInfo, customProxyLatencies } = await import(
+          '../initController'
+        );
+        const { TachyonShellMethods } = await import('../../../methods');
+        customProxyLatencies.clear();
+
+        const proxySpy = vi
+          .spyOn(TachyonShellMethods, 'getClashApiProxyLatency')
+          .mockResolvedValue({
+            success: true,
+            data: { delay: 33 },
+          } as any);
+        const groupSpy = vi.spyOn(
+          TachyonShellMethods,
+          'getClashApiGroupLatency',
+        );
+
+        const outbound: any = {
+          code: 'bal-main-prio',
+          displayName: 'Priority',
+          type: 'Selector',
+          latency: 30,
+          priorityInfo: {
+            code: 'bal-main-prio',
+            displayName: 'Priority',
+            selectedCode: 'node-1',
+            healthUrl: 'https://www.gstatic.com/generate_204',
+            activeCheckInterval: '3m',
+            updatedAt: Math.floor(Date.now() / 1000),
+            outbounds: [
+              {
+                code: 'node-1',
+                displayName: 'Node 1',
+                latency: 30,
+                selected: true,
+                levelIndex: 0,
+                levelName: 'L1',
+              },
+              {
+                code: 'node-2',
+                displayName: 'Node 2',
+                latency: 70,
+                selected: false,
+                levelIndex: 1,
+                levelName: 'L2',
+              },
+            ],
+          },
+        };
+        const section: any = {
+          code: 'sel-main',
+          sectionName: 'main',
+          displayName: 'Main',
+          outbounds: [],
+        };
+
+        handleShowPriorityInfo(section, outbound);
+
+        const modalBody = activeModalBodies[0];
+        const liveCheckText =
+          modalBody.querySelector(
+            '.tachyon_dashboard-page__urltest-details__live-check',
+          )?.textContent || '';
+        expect(liveCheckText).toContain('Every 3m');
+        expect(liveCheckText).toContain('active node');
+
+        await vi.advanceTimersByTimeAsync(180 * 1000);
+        expect(groupSpy).not.toHaveBeenCalled();
+        expect(proxySpy).toHaveBeenCalledTimes(1);
+        expect(proxySpy).toHaveBeenCalledWith(
+          'node-1',
+          '2500',
+          'https://www.gstatic.com/generate_204',
+        );
+        expect(outbound.priorityInfo.outbounds[0].latency).toBe(33);
+      });
     });
   });
 

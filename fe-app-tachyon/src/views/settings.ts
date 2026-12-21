@@ -74,12 +74,56 @@ function fetchIpv6RuntimeInfo() {
   return ipv6RuntimeInfoPromise;
 }
 
+function isSectionOptionMounted(section, section_id, key) {
+  if (!section) return false;
+  const opt =
+    typeof section.getOption === 'function'
+      ? section.getOption(key)
+      : Array.isArray(section.children)
+        ? section.children.find((c) => c && c.option === key)
+        : null;
+  if (!opt) return false;
+  if (typeof opt.getUIElement === 'function') {
+    try {
+      const uiEl = opt.getUIElement(section_id);
+      if (!uiEl) return false;
+      const node = uiEl.node || uiEl;
+      if (node && typeof node === 'object' && 'isConnected' in node) {
+        return Boolean(node.isConnected);
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+  if (typeof opt.cbid === 'function' && typeof document !== 'undefined') {
+    const id = opt.cbid(section_id);
+    const el = id ? document.getElementById(id) : null;
+    return Boolean(el && el.isConnected);
+  }
+  return false;
+}
+
 function readSectionSetting(section, section_id, key, fallback) {
-  if (section && typeof section.formvalue === 'function') {
+  if (
+    section &&
+    typeof section.formvalue === 'function' &&
+    isSectionOptionMounted(section, section_id, key)
+  ) {
     const formVal = section.formvalue(section_id, key);
     if (formVal !== undefined && formVal !== null && formVal !== '') {
       return String(formVal);
     }
+  }
+  const mapVal =
+    section &&
+    section.map &&
+    section.map.data &&
+    typeof section.map.data.get === 'function'
+      ? section.map.data.get(UCI_PACKAGE, section_id, key)
+      : undefined;
+  if (mapVal !== undefined && mapVal !== null && mapVal !== '') {
+    return String(mapVal);
   }
   const uciVal = uci.get(UCI_PACKAGE, section_id, key);
   if (uciVal !== undefined && uciVal !== null && uciVal !== '') {
@@ -129,15 +173,29 @@ function renderIpv6SummaryBannerContent(box, section, section_id) {
   const ipv6Mode = normalizeIpv6ModeUi(
     readSectionSetting(section, section_id, 'ipv6_mode', 'auto'),
   );
-  const leakGuard =
-    readSectionSetting(section, section_id, 'ipv6_leak_guard', '1') !== '0';
-  const fakeipEnabled =
-    readSectionSetting(section, section_id, 'fakeip_enabled', '1') !== '0';
+  const leakGuardRaw = readSectionSetting(
+    section,
+    section_id,
+    'ipv6_leak_guard',
+    '1',
+  )
+    .trim()
+    .toLowerCase();
+  const leakGuard = leakGuardRaw !== '0' && leakGuardRaw !== 'false';
+  const fakeipRaw = readSectionSetting(
+    section,
+    section_id,
+    'fakeip_enabled',
+    '1',
+  )
+    .trim()
+    .toLowerCase();
+  const fakeipEnabled = fakeipRaw !== '0' && fakeipRaw !== 'false';
   const fakeip6Range = readSectionSetting(
     section,
     section_id,
     'fakeip_inet6_range',
-    'fc00::/18',
+    '2001:2::/48',
   );
   const dnsStrategy = readSectionSetting(
     section,
@@ -481,7 +539,6 @@ function isDownloadSectionAction(action, capabilities) {
     case 'snell':
     case 'mieru':
     case 'naive':
-    case 'sudoku':
     case 'masque':
     case 'tewfai':
     case 'csqtt':
@@ -1311,6 +1368,45 @@ function createSnapshotsWidget() {
     return execSnapshotJson(args).then(function () {});
   }
 
+  function isTemplatePayloadText(rawText: string): boolean {
+    const trimmed = (rawText || '').trim();
+    if (!trimmed.startsWith('{')) return false;
+    try {
+      const obj = JSON.parse(trimmed);
+      const prof = obj && obj.profile ? obj.profile : obj;
+      return Boolean(
+        prof && (prof.template === true || prof.scope === 'template'),
+      );
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function notifySectionsNeedingProxy(res: any) {
+    const sections =
+      res && Array.isArray(res.sections_needing_proxy)
+        ? res.sections_needing_proxy.filter(
+            (s: any) => typeof s === 'string' && s.trim() !== '',
+          )
+        : [];
+    if (sections.length === 0) return;
+    ui.addNotification(
+      null,
+      E('div', {}, [
+        E(
+          'p',
+          { style: 'font-weight:600;margin-bottom:4px;' },
+          _tr(
+            'Для следующих proxy-секций нужно выбрать узел или добавить подписку:',
+            'Select a node or add a subscription for the following proxy sections:',
+          ),
+        ),
+        E('p', { style: 'margin:0;' }, sections.join(', ')),
+      ]),
+      'warning',
+    );
+  }
+
   function showDiffModal(snap) {
     execSnapshotJson(['snapshot_diff', snap.file])
       .then(function (data) {
@@ -1830,6 +1926,14 @@ function createSnapshotsWidget() {
 
   btnImport.addEventListener('click', function () {
     let loadedFileText = '';
+    let preserveTouched = false;
+    const preserveCheckbox = E('input', {
+      type: 'checkbox',
+      style: 'margin:0;',
+    }) as HTMLInputElement;
+    preserveCheckbox.addEventListener('change', function () {
+      preserveTouched = true;
+    });
     const textarea = E('textarea', {
       class: 'cbi-input-textarea',
       style:
@@ -1838,6 +1942,9 @@ function createSnapshotsWidget() {
     });
     textarea.addEventListener('input', function () {
       loadedFileText = '';
+      if (!preserveTouched && isTemplatePayloadText(textarea.value)) {
+        preserveCheckbox.checked = true;
+      }
     });
     const fileInput = E('input', {
       type: 'file',
@@ -1851,6 +1958,9 @@ function createSnapshotsWidget() {
       reader.onload = function (ev) {
         const text = String((ev && ev.target && ev.target.result) || '');
         loadedFileText = text;
+        if (!preserveTouched && isTemplatePayloadText(text)) {
+          preserveCheckbox.checked = true;
+        }
         textarea.value =
           text.length > 65536
             ? text.slice(0, 4096) +
@@ -1870,7 +1980,11 @@ function createSnapshotsWidget() {
       return btoa(binary);
     }
 
-    function uploadImportChunks(rawText: string, tmpImportPath: string) {
+    function uploadImportChunks(
+      rawText: string,
+      tmpImportPath: string,
+      preservePrefix: string,
+    ) {
       const bytes =
         typeof TextEncoder !== 'undefined'
           ? new TextEncoder().encode(rawText)
@@ -1896,7 +2010,10 @@ function createSnapshotsWidget() {
           return chain;
         })
         .then(function () {
-          return execSnapshot(['snapshot_import', tmpImportPath]);
+          return execSnapshotJson([
+            'snapshot_import',
+            preservePrefix + tmpImportPath,
+          ]);
         });
     }
 
@@ -1912,6 +2029,24 @@ function createSnapshotsWidget() {
         ),
         fileInput,
         textarea,
+        E(
+          'label',
+          {
+            style:
+              'display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin:8px 0;',
+          },
+          [
+            preserveCheckbox,
+            E(
+              'span',
+              {},
+              _tr(
+                'Сохранить текущие подписки и узлы',
+                'Preserve current subscriptions and nodes',
+              ),
+            ),
+          ],
+        ),
         E('div', { class: 'button-row' }, [
           E(
             'button',
@@ -1932,6 +2067,9 @@ function createSnapshotsWidget() {
               click: function () {
                 const raw = (loadedFileText || textarea.value || '').trim();
                 if (!raw) return;
+                const preservePrefix = preserveCheckbox.checked
+                  ? 'preserve:'
+                  : 'no-preserve:';
                 ui.hideModal();
                 const tmpImportPath = '/tmp/tachyon-snapshot-import.json';
                 const buildSlimPayload = function (text: string) {
@@ -1953,7 +2091,7 @@ function createSnapshotsWidget() {
                   } catch (_e) {}
                   return text;
                 };
-                uploadImportChunks(raw, tmpImportPath)
+                uploadImportChunks(raw, tmpImportPath, preservePrefix)
                   .catch(function () {
                     return fs
                       .write(tmpImportPath, raw)
@@ -1965,14 +2103,21 @@ function createSnapshotsWidget() {
                         throw new Error('write_failed');
                       })
                       .then(function () {
-                        return execSnapshot(['snapshot_import', tmpImportPath]);
+                        return execSnapshotJson([
+                          'snapshot_import',
+                          preservePrefix + tmpImportPath,
+                        ]);
                       });
                   })
                   .catch(function () {
                     const slim = buildSlimPayload(raw);
-                    return execSnapshot(['snapshot_import', slim]);
+                    return execSnapshotJson([
+                      'snapshot_import',
+                      preservePrefix + slim,
+                    ]);
                   })
-                  .then(function () {
+                  .then(function (res: any) {
+                    notifySectionsNeedingProxy(res);
                     loadSnapshots();
                   })
                   .catch(function () {
@@ -2060,7 +2205,7 @@ function createSnapshotsWidget() {
   }
 
   btnCopyCode.addEventListener('click', function () {
-    let currentScope: 'routes' | 'full' = 'routes';
+    let currentScope: 'routes' | 'full' | 'template' = 'routes';
     let currentCode = '';
 
     const radioRoutes = E('input', {
@@ -2074,6 +2219,12 @@ function createSnapshotsWidget() {
       type: 'radio',
       name: 'tachyon-transfer-scope',
       value: 'full',
+    }) as HTMLInputElement;
+
+    const radioTemplate = E('input', {
+      type: 'radio',
+      name: 'tachyon-transfer-scope',
+      value: 'template',
     }) as HTMLInputElement;
 
     const summaryEl = E(
@@ -2093,7 +2244,7 @@ function createSnapshotsWidget() {
       placeholder: 'tachyon://cfg1/...',
     }) as HTMLTextAreaElement;
 
-    function loadCodeForScope(scope: 'routes' | 'full') {
+    function loadCodeForScope(scope: 'routes' | 'full' | 'template') {
       currentScope = scope;
       currentCode = '';
       codeArea.value = '';
@@ -2152,6 +2303,11 @@ function createSnapshotsWidget() {
         loadCodeForScope('full');
       }
     });
+    radioTemplate.addEventListener('change', function () {
+      if (radioTemplate.checked && currentScope !== 'template') {
+        loadCodeForScope('template');
+      }
+    });
 
     ui.showModal(
       _('Copy Transfer Code'),
@@ -2202,6 +2358,24 @@ function createSnapshotsWidget() {
                 ),
               ],
             ),
+            E(
+              'label',
+              {
+                style:
+                  'display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;',
+              },
+              [
+                radioTemplate,
+                E(
+                  'span',
+                  {},
+                  _tr(
+                    'Шаблон без подписок и ключей',
+                    'Template without subscriptions and keys',
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
         summaryEl,
@@ -2245,7 +2419,9 @@ function createSnapshotsWidget() {
                 a.download =
                   currentScope === 'routes'
                     ? 'tachyon-routes.json'
-                    : 'tachyon-config.json';
+                    : currentScope === 'template'
+                      ? 'tachyon-template.json'
+                      : 'tachyon-config.json';
                 document.body.appendChild(a);
                 a.click();
                 setTimeout(function () {
@@ -2307,6 +2483,15 @@ function createSnapshotsWidget() {
     let inspectedSource = '';
     let inspectPromise: Promise<string> | null = null;
     let inspectTimer: any = null;
+    let pastePreserveTouched = false;
+
+    const pastePreserveCheckbox = E('input', {
+      type: 'checkbox',
+      style: 'margin:0;',
+    }) as HTMLInputElement;
+    pastePreserveCheckbox.addEventListener('change', function () {
+      pastePreserveTouched = true;
+    });
 
     function normalizeTransferInput(rawText: string): string {
       const trimmed = (rawText || '').trim();
@@ -2395,8 +2580,18 @@ function createSnapshotsWidget() {
           ]);
         })
         .then(function (info: any) {
-          const scopeLabel =
-            info && info.scope === 'full'
+          const isTmpl = Boolean(
+            info && (info.template === true || info.scope === 'template'),
+          );
+          if (isTmpl && !pastePreserveTouched) {
+            pastePreserveCheckbox.checked = true;
+          }
+          const scopeLabel = isTmpl
+            ? _tr(
+                'Шаблон без подписок и ключей',
+                'Template without subscriptions and keys',
+              )
+            : info && info.scope === 'full'
               ? _('Full configuration')
               : _('Routes only');
           const summaryStr = formatTransferCountsSummary(
@@ -2504,6 +2699,24 @@ function createSnapshotsWidget() {
               },
               [radioMerge, E('span', {}, _('Merge (add to existing routes)'))],
             ),
+            E(
+              'label',
+              {
+                style:
+                  'display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;',
+              },
+              [
+                pastePreserveCheckbox,
+                E(
+                  'span',
+                  {},
+                  _tr(
+                    'Сохранить текущие подписки и узлы',
+                    'Preserve current subscriptions and nodes',
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
         E('div', { class: 'button-row' }, [
@@ -2547,12 +2760,20 @@ function createSnapshotsWidget() {
                   : inspectPromise || uploadCodeBufferIfNeeded(raw);
                 targetPromise
                   .then(function (argTarget) {
+                    const preserveFlag = pastePreserveCheckbox.checked
+                      ? 'preserve:'
+                      : 'no-preserve:';
                     return execSnapshotJson([
                       'snapshot_import',
-                      'code-apply:' + applyMode + ':' + argTarget,
+                      'code-apply:' +
+                        applyMode +
+                        ':' +
+                        preserveFlag +
+                        argTarget,
                     ]);
                   })
-                  .then(function () {
+                  .then(function (res: any) {
+                    notifySectionsNeedingProxy(res);
                     ui.addNotification(
                       null,
                       E(
@@ -2642,7 +2863,6 @@ function getEligibleSmartDetectSections() {
     'anytls',
     'snell',
     'mieru',
-    'sudoku',
     'masque',
     'tewfai',
     'csqtt',
@@ -2875,7 +3095,7 @@ function createMenuTabsOrderWidget(option, section_id) {
       id: 'dashboard',
       groupKey: 'overview',
       group: _tr('Обзор', 'Overview'),
-      label: _tr('Обзор (Дашборд)', 'Overview (Dashboard)'),
+      label: _tr('Дашборд', 'Dashboard'),
       desc: _tr(
         'Главный экран, сводка трафика и статус служб роутера',
         'Main overview, traffic summary and router service status',
@@ -3043,7 +3263,7 @@ function createMenuTabsOrderWidget(option, section_id) {
       id: 'settings_advanced',
       groupKey: 'settings',
       group: _tr('Настройки', 'Settings'),
-      label: _tr('Система и бэкап', 'System & Backup'),
+      label: _tr('Расширенные настройки', 'Advanced Settings'),
       desc: _tr(
         'Параметры ядра, резервное копирование конфигурации и логирование',
         'Core settings, configuration backup and logging',
@@ -3067,7 +3287,7 @@ function createMenuTabsOrderWidget(option, section_id) {
       id: 'telegram',
       groupKey: 'settings',
       group: _tr('Настройки', 'Settings'),
-      label: _tr('Телеграм-бот', 'Telegram Bot'),
+      label: _tr('Telegram-бот', 'Telegram Bot'),
       desc: _tr(
         'Удаленное управление через Telegram',
         'Remote management Telegram daemon',
@@ -3079,7 +3299,7 @@ function createMenuTabsOrderWidget(option, section_id) {
       id: 'settings_ai',
       groupKey: 'settings',
       group: _tr('Настройки', 'Settings'),
-      label: _tr('ИИ и самоисцеление', 'AI & Self-Healing'),
+      label: _tr('ИИ и Watchdog', 'AI & Watchdog'),
       desc: _tr(
         'Автоматический сторож (Watchdog), восстановление и ИИ-агент',
         'Automated Watchdog recovery and AI diagnostics agent',
@@ -3103,7 +3323,7 @@ function createMenuTabsOrderWidget(option, section_id) {
       id: 'settings',
       groupKey: 'settings',
       group: _tr('Настройки', 'Settings'),
-      label: _tr('Интерфейс и меню', 'Menu & Navigation'),
+      label: _tr('Дашборд и интерфейс', 'Dashboard & Interface'),
       desc: _tr(
         'Управление боковым меню, вкладками и видом дашборда',
         'Sidebar navigation, tabs order and dashboard layout',
@@ -3506,8 +3726,6 @@ function createMenuTabsOrderWidget(option, section_id) {
 function createInterfaceQuickControlsWidget(section_id) {
   const wrap = E('div', {
     class: 'tachyon-ui-quick-controls',
-    style:
-      'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:10px;width:100%;',
   });
 
   function renderPanel() {
@@ -3769,8 +3987,8 @@ function createComponentsVisibilityWidget(option, section_id) {
       id: 'tachyon',
       label: 'Tachyon',
       desc: _tr(
-        'Основной сервис оркестрации и веб-интерфейс LuCI',
-        'Core orchestration service and LuCI application',
+        'Основной сервис оркестрации и веб-интерфейс',
+        'Core orchestration service and web interface',
       ),
       defaultVisible: true,
       fixed: true,
@@ -3931,17 +4149,338 @@ function preserveHiddenTabOptions(section) {
   }
 }
 
+function createKeeneticPoliciesOption(section, capabilities, proxy, dns) {
+  const option = section.taboption(
+    'network',
+    form.Value,
+    'keenetic_policy_mode',
+    _tr('Политики доступа Keenetic', 'Keenetic connection policies'),
+    _tr(
+      'Назначайте устройства политикам в Keenetic. Выбор действует для новых соединений и DNS на выбранных интерфейсах. Глобальные исключения сохраняют приоритет.',
+      'Assign devices in Keenetic. Selection applies to new connections and DNS on the chosen interfaces. Global exclusions still take priority.',
+    ),
+  );
+  option.retain = true;
+  // The main map compares the single mode value. The selection can change
+  // while the mode remains "selected", so compare both values in save().
+  option.forcewrite = true;
+  const load = option.load;
+  option.load = async function (id) {
+    await capabilities?.loadPlatform?.();
+    return load?.call(this, id);
+  };
+  option.checkDepends = () => Boolean(capabilities?.keeneticPolicies);
+  let editor;
+  const controls = {};
+  const policyHint = _tr(
+    'Для выбранных политик укажите TProxy и режим DNS redirect.',
+    'Selected policies require TProxy and DNS redirect.',
+  );
+  const kernelHint = _tr(
+    'Ядро роутера не поддерживает eBPF TC.',
+    'The router kernel does not support eBPF TC.',
+  );
+  function restriction(key, value, selected) {
+    if (
+      key === 'proxy_mode' &&
+      value === 'ebpf' &&
+      capabilities.keeneticEbpfSupported === false
+    )
+      return kernelHint;
+    if (selected && value !== (key === 'proxy_mode' ? 'tproxy' : 'redirect'))
+      return policyHint;
+    return '';
+  }
+  // LuCI may render the three widgets in any order, before mounting the map.
+  // Keep the user's current values visible and never change them implicitly.
+  function updateModes(selected) {
+    for (const [key, control] of Object.entries(controls)) {
+      for (const choice of control.options) {
+        const reason = restriction(key, choice.value, selected);
+        choice.disabled = Boolean(reason);
+        choice.title = reason;
+      }
+    }
+  }
+  for (const field of [proxy, dns]) {
+    if (!field) continue;
+    const render = field.renderWidget;
+    field.renderWidget = function (id, ...args) {
+      const node = render.call(this, id, ...args);
+      if (!option.checkDepends()) return node;
+      const select = node.querySelector('select');
+      if (!select) return node;
+      controls[field.option] = select;
+      if (field === proxy) {
+        this.description = _tr(
+          'На Keenetic режим TProxy использует iptables. Для выбора отдельных политик нужен TProxy.',
+          'Keenetic uses iptables for TProxy. Selecting individual policies requires TProxy.',
+        );
+        const tproxy = [...select.options].find(
+          (item) => item.value === 'tproxy',
+        );
+        if (tproxy) tproxy.textContent = 'TProxy + iptables';
+        if (capabilities.keeneticEbpfSupported === false)
+          node.appendChild(
+            E('div', { class: 'cbi-value-description' }, kernelHint),
+          );
+      }
+      updateModes(
+        (editor?.mode.value ??
+          uci.get(UCI_PACKAGE, id, 'keenetic_policy_mode')) === 'selected',
+      );
+      return node;
+    };
+  }
+  option.renderWidget = function (id) {
+    if (!option.checkDepends()) return E('span');
+    const storedIds = () => {
+      const raw = uci.get(UCI_PACKAGE, id, 'keenetic_policy_ids');
+      return Array.isArray(raw) ? raw : raw ? [raw] : [];
+    };
+    const chosen = new Set(storedIds());
+    const storedMode = () =>
+      uci.get(UCI_PACKAGE, id, 'keenetic_policy_mode') || 'all';
+    const mode = E(
+      'select',
+      { class: 'cbi-input-select', 'aria-label': option.title },
+      [
+        E('option', { value: 'all' }, _tr('Все политики', 'All policies')),
+        E(
+          'option',
+          { value: 'selected' },
+          _tr('Только выбранные', 'Selected policies only'),
+        ),
+      ],
+    );
+    mode.value = storedMode() === 'selected' ? 'selected' : 'all';
+    const refresh = E(
+      'button',
+      { type: 'button', class: 'cbi-button cbi-button-neutral' },
+      _tr('Обновить', 'Refresh'),
+    );
+    const status = E('div', {
+      role: 'status',
+      style: 'overflow-wrap:anywhere',
+    });
+    const choices = E('div', { style: 'display:grid;gap:.45rem' });
+    const panel = E('div', { style: 'margin-top:.65rem;min-width:0' }, [
+      refresh,
+      status,
+      choices,
+    ]);
+    const busy = _tr(
+      'Получаем политики Keenetic…',
+      'Reading Keenetic policies…',
+    );
+    const unavailable = _tr(
+      'Список недоступен. Проверьте RCI и обновите список.',
+      'Unable to read policies. Check RCI and refresh.',
+    );
+    const selectOne = _tr(
+      'Выберите хотя бы одну политику.',
+      'Select at least one policy.',
+    );
+    let ready = false;
+    let blocked = new Set();
+    function show(data) {
+      ready = data.status === 'ok';
+      const policies = Array.isArray(data.policies) ? data.policies : [];
+      blocked = new Set(data.removed || []);
+      const messages = [];
+      if (!ready) {
+        const errors = {
+          token_required: _tr(
+            'Keenetic требует авторизацию.',
+            'Keenetic requires authentication.',
+          ),
+          access_denied: _tr(
+            'Keenetic отклонил запрос. Проверьте права токена.',
+            'Keenetic rejected the request. Check token permissions.',
+          ),
+          invalid_token_file: _tr(
+            'Не удалось прочитать файл токена.',
+            'Cannot read the token file.',
+          ),
+          invalid_response: _tr(
+            'Keenetic вернул некорректный ответ.',
+            'Invalid response from Keenetic.',
+          ),
+          state_error: _tr(
+            'Не удалось прочитать или сохранить список удалённых политик. Проверьте хранилище Tachyon.',
+            'Cannot read or save removed policies. Check Tachyon storage.',
+          ),
+        };
+        messages.push(errors[data.status] || unavailable);
+        if (
+          ['token_required', 'access_denied', 'invalid_token_file'].includes(
+            data.status,
+          )
+        ) {
+          messages.push(
+            _tr(
+              'На роутере по SSH выполните tachyon keenetic-token, затем обновите список.',
+              'Run tachyon keenetic-token over SSH on the router, then refresh.',
+            ),
+          );
+        }
+        if (data.stale)
+          messages.push(
+            _tr(
+              'Предыдущий список доступен только для чтения.',
+              'Showing the previous list in read-only mode.',
+            ),
+          );
+      } else if (!policies.length) {
+        messages.push(
+          _tr('В Keenetic пока нет политик.', 'No policies found in Keenetic.'),
+        );
+      }
+      if (data.apply_failed)
+        messages.push(
+          _tr(
+            'Проверьте правила перехвата. Последнее применение завершилось ошибкой.',
+            'Last apply failed. Check interception rules.',
+          ),
+        );
+      const rows = new Map(policies.map((p) => [p.id, p]));
+      for (const saved of chosen)
+        if (!rows.has(saved)) {
+          rows.set(saved, { id: saved });
+          blocked.add(saved);
+        }
+      if (ready && blocked.size)
+        messages.push(
+          _tr(
+            'Политика исчезла. Сначала сохраните настройки без неё. Затем её можно выбрать заново.',
+            'A policy disappeared. Save without it before selecting it again.',
+          ),
+        );
+      const inactive = _tr(
+        'У политики нет метки. Активируйте её в Keenetic или снимите флажок.',
+        'This policy has no mark. Activate it in Keenetic or deselect it.',
+      );
+      if (ready && policies.some((p) => p.mark === 0 && chosen.has(p.id)))
+        messages.push(inactive);
+      choices.replaceChildren();
+      for (const [key, p] of rows) {
+        if (p.mark === 0) blocked.add(key);
+        const box = E('input', { type: 'checkbox', value: key });
+        box.checked = chosen.has(key);
+        box.disabled = !ready || (blocked.has(key) && !box.checked);
+        box.addEventListener('change', () => {
+          if (box.checked) chosen.add(key);
+          else chosen.delete(key);
+          if (blocked.has(key)) box.disabled = true;
+        });
+        const label = p.description ? p.description + ' · ' + key : key;
+        const row = E(
+          'label',
+          {
+            style:
+              'display:flex;align-items:baseline;gap:.55rem;overflow-wrap:anywhere;flex-wrap:wrap',
+          },
+          [
+            box,
+            E('span', { style: 'flex:1;min-width:6em' }, [
+              document.createTextNode(label),
+            ]),
+          ],
+        );
+        if (p.mark === 0) {
+          row.appendChild(E('small', {}, _tr('Нет метки', 'No mark')));
+        }
+        if (data.excluded?.includes(key)) {
+          row.appendChild(
+            E(
+              'small',
+              {},
+              _tr('Есть ручные исключения', 'Manual exclusions apply'),
+            ),
+          );
+        }
+        if (Number.isInteger(data.applied?.[key])) {
+          row.appendChild(
+            E('code', {}, '0x' + Number(data.applied[key]).toString(16)),
+          );
+        }
+        choices.appendChild(row);
+      }
+      status.textContent = messages.join(' ');
+    }
+    async function read(manual) {
+      if (refresh.disabled) return;
+      ready = false;
+      refresh.disabled = true;
+      status.textContent = busy;
+      choices.replaceChildren();
+      try {
+        const args = ['get_keenetic_policies'];
+        if (manual) args.push('refresh');
+        const result = await fs.exec('/usr/bin/tachyon', args);
+        show(result?.code === 0 ? JSON.parse(result.stdout) : {});
+      } catch {
+        show({});
+      } finally {
+        refresh.disabled = false;
+      }
+    }
+    const change = () => {
+      panel.hidden = mode.value === 'all';
+      updateModes(!panel.hidden);
+      if (!panel.hidden) void read(false);
+    };
+    refresh.addEventListener('click', () => read(true));
+    mode.addEventListener('change', change);
+    change();
+    editor = {
+      mode,
+      save() {
+        const selected = mode.value === 'selected';
+        for (const key of ['proxy_mode', 'entware_dns_mode']) {
+          const value = controls[key]?.value || uci.get(UCI_PACKAGE, id, key);
+          const reason = value && restriction(key, value, selected);
+          if (reason) throw new TypeError(reason);
+        }
+        if (selected) {
+          if (!ready) throw new TypeError(status.textContent || unavailable);
+          if (!chosen.size) throw new TypeError(selectOne);
+          if ([...chosen].some((key) => blocked.has(key)))
+            throw new TypeError(status.textContent || selectOne);
+        }
+        const stored = storedIds();
+        if (storedMode() !== mode.value)
+          uci.set(UCI_PACKAGE, id, 'keenetic_policy_mode', mode.value);
+        if (
+          selected &&
+          (chosen.size !== stored.length || stored.some((v) => !chosen.has(v)))
+        )
+          uci.set(UCI_PACKAGE, id, 'keenetic_policy_ids', [...chosen]);
+        else if (!selected) {
+          if (stored.length) uci.unset(UCI_PACKAGE, id, 'keenetic_policy_ids');
+          chosen.clear();
+        }
+      },
+    };
+    panel.appendChild(E('div', { class: 'cbi-value-description' }, policyHint));
+    return E('div', {}, [mode, panel]);
+  };
+  option.parse = async function () {
+    if (option.checkDepends()) editor?.save();
+  };
+}
+
 function createSettingsContent(section, capabilities) {
   section.tab(
     'navigation',
     _tr('Дашборд и интерфейс', 'Dashboard & Interface'),
   );
-  section.tab('dns', _('DNS Settings'));
-  section.tab('network', _('Network & Interfaces'));
-  section.tab('services', _('Services & Access'));
-  section.tab('updates', _('Updates & Downloads'));
-  section.tab('ai', _('AI & Watchdog'));
-  section.tab('advanced', _('Advanced System'));
+  section.tab('dns', _tr('DNS и защита', 'DNS & Protection'));
+  section.tab('network', _tr('Сеть и TUN', 'Network & TUN'));
+  section.tab('services', _tr('Сервисы и порты', 'Services & Ports'));
+  section.tab('updates', _tr('Обновления списков', 'Lists & Presets'));
+  section.tab('ai', _tr('ИИ и Watchdog', 'AI & Watchdog'));
+  section.tab('advanced', _tr('Расширенные настройки', 'Advanced Settings'));
 
   // ── Navigation & Menu Settings ──────────────────────────────────────────
 
@@ -3960,6 +4499,33 @@ function createSettingsContent(section, capabilities) {
   };
   uiQuickOpt.write = function () {};
   uiQuickOpt.remove = function () {};
+
+  const routerNameOpt = section.taboption(
+    'navigation',
+    form.Value,
+    'router_name',
+    _tr('Название роутера', 'Router Name'),
+    _tr(
+      'Своё название роутера, отображаемое в заголовке вкладки браузера и рядом с надписью Tachyon в верхнем меню.',
+      'Custom router name displayed in the browser tab title and next to Tachyon in the navigation header.',
+    ),
+  );
+  routerNameOpt.placeholder = _tr(
+    'Домашний роутер / Офис / Дача',
+    'Home Router / Office / Dacha',
+  );
+  routerNameOpt.rmempty = true;
+  routerNameOpt.write = function (section_id, value) {
+    const val = value ? `${value}`.trim() : '';
+    if (val) {
+      uci.set(UCI_PACKAGE, section_id, 'router_name', val);
+    } else {
+      uci.unset(UCI_PACKAGE, section_id, 'router_name');
+    }
+  };
+  routerNameOpt.remove = function (section_id) {
+    uci.unset(UCI_PACKAGE, section_id, 'router_name');
+  };
 
   const uiThemeOpt = section.taboption(
     'navigation',
@@ -4100,7 +4666,17 @@ function createSettingsContent(section, capabilities) {
   dnsBenchmarkBtn.inputstyle = 'action important';
   dnsBenchmarkBtn.onclick = function () {
     if (main && typeof main.renderDnsBenchmarkModal === 'function') {
-      main.renderDnsBenchmarkModal();
+      main.renderDnsBenchmarkModal({
+        onApplied: (rec) => {
+          if (rec && rec.dns_type) {
+            settingsDnsDynamicState.dnsType = String(rec.dns_type);
+          }
+          try {
+            if (typeof uci.reset === 'function') uci.reset();
+            if (typeof uci.unload === 'function') uci.unload(UCI_PACKAGE);
+          } catch (_e) {}
+        },
+      });
     }
   };
 
@@ -4430,6 +5006,13 @@ function createSettingsContent(section, capabilities) {
           main.isEntwarePlatform(capabilities?.platform_info)),
     );
 
+  const isKeeneticRuntime = () =>
+    Boolean(
+      capabilities?.platform_info?.is_keenetic ||
+        (typeof main.isKeeneticPlatform === 'function' &&
+          main.isKeeneticPlatform(capabilities?.platform_info)),
+    );
+
   o = section.taboption(
     'dns',
     form.Flag,
@@ -4552,6 +5135,7 @@ function createSettingsContent(section, capabilities) {
     ),
   );
   o.default = 'redirect';
+  const entwareDnsMode = o;
   o.rmempty = false;
   o.retain = true;
   o.checkDepends = function () {
@@ -4587,6 +5171,177 @@ function createSettingsContent(section, capabilities) {
   };
   o.checkDepends = function () {
     return isEntwareRuntime();
+  };
+
+  // ─── Keenetic RCI Token ──────────────────────────────────────────────────
+
+  function createKeeneticRciTokenWidget() {
+    const wrap = E('div', {
+      id: 'tachyon-keenetic-rci-token-widget',
+      style: 'display:flex;flex-direction:column;gap:8px;max-width:680px;',
+    });
+
+    const row = E('div', {
+      style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;',
+    });
+
+    const input = E('input', {
+      type: 'password',
+      id: 'tachyon-keenetic-rci-token-input',
+      class: 'cbi-input-text',
+      placeholder: _tr('Токен доступа Keenetic', 'Keenetic access token'),
+      autocomplete: 'new-password',
+      style: 'min-width:280px;font-variant-numeric:tabular-nums;',
+    });
+
+    const btnSave = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button cbi-button-positive' },
+      _tr('Сохранить', 'Save'),
+    );
+    const btnRemove = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button cbi-button-neutral' },
+      _tr('Удалить', 'Remove'),
+    );
+
+    const statusEl = E('div', {
+      style:
+        'font-size:12px;line-height:1.45;opacity:0.9;white-space:pre-wrap;',
+    });
+
+    const hintEl = E(
+      'div',
+      {
+        style:
+          'font-size:12px;line-height:1.45;opacity:0.75;white-space:pre-wrap;',
+      },
+      _tr(
+        'Создайте токен в веб-интерфейсе Keenetic: Пользователи → Токены доступа → Добавить токен.',
+        'Create a token in the Keenetic web interface: Users → Access Tokens → Add Token.',
+      ),
+    );
+
+    function setStatus(text, isError) {
+      statusEl.textContent = text;
+      statusEl.style.color = isError ? 'var(--tachyon-danger, #dc2626)' : '';
+    }
+
+    function describeToken(data) {
+      if (data && data.has_token && data.valid) {
+        return _tr('Токен задан и валиден', 'Token set and valid');
+      }
+      if (data && data.has_token) {
+        return _tr('Токен задан, но невалиден', 'Token set but invalid');
+      }
+      return _tr('Токен не задан', 'Token not set');
+    }
+
+    function refreshStatus() {
+      setStatus(_tr('Проверка статуса…', 'Checking status…'), false);
+      fetch('/api/keenetic/rci-token', { credentials: 'same-origin' })
+        .then(function (r) {
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data || data.ok === false) {
+            setStatus(
+              _tr('Ошибка: ', 'Error: ') + ((data && data.error) || 'unknown'),
+              true,
+            );
+            return;
+          }
+          const invalid = Boolean(data.has_token) && data.valid === false;
+          setStatus(describeToken(data), invalid);
+        })
+        .catch(function (err) {
+          setStatus(
+            _tr('Ошибка: ', 'Error: ') +
+              (err && err.message ? err.message : String(err)),
+            true,
+          );
+        });
+    }
+
+    function submit(payload, busyText) {
+      setStatus(busyText, false);
+      fetch('/api/keenetic/rci-token', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+        .then(function (r) {
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data || data.ok === false) {
+            setStatus(
+              _tr('Ошибка: ', 'Error: ') + ((data && data.error) || 'unknown'),
+              true,
+            );
+            return;
+          }
+          if (typeof main.invalidateKeeneticPolicyChoices === 'function') {
+            main.invalidateKeeneticPolicyChoices();
+          }
+          const invalid = Boolean(data.has_token) && data.valid === false;
+          setStatus(describeToken(data), invalid);
+          input.value = '';
+        })
+        .catch(function (err) {
+          setStatus(
+            _tr('Ошибка: ', 'Error: ') +
+              (err && err.message ? err.message : String(err)),
+            true,
+          );
+        });
+    }
+
+    btnSave.addEventListener('click', function () {
+      const token = (input.value || '').trim();
+      if (!token) {
+        setStatus(_tr('Введите токен', 'Enter a token'), true);
+        return;
+      }
+      submit({ token: token }, _tr('Сохранение токена…', 'Saving token…'));
+    });
+
+    btnRemove.addEventListener('click', function () {
+      submit({ token: '' }, _tr('Удаление токена…', 'Removing token…'));
+    });
+
+    row.appendChild(input);
+    row.appendChild(btnSave);
+    row.appendChild(btnRemove);
+    wrap.appendChild(row);
+    wrap.appendChild(statusEl);
+    wrap.appendChild(hintEl);
+
+    refreshStatus();
+
+    return wrap;
+  }
+
+  const keeneticRciTokenOpt = section.taboption(
+    'dns',
+    form.DummyValue,
+    '_keenetic_rci_token',
+    _tr('Токен доступа Keenetic (RCI)', 'Keenetic Access Token (RCI)'),
+    _tr(
+      'Токен для доступа к API Keenetic. Требуется для получения списка source_policies. Хранится в файле на устройстве (600) и никогда не отображается обратно.',
+      'Token for the Keenetic API. Required to fetch source_policies. Stored in a file on the device (0600) and never echoed back.',
+    ),
+  );
+  keeneticRciTokenOpt.checkDepends = function () {
+    return isKeeneticRuntime();
+  };
+  keeneticRciTokenOpt.rawhtml = true;
+  keeneticRciTokenOpt.cfgvalue = function () {
+    return createKeeneticRciTokenWidget();
+  };
+  keeneticRciTokenOpt.renderWidget = function () {
+    return createKeeneticRciTokenWidget();
   };
 
   // ─── DNS Strategy & FakeIP ───────────────────────────────────────────────
@@ -4737,13 +5492,13 @@ function createSettingsContent(section, capabilities) {
     'fakeip_inet6_range',
     _tr('Диапазон FakeIP IPv6 (CIDR)', 'FakeIP IPv6 Range (CIDR)'),
     _tr(
-      'Подсеть IPv6 для виртуальных FakeIP-ответов (по умолчанию: fc00::/18). Не должна пересекаться с подсетью TUN IPv6.',
-      'IPv6 CIDR range reserved for FakeIP responses (default: fc00::/18). Must not overlap with the TUN IPv6 subnet.',
+      'Подсеть IPv6 для виртуальных FakeIP-ответов (по умолчанию: 2001:2::/48). Не должна пересекаться с подсетью TUN IPv6.',
+      'IPv6 CIDR range reserved for FakeIP responses (default: 2001:2::/48). Must not overlap with the TUN IPv6 subnet.',
     ),
   );
   o.depends('fakeip_enabled', '1');
-  o.default = 'fc00::/18';
-  o.placeholder = 'fc00::/18';
+  o.default = '2001:2::/48';
+  o.placeholder = '2001:2::/48';
   o.rmempty = false;
   o.onchange = function (_ev, section_id) {
     refreshIpv6SummaryBanner(this.section, section_id);
@@ -4841,6 +5596,54 @@ function createSettingsContent(section, capabilities) {
   o = section.taboption(
     'dns',
     form.Flag,
+    'dns_reverse_mapping',
+    _tr(
+      'Обратное сопоставление DNS (dns.reverse_mapping)',
+      'DNS Reverse Mapping (dns.reverse_mapping)',
+    ),
+    _tr(
+      'Сохраняет соответствие между возвращёнными IP-адресами и исходными доменными именами для точной маршрутизации по доменам.',
+      'Keeps a mapping between resolved IP addresses and original domain names for accurate domain-based routing.',
+    ),
+  );
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.DynamicList,
+    'sniff_ips_excluded',
+    _tr(
+      'Исключённые IP для сниффера (sniff.ips_excluded)',
+      'Sniffer Excluded IPs (sniff.ips_excluded)',
+    ),
+    _tr(
+      'IP-адреса или подсети CIDR (например 203.0.113.10/32), для которых пропускается анализ заголовков TLS/HTTP.',
+      'IP addresses or CIDRs (e.g. 203.0.113.10/32) excluded from TLS/HTTP protocol sniffing.',
+    ),
+  );
+  o.rmempty = true;
+  o.placeholder = '203.0.113.10/32';
+
+  o = section.taboption(
+    'dns',
+    form.DynamicList,
+    'sniff_domains_excluded',
+    _tr(
+      'Исключённые домены для сниффера (sniff.domains_excluded)',
+      'Sniffer Excluded Domains (sniff.domains_excluded)',
+    ),
+    _tr(
+      'Домены (например corp.example), для которых не выполняется подмена адреса по результатам сниффинга.',
+      'Domains (e.g. corp.example) excluded from protocol sniffing domain overrides.',
+    ),
+  );
+  o.rmempty = true;
+  o.placeholder = 'corp.example';
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
     'dns_strip_svcb_hints',
     _('Strip HTTPS/SVCB DNS hints'),
     _(
@@ -4884,6 +5687,162 @@ function createSettingsContent(section, capabilities) {
     capabilities,
     'dns_detour_enabled',
   );
+
+  // Optimistic / Stale-while-revalidate DNS & RDRC cache
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_optimistic',
+    _tr('Оптимистичный DNS-кэш (optimistic)', 'Optimistic DNS Cache'),
+    _tr(
+      'Мгновенно отдаёт кэшированный DNS-ответ и обновляет запись в фоне.',
+      'Serves cached DNS answers immediately while refreshing records asynchronously in the background.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Value,
+    'dns_optimistic_timeout',
+    _tr(
+      'Окно оптимистичного кэша (optimistic.timeout)',
+      'Optimistic Cache Window',
+    ),
+    _tr(
+      'Длительность хранения записей для фонового обновления (например: 1h, 24h).',
+      'Maximum window to serve and refresh records in the background (e.g. 1h, 24h).',
+    ),
+  );
+  o.depends('dns_optimistic', '1');
+  o.placeholder = '24h';
+  o.default = '24h';
+  o.rmempty = true;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_serve_stale',
+    _tr(
+      'Отдавать устаревшие записи при сбое (serve_stale)',
+      'Serve Stale DNS on Upstream Failure',
+    ),
+    _tr(
+      'Возвращает последнюю кэшированную запись, если все внешние DNS временно недоступны.',
+      'Falls back to stale cached DNS entries if upstream resolvers fail.',
+    ),
+  );
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Value,
+    'dns_serve_stale_timeout',
+    _tr(
+      'Срок хранения устаревших записей (serve_stale.timeout)',
+      'Serve Stale Window',
+    ),
+    _tr(
+      'Максимальный возраст устаревших записей при недоступности DNS (например: 24h, 7d).',
+      'Maximum age for stale cached DNS fallback (e.g. 24h, 7d).',
+    ),
+  );
+  o.depends('dns_serve_stale', '1');
+  o.placeholder = '7d';
+  o.default = '7d';
+  o.rmempty = true;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'store_rdrc',
+    _tr(
+      'Сохранять RDRC-кэш маршрутизации (store_rdrc)',
+      'Persist RDRC Routing Cache (store_rdrc)',
+    ),
+    _tr(
+      'Кэширует сопоставление доменов и маршрутов в cache.db для быстрого старта и уменьшения повторных DNS-запросов.',
+      'Persists rule-driven domain resolution decisions in cache.db for faster warm restarts and fewer redundant lookups.',
+    ),
+  );
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_mdns_enabled',
+    _tr('Встроенный mDNS для зоны .local (dns.mdns)', 'Built-in mDNS (.local)'),
+    _tr(
+      'Прозрачно разрешает локальные .local имена через встроенный mDNS-резолвер ядра.',
+      'Resolves local .local hostnames natively via the core mDNS engine.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_dhcp_fallback',
+    _tr(
+      'WAN DHCP резолвер по умолчанию (dns.dhcp)',
+      'WAN DHCP DNS Resolver (dns.dhcp)',
+    ),
+    _tr(
+      'Использует системный DHCP DNS провайдера вместо жёстко зашитого 77.88.8.8 при отсутствии пользовательского bootstrap DNS.',
+      'Uses the WAN DHCP resolver dynamically instead of a hardcoded 77.88.8.8 fallback when custom bootstrap servers are omitted.',
+    ),
+  );
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_response_guard',
+    _tr(
+      'Проверка DNS-ответов (match_response guard)',
+      'DNS Response Verification (match_response)',
+    ),
+    _tr(
+      'Автоматически переотправляет запрос на удалённый DNS при обнаружении заданных RCODE или подставных IP-ответов.',
+      'Re-routes DNS queries to remote resolvers when local responses match configured RCODEs or loopback/placeholder answers.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.DynamicList,
+    'dns_response_spoof_rcodes',
+    _tr('RCODE для переотправки (response_rcode)', 'Trigger RCODEs'),
+    _tr(
+      'Коды DNS-ответа для повторного запроса через удалённый резолвер (например: NXDOMAIN, REFUSED, SERVFAIL).',
+      'DNS response codes that trigger fallback to remote resolvers (e.g. NXDOMAIN, REFUSED, SERVFAIL).',
+    ),
+  );
+  o.depends('dns_response_guard', '1');
+  o.placeholder = 'NXDOMAIN';
+
+  o = section.taboption(
+    'dns',
+    form.DynamicList,
+    'dns_response_spoof_answers',
+    _tr(
+      'IP/заглушки в ответе для переотправки (response_answer)',
+      'Trigger Response Answers',
+    ),
+    _tr(
+      'IP или подсети (например 127.0.0.1, 0.0.0.0), при возврате которых запрос повторяется через удалённый DNS.',
+      'Answer IPs or CIDRs (e.g. 127.0.0.1, 0.0.0.0) that trigger re-querying over the remote DNS server.',
+    ),
+  );
+  o.depends('dns_response_guard', '1');
+  o.placeholder = '127.0.0.1';
 
   o = section.taboption(
     'network',
@@ -5027,8 +5986,8 @@ function createSettingsContent(section, capabilities) {
     'proxy_mode',
     _tr('Режим перехвата трафика', 'Traffic Interception Mode'),
     _tr(
-      'TProxy: ядро Tachyon перехватывает трафик через nftables (по умолчанию). TUN: ядро само владеет маршрутами через tun-интерфейс, nftables не перехватывает. SOCKS: прокси доступен только по SOCKS/HTTP на порту Tachyon.',
-      'TProxy: the Tachyon core intercepts traffic through nftables (default). TUN: the core owns the routes itself through a tun interface, nftables does not intercept. SOCKS: the proxy is only reachable over SOCKS/HTTP on the Tachyon port.',
+      'TProxy: ядро Tachyon перехватывает трафик через nftables (по умолчанию). TUN: ядро само владеет маршрутами через tun-интерфейс, nftables не перехватывает. eBPF TC: перехват пакетов прямо в TC ingress через bpf_sk_assign без nftables и конфликтов с fw4, с мгновенным обновлением карт в RAM, счётчиками и QoS/DSCP (Linux 5.7+, с авто-откатом на TProxy). SOCKS: прокси доступен только по SOCKS/HTTP на порту Tachyon.',
+      'TProxy: the Tachyon core intercepts traffic through nftables (default). TUN: the core owns the routes itself through a tun interface, nftables does not intercept. eBPF TC: intercepts packets directly in TC ingress via bpf_sk_assign without nftables or fw4 conflicts, with instant in-RAM BPF map updates, counters, and QoS/DSCP (Linux 5.7+, with auto fallback to TProxy). SOCKS: the proxy is only reachable over SOCKS/HTTP on the Tachyon port.',
     ),
   );
   o.value(
@@ -5040,6 +5999,13 @@ function createSettingsContent(section, capabilities) {
     _tr('TUN (ядро владеет маршрутами)', 'TUN (the core owns the routes)'),
   );
   o.value(
+    'ebpf',
+    _tr(
+      'eBPF TC (bpf_sk_assign, без nftables)',
+      'eBPF TC (bpf_sk_assign, no nftables)',
+    ),
+  );
+  o.value(
     'socks',
     _tr(
       'SOCKS/HTTP только (без перехвата)',
@@ -5047,6 +6013,7 @@ function createSettingsContent(section, capabilities) {
     ),
   );
   o.default = 'tproxy';
+  const proxyMode = o;
   o.rmempty = false;
   guardFailClosedChange(
     o,
@@ -5059,17 +6026,132 @@ function createSettingsContent(section, capabilities) {
     form.Flag,
     'selective_tproxy',
     _tr(
-      'Селективный TProxy (сохранять Flow Offloading для прямого трафика)',
-      'Selective TProxy (keep Flow Offloading for direct traffic)',
+      'Селективный перехват (сохранять Flow Offloading для прямого трафика)',
+      'Selective Interception (keep Flow Offloading for direct traffic)',
     ),
     _tr(
-      'Перехватывать в TProxy только адреса из FakeIP, Tailscale CGNAT и явно указанные подсети. Прямой WAN-трафик не заходит в userspace-ядро, сохраняет нативный NAT (NAT Type 2 на игровых консолях) и Hardware/Software Flow Offloading. Требует FakeIP и стратегии split; автоматически уступает полному TProxy при full_tunnel или включённом Smart Detect.',
-      'Intercept into TProxy only FakeIP addresses, Tailscale CGNAT, and explicit subnets. Direct WAN traffic bypasses the userspace core, preserving native NAT (NAT Type 2 on game consoles) and Hardware/Software Flow Offloading. Requires FakeIP and split routing strategy; automatically yields to full TProxy when full_tunnel or Smart Detect is active.',
+      'Перехватывать только адреса из FakeIP, Tailscale CGNAT и явно указанные подсети. Прямой WAN-трафик не заходит в userspace-ядро, сохраняет нативный NAT (NAT Type 2 на игровых консолях) и Hardware/Software Flow Offloading. Требует FakeIP и стратегии split; автоматически уступает полному перехвату при full_tunnel или включённом Smart Detect.',
+      'Intercept only FakeIP addresses, Tailscale CGNAT, and explicit subnets. Direct WAN traffic bypasses the userspace core, preserving native NAT (NAT Type 2 on game consoles) and Hardware/Software Flow Offloading. Requires FakeIP and split routing strategy; automatically yields to full interception when full_tunnel or Smart Detect is active.',
     ),
   );
   o.depends('proxy_mode', 'tproxy');
+  o.depends('proxy_mode', 'ebpf');
   o.default = '1';
   o.rmempty = false;
+
+  o = section.taboption(
+    'network',
+    form.Flag,
+    'ebpf_auto_fallback_tproxy',
+    _tr(
+      'Авто-откат eBPF TC на TProxy при отсутствии поддержки ядра',
+      'Auto-fallback eBPF TC to TProxy on unsupported kernels',
+    ),
+    _tr(
+      'Если ядро роутера старше Linux 5.7 или собрано без CONFIG_BPF_SYSCALL / clsact, Tachyon автоматически перейдёт на стандартный TProxy + nftables вместо ошибки запуска.',
+      'If the router kernel is older than Linux 5.7 or lacks CONFIG_BPF_SYSCALL / clsact, Tachyon automatically falls back to standard TProxy + nftables instead of failing startup.',
+    ),
+  );
+  o.depends('proxy_mode', 'ebpf');
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'network',
+    form.Flag,
+    'ebpf_stats_enabled',
+    _tr(
+      'Счётчики трафика по клиентам и доменам в eBPF',
+      'Per-client and per-domain eBPF traffic counters',
+    ),
+    _tr(
+      'Собирает per-CPU счётчики пакетов и байт прямо в TC ingress (только в RAM, без записи на флеш) с привязкой к FakeIP-доменам.',
+      'Collects lock-free per-CPU packet and byte counters directly in TC ingress (in RAM only, zero flash wear) correlated with FakeIP domains.',
+    ),
+  );
+  o.depends('proxy_mode', 'ebpf');
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'network',
+    form.Flag,
+    'ebpf_dscp_enabled',
+    _tr(
+      'Динамическая маркировка QoS / DSCP в eBPF TC',
+      'Dynamic QoS / DSCP marking in eBPF TC',
+    ),
+    _tr(
+      'Позволяет проставлять DSCP-метки (EF, AF21, CS0 и др.) прямо на IPv4/IPv6 пакетах в TC ingress по правилам портов, подсетей и клиентов.',
+      'Stamps DSCP markings (EF, AF21, CS0, etc.) directly on IPv4/IPv6 packets in TC ingress using port, subnet, and client rules.',
+    ),
+  );
+  o.depends('proxy_mode', 'ebpf');
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'network',
+    form.Value,
+    'ebpf_default_dscp',
+    _tr('DSCP по умолчанию (опционально)', 'Default DSCP class (optional)'),
+    _tr(
+      'Класс DiffServ (например CS0, AF21, EF или число 0..63), применяемый к трафику без отдельного правила. Оставьте пустым, чтобы не менять исходный DSCP.',
+      'DiffServ class (e.g. CS0, AF21, EF, or 0..63) applied when no specific rule matches. Leave empty to keep original packet DSCP.',
+    ),
+  );
+  o.depends({ proxy_mode: 'ebpf', ebpf_dscp_enabled: '1' });
+  o.placeholder = 'CS0 / AF21 / EF';
+  o.rmempty = true;
+
+  o = section.taboption(
+    'network',
+    form.DynamicList,
+    'ebpf_interfaces',
+    _tr(
+      'LAN-интерфейсы для eBPF TC (опционально)',
+      'LAN interfaces for eBPF TC (optional)',
+    ),
+    _tr(
+      'Список интерфейсов, на TC ingress которых вешается программа eBPF (например br-lan). Если пусто, используются выбранные LAN-интерфейсы роутера.',
+      'Interfaces where the eBPF TC ingress program attaches (e.g. br-lan). Leave empty to reuse the managed LAN interfaces.',
+    ),
+  );
+  o.depends('proxy_mode', 'ebpf');
+  o.placeholder = 'br-lan';
+
+  o = section.taboption(
+    'network',
+    form.Flag,
+    'game_console_optimizer',
+    _('Game Console Optimizer (NAT Type 1)'),
+    _(
+      'Bypasses UDP traffic for selected game consoles (PS5/Xbox) to achieve NAT Type 1 / 2 (Full Cone NAT) for P2P matchmaking, while keeping TCP (PSN/Auth) routed through the proxy.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  const gameConsoleIpsOpt = section.taboption(
+    'network',
+    form.DynamicList,
+    'game_console_ips',
+    _('Game Console IPs'),
+    _('Select or enter the IP addresses of your game consoles.'),
+  );
+  gameConsoleIpsOpt.depends('game_console_optimizer', '1');
+  gameConsoleIpsOpt.datatype = 'ipaddr';
+  gameConsoleIpsOpt.renderWidget = function (
+    section_id,
+    option_index,
+    cfgvalue,
+  ) {
+    return local_devices.createLocalDeviceDynamicListWidget(
+      this,
+      section_id,
+      cfgvalue,
+    );
+  };
 
   o = section.taboption(
     'network',
@@ -5285,6 +6367,39 @@ function createSettingsContent(section, capabilities) {
 
   o = section.taboption(
     'network',
+    form.Flag,
+    'qos_cake_diffserv',
+    _tr(
+      'Приоритизация DSCP в CAKE (diffserv4)',
+      'CAKE DSCP Prioritization (diffserv4)',
+    ),
+    _tr(
+      'Использовать классы diffserv4 вместо besteffort для дифференциации интерактивного, игрового и фонового трафика по DSCP-меткам устройств.',
+      'Use CAKE diffserv4 classes instead of besteffort to prioritize interactive, gaming, and bulk traffic by per-device DSCP marks.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+  o.depends('smart_queue', '1');
+
+  o = section.taboption(
+    'network',
+    form.Value,
+    'qos_inbound_limit_kbps',
+    _tr('Лимит входящего канала для QoS (Кбит/с)', 'QoS Inbound Limit (kbps)'),
+    _tr(
+      'Ограничение входящей полосы для алгоритма очередей (Кбит/с). 0 — использовать общий параметр sqm_download_kbps.',
+      'Inbound bandwidth limit for QoS shaping (kbps). Set 0 to fall back to sqm_download_kbps.',
+    ),
+  );
+  o.datatype = 'uinteger';
+  o.placeholder = '0';
+  o.default = '0';
+  o.rmempty = true;
+  o.depends('smart_queue', '1');
+
+  o = section.taboption(
+    'network',
     form.ListValue,
     'tcp_profile',
     _tr(
@@ -5385,6 +6500,13 @@ function createSettingsContent(section, capabilities) {
     return true;
   };
 
+  createKeeneticPoliciesOption(
+    section,
+    capabilities,
+    proxyMode,
+    entwareDnsMode,
+  );
+
   const excludedIpsOpt = section.taboption(
     'network',
     form.DynamicList,
@@ -5441,6 +6563,19 @@ function createSettingsContent(section, capabilities) {
     }
     return true;
   };
+
+  o = section.taboption(
+    'network',
+    form.Flag,
+    'mwan3_compat',
+    _tr('Совместимость с mwan3 (Multi-WAN)', 'mwan3 Compatibility (Multi-WAN)'),
+    _tr(
+      'Отключает автовыбор исходящего интерфейса (auto_detect_interface) и привязку к интерфейсу в tachyon-core, чтобы исходящие соединения ядра и DNS подчинялись политикам маршрутизации mwan3 при аварии или переключении WAN.',
+      'Disables auto_detect_interface and outgoing interface pinning in tachyon-core so core and DNS traffic follows mwan3 multi-WAN routing policies on failover.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
 
   o = section.taboption(
     'network',
@@ -5599,6 +6734,982 @@ function createSettingsContent(section, capabilities) {
   o.default = '3';
   o.rmempty = false;
 
+  const routingProfilesOpt = section.taboption(
+    'network',
+    form.DummyValue,
+    '_routing_profiles_panel',
+    _tr(
+      'Сценарии маршрутизации (Резерв / mwan3 / Белые списки)',
+      'Routing Profiles (Backup WAN / mwan3 / Whitelist)',
+    ),
+  );
+  routingProfilesOpt.rawhtml = true;
+  routingProfilesOpt.renderWidget = function () {
+    const root = E(
+      'div',
+      {
+        class: 'tachyon-routing-profiles-card',
+        style:
+          'border:1px solid rgba(128,128,128,0.28);border-radius:8px;padding:12px;background:rgba(128,128,128,0.04);',
+      },
+      [
+        E(
+          'div',
+          { style: 'opacity:0.75;' },
+          _tr('Загрузка сценариев…', 'Loading profiles…'),
+        ),
+      ],
+    );
+
+    let stateOverview = null;
+    let draftProfiles = [];
+    let busy = false;
+
+    const apiJson = async (url, method = 'GET', bodyObj = null) => {
+      const res = await fetch(url, {
+        method,
+        credentials: 'same-origin',
+        headers: bodyObj ? { 'Content-Type': 'application/json' } : undefined,
+        body: bodyObj ? JSON.stringify(bodyObj) : undefined,
+      });
+      return res.json();
+    };
+
+    const slugifyRu = (raw, existing) => {
+      const trMap = {
+        а: 'a',
+        б: 'b',
+        в: 'v',
+        г: 'g',
+        д: 'd',
+        е: 'e',
+        ё: 'e',
+        ж: 'zh',
+        з: 'z',
+        и: 'i',
+        й: 'y',
+        к: 'k',
+        л: 'l',
+        м: 'm',
+        н: 'n',
+        о: 'o',
+        п: 'p',
+        р: 'r',
+        с: 's',
+        т: 't',
+        у: 'u',
+        ф: 'f',
+        х: 'h',
+        ц: 'ts',
+        ч: 'ch',
+        ш: 'sh',
+        щ: 'sch',
+        ъ: '',
+        ы: 'y',
+        ь: '',
+        э: 'e',
+        ю: 'yu',
+        я: 'ya',
+      };
+      const baseRaw = String(raw || '')
+        .trim()
+        .toLowerCase()
+        .split('')
+        .map((c) => (c in trMap ? trMap[c] : c))
+        .join('')
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^[-_]+|[-_]+$/g, '')
+        .slice(0, 28);
+      let base = baseRaw && baseRaw !== 'rule' ? baseRaw : 'profile';
+      const used = new Set(existing.map((x) => String(x || '').toLowerCase()));
+      if (!used.has(base)) return base;
+      let idx = 2;
+      while (used.has(`${base}_${idx}`)) idx += 1;
+      return `${base}_${idx}`.slice(0, 32);
+    };
+
+    const render = () => {
+      if (!stateOverview) return;
+      const activeSlug = stateOverview.active_profile || 'rule';
+      const isManual = stateOverview.mode === 'manual';
+      const activeProf = draftProfiles.find((p) => p.id === activeSlug);
+      const activeLabel =
+        activeSlug === 'rule'
+          ? _tr('Основной', 'Primary')
+          : activeProf?.name || activeSlug;
+      const mwan = stateOverview.mwan3 || {};
+      const secs = (stateOverview.sections || []).filter(
+        (s) =>
+          s.action !== 'hosts' &&
+          s.connection_type !== 'hosts' &&
+          s.action !== 'dns',
+      );
+
+      const children = [];
+
+      // Status strip
+      const statusChildren = [
+        E(
+          'span',
+          { style: 'font-weight:600;' },
+          `${_tr('Активный сценарий', 'Active Profile')}: ${activeLabel}`,
+        ),
+        E(
+          'span',
+          {
+            style:
+              'font-size:12px;padding:2px 8px;border-radius:12px;border:1px solid rgba(128,128,128,0.35);',
+          },
+          isManual ? _tr('Вручную', 'Manual') : _tr('Авто', 'Auto'),
+        ),
+        stateOverview.reason
+          ? E(
+              'span',
+              { style: 'font-size:12px;opacity:0.75;' },
+              `(${stateOverview.reason})`,
+            )
+          : null,
+      ].filter(Boolean);
+
+      if (isManual) {
+        statusChildren.push(
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button cbi-button-neutral',
+              style: 'margin-left:auto;',
+              click: async () => {
+                if (busy) return;
+                busy = true;
+                try {
+                  stateOverview = await apiJson(
+                    '/api/routing-profiles/activate',
+                    'POST',
+                    {
+                      profile: 'auto',
+                    },
+                  );
+                  ui.addNotification(
+                    null,
+                    E(
+                      'p',
+                      _tr(
+                        'Включено автоматическое переключение сценариев.',
+                        'Automatic profile switching enabled.',
+                      ),
+                    ),
+                    'info',
+                  );
+                } catch (e) {
+                  ui.addNotification(null, E('p', String(e)), 'danger');
+                } finally {
+                  busy = false;
+                  render();
+                }
+              },
+            },
+            _tr('Вернуть в Авто', 'Return to Auto'),
+          ),
+        );
+      }
+
+      children.push(
+        E(
+          'div',
+          {
+            style:
+              'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;',
+          },
+          statusChildren,
+        ),
+      );
+
+      // mwan3 banner if installed
+      if (mwan.installed) {
+        const onlineText =
+          Array.isArray(mwan.online_ifaces) && mwan.online_ifaces.length
+            ? mwan.online_ifaces.join(', ')
+            : '—';
+        children.push(
+          E(
+            'div',
+            {
+              style:
+                'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:6px;background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.28);margin-bottom:10px;',
+            },
+            [
+              E('div', { style: 'font-size:12px;' }, [
+                E('strong', {}, 'OpenWrt mwan3 '),
+                E(
+                  'span',
+                  {},
+                  `${_tr('обнаружен', 'detected')} · ${_tr('активный WAN', 'active WAN')}: ${mwan.active_iface || mwan.active_device || onlineText}`,
+                ),
+              ]),
+              E(
+                'button',
+                {
+                  type: 'button',
+                  class: `btn cbi-button ${mwan.hook_installed ? 'cbi-button-reset' : 'cbi-button-apply'}`,
+                  click: async () => {
+                    if (busy) return;
+                    busy = true;
+                    try {
+                      stateOverview = await apiJson(
+                        '/api/routing-profiles/mwan3-hook',
+                        'POST',
+                        {
+                          enabled: !mwan.hook_installed,
+                        },
+                      );
+                      ui.addNotification(
+                        null,
+                        E(
+                          'p',
+                          !mwan.hook_installed
+                            ? _tr(
+                                'Хук /etc/mwan3.user подключён.',
+                                '/etc/mwan3.user hook connected.',
+                              )
+                            : _tr(
+                                'Хук /etc/mwan3.user отключён.',
+                                '/etc/mwan3.user hook disconnected.',
+                              ),
+                        ),
+                        'info',
+                      );
+                    } catch (e) {
+                      ui.addNotification(null, E('p', String(e)), 'danger');
+                    } finally {
+                      busy = false;
+                      render();
+                    }
+                  },
+                },
+                mwan.hook_installed
+                  ? _tr('Отключить хук mwan3', 'Disconnect mwan3 hook')
+                  : _tr('Подключить хук mwan3', 'Connect mwan3 hook'),
+              ),
+            ],
+          ),
+        );
+      }
+
+      // Preset add buttons (1 click)
+      children.push(
+        E(
+          'div',
+          { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;' },
+          [
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button cbi-button-add',
+                click: () => {
+                  const id = slugifyRu(
+                    'backup',
+                    draftProfiles.map((p) => p.id),
+                  );
+                  draftProfiles.push({
+                    id,
+                    name:
+                      id === 'backup'
+                        ? _tr('Резервный WAN', 'Backup WAN')
+                        : `${_tr('Резервный WAN', 'Backup WAN')} (${id})`,
+                    enabled: true,
+                    trigger_mode: 'wan_backup',
+                    trigger_ifaces: ['wanb'],
+                    routing_strategy_override: '',
+                    default_tunnel_section: '',
+                    kick_connections: 'affected',
+                    priority: 150,
+                  });
+                  render();
+                },
+              },
+              _tr('+ Резервный WAN', '+ Backup WAN'),
+            ),
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button cbi-button-add',
+                click: () => {
+                  const id = slugifyRu(
+                    'whitelist',
+                    draftProfiles.map((p) => p.id),
+                  );
+                  draftProfiles.push({
+                    id,
+                    name:
+                      id === 'whitelist'
+                        ? _tr('Белые списки', 'Whitelist Mode')
+                        : `${_tr('Белые списки', 'Whitelist')} (${id})`,
+                    enabled: true,
+                    trigger_mode: 'manual',
+                    trigger_ifaces: [],
+                    routing_strategy_override: 'full_tunnel',
+                    default_tunnel_section: secs[0]?.id || '',
+                    kick_connections: 'all',
+                    priority: 200,
+                    probe_baseline_targets: [
+                      '77.88.8.8:443',
+                      'vk.com:443',
+                      'yandex.ru:443',
+                    ],
+                    probe_restricted_targets: [
+                      '1.1.1.1:443',
+                      '8.8.8.8:443',
+                      '9.9.9.9:443',
+                    ],
+                    probe_interval_secs: 30,
+                    probe_timeout_ms: 3000,
+                    probe_activate_count: 3,
+                    probe_recover_count: 3,
+                    probe_check_tunnel: true,
+                  });
+                  render();
+                },
+              },
+              _tr('+ Белые списки', '+ Whitelist Mode'),
+            ),
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button cbi-button-neutral',
+                click: () => {
+                  const id = slugifyRu(
+                    `scenario_${draftProfiles.length + 1}`,
+                    draftProfiles.map((p) => p.id),
+                  );
+                  draftProfiles.push({
+                    id,
+                    name: `${_tr('Сценарий', 'Scenario')} ${draftProfiles.length + 1}`,
+                    enabled: true,
+                    trigger_mode: 'manual',
+                    trigger_ifaces: [],
+                    routing_strategy_override: '',
+                    default_tunnel_section: '',
+                    kick_connections: 'affected',
+                    priority: 100,
+                  });
+                  render();
+                },
+              },
+              _tr('+ Свой сценарий', '+ Custom Scenario'),
+            ),
+          ],
+        ),
+      );
+
+      if (draftProfiles.length === 0) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-size:12px;opacity:0.75;padding:6px 0;' },
+            _tr(
+              'Дополнительные сценарии не созданы. Нажмите «+ Резервный WAN» или «+ Белые списки», а затем в нужной секции выберите, как она должна работать в этом сценарии.',
+              'No extra scenarios yet. Click "+ Backup WAN" or "+ Whitelist Mode", then choose per-section behavior inside any section.',
+            ),
+          ),
+        );
+      } else {
+        draftProfiles.forEach((prof, idx) => {
+          const ifaceInput = E('input', {
+            type: 'text',
+            class: 'cbi-input-text',
+            style: `min-width:140px;display:${prof.trigger_mode === 'wan_iface' ? 'inline-block' : 'none'};`,
+            placeholder: 'wanb, wwan0',
+            value: (prof.trigger_ifaces || []).join(', '),
+            input: (ev) => {
+              prof.trigger_ifaces = String(ev.target.value || '')
+                .split(/[,\s]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+            },
+          });
+
+          const defaultSecSelect = E(
+            'select',
+            {
+              class: 'cbi-input-select',
+              style: `min-width:150px;display:${prof.routing_strategy_override === 'full_tunnel' ? 'inline-block' : 'none'};`,
+              change: (ev) => {
+                prof.default_tunnel_section = String(ev.target.value || '');
+              },
+            },
+            [
+              E(
+                'option',
+                {
+                  value: '',
+                  selected: !prof.default_tunnel_section ? true : undefined,
+                },
+                _tr('Авто (первая VPN-секция)', 'Auto (first tunnel section)'),
+              ),
+              ...secs.map((s) =>
+                E(
+                  'option',
+                  {
+                    value: s.id,
+                    selected:
+                      prof.default_tunnel_section === s.id ? true : undefined,
+                  },
+                  s.label || s.id,
+                ),
+              ),
+            ],
+          );
+
+          const probeStates = stateOverview?.whitelist_probe_states || {};
+          const probeSt = probeStates[prof.id] || null;
+          const parseTargetList = (val) =>
+            String(val || '')
+              .split(/[,\n\s]+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+          const clampInt = (val, fallback, min, max) => {
+            const n = parseInt(String(val || ''), 10);
+            if (!Number.isFinite(n)) return fallback;
+            return Math.min(max, Math.max(min, n));
+          };
+          const probePanel = E(
+            'div',
+            {
+              style: `grid-column:1 / -1;display:${prof.trigger_mode === 'whitelist_probe' ? 'flex' : 'none'};flex-direction:column;gap:6px;padding:8px;border-top:1px dashed rgba(128,128,128,0.28);margin-top:4px;font-size:12px;`,
+            },
+            [
+              E(
+                'div',
+                {
+                  style:
+                    'display:flex;gap:8px;flex-wrap:wrap;align-items:center;',
+                },
+                [
+                  E(
+                    'span',
+                    { style: 'opacity:0.8;' },
+                    _tr(
+                      'Контрольные проверки напрямую через WAN (работают даже при одном USB-модеме):',
+                      'Direct WAN probes (work with a single WAN / USB modem):',
+                    ),
+                  ),
+                  probeSt
+                    ? E(
+                        'span',
+                        {
+                          style:
+                            'padding:1px 6px;border-radius:10px;border:1px solid rgba(128,128,128,0.35);font-size:11px;',
+                        },
+                        `${probeSt.status || 'idle'} (${probeSt.restricted_ok_count ?? 0}/${probeSt.restricted_total ?? 0})`,
+                      )
+                    : '',
+                ],
+              ),
+              E(
+                'div',
+                {
+                  style:
+                    'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px;',
+                },
+                [
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;flex-direction:column;gap:2px;margin:0;',
+                    },
+                    [
+                      E(
+                        'span',
+                        { style: 'opacity:0.75;' },
+                        _tr(
+                          'Группа 1 — доступны и при БС (через запятую)',
+                          'Group 1 — reachable even in whitelist (comma-separated)',
+                        ),
+                      ),
+                      E('input', {
+                        type: 'text',
+                        class: 'cbi-input-text',
+                        placeholder: '77.88.8.8:443, vk.com:443, yandex.ru:443',
+                        value: (prof.probe_baseline_targets?.length
+                          ? prof.probe_baseline_targets
+                          : ['77.88.8.8:443', 'vk.com:443', 'yandex.ru:443']
+                        ).join(', '),
+                        input: (ev) => {
+                          prof.probe_baseline_targets = parseTargetList(
+                            ev.target.value,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;flex-direction:column;gap:2px;margin:0;',
+                    },
+                    [
+                      E(
+                        'span',
+                        { style: 'opacity:0.75;' },
+                        _tr(
+                          'Группа 2 — доступны только при обычном доступе',
+                          'Group 2 — reachable only under normal direct access',
+                        ),
+                      ),
+                      E('input', {
+                        type: 'text',
+                        class: 'cbi-input-text',
+                        placeholder: '1.1.1.1:443, 8.8.8.8:443, 9.9.9.9:443',
+                        value: (prof.probe_restricted_targets?.length
+                          ? prof.probe_restricted_targets
+                          : ['1.1.1.1:443', '8.8.8.8:443', '9.9.9.9:443']
+                        ).join(', '),
+                        input: (ev) => {
+                          prof.probe_restricted_targets = parseTargetList(
+                            ev.target.value,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                ],
+              ),
+              E(
+                'div',
+                {
+                  style:
+                    'display:flex;gap:10px;flex-wrap:wrap;align-items:center;',
+                },
+                [
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;align-items:center;gap:4px;margin:0;',
+                    },
+                    [
+                      _tr('Интервал (с):', 'Interval (s):'),
+                      E('input', {
+                        type: 'number',
+                        min: '10',
+                        max: '600',
+                        class: 'cbi-input-text',
+                        style: 'width:70px;',
+                        value: String(prof.probe_interval_secs ?? 30),
+                        input: (ev) => {
+                          prof.probe_interval_secs = clampInt(
+                            ev.target.value,
+                            30,
+                            10,
+                            600,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;align-items:center;gap:4px;margin:0;',
+                    },
+                    [
+                      _tr('Таймаут (мс):', 'Timeout (ms):'),
+                      E('input', {
+                        type: 'number',
+                        min: '500',
+                        max: '15000',
+                        class: 'cbi-input-text',
+                        style: 'width:80px;',
+                        value: String(prof.probe_timeout_ms ?? 3000),
+                        input: (ev) => {
+                          prof.probe_timeout_ms = clampInt(
+                            ev.target.value,
+                            3000,
+                            500,
+                            15000,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;align-items:center;gap:4px;margin:0;',
+                    },
+                    [
+                      _tr('Подтв. вкл:', 'Activate N:'),
+                      E('input', {
+                        type: 'number',
+                        min: '1',
+                        max: '20',
+                        class: 'cbi-input-text',
+                        style: 'width:60px;',
+                        value: String(prof.probe_activate_count ?? 3),
+                        input: (ev) => {
+                          prof.probe_activate_count = clampInt(
+                            ev.target.value,
+                            3,
+                            1,
+                            20,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;align-items:center;gap:4px;margin:0;',
+                    },
+                    [
+                      _tr('Подтв. возврат:', 'Recover N:'),
+                      E('input', {
+                        type: 'number',
+                        min: '1',
+                        max: '20',
+                        class: 'cbi-input-text',
+                        style: 'width:60px;',
+                        value: String(prof.probe_recover_count ?? 3),
+                        input: (ev) => {
+                          prof.probe_recover_count = clampInt(
+                            ev.target.value,
+                            3,
+                            1,
+                            20,
+                          );
+                        },
+                      }),
+                    ],
+                  ),
+                  E(
+                    'label',
+                    {
+                      style:
+                        'display:flex;align-items:center;gap:4px;margin:0;',
+                    },
+                    [
+                      E('input', {
+                        type: 'checkbox',
+                        checked:
+                          prof.probe_check_tunnel !== false ? true : undefined,
+                        change: (ev) => {
+                          prof.probe_check_tunnel = Boolean(ev.target.checked);
+                        },
+                      }),
+                      _tr(
+                        'Проверять туннель перед включением',
+                        'Verify tunnel before switching',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          );
+
+          children.push(
+            E(
+              'div',
+              {
+                style:
+                  'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;align-items:center;padding:8px;border:1px solid rgba(128,128,128,0.22);border-radius:6px;margin-bottom:8px;',
+              },
+              [
+                E('input', {
+                  type: 'text',
+                  class: 'cbi-input-text',
+                  value: prof.name || '',
+                  placeholder: _tr('Название', 'Name'),
+                  input: (ev) => {
+                    prof.name = String(ev.target.value || '');
+                  },
+                }),
+                E(
+                  'div',
+                  {
+                    style:
+                      'display:flex;gap:6px;flex-wrap:wrap;align-items:center;',
+                  },
+                  [
+                    E(
+                      'select',
+                      {
+                        class: 'cbi-input-select',
+                        change: (ev) => {
+                          prof.trigger_mode = String(
+                            ev.target.value || 'manual',
+                          );
+                          ifaceInput.style.display =
+                            prof.trigger_mode === 'wan_iface'
+                              ? 'inline-block'
+                              : 'none';
+                          probePanel.style.display =
+                            prof.trigger_mode === 'whitelist_probe'
+                              ? 'flex'
+                              : 'none';
+                          if (prof.trigger_mode === 'whitelist_probe') {
+                            if (!prof.probe_baseline_targets?.length) {
+                              prof.probe_baseline_targets = [
+                                '77.88.8.8:443',
+                                'vk.com:443',
+                                'yandex.ru:443',
+                              ];
+                            }
+                            if (!prof.probe_restricted_targets?.length) {
+                              prof.probe_restricted_targets = [
+                                '1.1.1.1:443',
+                                '8.8.8.8:443',
+                                '9.9.9.9:443',
+                              ];
+                            }
+                          }
+                        },
+                      },
+                      [
+                        ['manual', _tr('Только вручную', 'Manual only')],
+                        [
+                          'whitelist_probe',
+                          _tr(
+                            'Автодетект (БС / один WAN)',
+                            'Auto-detect (Whitelist / single WAN)',
+                          ),
+                        ],
+                        [
+                          'wan_backup',
+                          _tr('На резервном WAN', 'On backup WAN'),
+                        ],
+                        [
+                          'wan_primary',
+                          _tr('На основном WAN', 'On primary WAN'),
+                        ],
+                        [
+                          'wan_iface',
+                          _tr('По интерфейсу (mwan3)', 'By WAN interface'),
+                        ],
+                      ].map(([val, lbl]) =>
+                        E(
+                          'option',
+                          {
+                            value: val,
+                            selected:
+                              prof.trigger_mode === val ? true : undefined,
+                          },
+                          lbl,
+                        ),
+                      ),
+                    ),
+                    ifaceInput,
+                  ],
+                ),
+                E(
+                  'div',
+                  {
+                    style:
+                      'display:flex;gap:6px;flex-wrap:wrap;align-items:center;',
+                  },
+                  [
+                    E(
+                      'select',
+                      {
+                        class: 'cbi-input-select',
+                        change: (ev) => {
+                          prof.routing_strategy_override = String(
+                            ev.target.value || '',
+                          );
+                          defaultSecSelect.style.display =
+                            prof.routing_strategy_override === 'full_tunnel'
+                              ? 'inline-block'
+                              : 'none';
+                        },
+                      },
+                      [
+                        [
+                          '',
+                          _tr(
+                            'Обычная (мгновенно, 0 мс)',
+                            'Standard (instant, 0 ms)',
+                          ),
+                        ],
+                        [
+                          'full_tunnel',
+                          _tr(
+                            'Весь трафик в туннель (БС)',
+                            'Full tunnel (Whitelist)',
+                          ),
+                        ],
+                        ['split', _tr('Принудительно Split', 'Force Split')],
+                      ].map(([val, lbl]) =>
+                        E(
+                          'option',
+                          {
+                            value: val,
+                            selected:
+                              (prof.routing_strategy_override || '') === val
+                                ? true
+                                : undefined,
+                          },
+                          lbl,
+                        ),
+                      ),
+                    ),
+                    defaultSecSelect,
+                  ],
+                ),
+                E(
+                  'div',
+                  {
+                    style:
+                      'display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;',
+                  },
+                  [
+                    E(
+                      'label',
+                      {
+                        style:
+                          'display:flex;align-items:center;gap:4px;font-size:12px;margin:0;',
+                      },
+                      [
+                        E('input', {
+                          type: 'checkbox',
+                          checked:
+                            prof.kick_connections !== 'none' ? true : undefined,
+                          change: (ev) => {
+                            prof.kick_connections = ev.target.checked
+                              ? 'affected'
+                              : 'none';
+                          },
+                        }),
+                        _tr('Сброс сессий', 'Drop old conns'),
+                      ],
+                    ),
+                    E(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn cbi-button cbi-button-remove',
+                        click: () => {
+                          draftProfiles.splice(idx, 1);
+                          render();
+                        },
+                      },
+                      _tr('Удалить', 'Delete'),
+                    ),
+                  ],
+                ),
+                probePanel,
+              ],
+            ),
+          );
+        });
+      }
+
+      children.push(
+        E(
+          'div',
+          {
+            style:
+              'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;',
+          },
+          [
+            E(
+              'span',
+              { style: 'font-size:12px;opacity:0.7;' },
+              _tr(
+                'Переключение секций (другой узел, Direct или отключение) настраивается внутри каждой секции → Условия.',
+                'Per-section redirects (backup section, Direct, or disable) are configured inside each section → Conditions.',
+              ),
+            ),
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button cbi-button-save',
+                click: async () => {
+                  if (busy) return;
+                  busy = true;
+                  try {
+                    stateOverview = await apiJson(
+                      '/api/routing-profiles/save',
+                      'POST',
+                      {
+                        profiles: draftProfiles,
+                      },
+                    );
+                    draftProfiles = (stateOverview.profiles || []).map((p) => ({
+                      ...p,
+                    }));
+                    if (
+                      typeof window !== 'undefined' &&
+                      typeof window.dispatchEvent === 'function'
+                    ) {
+                      window.dispatchEvent(
+                        new CustomEvent('tachyon:routing-profiles-changed', {
+                          detail: stateOverview,
+                        }),
+                      );
+                    }
+                    ui.addNotification(
+                      null,
+                      E(
+                        'p',
+                        _tr(
+                          'Сценарии маршрутизации сохранены и применены.',
+                          'Routing profiles saved and applied.',
+                        ),
+                      ),
+                      'info',
+                    );
+                  } catch (e) {
+                    ui.addNotification(null, E('p', String(e)), 'danger');
+                  } finally {
+                    busy = false;
+                    render();
+                  }
+                },
+              },
+              _tr('Сохранить сценарии', 'Save Scenarios'),
+            ),
+          ],
+        ),
+      );
+
+      while (root.firstChild) root.removeChild(root.firstChild);
+      children.forEach((c) => root.appendChild(c));
+    };
+
+    void apiJson('/api/routing-profiles')
+      .then((res) => {
+        stateOverview = res;
+        draftProfiles = (res.profiles || []).map((p) => ({ ...p }));
+        render();
+      })
+      .catch(() => {
+        while (root.firstChild) root.removeChild(root.firstChild);
+        root.appendChild(
+          E(
+            'div',
+            { style: 'font-size:12px;opacity:0.75;' },
+            _tr(
+              'Сценарии станут доступны после запуска службы tachyon.',
+              'Routing profiles require the tachyon daemon.',
+            ),
+          ),
+        );
+      });
+
+    return root;
+  };
+
   o = section.taboption(
     'network',
     form.Flag,
@@ -5651,6 +7762,51 @@ function createSettingsContent(section, capabilities) {
   o.value('1', _('On (always trust 100.64.0.0/10)'));
   o.value('0', _('Off (require password or token)'));
   o.default = 'auto';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'services',
+    form.Value,
+    'luci_launcher_url',
+    _('LuCI Launcher URL'),
+    _(
+      'Custom HTTP or HTTPS URL used when opening Tachyon from LuCI (Services -> Tachyon). Leave empty to use http://<router-host>:1680 automatically.',
+    ),
+  );
+  o.placeholder = 'https://tachyon.example.com';
+  o.rmempty = true;
+  o.validate = function (_section_id, value) {
+    const trimmed = `${value ?? ''}`.trim();
+    if (!trimmed) return true;
+    if (/[\s\u0000-\u001F\u007F]/.test(trimmed)) {
+      return _('URL must not contain spaces or control characters');
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        Boolean(parsed.hostname)
+      ) {
+        return true;
+      }
+    } catch {
+      // Fall through to validation message below
+    }
+    return _(
+      'Use a valid HTTP or HTTPS URL (e.g. https://tachyon.example.com)',
+    );
+  };
+
+  o = section.taboption(
+    'services',
+    form.Flag,
+    'luci_launcher_auto_open',
+    _('Auto-open panel from LuCI'),
+    _(
+      'Automatically open the Tachyon web panel in a new tab when visiting Services -> Tachyon in LuCI. Disable to show manual launch buttons only.',
+    ),
+  );
+  o.default = '0';
   o.rmempty = false;
 
   o = section.taboption(
@@ -5910,39 +8066,6 @@ function createSettingsContent(section, capabilities) {
   o = section.taboption(
     'services',
     form.Flag,
-    'game_console_optimizer',
-    _('Game Console Optimizer (NAT Type 1)'),
-    _(
-      'Bypasses UDP traffic for selected game consoles (PS5/Xbox) to achieve NAT Type 1 / 2 (Full Cone NAT) for P2P matchmaking, while keeping TCP (PSN/Auth) routed through the proxy.',
-    ),
-  );
-  o.default = '0';
-  o.rmempty = false;
-
-  const gameConsoleIpsOpt = section.taboption(
-    'services',
-    form.DynamicList,
-    'game_console_ips',
-    _('Game Console IPs'),
-    _('Select or enter the IP addresses of your game consoles.'),
-  );
-  gameConsoleIpsOpt.depends('game_console_optimizer', '1');
-  gameConsoleIpsOpt.datatype = 'ipaddr';
-  gameConsoleIpsOpt.renderWidget = function (
-    section_id,
-    option_index,
-    cfgvalue,
-  ) {
-    return local_devices.createLocalDeviceDynamicListWidget(
-      this,
-      section_id,
-      cfgvalue,
-    );
-  };
-
-  o = section.taboption(
-    'services',
-    form.Flag,
     'desync_addr_health',
     _tr(
       'Автоматически переключаться с проблемных адресов (Desync)',
@@ -6003,6 +8126,22 @@ function createSettingsContent(section, capabilities) {
 
   o = section.taboption(
     'services',
+    form.Flag,
+    'priority_desync_degradation_failover',
+    _tr(
+      'Резервный перенос при деградации потока Desync',
+      'Priority Failover on Desync Stream Degradation',
+    ),
+    _tr(
+      'При замирании потоков (~16 КиБ), дросселировании скорости или обрывах после рукопожатия через Desync подтверждает деградацию контрольной пробой и временно переводит группу приоритета на резервный прокси с автовозвратом.',
+      'Confirms post-handshake Desync stream stalls (~16 KiB), throttling, or resets via probe and temporarily fails over the priority group to backup proxies with cooldown recovery.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'services',
     form.Value,
     'desync_extra',
     _tr(
@@ -6032,6 +8171,1363 @@ function createSettingsContent(section, capabilities) {
       return _tr('Некорректный JSON', 'Invalid JSON');
     }
   };
+
+  /* @tachyon-full-only:start */
+  if (typeof main.isLightEdition !== 'function' || !main.isLightEdition()) {
+    o = section.taboption(
+      'services',
+      form.DummyValue,
+      '_tachyon_stream_panel',
+      _tr(
+        'Tachyon Stream (торрент-стример)',
+        'Tachyon Stream (Torrent Streamer)',
+      ),
+    );
+    o.cfgvalue = function () {
+      return '';
+    };
+    o.write = function () {};
+    o.remove = function () {};
+    o.renderWidget = function (section_id) {
+      const card = E('div', {
+        id: 'tachyon-stream-status-card',
+        class: 'tachyon-stream-card',
+      });
+
+      // 1. Intro & clear explanation
+      const introBox = E('div', { class: 'tachyon-stream-intro' }, [
+        E(
+          'p',
+          { class: 'tachyon-stream-intro-text' },
+          _tr(
+            'Собственный легковесный торрент-стример на Pure Rust, встроенный в Tachyon Full и совместимый с API TorrServer (без сторонних пакетов и Go-бинарников). Позволяет смотреть фильмы и сериалы с торрентов онлайн на Smart TV, приставках и в приложениях Lampa, Num, Kodi, VLC без скачивания файла. Кэш хранится в ОЗУ или на внешнем USB с защитой флеш-памяти роутера. Пока служба выключена, она не запущена и не расходует ОЗУ.',
+            'Built-in Pure-Rust torrent streamer integrated into Tachyon Full and compatible with the TorrServer HTTP/Range API (zero extra packages or Go binaries). Lets you stream torrents online to Smart TV, Lampa, Num, Kodi, or VLC without saving the file first. Keeps cache in RAM or on an external USB drive with router flash protection. Uses zero RAM while stopped.',
+          ),
+        ),
+        E('div', { class: 'tachyon-stream-tags' }, [
+          E('span', { class: 'tachyon-stream-tag' }, 'Pure Rust'),
+          E('span', { class: 'tachyon-stream-tag' }, 'TorrServer API'),
+          E(
+            'span',
+            { class: 'tachyon-stream-tag' },
+            'Lampa · Num · Kodi · VLC · DLNA',
+          ),
+          E(
+            'span',
+            { class: 'tachyon-stream-tag' },
+            _tr('Защита NAND-памяти', 'NAND Flash Guard'),
+          ),
+        ]),
+      ]);
+
+      // 2. Live status row
+      const statusRow = E('div', { class: 'tachyon-stream-status-row' });
+      const badgeWrap = E('span', { class: 'tachyon-stream-badge' });
+      const dot = E('span', { class: 'tachyon-stream-dot' });
+      const badgeLabel = E('span', {}, _tr('Проверка…', 'Checking…'));
+      badgeWrap.appendChild(dot);
+      badgeWrap.appendChild(badgeLabel);
+
+      const detailLine = E(
+        'span',
+        { class: 'tachyon-stream-detail' },
+        _tr('Опрос службы…', 'Querying service…'),
+      );
+      statusRow.appendChild(badgeWrap);
+      statusRow.appendChild(detailLine);
+
+      // 3. Player endpoint strip (shown while running)
+      const endpointRow = E('div', {
+        class: 'tachyon-stream-endpoint',
+        hidden: true,
+      });
+      const endpointCode = E('code', {}, 'http://127.0.0.1:8090/');
+      const endpointLabel = E(
+        'div',
+        { class: 'tachyon-stream-endpoint-label' },
+        [
+          E(
+            'span',
+            {},
+            _tr(
+              'Адрес для Lampa / TorrServe / Kodi:',
+              'Player URL (Lampa / TorrServe / Kodi):',
+            ),
+          ),
+          endpointCode,
+        ],
+      );
+      const btnCopyEndpoint = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+        },
+        _tr('Скопировать', 'Copy'),
+      );
+      endpointRow.appendChild(endpointLabel);
+      endpointRow.appendChild(btnCopyEndpoint);
+
+      // 4. Service actions
+      const actionsRow = E('div', { class: 'tachyon-stream-actions' });
+      const btnStart = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+          hidden: true,
+        },
+        _tr('Включить и запустить', 'Enable & Start'),
+      );
+      const btnRestart = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+          hidden: true,
+        },
+        _tr('Перезапустить', 'Restart'),
+      );
+      const btnStop = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-negative',
+          hidden: true,
+        },
+        _tr('Остановить', 'Stop'),
+      );
+      const btnRefresh = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+        },
+        _tr('Обновить статус', 'Refresh'),
+      );
+      const openLink = E(
+        'a',
+        {
+          href: '#',
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          class: 'btn cbi-button cbi-button-action',
+          style: 'text-decoration:none;',
+          hidden: true,
+        },
+        _tr('Открыть веб-панель', 'Open Web Panel'),
+      );
+
+      actionsRow.appendChild(btnStart);
+      actionsRow.appendChild(openLink);
+      actionsRow.appendChild(btnRestart);
+      actionsRow.appendChild(btnStop);
+      actionsRow.appendChild(btnRefresh);
+
+      // 5. Settings block
+      const settingsBox = E('div', {
+        class: 'tachyon-stream-settings',
+        hidden: true,
+      });
+      const settingsHead = E('div', { class: 'tachyon-stream-settings-head' }, [
+        E(
+          'span',
+          { class: 'tachyon-stream-settings-title' },
+          _tr('Параметры Tachyon Stream', 'Tachyon Stream Settings'),
+        ),
+      ]);
+
+      const makeInput = (type, placeholder, extraAttrs = {}) =>
+        E('input', {
+          type,
+          class: 'tachyon-stream-input',
+          placeholder: placeholder || '',
+          ...extraAttrs,
+        });
+
+      const inpPort = makeInput('number', '8090', { min: '1', max: '65535' });
+      const inpCacheMb = makeInput('number', '32', { min: '4', max: '512' });
+      const inpReadahead = makeInput('number', '8', { min: '2', max: '64' });
+      const inpConnLimit = makeInput('number', '24', { min: '2', max: '128' });
+      const inpTotalPeers = makeInput('number', '64', { min: '4', max: '256' });
+      const inpIdleTimeout = makeInput('number', '45', {
+        min: '5',
+        max: '3600',
+      });
+      const inpDiskPath = makeInput('text', '/mnt/sda1/stream-cache');
+      const inpUser = makeInput('text', _tr('необязательно', 'optional'), {
+        autocomplete: 'off',
+        spellcheck: 'false',
+      });
+      const inpPass = makeInput('password', _tr('необязательно', 'optional'), {
+        autocomplete: 'new-password',
+        'data-1p-ignore': 'true',
+        'data-lpignore': 'true',
+      });
+
+      const wrapField = (label, inputEl, hint = '') =>
+        E('label', { class: 'tachyon-stream-field' }, [
+          E('span', { class: 'tachyon-stream-field-label' }, label),
+          inputEl,
+          ...(hint
+            ? [E('span', { class: 'tachyon-stream-field-hint' }, hint)]
+            : []),
+        ]);
+
+      const settingsGrid = E('div', { class: 'tachyon-stream-settings-grid' }, [
+        wrapField(
+          _tr('Порт HTTP / API', 'HTTP / API Port'),
+          inpPort,
+          _tr(
+            'Диапазон 1..65535 (по умолчанию 8090). При смене запущенный сервис перезапустится.',
+            'Range 1..65535 (default 8090). Restarts automatically if running.',
+          ),
+        ),
+        wrapField(
+          _tr('Кэш в ОЗУ (МиБ)', 'RAM Cache (MiB)'),
+          inpCacheMb,
+          _tr(
+            'От 4 до 512 МиБ (по умолчанию 32).',
+            '4 to 512 MiB (default 32).',
+          ),
+        ),
+        wrapField(
+          _tr('Предзагрузка (кусков)', 'Readahead (pieces)'),
+          inpReadahead,
+          _tr('От 2 до 64 (по умолчанию 8).', '2 to 64 (default 8).'),
+        ),
+        wrapField(
+          _tr('Пиров на раздачу', 'Peers per Torrent'),
+          inpConnLimit,
+          _tr('От 2 до 128 (по умолчанию 24).', '2 to 128 (default 24).'),
+        ),
+        wrapField(
+          _tr('Макс. соединений (conntrack)', 'Max Total Peers'),
+          inpTotalPeers,
+          _tr(
+            'Общий лимит пиров для защиты таблицы conntrack (4..256).',
+            'Global peer cap for router conntrack safety (4..256).',
+          ),
+        ),
+        wrapField(
+          _tr('Таймаут простоя (сек)', 'Idle Timeout (s)'),
+          inpIdleTimeout,
+          _tr(
+            'Отключать рой при отсутствии запросов плеера (5..3600).',
+            'Close idle swarm when player disconnects (5..3600).',
+          ),
+        ),
+        wrapField(
+          _tr('Путь USB-кэша (опционально)', 'USB Cache Path (optional)'),
+          inpDiskPath,
+          _tr(
+            'Только внешний накопитель (ext4/exfat/ntfs). Внутренняя NAND-память запрещена.',
+            'External storage only. Internal router flash (NAND) is automatically blocked.',
+          ),
+        ),
+        wrapField(
+          _tr('Логин веб-панели / API', 'Web / API Username'),
+          inpUser,
+          _tr(
+            'Оставьте пустым для доступа без пароля.',
+            'Leave blank to disable auth.',
+          ),
+        ),
+        wrapField(
+          _tr('Пароль веб-панели / API', 'Web / API Password'),
+          inpPass,
+          _tr(
+            'Basic Auth для веб-интерфейса и плееров.',
+            'HTTP Basic Auth password.',
+          ),
+        ),
+      ]);
+
+      const makeSwitch = (label, checkedDefault = false) => {
+        const cb = E('input', {
+          type: 'checkbox',
+          ...(checkedDefault ? { checked: true } : {}),
+        });
+        const node = E('label', { class: 'tachyon-stream-switch' }, [
+          cb,
+          E('span', {}, label),
+        ]);
+        return { cb, node };
+      };
+
+      const swDirect = makeSwitch(
+        _tr(
+          'Торрент-трафик напрямую (мимо прокси)',
+          'Route Torrent Traffic Direct (Bypass Proxy)',
+        ),
+        false,
+      );
+      const swDht = makeSwitch(
+        _tr('DHT (поиск пиров без трекеров)', 'Enable DHT (Trackerless Peers)'),
+        true,
+      );
+      const swDlna = makeSwitch(
+        _tr('DLNA / UPnP сервер для Smart TV', 'Enable DLNA / UPnP Server'),
+        false,
+      );
+
+      const switchesRow = E('div', { class: 'tachyon-stream-switches' }, [
+        swDirect.node,
+        swDht.node,
+        swDlna.node,
+      ]);
+
+      const settingsFooter = E('div', {
+        class: 'tachyon-stream-settings-footer',
+      });
+      const btnSaveSettings = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+        },
+        _tr('Сохранить настройки', 'Save Settings'),
+      );
+      const btnResetSettings = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+        },
+        _tr('Сбросить по умолчанию', 'Reset Defaults'),
+      );
+      const statusMsg = E('div', {
+        class: 'tachyon-stream-msg',
+        hidden: true,
+      });
+
+      settingsFooter.appendChild(btnSaveSettings);
+      settingsFooter.appendChild(btnResetSettings);
+
+      settingsBox.appendChild(settingsHead);
+      settingsBox.appendChild(settingsGrid);
+      settingsBox.appendChild(switchesRow);
+      settingsBox.appendChild(settingsFooter);
+
+      card.appendChild(introBox);
+      card.appendChild(statusRow);
+      card.appendChild(endpointRow);
+      card.appendChild(actionsRow);
+      card.appendChild(settingsBox);
+      card.appendChild(statusMsg);
+
+      const isRuLang = () => _tr('1', '0') === '1';
+      let settingsHydrated = false;
+      let latestEndpointUrl = 'http://127.0.0.1:8090/';
+
+      const showMsg = (text, isError) => {
+        statusMsg.textContent = text || '';
+        statusMsg.className = isError
+          ? 'tachyon-stream-msg tachyon-stream-msg--err'
+          : 'tachyon-stream-msg tachyon-stream-msg--ok';
+        statusMsg.hidden = !text;
+      };
+
+      const setButtonsBusy = (busy) => {
+        btnStart.disabled = busy;
+        btnRestart.disabled = busy;
+        btnStop.disabled = busy;
+        btnRefresh.disabled = busy;
+        btnSaveSettings.disabled = busy;
+        btnResetSettings.disabled = busy;
+      };
+
+      const syncUciSnapshot = (payload) => {
+        if (
+          !section_id ||
+          typeof uci === 'undefined' ||
+          !uci ||
+          typeof uci.set !== 'function'
+        ) {
+          return;
+        }
+        const portVal = Number(payload?.port || 8090);
+        if (Number.isInteger(portVal) && portVal >= 1 && portVal <= 65535) {
+          uci.set(UCI_PACKAGE, section_id, 'stream_port', String(portVal));
+        }
+        if (typeof payload?.enabled === 'boolean') {
+          uci.set(
+            UCI_PACKAGE,
+            section_id,
+            'stream_enabled',
+            payload.enabled ? '1' : '0',
+          );
+        }
+        const directBypass =
+          payload?.direct_bypass ?? payload?.settings?.direct_bypass;
+        if (typeof directBypass === 'boolean') {
+          uci.set(
+            UCI_PACKAGE,
+            section_id,
+            'torrserver_direct_enabled',
+            directBypass ? '1' : '0',
+          );
+        }
+      };
+
+      const populateSettingsForm = (payload, force = false) => {
+        const s = payload?.settings || {};
+        const formFocused =
+          typeof document !== 'undefined' &&
+          document.activeElement &&
+          settingsBox.contains(document.activeElement);
+        if (!force && settingsHydrated && formFocused) {
+          return;
+        }
+        inpPort.value = String(payload?.port || 8090);
+        inpCacheMb.value = String(s.cache_size_mb ?? 32);
+        inpReadahead.value = String(s.readahead_pieces ?? 8);
+        inpConnLimit.value = String(s.connections_limit ?? 24);
+        inpTotalPeers.value = String(s.max_total_peers ?? 64);
+        inpIdleTimeout.value = String(s.disconnect_timeout_secs ?? 45);
+        inpDiskPath.value = String(s.disk_cache_path ?? '');
+        inpUser.value = String(s.username ?? '');
+        inpPass.value = String(s.password ?? '');
+        swDirect.cb.checked = Boolean(
+          payload?.direct_bypass ?? s.direct_bypass ?? false,
+        );
+        swDht.cb.checked =
+          s.enable_dht === undefined ? true : Boolean(s.enable_dht);
+        swDlna.cb.checked = Boolean(s.enable_dlna ?? false);
+        settingsHydrated = true;
+      };
+
+      const renderStatus = (payload, forceSettings = false) => {
+        const host =
+          typeof window !== 'undefined' && window.location
+            ? window.location.hostname
+            : '127.0.0.1';
+        const summary =
+          typeof main.summarizeStreamStatus === 'function'
+            ? main.summarizeStreamStatus(payload, isRuLang(), host)
+            : {
+                stateKind:
+                  payload?.available === false
+                    ? 'unavailable'
+                    : payload?.running
+                      ? 'running'
+                      : 'stopped',
+                badgeLabel:
+                  payload?.available === false
+                    ? _tr('Недоступно (Full)', 'Unavailable (Full only)')
+                    : payload?.running
+                      ? _tr('Работает', 'Running')
+                      : _tr('Выключен', 'Stopped'),
+                detailLine: `Port ${payload?.port || 8090}`,
+                port: payload?.port || 8090,
+                webUrl:
+                  typeof main.buildStreamWebUrl === 'function'
+                    ? main.buildStreamWebUrl(host, payload?.port || 8090)
+                    : `http://${host}:${payload?.port || 8090}/`,
+                showStart: payload?.available !== false && !payload?.running,
+                showRestart:
+                  payload?.available !== false && Boolean(payload?.running),
+                showStop:
+                  payload?.available !== false && Boolean(payload?.running),
+                showOpenWeb:
+                  payload?.available !== false && Boolean(payload?.running),
+                showSettings: payload?.available !== false,
+              };
+
+        badgeLabel.textContent = summary.badgeLabel;
+        detailLine.textContent = summary.detailLine;
+        latestEndpointUrl = summary.webUrl;
+        endpointCode.textContent = summary.webUrl;
+        openLink.setAttribute('href', summary.webUrl);
+
+        dot.style.background =
+          summary.stateKind === 'running'
+            ? 'var(--success, #30d158)'
+            : summary.stateKind === 'stopped'
+              ? 'var(--warn, #ff9f0a)'
+              : 'var(--text3, #7f7f84)';
+
+        btnStart.hidden = !summary.showStart;
+        btnRestart.hidden = !summary.showRestart;
+        btnStop.hidden = !summary.showStop;
+        openLink.hidden = !summary.showOpenWeb;
+        endpointRow.hidden = !summary.showOpenWeb;
+        settingsBox.hidden = !summary.showSettings;
+
+        if (summary.showSettings) {
+          populateSettingsForm(payload, forceSettings || !settingsHydrated);
+        }
+        syncUciSnapshot(payload);
+      };
+
+      const fetchStatus = async (forceSettings = false) => {
+        showMsg('', false);
+        try {
+          const res = await fetch('/api/stream/status', {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data) {
+            throw new Error((data && data.error) || `HTTP ${res.status}`);
+          }
+          renderStatus(data, forceSettings);
+        } catch (err) {
+          badgeLabel.textContent = _tr('Нет связи с API', 'API unavailable');
+          detailLine.textContent = '';
+          dot.style.background = 'var(--text3, #7f7f84)';
+          btnStart.hidden = true;
+          btnRestart.hidden = true;
+          btnStop.hidden = true;
+          openLink.hidden = true;
+          endpointRow.hidden = true;
+          settingsBox.hidden = true;
+          showMsg(String((err && err.message) || err || ''), true);
+        }
+      };
+
+      const runAction = async (action) => {
+        setButtonsBusy(true);
+        showMsg('', false);
+        try {
+          const res = await fetch('/api/stream/action', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action }),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || data.ok === false) {
+            throw new Error((data && data.error) || `HTTP ${res.status}`);
+          }
+          renderStatus(data, false);
+        } catch (err) {
+          showMsg(String((err && err.message) || err || ''), true);
+        } finally {
+          setButtonsBusy(false);
+        }
+      };
+
+      const saveSettings = async (reset = false) => {
+        showMsg('', false);
+        let payloadBody = { reset: true };
+        if (!reset) {
+          const rawInput = {
+            port: inpPort.value,
+            direct_bypass: swDirect.cb.checked,
+            cache_size_mb: inpCacheMb.value,
+            readahead_pieces: inpReadahead.value,
+            connections_limit: inpConnLimit.value,
+            max_total_peers: inpTotalPeers.value,
+            disconnect_timeout_secs: inpIdleTimeout.value,
+            enable_dht: swDht.cb.checked,
+            enable_dlna: swDlna.cb.checked,
+            disk_cache_path: inpDiskPath.value,
+            username: inpUser.value,
+            password: inpPass.value,
+          };
+          if (typeof main.normalizeStreamSettingsInput === 'function') {
+            const check = main.normalizeStreamSettingsInput(
+              rawInput,
+              isRuLang(),
+            );
+            if (!check.ok) {
+              showMsg(check.error, true);
+              return;
+            }
+            payloadBody = {
+              port: check.value.port,
+              direct_bypass: check.value.direct_bypass,
+              settings: check.value,
+            };
+          } else {
+            payloadBody = {
+              port: Number(inpPort.value) || 8090,
+              direct_bypass: swDirect.cb.checked,
+              settings: rawInput,
+            };
+          }
+        }
+
+        setButtonsBusy(true);
+        try {
+          const res = await fetch('/api/stream/settings', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payloadBody),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || data.ok === false) {
+            throw new Error((data && data.error) || `HTTP ${res.status}`);
+          }
+          renderStatus(data, true);
+          showMsg(
+            reset
+              ? _tr(
+                  'Настройки сброшены по умолчанию',
+                  'Stream settings reset to defaults',
+                )
+              : _tr(
+                  'Настройки Tachyon Stream сохранены',
+                  'Tachyon Stream settings saved',
+                ),
+            false,
+          );
+        } catch (err) {
+          showMsg(String((err && err.message) || err || ''), true);
+        } finally {
+          setButtonsBusy(false);
+        }
+      };
+
+      btnCopyEndpoint.addEventListener('click', () => {
+        const origText = _tr('Скопировать', 'Copy');
+        const copiedText = _tr('Скопировано', 'Copied');
+        const done = () => {
+          btnCopyEndpoint.textContent = copiedText;
+          setTimeout(() => {
+            btnCopyEndpoint.textContent = origText;
+          }, 1600);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          void navigator.clipboard
+            .writeText(latestEndpointUrl)
+            .then(done)
+            .catch(() => {
+              showMsg(latestEndpointUrl, false);
+            });
+        } else {
+          showMsg(latestEndpointUrl, false);
+        }
+      });
+
+      btnStart.addEventListener('click', () => void runAction('start'));
+      btnRestart.addEventListener('click', () => void runAction('restart'));
+      btnStop.addEventListener('click', () => void runAction('stop'));
+      btnRefresh.addEventListener('click', () => void fetchStatus(true));
+      btnSaveSettings.addEventListener('click', () => void saveSettings(false));
+      btnResetSettings.addEventListener('click', () => void saveSettings(true));
+
+      void fetchStatus(true);
+      return card;
+    };
+
+    o = section.taboption(
+      'services',
+      form.DummyValue,
+      '_tachyon_tv_skip_panel',
+      _tr('Помощник YouTube для Smart TV', 'Smart TV YouTube Assistant'),
+    );
+    o.render = function () {
+      const card = E('div', { class: 'tachyon-stream-card' });
+
+      const introBox = E('div', { class: 'tachyon-stream-intro' }, [
+        E(
+          'div',
+          { class: 'tachyon-stream-intro-title' },
+          _tr(
+            'Что такое Tachyon TV и как это работает?',
+            'What is Tachyon TV and how does it work?',
+          ),
+        ),
+        E(
+          'div',
+          { class: 'tachyon-stream-intro-desc' },
+          _tr(
+            'Встроенный сервис роутера (Pure Rust) подключается к приложению YouTube на вашем Smart TV, консоли или приставке через официальный YouTube Lounge и автоматически перематывает спонсорские интеграции, интро и рекламные паузы (в том числе приглушает рекламу без кнопки пропуска). Ничего устанавливать на телевизор не нужно.',
+            'Built-in Pure Rust router service connects to the YouTube app on your Smart TV, console, or streaming box via YouTube Lounge and automatically skips sponsor segments, intros, and ads (muting unskippable ads). Nothing needs to be installed on the TV.',
+          ),
+        ),
+        E('div', { class: 'tachyon-stream-intro-tags' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-tag' },
+            _tr('Автопоиск Smart TV в LAN', 'LAN Smart TV Discovery'),
+          ),
+          E(
+            'span',
+            { class: 'tachyon-stream-tag' },
+            _tr('Привязка по ТВ-коду', 'TV Code Pairing'),
+          ),
+          E(
+            'span',
+            { class: 'tachyon-stream-tag' },
+            _tr('Пропуск сегментов и рекламы', 'Sponsor & Ad Skip'),
+          ),
+        ]),
+      ]);
+
+      const statusRow = E('div', { class: 'tachyon-stream-status-row' });
+      const badgeEl = E('span', { class: 'tachyon-stream-badge is-loading' });
+      const badgeDot = E('span', { class: 'tachyon-stream-badge-dot' });
+      const badgeText = E(
+        'span',
+        {},
+        _tr('Проверка статуса...', 'Checking status...'),
+      );
+      badgeEl.appendChild(badgeDot);
+      badgeEl.appendChild(badgeText);
+
+      const metaEl = E('span', { class: 'tachyon-stream-meta' }, '');
+      statusRow.appendChild(badgeEl);
+      statusRow.appendChild(metaEl);
+
+      const makeBtn = (label, cls = 'btn cbi-button') =>
+        E('button', { type: 'button', class: cls }, label);
+
+      const btnStart = makeBtn(
+        _tr('Запустить', 'Start'),
+        'btn cbi-button cbi-button-apply',
+      );
+      const btnRestart = makeBtn(_tr('Перезапустить', 'Restart'));
+      const btnStop = makeBtn(
+        _tr('Остановить', 'Stop'),
+        'btn cbi-button cbi-button-remove',
+      );
+      const btnRefresh = makeBtn(_tr('Обновить', 'Refresh'));
+      const btnDiscover = makeBtn(
+        _tr('Найти Smart TV в сети', 'Discover LAN TVs'),
+        'btn cbi-button cbi-button-action',
+      );
+
+      const actionsRow = E('div', { class: 'tachyon-stream-actions' }, [
+        btnStart,
+        btnRestart,
+        btnStop,
+        btnRefresh,
+        btnDiscover,
+      ]);
+
+      const discoverListEl = E('div', {
+        style: 'margin-top:8px;display:none;flex-direction:column;gap:6px;',
+      });
+
+      const pairBox = E('div', { class: 'tachyon-stream-settings' }, [
+        E('div', { class: 'tachyon-stream-settings-head' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-settings-title' },
+            _tr('Привязка телевизора по ТВ-коду', 'Pair TV via Code'),
+          ),
+          E(
+            'span',
+            { class: 'tachyon-stream-meta' },
+            _tr(
+              'YouTube на ТВ -> Настройки -> Связь по ТВ-коду',
+              'YouTube on TV -> Settings -> Link with TV code',
+            ),
+          ),
+        ]),
+      ]);
+
+      const inpTvCode = E('input', {
+        type: 'text',
+        class: 'cbi-input-text tachyon-stream-input',
+        placeholder: _tr('Например: 123 456 789 012', 'e.g. 123 456 789 012'),
+        autocomplete: 'off',
+      });
+      const inpTvName = E('input', {
+        type: 'text',
+        class: 'cbi-input-text tachyon-stream-input',
+        placeholder: _tr(
+          'Название (например: Гостиная LG)',
+          'Name (e.g. Living Room TV)',
+        ),
+        autocomplete: 'off',
+      });
+      const btnPairCode = makeBtn(
+        _tr('Привязать ТВ', 'Pair TV'),
+        'btn cbi-button cbi-button-action',
+      );
+
+      pairBox.appendChild(
+        E('div', { class: 'tachyon-stream-settings-grid' }, [
+          E('label', { class: 'tachyon-stream-field' }, [
+            E(
+              'span',
+              { class: 'tachyon-stream-field-label' },
+              _tr('ТВ-код (9–12 цифр)', 'TV Code (9-12 digits)'),
+            ),
+            inpTvCode,
+          ]),
+          E('label', { class: 'tachyon-stream-field' }, [
+            E(
+              'span',
+              { class: 'tachyon-stream-field-label' },
+              _tr('Имя устройства (опционально)', 'Device Name (optional)'),
+            ),
+            inpTvName,
+          ]),
+        ]),
+      );
+      pairBox.appendChild(
+        E('div', { class: 'tachyon-stream-settings-footer' }, [btnPairCode]),
+      );
+
+      const devicesBox = E('div', { class: 'tachyon-stream-settings' }, [
+        E('div', { class: 'tachyon-stream-settings-head' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-settings-title' },
+            _tr('Привязанные устройства', 'Paired Devices'),
+          ),
+        ]),
+      ]);
+      const devicesListEl = E('div', {
+        style: 'display:flex;flex-direction:column;gap:8px;',
+      });
+      devicesBox.appendChild(devicesListEl);
+
+      const settingsBox = E('div', { class: 'tachyon-stream-settings' }, [
+        E('div', { class: 'tachyon-stream-settings-head' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-settings-title' },
+            _tr('Фильтры и параметры пропуска', 'Skip Filters & Parameters'),
+          ),
+        ]),
+      ]);
+
+      const isRuLang = () => _tr('1', '0') === '1';
+      const categoryDefs = Array.isArray(main.TV_SKIP_CATEGORIES)
+        ? main.TV_SKIP_CATEGORIES
+        : [
+            {
+              id: 'sponsor',
+              labelEn: 'Sponsor',
+              labelRu: 'Спонсорские вставки',
+            },
+            { id: 'selfpromo', labelEn: 'Self-promo', labelRu: 'Самореклама' },
+            { id: 'interaction', labelEn: 'Interaction', labelRu: 'Призывы' },
+            { id: 'intro', labelEn: 'Intro', labelRu: 'Заставки' },
+            { id: 'outro', labelEn: 'Outro', labelRu: 'Титры' },
+            { id: 'preview', labelEn: 'Preview', labelRu: 'Анонсы' },
+            {
+              id: 'music_offtopic',
+              labelEn: 'Non-music',
+              labelRu: 'Немузыкальные',
+            },
+            { id: 'filler', labelEn: 'Filler', labelRu: 'Оффтоп' },
+          ];
+
+      const catCheckboxes = new Map();
+      const catGrid = E(
+        'div',
+        { class: 'tachyon-stream-switches', style: 'margin-bottom:10px;' },
+        categoryDefs.map((cat) => {
+          const cb = E('input', { type: 'checkbox' });
+          catCheckboxes.set(cat.id, cb);
+          return E('label', { class: 'tachyon-stream-switch' }, [
+            cb,
+            E('span', {}, isRuLang() ? cat.labelRu : cat.labelEn),
+          ]);
+        }),
+      );
+
+      const cbSkipAds = E('input', { type: 'checkbox' });
+      const cbMuteAds = E('input', { type: 'checkbox' });
+      const adsSwitches = E('div', { class: 'tachyon-stream-switches' }, [
+        E('label', { class: 'tachyon-stream-switch' }, [
+          cbSkipAds,
+          E(
+            'span',
+            {},
+            _tr(
+              'Автоматически нажимать «Пропустить рекламу»',
+              'Auto-click "Skip Ad"',
+            ),
+          ),
+        ]),
+        E('label', { class: 'tachyon-stream-switch' }, [
+          cbMuteAds,
+          E(
+            'span',
+            {},
+            _tr(
+              'Приглушать звук на время рекламы без пропуска',
+              'Mute audio during unskippable ads',
+            ),
+          ),
+        ]),
+      ]);
+
+      const inpMinSeg = E('input', {
+        type: 'number',
+        class: 'cbi-input-text tachyon-stream-input',
+        min: '0.5',
+        max: '30',
+        step: '0.5',
+        placeholder: '2.0',
+      });
+      const inpSkipLead = E('input', {
+        type: 'number',
+        class: 'cbi-input-text tachyon-stream-input',
+        min: '0',
+        max: '5',
+        step: '0.1',
+        placeholder: '0.4',
+      });
+      const inpWhitelist = E('textarea', {
+        class: 'cbi-input-text tachyon-stream-input',
+        rows: '2',
+        placeholder: _tr(
+          'Каналы-исключения (через запятую или с новой строки)',
+          'Whitelisted channel names (comma or newline separated)',
+        ),
+        style: 'min-height:54px;resize:vertical;',
+      });
+
+      const paramsGrid = E('div', { class: 'tachyon-stream-settings-grid' }, [
+        E('label', { class: 'tachyon-stream-field' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-field-label' },
+            _tr('Мин. длительность сегмента (сек)', 'Min segment length (s)'),
+          ),
+          inpMinSeg,
+        ]),
+        E('label', { class: 'tachyon-stream-field' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-field-label' },
+            _tr('Упреждение перемотки (сек)', 'Skip lead time (s)'),
+          ),
+          inpSkipLead,
+        ]),
+        E(
+          'label',
+          {
+            class: 'tachyon-stream-field',
+            style: 'grid-column:1 / -1;',
+          },
+          [
+            E(
+              'span',
+              { class: 'tachyon-stream-field-label' },
+              _tr(
+                'Белый список каналов (не перематывать)',
+                'Whitelisted Channels',
+              ),
+            ),
+            inpWhitelist,
+          ],
+        ),
+      ]);
+
+      const btnSaveSettings = makeBtn(
+        _tr('Сохранить настройки', 'Save Settings'),
+        'btn cbi-button cbi-button-action',
+      );
+      const statusMsg = E('div', {
+        class: 'tachyon-stream-msg',
+        hidden: true,
+      });
+
+      settingsBox.appendChild(catGrid);
+      settingsBox.appendChild(adsSwitches);
+      settingsBox.appendChild(paramsGrid);
+      settingsBox.appendChild(
+        E('div', { class: 'tachyon-stream-settings-footer' }, [
+          btnSaveSettings,
+        ]),
+      );
+
+      card.appendChild(introBox);
+      card.appendChild(statusRow);
+      card.appendChild(actionsRow);
+      card.appendChild(discoverListEl);
+      card.appendChild(pairBox);
+      card.appendChild(devicesBox);
+      card.appendChild(settingsBox);
+      card.appendChild(statusMsg);
+
+      let busy = false;
+      let hydrated = false;
+      let lastAvailable = true;
+      let lastRunning = false;
+
+      const syncActionButtons = () => {
+        if (!lastAvailable) {
+          btnStart.disabled = true;
+          btnRestart.disabled = true;
+          btnStop.disabled = true;
+          btnRefresh.disabled = true;
+          btnDiscover.disabled = true;
+          btnPairCode.disabled = true;
+          btnSaveSettings.disabled = true;
+          return;
+        }
+        btnStart.disabled = busy || lastRunning;
+        btnRestart.disabled = busy || !lastRunning;
+        btnStop.disabled = busy || !lastRunning;
+        btnRefresh.disabled = busy;
+        btnDiscover.disabled = busy;
+        btnPairCode.disabled = busy;
+        btnSaveSettings.disabled = busy;
+      };
+
+      const setMsg = (text, kind = '') => {
+        statusMsg.textContent = text;
+        statusMsg.hidden = !text;
+        statusMsg.className = 'tachyon-stream-msg';
+        if (kind) statusMsg.classList.add(`is-${kind}`);
+      };
+
+      const renderDevicesList = (devices) => {
+        devicesListEl.replaceChildren();
+        if (!Array.isArray(devices) || devices.length === 0) {
+          devicesListEl.appendChild(
+            E(
+              'div',
+              { class: 'tachyon-stream-meta' },
+              _tr(
+                'Пока нет привязанных телевизоров. Нажмите «Найти Smart TV в сети» или введите ТВ-код выше.',
+                'No paired TVs yet. Click "Discover LAN TVs" or enter a TV code above.',
+              ),
+            ),
+          );
+          return;
+        }
+        for (const dev of devices) {
+          const statusLabel =
+            typeof main.formatTvDeviceStatus === 'function'
+              ? main.formatTvDeviceStatus(dev, isRuLang())
+              : dev.connected
+                ? _tr('Подключён', 'Connected')
+                : _tr('Ожидание', 'Waiting');
+          const row = E('div', {
+            style:
+              'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--border-color-low,rgba(128,128,128,0.22));border-radius:8px;flex-wrap:wrap;',
+          });
+          const left = E('div', { style: 'min-width:0;flex:1 1 220px;' }, [
+            E(
+              'div',
+              { style: 'font-weight:600;font-size:13px;' },
+              `${dev.name || dev.screen_id || dev.id}`,
+            ),
+            E(
+              'div',
+              { class: 'tachyon-stream-meta' },
+              [
+                statusLabel,
+                dev.channel_name ? ` · ${dev.channel_name}` : '',
+                ` · ${_tr('сегментов', 'segments')}: ${dev.skipped_segments || 0}`,
+                ` · ${_tr('реклам', 'ads')}: ${dev.skipped_ads || 0}`,
+                dev.last_error ? ` · ${dev.last_error}` : '',
+              ].join(''),
+            ),
+          ]);
+          const btnToggle = makeBtn(
+            dev.enabled ? _tr('Выкл', 'Disable') : _tr('Вкл', 'Enable'),
+          );
+          const btnDel = makeBtn(
+            _tr('Удалить', 'Remove'),
+            'btn cbi-button cbi-button-remove',
+          );
+          btnToggle.addEventListener('click', () => {
+            void callApi('/api/tv-skip/devices/toggle', 'POST', {
+              id: dev.id,
+              enabled: !dev.enabled,
+            });
+          });
+          btnDel.addEventListener('click', () => {
+            void callApi('/api/tv-skip/devices/delete', 'POST', {
+              id: dev.id,
+            });
+          });
+          row.appendChild(left);
+          row.appendChild(
+            E('div', { style: 'display:flex;gap:6px;align-items:center;' }, [
+              btnToggle,
+              btnDel,
+            ]),
+          );
+          devicesListEl.appendChild(row);
+        }
+      };
+
+      const renderStatus = (data, forceSettings = false) => {
+        badgeEl.className = 'tachyon-stream-badge';
+        const running = Boolean(data?.running);
+        const available = data?.available !== false;
+        lastRunning = running;
+        lastAvailable = available;
+        if (!available) {
+          badgeEl.classList.add('is-missing');
+          badgeText.textContent = _tr(
+            'Доступно только в Full',
+            'Full Edition Only',
+          );
+        } else if (running) {
+          badgeEl.classList.add('is-running');
+          badgeText.textContent = _tr('Сервис активен', 'Service Running');
+        } else {
+          badgeEl.classList.add('is-stopped');
+          badgeText.textContent = _tr('Остановлен', 'Stopped');
+        }
+        metaEl.textContent = _tr(
+          `Пропущено сегментов: ${data?.total_skipped_segments || 0} · реклам: ${data?.total_skipped_ads || 0}`,
+          `Skipped segments: ${data?.total_skipped_segments || 0} · ads: ${data?.total_skipped_ads || 0}`,
+        );
+        syncActionButtons();
+
+        renderDevicesList(data?.devices || []);
+
+        const s = data?.settings;
+        if (s && (!hydrated || forceSettings)) {
+          hydrated = true;
+          const activeCats = new Set(
+            Array.isArray(s.categories) ? s.categories : [],
+          );
+          catCheckboxes.forEach((cb, id) => {
+            cb.checked = activeCats.has(id);
+          });
+          cbSkipAds.checked = s.skip_ads !== false;
+          cbMuteAds.checked = s.mute_ads !== false;
+          inpMinSeg.value = String(s.min_segment_secs ?? 2.0);
+          inpSkipLead.value = String(s.skip_lead_secs ?? 0.4);
+          inpWhitelist.value = Array.isArray(s.channel_whitelist)
+            ? s.channel_whitelist.join('\n')
+            : '';
+        }
+      };
+
+      const callApi = async (
+        url,
+        method = 'GET',
+        body = null,
+        forceSettings = false,
+        applyStatus = true,
+      ) => {
+        busy = true;
+        syncActionButtons();
+        try {
+          const resp = await fetch(url, {
+            method,
+            headers: body ? { 'Content-Type': 'application/json' } : undefined,
+            body: body ? JSON.stringify(body) : undefined,
+            cache: 'no-store',
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.ok === false) {
+            throw new Error(data.error || `HTTP ${resp.status}`);
+          }
+          if (applyStatus) {
+            renderStatus(data, forceSettings);
+          }
+          return data;
+        } catch (err) {
+          setMsg(err?.message || String(err), 'error');
+          return null;
+        } finally {
+          busy = false;
+          syncActionButtons();
+        }
+      };
+
+      btnStart.addEventListener('click', () => {
+        setMsg('');
+        void callApi('/api/tv-skip/action', 'POST', { action: 'start' });
+      });
+      btnRestart.addEventListener('click', () => {
+        setMsg('');
+        void callApi('/api/tv-skip/action', 'POST', { action: 'restart' });
+      });
+      btnStop.addEventListener('click', () => {
+        setMsg('');
+        void callApi('/api/tv-skip/action', 'POST', { action: 'stop' });
+      });
+      btnRefresh.addEventListener('click', () => {
+        setMsg('');
+        void callApi('/api/tv-skip/status', 'GET', null, false);
+      });
+
+      btnDiscover.addEventListener('click', async () => {
+        setMsg(
+          _tr(
+            'Поиск Smart TV и Android TV в локальной сети (SSDP/mDNS/LAN)...',
+            'Scanning LAN for Smart TVs and Android TVs (SSDP/mDNS/LAN)...',
+          ),
+        );
+        const res = await callApi(
+          '/api/tv-skip/discover',
+          'GET',
+          null,
+          false,
+          false,
+        );
+        discoverListEl.replaceChildren();
+        const found = Array.isArray(res?.devices) ? res.devices : [];
+        if (found.length === 0) {
+          discoverListEl.style.display = 'none';
+          setMsg(
+            _tr(
+              'Smart TV или Android TV в локальной сети не найдены. Убедитесь, что устройства находятся в той же сети, и при необходимости введите ТВ-код ниже.',
+              'No Smart TV or Android TV devices found on LAN. Make sure devices are on the same network, or enter TV Code below.',
+            ),
+          );
+          return;
+        }
+        setMsg('');
+        discoverListEl.style.display = 'flex';
+        for (const item of found) {
+          const hasScreenId = Boolean(
+            item.screen_id && String(item.screen_id).trim(),
+          );
+          const ipOrLoc = item.ip || item.location || item.screen_id || '';
+          const btnAction = makeBtn(
+            hasScreenId
+              ? _tr('Добавить', 'Add')
+              : _tr('По ТВ-коду', 'Use TV code'),
+            hasScreenId ? 'btn cbi-button cbi-button-apply' : 'btn cbi-button',
+          );
+          btnAction.addEventListener('click', async () => {
+            if (!hasScreenId) {
+              if (item.name) {
+                inpTvName.value = String(item.name);
+              }
+              inpTvCode.focus();
+              setMsg(
+                _tr(
+                  `Откройте YouTube на «${item.name}» → Настройки → Связь по ТВ-коду и введите код ниже.`,
+                  `Open YouTube on "${item.name}" → Settings → Link with TV code and enter it below.`,
+                ),
+              );
+              return;
+            }
+            const paired = await callApi('/api/tv-skip/pair', 'POST', {
+              screen_id: item.screen_id,
+              name: item.name,
+            });
+            if (paired) {
+              setMsg(
+                _tr(
+                  `Устройство ${item.name} привязано.`,
+                  `Paired ${item.name}.`,
+                ),
+                'success',
+              );
+            }
+          });
+          const titleLine = E(
+            'div',
+            { style: 'font-size:12px;font-weight:500;' },
+            ipOrLoc
+              ? `${item.name} (${ipOrLoc})`
+              : String(item.name || 'Smart TV'),
+          );
+          const infoChildren = hasScreenId
+            ? [titleLine]
+            : [
+                titleLine,
+                E(
+                  'div',
+                  { style: 'font-size:11px;opacity:0.78;' },
+                  _tr(
+                    'YouTube не запущен или не отдаёт ID экрана по LAN — откройте YouTube на ТВ и повторите поиск или свяжите по ТВ-коду',
+                    'YouTube is closed or hides LAN screen ID — open YouTube on TV and rescan, or link via TV code',
+                  ),
+                ),
+              ];
+          discoverListEl.appendChild(
+            E(
+              'div',
+              {
+                style:
+                  'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border:1px dashed var(--border-color-low,rgba(128,128,128,0.28));border-radius:8px;',
+              },
+              [
+                E(
+                  'div',
+                  { style: 'display:flex;flex-direction:column;gap:2px;' },
+                  infoChildren,
+                ),
+                btnAction,
+              ],
+            ),
+          );
+        }
+      });
+
+      btnPairCode.addEventListener('click', async () => {
+        const rawCode = inpTvCode.value || '';
+        const normalized =
+          typeof main.normalizeTvPairingCode === 'function'
+            ? main.normalizeTvPairingCode(rawCode)
+            : rawCode.replace(/\D+/g, '');
+        if (!normalized) {
+          setMsg(
+            _tr(
+              'Введите корректный ТВ-код из 9–12 цифр из настроек YouTube на телевизоре.',
+              'Enter a valid 9-12 digit TV code from YouTube settings on your TV.',
+            ),
+            'error',
+          );
+          return;
+        }
+        inpTvCode.value = normalized;
+        setMsg(_tr('Привязка телевизора...', 'Pairing TV...'));
+        const res = await callApi('/api/tv-skip/pair', 'POST', {
+          tv_code: normalized.replace(/\D+/g, ''),
+          name: (inpTvName.value || '').trim(),
+        });
+        if (res) {
+          inpTvCode.value = '';
+          inpTvName.value = '';
+          setMsg(
+            _tr(
+              'Телевизор привязан и добавлен в мониторинг.',
+              'TV paired successfully.',
+            ),
+            'success',
+          );
+        }
+      });
+
+      btnSaveSettings.addEventListener('click', async () => {
+        const categories = [];
+        catCheckboxes.forEach((cb, id) => {
+          if (cb.checked) categories.push(id);
+        });
+        const whitelist =
+          typeof main.parseChannelWhitelist === 'function'
+            ? main.parseChannelWhitelist(inpWhitelist.value || '')
+            : (inpWhitelist.value || '')
+                .split(/[\n,;]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+        const res = await callApi(
+          '/api/tv-skip/settings',
+          'POST',
+          {
+            enabled: true,
+            categories,
+            skip_ads: cbSkipAds.checked,
+            mute_ads: cbMuteAds.checked,
+            min_segment_secs: Number(inpMinSeg.value) || 2.0,
+            skip_lead_secs: Number(inpSkipLead.value) || 0.4,
+            channel_whitelist: whitelist,
+          },
+          true,
+        );
+        if (res) {
+          setMsg(
+            _tr(
+              'Настройки Tachyon TV сохранены.',
+              'Tachyon TV settings saved.',
+            ),
+            'success',
+          );
+        }
+      });
+
+      void callApi('/api/tv-skip/status', 'GET', null, true);
+      return card;
+    };
+  }
+  /* @tachyon-full-only:end */
 
   o = section.taboption(
     'updates',
@@ -6814,15 +10310,20 @@ function createSettingsContent(section, capabilities) {
       'Select path for tachyon-core config file. Change this ONLY if you know what you are doing',
     ),
   );
+  o.value('/etc/tachyon/tachyon.yaml', 'Flash (/etc/tachyon/tachyon.yaml)');
+  o.value(
+    '/tmp/tachyon-core/tachyon.yaml',
+    'RAM (/tmp/tachyon-core/tachyon.yaml)',
+  );
   o.value(
     '/etc/tachyon-core/config.json',
-    'Flash (/etc/tachyon-core/config.json)',
+    'Flash (/etc/tachyon-core/config.json, legacy)',
   );
   o.value(
     '/tmp/tachyon-core/config.json',
-    'RAM (/tmp/tachyon-core/config.json)',
+    'RAM (/tmp/tachyon-core/config.json, legacy)',
   );
-  o.default = '/etc/tachyon-core/config.json';
+  o.default = '/etc/tachyon/tachyon.yaml';
   o.rmempty = false;
 
   o = section.taboption(
@@ -6860,6 +10361,157 @@ function createSettingsContent(section, capabilities) {
     }
 
     return true;
+  };
+
+  o = section.taboption(
+    'advanced',
+    form.Flag,
+    'adaptive_checkpoint_enabled',
+    _('Save Adaptive Profiles to External Storage'),
+    _(
+      'Opt-in versioned snapshots of learned Adaptive profiles on mounted external storage (USB). The working cache stays strictly in RAM (/tmp); keeps 2 newest SHA-256 verified generations and restores on cold start before traffic begins.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'adaptive_checkpoint_dir',
+    _('Adaptive Checkpoints Directory (External Storage)'),
+    _(
+      'Directory on mounted external storage (for example /mnt/usb/tachyon-adaptive). Internal flash, overlay, and /tmp paths are blocked to protect flash memory.',
+    ),
+  );
+  o.placeholder = '/mnt/usb/tachyon-adaptive';
+  o.depends('adaptive_checkpoint_enabled', '1');
+  o.validate = function (_section_id, value) {
+    const v = String(value || '').trim();
+    if (!v) return true;
+    if (!v.startsWith('/')) {
+      return _('Path must be absolute (start with /)');
+    }
+    if (v.includes('..')) {
+      return _('Path must not contain ..');
+    }
+    return true;
+  };
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'adaptive_checkpoint_interval_secs',
+    _('Adaptive Checkpoint Interval (seconds)'),
+    _(
+      'Minimum interval between external storage writes when Adaptive revision changes (300 to 86400 seconds, default 1800).',
+    ),
+  );
+  o.datatype = 'range(300,86400)';
+  o.default = '1800';
+  o.placeholder = '1800';
+  o.depends('adaptive_checkpoint_enabled', '1');
+
+  o = section.taboption(
+    'advanced',
+    form.DummyValue,
+    '_adaptive_checkpoint_panel',
+    _('Adaptive Checkpoints Status'),
+  );
+  o.cfgvalue = function () {
+    return '';
+  };
+  o.renderWidget = function () {
+    const statusBox = E(
+      'div',
+      {
+        style:
+          'font-size:12px;line-height:1.45;opacity:.9;margin-bottom:8px;word-break:break-word;',
+      },
+      _('Checking Adaptive checkpoint capability...'),
+    );
+    const saveBtn = E(
+      'button',
+      {
+        type: 'button',
+        class: 'cbi-button cbi-button-action',
+      },
+      _('Save snapshot now'),
+    );
+    const refreshBtn = E(
+      'button',
+      {
+        type: 'button',
+        class: 'cbi-button',
+      },
+      _('Refresh'),
+    );
+
+    const loadStatus = async () => {
+      try {
+        const res = await fetch('/api/desync/checkpoint/status', {
+          credentials: 'same-origin',
+        });
+        const data = await res.json();
+        if (!data || !data.core_supported) {
+          statusBox.textContent =
+            (data && data.unavailable_reason) ||
+            _(
+              'Current tachyon-core version does not support versioned Adaptive profile export.',
+            );
+          saveBtn.disabled = true;
+          return;
+        }
+        const rev = Number(data.core?.revision || 0);
+        const entries = Number(data.core?.entry_count || 0);
+        const gens = Array.isArray(data.generations) ? data.generations : [];
+        const mountText = data.mount_valid
+          ? _('External storage ready')
+          : data.mount_error || _('External storage not mounted');
+        const restoreState = data.core?.last_restore?.state || 'idle';
+        statusBox.textContent = `${_('Core support')}: v${data.core?.schema_version || 1} | ${_('Revision')}: ${rev} | ${_('Profiles')}: ${entries} | ${_('Stored generations')}: ${gens.length}/2 | ${mountText} | ${_('Cold-start restore')}: ${restoreState}`;
+        saveBtn.disabled = !data.mount_valid;
+      } catch (err) {
+        statusBox.textContent = `${_('Failed to load checkpoint status')}: ${err?.message || err}`;
+      }
+    };
+
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      try {
+        const res = await fetch('/api/desync/checkpoint/save', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        const data = await res.json();
+        if (data && data.ok) {
+          statusBox.textContent = data.saved
+            ? `${_('Snapshot saved')}: rev ${data.generation?.revision || 0} (${data.generation?.entry_count || 0})`
+            : `${_('Snapshot skipped')}: ${data.reason || 'up to date'}`;
+        } else {
+          statusBox.textContent =
+            (data && data.error) || _('Failed to save snapshot');
+        }
+      } catch (err) {
+        statusBox.textContent = `${_('Failed to save snapshot')}: ${err?.message || err}`;
+      } finally {
+        await loadStatus();
+      }
+    });
+    refreshBtn.addEventListener('click', () => {
+      void loadStatus();
+    });
+
+    void loadStatus();
+    return E('div', { style: 'max-width:680px;' }, [
+      statusBox,
+      E('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [
+        saveBtn,
+        refreshBtn,
+      ]),
+    ]);
   };
 
   o = section.taboption(
@@ -7071,6 +10723,318 @@ function createSettingsContent(section, capabilities) {
     return createSnapshotsWidget();
   };
 
+  function createRecoveryBundleWidget() {
+    const wrap = E('div', {
+      id: 'tachyon-recovery-bundle-widget',
+      style: 'display:flex;flex-direction:column;gap:8px;max-width:680px;',
+    });
+
+    const secretsLabel = E(
+      'label',
+      {
+        style: 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;',
+      },
+      [
+        E('input', {
+          type: 'checkbox',
+          id: 'tachyon-recovery-include-secrets',
+        }),
+        E(
+          'span',
+          {},
+          _tr(
+            'Включить секреты, пароли и ключи',
+            'Include secrets, passwords and keys',
+          ),
+        ),
+      ],
+    );
+
+    const usbInput = E('input', {
+      type: 'text',
+      id: 'tachyon-recovery-usb-path',
+      class: 'cbi-input-text',
+      placeholder: '/mnt/sda1/tachyon-recovery.json',
+      style: 'min-width:260px;font-variant-numeric:tabular-nums;',
+    });
+
+    const btnDownload = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button cbi-button-action' },
+      _tr('Скачать JSON', 'Download JSON'),
+    );
+    const btnSaveUsb = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button cbi-button-positive' },
+      _tr('Сохранить на USB/диск', 'Save to USB/Disk'),
+    );
+    const fileInput = E('input', {
+      type: 'file',
+      accept: '.json,application/json',
+      style: 'display:none;',
+    });
+    const btnVerify = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button cbi-button-neutral' },
+      _tr('Проверить файл', 'Verify Bundle File'),
+    );
+
+    const statusEl = E('div', {
+      style:
+        'font-size:12px;line-height:1.45;opacity:0.9;font-variant-numeric:tabular-nums;white-space:pre-wrap;',
+    });
+
+    function setStatus(text, isError) {
+      statusEl.textContent = text;
+      statusEl.style.color = isError ? 'var(--tachyon-danger, #dc2626)' : '';
+    }
+
+    function includeSecretsChecked() {
+      const cb = wrap.querySelector('#tachyon-recovery-include-secrets');
+      return Boolean(cb && cb.checked);
+    }
+
+    btnDownload.addEventListener('click', function () {
+      const inc = includeSecretsChecked() ? '1' : '0';
+      setStatus(
+        _tr('Подготовка пакета...', 'Building recovery bundle...'),
+        false,
+      );
+      fetch('/api/recovery/bundle?include_secrets=' + inc, {
+        credentials: 'same-origin',
+      })
+        .then(function (r) {
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data || !data.ok || !data.bundle) {
+            throw new Error((data && data.error) || 'Failed to build bundle');
+          }
+          const blob = new Blob([JSON.stringify(data.bundle, null, 2)], {
+            type: 'application/json',
+          });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download =
+            'tachyon-recovery-' +
+            new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') +
+            '.json';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          const fileCount = Array.isArray(data.bundle.files)
+            ? data.bundle.files.length
+            : 0;
+          const shaShort = String(data.bundle.manifest_sha256 || '').slice(
+            0,
+            12,
+          );
+          setStatus(
+            _tr(
+              'Пакет сформирован: файлов ' +
+                fileCount +
+                ', SHA-256 ' +
+                shaShort +
+                '...',
+              'Bundle ready: ' +
+                fileCount +
+                ' files, SHA-256 ' +
+                shaShort +
+                '...',
+            ),
+            false,
+          );
+        })
+        .catch(function (err) {
+          setStatus(
+            _tr('Ошибка формирования: ', 'Export error: ') +
+              (err && err.message ? err.message : String(err)),
+            true,
+          );
+        });
+    });
+
+    btnSaveUsb.addEventListener('click', function () {
+      const savePath = (usbInput.value || '').trim();
+      if (!savePath) {
+        setStatus(
+          _tr(
+            'Укажите путь под /mnt/ или /tmp/ (например /mnt/sda1/tachyon-recovery.json).',
+            'Specify a path under /mnt/ or /tmp/ (e.g. /mnt/sda1/tachyon-recovery.json).',
+          ),
+          true,
+        );
+        return;
+      }
+      setStatus(_tr('Сохранение на диск...', 'Saving to disk...'), false);
+      fetch('/api/recovery/bundle', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          include_secrets: includeSecretsChecked(),
+          save_path: savePath,
+        }),
+      })
+        .then(function (r) {
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data || !data.ok) {
+            throw new Error((data && data.error) || 'Failed to save bundle');
+          }
+          const shaShort = String(
+            (data.bundle && data.bundle.manifest_sha256) || '',
+          ).slice(0, 12);
+          setStatus(
+            _tr('Сохранено в ', 'Saved to ') +
+              (data.saved_path || savePath) +
+              ' (SHA-256 ' +
+              shaShort +
+              '...)',
+            false,
+          );
+        })
+        .catch(function (err) {
+          setStatus(
+            _tr('Ошибка сохранения: ', 'Save error: ') +
+              (err && err.message ? err.message : String(err)),
+            true,
+          );
+        });
+    });
+
+    btnVerify.addEventListener('click', function () {
+      fileInput.value = '';
+      fileInput.click();
+    });
+
+    fileInput.addEventListener('change', function () {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      file.text().then(function (raw) {
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch (e) {
+          setStatus(_tr('Некорректный JSON-файл', 'Invalid JSON file'), true);
+          return;
+        }
+        setStatus(
+          _tr('Проверка контрольных сумм...', 'Verifying checksums...'),
+          false,
+        );
+        fetch('/api/recovery/verify', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(parsed),
+        })
+          .then(function (r) {
+            return r.json();
+          })
+          .then(function (res) {
+            if (res && res.valid) {
+              setStatus(
+                _tr(
+                  'Проверка пройдена: файлов ' +
+                    (res.checked_files || 0) +
+                    ', манифест SHA-256 корректен.',
+                  'Verification passed: ' +
+                    (res.checked_files || 0) +
+                    ' files verified, manifest SHA-256 valid.',
+                ),
+                false,
+              );
+            } else {
+              const errs = Array.isArray(res && res.errors)
+                ? res.errors.join('; ')
+                : 'Verification failed';
+              setStatus(
+                _tr('Обнаружены ошибки целостности: ', 'Integrity errors: ') +
+                  errs,
+                true,
+              );
+            }
+          })
+          .catch(function (err) {
+            setStatus(
+              _tr('Ошибка проверки: ', 'Verify error: ') +
+                (err && err.message ? err.message : String(err)),
+              true,
+            );
+          });
+      });
+    });
+
+    wrap.appendChild(secretsLabel);
+    wrap.appendChild(
+      E(
+        'div',
+        { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;' },
+        [btnDownload, usbInput, btnSaveUsb, btnVerify, fileInput],
+      ),
+    );
+    wrap.appendChild(statusEl);
+    return wrap;
+  }
+
+  const recoveryBundleOpt = section.taboption(
+    'advanced',
+    form.DummyValue,
+    '_recovery_bundle',
+    _tr('Пакет восстановления (Recovery Bundle)', 'Recovery Bundle'),
+    _tr(
+      'Экспорт полного пакета конфигурации с контрольными суммами SHA-256 (с опциональным исключением секретов), сохранение на USB-носитель и проверка целостности.',
+      'Export a complete configuration bundle with SHA-256 checksums (optionally redacting secrets), save to USB storage, and verify bundle integrity.',
+    ),
+  );
+  recoveryBundleOpt.rawhtml = true;
+  recoveryBundleOpt.cfgvalue = function () {
+    return createRecoveryBundleWidget();
+  };
+  recoveryBundleOpt.renderWidget = function () {
+    return createRecoveryBundleWidget();
+  };
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'clash_mode',
+    _tr(
+      'Режим маршрутизации ядра (clash_mode)',
+      'Core Routing Mode (clash_mode)',
+    ),
+    _tr(
+      'Начальный режим Clash API (rule, global, direct или пользовательский слаг). Во время работы переключается мгновенно с главной панели без перезапуска ядра.',
+      'Initial Clash API mode (rule, global, direct, or a custom mode slug). Can be switched live from the dashboard without restarting the core.',
+    ),
+  );
+  o.default = 'rule';
+  o.placeholder = 'rule';
+  o.value('rule', 'rule');
+  o.value('global', 'global');
+  o.value('direct', 'direct');
+  o.rmempty = true;
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'core_overlay_path',
+    _tr(
+      'Файл-оверлей конфигурации (--overlay)',
+      'Config Overlay File (--overlay)',
+    ),
+    _tr(
+      'Необязательный путь к пользовательскому JSON-файлу правок, накладываемому поверх сгенерированной конфигурации ядра при запуске и проверке.',
+      'Optional JSON overlay file path merged on top of the auto-generated core configuration during validation and startup.',
+    ),
+  );
+  o.placeholder = '/etc/tachyon/overlay.json';
+  o.rmempty = true;
+
   o = section.taboption(
     'ai',
     form.Flag,
@@ -7091,6 +11055,10 @@ function createSettingsContent(section, capabilities) {
     typeof main === 'undefined' ||
     typeof main.hasEditionFeature !== 'function' ||
     main.hasEditionFeature('smart_detect', capabilities?.edition);
+  const hasMonitoringFullFeature =
+    typeof main === 'undefined' ||
+    typeof main.hasEditionFeature !== 'function' ||
+    main.hasEditionFeature('monitoring_full', capabilities?.edition);
 
   /* @tachyon-full-only:start */
   if (hasAiDoctorFeature) {
@@ -7442,6 +11410,41 @@ function createSettingsContent(section, capabilities) {
   o.rmempty = false;
   o.depends('enable_watchdog', '1');
 
+  /* @tachyon-full-only:start */
+  if (hasMonitoringFullFeature) {
+    // Causal Service Health FSM Mode (Monitoring Full only)
+    o = section.taboption(
+      'ai',
+      form.ListValue,
+      'service_health_mode',
+      _('Service Health Mode'),
+      _(
+        'Tracks causal section and root-cause telemetry (WAN vs DNS vs firewall vs node leaf) without interfering with manual pins or Kill Switch. Assist mode additionally clears stalled flows when a healthy backup exists.',
+      ),
+    );
+    o.value('off', _('Off (Default)'));
+    o.value('diagnostic', _('Diagnostic (Observe Only)'));
+    o.value('assist', _('Assist (Bounded Safe Recovery)'));
+    o.default = 'off';
+    o.rmempty = false;
+    o.depends('enable_watchdog', '1');
+
+    // Bounded Adaptive Probe Scheduler (Monitoring Full only)
+    o = section.taboption(
+      'ai',
+      form.Flag,
+      'adaptive_probes_enabled',
+      _('Adaptive Probe Scheduling'),
+      _(
+        'Reduces idle diagnostic polling with backoff (WAN/DNS up to 60s, diagnostic up to 300s) while snapping to 15s on faults and preserving 5s Native Priority failover intact.',
+      ),
+    );
+    o.default = '0';
+    o.rmempty = false;
+    o.depends('enable_watchdog', '1');
+  }
+  /* @tachyon-full-only:end */
+
   // Anomaly Detection
   o = section.taboption(
     'ai',
@@ -7625,6 +11628,9 @@ function createSettingsContent(section, capabilities) {
     const sdIpOnlyPresets = new Set([
       'cloudflare',
       'cloudfront',
+      'aws',
+      'gcp',
+      'akamai',
       'hetzner',
       'ovh',
       'digitalocean',
@@ -7656,6 +11662,312 @@ function createSettingsContent(section, capabilities) {
       main.attachSearchableMultiSelectToOption(sdExcludeListsOpt);
     }
 
+    function createSmartDetectDomainsWidget() {
+      const autoCollapseThreshold =
+        typeof main.SMART_DETECT_AUTO_COLLAPSE_THRESHOLD === 'number'
+          ? main.SMART_DETECT_AUTO_COLLAPSE_THRESHOLD
+          : 12;
+      const renderLimit =
+        typeof main.SMART_DETECT_RENDER_LIMIT === 'number'
+          ? main.SMART_DETECT_RENDER_LIMIT
+          : 200;
+
+      const allSections = uci.sections(UCI_PACKAGE, 'section') || [];
+      const entries = main.collectSmartDetectDomains(allSections);
+
+      if (entries.length === 0) {
+        return E(
+          'em',
+          {
+            style: 'color:var(--text-color-medium,#888);font-size:0.9rem;',
+          },
+          _('No domains detected yet'),
+        );
+      }
+
+      const sectionSummaries = main.summarizeSmartDetectSections(entries);
+      let activeSection = '__all__';
+      let searchQuery = '';
+      let expanded = entries.length <= autoCollapseThreshold;
+      let showAll = false;
+
+      const root = E('div', {
+        id: 'tachyon-smart-detect-domains-widget',
+        style:
+          'border:1px solid var(--border-color-medium,rgba(148,163,184,0.22));border-radius:10px;background:var(--background-color-low,rgba(255,255,255,0.02));overflow:hidden;',
+      });
+
+      const header = E('div', {
+        style:
+          'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:8px 10px;',
+      });
+      const filterBar = E('div', {
+        style: 'display:flex;align-items:center;flex-wrap:wrap;gap:5px;',
+      });
+      const actionsBar = E('div', {
+        style: 'display:flex;align-items:center;gap:6px;margin-left:auto;',
+      });
+
+      const body = E('div', {
+        style:
+          'border-top:1px solid var(--border-color-medium,rgba(148,163,184,0.16));padding:8px 10px 10px;',
+      });
+
+      const searchRow = E('div', {
+        style:
+          'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;',
+      });
+      const searchInput = E('input', {
+        type: 'search',
+        class: 'cbi-input-text',
+        placeholder: _('Search domains…'),
+        style:
+          'flex:1;min-width:180px;max-width:340px;height:30px;padding:4px 8px;font-size:12px;',
+      });
+      const countMeta = E('span', {
+        style:
+          'font-size:12px;color:var(--text-color-medium,#888);white-space:nowrap;',
+      });
+
+      const chipsContainer = E('div', {
+        style:
+          'display:flex;flex-wrap:wrap;gap:6px;max-height:260px;overflow-y:auto;padding:2px 0;align-content:flex-start;',
+      });
+
+      const copyBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+          style: 'font-size:12px;padding:3px 9px;min-height:26px;',
+        },
+        _('Copy'),
+      );
+      const toggleBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+          style: 'font-size:12px;padding:3px 9px;min-height:26px;',
+        },
+        expanded ? _('Hide') : _('Show'),
+      );
+
+      let copyResetTimer = null;
+
+      function getFiltered() {
+        return main.filterSmartDetectDomains(entries, {
+          section: activeSection,
+          query: searchQuery,
+        });
+      }
+
+      function renderHeaderFilters() {
+        filterBar.innerHTML = '';
+
+        const makeFilterBtn = function (sectionKey, labelText) {
+          const isActive = activeSection === sectionKey;
+          const btn = E(
+            'button',
+            {
+              type: 'button',
+              class: isActive
+                ? 'btn cbi-button cbi-button-action'
+                : 'btn cbi-button',
+              style:
+                'font-size:12px;padding:3px 9px;min-height:26px;line-height:1.25;',
+            },
+            labelText,
+          );
+          btn.addEventListener('click', function () {
+            if (sectionKey === '__all__') {
+              activeSection = '__all__';
+            } else if (activeSection === sectionKey) {
+              activeSection = '__all__';
+            } else {
+              activeSection = sectionKey;
+              expanded = true;
+            }
+            showAll = false;
+            renderState();
+          });
+          return btn;
+        };
+
+        filterBar.appendChild(
+          makeFilterBtn('__all__', `${_('All')} (${entries.length})`),
+        );
+        sectionSummaries.forEach(function (summary) {
+          filterBar.appendChild(
+            makeFilterBtn(
+              summary.section,
+              `${summary.label} (${summary.count})`,
+            ),
+          );
+        });
+      }
+
+      function renderChips() {
+        const filtered = getFiltered();
+        const showSectionBadge =
+          activeSection === '__all__' && sectionSummaries.length > 1;
+        const limit = showAll ? filtered.length : renderLimit;
+        const visible = filtered.slice(0, limit);
+
+        if (filtered.length !== entries.length || searchQuery.trim()) {
+          countMeta.textContent = `${filtered.length} / ${entries.length}`;
+          countMeta.style.display = '';
+        } else {
+          countMeta.textContent = '';
+          countMeta.style.display = 'none';
+        }
+
+        chipsContainer.innerHTML = '';
+        if (filtered.length === 0) {
+          chipsContainer.appendChild(
+            E(
+              'em',
+              {
+                style:
+                  'color:var(--text-color-medium,#888);font-size:12px;padding:4px 0;',
+              },
+              _('No matching domains'),
+            ),
+          );
+          return;
+        }
+
+        const frag = document.createDocumentFragment();
+        visible.forEach(function (item) {
+          const chipChildren = [
+            E(
+              'code',
+              {
+                style:
+                  'font-size:12px;word-break:break-all;background:none;padding:0;border:0;',
+              },
+              item.domain,
+            ),
+          ];
+          if (showSectionBadge) {
+            chipChildren.push(
+              E(
+                'span',
+                {
+                  style:
+                    'font-size:10px;opacity:0.75;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,0.16);white-space:nowrap;',
+                },
+                item.sectionLabel,
+              ),
+            );
+          }
+          frag.appendChild(
+            E(
+              'span',
+              {
+                style:
+                  'display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;font-size:12px;border:1px solid var(--border-color-medium,rgba(148,163,184,0.2));background:var(--background-color-high,rgba(148,163,184,0.08));max-width:100%;',
+              },
+              chipChildren,
+            ),
+          );
+        });
+
+        if (filtered.length > visible.length) {
+          const remaining = filtered.length - visible.length;
+          const showAllBtn = E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button',
+              style: 'font-size:12px;padding:3px 9px;min-height:26px;',
+            },
+            `${_('Show all')} (+${remaining})`,
+          );
+          showAllBtn.addEventListener('click', function () {
+            showAll = true;
+            renderChips();
+          });
+          frag.appendChild(showAllBtn);
+        }
+
+        chipsContainer.appendChild(frag);
+      }
+
+      function renderState() {
+        renderHeaderFilters();
+        toggleBtn.textContent = expanded ? _('Hide') : _('Show');
+        body.style.display = expanded ? '' : 'none';
+        searchRow.style.display = entries.length > 6 ? 'flex' : 'none';
+        if (expanded) {
+          renderChips();
+        }
+      }
+
+      searchInput.addEventListener('input', function () {
+        searchQuery = searchInput.value || '';
+        showAll = false;
+        renderChips();
+      });
+
+      toggleBtn.addEventListener('click', function () {
+        expanded = !expanded;
+        renderState();
+      });
+
+      copyBtn.addEventListener('click', function () {
+        const filtered = getFiltered();
+        const text = filtered.map((item) => item.domain).join('\n');
+        const markCopied = function () {
+          copyBtn.textContent = _('Copied');
+          if (copyResetTimer) clearTimeout(copyResetTimer);
+          copyResetTimer = setTimeout(function () {
+            copyBtn.textContent = _('Copy');
+          }, 1500);
+        };
+        const copyFallback = function () {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            document.execCommand('copy');
+          } catch {
+            // ignore clipboard fallback failure
+          }
+          document.body.removeChild(ta);
+          markCopied();
+        };
+        if (
+          navigator.clipboard &&
+          typeof navigator.clipboard.writeText === 'function'
+        ) {
+          navigator.clipboard
+            .writeText(text)
+            .then(markCopied)
+            .catch(copyFallback);
+          return;
+        }
+        copyFallback();
+      });
+
+      actionsBar.appendChild(copyBtn);
+      actionsBar.appendChild(toggleBtn);
+      header.appendChild(filterBar);
+      header.appendChild(actionsBar);
+      searchRow.appendChild(searchInput);
+      searchRow.appendChild(countMeta);
+      body.appendChild(searchRow);
+      body.appendChild(chipsContainer);
+      root.appendChild(header);
+      root.appendChild(body);
+
+      renderState();
+      return root;
+    }
+
     const sdDomainsOpt = section.taboption(
       'services',
       form.DummyValue,
@@ -7667,38 +11979,11 @@ function createSettingsContent(section, capabilities) {
     );
     sdDomainsOpt.depends('smart_detect', '1');
     sdDomainsOpt.rawhtml = true;
-    sdDomainsOpt.cfgvalue = function (section_id) {
-      const allDomains = [];
-      const allSections = uci.sections(UCI_PACKAGE, 'section') || [];
-      allSections.forEach(function (s) {
-        const ud = L.toArray(s.user_domains || []);
-        ud.forEach(function (d) {
-          allDomains.push({ domain: d, section: s['.name'] });
-        });
-      });
-
-      if (allDomains.length === 0) {
-        return '<em>' + _('No domains detected yet') + '</em>';
-      }
-
-      function esc(s) {
-        return String(s || '')
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;');
-      }
-      let html = '<ul style="margin:0;padding-left:1.5rem;">';
-      allDomains.forEach(function (item) {
-        html +=
-          '<li><code>' +
-          esc(item.domain) +
-          '</code> &rarr; <b>' +
-          esc(item.section) +
-          '</b></li>';
-      });
-      html += '</ul>';
-      return html;
+    sdDomainsOpt.renderWidget = function () {
+      return createSmartDetectDomainsWidget();
     };
+    sdDomainsOpt.write = function () {};
+    sdDomainsOpt.remove = function () {};
   }
   /* @tachyon-full-only:end */
 
@@ -8310,6 +12595,36 @@ function createTelegramContent(section) {
   o.rmempty = false;
 
   o = section.option(
+    form.Flag,
+    'notify_fleet',
+    _tr('Уведомления о роутерах (Fleet)', 'Notify on Fleet Router Alerts'),
+    _tr(
+      'Отправлять алерты о доступности и состоянии удалённых роутеров.',
+      'Send Telegram notifications when managed fleet routers go offline or recover.',
+    ),
+  );
+  o.depends('enabled', '1');
+  o.retain = true;
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.option(
+    form.Value,
+    'alert_cooldown_secs',
+    _tr('Кулдаун уведомлений (сек)', 'Alert Cooldown (seconds)'),
+    _tr(
+      'Минимальный интервал между повторяющимися уведомлениями одного типа (30..86400 сек, по умолчанию 300).',
+      'Minimum interval between repeated alerts of the same kind (30..86400s, default 300).',
+    ),
+  );
+  o.depends('enabled', '1');
+  o.retain = true;
+  o.default = '300';
+  o.placeholder = '300';
+  o.datatype = 'range(30,86400)';
+  o.rmempty = true;
+
+  o = section.option(
     form.ListValue,
     'bot_proxy_section',
     _('Proxy Section for Bot'),
@@ -8323,6 +12638,10 @@ function createTelegramContent(section) {
   o.rmempty = true;
   o.value('', _('Default (auto — service mixed proxy)'));
   o.value('direct', _('Direct WAN (no proxy)'));
+  o.value(
+    'fallback_socks',
+    _tr('Резервный SOCKS5 прокси', 'Fallback SOCKS5 Proxy'),
+  );
   o.cfgvalue = function () {
     return uci.get(UCI_PACKAGE, 'telegram', 'bot_proxy_section') || '';
   };
@@ -8331,6 +12650,10 @@ function createTelegramContent(section) {
     this.vallist = [];
     this.value('', _('Default (auto — service mixed proxy)'));
     this.value('direct', _('Direct WAN (no proxy)'));
+    this.value(
+      'fallback_socks',
+      _tr('Резервный SOCKS5 прокси', 'Fallback SOCKS5 Proxy'),
+    );
 
     const sections = this.map?.data?.state?.values?.[UCI_PACKAGE] ?? {};
     const curVal = (
@@ -8365,6 +12688,9 @@ function createTelegramContent(section) {
 
     if (curVal.toLowerCase() === 'direct') {
       return 'direct';
+    }
+    if (curVal.toLowerCase() === 'fallback_socks') {
+      return 'fallback_socks';
     }
     if (curVal) {
       if (matchedKey) {
@@ -8412,6 +12738,32 @@ function createTelegramContent(section) {
   };
   o.remove = function (section_id) {
     uci.unset(UCI_PACKAGE, section_id, 'language');
+  };
+
+  o = section.option(
+    form.ListValue,
+    'marker_style',
+    _('Status Markers'),
+    _(
+      'How status markers look in bot messages: plain text ([OK], [!], [ON]) or emoji (✅, ⚠️, 🟢).',
+    ),
+  );
+  o.depends('enabled', '1');
+  o.retain = true;
+  o.default = '';
+  o.rmempty = true;
+  o.value('', _('Text: [OK] [!] [ON]'));
+  o.value('emoji', _('Emoji: ✅ ⚠️ 🟢'));
+  o.write = function (section_id, value) {
+    const val = value ? `${value}`.trim() : '';
+    if (val) {
+      uci.set(UCI_PACKAGE, section_id, 'marker_style', val);
+    } else {
+      uci.unset(UCI_PACKAGE, section_id, 'marker_style');
+    }
+  };
+  o.remove = function (section_id) {
+    uci.unset(UCI_PACKAGE, section_id, 'marker_style');
   };
 
   o = section.option(
@@ -8579,6 +12931,23 @@ function createTelegramContent(section) {
   o.remove = function (section_id) {
     uci.unset(UCI_PACKAGE, section_id, 'quiet_hours_end');
   };
+
+  o = section.option(
+    form.Flag,
+    'quiet_hours_critical_bypass',
+    _tr(
+      'Пропускать критические алерты в тихие часы',
+      'Allow Critical Alerts During Quiet Hours',
+    ),
+    _tr(
+      'Отправлять сообщения о сбоях ядра, утечках DNS и потере WAN даже в тихие часы.',
+      'Deliver critical core crash, DNS leak, and WAN outage alerts during quiet hours.',
+    ),
+  );
+  o.depends({ enabled: '1', quiet_hours_enabled: '1' });
+  o.retain = true;
+  o.default = '1';
+  o.rmempty = false;
 
   // ── Telegram API Connection Test ──────────────────────────────────────────
 

@@ -8,6 +8,571 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+/// Optimistic concurrency precondition verified under the commit lock and write lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommitPrecondition {
+    pub expected_generation: u64,
+    pub expected_fingerprint: [u8; 32],
+}
+
+/// Returned when `AppState` changed concurrently between snapshot read and commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleTransactionError {
+    pub expected_generation: u64,
+    pub actual_generation: u64,
+    pub fingerprint_matched: bool,
+}
+
+impl std::fmt::Display for StaleTransactionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Stale store transaction rejected (expected_gen={}, actual_gen={}, fingerprint_matched={})",
+            self.expected_generation, self.actual_generation, self.fingerprint_matched
+        )
+    }
+}
+
+impl std::error::Error for StaleTransactionError {}
+
+mod compact_fingerprint {
+    use serde::Serialize;
+    use serde::ser::{
+        SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant, SerializeTuple,
+        SerializeTupleStruct, SerializeTupleVariant, Serializer,
+    };
+    use sha2::{Digest as _, Sha256};
+
+    const MAX_NESTED_ITEMS: usize = 64;
+    const EDGE_ITEMS: usize = 32;
+    const MAX_STR_BYTES: usize = 4096;
+    const STR_EDGE_BYTES: usize = 1024;
+
+    #[derive(Debug)]
+    pub(super) struct HashSerError;
+
+    impl std::fmt::Display for HashSerError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("fingerprint serialization failed")
+        }
+    }
+
+    impl std::error::Error for HashSerError {}
+
+    impl serde::ser::Error for HashSerError {
+        fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+            Self
+        }
+    }
+
+    pub(super) struct CompactHasher<'a> {
+        pub(super) hasher: &'a mut Sha256,
+    }
+
+    impl CompactHasher<'_> {
+        #[inline]
+        fn feed_bounded_bytes(&mut self, tag: u8, bytes: &[u8]) {
+            self.hasher.update([tag]);
+            self.hasher.update((bytes.len() as u64).to_le_bytes());
+            if bytes.len() <= MAX_STR_BYTES {
+                self.hasher.update(bytes);
+            } else {
+                self.hasher.update(&bytes[..STR_EDGE_BYTES]);
+                self.hasher.update(&bytes[bytes.len() - STR_EDGE_BYTES..]);
+            }
+        }
+    }
+
+    #[inline]
+    fn should_include_item(idx: usize, len: Option<usize>) -> bool {
+        match len {
+            Some(n) if n <= MAX_NESTED_ITEMS => true,
+            Some(n) => idx < EDGE_ITEMS || idx >= n.saturating_sub(EDGE_ITEMS),
+            None => idx < MAX_NESTED_ITEMS,
+        }
+    }
+
+    pub(super) struct CompactSeqHasher<'a> {
+        hasher: &'a mut Sha256,
+        len: Option<usize>,
+        idx: usize,
+    }
+
+    impl SerializeSeq for CompactSeqHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_element<T: ?Sized + Serialize>(
+            &mut self,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            let include = should_include_item(self.idx, self.len);
+            self.idx = self.idx.saturating_add(1);
+            if include {
+                value.serialize(&mut CompactHasher {
+                    hasher: self.hasher,
+                })?;
+            }
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x52]);
+            self.hasher.update((self.idx as u64).to_le_bytes());
+            Ok(())
+        }
+    }
+
+    impl SerializeTuple for CompactSeqHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_element<T: ?Sized + Serialize>(
+            &mut self,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            SerializeSeq::serialize_element(self, value)
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            SerializeSeq::end(self)
+        }
+    }
+
+    impl SerializeTupleStruct for CompactSeqHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+            SerializeSeq::serialize_element(self, value)
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            SerializeSeq::end(self)
+        }
+    }
+
+    impl SerializeTupleVariant for CompactSeqHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+            SerializeSeq::serialize_element(self, value)
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            SerializeSeq::end(self)
+        }
+    }
+
+    pub(super) struct CompactMapHasher<'a> {
+        hasher: &'a mut Sha256,
+        len: Option<usize>,
+        idx: usize,
+        include_current: bool,
+    }
+
+    impl SerializeMap for CompactMapHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
+            self.include_current = should_include_item(self.idx, self.len);
+            self.idx = self.idx.saturating_add(1);
+            if self.include_current {
+                key.serialize(&mut CompactHasher {
+                    hasher: self.hasher,
+                })?;
+            }
+            Ok(())
+        }
+
+        fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+            if self.include_current {
+                value.serialize(&mut CompactHasher {
+                    hasher: self.hasher,
+                })?;
+            }
+            Ok(())
+        }
+
+        fn serialize_entry<K: ?Sized + Serialize, V: ?Sized + Serialize>(
+            &mut self,
+            key: &K,
+            value: &V,
+        ) -> Result<(), Self::Error> {
+            let include = should_include_item(self.idx, self.len);
+            self.idx = self.idx.saturating_add(1);
+            if include {
+                key.serialize(&mut CompactHasher {
+                    hasher: self.hasher,
+                })?;
+                value.serialize(&mut CompactHasher {
+                    hasher: self.hasher,
+                })?;
+            }
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x54]);
+            self.hasher.update((self.idx as u64).to_le_bytes());
+            Ok(())
+        }
+    }
+
+    pub(super) struct CompactStructHasher<'a> {
+        hasher: &'a mut Sha256,
+    }
+
+    impl SerializeStruct for CompactStructHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_field<T: ?Sized + Serialize>(
+            &mut self,
+            key: &'static str,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            // Skip oversized per-node JSON ASTs and raw URIs; structural node metadata + count are still hashed.
+            if matches!(key, "outbound_json" | "raw_uri") {
+                return Ok(());
+            }
+            self.hasher.update([0x55]);
+            self.hasher.update((key.len() as u64).to_le_bytes());
+            self.hasher.update(key.as_bytes());
+            value.serialize(&mut CompactHasher {
+                hasher: self.hasher,
+            })
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x56]);
+            Ok(())
+        }
+    }
+
+    impl SerializeStructVariant for CompactStructHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_field<T: ?Sized + Serialize>(
+            &mut self,
+            key: &'static str,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            SerializeStruct::serialize_field(self, key, value)
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            SerializeStruct::end(self)
+        }
+    }
+
+    impl<'a> Serializer for &'a mut CompactHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+        type SerializeSeq = CompactSeqHasher<'a>;
+        type SerializeTuple = CompactSeqHasher<'a>;
+        type SerializeTupleStruct = CompactSeqHasher<'a>;
+        type SerializeTupleVariant = CompactSeqHasher<'a>;
+        type SerializeMap = CompactMapHasher<'a>;
+        type SerializeStruct = CompactStructHasher<'a>;
+        type SerializeStructVariant = CompactStructHasher<'a>;
+
+        fn serialize_bool(self, v: bool) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x10, u8::from(v)]);
+            Ok(())
+        }
+
+        fn serialize_i8(self, v: i8) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x11]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_i16(self, v: i16) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x12]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_i32(self, v: i32) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x13]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x14]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_u8(self, v: u8) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x21, v]);
+            Ok(())
+        }
+
+        fn serialize_u16(self, v: u16) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x22]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_u32(self, v: u32) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x23]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x24]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x31]);
+            self.hasher.update(v.to_bits().to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x32]);
+            self.hasher.update(v.to_bits().to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_char(self, v: char) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x33]);
+            self.hasher.update((v as u32).to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
+            self.feed_bounded_bytes(0x40, v.as_bytes());
+            Ok(())
+        }
+
+        fn serialize_bytes(self, v: &[u8]) -> Result<Self::Ok, Self::Error> {
+            self.feed_bounded_bytes(0x41, v);
+            Ok(())
+        }
+
+        fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x00]);
+            Ok(())
+        }
+
+        fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x01]);
+            value.serialize(self)
+        }
+
+        fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x02]);
+            Ok(())
+        }
+
+        fn serialize_unit_struct(self, name: &'static str) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x03]);
+            self.hasher.update(name.as_bytes());
+            Ok(())
+        }
+
+        fn serialize_unit_variant(
+            self,
+            _name: &'static str,
+            variant_index: u32,
+            variant: &'static str,
+        ) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x04]);
+            self.hasher.update(variant_index.to_le_bytes());
+            self.hasher.update(variant.as_bytes());
+            Ok(())
+        }
+
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(
+            self,
+            name: &'static str,
+            value: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x05]);
+            self.hasher.update(name.as_bytes());
+            value.serialize(self)
+        }
+
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            variant_index: u32,
+            variant: &'static str,
+            value: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x06]);
+            self.hasher.update(variant_index.to_le_bytes());
+            self.hasher.update(variant.as_bytes());
+            value.serialize(self)
+        }
+
+        fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+            self.hasher.update([0x51]);
+            self.hasher
+                .update(len.map(|n| n as u64).unwrap_or(u64::MAX).to_le_bytes());
+            Ok(CompactSeqHasher {
+                hasher: self.hasher,
+                len,
+                idx: 0,
+            })
+        }
+
+        fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+            self.serialize_seq(Some(len))
+        }
+
+        fn serialize_tuple_struct(
+            self,
+            _name: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+            self.serialize_seq(Some(len))
+        }
+
+        fn serialize_tuple_variant(
+            self,
+            _name: &'static str,
+            variant_index: u32,
+            variant: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+            self.hasher.update([0x50]);
+            self.hasher.update(variant_index.to_le_bytes());
+            self.hasher.update(variant.as_bytes());
+            self.serialize_seq(Some(len))
+        }
+
+        fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+            self.hasher.update([0x53]);
+            self.hasher
+                .update(len.map(|n| n as u64).unwrap_or(u64::MAX).to_le_bytes());
+            Ok(CompactMapHasher {
+                hasher: self.hasher,
+                len,
+                idx: 0,
+                include_current: true,
+            })
+        }
+
+        fn serialize_struct(
+            self,
+            name: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeStruct, Self::Error> {
+            self.hasher.update([0x55]);
+            self.hasher.update(name.as_bytes());
+            self.hasher.update((len as u64).to_le_bytes());
+            Ok(CompactStructHasher {
+                hasher: self.hasher,
+            })
+        }
+
+        fn serialize_struct_variant(
+            self,
+            _name: &'static str,
+            variant_index: u32,
+            variant: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeStructVariant, Self::Error> {
+            self.hasher.update([0x57]);
+            self.hasher.update(variant_index.to_le_bytes());
+            self.hasher.update(variant.as_bytes());
+            self.hasher.update((len as u64).to_le_bytes());
+            Ok(CompactStructHasher {
+                hasher: self.hasher,
+            })
+        }
+    }
+
+    pub(super) fn feed_item<T: Serialize>(hasher: &mut Sha256, tag: u8, val: &T) {
+        hasher.update([tag]);
+        let _ = val.serialize(&mut CompactHasher { hasher });
+    }
+
+    pub(super) fn feed_slice<T: Serialize>(hasher: &mut Sha256, tag: u8, items: &[T]) {
+        hasher.update([tag]);
+        hasher.update((items.len() as u64).to_le_bytes());
+        for item in items {
+            hasher.update([0x7f]);
+            let _ = item.serialize(&mut CompactHasher { hasher });
+        }
+    }
+}
+
+/// Compute a fast, bounded SHA-256 structural fingerprint of `RouterStoreData`.
+///
+/// Streams fields directly into SHA-256 without full-store JSON allocations, skips heavy
+/// per-node `outbound_json` / `raw_uri` blobs, bounds large nested lists/strings, and uses
+/// an order-independent commutative digest for `device_registry`.
+pub fn compute_store_fingerprint(data: &RouterStoreData) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    compact_fingerprint::feed_item(&mut hasher, 0x01, &data.settings);
+    compact_fingerprint::feed_slice(&mut hasher, 0x02, &data.sections);
+    compact_fingerprint::feed_slice(&mut hasher, 0x03, &data.conditions);
+    compact_fingerprint::feed_slice(&mut hasher, 0x04, &data.outbound_sources);
+    compact_fingerprint::feed_slice(&mut hasher, 0x05, &data.balancers);
+    compact_fingerprint::feed_slice(&mut hasher, 0x06, &data.outbound_groups);
+    compact_fingerprint::feed_slice(&mut hasher, 0x07, &data.servers);
+    compact_fingerprint::feed_slice(&mut hasher, 0x08, &data.profiles);
+    compact_fingerprint::feed_slice(&mut hasher, 0x09, &data.schedules);
+    compact_fingerprint::feed_item(&mut hasher, 0x0a, &data.guest_mode);
+    compact_fingerprint::feed_item(&mut hasher, 0x0b, &data.telegram);
+    compact_fingerprint::feed_slice(&mut hasher, 0x0c, &data.applied_migrations);
+
+    hasher.update([0x0d]);
+    hasher.update((data.device_registry.len() as u64).to_le_bytes());
+    let mut reg_acc = [0u64; 4];
+    for (k, meta) in &data.device_registry {
+        let mut entry_hasher = Sha256::new();
+        compact_fingerprint::feed_item(&mut entry_hasher, 0x0e, k);
+        compact_fingerprint::feed_item(&mut entry_hasher, 0x0f, meta);
+        let digest: [u8; 32] = entry_hasher.finalize().into();
+        let (chunks, _) = digest.as_chunks::<8>();
+        for (lane, chunk) in reg_acc.iter_mut().zip(chunks) {
+            *lane = lane.wrapping_add(u64::from_le_bytes(*chunk));
+        }
+    }
+    for lane in reg_acc {
+        hasher.update(lane.to_le_bytes());
+    }
+    hasher.finalize().into()
+}
+
+fn verify_commit_precondition(
+    state: &AppState,
+    current: &RouterStoreData,
+    pre: CommitPrecondition,
+) -> anyhow::Result<()> {
+    let actual_gen = state.store_generation();
+    if actual_gen != pre.expected_generation {
+        return Err(anyhow::Error::new(StaleTransactionError {
+            expected_generation: pre.expected_generation,
+            actual_generation: actual_gen,
+            fingerprint_matched: false,
+        }));
+    }
+    let fp_match = compute_store_fingerprint(current) == pre.expected_fingerprint;
+    if !fp_match {
+        return Err(anyhow::Error::new(StaleTransactionError {
+            expected_generation: pre.expected_generation,
+            actual_generation: actual_gen,
+            fingerprint_matched: false,
+        }));
+    }
+    Ok(())
+}
 
 use crate::config_gen;
 use crate::crypto_gen;
@@ -321,6 +886,12 @@ pub struct ConfigPlanReport {
     pub restart_impact: String,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    #[cfg(feature = "monitoring-full")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_warnings: Vec<crate::route_guard::RouteGuardFinding>,
+    #[cfg(feature = "monitoring-full")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_regressions: Vec<crate::route_guard::RouteRegressionDiff>,
     pub summary: Value,
 }
 
@@ -566,6 +1137,12 @@ pub(crate) fn analyze_config_plan_with_compiled(
             }
         }
     }
+    #[cfg(feature = "monitoring-full")]
+    let route_warnings = crate::route_guard::analyze_route_guard(candidate, &prepared_sources);
+    #[cfg(feature = "monitoring-full")]
+    for rw in &route_warnings {
+        warnings.push(rw.message.clone());
+    }
     drop(prepared_sources);
 
     // Check inbound server port collisions and Tailscale network options
@@ -660,7 +1237,7 @@ pub(crate) fn analyze_config_plan_with_compiled(
         fakeip4
     };
     let eff_fakeip6 = if fakeip6.is_empty() {
-        "fc00::/18"
+        crate::store::DEFAULT_FAKEIP_V6
     } else {
         fakeip6
     };
@@ -709,11 +1286,19 @@ pub(crate) fn analyze_config_plan_with_compiled(
         }
     };
 
+    warnings.extend(crate::keenetic_policy::source_policies_scope_warnings(
+        candidate,
+    ));
+
     let report = ConfigPlanReport {
         valid: errors.is_empty(),
         restart_impact: "hot_reload".to_string(),
         errors,
         warnings,
+        #[cfg(feature = "monitoring-full")]
+        route_warnings,
+        #[cfg(feature = "monitoring-full")]
+        route_regressions: Vec::new(),
         summary: json!({
             "sections_total": candidate.sections.len(),
             "sections_enabled": candidate.sections.iter().filter(|s| s.enabled).count(),
@@ -732,6 +1317,62 @@ pub(crate) fn analyze_config_plan_with_compiled(
 /// rule shadowing, and server section cascade invariants).
 pub fn analyze_config_plan(candidate: &RouterStoreData) -> ConfigPlanReport {
     analyze_config_plan_with_compiled(candidate).0
+}
+
+/// Section reorder move (`from` placed immediately before `to`), matching UCI `move(from, to)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionMove {
+    pub from: String,
+    pub to: String,
+}
+
+/// Apply ordered section moves onto a cloned `RouterStoreData` without mutating the caller's store.
+pub fn apply_section_moves(store: &RouterStoreData, moves: &[SectionMove]) -> RouterStoreData {
+    let mut out = store.clone();
+    for m in moves {
+        let from = m.from.trim();
+        let to = m.to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            continue;
+        }
+        let Some(from_idx) = out.sections.iter().position(|s| s.id == from) else {
+            continue;
+        };
+        if !out.sections.iter().any(|s| s.id == to) {
+            continue;
+        }
+        let sec = out.sections.remove(from_idx);
+        if let Some(to_idx) = out.sections.iter().position(|s| s.id == to) {
+            out.sections.insert(to_idx, sec);
+        } else {
+            out.sections.push(sec);
+        }
+    }
+    out
+}
+
+/// Preview the config plan and route regressions produced by applying `moves` to `store`.
+pub fn preview_section_reorder(store: &RouterStoreData, moves: &[SectionMove]) -> ConfigPlanReport {
+    let candidate = apply_section_moves(store, moves);
+    #[cfg(feature = "monitoring-full")]
+    {
+        analyze_config_plan_with_diff(store, &candidate).0
+    }
+    #[cfg(not(feature = "monitoring-full"))]
+    {
+        analyze_config_plan(&candidate)
+    }
+}
+
+/// Analyze `candidate` while also computing bounded route regression diffs against `current`.
+#[cfg(feature = "monitoring-full")]
+pub fn analyze_config_plan_with_diff(
+    current: &RouterStoreData,
+    candidate: &RouterStoreData,
+) -> (ConfigPlanReport, Option<Value>) {
+    let (mut report, compiled) = analyze_config_plan_with_compiled(candidate);
+    report.route_regressions = crate::route_guard::diff_route_regressions(current, candidate);
+    (report, compiled)
 }
 
 /// Enforce the server-section cascade rule from `08_UCI_CONFIGURATION_SCHEMA.md`:
@@ -762,7 +1403,7 @@ pub fn enforce_section_server_cascade(data: &mut RouterStoreData) {
 
 /// Capture current working `RouterStoreData` into the Last Known Good (`tachyon.known_good.json`) snapshot.
 pub fn promote_to_known_good(lkg_path: &Path, data: &RouterStoreData) -> anyhow::Result<bool> {
-    crypto_gen::write_json_if_changed(lkg_path, data)
+    crate::store::write_store_json_if_changed(lkg_path, data)
 }
 
 /// Clone `RouterStoreData` onto the heap without keeping temporary stack copies in async futures.
@@ -772,16 +1413,222 @@ fn clone_store_boxed(src: &RouterStoreData) -> Box<RouterStoreData> {
     Box::new(src.clone())
 }
 
-/// Restore heap-allocated `Box<RouterStoreData>` from Last Known Good (`tachyon.known_good.json`).
+/// Restore heap-allocated `Box<RouterStoreData>` from Last Known Good (`tachyon.known_good.yaml` / `.json`).
 #[inline(never)]
 pub fn load_known_good_boxed(lkg_path: &Path) -> anyhow::Result<Box<RouterStoreData>> {
-    let raw = std::fs::read_to_string(lkg_path)?;
-    Ok(serde_json::from_str::<Box<RouterStoreData>>(&raw)?)
+    let raw = match std::fs::read_to_string(lkg_path) {
+        Ok(r) => r,
+        Err(e) => {
+            let legacy = lkg_path.with_file_name("tachyon.known_good.json");
+            if legacy != lkg_path && legacy.exists() {
+                std::fs::read_to_string(&legacy)?
+            } else {
+                return Err(e.into());
+            }
+        }
+    };
+    let (parsed, _) = crate::store::parse_store_from_str_tolerant(&raw)?;
+    Ok(Box::new(parsed))
 }
 
 /// Restore `RouterStoreData` from Last Known Good (`tachyon.known_good.json`) if available.
 pub fn load_known_good(lkg_path: &Path) -> anyhow::Result<RouterStoreData> {
     Ok(*load_known_good_boxed(lkg_path)?)
+}
+
+async fn prepare_transaction_candidate(
+    candidate: Box<RouterStoreData>,
+) -> anyhow::Result<(Box<RouterStoreData>, ConfigPlanReport, Value)> {
+    let (candidate, mut plan, core_cfg) = tokio::task::spawn_blocking(move || {
+        let mut candidate = candidate;
+        candidate.deduplicate_cloned_conditions();
+        enforce_section_server_cascade(&mut candidate);
+
+        let (plan, compiled_core) = analyze_config_plan_with_compiled(&candidate);
+        if !plan.valid {
+            anyhow::bail!("Transaction validation failed: {}", plan.errors.join("; "));
+        }
+        let core_cfg = match compiled_core {
+            Some(cfg) => cfg,
+            None => config_gen::compile_core_config(&candidate)?,
+        };
+        Ok::<_, anyhow::Error>((candidate, plan, core_cfg))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("Transaction compile task failed: {e}"))??;
+    if candidate.settings.selected_policies() {
+        let scope = crate::keenetic_policy::preflight(&candidate).await?;
+        plan.summary["keenetic_policy_marks"] = json!(scope.bindings);
+    }
+    Ok((candidate, plan, core_cfg))
+}
+
+fn write_fallback_core_cfg(
+    state: &Arc<AppState>,
+    core_cfg: &Value,
+    primary_err: impl std::fmt::Display,
+) -> anyhow::Result<()> {
+    // Preserve the existing development-host fallback.
+    if let Some(parent) = state.path.parent() {
+        let fallback_core = parent.join("tachyon-core-config.json");
+        crypto_gen::write_json_if_changed(&fallback_core, core_cfg)
+            .map(|_| ())
+            .map_err(|fe| anyhow::anyhow!("Failed writing core config ({primary_err} / {fe})"))
+    } else {
+        Err(anyhow::anyhow!("{primary_err}"))
+    }
+}
+
+fn commit_locked_swap_and_persist(
+    state: &Arc<AppState>,
+    committed: &mut RouterStoreData,
+    mut candidate: Box<RouterStoreData>,
+    core_cfg: &Value,
+    source: &str,
+    hist_dir: Option<&Path>,
+    use_effective_core_path: bool,
+) -> anyhow::Result<Option<String>> {
+    if !state.lkg_path.exists() {
+        let _ = promote_to_known_good(&state.lkg_path, committed);
+    }
+    // Reuse the heap candidate as the rollback snapshot.
+    std::mem::swap(committed, &mut *candidate);
+    let mut previous = candidate;
+
+    if let Err(e) = state.save_locked(committed) {
+        std::mem::swap(committed, &mut *previous);
+        state.bump_generation();
+        anyhow::bail!("Transaction commit failed, rolled back in-memory state: {e}");
+    }
+
+    let core_cfg_res = if use_effective_core_path {
+        let eff_path = crate::core_mgr::CoreManager::effective_core_config_path_for(
+            state,
+            &committed.settings,
+        );
+        crate::core_mgr::CoreManager::write_core_runtime_config_if_changed(&eff_path, core_cfg)
+            .map(|written| {
+                if written && eff_path == state.path {
+                    state.refresh_disk_fingerprint();
+                }
+            })
+            .or_else(|e| write_fallback_core_cfg(state, core_cfg, e))
+    } else {
+        let core_cfg_path = Path::new(&committed.settings.core_config_path);
+        crypto_gen::write_json_if_changed(core_cfg_path, core_cfg)
+            .map(|_| ())
+            .or_else(|e| write_fallback_core_cfg(state, core_cfg, e))
+    };
+    if let Err(e) = core_cfg_res {
+        std::mem::swap(committed, &mut *previous);
+        state.bump_generation();
+        if let Err(rollback) = state.save_locked(committed) {
+            anyhow::bail!(
+                "Transaction commit failed writing core config: {e}; store rollback failed: {rollback}"
+            );
+        }
+        anyhow::bail!("Transaction commit failed writing core config, rolled back state: {e}");
+    }
+
+    #[cfg(feature = "config-history")]
+    {
+        Ok(match hist_dir {
+            Some(dir) => {
+                crate::config_history::record_commit_revision_in(dir, &previous, committed, source)
+            }
+            None => crate::config_history::record_commit_revision(&previous, committed, source),
+        }
+        .map(|s| s.id))
+    }
+    #[cfg(not(feature = "config-history"))]
+    {
+        let _ = (&hist_dir, &previous, &source);
+        Ok(None)
+    }
+}
+
+async fn finalize_live_transaction_state(
+    state: &Arc<AppState>,
+    recorded_id: Option<String>,
+    source: &str,
+) {
+    let mut live = state.live.write().await;
+    if let Some(id) = recorded_id {
+        live.active_revision_id = id;
+    }
+    if source == "auto_rollback" || source == "subscription" {
+        live.lkg_observing = false;
+        live.lkg_remaining_secs = 0;
+        if source == "auto_rollback" {
+            live.push_event(
+                "warn",
+                "transaction",
+                &format!("Committed automatic rollback at {}", unix_now_secs()),
+            );
+        }
+    } else {
+        live.lkg_observing = true;
+        live.lkg_remaining_secs = LKG_OBSERVATION_WINDOW_SECS;
+        live.push_event(
+            "info",
+            "transaction",
+            &format!(
+                "Committed transaction at {} (LKG observation window: {}s)",
+                unix_now_secs(),
+                LKG_OBSERVATION_WINDOW_SECS
+            ),
+        );
+    }
+}
+
+/// Execute an 8-phase atomic configuration transaction with LIFO rollback on failure,
+/// recording a structural history entry with the supplied `source` tag into `hist_dir`
+/// when `precondition` matches the active state generation and compact structural fingerprint.
+#[inline(never)]
+pub fn commit_transaction_boxed_checked_in_history_dir<'a>(
+    state: &'a Arc<AppState>,
+    candidate: Box<RouterStoreData>,
+    source: &'a str,
+    hist_dir: Option<std::path::PathBuf>,
+    precondition: Option<CommitPrecondition>,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<ConfigPlanReport>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        let _commit_guard = commit_lock().lock().await;
+
+        if let Some(pre) = precondition {
+            let current = state.data.read().await;
+            verify_commit_precondition(state, &current, pre)?;
+        }
+
+        // Phase 1: PLAN (deduplicate cloned conditions and enforce cascade invariants)
+        // Phase 2: PREFLIGHT & Phase 5: VALIDATE (offloaded so single-thread Tokio runtime stays responsive)
+        let (candidate, plan, core_cfg) = prepare_transaction_candidate(candidate).await?;
+
+        // Keep the data lock through persistence, rollback and history. No other
+        // in-process writer may interleave with publication of these two files.
+        let recorded_id = {
+            let mut committed = state.data.write().await;
+            if let Some(pre) = precondition {
+                verify_commit_precondition(state, &committed, pre)?;
+            }
+            commit_locked_swap_and_persist(
+                state,
+                &mut committed,
+                candidate,
+                &core_cfg,
+                source,
+                hist_dir.as_deref(),
+                false,
+            )?
+        };
+
+        // Phase 6-8: ACTIVATE & COMMIT (start LKG 180s observation window unless auto_rollback)
+        finalize_live_transaction_state(state, recorded_id, source).await;
+
+        Ok(plan)
+    })
 }
 
 /// Execute an 8-phase atomic configuration transaction with LIFO rollback on failure,
@@ -795,127 +1642,26 @@ pub fn commit_transaction_boxed_in_history_dir<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = anyhow::Result<ConfigPlanReport>> + Send + 'a>,
 > {
-    Box::pin(async move {
-        let _commit_guard = commit_lock().lock().await;
+    commit_transaction_boxed_checked_in_history_dir(state, candidate, source, hist_dir, None)
+}
 
-        // Phase 1: PLAN (deduplicate cloned conditions and enforce cascade invariants)
-        // Phase 2: PREFLIGHT & Phase 5: VALIDATE (offloaded so single-thread Tokio runtime stays responsive)
-        let (mut candidate, plan, core_cfg) = tokio::task::spawn_blocking(move || {
-            let mut candidate = candidate;
-            candidate.deduplicate_cloned_conditions();
-            enforce_section_server_cascade(&mut candidate);
-
-            let (plan, compiled_core) = analyze_config_plan_with_compiled(&candidate);
-            if !plan.valid {
-                anyhow::bail!("Transaction validation failed: {}", plan.errors.join("; "));
-            }
-            let core_cfg = match compiled_core {
-                Some(cfg) => cfg,
-                None => config_gen::compile_core_config(&candidate)?,
-            };
-            Ok::<_, anyhow::Error>((candidate, plan, core_cfg))
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("Transaction compile task failed: {e}"))??;
-
-        // Keep the data lock through persistence, rollback and history. No other
-        // in-process writer may interleave with publication of these two files.
-        let recorded_id = {
-            let mut committed = state.data.write().await;
-            if !state.lkg_path.exists() {
-                let _ = promote_to_known_good(&state.lkg_path, &committed);
-            }
-            // Reuse the heap candidate as the rollback snapshot.
-            std::mem::swap(&mut *committed, &mut *candidate);
-            let mut previous = candidate;
-
-            if let Err(e) = state.save_locked(&committed) {
-                std::mem::swap(&mut *committed, &mut *previous);
-                state.bump_generation();
-                anyhow::bail!("Transaction commit failed, rolled back in-memory state: {e}");
-            }
-
-            let core_cfg_path = Path::new(&committed.settings.core_config_path);
-            let core_cfg_res = crypto_gen::write_json_if_changed(core_cfg_path, &core_cfg)
-                .map(|_| ())
-                .or_else(|e| {
-                    // Preserve the existing development-host fallback.
-                    if let Some(parent) = state.path.parent() {
-                        let fallback_core = parent.join("tachyon-core-config.json");
-                        crypto_gen::write_json_if_changed(&fallback_core, &core_cfg)
-                            .map(|_| ())
-                            .map_err(|fe| {
-                                anyhow::anyhow!("Failed writing core config ({e} / {fe})")
-                            })
-                    } else {
-                        Err(anyhow::anyhow!("{e}"))
-                    }
-                });
-            if let Err(e) = core_cfg_res {
-                std::mem::swap(&mut *committed, &mut *previous);
-                state.bump_generation();
-                if let Err(rollback) = state.save_locked(&committed) {
-                    anyhow::bail!(
-                        "Transaction commit failed writing core config: {e}; store rollback failed: {rollback}"
-                    );
-                }
-                anyhow::bail!(
-                    "Transaction commit failed writing core config, rolled back state: {e}"
-                );
-            }
-
-            #[cfg(feature = "config-history")]
-            {
-                match hist_dir.as_deref() {
-                    Some(dir) => crate::config_history::record_commit_revision_in(
-                        dir, &previous, &committed, source,
-                    ),
-                    None => {
-                        crate::config_history::record_commit_revision(&previous, &committed, source)
-                    }
-                }
-                .map(|s| s.id)
-            }
-            #[cfg(not(feature = "config-history"))]
-            {
-                let _ = (&hist_dir, &previous, &source);
-                None
-            }
-        };
-
-        // Phase 6-8: ACTIVATE & COMMIT (start LKG 180s observation window unless auto_rollback)
-        {
-            let mut live = state.live.write().await;
-            if let Some(id) = recorded_id {
-                live.active_revision_id = id;
-            }
-            if source == "auto_rollback" || source == "subscription" {
-                live.lkg_observing = false;
-                live.lkg_remaining_secs = 0;
-                if source == "auto_rollback" {
-                    live.push_event(
-                        "warn",
-                        "transaction",
-                        &format!("Committed automatic rollback at {}", unix_now_secs()),
-                    );
-                }
-            } else {
-                live.lkg_observing = true;
-                live.lkg_remaining_secs = LKG_OBSERVATION_WINDOW_SECS;
-                live.push_event(
-                    "info",
-                    "transaction",
-                    &format!(
-                        "Committed transaction at {} (LKG observation window: {}s)",
-                        unix_now_secs(),
-                        LKG_OBSERVATION_WINDOW_SECS
-                    ),
-                );
-            }
-        }
-
-        Ok(plan)
-    })
+/// Execute an 8-phase atomic configuration transaction guarded by [`CommitPrecondition`].
+#[inline(never)]
+pub fn commit_transaction_boxed_checked<'a>(
+    state: &'a Arc<AppState>,
+    candidate: Box<RouterStoreData>,
+    source: &'a str,
+    precondition: CommitPrecondition,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<ConfigPlanReport>> + Send + 'a>,
+> {
+    commit_transaction_boxed_checked_in_history_dir(
+        state,
+        candidate,
+        source,
+        None,
+        Some(precondition),
+    )
 }
 
 /// Execute an 8-phase atomic configuration transaction with LIFO rollback on failure,
@@ -948,6 +1694,122 @@ pub async fn commit_transaction(
     candidate: RouterStoreData,
 ) -> anyhow::Result<ConfigPlanReport> {
     commit_transaction_boxed(state, Box::new(candidate), "save").await
+}
+
+/// Bounded retry budget for generation-checked targeted store patches.
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
+pub(crate) const MAX_PATCH_GENERATION_RETRIES: usize = 4;
+
+/// Error returned when bounded generation retries exhaust due to concurrent store writes.
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GenerationConflictError {
+    pub expected_generation: u64,
+    pub actual_generation: u64,
+}
+
+impl std::fmt::Display for GenerationConflictError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Store generation conflict after retries (expected generation {}, observed {})",
+            self.expected_generation, self.actual_generation
+        )
+    }
+}
+
+impl std::error::Error for GenerationConflictError {}
+
+/// Decision returned by a targeted patch callback after inspecting live store state.
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
+pub(crate) enum StorePatchOutcome<T> {
+    Commit(T),
+    Abort(T),
+}
+
+/// Apply a targeted mutation over the latest live store state with generation verification and retry.
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
+pub(crate) async fn commit_patched_transaction_boxed<T, F>(
+    state: &Arc<AppState>,
+    source: &str,
+    patch: F,
+) -> anyhow::Result<StorePatchOutcome<T>>
+where
+    T: Send + 'static,
+    F: FnMut(&mut RouterStoreData) -> StorePatchOutcome<T> + Send,
+{
+    Box::pin(commit_patched_transaction_boxed_core(
+        state,
+        source,
+        MAX_PATCH_GENERATION_RETRIES,
+        |_, _| std::future::ready(()),
+        patch,
+    ))
+    .await
+}
+
+/// Apply a targeted store patch with an async pre-commit hook invoked before write-lock acquisition.
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
+#[inline(never)]
+pub(crate) async fn commit_patched_transaction_boxed_core<T, F, H, HFut>(
+    state: &Arc<AppState>,
+    source: &str,
+    max_retries: usize,
+    mut before_write_hook: H,
+    mut patch: F,
+) -> anyhow::Result<StorePatchOutcome<T>>
+where
+    T: Send + 'static,
+    F: FnMut(&mut RouterStoreData) -> StorePatchOutcome<T> + Send,
+    H: FnMut(usize, u64) -> HFut + Send,
+    HFut: std::future::Future<Output = ()> + Send,
+{
+    for attempt in 0..=max_retries {
+        let (observed_gen, mut candidate) = {
+            let guard = state.data.read().await;
+            (state.store_generation(), Box::new(guard.clone()))
+        };
+        let value = match patch(&mut candidate) {
+            StorePatchOutcome::Commit(val) => val,
+            StorePatchOutcome::Abort(val) => return Ok(StorePatchOutcome::Abort(val)),
+        };
+
+        let (candidate, _plan, core_cfg) = prepare_transaction_candidate(candidate).await?;
+
+        // Invoked unlocked so concurrent writers/tests can race before lock acquisition.
+        before_write_hook(attempt, observed_gen).await;
+
+        let _commit_guard = commit_lock().lock().await;
+        let recorded_id = {
+            let mut committed = state.data.write().await;
+            let actual_gen = state.store_generation();
+            if actual_gen != observed_gen {
+                drop(committed);
+                drop(_commit_guard);
+                if attempt < max_retries {
+                    continue;
+                }
+                return Err(anyhow::Error::new(GenerationConflictError {
+                    expected_generation: observed_gen,
+                    actual_generation: actual_gen,
+                }));
+            }
+            commit_locked_swap_and_persist(
+                state,
+                &mut committed,
+                candidate,
+                &core_cfg,
+                source,
+                None,
+                true,
+            )?
+        };
+        drop(_commit_guard);
+
+        finalize_live_transaction_state(state, recorded_id, source).await;
+        return Ok(StorePatchOutcome::Commit(value));
+    }
+    unreachable!("loop always returns on max_retries")
 }
 
 #[cfg(test)]
@@ -1238,17 +2100,17 @@ mod tests {
                 .any(|e| e.contains("overlaps FakeIPv6 range"))
         );
 
-        // Default FakeIPv6 fallback (empty fakeip_inet6_range -> fc00::/18) still detects overlap
+        // Default FakeIPv6 fallback (empty fakeip_inet6_range -> 2001:2::/48) still detects overlap
         let mut overlap6_default = data.clone();
         overlap6_default.settings.fakeip_inet6_range.clear();
-        overlap6_default.settings.tun_inet6 = "fc00:200::1/126".to_string();
+        overlap6_default.settings.tun_inet6 = "2001:2:0:1::1/126".to_string();
         let report = analyze_config_plan(&overlap6_default);
         assert!(!report.valid);
         assert!(
             report
                 .errors
                 .iter()
-                .any(|e| e.contains("overlaps FakeIPv6 range 'fc00::/18'"))
+                .any(|e| e.contains("overlaps FakeIPv6 range '2001:2::/48'"))
         );
     }
 
@@ -1935,5 +2797,313 @@ mod tests {
             clean_plan.warnings
         );
         assert!(compiled.is_some());
+    }
+
+    #[test]
+    fn test_compute_store_fingerprint_deterministic_across_registry_order() {
+        let mut s1 = RouterStoreData::default();
+        let mut s2 = s1.clone();
+        s2.device_registry.clear();
+        let mk_dev = |mac: &str| crate::store::DeviceMeta {
+            custom_name: mac.to_string(),
+            ..Default::default()
+        };
+        for mac in ["aa:01", "aa:02", "aa:03", "aa:04", "aa:05"] {
+            s1.device_registry.insert(mac.to_string(), mk_dev(mac));
+        }
+        for mac in ["aa:05", "aa:03", "aa:01", "aa:04", "aa:02"] {
+            s2.device_registry.insert(mac.to_string(), mk_dev(mac));
+        }
+        assert_eq!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s2)
+        );
+
+        s2.sections[0].label = "Modified".to_string();
+        assert_ne!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s2)
+        );
+    }
+
+    #[test]
+    fn test_compute_store_fingerprint_detects_structural_changes_and_skips_oversized_node_json() {
+        let mut s1 = RouterStoreData::default();
+        let large_nodes: Vec<crate::store::ParsedProxyNode> = (0..300)
+            .map(|i| crate::store::ParsedProxyNode {
+                tag: format!("Node-{i}"),
+                protocol: "vless".to_string(),
+                server: format!("198.51.100.{}", i % 250),
+                server_port: 443,
+                country: "DE".to_string(),
+                raw_uri: format!("vless://uuid-{i}@198.51.100.1:443#Node-{i}"),
+                outbound_json: json!({
+                    "type": "vless",
+                    "tag": format!("Node-{i}"),
+                    "tls": { "reality": { "short_id": format!("{i:08x}") } }
+                }),
+            })
+            .collect();
+        let sub_idx = s1.outbound_sources.len();
+        s1.outbound_sources.push(crate::store::OutboundSource {
+            id: "sub_big".to_string(),
+            source_type: "subscription".to_string(),
+            cached_nodes: large_nodes,
+            ..Default::default()
+        });
+
+        let mut s2 = s1.clone();
+        // Churn strictly inside node `outbound_json` / `raw_uri` must NOT trigger re-hashing of ASTs.
+        s2.outbound_sources[sub_idx].cached_nodes[0].outbound_json["tls"]["reality"]["short_id"] =
+            json!("deadbeef");
+        s2.outbound_sources[sub_idx].cached_nodes[0].raw_uri = "vless://other".to_string();
+        assert_eq!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s2)
+        );
+
+        // Selection change, head/tail node tag change, or node count change MUST change fingerprint.
+        let mut s3 = s1.clone();
+        s3.sections[0].active_selected_tag = "Node-42".to_string();
+        assert_ne!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s3)
+        );
+
+        let mut s4 = s1.clone();
+        s4.outbound_sources[sub_idx].cached_nodes.pop();
+        assert_ne!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s4)
+        );
+
+        let mut s5 = s1.clone();
+        s5.outbound_sources[sub_idx].cached_nodes[299].tag = "Node-Last-Edited".to_string();
+        assert_ne!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s5)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_commit_transaction_checked_rejects_stale_generation_and_fingerprint() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tachyon_tx_checked_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let store_path = tmp_dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load store");
+
+        let (initial_gen, initial_fp, base_store) = {
+            let guard = state.data.read().await;
+            (
+                state.store_generation(),
+                compute_store_fingerprint(&guard),
+                clone_store_boxed(&guard),
+            )
+        };
+
+        // Concurrent user edit commits first.
+        let mut edit = clone_store_boxed(&base_store);
+        edit.sections[0].label = "ConcurrentUserLabel".to_string();
+        commit_transaction_boxed(&state, edit, "save")
+            .await
+            .expect("concurrent edit commits cleanly");
+
+        // Stale caller tries committing with old precondition -> must reject without clobbering.
+        let mut stale_candidate = clone_store_boxed(&base_store);
+        stale_candidate.sections[0].label = "StaleOverwrite".to_string();
+        let err = commit_transaction_boxed_checked(
+            &state,
+            stale_candidate,
+            "subscription",
+            CommitPrecondition {
+                expected_generation: initial_gen,
+                expected_fingerprint: initial_fp,
+            },
+        )
+        .await
+        .expect_err("stale precondition must be rejected");
+        assert!(
+            err.downcast_ref::<StaleTransactionError>().is_some(),
+            "expected StaleTransactionError, got {err:#}"
+        );
+        assert_eq!(
+            state.data.read().await.sections[0].label,
+            "ConcurrentUserLabel"
+        );
+
+        // Also reject fingerprint mismatch even if generation counter matches (in-memory edit before save).
+        let same_gen = state.store_generation();
+        let mut stale_fp = initial_fp;
+        stale_fp[0] ^= 0xFF;
+        let cand2 = clone_store_boxed(&*state.data.read().await);
+        let err2 = commit_transaction_boxed_checked(
+            &state,
+            cand2,
+            "subscription",
+            CommitPrecondition {
+                expected_generation: same_gen,
+                expected_fingerprint: stale_fp,
+            },
+        )
+        .await
+        .expect_err("mismatched fingerprint must be rejected");
+        assert!(err2.downcast_ref::<StaleTransactionError>().is_some());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn preview_section_reorder_reports_wide_bypass_conflict_and_undetermined_guard() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "vless_1".to_string(),
+            enabled: true,
+            source_type: "vless".to_string(),
+            server: "198.51.100.10".to_string(),
+            server_port: 443,
+            ..Default::default()
+        });
+        store.sections = vec![
+            crate::store::RoutingSection {
+                id: "sec_host_vpn".to_string(),
+                enabled: true,
+                label: "Host VPN".to_string(),
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                user_subnets: vec!["10.1.2.3/32".to_string()],
+                outbound_source_refs: vec!["vless_1".to_string()],
+                ..Default::default()
+            },
+            crate::store::RoutingSection {
+                id: "bypass_wide".to_string(),
+                enabled: true,
+                label: "Bypass Wide".to_string(),
+                action: "bypass".to_string(),
+                connection_type: "direct".to_string(),
+                user_subnets: vec!["10.0.0.0/8".to_string()],
+                ..Default::default()
+            },
+            crate::store::RoutingSection {
+                id: "sec_geo".to_string(),
+                enabled: true,
+                label: "Geo Section".to_string(),
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                geoip_codes: vec!["ru".to_string()],
+                outbound_source_refs: vec!["vless_1".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        let moves = vec![SectionMove {
+            from: "bypass_wide".to_string(),
+            to: "sec_host_vpn".to_string(),
+        }];
+        let plan = preview_section_reorder(&store, &moves);
+
+        assert!(
+            plan.route_warnings
+                .iter()
+                .any(|w| w.code == "cidr_conflict" && w.shadowed_by == "bypass_wide"),
+            "expected cidr_conflict warning when moving wide bypass above host VPN: {:?}",
+            plan.route_warnings
+        );
+        assert!(
+            plan.route_regressions.iter().any(|r| {
+                r.before_section == "sec_host_vpn"
+                    && r.after_section == "bypass_wide"
+                    && !r.undetermined
+            }),
+            "expected route regression for 10.1.2.3 moved from sec_host_vpn to bypass_wide: {:?}",
+            plan.route_regressions
+        );
+    }
+
+    #[test]
+    fn test_source_policies_scope_warning_tproxy_required() {
+        use crate::store::{RouterStoreData, RoutingSection, TrafficCondition};
+
+        // tun + section policy -> warning, plan stays valid
+        let mut d = RouterStoreData::factory_defaults();
+        d.settings.proxy_mode = "tun".into();
+        d.sections.push(RoutingSection {
+            id: "Main".into(),
+            enabled: true,
+            source_policies: vec!["Test".into()],
+            ..Default::default()
+        });
+        d.conditions.push(TrafficCondition {
+            id: "condA".into(),
+            enabled: true,
+            source_policies: vec!["VPN".into()],
+            ..Default::default()
+        });
+        let report = analyze_config_plan(&d);
+        assert!(
+            report.valid,
+            "soft warning must not invalidate: {:?}",
+            report.errors
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Main") && w.contains("proxy_mode=tproxy")),
+            "section warning expected: {:?}",
+            report.warnings
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("condA") && w.contains("proxy_mode=tproxy")),
+            "condition warning expected: {:?}",
+            report.warnings
+        );
+
+        // tproxy (case-insensitive) -> no warning
+        let mut t = RouterStoreData::factory_defaults();
+        t.settings.proxy_mode = "TPROXY".into();
+        t.sections.push(RoutingSection {
+            id: "Main".into(),
+            enabled: true,
+            source_policies: vec!["Test".into()],
+            ..Default::default()
+        });
+        let rt = analyze_config_plan(&t);
+        assert!(
+            !rt.warnings.iter().any(|w| w.contains("proxy_mode=tproxy")),
+            "no warning when tproxy: {:?}",
+            rt.warnings
+        );
+
+        // disabled section / empty source_policies -> no warning
+        let mut s = RouterStoreData::factory_defaults();
+        s.settings.proxy_mode = "tun".into();
+        s.sections.push(RoutingSection {
+            id: "Off".into(),
+            enabled: false,
+            source_policies: vec!["Test".into()],
+            ..Default::default()
+        });
+        s.sections.push(RoutingSection {
+            id: "Empty".into(),
+            enabled: true,
+            source_policies: vec![],
+            ..Default::default()
+        });
+        let rs = analyze_config_plan(&s);
+        assert!(
+            !rs.warnings
+                .iter()
+                .any(|w| w.contains("Off") || w.contains("Empty")),
+            "disabled/empty must not warn: {:?}",
+            rs.warnings
+        );
     }
 }

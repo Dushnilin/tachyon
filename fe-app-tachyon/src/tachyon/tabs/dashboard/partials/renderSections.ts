@@ -7,6 +7,7 @@ import {
   renderZapIcon,
   renderAlertTriangleIcon,
   renderCheckIcon,
+  renderClockIcon,
   renderGlobeIcon,
   renderPinIcon,
 } from '../../../../icons';
@@ -25,6 +26,10 @@ import { decodeSubHeaderValue } from '../../../../helpers/decodeSubHeader';
 import { showToast } from '../../../../helpers/showToast';
 import { TachyonShellMethods } from '../../../methods/shell';
 import { Tachyon } from '../../../types';
+import {
+  formatRemainingTtl,
+  TempOverrideEntry,
+} from '../../../services/tempOverridesClient';
 import { renderFlagEmojis } from './renderFlagEmojis';
 import {
   isPrivacyModeEnabled,
@@ -32,7 +37,12 @@ import {
   renderNodeExitCountryCellContent,
 } from '../exitCountry';
 import { formatServiceStatusMessage } from '../../../helpers/formatServiceStatusMessage';
+import { hasEditionFeature } from '../../../helpers/edition';
 import { isSubscriptionTargetUpdating } from '../../../helpers/subscriptionUpdating';
+import {
+  formatLocalDateTimeWithTz,
+  formatSubscriptionExpiryState,
+} from '../../../helpers/subscriptionExpiry';
 import {
   groupOutboundsByCountry,
   detectOutboundCountry,
@@ -42,6 +52,7 @@ import {
   OutboundCountryGroup,
   WorldRegion,
 } from '../../../helpers/country';
+import { tr } from '../../../helpers/i18n';
 
 const gridHoveredSections = new Set<string>();
 const gridFrozenOutboundOrders = new Map<string, string[]>();
@@ -622,6 +633,94 @@ interface IRenderSectionsProps {
   getNodeExitCountry?: (nodeCode: string) => NodeExitCountryEntry | undefined;
   onEnsureNodeExitCountries?: (nodeCodes: string[]) => void;
   onRefreshNodeExitCountry?: (nodeCode: string) => void;
+  activeTempOverride?: TempOverrideEntry | null;
+  onSetTempOverride?: (
+    sectionName: string,
+    selector: string,
+    tag: string,
+    displayName: string,
+  ) => void;
+  onClearTempOverride?: (sectionId: string) => void;
+}
+
+function renderTempOverrideButton(
+  section: Tachyon.OutboundGroup,
+  outbound: Tachyon.Outbound,
+  onSetTempOverride: NonNullable<IRenderSectionsProps['onSetTempOverride']>,
+) {
+  return E(
+    'button',
+    {
+      type: 'button',
+      class: 'btn tachyon_dashboard-page__outbound-grid__item__copy-button',
+      'data-action': 'temp-override',
+      title: _('Switch temporarily (auto-revert)'),
+      'aria-label': _('Switch temporarily (auto-revert)'),
+      click: (event: MouseEvent) => {
+        event.stopPropagation();
+        onSetTempOverride(
+          section.sectionName,
+          section.code,
+          outbound.code,
+          outbound.displayName || outbound.code,
+        );
+      },
+    } as Record<string, unknown>,
+    renderClockIcon(15),
+  );
+}
+
+function renderTempOverrideBadge(
+  activeTempOverride: TempOverrideEntry,
+  onClearTempOverride?: (sectionId: string) => void,
+  asBanner = false,
+) {
+  const revertBtn = onClearTempOverride
+    ? [
+        E(
+          'button',
+          {
+            type: 'button',
+            class: 'btn cbi-button-neutral tachyon-temp-override-pill__revert',
+            'data-action': 'revert-temp-override',
+            click: (ev: MouseEvent) => {
+              ev.stopPropagation();
+              onClearTempOverride(activeTempOverride.section_id);
+            },
+          } as Record<string, unknown>,
+          _('Revert'),
+        ),
+      ]
+    : [];
+  const labelText = `${activeTempOverride.target_tag} (${formatRemainingTtl(
+    activeTempOverride.remaining_secs,
+  )})`;
+
+  if (asBanner) {
+    return E(
+      'div',
+      {
+        class: 'tachyon-temp-override-banner',
+        'data-temp-override-banner': activeTempOverride.section_id,
+      } as Record<string, unknown>,
+      [
+        E('span', { class: 'tachyon-temp-override-banner__info' }, [
+          renderClockIcon(13),
+          E('span', {}, labelText),
+        ]),
+        ...revertBtn,
+      ],
+    );
+  }
+
+  return E(
+    'span',
+    {
+      class: 'tachyon-temp-override-pill',
+      'data-temp-override-badge': activeTempOverride.section_id,
+    } as Record<string, unknown>,
+    [renderClockIcon(12), E('span', {}, labelText), ...revertBtn],
+  );
 }
 
 const CONNECTION_ACTION_LABELS: Record<string, string> = {
@@ -631,7 +730,6 @@ const CONNECTION_ACTION_LABELS: Record<string, string> = {
   snell: 'Snell',
   mieru: 'Mieru',
   naive: 'NaiveProxy',
-  sudoku: 'Sudoku',
   masque: 'MASQUE',
   openvpn: 'OpenVPN',
   openconnect: 'OpenConnect',
@@ -787,13 +885,19 @@ function renderSubscriptionMetadata(
   const total = traffic?.isUnlimited
     ? '∞'
     : formatBytes(traffic?.total) || '0 B';
-  const expire = formatDate(metadata?.expire);
-  const refillDate = formatDate(metadata?.refillDate);
-  const updatedAt = formatDateTime(metadata?.updatedAt);
-
   const isRu =
     typeof document !== 'undefined' &&
     (document.documentElement?.lang || '').toLowerCase().startsWith('ru');
+  const expiryState = formatSubscriptionExpiryState({
+    expire: metadata?.expire,
+    updatedAt: metadata?.updatedAt,
+    updateError: metadata?.updateError || metadata?.lastError,
+    isRu,
+  });
+  const refillDate = formatDate(metadata?.refillDate);
+  const updatedAt =
+    formatLocalDateTimeWithTz(metadata?.updatedAt) ||
+    formatDateTime(metadata?.updatedAt);
 
   const rows = [
     traffic
@@ -810,8 +914,12 @@ function renderSubscriptionMetadata(
               : undefined,
         }
       : undefined,
-    expire
-      ? { kind: 'expire' as const, label: _('Expires'), value: expire }
+    metadata
+      ? {
+          kind: 'expire' as const,
+          label: expiryState.label,
+          value: expiryState.value,
+        }
       : undefined,
     refillDate
       ? { kind: 'refill' as const, label: _('Refill'), value: refillDate }
@@ -997,6 +1105,21 @@ function renderSubscriptionMetadata(
                       `${options.groupCount}`,
                     )
                   : '',
+                typeof metadata?.hiddenCount === 'number' &&
+                metadata.hiddenCount > 0
+                  ? E(
+                      'span',
+                      {
+                        class: 'tachyon_dashboard-page__source-group__count',
+                        title: isRu
+                          ? `Скрыто узлов в urltest-группах: ${metadata.hiddenCount} (всего: ${metadata.totalCount ?? (options?.groupCount ?? 0) + metadata.hiddenCount})`
+                          : `Hidden nodes inside URLTest groups: ${metadata.hiddenCount} (total: ${metadata.totalCount ?? (options?.groupCount ?? 0) + metadata.hiddenCount})`,
+                      },
+                      isRu
+                        ? `+${metadata.hiddenCount} скрыто`
+                        : `+${metadata.hiddenCount} hidden`,
+                    )
+                  : '',
                 isGroupCollapsed && options?.selectedOutbound
                   ? E(
                       'span',
@@ -1080,6 +1203,52 @@ function renderSubscriptionMetadata(
           ],
         ),
       ]),
+      !isGroupCollapsed &&
+      metadata?.guardStatus &&
+      metadata.guardStatus !== 'ok'
+        ? (() => {
+            const impacted =
+              hasEditionFeature('monitoring_full') &&
+              Array.isArray(metadata.impactedSections)
+                ? metadata.impactedSections.filter(Boolean)
+                : [];
+            const titleText =
+              metadata.guardStatus === 'kept_lkg_empty'
+                ? _(
+                    'Subscription update returned no valid nodes; previous list preserved',
+                  )
+                : _(
+                    'Subscription update looked incomplete; previous list preserved',
+                  );
+            const detailParts = [
+              metadata.guardReason ? String(metadata.guardReason).trim() : '',
+              impacted.length
+                ? `${_('Affected sections')}: ${impacted.join(', ')}`
+                : '',
+            ].filter(Boolean);
+            return E(
+              'div',
+              {
+                class:
+                  'alert-message warning tachyon_dashboard-page__subscription-meta__guard-alert',
+                role: 'status',
+                style: 'margin-top: 8px; padding: 8px 10px; font-size: 12px;',
+              },
+              [
+                E('strong', { style: 'display: block;' }, titleText),
+                ...(detailParts.length
+                  ? [
+                      E(
+                        'div',
+                        { style: 'margin-top: 2px; opacity: 0.9;' },
+                        detailParts.join(' · '),
+                      ),
+                    ]
+                  : []),
+              ],
+            );
+          })()
+        : '',
       !isGroupCollapsed && metadata?.announce
         ? (() => {
             const rawAnnounce = decodeSubHeaderValue(
@@ -1797,6 +1966,9 @@ function renderDefaultState({
   getNodeExitCountry,
   onEnsureNodeExitCountries,
   onRefreshNodeExitCountry,
+  activeTempOverride,
+  onSetTempOverride,
+  onClearTempOverride,
 }: IRenderSectionsProps) {
   const isConnectionNode =
     !section.withTagSelect &&
@@ -1808,7 +1980,6 @@ function renderDefaultState({
       'snell',
       'mieru',
       'naive',
-      'sudoku',
       'masque',
       'openvpn',
       'openconnect',
@@ -1878,6 +2049,7 @@ function renderDefaultState({
                     [
                       E('span', {}, section.displayName),
                       renderConfigErrorBadge(section),
+                      renderSourcePoliciesTproxyBadge(section),
                       E(
                         'span',
                         {
@@ -2348,6 +2520,13 @@ function renderDefaultState({
                   ),
                 ]
               : []),
+            ...(onSetTempOverride &&
+            canChooseOutbound &&
+            !isAutoGroup &&
+            !isServiceNode &&
+            !isConnectionNode
+              ? [renderTempOverrideButton(section, outbound, onSetTempOverride)]
+              : []),
             ...(canCopyLink
               ? [
                   E(
@@ -2771,6 +2950,18 @@ function renderDefaultState({
                         },
                       },
                       renderGlobeIcon(16),
+                    ),
+                  ]
+                : []),
+              ...(onSetTempOverride &&
+              canChooseOutbound &&
+              !isServiceNode &&
+              !isConnectionNode
+                ? [
+                    renderTempOverrideButton(
+                      section,
+                      outbound,
+                      onSetTempOverride,
                     ),
                   ]
                 : []),
@@ -3562,6 +3753,16 @@ function renderDefaultState({
                     ),
                     E('span', {}, section.displayName),
                     renderConfigErrorBadge(section),
+                    renderSourcePoliciesTproxyBadge(section),
+                    ...(activeTempOverride
+                      ? [
+                          renderTempOverrideBadge(
+                            activeTempOverride,
+                            onClearTempOverride,
+                            false,
+                          ),
+                        ]
+                      : []),
                     isCollapsed
                       ? (() => {
                           const selectedOutbound = section.outbounds.find(
@@ -3579,7 +3780,6 @@ function renderDefaultState({
                               'snell',
                               'mieru',
                               'naive',
-                              'sudoku',
                               'masque',
                               'openvpn',
                               'openconnect',
@@ -4049,6 +4249,15 @@ function renderDefaultState({
               ],
             ),
           ]),
+      ...(hideSectionHeader && activeTempOverride
+        ? [
+            renderTempOverrideBadge(
+              activeTempOverride,
+              onClearTempOverride,
+              true,
+            ),
+          ]
+        : []),
       renderConfigErrorBanner(section),
       !isCollapsed
         ? E(
@@ -4094,6 +4303,44 @@ function renderConfigErrorBadge(section: Tachyon.OutboundGroup) {
       title: section.configError,
     },
     _('Has errors'),
+  );
+}
+
+function renderSourcePoliciesTproxyBadge(section: Tachyon.OutboundGroup) {
+  const uciRef = getUciHandle();
+  const name = section?.sectionName;
+  if (!uciRef || typeof uciRef.get !== 'function' || !name) {
+    return '';
+  }
+
+  const proxyMode = String(
+    uciRef.get('tachyon', 'settings', 'proxy_mode') ?? '',
+  ).trim();
+  if (!proxyMode || proxyMode.toLowerCase() === 'tproxy') {
+    return '';
+  }
+
+  const raw = uciRef.get('tachyon', name, 'source_policies');
+  const hasPolicies = Array.isArray(raw)
+    ? raw.some((v) => String(v ?? '').trim().length > 0)
+    : typeof raw === 'string' && raw.trim().length > 0;
+  if (!hasPolicies) {
+    return '';
+  }
+
+  return E(
+    'span',
+    {
+      class:
+        'tachyon_dashboard-page__outbound-section__source-policies-tproxy-badge',
+      style:
+        'display: inline-flex; align-items: center; color: #b58900; cursor: help;',
+      title: tr(
+        'Для политик Keenetic требуется proxy_mode=tproxy (сейчас: %s). Фильтрация устройств отключена.',
+        'Keenetic policies require proxy_mode=tproxy (current: %s). Device filtering is disabled.',
+      ).replace('%s', proxyMode || '—'),
+    },
+    renderAlertTriangleIcon(14),
   );
 }
 

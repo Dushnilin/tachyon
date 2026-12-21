@@ -271,4 +271,88 @@ describe('renderCoreTelemetry localization', () => {
     expect(formatTelemetryTagDisplay('desync-sec-youtube')).toBe('youtube');
     expect(formatTelemetryTagDisplay('tailscale-sec-home')).toBe('home');
   });
+
+  it('does not mark Selector or URLTest auto-selection groups as backup and prefers current_rtt_ms', () => {
+    const selectorRendered = renderCoreTelemetry({
+      failover: {
+        any_on_backup: false,
+        groups: [
+          {
+            tag: 'sel-Main',
+            display_name: 'Main',
+            type: 'Selector',
+            mode: 'selector',
+            primary: 'info-banner',
+            current: 'nl-node-1',
+            on_backup: true,
+            primary_healthy: true,
+          },
+          {
+            tag: 'bal-Sub-auto',
+            display_name: 'Auto',
+            type: 'URLTest',
+            mode: 'least_test',
+            primary: 'dead-info-node',
+            current: 'de-fast',
+            on_backup: true,
+            primary_healthy: false,
+            primary_rtt_ms: 0,
+            current_rtt_ms: 42,
+            primary_failures: 3,
+          },
+        ],
+      },
+    });
+    const text = collectAllText(selectorRendered);
+    expect(text).toContain('Protected');
+    expect(text).toContain('Selected');
+    expect(text).toContain('Auto');
+    expect(text).toContain('42 ms');
+    expect(text).not.toContain('On Backup');
+    expect(text).not.toContain('Restore Primary');
+    expect(text).not.toContain('0 ms');
+    expect(text).not.toContain('Fails:');
+
+    const failoverRendered = renderCoreTelemetry({
+      failover: {
+        any_on_backup: true,
+        groups: [
+          {
+            tag: 'bal-prio',
+            display_name: 'Priority',
+            type: 'URLTest',
+            mode: 'priority',
+            primary: 'main-1',
+            current: 'backup-1',
+            on_backup: true,
+            primary_healthy: false,
+            primary_rtt_ms: 0,
+            current_rtt_ms: 67,
+            primary_failures: 2,
+          },
+        ],
+      },
+    });
+    const failoverText = collectAllText(failoverRendered);
+    expect(failoverText).toContain('On Backup');
+    expect(failoverText).toContain('Backup');
+    expect(failoverText).toContain('Restore Primary');
+    expect(failoverText).toContain('67 ms');
+  });
+
+  it('shows N/A instead of 0 B when system_available_bytes is unavailable', () => {
+    const rendered = renderCoreTelemetry({
+      memory: {
+        rss_bytes: 16 * 1024 * 1024,
+        vm_bytes: 32 * 1024 * 1024,
+        system_available_bytes: 0,
+        total_ram_mb: 256,
+        pressure_level: 'normal',
+        under_pressure: false,
+      },
+    });
+    const text = collectAllText(rendered);
+    expect(text).toContain('Free RAM: N/A');
+    expect(text).not.toContain('Free RAM: 0 B');
+  });
 });

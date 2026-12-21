@@ -8,6 +8,40 @@ echo "==> [pre-push] Checking Rust formatting, lints, and unit tests..."
 CARGO_INCREMENTAL=0 cargo fmt --all --check
 CARGO_INCREMENTAL=0 cargo clippy --bins -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy --tests -- -D warnings
+if [[ -z "${TACHYON_CORE_BIN:-}" ]]; then
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      for cand in \
+        "$ROOT_DIR/../tachyon-core/target/debug/tachyon-core.exe" \
+        "$ROOT_DIR/../tachyon-core/target/release/tachyon-core.exe"; do
+        if [[ -f "$cand" ]]; then
+          if command -v cygpath >/dev/null 2>&1; then
+            TACHYON_CORE_BIN="$(cygpath -w "$cand")"
+          else
+            TACHYON_CORE_BIN="$cand"
+          fi
+          export TACHYON_CORE_BIN
+          export TACHYON_REQUIRE_CORE_CHECK=1
+          echo "==> [pre-push] Enabling live tachyon-core YAML check gate using $TACHYON_CORE_BIN"
+          break
+        fi
+      done
+      ;;
+    *)
+      for cand in \
+        "$ROOT_DIR/../tachyon-core/target/debug/tachyon-core" \
+        "$ROOT_DIR/../tachyon-core/target/release/tachyon-core" \
+        "$ROOT_DIR/../tachyon-core/target/x86_64-unknown-linux-musl/release/tachyon-core"; do
+        if [[ -x "$cand" ]]; then
+          export TACHYON_CORE_BIN="$cand"
+          export TACHYON_REQUIRE_CORE_CHECK=1
+          echo "==> [pre-push] Enabling live tachyon-core YAML check gate using $TACHYON_CORE_BIN"
+          break
+        fi
+      done
+      ;;
+  esac
+fi
 CARGO_INCREMENTAL=0 cargo test --locked
 
 echo "==> [pre-push] Auditing Pure-Rust dependency tree (aarch64-unknown-linux-musl)..."

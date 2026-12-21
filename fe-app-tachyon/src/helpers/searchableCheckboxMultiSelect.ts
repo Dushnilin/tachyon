@@ -69,6 +69,7 @@ export interface AttachSearchableMultiSelectOptions {
   option?: any;
   sectionId?: string;
   inputName?: string;
+  initialValues?: string[];
 }
 
 export interface AttachedDynamicListHandle
@@ -1818,7 +1819,9 @@ export function attachSearchableCheckboxMultiSelect(
     activeWidget?.options?.id ||
     node.id ||
     '';
-  const initialValues = readDynListValues(activeWidget, node);
+  const dynValues = readDynListValues(activeWidget, node);
+  const initialValues =
+    dynValues.length > 0 ? dynValues : dedupeValues(config.initialValues);
 
   const syncFromWidget = () => {
     if (internalSync) return;
@@ -2091,6 +2094,7 @@ export function attachSearchableMultiSelectToOption(
     const handle = attachSearchableCheckboxMultiSelect(uiEl, node, {
       ...config,
       choices,
+      initialValues: dedupeValues(cfgvalue),
       allowCustom:
         config.allowCustom != null ? config.allowCustom : hasCustomProp,
       disabled: isDisabled,
@@ -2111,5 +2115,20 @@ export function attachSearchableMultiSelectToOption(
     }
 
     return node;
+  };
+
+  const origFormvalue =
+    typeof option.formvalue === 'function' ? option.formvalue : null;
+  option.formvalue = function (section_id: string) {
+    const handle = this.__tachyonMultiSelectBySection?.get(section_id);
+    if (handle && typeof handle.getValues === 'function') {
+      const el = handle.element;
+      const connected =
+        !el || !('isConnected' in el) || Boolean(el.isConnected);
+      if (connected) {
+        return handle.getValues();
+      }
+    }
+    return origFormvalue ? origFormvalue.call(this, section_id) : undefined;
   };
 }

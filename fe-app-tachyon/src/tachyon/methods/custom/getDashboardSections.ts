@@ -354,22 +354,121 @@ function resolveSingleEndpointProxy(
     const directCandidates = [
       srcId,
       `wg-${srcId}`,
+      `awg-${srcId}`,
+      `wg-${srcId}-1`,
+      `awg-${srcId}-1`,
       ...(srcType === 'interface' ? [`iface-${srcId}`] : []),
       ...(srcType ? [`${srcType}-${srcId}`] : []),
-      ...(srcType === 'amneziawg' ? [`awg-${srcId}`] : []),
     ];
     for (const cand of directCandidates) {
       const hit = proxyByCode.get(cand);
       if (hit) return hit;
     }
+    const wgPrefix = `wg-${srcId}-`;
+    const awgPrefix = `awg-${srcId}-`;
     const suffix = `-${srcId}`;
-    const suffixMatch = proxies.find(
-      (entry) => !isGroupEntry(entry) && entry.code.endsWith(suffix),
+    const fuzzyMatch = proxies.find(
+      (entry) =>
+        !isGroupEntry(entry) &&
+        (entry.code.startsWith(wgPrefix) ||
+          entry.code.startsWith(awgPrefix) ||
+          entry.code.endsWith(suffix)),
     );
-    if (suffixMatch) return suffixMatch;
+    if (fuzzyMatch) return fuzzyMatch;
   }
 
   return undefined;
+}
+
+function resolveDirectSourceEndpointOutbounds(
+  section: Tachyon.ConfigSection,
+  proxies: ClashProxyEntry[],
+  proxyByCode: Map<string, ClashProxyEntry>,
+  sourceById: Map<string, Tachyon.ConfigSection>,
+): Array<{
+  code: string;
+  displayName: string;
+  latency: number;
+  type: string;
+}> {
+  const isGroupEntry = (entry: ClashProxyEntry) =>
+    Array.isArray(entry.value?.all) && entry.value.all.length > 0;
+  const results: Array<{
+    code: string;
+    displayName: string;
+    latency: number;
+    type: string;
+  }> = [];
+  const seen = new Set<string>();
+
+  const pushEntry = (
+    entry: ClashProxyEntry | undefined,
+    src: Tachyon.ConfigSection | undefined,
+    srcType: string,
+  ) => {
+    if (!entry || seen.has(entry.code) || isGroupEntry(entry)) return;
+    seen.add(entry.code);
+    const delay = Number(entry.value?.history?.[0]?.delay);
+    const latency =
+      Array.isArray(entry.value?.history) && entry.value.history.length > 0
+        ? Number.isFinite(delay) && delay > 0
+          ? delay
+          : -1
+        : 0;
+    const isAwg =
+      srcType === 'awg' ||
+      srcType === 'amnezia_config' ||
+      srcType === 'amneziawg' ||
+      entry.code.startsWith('awg-');
+    const customRuntimeName =
+      entry.value?.name && entry.value.name !== entry.code
+        ? String(entry.value.name).trim()
+        : '';
+    const displayName =
+      (src?.name || src?.label || '').trim() ||
+      (section.label || '').trim() ||
+      customRuntimeName ||
+      (isAwg ? 'AmneziaWG' : entry.value?.type || 'WireGuard');
+    const typeLabel = isAwg
+      ? 'AmneziaWG'
+      : ACTION_DISPLAY_NAMES[srcType] || entry.value?.type || 'Proxy';
+    results.push({
+      code: entry.code,
+      displayName,
+      latency,
+      type: typeLabel,
+    });
+  };
+
+  for (const srcId of getListValues(section.outbound_source_refs)) {
+    const src = sourceById.get(srcId);
+    const srcType = String(src?.source_type || section.action || '')
+      .trim()
+      .toLowerCase();
+    for (const cand of [
+      `wg-${srcId}`,
+      `awg-${srcId}`,
+      ...(srcType === 'interface' ? [`iface-${srcId}`] : []),
+      ...(srcType ? [`${srcType}-${srcId}`] : []),
+      srcId,
+    ]) {
+      pushEntry(proxyByCode.get(cand), src, srcType);
+    }
+    const wgPrefix = `wg-${srcId}-`;
+    const awgPrefix = `awg-${srcId}-`;
+    const suffix = `-${srcId}`;
+    for (const entry of proxies) {
+      if (
+        entry.code.startsWith(wgPrefix) ||
+        entry.code.startsWith(awgPrefix) ||
+        entry.code.endsWith(suffix)
+      ) {
+        pushEntry(entry, src, srcType);
+      }
+    }
+  }
+
+  return results;
 }
 
 function getListValues(value?: string[] | string) {
@@ -774,14 +873,14 @@ function hydrateConfigSections(configSections: Tachyon.ConfigSection[]) {
                 awgCfgs.length > 1
                   ? `${src['.name']}-${idx + 1}`
                   : src['.name'];
-              pushSourceLink(src, `wireguard://${hostPart}#${cname}`);
+              pushSourceLink(src, `awg://${hostPart}#${cname}`);
             }
           });
         } else if (
           next.action !== 'awg' &&
           (src.awg_private_key || src.awg_server_address || src.awg_endpoint)
         ) {
-          pushSourceLink(src, `wireguard://${src['.name']}#${aname}`);
+          pushSourceLink(src, `awg://${src['.name']}#${aname}`);
         }
       } else if (stype === 'fptn' && next.action !== 'fptn') {
         let ftoken = (src.access_token || '').trim();
@@ -808,12 +907,12 @@ function hydrateConfigSections(configSections: Tachyon.ConfigSection[]) {
         extraOutboundJsons.push(...getRawListValues(payload));
       } else if (
         [
+          'wireguard',
           'warp',
           'anytls',
           'naive',
           'mieru',
           'snell',
-          'sudoku',
           'masque',
           'openconnect',
           'shadowtls',
@@ -1116,7 +1215,13 @@ function hydrateConfigSections(configSections: Tachyon.ConfigSection[]) {
           urltest_testing_url: item.testing_url,
           testing_urls: item.testing_urls,
           multi_url_strategy: item.multi_url_strategy,
-          active_check_interval: item.active_check_interval,
+          urltest_active_check_interval: item.urltest_active_check_interval,
+          active_check_interval:
+            item.urltest_active_check_interval !== undefined
+              ? item.urltest_active_check_interval
+              : item['.type'] === 'urltest'
+                ? item.active_check_interval
+                : '',
           idle_timeout: item.idle_timeout,
           interrupt_exist_connections: item.interrupt_exist_connections,
           pin_dashboard: item.pin_dashboard,
@@ -1399,7 +1504,6 @@ const SINGLE_ENDPOINT_ACTIONS = new Set([
   'snell',
   'mieru',
   'naive',
-  'sudoku',
   'masque',
   'openvpn',
   'openconnect',
@@ -1417,7 +1521,6 @@ const ACTION_DISPLAY_NAMES: Record<string, string> = {
   snell: 'Snell',
   mieru: 'Mieru',
   naive: 'NaiveProxy',
-  sudoku: 'Sudoku',
   masque: 'MASQUE',
   openvpn: 'OpenVPN',
   openconnect: 'OpenConnect',
@@ -1554,7 +1657,7 @@ function dashboardPortMatches(rawPort: unknown, rules: string[]): boolean {
   return false;
 }
 
-function applyDashboardServerFilter(
+export function applyDashboardServerFilter(
   section: Tachyon.ConfigSection,
   outbounds: Tachyon.Outbound[],
   outboundMetadata?: Tachyon.GetOutboundMetadata,
@@ -1686,11 +1789,20 @@ function applyDashboardServerFilter(
       lookupMetadataField(outboundMetadata?.securities, o.code) || '',
     ).toLowerCase();
     const metaPort = lookupMetadataField(outboundMetadata?.ports, o.code);
-    const country = String(
+    const rawCountry = String(
       o.country ||
         lookupMetadataField(outboundMetadata?.countries, o.code) ||
         '',
-    ).toUpperCase();
+    )
+      .trim()
+      .toUpperCase();
+    const detectedCode =
+      rawCountry && rawCountry !== 'OTHER'
+        ? rawCountry
+        : String(detectOutboundCountry(o)?.code || '')
+            .trim()
+            .toUpperCase();
+    const country = detectedCode !== 'OTHER' ? detectedCode : '';
 
     if (useInclude && hasLeafIncludeRules) {
       const matchedInclude =
@@ -2509,7 +2621,7 @@ function inferProtocolFromLink(link?: string): string {
     return 'socks';
   }
   if (scheme === 'https') return 'http';
-  if (scheme === 'wg') return 'wireguard';
+  if (scheme === 'wg' || scheme === 'wireguard') return 'wireguard';
   if (scheme === 'awg' || scheme === 'vpn') return 'amneziawg';
   return scheme;
 }
@@ -2520,14 +2632,26 @@ function dashboardOutboundType(
   outboundMetadata?: Tachyon.GetOutboundMetadata,
   link?: string,
 ) {
-  const proto = (
-    lookupMetadataField(outboundMetadata?.protocols, code) ||
-    runtimeType ||
-    inferProtocolFromLink(link) ||
-    ''
+  const protocolLabel = lookupMetadataField(
+    outboundMetadata?.protocol_labels,
+    code,
+  );
+  if (protocolLabel && protocolLabel.trim()) {
+    return protocolLabel.trim();
+  }
+  const metaProto = (
+    lookupMetadataField(outboundMetadata?.protocols, code) || ''
   ).toLowerCase();
-  if (proto === 'amneziawg') return 'AmneziaWG';
-  if (proto === 'wireguard') return 'WireGuard';
+  const linkProto = (inferProtocolFromLink(link) || '').toLowerCase();
+  const rtProto = (runtimeType || '').toLowerCase();
+  const proto =
+    metaProto && metaProto !== 'wireguard'
+      ? metaProto
+      : linkProto === 'amneziawg' || linkProto === 'warp'
+        ? linkProto
+        : metaProto || rtProto || linkProto;
+  if (proto === 'amneziawg' || proto === 'awg') return 'AmneziaWG';
+  if (proto === 'wireguard' || proto === 'wg') return 'WireGuard';
   if (proto === 'fptn') return 'FPTN';
   if (proto === 'shadowtls') return 'ShadowTLS';
   if (proto === 'desync') return 'Native Desync';
@@ -2536,7 +2660,6 @@ function dashboardOutboundType(
   if (proto === 'naive' || proto === 'naiveproxy') return 'NaiveProxy';
   if (proto === 'mieru') return 'Mieru';
   if (proto === 'snell') return 'Snell';
-  if (proto === 'sudoku') return 'Sudoku';
   if (proto === 'masque') return 'MASQUE';
   if (proto === 'openconnect') return 'OpenConnect';
   if (proto === 'tewfai') return 'TewFai';
@@ -2551,11 +2674,9 @@ function dashboardOutboundType(
   if (proto === 'trojan') return 'Trojan';
   if (proto === 'shadowsocks' || proto === 'ss') return 'Shadowsocks';
   if (proto === 'hysteria2' || proto === 'hy2') return 'Hysteria2';
-  if (proto === 'hysteria') return 'Hysteria';
   if (proto === 'tuic') return 'TUIC';
   if (proto === 'socks' || proto === 'socks5') return 'SOCKS5';
   if (proto === 'http') return 'HTTP';
-  if (proto === 'ssh') return 'SSH';
   if (proto === 'mtproto') return 'MTProto';
   if (proto === 'urltest') return 'URLTest';
   if (proto === 'selector') return 'Selector';
@@ -2699,6 +2820,9 @@ function findProxyEntryForMember(
   childCode: string,
   runtimeAllCodes?: string[],
 ): ClashProxyEntry | undefined {
+  if (childCode === 'direct-out' || childCode === 'direct') {
+    return proxyByCode.get('direct') || proxyByCode.get('direct-out');
+  }
   const exact = proxyByCode.get(childCode);
   if (exact) return exact;
   const base = stripDedupTagSuffix(childCode);
@@ -2712,6 +2836,57 @@ function findProxyEntryForMember(
   }
   if (base !== childCode) {
     return proxyByCode.get(base);
+  }
+  return undefined;
+}
+
+function extractClashProxyLatency(
+  proxyEntry: ClashProxyEntry | undefined,
+  telemetry: ClashAPI.NodeTelemetrySnapshot | undefined,
+): number {
+  const historyArr = proxyEntry?.value?.history;
+  const historyDelay =
+    Array.isArray(historyArr) && historyArr.length > 0
+      ? Number(historyArr[0]?.delay)
+      : NaN;
+  if (Number.isFinite(historyDelay) && historyDelay > 0) {
+    return historyDelay;
+  }
+
+  const telemetryFailed = Boolean(
+    telemetry?.quarantined ||
+      (telemetry &&
+        Number(telemetry.rtt_ms ?? 0) <= 0 &&
+        Number(telemetry.loss_penalty_ms ?? 0) > 0),
+  );
+  if (
+    telemetryFailed &&
+    (!Array.isArray(historyArr) || historyArr.length === 0)
+  ) {
+    return -1;
+  }
+
+  const telemetryDelay = Number(telemetry?.rtt_ms ?? telemetry?.ewma_rtt_ms);
+  if (Number.isFinite(telemetryDelay) && telemetryDelay > 0) {
+    return Math.round(telemetryDelay);
+  }
+  if (
+    Array.isArray(historyArr) &&
+    historyArr.length > 0 &&
+    historyDelay === 0
+  ) {
+    return -1;
+  }
+  return 0;
+}
+
+function findTelemetryForTag(
+  proxyByCode: Map<string, ClashProxyEntry>,
+  tag: string,
+): ClashAPI.NodeTelemetrySnapshot | undefined {
+  for (const entry of proxyByCode.values()) {
+    const snap = entry?.value?.telemetry?.[tag];
+    if (snap) return snap;
   }
   return undefined;
 }
@@ -2855,10 +3030,15 @@ function buildUrlTestInfo({
     groupCache?.multi_url_strategy ||
     itemSettingString(cfgSettings, 'multi_url_strategy', '') ||
     undefined;
-  const activeCheckInterval =
-    groupCache?.active_check_interval ||
-    itemSettingString(cfgSettings, 'active_check_interval', '') ||
-    undefined;
+  const hasCachedActiveCheck =
+    groupCache !== undefined &&
+    groupCache !== null &&
+    Object.prototype.hasOwnProperty.call(groupCache, 'active_check_interval');
+  const activeCheckInterval = hasCachedActiveCheck
+    ? String(groupCache?.active_check_interval || '').trim() || undefined
+    : itemSettingString(cfgSettings, 'urltest_active_check_interval', '') ||
+      itemSettingString(cfgSettings, 'active_check_interval', '') ||
+      undefined;
 
   return {
     code,
@@ -3028,24 +3208,7 @@ function buildPriorityInfo({
     const childTelemetry =
       entry?.value?.telemetry?.[childCode] ||
       entry?.value?.telemetry?.[effectiveCode];
-    const historyArr = childEntry?.value?.history;
-    const historyDelay =
-      Array.isArray(historyArr) && historyArr.length > 0
-        ? Number(historyArr[0]?.delay)
-        : NaN;
-    const telemetryDelay = Number(
-      childTelemetry?.rtt_ms ?? childTelemetry?.ewma_rtt_ms,
-    );
-    const childLatency =
-      Number.isFinite(historyDelay) && historyDelay > 0
-        ? historyDelay
-        : Number.isFinite(telemetryDelay) && telemetryDelay > 0
-          ? Math.round(telemetryDelay)
-          : Array.isArray(historyArr) &&
-              historyArr.length > 0 &&
-              historyDelay === 0
-            ? -1
-            : 0;
+    const childLatency = extractClashProxyLatency(childEntry, childTelemetry);
 
     return {
       code: effectiveCode,
@@ -3331,12 +3494,15 @@ function buildProxyGroupOutbounds(
               name:
                 outboundMetadata?.names?.[code] || jsonOutbound?.name || code,
               type:
+                outboundMetadata?.protocol_labels?.[code] ||
                 jsonOutbound?.type ||
                 outboundMetadata?.protocols?.[code] ||
                 outboundMetadata?.transports?.[code] ||
-                (link.startsWith('wireguard://') || link.startsWith('vpn://')
-                  ? 'AmneziaWG'
-                  : 'VLESS'),
+                (link.startsWith('wireguard://') || link.startsWith('wg://')
+                  ? 'WireGuard'
+                  : link.startsWith('awg://') || link.startsWith('vpn://')
+                    ? 'AmneziaWG'
+                    : 'VLESS'),
               udp: true,
               history: [],
               all: [],
@@ -3861,6 +4027,9 @@ function getOutboundMetadata(dashboardCache?: DashboardSectionCache) {
     countries: objectMap(metadata.countries),
     transports: objectMap(metadata.transports),
     protocols: objectMap(metadata.protocols),
+    ...(metadata.protocol_labels
+      ? { protocol_labels: objectMap(metadata.protocol_labels) }
+      : {}),
     securities: objectMap(metadata.securities),
     ports: objectMap(metadata.ports),
     details: objectMap(metadata.details),
@@ -3894,6 +4063,14 @@ function mergeOutboundMetaRecords(
     countries: { ...base?.countries, ...extra?.countries },
     transports: { ...base?.transports, ...extra?.transports },
     protocols: { ...base?.protocols, ...extra?.protocols },
+    ...(base?.protocol_labels || extra?.protocol_labels
+      ? {
+          protocol_labels: {
+            ...base?.protocol_labels,
+            ...extra?.protocol_labels,
+          },
+        }
+      : {}),
     securities: { ...base?.securities, ...extra?.securities },
     ports: { ...base?.ports, ...extra?.ports },
     details: { ...base?.details, ...extra?.details },
@@ -3920,6 +4097,7 @@ const OUTBOUND_METADATA_FIELDS: Array<keyof Tachyon.GetOutboundMetadata> = [
   'countries',
   'transports',
   'protocols',
+  'protocol_labels',
   'securities',
   'ports',
   'details',
@@ -4469,6 +4647,14 @@ export async function getDashboardSections(
                     ...mMeta.protocols,
                     ...outboundMetadata?.protocols,
                   },
+                  ...(mMeta.protocol_labels || outboundMetadata?.protocol_labels
+                    ? {
+                        protocol_labels: {
+                          ...mMeta.protocol_labels,
+                          ...outboundMetadata?.protocol_labels,
+                        },
+                      }
+                    : {}),
                   securities: {
                     ...mMeta.securities,
                     ...outboundMetadata?.securities,
@@ -4627,6 +4813,63 @@ export async function getDashboardSections(
               ? filteredLatencyTestCodes?.[0]
               : latencyTestCode;
 
+          if (
+            !selector &&
+            (!filteredOutbounds.length ||
+              !filteredOutbounds.some((o) => proxyByCode.has(o.code)))
+          ) {
+            const directSourceOutbounds = resolveDirectSourceEndpointOutbounds(
+              section,
+              proxies,
+              proxyByCode,
+              sourceById,
+            );
+            if (directSourceOutbounds.length === 1) {
+              const ep = directSourceOutbounds[0];
+              return {
+                withTagSelect: false,
+                code: ep.code,
+                sectionName,
+                displayName,
+                action: sectionAction,
+                latencyTestCode: ep.code,
+                proxyConfigType,
+                outbounds: [
+                  {
+                    code: ep.code,
+                    displayName: ep.displayName,
+                    latency: ep.latency,
+                    type: ep.type,
+                    selected: true,
+                    canCopyLink: false,
+                    runtimeAvailable: true,
+                  },
+                ],
+              };
+            }
+            if (directSourceOutbounds.length > 1) {
+              return {
+                withTagSelect: true,
+                code: directSourceOutbounds[0].code,
+                sectionName,
+                displayName,
+                action: sectionAction,
+                latencyTestCode: directSourceOutbounds[0].code,
+                latencyTestCodes: directSourceOutbounds.map((e) => e.code),
+                proxyConfigType,
+                outbounds: directSourceOutbounds.map((ep, idx) => ({
+                  code: ep.code,
+                  displayName: ep.displayName,
+                  latency: ep.latency,
+                  type: ep.type,
+                  selected: idx === 0,
+                  canCopyLink: false,
+                  runtimeAvailable: true,
+                })),
+              };
+            }
+          }
+
           return {
             withTagSelect: true,
             code: selector?.code || getOutboundTagBySection(sectionName),
@@ -4666,6 +4909,12 @@ export async function getDashboardSections(
             outbound?.value?.name && outbound.value.name !== resolvedCode
               ? outbound.value.name
               : '';
+          const refSrc = getListValues(section.outbound_source_refs)
+            .map((id) => sourceById.get(id))
+            .find(Boolean);
+          const refSrcName = (refSrc?.name || refSrc?.label || '').trim();
+          const explicitSectionName =
+            section.name && section.name !== sectionName ? section.name : '';
 
           return {
             withTagSelect: false,
@@ -4673,12 +4922,14 @@ export async function getDashboardSections(
             sectionName,
             displayName,
             action: sectionAction,
+            latencyTestCode: resolvedCode,
             outbounds: [
               {
                 code: resolvedCode,
                 displayName:
                   section.label ||
-                  section.name ||
+                  refSrcName ||
+                  explicitSectionName ||
                   section.interface ||
                   customName ||
                   defaultLabel,
@@ -4790,19 +5041,30 @@ export async function getDashboardSections(
             };
           }
           if (actLower === 'bypass' || actLower === 'direct') {
+            const directProxy = proxyByCode.get('direct');
+            const directTelemetry =
+              directProxy?.value?.telemetry?.['direct'] ||
+              findTelemetryForTag(proxyByCode, 'direct');
+            const directLatency = extractClashProxyLatency(
+              directProxy,
+              directTelemetry,
+            );
             return {
               withTagSelect: false,
               code: sectionName,
               sectionName,
               displayName,
               action: sectionAction,
+              latencyTestCode: 'direct',
               outbounds: [
                 {
                   code: 'direct-out',
                   displayName: section.interface
                     ? `WAN (${section.interface})`
                     : _('Direct (WAN)'),
-                  latency: 0,
+                  latency: directLatency,
+                  runtimeAvailable:
+                    directLatency === -1 ? false : Boolean(directProxy ?? true),
                   type: 'DIRECT',
                   selected: true,
                   canCopyLink: false,

@@ -4,6 +4,20 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 static TEST_DIR_SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
+static CB_TOKENS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_and_reset_cb_tokens_for_test() -> std::sync::MutexGuard<'static, ()> {
+    let guard = CB_TOKENS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut store = callback_token_store()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    store.map.clear();
+    store.rev.clear();
+    store.order.clear();
+    guard
+}
 
 fn prompt_test_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -156,6 +170,7 @@ fn test_escape_html_escapes_special_chars() {
 
 #[test]
 fn test_cb_btn_direct_and_tokenized_with_cap_512() {
+    let _cb_lock = lock_and_reset_cb_tokens_for_test();
     // 60 bytes goes verbatim
     let exact_60 = "a".repeat(60);
     let btn_60 = cb_btn("Exact60", &exact_60);
@@ -802,12 +817,13 @@ async fn test_ops_support_bundle_redacts_secrets() {
         .await
         .expect("/support reply");
     let doc = rep.document.expect("support bundle document");
-    assert_eq!(doc.filename, "tachyon-support-bundle.json");
-    let payload = String::from_utf8(doc.bytes).expect("utf8 json bundle");
+    assert_eq!(doc.filename, "tachyon-bugreport.yaml");
+    let payload = String::from_utf8(doc.bytes).expect("utf8 yaml bugreport");
+    assert!(payload.contains("tachyon-bugreport/v1"));
     assert!(!payload.contains(secret_token));
     assert!(!payload.contains(secret_webhook));
     assert!(!rep.text.contains(secret_token));
-    assert!(payload.contains("[REDACTED]"));
+    assert!(payload.contains("***"));
 }
 
 #[tokio::test]
@@ -2674,19 +2690,21 @@ fn test_event_observer_200_ring_does_not_replay_and_advances_seq() {
         ..Default::default()
     };
 
-    let (first, emitted_first) = collect_observed_event_notifications(&mut obs, &live, 1_000, true);
+    let (first, emitted_first) =
+        collect_observed_event_notifications(&mut obs, &live.events, 1_000, true);
     assert_eq!(first.len(), crate::store::MAX_EVENTS_RING);
     assert!(emitted_first);
     assert_eq!(obs.last_seen_event_seq, 205);
 
     // Repeating poll with a full 200-event ring must emit 0 notifications (no replay bug).
     let (second, emitted_second) =
-        collect_observed_event_notifications(&mut obs, &live, 1_005, true);
+        collect_observed_event_notifications(&mut obs, &live.events, 1_005, true);
     assert!(second.is_empty());
     assert!(!emitted_second);
 
     live.push_event("info", "core_mgr", "tachyon-core started (PID 4242)");
-    let (third, emitted_third) = collect_observed_event_notifications(&mut obs, &live, 1_305, true);
+    let (third, emitted_third) =
+        collect_observed_event_notifications(&mut obs, &live.events, 1_305, true);
     assert_eq!(third.len(), 1);
     assert!(emitted_third);
     assert!(third[0].1.contains("4242"));
@@ -2706,7 +2724,8 @@ fn test_watchdog_config_drift_restart_alert_rate_limited_300s() {
         "watchdog",
         "Watchdog action executed: L2_config_drift_reload",
     );
-    let (first, emitted_first) = collect_observed_event_notifications(&mut obs, &live, 1_000, true);
+    let (first, emitted_first) =
+        collect_observed_event_notifications(&mut obs, &live.events, 1_000, true);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].0, "restart");
     assert!(emitted_first);
@@ -2716,7 +2735,8 @@ fn test_watchdog_config_drift_restart_alert_rate_limited_300s() {
         "watchdog",
         "Watchdog action executed: L2_config_drift_reload",
     );
-    let (within_cooldown, _) = collect_observed_event_notifications(&mut obs, &live, 1_060, true);
+    let (within_cooldown, _) =
+        collect_observed_event_notifications(&mut obs, &live.events, 1_060, true);
     assert!(within_cooldown.is_empty());
 
     live.push_event(
@@ -2725,7 +2745,7 @@ fn test_watchdog_config_drift_restart_alert_rate_limited_300s() {
         "Watchdog action executed: L2_config_drift_reload",
     );
     let (after_cooldown, emitted_after) =
-        collect_observed_event_notifications(&mut obs, &live, 1_301, true);
+        collect_observed_event_notifications(&mut obs, &live.events, 1_301, true);
     assert_eq!(after_cooldown.len(), 1);
     assert_eq!(after_cooldown[0].0, "restart");
     assert!(emitted_after);
@@ -2936,17 +2956,17 @@ fn test_core_mgr_restart_alerts_rate_limited_300s() {
         ..Default::default()
     };
     live.push_event("info", "core_mgr", "Started tachyon-core (PID 101)");
-    let (n1, emitted1) = collect_observed_event_notifications(&mut obs, &live, 2_000, true);
+    let (n1, emitted1) = collect_observed_event_notifications(&mut obs, &live.events, 2_000, true);
     assert_eq!(n1.len(), 1);
     assert_eq!(n1[0].0, "restart");
     assert!(emitted1);
 
     live.push_event("info", "core_mgr", "Started tachyon-core (PID 102)");
-    let (n2, _) = collect_observed_event_notifications(&mut obs, &live, 2_050, true);
+    let (n2, _) = collect_observed_event_notifications(&mut obs, &live.events, 2_050, true);
     assert!(n2.is_empty());
 
     live.push_event("info", "core_mgr", "Started tachyon-core (PID 103)");
-    let (n3, emitted3) = collect_observed_event_notifications(&mut obs, &live, 2_301, true);
+    let (n3, emitted3) = collect_observed_event_notifications(&mut obs, &live.events, 2_301, true);
     assert_eq!(n3.len(), 1);
     assert_eq!(n3[0].0, "restart");
     assert!(emitted3);
@@ -2976,4 +2996,1240 @@ fn classify_event_notification_suppresses_russian_memory_trim_maintenance() {
     let crash_msg = "stopped unexpectedly: signal 11";
     let crash = classify_event_notification(&mut obs, "watchdog", crash_msg, 1_700_000_001, true);
     assert_eq!(crash.as_ref().map(|(k, _)| *k), Some("crash"));
+}
+
+#[test]
+fn test_resolve_tg_proxy_url_supports_fallback_socks() {
+    let mut d = RouterStoreData::default();
+    d.telegram.fallback_socks = "127.0.0.1:1080".to_string();
+    assert_eq!(
+        resolve_tg_proxy_url(&d, false).as_deref(),
+        Some("socks5h://127.0.0.1:1080")
+    );
+    assert_eq!(
+        resolve_tg_proxy_url(&d, true).as_deref(),
+        Some("http://127.0.0.1:4534")
+    );
+    d.telegram.bot_proxy_section = "fallback_socks".to_string();
+    d.telegram.fallback_socks = "socks5://10.0.0.1:1080".to_string();
+    assert_eq!(
+        resolve_tg_proxy_url(&d, true).as_deref(),
+        Some("socks5://10.0.0.1:1080")
+    );
+    d.telegram.bot_proxy_section = "direct".to_string();
+    assert_eq!(resolve_tg_proxy_url(&d, false), None);
+}
+
+#[test]
+fn test_quiet_hours_critical_bypass_respects_config_flag() {
+    let mut tg = crate::store::TgBotConfig {
+        quiet_hours_enabled: true,
+        quiet_hours_start: "23:00".to_string(),
+        quiet_hours_end: "07:00".to_string(),
+        quiet_hours_critical_bypass: true,
+        ..Default::default()
+    };
+    let midnight = 30 * 60; // 00:30 local
+    assert!(!should_suppress_for_quiet_hours_at(midnight, &tg, true));
+    assert!(should_suppress_for_quiet_hours_at(midnight, &tg, false));
+
+    tg.quiet_hours_critical_bypass = false;
+    assert!(should_suppress_for_quiet_hours_at(midnight, &tg, true));
+}
+
+#[tokio::test]
+async fn test_probe_single_node_rtt_never_falls_back_to_raw_tcp_when_core_down() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_port = listener.local_addr().unwrap().port();
+    let env = TempTestEnv::new("no_tcp_fallback", 101).await;
+    {
+        let mut d = env.state.data.write().await;
+        d.settings.clash_api_addr = "127.0.0.1:1".to_string();
+        d.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_tcp_trap".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            cached_nodes: vec![crate::store::ParsedProxyNode {
+                tag: "node-dead-tunnel".to_string(),
+                server: "127.0.0.1".to_string(),
+                server_port: local_port,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+    env.state
+        .live
+        .write()
+        .await
+        .node_latencies_ms
+        .insert("node-dead-tunnel".to_string(), 1);
+
+    let measured = env.core.probe_single_node_rtt("node-dead-tunnel").await;
+    assert_eq!(measured, 0, "must not fake 1ms RTT via raw TcpStream");
+    assert!(
+        !env.state
+            .live
+            .read()
+            .await
+            .node_latencies_ms
+            .contains_key("node-dead-tunnel"),
+        "stale cached latency must be pruned on unreachable probe"
+    );
+}
+
+#[tokio::test]
+async fn test_bot_v1_commands_and_admin_remove_guards() {
+    let env = TempTestEnv::new("v1_cmds_admins", 1001).await;
+    {
+        let mut d = env.state.data.write().await;
+        d.telegram.admin_ids = vec![1001, 2002];
+    }
+
+    let help_reply = dispatch_command_or_callback("/help", "", 1001, &env.state, &env.core).await;
+    assert!(help_reply.text.contains("/connections"));
+    assert!(help_reply.text.contains("/speed"));
+    assert!(help_reply.text.contains("/report"));
+
+    let report_reply =
+        dispatch_command_or_callback("/report", "", 1001, &env.state, &env.core).await;
+    assert!(report_reply.text.contains("Smart Detect"));
+
+    let wd_reply = dispatch_command_or_callback("/watchdog", "", 1001, &env.state, &env.core).await;
+    assert!(wd_reply.text.contains("Watchdog"));
+    assert!(env.state.data.read().await.settings.enable_watchdog);
+
+    let qos_reply = dispatch_command_or_callback("/qos", "", 1001, &env.state, &env.core).await;
+    assert!(qos_reply.text.contains("QoS / SQM"));
+
+    // Refuse removing requester's own admin ID
+    let self_del = dispatch_callback_query(1001, "bot_admin_del 1001", &env.state, &env.core).await;
+    assert!(self_del.text.contains("1001"));
+    assert_eq!(
+        env.state.data.read().await.telegram.admin_ids,
+        vec![1001, 2002]
+    );
+
+    // Allow removing another admin ID when > 1 admins exist
+    let other_del =
+        dispatch_callback_query(1001, "bot_admin_del 2002", &env.state, &env.core).await;
+    assert!(other_del.text.contains("2002"));
+    assert_eq!(env.state.data.read().await.telegram.admin_ids, vec![1001]);
+
+    // Refuse removing the last remaining admin even from another chat_id
+    let last_del = dispatch_callback_query(9999, "bot_admin_del 1001", &env.state, &env.core).await;
+    assert!(last_del.text.contains("[!]"));
+    assert_eq!(env.state.data.read().await.telegram.admin_ids, vec![1001]);
+}
+
+#[test]
+fn test_subscription_notifications_use_display_name_and_skip_unchanged_refreshes() {
+    let mut d = RouterStoreData::default();
+    d.telegram.enabled = true;
+    d.telegram.notify_subscription = true;
+    d.outbound_sources.clear();
+    d.outbound_sources.push(crate::store::OutboundSource {
+        id: "source_1".to_string(),
+        name: "Мой VPN".to_string(),
+        source_type: "subscription".to_string(),
+        last_updated_unix: 100,
+        cached_nodes: vec![crate::store::ParsedProxyNode {
+            tag: "n1".to_string(),
+            server: "1.1.1.1".to_string(),
+            server_port: 443,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+
+    let mut obs = BotEventObserver::default();
+    // Initial snapshot sets baseline without notification
+    assert!(collect_subscription_notifications(&mut obs, &d, true).is_empty());
+    obs.initialized = true;
+
+    // Periodic refresh bumps timestamp only, node list unchanged -> 0 notifications
+    d.outbound_sources[0].last_updated_unix = 200;
+    assert!(collect_subscription_notifications(&mut obs, &d, true).is_empty());
+
+    // Actual node list change -> 1 notification with source.name instead of source_1 (#733)
+    d.outbound_sources[0].last_updated_unix = 300;
+    d.outbound_sources[0]
+        .cached_nodes
+        .push(crate::store::ParsedProxyNode {
+            tag: "n2".to_string(),
+            server: "2.2.2.2".to_string(),
+            server_port: 443,
+            ..Default::default()
+        });
+    let updated = collect_subscription_notifications(&mut obs, &d, true);
+    assert_eq!(updated.len(), 1);
+    assert!(updated[0].1.contains("Мой VPN"), "{}", updated[0].1);
+    assert!(!updated[0].1.contains("source_1"), "{}", updated[0].1);
+
+    // Error -> uses display name; recovery with same nodes emits 1 notification
+    d.outbound_sources[0].sub_last_error = "timeout".to_string();
+    let erred = collect_subscription_notifications(&mut obs, &d, true);
+    assert_eq!(erred.len(), 1);
+    assert!(erred[0].1.contains("Мой VPN"), "{}", erred[0].1);
+    assert!(!erred[0].1.contains("source_1"), "{}", erred[0].1);
+
+    d.outbound_sources[0].sub_last_error.clear();
+    d.outbound_sources[0].last_updated_unix = 400;
+    let recovered = collect_subscription_notifications(&mut obs, &d, true);
+    assert_eq!(recovered.len(), 1);
+}
+
+#[test]
+fn test_switch_dedup_across_ticks_shared_balancer_and_admin_ids() {
+    assert_eq!(
+        crate::store::dedup_admin_ids([1001, 2002, 1001, 0, -3003, 2002]),
+        vec![1001, 2002, -3003]
+    );
+
+    let mut d = RouterStoreData::default();
+    d.telegram.enabled = true;
+    d.telegram.notify_server_switch = true;
+    d.balancers = vec![crate::store::BalancerConfig {
+        id: "shared_prio".to_string(),
+        name: "Shared Priority".to_string(),
+        balancer_type: "priority".to_string(),
+        ..Default::default()
+    }];
+    d.sections = vec![
+        RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            action: "connection".to_string(),
+            balancer_refs: vec!["shared_prio".to_string()],
+            active_selected_tag: "node_a".to_string(),
+            ..Default::default()
+        },
+        RoutingSection {
+            id: "YouTube".to_string(),
+            enabled: true,
+            label: "YouTube".to_string(),
+            action: "connection".to_string(),
+            balancer_refs: vec!["shared_prio".to_string()],
+            ..Default::default()
+        },
+    ];
+
+    let mut obs = BotEventObserver {
+        initialized: true,
+        ..Default::default()
+    };
+    obs.section_active_nodes
+        .insert("Main".to_string(), "node_a".to_string());
+
+    // Baseline clash map
+    let px_base = json!({
+        "sel-Main": { "now": "bal-Main-shared_prio" },
+        "bal-Main-shared_prio": { "now": "node_a" },
+        "sel-YouTube": { "now": "bal-YouTube-shared_prio" },
+        "bal-YouTube-shared_prio": { "now": "node_a" }
+    });
+    let empty_switched = std::collections::HashSet::new();
+    assert!(
+        collect_clash_node_switch_notifications_at(
+            &mut obs,
+            &d,
+            px_base.as_object().unwrap(),
+            &empty_switched,
+            true,
+            1_000,
+        )
+        .is_empty()
+    );
+
+    // 1) Shared balancer switches node_a -> node_b across 2 sections -> only 1 notice
+    let px_next = json!({
+        "sel-Main": { "now": "bal-Main-shared_prio" },
+        "bal-Main-shared_prio": { "now": "node_b" },
+        "sel-YouTube": { "now": "bal-YouTube-shared_prio" },
+        "bal-YouTube-shared_prio": { "now": "node_b" }
+    });
+    let shared_notices = collect_clash_node_switch_notifications_at(
+        &mut obs,
+        &d,
+        px_next.as_object().unwrap(),
+        &empty_switched,
+        true,
+        1_030,
+    );
+    assert_eq!(shared_notices.len(), 1);
+
+    // 2) Manual store switch at t=1100 followed by Clash poll on NEXT tick (t=1102, empty store_switched) -> 0 duplicate
+    d.sections[0].active_selected_tag = "node_c".to_string();
+    let (_sw, store_notices) =
+        collect_section_store_switch_notifications_at(&mut obs, &d, true, 1_100);
+    assert_eq!(store_notices.len(), 1);
+    let px_manual = json!({
+        "sel-Main": { "now": "node_c" },
+        "sel-YouTube": { "now": "bal-YouTube-shared_prio" },
+        "bal-YouTube-shared_prio": { "now": "node_b" }
+    });
+    let next_tick_clash = collect_clash_node_switch_notifications_at(
+        &mut obs,
+        &d,
+        px_manual.as_object().unwrap(),
+        &empty_switched,
+        true,
+        1_102,
+    );
+    assert!(
+        next_tick_clash.is_empty(),
+        "next tick clash poll must not duplicate store switch: {next_tick_clash:?}"
+    );
+
+    // 3) Observer recent_notices deduplicates identical message within 300s
+    assert!(obs.should_emit_deduped_notice("subscription", "msg1", 2_000));
+    assert!(!obs.should_emit_deduped_notice("subscription", "msg1", 2_010));
+    assert!(!obs.should_emit_deduped_notice("subscription", "msg1", 2_065));
+    assert!(obs.should_emit_deduped_notice("subscription", "msg1", 2_305));
+}
+
+#[test]
+fn test_update_available_notice_persists_dedup_across_outbox_drain_and_notifies_on_new_version() {
+    let dir_path = std::env::temp_dir().join(format!(
+        "tachyon_tg_upd_dedup_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::create_dir_all(&dir_path);
+    let outbox = dir_path.join("outbox");
+    let state_path = dir_path.join("tg_notified_updates.json");
+
+    let mut d = RouterStoreData::default();
+    d.telegram.enabled = true;
+    d.telegram.notify_update_available = true;
+    d.telegram.bot_token = "123456:ABC-DEF".to_string();
+    d.telegram.admin_ids = vec![1001];
+
+    // Keep now well inside quiet hours, even at 23:59 (the end is exclusive).
+    let hour = local_secs_for_quiet_check().div_euclid(3600);
+    d.telegram.quiet_hours_enabled = true;
+    d.telegram.quiet_hours_start = format!("{:02}:00", (hour - 6).rem_euclid(24));
+    d.telegram.quiet_hours_end = format!("{:02}:00", (hour + 6).rem_euclid(24));
+    assert!(!submit_update_available_notice_in(
+        &outbox,
+        &state_path,
+        &d,
+        "tachyon",
+        "2.0.1-rc.11",
+        "2.0.1-rc.12"
+    ));
+    assert!(!state_path.exists());
+
+    // After quiet hours: queues once and persists state
+    d.telegram.quiet_hours_enabled = false;
+    assert!(submit_update_available_notice_in(
+        &outbox,
+        &state_path,
+        &d,
+        "tachyon",
+        "2.0.1-rc.11",
+        "2.0.1-rc.12"
+    ));
+    assert_eq!(list_outbox_entries(&outbox).len(), 1);
+
+    // Simulate outbox drained after delivery -> same version must NOT resend
+    for (_, p) in list_outbox_entries(&outbox) {
+        let _ = std::fs::remove_file(p);
+    }
+    assert_eq!(list_outbox_entries(&outbox).len(), 0);
+    assert!(!submit_update_available_notice_in(
+        &outbox,
+        &state_path,
+        &d,
+        "tachyon",
+        "2.0.1-rc.11",
+        "2.0.1-rc.12"
+    ));
+    assert_eq!(list_outbox_entries(&outbox).len(), 0);
+
+    // Newer version -> notifies once again and suppresses subsequent repeats
+    assert!(submit_update_available_notice_in(
+        &outbox,
+        &state_path,
+        &d,
+        "tachyon",
+        "2.0.1-rc.11",
+        "2.0.1-rc.15"
+    ));
+    assert_eq!(list_outbox_entries(&outbox).len(), 1);
+    for (_, p) in list_outbox_entries(&outbox) {
+        let _ = std::fs::remove_file(p);
+    }
+    assert!(!submit_update_available_notice_in(
+        &outbox,
+        &state_path,
+        &d,
+        "tachyon",
+        "2.0.1-rc.11",
+        "2.0.1-rc.15"
+    ));
+    let _ = std::fs::remove_dir_all(&dir_path);
+}
+
+#[test]
+fn test_flapping_switch_backoff_caps_spam_and_includes_probe_reason() {
+    let mut d = RouterStoreData::default();
+    d.telegram.enabled = true;
+    d.telegram.notify_server_switch = true;
+    d.balancers = vec![crate::store::BalancerConfig {
+        id: "bal_prio".to_string(),
+        name: "Priority Bal".to_string(),
+        balancer_type: "priority".to_string(),
+        mode: "priority".to_string(),
+        ..Default::default()
+    }];
+    d.sections = vec![RoutingSection {
+        id: "Proxy".to_string(),
+        enabled: true,
+        label: "Proxy".to_string(),
+        action: "connection".to_string(),
+        balancer_refs: vec!["bal_prio".to_string()],
+        ..Default::default()
+    }];
+
+    let mut obs = BotEventObserver::default();
+    let empty = std::collections::HashSet::new();
+    let init = json!({
+        "sel-Proxy": { "now": "bal-Proxy-bal_prio" },
+        "bal-Proxy-bal_prio": { "now": "NodeA" }
+    });
+    assert!(
+        collect_clash_node_switch_notifications_at(
+            &mut obs,
+            &d,
+            init.as_object().unwrap(),
+            &empty,
+            true,
+            1_000,
+        )
+        .is_empty()
+    );
+
+    let mut emitted = Vec::new();
+    for step in 1..=20i64 {
+        let now = 1_000 + step * 180; // every 3 minutes for 1 hour
+        let node = if step % 2 == 1 { "NodeB" } else { "NodeA" };
+        let px = json!({
+            "sel-Proxy": { "now": "bal-Proxy-bal_prio" },
+            "bal-Proxy-bal_prio": {
+                "now": node,
+                "last_switch": {
+                    "from": "NodeA",
+                    "to": node,
+                    "reason": "active_member_ineligible",
+                    "probe": { "category": "timeout" }
+                }
+            }
+        });
+        emitted.extend(collect_clash_node_switch_notifications_at(
+            &mut obs,
+            &d,
+            px.as_object().unwrap(),
+            &empty,
+            true,
+            now,
+        ));
+    }
+    // With exponential backoff (300s -> 600s -> 1200s -> 2400s), 20 switches over 60m emit <= 4 messages.
+    assert!(
+        emitted.len() <= 4,
+        "expected <= 4 alerts, got {}",
+        emitted.len()
+    );
+    assert!(
+        emitted[0].1.contains("таймаут проверки"),
+        "{}",
+        emitted[0].1
+    );
+    assert!(
+        emitted.last().unwrap().1.contains("подавлено переключений"),
+        "{}",
+        emitted.last().unwrap().1
+    );
+}
+
+#[test]
+fn test_smart_detect_live_event_notifies_without_smart_named_condition_and_avoids_duplicate_issue_749()
+ {
+    let mut d = RouterStoreData::empty_base();
+    d.telegram.enabled = true;
+    d.telegram.notify_smart_detect = true;
+    // Ordinary condition whose id/name does NOT contain "smart"
+    d.conditions.push(crate::store::TrafficCondition {
+        id: "cond_main".to_string(),
+        name: "Main".to_string(),
+        enabled: true,
+        ..Default::default()
+    });
+
+    let mut obs = BotEventObserver {
+        initialized: true,
+        alert_cooldown_secs: 300,
+        ..Default::default()
+    };
+
+    let events = vec![crate::store::EventRecord {
+        seq: 1,
+        timestamp: 2_000,
+        level: "info".to_string(),
+        subsystem: "smart_detect".to_string(),
+        message: "добавлено доменов: 1 (blocked.example) — секция MainVPN".to_string(),
+    }];
+
+    let (notices, _) = collect_observed_event_notifications(&mut obs, &events, 2_000, true);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, "smart_detect");
+    assert!(notices[0].1.contains("blocked.example"));
+    assert!(should_emit_notification_at(
+        &d,
+        "smart_detect",
+        &notices[0].1,
+        12 * 3600
+    ));
+
+    // When notify_smart_detect is disabled, notification is suppressed.
+    d.telegram.notify_smart_detect = false;
+    assert!(!should_emit_notification_at(
+        &d,
+        "smart_detect",
+        &notices[0].1,
+        12 * 3600
+    ));
+
+    // If a legacy condition contains "smart" AND live smart_detect event was emitted in the same tick,
+    // finalize_smart_detect_tick updates tracked domains without emitting a duplicate second message.
+    let diff_dup =
+        finalize_smart_detect_tick(&mut obs, &["blocked.example".to_string()], true, true);
+    assert!(diff_dup.is_none());
+    assert_eq!(obs.smart_detect_domain_count, 1);
+
+    // Without live event in the tick (e.g. manual add to a smart-named condition), diff still triggers.
+    let diff_manual = finalize_smart_detect_tick(
+        &mut obs,
+        &["blocked.example".to_string(), "manual.example".to_string()],
+        false,
+        true,
+    );
+    assert!(diff_manual.is_some_and(|s| s.contains("manual.example")));
+}
+
+#[test]
+fn test_switch_notifications_dedup_by_sequence_and_transition_window_issue_730() {
+    let mut d = RouterStoreData::empty_base();
+    d.telegram.enabled = true;
+    d.telegram.notify_server_switch = true;
+    d.telegram.alert_cooldown_secs = 60;
+    d.sections = vec![
+        RoutingSection {
+            id: "main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            connection_type: "proxy".to_string(),
+            balancer_refs: vec!["shared_bal".to_string()],
+            ..Default::default()
+        },
+        RoutingSection {
+            id: "youtube".to_string(),
+            enabled: true,
+            label: "YouTube".to_string(),
+            connection_type: "proxy".to_string(),
+            balancer_refs: vec!["shared_bal".to_string()],
+            ..Default::default()
+        },
+    ];
+
+    let mut obs = BotEventObserver {
+        initialized: true,
+        alert_cooldown_secs: 60,
+        ..Default::default()
+    };
+    let empty_switched = HashSet::new();
+
+    // Prime baseline on A
+    let px_a = serde_json::json!({
+        "bal-main-shared_bal": {
+            "now": "Node-A",
+            "switch_generation": "gen1",
+            "switch_sequence": 0
+        },
+        "bal-youtube-shared_bal": {
+            "now": "Node-A",
+            "switch_generation": "gen1",
+            "switch_sequence": 0
+        }
+    });
+    assert!(
+        collect_clash_node_switch_notifications_at(
+            &mut obs,
+            &d,
+            px_a.as_object().unwrap(),
+            &empty_switched,
+            true,
+            1_000,
+        )
+        .is_empty()
+    );
+
+    // Single transition A -> B with generation/sequence (1, 1) across 2 sections must emit once.
+    let px_b = serde_json::json!({
+        "bal-main-shared_bal": {
+            "now": "Node-B",
+            "switch_generation": "gen1",
+            "switch_sequence": 1,
+            "last_switch": {
+                "from": "Node-A",
+                "to": "Node-B",
+                "probe": {"category": "dns_error"}
+            }
+        },
+        "bal-youtube-shared_bal": {
+            "now": "Node-B",
+            "switch_generation": "gen1",
+            "switch_sequence": 1,
+            "last_switch": {
+                "from": "Node-A",
+                "to": "Node-B",
+                "probe": {"category": "no_result"}
+            }
+        }
+    });
+    let first = collect_clash_node_switch_notifications_at(
+        &mut obs,
+        &d,
+        px_b.as_object().unwrap(),
+        &empty_switched,
+        true,
+        1_030,
+    );
+    assert_eq!(first.len(), 1);
+    assert!(first[0].1.contains("ошибка DNS"), "{}", first[0].1);
+
+    // Simulate second section seeing switch in a later tick (> 60s later) with same switch_sequence:
+    // must still be suppressed (0 alerts).
+    let obs_later = collect_clash_node_switch_notifications_at(
+        &mut obs,
+        &d,
+        px_b.as_object().unwrap(),
+        &empty_switched,
+        true,
+        1_100,
+    );
+    assert!(obs_later.is_empty());
+
+    // Even if another observer slot picks up the same A->B switch on same shared balancer within 300s
+    // after restarting sequence or missing sequence, notified_switch_transitions suppresses it.
+    obs.clash_active_nodes.insert(
+        "main::bal-main-shared_bal".to_string(),
+        "Node-A".to_string(),
+    );
+    let px_b_no_seq = serde_json::json!({
+        "bal-main-shared_bal": {
+            "now": "Node-B",
+            "last_switch": {"probe": {"category": "no_result"}}
+        }
+    });
+    let dup_within_window = collect_clash_node_switch_notifications_at(
+        &mut obs,
+        &d,
+        px_b_no_seq.as_object().unwrap(),
+        &empty_switched,
+        true,
+        1_150,
+    );
+    assert!(dup_within_window.is_empty());
+    assert_eq!(
+        switch_probe_category_label("no_result", true),
+        "нет данных пробы"
+    );
+}
+
+#[tokio::test]
+async fn test_send_message_ambiguous_error_skips_direct_fallback_and_drops_outbox_issue_730() {
+    use std::sync::atomic::AtomicUsize;
+    let proxy_calls = AtomicUsize::new(0);
+    let direct_calls = AtomicUsize::new(0);
+
+    let err_ambig =
+        transport::send_message_with_fallback(Some("http://127.0.0.1:1080"), true, |px| {
+            let is_proxy = px.is_some();
+            if is_proxy {
+                proxy_calls.fetch_add(1, Ordering::Relaxed);
+            } else {
+                direct_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            async move {
+                Err(anyhow::Error::new(transport::TelegramSendError::new(
+                    transport::classify_curl_exit_code(Some(28)),
+                    "timeout after send",
+                )))
+            }
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(proxy_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(direct_calls.load(Ordering::Relaxed), 0);
+    assert!(transport::is_ambiguous_delivery_error(&err_ambig));
+
+    let mut retries = OutboxRetryState::default();
+    let p = PathBuf::from("dummy_outbox_notice.txt");
+    assert!(retries.record_failure_should_drop(&p, &err_ambig, 1_000));
+
+    // Pre-connect failure (exit 7) MUST still allow direct fallback and limited retries.
+    proxy_calls.store(0, Ordering::Relaxed);
+    direct_calls.store(0, Ordering::Relaxed);
+    let res_conn =
+        transport::send_message_with_fallback(Some("http://127.0.0.1:1080"), true, |px| {
+            let is_proxy = px.is_some();
+            if is_proxy {
+                proxy_calls.fetch_add(1, Ordering::Relaxed);
+            } else {
+                direct_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            async move {
+                if is_proxy {
+                    Err(anyhow::Error::new(transport::TelegramSendError::new(
+                        transport::classify_curl_exit_code(Some(7)),
+                        "connect failed",
+                    )))
+                } else {
+                    Ok(br#"{"ok":true}"#.to_vec())
+                }
+            }
+        })
+        .await;
+    assert!(res_conn.is_ok());
+    assert_eq!(proxy_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(direct_calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn test_smart_detect_bot_view_and_daily_report_show_target_section_domains_issue_774() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_tg_774_{}_{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+    {
+        let mut d = state.data.write().await;
+        d.settings.smart_detect = true;
+        d.settings.smart_detect_section = "main".to_string();
+        d.sections = vec![RoutingSection {
+            id: "main".to_string(),
+            enabled: true,
+            label: "MainVPN".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            condition_refs: vec!["cond_custom".to_string()],
+            user_domains: vec!["learned-a.example".to_string()],
+            ..Default::default()
+        }];
+        d.conditions.push(crate::store::TrafficCondition {
+            id: "cond_custom".to_string(),
+            name: "Custom Rules".to_string(),
+            enabled: true,
+            user_domains: vec!["learned-b.example".to_string()],
+            ..Default::default()
+        });
+    }
+
+    let view = super::menus::render_smart_detect_view(&state).await;
+    assert!(
+        view.text.contains("<b>2</b>"),
+        "expected 2 learned domains in view, got:\n{}",
+        view.text
+    );
+    assert!(view.text.contains("learned-a.example"));
+    assert!(view.text.contains("learned-b.example"));
+    assert!(!view.text.contains("пока пуст"));
+
+    let report = super::menus::build_daily_report_text(&state, None).await;
+    assert!(
+        report.contains("(доменов: 2)"),
+        "expected Smart Detect domains count 2 in daily report, got:\n{report}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn render_profile_view_lists_configured_profiles_and_auto_button() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_tg_profile_view_test_{}_{}",
+        std::process::id(),
+        unix_now_secs()
+    ));
+    let state = AppState::load_or_create(dir.join("tachyon.yaml")).expect("state");
+    {
+        let mut d = state.data.write().await;
+        d.settings.routing_profile_mode = "manual".to_string();
+        d.settings.active_routing_profile = "backup".to_string();
+        d.settings.routing_profiles = vec![crate::store::RoutingProfile {
+            id: "backup".to_string(),
+            name: "Резервный WAN".to_string(),
+            enabled: true,
+            trigger_mode: "wan_backup".to_string(),
+            ..Default::default()
+        }];
+    }
+    let reply = super::menus::render_profile_view(&state).await;
+    assert!(reply.text.contains("Резервный WAN"));
+    assert!(reply.text.contains("Вручную"));
+    let kb_str = serde_json::to_string(&reply.keyboard).unwrap();
+    assert!(kb_str.contains("profile:set:auto"));
+    assert!(kb_str.contains("profile:set:backup"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_ops_fix_apply_preserves_spaces_in_arg() {
+    let admin_id: i64 = 555_777_888;
+    let env = TempTestEnv::new("fix_spaces", admin_id).await;
+
+    let rep = ops::try_handle_ops(
+        "fix_apply",
+        "reset_outbound_pool:DE 1",
+        admin_id,
+        &env.state,
+        &env.core,
+    )
+    .await
+    .expect("fix_apply reply");
+    assert!(
+        rep.text.contains("reset_outbound_pool:DE 1"),
+        "expected full fix id with space, got:\n{}",
+        rep.text
+    );
+}
+
+#[tokio::test]
+async fn test_callback_clears_pending_prompt_for_non_menu_navigation() {
+    let _guard = prompt_test_lock().lock().await;
+    let admin_id: i64 = 555_888_999;
+    let env = TempTestEnv::new("cb_clear_prompt", admin_id).await;
+
+    let _ = handle_incoming_callback(admin_id, "trace_prompt", &env.state, &env.core)
+        .await
+        .expect("trace_prompt reply");
+    assert_eq!(
+        peek_chat_prompt(admin_id),
+        Some(PendingPromptKind::RouteTraceInput)
+    );
+
+    let _ = handle_incoming_callback(admin_id, "sec_list 0", &env.state, &env.core)
+        .await
+        .expect("sec_list reply");
+    assert!(
+        peek_chat_prompt(admin_id).is_none(),
+        "expected pending prompt to be cleared on non-menu callback navigation"
+    );
+}
+
+#[test]
+fn test_outbox_quiet_hours_critical_bypass_flag() {
+    assert!(!should_suppress_outbox_message(false, false, false));
+    assert!(!should_suppress_outbox_message(false, true, false));
+    assert!(should_suppress_outbox_message(true, false, true));
+    assert!(!should_suppress_outbox_message(true, true, true));
+    assert!(should_suppress_outbox_message(true, true, false));
+}
+
+#[test]
+fn test_cb_btn_lru_refreshes_popular_token() {
+    let _cb_lock = lock_and_reset_cb_tokens_for_test();
+    let prefix = format!(
+        "lru_cb_test_{}_{}_",
+        std::process::id(),
+        TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let hot_cmd = format!("{prefix}hot_{}", "h".repeat(48));
+    let hot_tok = cb_btn("Hot", &hot_cmd)["callback_data"]
+        .as_str()
+        .expect("hot token")
+        .to_string();
+
+    let victim_cmd = format!("{prefix}victim_{}", "v".repeat(48));
+    let victim_tok = cb_btn("Victim", &victim_cmd)["callback_data"]
+        .as_str()
+        .expect("victim token")
+        .to_string();
+
+    // Fill almost to capacity so hot_cmd & victim_cmd stay near the front.
+    for i in 0..(MAX_CB_TOKENS - 10) {
+        let cmd = format!("{prefix}pad_{i:04}_{}", "p".repeat(48));
+        let _ = cb_btn("Pad", &cmd);
+    }
+
+    // Re-emitting hot_cmd must refresh it to the back of the LRU queue.
+    let refreshed_tok = cb_btn("HotAgain", &hot_cmd)["callback_data"]
+        .as_str()
+        .expect("refreshed hot token")
+        .to_string();
+    assert_eq!(refreshed_tok, hot_tok);
+
+    // Push past capacity so old non-refreshed tokens (including victim_cmd) evict.
+    for i in 0..32 {
+        let cmd = format!("{prefix}push_{i:04}_{}", "q".repeat(48));
+        let _ = cb_btn("Push", &cmd);
+    }
+
+    assert_eq!(resolve_callback_data(&hot_tok), hot_cmd);
+    assert_eq!(resolve_callback_data(&victim_tok), victim_tok);
+}
+
+#[tokio::test]
+async fn test_dev_view_resolves_by_ip_across_reordered_devices() {
+    let admin_id: i64 = 555_999_111;
+    let env = TempTestEnv::new("dev_ip_lookup", admin_id).await;
+    {
+        let mut live = env.state.live.write().await;
+        live.lan_devices = vec![
+            crate::sys_info::LanDevice {
+                ip: "192.168.1.50".to_string(),
+                hostname: "appletv".to_string(),
+                mac: "AA:BB:CC:DD:EE:01".to_string(),
+                ..Default::default()
+            },
+            crate::sys_info::LanDevice {
+                ip: "192.168.1.51".to_string(),
+                hostname: "workstation".to_string(),
+                mac: "AA:BB:CC:DD:EE:02".to_string(),
+                ..Default::default()
+            },
+        ];
+    }
+
+    let list_rep = handle_incoming_callback(admin_id, "dev_list 0", &env.state, &env.core)
+        .await
+        .expect("dev_list");
+    let kb_str = serde_json::to_string(&list_rep.keyboard).unwrap();
+    assert!(kb_str.contains("dev_view 192.168.1.51"));
+
+    // Reverse device order before user clicks old "dev_view 192.168.1.51" button.
+    {
+        let mut live = env.state.live.write().await;
+        live.lan_devices.reverse();
+    }
+    let view_rep =
+        handle_incoming_callback(admin_id, "dev_view 192.168.1.51", &env.state, &env.core)
+            .await
+            .expect("dev_view");
+    assert!(view_rep.text.contains("192.168.1.51"));
+    assert!(view_rep.text.contains("workstation"));
+}
+
+#[tokio::test]
+async fn test_transport_enforces_direct_fallback_false_when_proxy_none() {
+    let req = transport::PollTransportRequest {
+        token: "123456:test-secret".to_string(),
+        offset: 1,
+        timeout_secs: TG_POLL_TIMEOUT_SECS,
+        proxy_url: None,
+        direct_fallback: false,
+    };
+    let mut called = false;
+    let res = transport::poll_updates_with(&req, |_spec| {
+        called = true;
+        async { Ok(br#"{"ok":true,"result":[]}"#.to_vec()) }
+    })
+    .await;
+    assert!(res.is_err());
+    assert!(!called);
+
+    let mut send_called = false;
+    let send_res = transport::send_message_with_fallback(None, false, |_px| {
+        send_called = true;
+        async { Ok(br#"{"ok":true}"#.to_vec()) }
+    })
+    .await;
+    assert!(send_res.is_err());
+    assert!(!send_called);
+
+    let mut d = RouterStoreData::default();
+    d.telegram.bot_direct_fallback = false;
+    d.telegram.bot_proxy_section = "".to_string();
+    assert!(!effective_direct_fallback(&d));
+    d.telegram.bot_proxy_section = "direct".to_string();
+    assert!(effective_direct_fallback(&d));
+}
+
+#[test]
+fn test_truncate_html_safe_and_split_unclosed_tag_bounds() {
+    let html = "<b>Header</b> <code>abcdefghij_1234567890_klmnop</code>";
+    let cut = transport::truncate_html_safe(html, 28);
+    assert!(cut.chars().count() <= 28, "cut overflow: {cut}");
+    assert!(cut.ends_with("</code>") || cut.ends_with("</b>") || cut.ends_with("..."));
+
+    let stray = format!("1 < 2 and {}", "x".repeat(300));
+    let chunks = transport::split_long_html_message(&stray, 128);
+    assert!(chunks.len() >= 2);
+    for ch in &chunks {
+        assert!(
+            ch.chars().count() <= 128,
+            "chunk len overflow: {}",
+            ch.len()
+        );
+    }
+}
+
+#[test]
+fn test_english_ipv6_leak_and_watchdog_event_classification() {
+    assert!(is_critical_outbox_message(
+        "WARNING: IPv6 direct routing leak risk detected on WAN",
+        None
+    ));
+    let mut obs = BotEventObserver::default();
+    assert!(
+        classify_event_notification(
+            &mut obs,
+            "watchdog",
+            "L1_iptables_reconcile restored missing TPROXY mark",
+            1_700_000_000,
+            false
+        )
+        .is_none()
+    );
+    assert!(
+        classify_event_notification(
+            &mut obs,
+            "watchdog",
+            "flushed DNS cache before escalation",
+            1_700_000_010,
+            false
+        )
+        .is_none()
+    );
+    let restart = classify_event_notification(
+        &mut obs,
+        "watchdog",
+        "Core restarted after LKG verify",
+        1_700_000_020,
+        false,
+    );
+    assert_eq!(restart.as_ref().map(|(k, _)| *k), Some("restart"));
+    let crash = classify_event_notification(
+        &mut obs,
+        "watchdog",
+        "LKG rollback failed; suppressing repeats",
+        1_700_000_030,
+        false,
+    );
+    assert_eq!(crash.as_ref().map(|(k, _)| *k), Some("crash"));
+}
+
+#[test]
+fn test_sanitize_trace_target_mask_validate_and_offset_port_helpers() {
+    assert_eq!(
+        ops::sanitize_trace_target("HTTPS://Example.Com:8443/path?x=1"),
+        "Example.Com"
+    );
+    assert_eq!(
+        ops::sanitize_trace_target("[2001:db8::1]:443/test"),
+        "2001:db8::1"
+    );
+    assert_eq!(ops::sanitize_trace_target("[::1]"), "::1");
+
+    assert_eq!(
+        mask_proxy_credentials("socks5h://alice:s3cr3t@10.0.0.2:1080"),
+        "socks5h://***@10.0.0.2:1080"
+    );
+    assert!(validate_fallback_socks("socks5h://u:p@127.0.0.1:1080").is_ok());
+    assert!(validate_fallback_socks("127.0.0.1:0").is_err());
+    assert!(validate_fallback_socks("127.0.0.1:1080\nproxy = evil").is_err());
+
+    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("tachyon_tg_off_port_{}_{seq}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let off_file = dir.join("offset.txt");
+    save_update_offset_to(&off_file, "12345", 998);
+    assert_eq!(load_update_offset_from(&off_file, "12345"), 998);
+    assert_eq!(load_update_offset_from(&off_file, "99999"), 0);
+
+    let cfg_file = dir.join("cfg.json");
+    std::fs::write(
+        &cfg_file,
+        r#"{"inbounds":[{"tag":"service-mixed-in","listen_port":14534},{"tag":"tg-bot-in","listen_port":14535}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        read_core_inbound_port_from(&cfg_file, "service-mixed-in", 4534),
+        14534
+    );
+    assert_eq!(
+        read_core_inbound_port_from(&cfg_file, "tg-bot-in", 4535),
+        14535
+    );
+    assert_eq!(
+        read_core_inbound_port_from(&dir.join("missing.json"), "service-mixed-in", 4534),
+        4534
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_expired_cb_bot_quiet_menu_toggles_failover_sys_toggle_and_source() {
+    let admin_id: i64 = 555_999_222;
+    let env = TempTestEnv::new("comprehensive_ops_menus", admin_id).await;
+    {
+        let mut d = env.state.data.write().await;
+        d.outbound_sources.push(crate::store::OutboundSource {
+            id: "desync_src".to_string(),
+            name: "Desync Source".to_string(),
+            source_type: "desync".to_string(),
+            enabled: true,
+            ..Default::default()
+        });
+    }
+
+    let exp = handle_incoming_callback(admin_id, "@t:deadbeef9999", &env.state, &env.core)
+        .await
+        .expect("expired token");
+    assert!(exp.text.contains("expired") || exp.text.contains("устарела"));
+
+    let qm = handle_incoming_callback(admin_id, "bot_quiet_menu", &env.state, &env.core)
+        .await
+        .expect("bot_quiet_menu");
+    assert!(qm.text.contains("Quiet Hours") || qm.text.contains("Тихие часы"));
+
+    let _ = handle_incoming_callback(
+        admin_id,
+        "bot_feat_tog net disable_quic",
+        &env.state,
+        &env.core,
+    )
+    .await
+    .expect("disable_quic toggle");
+    {
+        let d = env.state.data.read().await;
+        assert!(d.settings.disable_quic);
+        assert_eq!(d.settings.disable_quic_mode, "all");
+    }
+
+    let fw_stopped =
+        handle_incoming_callback(admin_id, "bot_feat_tog core tcp_bbr", &env.state, &env.core)
+            .await
+            .expect("tcp_bbr stopped core");
+    assert!(fw_stopped.text.contains("[WARN]"));
+
+    let fo_rep = handle_incoming_callback(admin_id, "failover_restore main", &env.state, &env.core)
+        .await
+        .expect("failover_restore");
+    assert!(fo_rep.text.contains("[ERR]"));
+    let fo_rec = handle_incoming_callback(admin_id, "failover_recheck", &env.state, &env.core)
+        .await
+        .expect("failover_recheck");
+    assert!(fo_rec.text.contains("[ERR]"));
+
+    let wd_rep = handle_incoming_callback(admin_id, "sys_toggle_wd", &env.state, &env.core)
+        .await
+        .expect("sys_toggle_wd");
+    assert!(wd_rep.text.contains("Watchdog"));
+    let sqm_rep = handle_incoming_callback(admin_id, "sys_toggle_sqm", &env.state, &env.core)
+        .await
+        .expect("sys_toggle_sqm");
+    assert!(sqm_rep.text.contains("QoS / SQM"));
+
+    let ping_rep = handle_incoming_callback(admin_id, "sec_ping main", &env.state, &env.core)
+        .await
+        .expect("sec_ping stopped");
+    assert!(ping_rep.text.contains("[ERR]"));
+
+    let src_rep = handle_incoming_callback(admin_id, "src_view desync_src", &env.state, &env.core)
+        .await
+        .expect("desync src_view");
+    assert!(src_rep.text.contains("Desync Source") && src_rep.text.contains("desync_src"));
+    let kb_json = serde_json::to_string(&src_rep.keyboard).unwrap_or_default();
+    assert!(kb_json.contains("src_ping_one desync_src"));
+}
+
+#[cfg(feature = "server-inbounds")]
+#[tokio::test]
+async fn test_srv_client_tog_handles_spaces_in_client_id() {
+    let admin_id: i64 = 555_999_333;
+    let env = TempTestEnv::new("srv_client_spaces", admin_id).await;
+    {
+        let mut d = env.state.data.write().await;
+        d.servers.push(crate::store::InboundServer {
+            id: "srv1".to_string(),
+            enabled: true,
+            label: "VLESS".to_string(),
+            protocol: "vless".to_string(),
+            listen_port: 443,
+            clients: vec![crate::store::InboundClient {
+                id: "phone living room".to_string(),
+                name: "Living Phone".to_string(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+    let rep = handle_incoming_callback(
+        admin_id,
+        "srv_client_tog srv1 phone living room",
+        &env.state,
+        &env.core,
+    )
+    .await
+    .expect("srv_client_tog");
+    assert!(rep.text.contains("[OK]"));
+    let d = env.state.data.read().await;
+    assert!(!d.servers[0].clients[0].enabled);
+}
+
+#[tokio::test]
+async fn test_wol_and_snapshots_pagination() {
+    let admin_id: i64 = 555_999_444;
+    let env = TempTestEnv::new("wol_snap_pag", admin_id).await;
+    {
+        let mut live = env.state.live.write().await;
+        for i in 0..8 {
+            live.lan_devices.push(crate::sys_info::LanDevice {
+                ip: format!("192.168.1.{}", 10 + i),
+                hostname: format!("dev{i}"),
+                mac: format!("AA:BB:CC:DD:EE:{i:02X}"),
+                ..Default::default()
+            });
+        }
+    }
+    let w0 = handle_incoming_text(admin_id, "/wol", &env.state, &env.core)
+        .await
+        .expect("wol page 0");
+    assert!(w0.text.contains("[1/2]"));
+    assert!(
+        serde_json::to_string(&w0.keyboard)
+            .unwrap()
+            .contains("wol_menu 1")
+    );
+    let w1 = handle_incoming_callback(admin_id, "wol_menu 1", &env.state, &env.core)
+        .await
+        .expect("wol page 1");
+    assert!(w1.text.contains("[2/2]"));
+
+    let snap_dir = env.dir.join("snapshots");
+    std::fs::create_dir_all(&snap_dir).unwrap();
+    for i in 0..8 {
+        let name = format!("20261210-12000{i}_snap{i}.json");
+        std::fs::write(
+            snap_dir.join(name),
+            r#"{"name":"s","counts":{"sections":1}}"#,
+        )
+        .unwrap();
+    }
+    let s1 = handle_incoming_callback(admin_id, "snap_list 1", &env.state, &env.core)
+        .await
+        .expect("snap_list 1");
+    assert!(s1.text.contains("[2/2]") || s1.text.contains("Configuration Snapshots"));
 }

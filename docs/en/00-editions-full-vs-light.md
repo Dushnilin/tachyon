@@ -13,7 +13,7 @@ The entire **routing and forwarding core** in Light has 100% parity with Full:
 - Routing sections (`Direct`, `Proxy`, `Desync`, `Block`, `Hosts`, chains, and boolean `expression` conditions).
 - All outbound protocols (`VLESS`, `VMess`, `Trojan`, `Shadowsocks 2022`, `Hysteria2`, `TUIC`, `AnyTLS`, `MASQUE`, `AmneziaWG 2.0–3.1`, `WireGuard`, `WARP`, `FPTN`, `TewFai`, `CSQTT/WDTT`, `Tailscale`, `Tor`).
 - Subscriptions fetched via `tachyon-core`, node deduplication, `crypto_gen` key generators, and all **12 balancer algorithms**.
-- Smart DNS (`DoH`, `DoT`, `DoQ`, `tdns://` with cert pinning), FakeIP (`198.18.0.0/15`, `fc00::/18`), NCSI exclusions, and DNS speed testing.
+- Tachyon DNS (`DoH`, `DoT`, `DoQ`, `tdns://` with cert pinning), FakeIP (`198.18.0.0/15`, `fc00::/18`), NCSI exclusions, and DNS speed testing.
 - Native **Outbound Desync** inside `tachyon-core` (TCP/TLS/UDP, presets, and `auto_tune`).
 - Watchdog, 180-second **Last-Known-Good (LKG)** rollback protection, named config snapshots, and **Eco Mode** (`nice 15` + Short-Circuit).
 
@@ -61,7 +61,7 @@ Filter the matrix below by shared baseline capabilities or modules exclusive to 
       <td>All outbound transports, <code>vpn://</code>, <code>amnezia_config</code>, and 12 balancer modes</td>
     </tr>
     <tr data-edition="both">
-      <td><strong>Smart DNS, FakeIP, DNS Speed Test</strong></td>
+      <td><strong>Tachyon DNS, FakeIP, DNS Speed Test</strong></td>
       <td><span class="ty-badge" data-kind="both">Yes</span></td>
       <td><span class="ty-badge" data-kind="both">Yes</span></td>
       <td>Full DoH/DoT/DoQ/<code>tdns://</code> stack, FakeIP, and NCSI exclusions</td>
@@ -152,6 +152,19 @@ Filter the matrix below by shared baseline capabilities or modules exclusive to 
     </tr>
   </tbody>
 </table>
+
+## Recommended Profiles by Router RAM
+
+Use this matrix when selecting an edition and memory limits for your hardware (especially on 128–256 MiB routers):
+
+| RAM Tier | Edition (`tachyon` + `core`) | `memory_limit_mb` | `tmpfs` (`/tmp`) Budget | Rule Lists | `warp_auto_resource_tier` | `tachyon-stream` | Sections & Nodes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **128 MiB** (MT7621 / entry ARM) | **Light** (`tachyon-light` + `tachyon-core-light`) | `55` | `8–12 MiB` (minimal cache footprint) | `.trs` only, 1–3 essential lists | `lightweight` (reduced probing) | Disabled | `1–2` sections, up to `30` nodes, avoid large balancers |
+| **256 MiB** (AX3000 / MT7981 / IPQ50xx) | **Light** (recommended) or **Full** with unused modules off | `128` | `32–48 MiB` | `.trs` default | `standard` | Optional (check free `/tmp`) | `2–6` sections, up to `150` nodes, `URLTest` supported |
+| **512 MiB+** (Flint 2 / NanoPi / x86_64) | **Full** | `256`–`512` (or `0` uncapped) | `64+ MiB` | `.trs` + AdGuard/Hosts lists (`TSRS v2`) | `full` | Enabled | `6+` sections, full balancers and server inbounds |
+
+> [!NOTE]
+> For **128 MiB** and **256 MiB** devices, keep the default `.trs` binary rule-set format enabled: it significantly lowers RAM overhead compared to plain-text domain lists, and keep `cache_path` within your available `tmpfs` headroom.
 
 ## `tachyon-core` Pairing and Light Frontend
 

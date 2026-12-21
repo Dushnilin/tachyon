@@ -2,6 +2,7 @@ import { TabServiceInstance } from './tab.service';
 import { store } from './store.service';
 import { logger } from './logger.service';
 import { TachyonLogWatcher } from './tachyonLogWatcher.service';
+import { getCorePanelWsUrl } from '../../helpers/getCorePanelWsUrl';
 import {
   getTachyonLogNotification,
   LogNotificationDeduper,
@@ -80,6 +81,7 @@ export function coreService(options: CoreServiceOptions = {}) {
     },
     {
       intervalMs: LOG_WATCHER_INTERVAL_MS,
+      skipInitialEmit: true,
       onNewLog: (line) => {
         if (logNotificationDeduper.shouldNotify(line)) {
           const notification = getTachyonLogNotification(line);
@@ -98,6 +100,9 @@ export function coreService(options: CoreServiceOptions = {}) {
         .catch(() => null);
     }
 
+    if (typeof watcher.setWebSocketUrl === 'function') {
+      watcher.setWebSocketUrl(getCorePanelWsUrl('logs', 'level=info'));
+    }
     watcher.start();
   };
   const scheduleStartWatcher = () => {

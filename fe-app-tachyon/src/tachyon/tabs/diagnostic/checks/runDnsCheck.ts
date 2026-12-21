@@ -4,6 +4,7 @@ import { TachyonShellMethods } from '../../../methods';
 import type { IDiagnosticsChecksItem } from '../../../services';
 import { updateCheckStore } from './updateCheckStore';
 import { getDnsCheckPresentation } from './getDnsCheckPresentation';
+import { getDnsPathDoctorItems } from './dnsPathDoctorPresentation';
 import { tr } from '../../../helpers/i18n';
 
 export async function runDnsCheck() {
@@ -87,6 +88,7 @@ export async function runDnsCheck() {
             ? data.dhcp_config_label || 'dnsmasq → 127.0.0.42#53'
             : tr('Требует настройки', 'Misconfigured'),
       },
+      ...getDnsPathDoctorItems(data),
     ],
   });
 

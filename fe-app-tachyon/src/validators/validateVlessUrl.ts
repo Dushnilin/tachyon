@@ -75,6 +75,8 @@ export function validateVlessUrl(url: string): ValidationResult {
       'xhttp',
       'ws',
       'kcp',
+      'mkcp',
+      'quic',
     ];
     const validSecurities = ['tls', 'reality', 'none'];
     const transportType = params.type || 'tcp';

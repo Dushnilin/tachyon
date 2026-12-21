@@ -76,6 +76,8 @@ pub struct HostSysInfo {
     pub storage_mount: String,
     #[serde(default)]
     pub runtime_tmpfs_ok: bool,
+    #[serde(default)]
+    pub mem_avail_unknown: bool,
 }
 
 /// Triple process identity (`pid` + `/proc/<pid>/stat` `starttime` + `/proc/sys/kernel/random/boot_id`)
@@ -127,6 +129,8 @@ pub struct LanDevice {
     pub limit_down_bps: u64,
     #[serde(default)]
     pub active_sessions: usize,
+    #[serde(default)]
+    pub offline_rule: bool,
 }
 
 pub fn read_boot_id() -> String {
@@ -217,15 +221,93 @@ pub fn find_running_process_by_name(comm_name: &str) -> Option<(u32, u64)> {
     }
 }
 
+/// Find all live non-zombie PIDs matching `comm_name` via `/proc/{pid}/comm`, `exe`, or `cmdline`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn find_all_running_processes_by_name(comm_name: &str) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let target = comm_name.trim();
+        if target.is_empty() {
+            return Vec::new();
+        }
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        let self_pid = std::process::id();
+        let mut pids = Vec::new();
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(pid_str) = fname.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+            if pid == self_pid {
+                continue;
+            }
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                && let Some(rp) = stat.rfind(") ")
+            {
+                let state = stat[rp + 2..].chars().next().unwrap_or(' ');
+                if matches!(state, 'Z' | 'X' | 'x') {
+                    continue;
+                }
+            }
+            let comm_match = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .is_ok_and(|c| c.trim() == target);
+            let exe_match = !comm_match
+                && std::fs::read_link(format!("/proc/{pid}/exe"))
+                    .ok()
+                    .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+                    .is_some_and(|name| {
+                        name == target
+                            || name == format!("{target} (deleted)")
+                            || name.starts_with(&format!("{target}."))
+                    });
+            let cmd_match = !comm_match
+                && !exe_match
+                && std::fs::read(format!("/proc/{pid}/cmdline"))
+                    .ok()
+                    .and_then(|raw| {
+                        let first = raw.split(|b| *b == 0).next()?;
+                        let s = std::str::from_utf8(first).ok()?.trim();
+                        let base = s.rsplit('/').next().unwrap_or(s);
+                        Some(base == target)
+                    })
+                    .unwrap_or(false);
+            if comm_match || exe_match || cmd_match {
+                pids.push(pid);
+            }
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = comm_name;
+        Vec::new()
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn runtime_storage_path(dir: &Path) -> std::path::PathBuf {
+    // On Entware /var/run may point into a different mount under /tmp.
+    // Keep the lexical path during early startup if the directory is absent.
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+}
+
 /// Check whether `dir` is backed by RAM `tmpfs` (never `/opt` USB external storage).
 pub fn is_runtime_dir_on_tmpfs(dir: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
+        let dir = runtime_storage_path(dir);
         let s = dir.to_string_lossy();
         if s == "/opt" || s.starts_with("/opt/") {
             return false;
         }
-        platform::detect_storage_info(dir).kind == platform::StorageKind::TmpfsOnly
+        platform::detect_storage_info(&dir).kind == platform::StorageKind::TmpfsOnly
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -330,32 +412,29 @@ pub fn collect_host_info() -> HostSysInfo {
         storage_fs: storage.fs_type,
         storage_mount: storage.mount_point,
         runtime_tmpfs_ok,
+        mem_avail_unknown: false,
     };
 
     #[cfg(target_os = "linux")]
     {
         if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
-            let mut total_kb = 0u64;
-            let mut avail_kb = 0u64;
-            let mut swap_total_kb = 0u64;
-            let mut swap_free_kb = 0u64;
-            for line in meminfo.lines() {
-                if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    total_kb = parse_kb(rest);
-                } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-                    avail_kb = parse_kb(rest);
-                } else if let Some(rest) = line.strip_prefix("SwapTotal:") {
-                    swap_total_kb = parse_kb(rest);
-                } else if let Some(rest) = line.strip_prefix("SwapFree:") {
-                    swap_free_kb = parse_kb(rest);
+            let (mem_total_bytes, mem_avail_bytes, zram_total_bytes, zram_used_bytes) =
+                parse_proc_meminfo_bytes(&meminfo);
+            info.mem_total_bytes = mem_total_bytes;
+            match mem_avail_bytes {
+                Some(avail_bytes) => {
+                    info.mem_used_bytes = mem_total_bytes.saturating_sub(avail_bytes);
+                    info.mem_avail_unknown = false;
+                }
+                None => {
+                    info.mem_used_bytes = 0;
+                    info.mem_avail_unknown = mem_total_bytes > 0;
                 }
             }
-            info.mem_total_bytes = total_kb * 1024;
-            info.mem_used_bytes = total_kb.saturating_sub(avail_kb) * 1024;
             info.memory_total_mb = info.mem_total_bytes / 1_048_576;
             info.memory_used_mb = info.mem_used_bytes / 1_048_576;
-            info.zram_total_bytes = swap_total_kb * 1024;
-            info.zram_used_bytes = swap_total_kb.saturating_sub(swap_free_kb) * 1024;
+            info.zram_total_bytes = zram_total_bytes;
+            info.zram_used_bytes = zram_used_bytes;
         }
         for tz in [
             "/sys/class/thermal/thermal_zone0/temp",
@@ -713,6 +792,181 @@ fn discover_lan_devices_local() -> Vec<LanDevice> {
     let mut list: Vec<LanDevice> = by_ip.into_values().collect();
     list.sort_by(|a, b| a.ip.cmp(&b.ip));
     list
+}
+
+fn normalize_mac_upper(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !crate::store::is_mac_address(trimmed) {
+        return None;
+    }
+    Some(trimmed.replace('-', ":").to_ascii_uppercase())
+}
+
+fn collect_store_configured_macs(store: &crate::store::RouterStoreData) -> Vec<String> {
+    let mut macs = Vec::new();
+    let mut push_raw = |raw: &str| {
+        if let Some(m) = normalize_mac_upper(raw)
+            && !macs.iter().any(|existing| existing == &m)
+        {
+            macs.push(m);
+        }
+    };
+
+    for meta in store.device_registry.values() {
+        push_raw(&meta.mac);
+    }
+    for sec in &store.sections {
+        for raw in &sec.source_macs {
+            push_raw(raw);
+        }
+        for raw in &sec.resolved_policy_macs {
+            push_raw(raw);
+        }
+    }
+    for cond in &store.conditions {
+        for raw in &cond.source_macs {
+            push_raw(raw);
+        }
+        for raw in &cond.resolved_policy_macs {
+            push_raw(raw);
+        }
+    }
+    #[cfg(feature = "parental")]
+    {
+        for raw in &store.guest_mode.guest_devices {
+            push_raw(raw);
+        }
+        for raw in &store.guest_mode.trusted_devices {
+            push_raw(raw);
+        }
+        for profile in &store.profiles {
+            for raw in &profile.device_ips {
+                push_raw(raw);
+            }
+        }
+    }
+    macs
+}
+
+/// Enrich discovered LAN devices with saved registry metadata and append offline
+/// devices that still have MAC-based policies or registry entries.
+pub fn merge_configured_offline_devices(
+    devices: &mut Vec<LanDevice>,
+    store: &crate::store::RouterStoreData,
+) {
+    let mut registry_by_mac: HashMap<String, (&str, &crate::store::DeviceMeta)> = HashMap::new();
+    for (key_ip, meta) in &store.device_registry {
+        if let Some(mac) = normalize_mac_upper(&meta.mac) {
+            registry_by_mac
+                .entry(mac)
+                .or_insert((key_ip.as_str(), meta));
+        }
+    }
+
+    let find_routed_section = |ip: &str, mac_upper: Option<&str>| -> String {
+        for sec in &store.sections {
+            if !ip.is_empty() && sec.fully_routed_ips.iter().any(|x| x.trim() == ip) {
+                return sec.id.clone();
+            }
+            if let Some(m) = mac_upper
+                && sec
+                    .source_macs
+                    .iter()
+                    .chain(sec.resolved_policy_macs.iter())
+                    .filter_map(|raw| normalize_mac_upper(raw))
+                    .any(|sm| sm == m)
+            {
+                return sec.id.clone();
+            }
+        }
+        String::new()
+    };
+
+    let mut present_macs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for dev in devices.iter_mut() {
+        let mac_upper = normalize_mac_upper(&dev.mac);
+        if let Some(ref m) = mac_upper {
+            dev.mac = m.clone();
+            present_macs.insert(m.clone());
+        }
+        let meta_opt = store.device_registry.get(&dev.ip).or_else(|| {
+            mac_upper
+                .as_deref()
+                .and_then(|m| registry_by_mac.get(m).map(|(_, meta)| *meta))
+        });
+        if let Some(meta) = meta_opt {
+            if !meta.custom_name.is_empty() {
+                dev.custom_name = meta.custom_name.clone();
+            }
+            if !meta.note.is_empty() {
+                dev.note = meta.note.clone();
+            }
+            dev.static_lease = meta.static_lease;
+            if dev.limit_up_bps == 0 {
+                dev.limit_up_bps = meta.limit_up_bps;
+            }
+            if dev.limit_down_bps == 0 {
+                dev.limit_down_bps = meta.limit_down_bps;
+            }
+        }
+        if dev.routed_section.is_empty() {
+            dev.routed_section = find_routed_section(&dev.ip, mac_upper.as_deref());
+        }
+    }
+
+    for mac in collect_store_configured_macs(store) {
+        if present_macs.contains(&mac) {
+            continue;
+        }
+        let reg_entry = registry_by_mac.get(&mac).copied();
+        let reg_ip = reg_entry
+            .and_then(|(key_ip, meta)| {
+                let candidate = if meta.ip.trim().is_empty() {
+                    key_ip.trim()
+                } else {
+                    meta.ip.trim()
+                };
+                candidate
+                    .parse::<std::net::IpAddr>()
+                    .ok()
+                    .map(|ip| ip.to_string())
+            })
+            .unwrap_or_default();
+        let meta_opt = reg_entry.map(|(_, m)| m);
+        let custom_name = meta_opt
+            .map(|m| m.custom_name.trim().to_string())
+            .unwrap_or_default();
+        let note = meta_opt
+            .map(|m| m.note.trim().to_string())
+            .unwrap_or_default();
+        let routed_section = find_routed_section(&reg_ip, Some(&mac));
+
+        devices.push(LanDevice {
+            ip: reg_ip,
+            mac: mac.clone(),
+            hostname: custom_name.clone(),
+            custom_name,
+            note,
+            vendor: lookup_mac_vendor(&mac),
+            interface: String::new(),
+            reachable: false,
+            lease_expires: 0,
+            static_lease: meta_opt.is_some_and(|m| m.static_lease),
+            routed_section,
+            limit_up_bps: meta_opt.map_or(0, |m| m.limit_up_bps),
+            limit_down_bps: meta_opt.map_or(0, |m| m.limit_down_bps),
+            offline_rule: true,
+            ..Default::default()
+        });
+        present_macs.insert(mac);
+    }
+
+    devices.sort_by(|a, b| {
+        a.offline_rule
+            .cmp(&b.offline_rule)
+            .then_with(|| a.ip.cmp(&b.ip))
+            .then_with(|| a.mac.cmp(&b.mac))
+    });
 }
 
 fn parse_uci_option_value(raw: &str) -> String {
@@ -1252,6 +1506,30 @@ pub fn count_open_fds(pid: Option<u32>) -> usize {
     }
 }
 
+fn parse_lan_ip_from_network_cfg(net_cfg: &str) -> Option<String> {
+    let mut in_lan = false;
+    for line in net_cfg.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("config interface") {
+            let name = rest.trim().trim_matches(|c| c == '\'' || c == '"');
+            in_lan = name == "lan";
+        } else if in_lan
+            && let Some(rest) = t
+                .strip_prefix("option ipaddr")
+                .or_else(|| t.strip_prefix("list ipaddr"))
+        {
+            let raw = rest.trim().trim_matches(|c| c == '\'' || c == '"');
+            for tok in raw.split_whitespace() {
+                let ip_only = tok.split('/').next().unwrap_or("").trim();
+                if let Ok(std::net::IpAddr::V4(v4)) = ip_only.parse::<std::net::IpAddr>() {
+                    return Some(v4.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Detect router LAN IPv4 and primary outbound WAN IPv4 without process forks.
 pub fn detect_router_ips() -> (String, String) {
     let wan_ip = UdpSocket::bind("0.0.0.0:0")
@@ -1262,35 +1540,111 @@ pub fn detect_router_ips() -> (String, String) {
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|_| "192.168.1.1".to_string());
 
-    let mut lan_ip = String::new();
-    if let Ok(net_cfg) = std::fs::read_to_string("/etc/config/network") {
-        let mut in_lan = false;
-        for line in net_cfg.lines() {
-            let t = line.trim();
-            if let Some(rest) = t.strip_prefix("config interface") {
-                let name = rest.trim().trim_matches(|c| c == '\'' || c == '"');
-                in_lan = name == "lan";
-            } else if in_lan && let Some(rest) = t.strip_prefix("option ipaddr") {
-                let val = rest.trim().trim_matches(|c| c == '\'' || c == '"');
-                if !val.is_empty() {
-                    lan_ip = val.to_string();
-                    break;
-                }
-            }
-        }
-    }
+    let mut lan_ip = std::fs::read_to_string("/etc/config/network")
+        .ok()
+        .and_then(|cfg| parse_lan_ip_from_network_cfg(&cfg))
+        .unwrap_or_default();
     if lan_ip.is_empty() {
         lan_ip = wan_ip.clone();
     }
     (lan_ip, wan_ip)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 fn parse_kb(s: &str) -> u64 {
     s.split_whitespace()
         .next()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0)
+}
+
+/// Parse Linux `/proc/meminfo` into `(mem_total_bytes, mem_avail_bytes, swap_total_bytes, swap_used_bytes)`.
+/// Falls back to a conservative kernel-compatible estimate (`MemFree + reclaimable`) on Linux < 3.14
+/// that lack `MemAvailable:`, returning `None` for available RAM if neither field is present.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(crate) fn parse_proc_meminfo_bytes(raw: &str) -> (u64, Option<u64>, u64, u64) {
+    let mut total_kb = 0u64;
+    let mut has_mem_available = false;
+    let mut avail_kb = 0u64;
+    let mut has_mem_free = false;
+    let mut free_kb = 0u64;
+    let mut buffers_kb = 0u64;
+    let mut cached_kb = 0u64;
+    let mut has_file_lru = false;
+    let mut active_file_kb = 0u64;
+    let mut inactive_file_kb = 0u64;
+    let mut sreclaimable_kb = 0u64;
+    let mut shmem_kb = 0u64;
+    let mut swap_total_kb = 0u64;
+    let mut swap_free_kb = 0u64;
+
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            has_mem_available = true;
+            avail_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("MemFree:") {
+            has_mem_free = true;
+            free_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("Buffers:") {
+            buffers_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("Cached:") {
+            cached_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("Active(file):") {
+            has_file_lru = true;
+            active_file_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("Inactive(file):") {
+            has_file_lru = true;
+            inactive_file_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("SReclaimable:") {
+            sreclaimable_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("Shmem:") {
+            shmem_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("SwapTotal:") {
+            swap_total_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("SwapFree:") {
+            swap_free_kb = parse_kb(rest);
+        }
+    }
+
+    let est_avail_bytes = if has_mem_available {
+        Some(avail_kb.min(total_kb) * 1024)
+    } else if has_mem_free {
+        let reclaim_file_kb = if has_file_lru {
+            active_file_kb.saturating_add(inactive_file_kb) / 2
+        } else {
+            cached_kb.saturating_sub(shmem_kb) / 2
+        };
+        let est_kb = free_kb
+            .saturating_add(reclaim_file_kb)
+            .saturating_add(sreclaimable_kb / 2)
+            .saturating_add(buffers_kb / 2)
+            .min(total_kb);
+        Some(est_kb * 1024)
+    } else {
+        None
+    };
+
+    (
+        total_kb * 1024,
+        est_avail_bytes,
+        swap_total_kb * 1024,
+        swap_total_kb.saturating_sub(swap_free_kb) * 1024,
+    )
+}
+
+/// Read `(mem_total_bytes, mem_avail_bytes)` from `/proc/meminfo`, supporting kernels < 3.14
+/// that do not expose `MemAvailable:`.
+pub(crate) fn read_system_memory_total_and_available_bytes() -> (u64, Option<u64>) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/proc/meminfo") {
+            let (total, avail, _, _) = parse_proc_meminfo_bytes(&raw);
+            return (total, avail);
+        }
+    }
+    (0, None)
 }
 
 /// Detect active non-loopback, non-tunnel LAN and WAN global IPv6 addresses plus
@@ -1316,6 +1670,33 @@ pub fn read_router_hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_runtime_storage_path_existing_and_missing() {
+        let dir = std::env::current_dir().unwrap();
+        let nested = dir.join("src").join("..");
+        assert_eq!(runtime_storage_path(&nested), dir.canonicalize().unwrap());
+        let missing = dir.join("missing-runtime-fixture").join("tachyon");
+        assert_eq!(runtime_storage_path(&missing), missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_runtime_storage_path_follows_run_symlink() {
+        let root = std::env::temp_dir().join(format!("tachyon-run-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let tmp = root.join("tmp");
+        std::fs::create_dir_all(tmp.join("run/tachyon")).unwrap();
+        std::os::unix::fs::symlink(tmp.join("run"), root.join("run")).unwrap();
+        let mounts = format!(
+            "root / ext4 rw 0 0\ntmpfs {} tmpfs rw 0 0\n",
+            tmp.canonicalize().unwrap().display()
+        );
+        let resolved = runtime_storage_path(&root.join("run/tachyon"));
+        let storage = platform::detect_storage_info_from_mounts(&resolved, &mounts);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(storage.kind, platform::StorageKind::TmpfsOnly);
+    }
 
     #[test]
     fn test_evaluate_smp_load_busy_single_and_quad_core() {
@@ -1375,6 +1756,7 @@ cpu1 50 0 50 400 0 0 0 0 0 0
                 name: "Workstation".to_string(),
                 interface: "Home".to_string(),
                 active: true,
+                ..Default::default()
             },
             KeeneticHostEntry {
                 ip: "192.168.1.99".to_string(),
@@ -1382,6 +1764,7 @@ cpu1 50 0 50 400 0 0 0 0 0 0
                 name: "Keenetic Mesh".to_string(),
                 interface: "Home".to_string(),
                 active: true,
+                ..Default::default()
             },
         ];
         let merged = merge_keenetic_hotspot_devices(base, &rci);
@@ -1468,5 +1851,160 @@ config host
         assert_eq!(lookup_mac_vendor("д& }.bр"), "");
         assert_eq!(lookup_mac_vendor("яяяяя"), "");
         assert_eq!(lookup_mac_vendor("bc:d0:74:11:22:33"), "Apple");
+    }
+
+    #[test]
+    fn test_parse_lan_ip_from_network_cfg_strips_cidr_and_supports_list() {
+        let cidr_option = r#"
+config interface 'wan'
+	option proto 'dhcp'
+
+config interface 'lan'
+	option device 'br-lan'
+	option ipaddr '192.168.88.1/24'
+"#;
+        assert_eq!(
+            parse_lan_ip_from_network_cfg(cidr_option).as_deref(),
+            Some("192.168.88.1")
+        );
+
+        let list_option = r#"
+config interface 'lan'
+	list ipaddr '10.10.0.1/24'
+"#;
+        assert_eq!(
+            parse_lan_ip_from_network_cfg(list_option).as_deref(),
+            Some("10.10.0.1")
+        );
+
+        let plain_option = r#"
+config interface 'lan'
+	option ipaddr '192.168.1.1'
+"#;
+        assert_eq!(
+            parse_lan_ip_from_network_cfg(plain_option).as_deref(),
+            Some("192.168.1.1")
+        );
+    }
+
+    #[test]
+    fn test_merge_configured_offline_devices_preserves_mac_rules_and_names() {
+        let mut store = crate::store::RouterStoreData::empty_base();
+        store.device_registry.insert(
+            "192.168.1.50".to_string(),
+            crate::store::DeviceMeta {
+                ip: "192.168.1.50".to_string(),
+                mac: "aa:bb:cc:dd:ee:01".to_string(),
+                custom_name: "Living Room TV".to_string(),
+                note: "OLED".to_string(),
+                static_lease: true,
+                limit_down_bps: 25_000_000,
+                ..Default::default()
+            },
+        );
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_tv".to_string(),
+            source_macs: vec![
+                "AA:BB:CC:DD:EE:01".to_string(),
+                "11:22:33:44:55:66".to_string(),
+            ],
+            ..Default::default()
+        });
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "cond_console".to_string(),
+            source_macs: vec!["00:11:22:33:44:55".to_string()],
+            ..Default::default()
+        });
+
+        let mut devices = vec![LanDevice {
+            ip: "192.168.1.10".to_string(),
+            mac: "11:22:33:44:55:66".to_string(),
+            hostname: "laptop".to_string(),
+            reachable: true,
+            ..Default::default()
+        }];
+
+        merge_configured_offline_devices(&mut devices, &store);
+
+        let online = devices
+            .iter()
+            .find(|d| d.mac == "11:22:33:44:55:66")
+            .expect("online device preserved");
+        assert!(!online.offline_rule);
+        assert_eq!(online.routed_section, "sec_tv");
+
+        let offline_tv = devices
+            .iter()
+            .find(|d| d.mac == "AA:BB:CC:DD:EE:01")
+            .expect("offline TV preserved from registry/section");
+        assert!(offline_tv.offline_rule);
+        assert!(!offline_tv.reachable);
+        assert_eq!(offline_tv.ip, "192.168.1.50");
+        assert_eq!(offline_tv.custom_name, "Living Room TV");
+        assert_eq!(offline_tv.routed_section, "sec_tv");
+        assert_eq!(offline_tv.limit_down_bps, 25_000_000);
+
+        let offline_cond = devices
+            .iter()
+            .find(|d| d.mac == "00:11:22:33:44:55")
+            .expect("offline condition MAC preserved");
+        assert!(offline_cond.offline_rule);
+        assert!(offline_cond.ip.is_empty());
+    }
+
+    #[test]
+    fn test_parse_proc_meminfo_bytes_modern_legacy_and_unknown() {
+        let modern = "\
+MemTotal:         512000 kB
+MemFree:          100000 kB
+MemAvailable:     256000 kB
+SwapTotal:         64000 kB
+SwapFree:          32000 kB
+";
+        let (tot, avail, stot, sused) = parse_proc_meminfo_bytes(modern);
+        assert_eq!(tot, 512000 * 1024);
+        assert_eq!(avail, Some(256000 * 1024));
+        assert_eq!(stot, 64000 * 1024);
+        assert_eq!(sused, 32000 * 1024);
+
+        // Exact Keenetic Giga II / Linux 3.4.113 sample from #751 (no MemAvailable line)
+        let linux_3_4 = "\
+MemTotal:         254964 kB
+MemFree:          121940 kB
+Buffers:            2968 kB
+Cached:            22164 kB
+SwapCached:            0 kB
+Active:            50120 kB
+Inactive:          21016 kB
+Active(anon):      40076 kB
+Inactive(anon):     9972 kB
+Active(file):      10044 kB
+Inactive(file):    11044 kB
+Unevictable:           0 kB
+Mlocked:               0 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+Dirty:                 0 kB
+Writeback:             0 kB
+AnonPages:         46164 kB
+Mapped:             7208 kB
+Shmem:              3884 kB
+Slab:              38948 kB
+SReclaimable:       4000 kB
+SUnreclaim:        34948 kB
+";
+        let (tot, avail, stot, sused) = parse_proc_meminfo_bytes(linux_3_4);
+        assert_eq!(tot, 254964 * 1024);
+        let avail_bytes = avail.expect("legacy kernel without MemAvailable must estimate free RAM");
+        assert!(avail_bytes > 119 * 1024 * 1024, "avail={avail_bytes}");
+        assert!(avail_bytes <= tot);
+        assert_eq!((avail_bytes * 100) / tot, 53);
+        assert_eq!(stot, 0);
+        assert_eq!(sused, 0);
+
+        let only_total = "MemTotal: 254964 kB\n";
+        let (tot, avail, _, _) = parse_proc_meminfo_bytes(only_total);
+        assert_eq!(tot, 254964 * 1024);
+        assert_eq!(avail, None);
     }
 }

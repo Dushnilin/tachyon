@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="ty-hero-title-ru ty-hero-desc-ru">
   <title id="ty-hero-title-ru">Tachyon 2.0 — документация редакций Full и Light</title>
-  <desc id="ty-hero-desc-ru">Маршрутизация, Smart DNS, туннелирование и пакетная десинхронизация на Pure Rust для OpenWrt и Entware в редакциях Full и Light.</desc>
+  <desc id="ty-hero-desc-ru">Маршрутизация, Tachyon DNS, туннелирование и пакетная десинхронизация на Pure Rust для OpenWrt и Entware в редакциях Full и Light.</desc>
 
   <rect width="1200" height="340" rx="14" fill="#141415"/>
   <rect x="0.5" y="0.5" width="1199" height="339" rx="13.5" fill="none" stroke="#2e2e32" stroke-width="1"/>
@@ -11,7 +11,7 @@
     <text x="28" y="20" fill="#a1a1a6" font-family="JetBrains Mono, ui-monospace, Menlo, Consolas, monospace" font-size="14">OpenWrt · Entware · Pure Rust · 8 арх.</text>
 
     <text x="0" y="78" fill="#ededed" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="46" font-weight="600" letter-spacing="-1">tachyon 2.0</text>
-    <text x="0" y="110" fill="#a1a1a6" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="19">Селективная маршрутизация, Smart DNS и туннели</text>
+    <text x="0" y="110" fill="#a1a1a6" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="19">Селективная маршрутизация, Tachyon DNS и туннели</text>
     <text x="0" y="136" fill="#a1a1a6" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="19">в редакциях Full и Light поверх tachyon-core</text>
 
     <!-- Two edition cards -->

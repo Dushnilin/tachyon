@@ -47,6 +47,19 @@ describe('runFakeIPCheck', () => {
     mocks.updateCheckStore.mockReset();
   });
 
+  it('skips browser probes only when the router explicitly disables FakeIP', async () => {
+    mocks.checkFakeIP.mockResolvedValue({
+      success: true,
+      data: { fakeip: false, fakeip_enabled: false },
+    });
+    await runFakeIPCheck();
+    expect(mocks.getFakeIpCheck).not.toHaveBeenCalled();
+    expect(mocks.getIpCheck).not.toHaveBeenCalled();
+    expect(mocks.updateCheckStore).toHaveBeenLastCalledWith(
+      expect.objectContaining({ state: 'skipped', items: [] }),
+    );
+  });
+
   it('marks check as success when proxy is present and public IPs differ', async () => {
     mocks.checkFakeIP.mockResolvedValue({
       success: true,

@@ -42,6 +42,7 @@ ENTWARE_STORAGE_MOUNT=""
 ENTWARE_FREE_MB=0
 ENTWARE_HAS_TPROXY=0
 ENTWARE_HAS_TUN=0
+ENTWARE_CONFIG_CREATED=0
 FORCE_REINSTALL=0
 SKIP_CORE=0
 PREPARED_CORE_BIN=""
@@ -744,6 +745,23 @@ download_file() {
     return 1
 }
 
+_arm_cpuinfo_lacks_vfp() {
+    _ci="${TACHYON_PROC_CPUINFO:-/proc/cpuinfo}"
+    [ -r "$_ci" ] || return 1
+    awk '
+        tolower($0) ~ /^features[[:space:]]*:/ {
+            has_features = 1
+            for (i = 1; i <= NF; i++) {
+                f = tolower($i)
+                if (f == "vfp" || f == "neon" || f == "vfpd32" || f ~ /^vfpv[0-9]/) {
+                    has_vfp = 1
+                }
+            }
+        }
+        END { exit (has_features && !has_vfp) ? 0 : 1 }
+    ' "$_ci" 2>/dev/null
+}
+
 detect_arch() {
     if [ -n "$ARCH_OVERRIDE" ]; then
         case "$ARCH_OVERRIDE" in
@@ -785,7 +803,13 @@ detect_arch() {
             ;;
         *mipsel*|*mips32el*) echo "mipsel" ;;
         *mips*) echo "mips" ;;
-        *arm_cortex*|*armv7*) echo "armv7" ;;
+        *arm_cortex*|*armv7*)
+            if _arm_cpuinfo_lacks_vfp; then
+                echo "armv6"
+            else
+                echo "armv7"
+            fi
+            ;;
         *arm*) echo "armv6" ;;
         *i386_pentium4*|*i686*|*i586*|*i386*) echo "i386_pentium4" ;;
         *)
@@ -836,14 +860,85 @@ pkg_installed() {
     fi
 }
 
+kernel_module_present() {
+    _mod="$1"
+    _krel="${TACHYON_UNAME_R:-$(uname -r 2>/dev/null || true)}"
+    _mod_root="${TACHYON_MODULES_ROOT:-/lib/modules}"
+    _sys_root="${TACHYON_SYS_MODULES_ROOT:-/sys/module}"
+
+    [ -d "${_sys_root}/${_mod}" ] && return 0
+    if [ -n "$_krel" ] && [ -r "${_mod_root}/${_krel}/modules.builtin" ] && \
+       grep -qE "(^|/)${_mod}\\.ko(\\.|$)" "${_mod_root}/${_krel}/modules.builtin" 2>/dev/null; then
+        return 0
+    fi
+    if [ -n "$_krel" ] && [ -d "${_mod_root}/${_krel}" ] && \
+       find "${_mod_root}/${_krel}" -type f \( -name "${_mod}.ko" -o -name "${_mod}.ko.gz" -o -name "${_mod}.ko.xz" -o -name "${_mod}.ko.zst" \) 2>/dev/null | grep -q .; then
+        return 0
+    fi
+    return 1
+}
+
+ensure_inet_diag_autoload() {
+    if [ "${DRY_RUN:-0}" -eq 0 ]; then
+        _mod_d="${TACHYON_MODULES_D_DIR:-/etc/modules.d}"
+        if [ -d "$_mod_d" ] && [ -w "$_mod_d" ] && [ ! -f "${_mod_d}/55-tachyon-inet-diag" ]; then
+            printf 'inet_diag\ntcp_diag\nudp_diag\n' > "${_mod_d}/55-tachyon-inet-diag" 2>/dev/null || true
+        fi
+        if [ "${TACHYON_INSTALLER_TEST:-0}" != "1" ] && command_exists modprobe; then
+            modprobe inet_diag >/dev/null 2>&1 || true
+            modprobe tcp_diag >/dev/null 2>&1 || true
+            modprobe udp_diag >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+kmod_pkg_satisfied() {
+    _p="$1"
+    if pkg_installed "$_p"; then
+        return 0
+    fi
+    case "$_p" in
+        kmod-inet-diag)
+            if kernel_module_present inet_diag && kernel_module_present tcp_diag && kernel_module_present udp_diag; then
+                ensure_inet_diag_autoload
+                return 0
+            fi
+            ;;
+        kmod-tun)
+            if kernel_module_present tun || [ -c /dev/net/tun ]; then
+                return 0
+            fi
+            ;;
+        kmod-nft-tproxy)
+            if kernel_module_present nft_tproxy; then
+                return 0
+            fi
+            ;;
+    esac
+    return 1
+}
+
 install_system_deps() {
     [ -n "$PKG_MANAGER" ] || return 0
     _deps="ca-bundle curl nftables ip-full kmod-nft-tproxy kmod-tun kmod-inet-diag"
     _missing=""
     for _d in $_deps; do
-        if ! pkg_installed "$_d"; then
-            _missing="${_missing} ${_d}"
-        fi
+        case "$_d" in
+            kmod-*)
+                if ! pkg_installed "$_d"; then
+                    if kmod_pkg_satisfied "$_d"; then
+                        ok "Kernel module ${_d} is already provided by the current kernel"
+                    else
+                        _missing="${_missing} ${_d}"
+                    fi
+                fi
+                ;;
+            *)
+                if ! pkg_installed "$_d"; then
+                    _missing="${_missing} ${_d}"
+                fi
+                ;;
+        esac
     done
     [ -n "$_missing" ] || { ok "System runtime packages already present"; detect_fetcher || true; return 0; }
 
@@ -851,7 +946,11 @@ install_system_deps() {
     if [ "$PKG_IS_APK" -eq 1 ]; then
         apk update >/dev/null 2>&1 || true
         # shellcheck disable=SC2086
-        apk add --no-cache $_missing >>"$LOG_FILE" 2>&1 || warn "Some packages failed to install:${_missing}"
+        if ! apk add --no-cache $_missing >>"$LOG_FILE" 2>&1; then
+            for _d in $_missing; do
+                apk add --no-cache "$_d" >>"$LOG_FILE" 2>&1 || warn "Package failed to install: ${_d}"
+            done
+        fi
     else
         opkg update >/dev/null 2>&1 || true
         # shellcheck disable=SC2086
@@ -1191,12 +1290,25 @@ _kill_legacy_v1_processes() {
 }
 
 migrate_from_v1() {
+    _bin_is_script=0
+    if [ -x /usr/bin/tachyon ] && head -c 2 /usr/bin/tachyon 2>/dev/null | grep -q '^#!'; then
+        _bin_is_script=1
+    fi
+
+    if [ "$_bin_is_script" -eq 0 ]; then
+        if [ -s /etc/tachyon/tachyon.yaml ] || [ -s /etc/tachyon/tachyon.json ]; then
+            return 0
+        fi
+        if [ -s /etc/config/tachyon ] && grep -q -E "(config_version[[:space:]]+['\"]?2\.|legacy_uci_imported_v1)" /etc/config/tachyon 2>/dev/null; then
+            return 0
+        fi
+    fi
+
     _is_v1=0
     for _marker in \
         /usr/lib/tachyon \
         /usr/libexec/rpcd/tachyon \
         /usr/bin/tachyon-read \
-        /etc/hotplug.d/iface/99-tachyon-wan-monitor \
         /etc/init.d/tachyon-torrserver-direct
     do
         if [ -e "$_marker" ]; then
@@ -1204,7 +1316,7 @@ migrate_from_v1() {
             break
         fi
     done
-    if [ "$_is_v1" -eq 0 ] && [ -x /usr/bin/tachyon ] && head -c 2 /usr/bin/tachyon 2>/dev/null | grep -q '^#!'; then
+    if [ "$_is_v1" -eq 0 ] && [ "$_bin_is_script" -eq 1 ]; then
         _is_v1=1
     fi
 
@@ -1276,6 +1388,8 @@ migrate_from_v1() {
             done
         done
         for _fam in -4 -6; do
+            ip "$_fam" rule del fwmark 0x20000000/0x20000000 lookup 100 >/dev/null 2>&1 || true
+            ip "$_fam" rule del fwmark 0x20000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x04000000/0x04000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x04000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x10000000/0x10000000 lookup 100 >/dev/null 2>&1 || true
@@ -1378,11 +1492,9 @@ migrate_from_v1() {
     rm -f \
         /usr/libexec/rpcd/tachyon \
         /usr/bin/tachyon-read \
-        /etc/hotplug.d/iface/99-tachyon-wan-monitor \
         /etc/init.d/tachyon-torrserver-direct \
         /etc/rc.d/*tachyon-torrserver-direct* \
         /www/cgi-bin/tachyon-agent \
-        /www/cgi-bin/tachyon-sub \
         /usr/lib/cgi-bin/tachyon-agent \
         /etc/uci-defaults/50_luci-tachyon \
         /usr/share/luci/menu.d/luci-app-tachyon.json \
@@ -1642,19 +1754,54 @@ download_tachyon_package() {
     verify_bundle_checksum "$_asset" "$_sums_url" "$_tag" || return 1
 }
 
+verify_apk_installed_package() {
+    _pkg_name="$1"
+    _expected_ver="${2#v}"
+    _bin="${TACHYON_VERIFY_BIN:-/usr/bin/tachyon}"
+
+    apk info -e "$_pkg_name" >/dev/null 2>&1 || return 1
+    [ -x "$_bin" ] || return 1
+    _ver_out="$("$_bin" --version 2>/dev/null || true)"
+    [ -n "$_ver_out" ] || return 1
+    if [ -n "$_expected_ver" ]; then
+        printf '%s\n' "$_ver_out" | grep -Fq "$_expected_ver" || return 1
+    fi
+    return 0
+}
+
 install_local_apk_package() {
     _pkg="$1"
+    _expected_ver="${2:-${VER:-}}"
 
     if apk add --allow-untrusted --no-network --repositories-file /dev/null --force-reinstall --force-overwrite "$_pkg" >>"$LOG_FILE" 2>&1; then
         return 0
     fi
+    if verify_apk_installed_package "tachyon" "$_expected_ver"; then
+        warn "apk exited with non-zero status, but tachyon ${_expected_ver} is installed and verified — continuing"
+        return 0
+    fi
+
     if apk add --allow-untrusted --force-reinstall --force-overwrite "$_pkg" >>"$LOG_FILE" 2>&1; then
         return 0
     fi
+    if verify_apk_installed_package "tachyon" "$_expected_ver"; then
+        warn "apk exited with non-zero status, but tachyon ${_expected_ver} is installed and verified — continuing"
+        return 0
+    fi
+
     if apk add --allow-untrusted --force-overwrite "$_pkg" >>"$LOG_FILE" 2>&1; then
         return 0
     fi
+    if verify_apk_installed_package "tachyon" "$_expected_ver"; then
+        warn "apk exited with non-zero status, but tachyon ${_expected_ver} is installed and verified — continuing"
+        return 0
+    fi
+
     if apk add --allow-untrusted "$_pkg" >>"$LOG_FILE" 2>&1; then
+        return 0
+    fi
+    if verify_apk_installed_package "tachyon" "$_expected_ver"; then
+        warn "apk exited with non-zero status, but tachyon ${_expected_ver} is installed and verified — continuing"
         return 0
     fi
     return 1
@@ -1834,7 +1981,13 @@ detect_entware_arch() {
                 echo "mips"
             fi
             ;;
-        *armv7*|*arm_cortex*) echo "armv7" ;;
+        *armv7*|*arm_cortex*)
+            if _arm_cpuinfo_lacks_vfp; then
+                echo "armv6"
+            else
+                echo "armv7"
+            fi
+            ;;
         *armv6*|*armv5*|*arm*) echo "armv6" ;;
         *i386*|*i686*|*i586*|*x86-32*) echo "i386_pentium4" ;;
         *)
@@ -1897,14 +2050,68 @@ entware_opkg_installed() {
     "$_eoi_opkg" status "$1" 2>/dev/null | grep -q '^Status: .* installed'
 }
 
+entware_verify_required_tools() {
+    _evrt_missing=""
+    for _tool in iptables iptables-restore ipset ip; do
+        if ! command_exists "$_tool"; then
+            _evrt_missing="${_evrt_missing} ${_tool}"
+        fi
+    done
+    if [ -n "$_evrt_missing" ]; then
+        err "Required Entware networking tool(s) missing:${_evrt_missing}. Check opkg feeds/network and ${LOG_FILE}."
+        return 1
+    fi
+    return 0
+}
+
+entware_opkg_update_retry() {
+    _eour_opkg="$1"
+    _eour_try=1
+    while [ "$_eour_try" -le 3 ]; do
+        if "$_eour_opkg" update >>"$LOG_FILE" 2>&1; then
+            return 0
+        fi
+        warn "opkg update attempt ${_eour_try}/3 failed (see ${LOG_FILE})"
+        [ "$_eour_try" -lt 3 ] && sleep 2
+        _eour_try=$((_eour_try + 1))
+    done
+    return 1
+}
+
+entware_opkg_install_retry() {
+    _eoir_opkg="$1"
+    _eoir_pkg="$2"
+    _eoir_try=1
+    while [ "$_eoir_try" -le 3 ]; do
+        if "$_eoir_opkg" install "$_eoir_pkg" >>"$LOG_FILE" 2>&1; then
+            return 0
+        fi
+        warn "Entware package '${_eoir_pkg}' install attempt ${_eoir_try}/3 failed (see ${LOG_FILE})"
+        if [ "$_eoir_try" -lt 3 ]; then
+            [ "$_eoir_try" -eq 2 ] && "$_eoir_opkg" update >>"$LOG_FILE" 2>&1 || true
+            sleep 2
+        fi
+        _eoir_try=$((_eoir_try + 1))
+    done
+    return 1
+}
+
 entware_install_deps() {
     _eid_opkg="${ENTWARE_ROOT}/bin/opkg"
-    [ -x "$_eid_opkg" ] || { warn "Entware opkg not found at ${_eid_opkg}; skipping package installation"; return 0; }
+    if [ ! -x "$_eid_opkg" ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            warn "Entware opkg not found at ${_eid_opkg}; skipping package installation in dry-run"
+            return 0
+        fi
+        warn "Entware opkg not found at ${_eid_opkg}; checking required networking tools"
+        entware_verify_required_tools || return 1
+        return 0
+    fi
 
     _eid_missing=""
     for _pkg in iptables ipset ip-full curl ca-bundle; do
         case "$_pkg" in
-            iptables) command_exists iptables-restore && continue ;;
+            iptables) command_exists iptables && command_exists iptables-restore && continue ;;
             ipset) command_exists ipset && continue ;;
             ip-full)
                 if entware_opkg_installed ip-full; then
@@ -1920,6 +2127,9 @@ entware_install_deps() {
     done
 
     if [ -z "$_eid_missing" ]; then
+        if [ "$DRY_RUN" -eq 0 ]; then
+            entware_verify_required_tools || return 1
+        fi
         ok "Entware base packages already present"
         return 0
     fi
@@ -1930,11 +2140,27 @@ entware_install_deps() {
     fi
 
     msg "Installing missing Entware packages:${_eid_missing}"
-    "$_eid_opkg" update >>"$LOG_FILE" 2>&1 || true
+    entware_opkg_update_retry "$_eid_opkg" || true
+    _eid_failed_required=""
     for _pkg in $_eid_missing; do
-        "$_eid_opkg" install "$_pkg" >>"$LOG_FILE" 2>&1 || warn "Entware package '${_pkg}' failed to install (see ${LOG_FILE})"
+        if ! entware_opkg_install_retry "$_eid_opkg" "$_pkg"; then
+            case "$_pkg" in
+                iptables|ipset|ip-full)
+                    _eid_failed_required="${_eid_failed_required} ${_pkg}"
+                    err "Required Entware package '${_pkg}' failed to install after 3 attempts (see ${LOG_FILE})"
+                    ;;
+                *)
+                    warn "Entware package '${_pkg}' failed to install (see ${LOG_FILE})"
+                    ;;
+            esac
+        fi
     done
     detect_fetcher || true
+    if [ -n "$_eid_failed_required" ]; then
+        err "Aborting installation: required Entware package(s) failed to install:${_eid_failed_required}"
+        return 1
+    fi
+    entware_verify_required_tools || return 1
 }
 
 entware_prepare_tachyon_core() {
@@ -2120,11 +2346,25 @@ _entware_rand_hex() {
 
 entware_ensure_initial_config() {
     _cfg_dir="${ENTWARE_ROOT}/etc/tachyon"
-    _cfg_file="${_cfg_dir}/tachyon.json"
+    _cfg_yaml="${_cfg_dir}/tachyon.yaml"
+    _cfg_json="${_cfg_dir}/tachyon.json"
     mkdir -p "$_cfg_dir" "${ENTWARE_ROOT}/etc/tachyon-core" "${_cfg_dir}/rulesets"
 
-    if [ -s "$_cfg_file" ]; then
-        ok "Existing configuration preserved: ${_cfg_file}"
+    if [ -s "$_cfg_yaml" ]; then
+        ok "Existing YAML configuration preserved: ${_cfg_yaml}"
+        return 0
+    fi
+
+    if [ -s "$_cfg_json" ]; then
+        if [ -x "${ENTWARE_ROOT}/bin/tachyon" ]; then
+            TACHYON_ROOT="$ENTWARE_ROOT" TACHYON_DATA_DIR="$_cfg_dir" "${ENTWARE_ROOT}/bin/tachyon" config_plan >/dev/null 2>&1 || true
+        fi
+        if [ -s "$_cfg_yaml" ]; then
+            chmod 600 "$_cfg_yaml" 2>/dev/null || true
+            ok "Migrated Entware configuration to ${_cfg_yaml} (backup in backup-pre-yaml/tachyon.json)"
+            return 0
+        fi
+        ok "Existing JSON configuration preserved: ${_cfg_json}"
         return 0
     fi
 
@@ -2133,19 +2373,21 @@ entware_ensure_initial_config() {
         _init_proxy_mode="tproxy"
     fi
 
-    # Prefer letting the tachyon binary generate its complete factory-default store first.
+    # Prefer letting the tachyon binary generate its unified factory-default tachyon.yaml first.
     if [ -x "${ENTWARE_ROOT}/bin/tachyon" ]; then
         TACHYON_ROOT="$ENTWARE_ROOT" TACHYON_DATA_DIR="$_cfg_dir" "${ENTWARE_ROOT}/bin/tachyon" config_plan >/dev/null 2>&1 || true
     fi
 
-    if [ -s "$_cfg_file" ]; then
+    if [ -s "$_cfg_yaml" ]; then
         if [ "$_init_proxy_mode" != "tproxy" ]; then
-            sed -i "s/\"proxy_mode\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"proxy_mode\": \"${_init_proxy_mode}\"/" "$_cfg_file" 2>/dev/null || true
+            sed -i "s/^[[:space:]]*proxy_mode:[[:space:]]*.*/    proxy_mode: ${_init_proxy_mode}/" "$_cfg_yaml" 2>/dev/null || true
         fi
-        sed -i 's/"entware_dns_mode"[[:space:]]*:[[:space:]]*"[^"]*"/"entware_dns_mode": "redirect"/' "$_cfg_file" 2>/dev/null || true
-        sed -i 's/"entware_dns_port"[[:space:]]*:[[:space:]]*[0-9][0-9]*/"entware_dns_port": 1053/' "$_cfg_file" 2>/dev/null || true
-        chmod 600 "$_cfg_file" 2>/dev/null || true
-        ok "Initialized ${_cfg_file} (proxy_mode=${_init_proxy_mode}, entware_dns_mode=redirect, entware_dns_port=1053)"
+        sed -i 's/^[[:space:]]*panel_auth_mode:[[:space:]]*.*/    panel_auth_mode: custom/' "$_cfg_yaml" 2>/dev/null || true
+        sed -i 's/^[[:space:]]*entware_dns_mode:[[:space:]]*.*/    entware_dns_mode: redirect/' "$_cfg_yaml" 2>/dev/null || true
+        sed -i 's/^[[:space:]]*entware_dns_port:[[:space:]]*.*/    entware_dns_port: 1053/' "$_cfg_yaml" 2>/dev/null || true
+        chmod 600 "$_cfg_yaml" 2>/dev/null || true
+        ENTWARE_CONFIG_CREATED=1
+        ok "Initialized ${_cfg_yaml} (proxy_mode=${_init_proxy_mode}, entware_dns_mode=redirect, entware_dns_port=1053)"
         return 0
     fi
 
@@ -2156,7 +2398,8 @@ entware_ensure_initial_config() {
     _sec="$(_entware_rand_hex 32)"
     _clash_sec="$(_entware_rand_hex 12)"
 
-    cat >"$_cfg_file" <<EOF
+    # `tachyon` seeds random salt and hash for default password `admin` on first start when hash/salt are empty.
+    cat >"$_cfg_json" <<EOF
 {
   "settings": {
     "config_version": "2.0.0",
@@ -2185,8 +2428,9 @@ entware_ensure_initial_config() {
   }
 }
 EOF
-    chmod 600 "$_cfg_file" 2>/dev/null || true
-    ok "Created initial Entware config: ${_cfg_file} (proxy_mode=${_init_proxy_mode}, entware_dns_mode=redirect, entware_dns_port=1053)"
+    chmod 600 "$_cfg_json" 2>/dev/null || true
+    ENTWARE_CONFIG_CREATED=1
+    ok "Created initial Entware config (auto-migrates to tachyon.yaml on first start): ${_cfg_json} (proxy_mode=${_init_proxy_mode}, entware_dns_mode=redirect, entware_dns_port=1053)"
 }
 
 entware_detect_lan_ip() {
@@ -2247,7 +2491,7 @@ run_entware_install() {
     msg "Package asset       : ${BUNDLE}"
 
     if [ "$DRY_RUN" -eq 1 ]; then
-        entware_install_deps
+        entware_install_deps || exit 1
         msg "[dry-run] would download ${BUNDLE_URL} and verify SHA256SUMS"
         if [ "$SKIP_CORE" -eq 0 ]; then
             msg "[dry-run] would download tachyon-core (${ARCH}) from ${CORE_REPO} into ${ENTWARE_ROOT}/bin/tachyon-core"
@@ -2267,7 +2511,7 @@ run_entware_install() {
         esac
     fi
 
-    entware_install_deps
+    entware_install_deps || exit 1
 
     download_tachyon_package "$BUNDLE" "$BUNDLE_URL" "$SUMS_URL" "$TAG" "tar.gz" || { err "Failed to download ${BUNDLE} (see ${LOG_FILE})"; exit 1; }
     entware_prepare_tachyon_core "$ARCH" || exit 1
@@ -2304,6 +2548,9 @@ run_entware_install() {
     ok "Installed $("${ENTWARE_ROOT}/bin/tachyon" --version 2>/dev/null || echo "tachyon $VER")"
     _lan_ip="$(entware_detect_lan_ip)"
     ok "Tachyon panel: http://${_lan_ip}:1680/"
+    if [ "${ENTWARE_CONFIG_CREATED:-0}" -eq 1 ]; then
+        ok "Default panel login: admin / admin (change it in Settings -> Panel Login & Password)"
+    fi
     return 0
 }
 
@@ -2395,7 +2642,7 @@ main() {
 
     case "$FMT" in
         apk)
-            if install_local_apk_package "$TMP_DIR/$BUNDLE"; then
+            if install_local_apk_package "$TMP_DIR/$BUNDLE" "$VER"; then
                 ok "Installed package ${BUNDLE} via apk"
             else
                 err "Failed to install ${BUNDLE} via apk (see ${LOG_FILE})"

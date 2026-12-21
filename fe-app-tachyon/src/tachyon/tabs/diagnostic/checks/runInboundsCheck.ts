@@ -2,6 +2,7 @@ import { DIAGNOSTICS_CHECKS_MAP } from './constants';
 import { TachyonShellMethods } from '../../../methods';
 import { updateCheckStore } from './updateCheckStore';
 import { getMeta } from '../helpers/getMeta';
+import { tr } from '../../../helpers/i18n';
 import { IDiagnosticsChecksItem } from '../../../services';
 import { Tachyon } from '../../../types';
 import { formatHostForUri } from '../../../../validators/hostPort';
@@ -34,11 +35,42 @@ function getPortConflictItem(
   };
 }
 
+function isRouterLocalPublicHost(
+  item: Tachyon.InboundCheckItem,
+  wanIp: string,
+  lanIp?: string,
+) {
+  if (item.public_host_local === 1) {
+    return true;
+  }
+  if (item.public_host_local === 0) {
+    return false;
+  }
+  const host = String(item.public_host || '').trim();
+  if (!host) {
+    return false;
+  }
+  return Boolean((wanIp && host === wanIp) || (lanIp && host === lanIp));
+}
+
 function getPublicHostItem(
   item: Tachyon.InboundCheckItem,
   wanIp: string,
+  lanIp?: string,
 ): IDiagnosticsChecksItem {
   const key = `${serverPrefix(item)} ${_('Public host')}`;
+  const effectivePort = Number(
+    item.effective_public_port || item.public_port || item.listen_port || 0,
+  );
+  const hostDisplay =
+    item.public_host &&
+    (item.behind_reverse_proxy === 1 ||
+      (item.public_port &&
+        item.public_port > 0 &&
+        item.public_port !== item.listen_port)) &&
+    effectivePort > 0
+      ? `${item.public_host}:${effectivePort}`
+      : item.public_host;
 
   if (!item.public_host) {
     return {
@@ -52,15 +84,23 @@ function getPublicHostItem(
     return {
       state: 'warning',
       key,
-      value: `${item.public_host} (${_('Does not resolve')})`,
+      value: `${hostDisplay} (${_('Does not resolve')})`,
     };
   }
 
   if (item.public_host_public === 0) {
+    if (isRouterLocalPublicHost(item, wanIp, lanIp)) {
+      return {
+        state: 'info',
+        key,
+        value: `${hostDisplay} (${tr('локальный / за NAT', 'local / behind NAT')})`,
+      };
+    }
+
     return {
       state: 'warning',
       key,
-      value: `${item.public_host} (${_('Not public')})`,
+      value: `${hostDisplay} (${_('Not public')})`,
     };
   }
 
@@ -68,20 +108,21 @@ function getPublicHostItem(
     return {
       state: 'warning',
       key,
-      value: `${item.public_host_ips || item.public_host} / ${_('WAN')}: ${wanIp || _('Not detected')}`,
+      value: `${item.public_host_ips || hostDisplay} / ${_('WAN')}: ${wanIp || _('Not detected')}`,
     };
   }
 
   return {
     state: 'success',
     key,
-    value: item.public_host,
+    value: hostDisplay,
   };
 }
 
 function getServerItems(
   item: Tachyon.InboundCheckItem,
   wanIp: string,
+  lanIp?: string,
 ): IDiagnosticsChecksItem[] {
   const prefix = serverPrefix(item);
   const items: IDiagnosticsChecksItem[] = [
@@ -119,6 +160,9 @@ function getServerItems(
     return items;
   }
 
+  const proxyPort = Number(item.effective_public_port || item.public_port || 0);
+  const isReverseProxy = item.firewall_skip_reason === 'reverse_proxy';
+
   items.push(
     {
       state:
@@ -137,8 +181,16 @@ function getServerItems(
               ? 'warning'
               : 'error',
       key: `${prefix} ${_('Firewall WAN port')}`,
-      value:
-        item.firewall_open === 1
+      value: isReverseProxy
+        ? item.firewall_open === 1
+          ? item.firewall_dnat ||
+            (proxyPort > 0
+              ? `${_('Reverse proxy mode')}: ${item.required_proto}/${proxyPort}`
+              : _('Reverse proxy mode'))
+          : proxyPort > 0
+            ? `${_('Reverse proxy mode')} (${_('external port')}: ${proxyPort}, ${_('internal port closed on WAN')})`
+            : `${_('Reverse proxy mode')} (${_('internal port closed on WAN')})`
+        : item.firewall_open === 1
           ? item.firewall_dnat ||
             `${item.required_proto}/${Number(item.listen_port || 0)}`
           : item.firewall_required === 0
@@ -154,7 +206,7 @@ function getServerItems(
       key: `${prefix} ${_('Routing rules')}`,
       value: item.routing_mode,
     },
-    getPublicHostItem(item, wanIp),
+    getPublicHostItem(item, wanIp, lanIp),
   );
 
   return items;
@@ -229,6 +281,36 @@ export async function runInboundsCheck() {
       ? _('Tailscale does not require public WAN')
       : _('Public IP not required for this configuration');
     wanValue = wanDisplay ? `${wanDisplay} (${note})` : note;
+  } else {
+    const publicBoundItems = data.items.filter(
+      (item) =>
+        item.protocol !== 'tailscale' && item.protocol !== 'json_inbound',
+    );
+    const allHaveAcceptableHost =
+      publicBoundItems.length > 0 &&
+      publicBoundItems.every(
+        (item) =>
+          Boolean(item.public_host) &&
+          item.public_host_resolved !== 0 &&
+          ((item.public_host_public === 1 &&
+            item.public_host_matches_wan !== 0) ||
+            (item.public_host_public === 0 &&
+              isRouterLocalPublicHost(item, data.wan_ip, data.lan_ip))),
+      );
+
+    if (allHaveAcceptableHost) {
+      wanState = 'info';
+      const extIp =
+        data.external_ip && data.external_ip !== data.wan_ip
+          ? data.external_ip
+          : '';
+      const natNote = tr('за NAT провайдера', 'behind ISP NAT');
+      wanValue = extIp
+        ? `${wanDisplay || data.wan_ip} -> ${extIp} (${natNote})`
+        : wanDisplay
+          ? `${wanDisplay} (${natNote})`
+          : natNote;
+    }
   }
 
   const items: IDiagnosticsChecksItem[] = [
@@ -240,7 +322,7 @@ export async function runInboundsCheck() {
   ];
 
   data.items.forEach((item) => {
-    items.push(...getServerItems(item, data.wan_ip));
+    items.push(...getServerItems(item, data.wan_ip, data.lan_ip));
   });
 
   const allGood = items.every(

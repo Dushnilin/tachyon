@@ -64,6 +64,8 @@ pub struct TachyonProfileV1 {
     #[serde(default = "default_scope")]
     pub scope: String,
     #[serde(default)]
+    pub template: bool,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub stamp: String,
@@ -76,7 +78,7 @@ pub struct TachyonProfileV1 {
     #[serde(default)]
     pub components: Vec<SnapshotComponent>,
     #[serde(default)]
-    pub store_data: RouterStoreData,
+    pub store_data: Box<RouterStoreData>,
     #[serde(default)]
     pub config_sections: Map<String, Value>,
     #[serde(default)]
@@ -432,6 +434,393 @@ fn collect_active_components(state: &AppState, store: &RouterStoreData) -> Vec<S
     comps
 }
 
+fn is_template_kept_source_type(source_type: &str) -> bool {
+    matches!(
+        source_type,
+        "desync" | "zapret2" | "zapret" | "byedpi" | "interface"
+    )
+}
+
+fn is_template_secret_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    matches!(
+        k.as_str(),
+        "sub_sources"
+            | "subscription_urls"
+            | "subscription_nodes"
+            | "proxy_strings"
+            | "proxy_string"
+            | "selected_node"
+            | "selected_node_tag"
+            | "active_selected_tag"
+            | "outbound_tag"
+            | "wg_config"
+            | "awg_config"
+            | "masque_config"
+            | "masque_configs"
+            | "amnezia_configs"
+            | "amnezia_conf_text"
+            | "amnezia_premium_key"
+            | "amnezia_premium_public_key"
+            | "amnezia_wg_privkey"
+            | "amnezia_xray_uuid"
+            | "amnezia_device_uuid"
+            | "proxy_links"
+            | "outbound_jsons"
+            | "custom_json"
+            | "certs"
+            | "bot_token"
+            | "tg_bot_token"
+            | "admin_ids"
+            | "session_secret"
+            | "clash_api_secret"
+            | "agent_api_token"
+            | "yacd_secret_key"
+            | "github_token"
+            | "server_subscription_token"
+            | "ai_doctor_api_key"
+            | "mixed_proxy_username"
+            | "mixed_proxy_password"
+            | "tailscale_auth_key"
+            | "fptn_access_token"
+            | "warp_access_token"
+            | "warp_private_key"
+            | "warp_peer_public_key"
+            | "warp_device_id"
+            | "wg_private_key"
+            | "wg_peer_public_key"
+            | "wg_preshared_key"
+            | "awg_header_protection_key"
+            | "masque_private_key"
+            | "masque_public_key"
+            | "masque_uri"
+            | "reality_private_key"
+            | "reality_public_key"
+            | "reality_short_id"
+            | "server_uuid"
+            | "client_uuid"
+            | "tewfai_uuid"
+            | "tewfai_password"
+            | "hysteria2_obfs_password"
+            | "mtproto_secret"
+            | "openconnect_cookie"
+            | "openvpn_ca"
+            | "openvpn_cert"
+            | "openvpn_key"
+            | "openvpn_tls_auth"
+            | "openvpn_tls_crypt"
+            | "openvpn_config"
+            | "tls_certificate_path"
+            | "tls_key_path"
+            | "csqtt_password"
+            | "csqtt_hashes"
+            | "csqtt_turn_username"
+            | "csqtt_turn_password"
+            | "csqtt_vk_cookie"
+            | "csqtt_device_id"
+            | "csqtt_uri"
+            | "csqtt_wg_private_key"
+            | "csqtt_wg_peer_public_key"
+            | "olcrtc_room_id"
+            | "olcrtc_crypto_key"
+            | "olcrtc_subscription_links"
+            | "warp_flow_uri"
+            | "warp_flow_subscription_links"
+            | "warp_flow_device_id"
+            | "password"
+            | "server_password"
+            | "private_key"
+            | "preshared_key"
+            | "psk"
+            | "uuid"
+            | "token"
+            | "access_token"
+            | "auth_key"
+            | "api_key"
+            | "api_token"
+            | "secret"
+    )
+}
+
+fn sanitize_json_secrets_in_place(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for k in keys {
+                if is_template_secret_key(&k) {
+                    map.remove(&k);
+                } else if let Some(child) = map.get_mut(&k) {
+                    sanitize_json_secrets_in_place(child);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                sanitize_json_secrets_in_place(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sanitize_store_as_template(store: &mut RouterStoreData) {
+    store
+        .outbound_sources
+        .retain(|s| is_template_kept_source_type(&s.source_type));
+    for src in &mut store.outbound_sources {
+        src.subscription_urls.clear();
+        src.merged_subscription_ids.clear();
+        src.proxy_links.clear();
+        src.outbound_jsons.clear();
+        src.custom_json.clear();
+        src.password.clear();
+        src.psk.clear();
+        src.uuid.clear();
+        src.username.clear();
+        src.tailscale_auth_key.clear();
+    }
+
+    let kept_source_ids: std::collections::HashSet<String> = store
+        .outbound_sources
+        .iter()
+        .map(|s| s.id.clone())
+        .collect();
+
+    for sec in &mut store.sections {
+        sec.active_selected_tag.clear();
+        if sec.connection_type == "proxy" || sec.connection_type.is_empty() {
+            sec.outbound_source_refs.clear();
+            sec.outbound_group_ref.clear();
+            sec.outbound_group_refs.clear();
+        } else {
+            sec.outbound_source_refs
+                .retain(|id| kept_source_ids.contains(id));
+        }
+        sec.mixed_proxy_username.clear();
+        sec.mixed_proxy_password.clear();
+        sec.tailscale_auth_key.clear();
+        sec.warp_flow_uri.clear();
+        sec.warp_flow_subscription_links.clear();
+        sec.warp_flow_device_id.clear();
+        sec.olcrtc_room_id.clear();
+        sec.olcrtc_crypto_key.clear();
+        sec.olcrtc_subscription_links.clear();
+        sec.fptn_access_token.clear();
+        sec.csqtt_password.clear();
+        sec.csqtt_hashes.clear();
+        sec.csqtt_turn_username.clear();
+        sec.csqtt_turn_password.clear();
+        sec.csqtt_vk_cookie.clear();
+        sec.csqtt_device_id.clear();
+        sec.csqtt_uri.clear();
+        sec.csqtt_wg_private_key.clear();
+        sec.csqtt_wg_peer_public_key.clear();
+    }
+
+    store.settings.session_secret.clear();
+    store.settings.clash_api_secret.clear();
+    store.settings.agent_api_token.clear();
+    store.settings.yacd_secret_key.clear();
+    store.settings.github_token.clear();
+    store.settings.server_subscription_token.clear();
+    store.settings.ai_doctor_api_key.clear();
+
+    #[cfg(feature = "server-inbounds")]
+    for srv in &mut store.servers {
+        srv.server_uuid.clear();
+        srv.server_username.clear();
+        srv.password.clear();
+        srv.tls_certificate_path.clear();
+        srv.tls_key_path.clear();
+        srv.reality_private_key.clear();
+        srv.reality_public_key.clear();
+        srv.reality_short_id.clear();
+        srv.tewfai_uuid.clear();
+        srv.tewfai_password.clear();
+        srv.hysteria2_obfs_password.clear();
+        srv.openconnect_cookie.clear();
+        srv.mtproto_secret.clear();
+        srv.mtproto_adtag.clear();
+    }
+    #[cfg(not(feature = "server-inbounds"))]
+    for srv in &mut store.servers {
+        sanitize_json_secrets_in_place(srv);
+    }
+
+    #[cfg(feature = "tg-bot")]
+    {
+        store.telegram.bot_token.clear();
+        store.telegram.admin_ids.clear();
+    }
+    #[cfg(not(feature = "tg-bot"))]
+    {
+        sanitize_json_secrets_in_place(&mut store.telegram);
+    }
+}
+
+fn sanitize_sections_as_template(
+    sections: &mut Map<String, Value>,
+    kept_source_ids: &std::collections::HashSet<String>,
+) {
+    let remove_keys: Vec<String> = sections
+        .iter()
+        .filter_map(|(k, v)| {
+            let obj = v.as_object()?;
+            let stype = obj.get(".type").and_then(Value::as_str).unwrap_or("");
+            if matches!(stype, "sub_source" | "subscription") {
+                return Some(k.clone());
+            }
+            if stype == "outbound_source" {
+                let src_type = obj.get("source_type").and_then(Value::as_str).unwrap_or("");
+                if !is_template_kept_source_type(src_type) {
+                    return Some(k.clone());
+                }
+            }
+            None
+        })
+        .collect();
+    for k in remove_keys {
+        sections.remove(&k);
+    }
+    for v in sections.values_mut() {
+        if let Some(obj) = v.as_object_mut() {
+            let stype = obj
+                .get(".type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if stype == "section" {
+                let ctype = obj
+                    .get("connection_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("proxy");
+                if ctype == "proxy" || ctype.is_empty() {
+                    obj.remove("outbound_source_refs");
+                    obj.remove("source_refs");
+                    obj.remove("outbound_group_ref");
+                    obj.remove("outbound_group_refs");
+                } else {
+                    for field in ["outbound_source_refs", "source_refs"] {
+                        if let Some(Value::Array(arr)) = obj.get_mut(field) {
+                            arr.retain(|item| {
+                                item.as_str().is_some_and(|id| kept_source_ids.contains(id))
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        sanitize_json_secrets_in_place(v);
+    }
+}
+
+pub fn sanitize_profile_as_template(prof: &mut TachyonProfileV1) {
+    prof.template = true;
+    prof.scope = "template".to_string();
+    prof.certs.clear();
+    sanitize_store_as_template(&mut prof.store_data);
+    let kept_source_ids: std::collections::HashSet<String> = prof
+        .store_data
+        .outbound_sources
+        .iter()
+        .map(|s| s.id.clone())
+        .collect();
+    sanitize_sections_as_template(&mut prof.config_sections, &kept_source_ids);
+    let (counts, section_names) =
+        compute_counts(&prof.store_data, &prof.config_sections, prof.certs.len());
+    prof.counts = counts;
+    prof.section_names = section_names;
+}
+
+pub fn collect_sections_needing_proxy(
+    store: &RouterStoreData,
+    sections: &Map<String, Value>,
+) -> Vec<String> {
+    let valid_source_ids: std::collections::HashSet<&str> = store
+        .outbound_sources
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    let mut needing = Vec::new();
+    if !store.sections.is_empty() {
+        for sec in &store.sections {
+            if sec.connection_type != "proxy" {
+                continue;
+            }
+            let has_selected = !sec.active_selected_tag.trim().is_empty();
+            let has_source = sec
+                .outbound_source_refs
+                .iter()
+                .any(|id| valid_source_ids.contains(id.as_str()));
+            let has_group =
+                !sec.outbound_group_ref.trim().is_empty() || !sec.outbound_group_refs.is_empty();
+            let has_balancer = !sec.balancer_refs.is_empty();
+            if !(has_selected || has_source || has_group || has_balancer) {
+                let name = if !sec.label.trim().is_empty() {
+                    sec.label.clone()
+                } else {
+                    sec.id.clone()
+                };
+                needing.push(name);
+            }
+        }
+        return needing;
+    }
+
+    for (key, val) in sections {
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        if obj.get(".type").and_then(Value::as_str) != Some("section") {
+            continue;
+        }
+        if obj.get("connection_type").and_then(Value::as_str) != Some("proxy") {
+            continue;
+        }
+        let has_selected = [
+            "selected_node",
+            "selected_node_tag",
+            "active_selected_tag",
+            "outbound_tag",
+        ]
+        .iter()
+        .any(|k| {
+            obj.get(*k)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        });
+        let has_source = ["outbound_source_refs", "source_refs"].iter().any(|k| {
+            obj.get(*k).and_then(Value::as_array).is_some_and(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .any(|id| valid_source_ids.contains(id))
+            })
+        });
+        let has_group = obj
+            .get("outbound_group_ref")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+            || obj
+                .get("outbound_group_refs")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+        let has_balancer = obj
+            .get("balancer_refs")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        if !(has_selected || has_source || has_group || has_balancer) {
+            let label = obj
+                .get("label")
+                .or_else(|| obj.get("name"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(key);
+            needing.push(label.to_string());
+        }
+    }
+    needing
+}
+
 pub async fn build_active_profile(
     state: &AppState,
     config_sections: &Map<String, Value>,
@@ -442,21 +831,25 @@ pub async fn build_active_profile(
     let stamp = unix_secs_to_stamp(now);
     let full_store = state.data.read().await.clone();
     let components = collect_active_components(state, &full_store);
+    let is_template = scope == "template";
     let (store_data, sec_map, certs) = if scope == "routes" {
         (
             filter_routes_only_store(&full_store),
             filter_routes_only_sections(config_sections),
             BTreeMap::new(),
         )
+    } else if is_template {
+        (full_store, config_sections.clone(), BTreeMap::new())
     } else {
         (full_store, config_sections.clone(), collect_certs(state))
     };
     let (counts, section_names) = compute_counts(&store_data, &sec_map, certs.len());
-    TachyonProfileV1 {
+    let mut prof = TachyonProfileV1 {
         format: PROFILE_FORMAT.to_string(),
         engine: PROFILE_ENGINE.to_string(),
         version: crate::store::TACHYON_VERSION.to_string(),
         scope: scope.to_string(),
+        template: is_template,
         name: if name.trim().is_empty() {
             crypto_gen::generate_hex(4)
         } else {
@@ -467,10 +860,14 @@ pub async fn build_active_profile(
         counts,
         section_names,
         components,
-        store_data,
+        store_data: Box::new(store_data),
         config_sections: sec_map,
         certs,
+    };
+    if is_template {
+        sanitize_profile_as_template(&mut prof);
     }
+    prof
 }
 
 fn resolve_snapshot_path(dir: &Path, file_arg: &str) -> Option<PathBuf> {
@@ -508,6 +905,11 @@ fn parse_profile_value(
     if obj.get("format").and_then(Value::as_str) == Some(PROFILE_FORMAT) {
         if obj.contains_key("store_data") || obj.contains_key("config_sections") {
             let mut prof: TachyonProfileV1 = serde_json::from_value(unwrapped)?;
+            if prof.scope == "template" {
+                prof.template = true;
+            } else if prof.template {
+                prof.scope = "template".to_string();
+            }
             if prof.created_at <= 0 {
                 prof.created_at = fallback_ts;
             }
@@ -555,13 +957,14 @@ fn parse_profile_value(
                 engine: PROFILE_ENGINE.to_string(),
                 version: crate::store::TACHYON_VERSION.to_string(),
                 scope: "full".to_string(),
+                template: false,
                 name,
                 stamp,
                 created_at,
                 counts,
                 section_names,
                 components: Vec::new(),
-                store_data,
+                store_data: Box::new(store_data),
                 config_sections: sections,
                 certs: BTreeMap::new(),
             });
@@ -586,13 +989,14 @@ fn parse_profile_value(
             engine: PROFILE_ENGINE.to_string(),
             version: crate::store::TACHYON_VERSION.to_string(),
             scope: "full".to_string(),
+            template: false,
             name: fallback_name.to_string(),
             stamp: unix_secs_to_stamp(fallback_ts),
             created_at: fallback_ts,
             counts,
             section_names,
             components: Vec::new(),
-            store_data,
+            store_data: Box::new(store_data),
             config_sections: sections_map,
             certs: BTreeMap::new(),
         });
@@ -607,13 +1011,14 @@ fn parse_profile_value(
             engine: PROFILE_ENGINE.to_string(),
             version: crate::store::TACHYON_VERSION.to_string(),
             scope: "full".to_string(),
+            template: false,
             name: fallback_name.to_string(),
             stamp: unix_secs_to_stamp(fallback_ts),
             created_at: fallback_ts,
             counts,
             section_names,
             components: Vec::new(),
-            store_data,
+            store_data: Box::new(store_data),
             config_sections: Map::new(),
             certs: BTreeMap::new(),
         });
@@ -1060,14 +1465,30 @@ pub async fn snapshot_restore(
         prof.store_data
             .import_from_json_sections(&prof.config_sections);
     }
-    restore_certs(state, &prof.certs);
-    transaction::commit_transaction_with_source(state, prof.store_data.clone(), "snapshot").await?;
+    let preserve_subs = prof.template || prof.scope == "template";
+    let (next_store, next_sections) = if preserve_subs {
+        let current_store = state.data.read().await.clone();
+        let (store, secs, _) = apply_profile_to_state_data_with_options(
+            &current_store,
+            &Map::new(),
+            &prof,
+            "replace",
+            true,
+        );
+        (store, secs)
+    } else {
+        ((*prof.store_data).clone(), prof.config_sections.clone())
+    };
+    if !prof.certs.is_empty() {
+        restore_certs(state, &prof.certs);
+    }
+    transaction::commit_transaction_with_source(state, next_store, "snapshot").await?;
     let committed = state.data.read().await.clone();
-    let existing_val = Value::Object(prof.config_sections.clone());
+    let existing_val = Value::Object(next_sections.clone());
     let sections = match crate::store::sync_store_to_json_sections(&committed, Some(&existing_val))
     {
         Value::Object(map) => map,
-        _ => prof.config_sections.clone(),
+        _ => next_sections,
     };
     Ok((prof, sections))
 }
@@ -1112,7 +1533,9 @@ fn cache_export_json(ascii_json: &str) {
 }
 
 pub fn encode_transfer_code(prof: &TachyonProfileV1) -> anyhow::Result<String> {
-    let scope = if prof.scope == "full" {
+    let scope = if prof.template || prof.scope == "template" {
+        "template"
+    } else if prof.scope == "full" {
         "full"
     } else {
         "routes"
@@ -1147,7 +1570,7 @@ pub fn decode_transfer_payload(raw_input: &str) -> anyhow::Result<TachyonProfile
         let mut parts = rest.splitn(3, '/');
         let scope = parts
             .next()
-            .filter(|s| *s == "routes" || *s == "full")
+            .filter(|s| *s == "routes" || *s == "full" || *s == "template")
             .ok_or_else(|| anyhow::anyhow!("Некорректный тип кода переноса"))?;
         let expected_hash = parts
             .next()
@@ -1173,6 +1596,9 @@ pub fn decode_transfer_payload(raw_input: &str) -> anyhow::Result<TachyonProfile
         let val: Value = serde_json::from_slice(&bytes)?;
         let mut prof = parse_profile_value(val, "transfer", unix_now_secs())?;
         prof.scope = scope.to_string();
+        if scope == "template" {
+            prof.template = true;
+        }
         return Ok(prof);
     }
 
@@ -1214,7 +1640,24 @@ pub fn decode_transfer_payload(raw_input: &str) -> anyhow::Result<TachyonProfile
     anyhow::bail!("Неверный формат кода переноса (ожидается tachyon://rs2/...)")
 }
 
+#[inline(never)]
+fn snapshot_export_boxed_inner<'a>(
+    state: &'a AppState,
+    current_sections: &'a Map<String, Value>,
+    arg: Option<&'a str>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+    Box::pin(snapshot_export_inner(state, current_sections, arg))
+}
+
 pub async fn snapshot_export(
+    state: &AppState,
+    current_sections: &Map<String, Value>,
+    arg: Option<&str>,
+) -> Value {
+    snapshot_export_boxed_inner(state, current_sections, arg).await
+}
+
+async fn snapshot_export_inner(
     state: &AppState,
     current_sections: &Map<String, Value>,
     arg: Option<&str>,
@@ -1283,14 +1726,49 @@ pub async fn snapshot_export(
         });
     }
 
+    let effective_arg = if raw_arg.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(raw_arg) {
+            let is_tmpl = v.get("template").and_then(Value::as_bool).unwrap_or(false)
+                || v.get("scope").and_then(Value::as_str) == Some("template");
+            if let Some(t) = v
+                .get("target")
+                .or_else(|| v.get("mode"))
+                .or_else(|| v.get("file"))
+                .and_then(Value::as_str)
+            {
+                if is_tmpl && t == "code" {
+                    "code:template".to_string()
+                } else if is_tmpl && !t.starts_with("code:") && t != "template" {
+                    format!("template:{t}")
+                } else {
+                    t.to_string()
+                }
+            } else if is_tmpl {
+                "template".to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            raw_arg.to_string()
+        }
+    } else {
+        raw_arg.to_string()
+    };
+    let raw_arg = effective_arg.trim();
+
     if let Some(scope) = raw_arg.strip_prefix("code:") {
-        let clean_scope = if scope == "full" { "full" } else { "routes" };
+        let clean_scope = match scope.trim() {
+            "full" => "full",
+            "template" => "template",
+            _ => "routes",
+        };
         let prof = build_active_profile(state, current_sections, "transfer", clean_scope).await;
         match encode_transfer_code(&prof) {
             Ok(code) => {
                 let fallback_doc = json!({
                     "format": PROFILE_FORMAT,
                     "scope": clean_scope,
+                    "template": prof.template,
                     "code": code,
                     "transfer_code": code,
                     "counts": prof.counts,
@@ -1302,6 +1780,7 @@ pub async fn snapshot_export(
                         "success": true,
                         "chunked_export": true,
                         "scope": clean_scope,
+                        "template": prof.template,
                         "counts": prof.counts,
                         "section_names": prof.section_names
                     });
@@ -1309,6 +1788,7 @@ pub async fn snapshot_export(
                 return json!({
                     "success": true,
                     "scope": clean_scope,
+                    "template": prof.template,
                     "code": code,
                     "counts": prof.counts,
                     "section_names": prof.section_names
@@ -1323,23 +1803,47 @@ pub async fn snapshot_export(
         }
     }
 
-    let prof = if raw_arg.is_empty() || raw_arg == "current" {
-        build_active_profile(state, current_sections, "export", "full").await
-    } else {
-        let dir = snapshots_dir(state);
-        match resolve_snapshot_path(&dir, raw_arg)
-            .ok_or_else(|| anyhow::anyhow!("Снапшот не найден"))
-            .and_then(|p| load_snapshot_profile_from_disk(&p))
-        {
-            Ok(p) => p,
-            Err(e) => {
-                return json!({
-                    "success": false,
-                    "message": format!("{e}")
-                });
+    let prof =
+        if raw_arg == "template" || raw_arg == "scope:template" || raw_arg == "current:template" {
+            build_active_profile(state, current_sections, "template", "template").await
+        } else if let Some(file_target) = raw_arg.strip_prefix("template:") {
+            if file_target.trim().is_empty() || file_target.trim() == "current" {
+                build_active_profile(state, current_sections, "template", "template").await
+            } else {
+                let dir = snapshots_dir(state);
+                match resolve_snapshot_path(&dir, file_target.trim())
+                    .ok_or_else(|| anyhow::anyhow!("Снапшот не найден"))
+                    .and_then(|p| load_snapshot_profile_from_disk(&p))
+                {
+                    Ok(mut p) => {
+                        sanitize_profile_as_template(&mut p);
+                        p
+                    }
+                    Err(e) => {
+                        return json!({
+                            "success": false,
+                            "message": format!("{e}")
+                        });
+                    }
+                }
             }
-        }
-    };
+        } else if raw_arg.is_empty() || raw_arg == "current" {
+            build_active_profile(state, current_sections, "export", "full").await
+        } else {
+            let dir = snapshots_dir(state);
+            match resolve_snapshot_path(&dir, raw_arg)
+                .ok_or_else(|| anyhow::anyhow!("Снапшот не найден"))
+                .and_then(|p| load_snapshot_profile_from_disk(&p))
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    return json!({
+                        "success": false,
+                        "message": format!("{e}")
+                    });
+                }
+            }
+        };
 
     let prof_val = serde_json::to_value(&prof).unwrap_or_else(|_| json!({}));
     let ascii_json = to_ascii_safe_json(&prof_val);
@@ -1444,6 +1948,17 @@ fn read_import_tar_gz_json(path: &Path) -> anyhow::Result<String> {
 fn read_import_target_text(target: &str) -> anyhow::Result<String> {
     let trimmed = target.trim();
     if trimmed.is_empty() || trimmed == "/tmp/tachyon-snapshot-import.json" {
+        if cfg!(target_os = "linux")
+            && let Ok(meta) = std::fs::metadata("/tmp/tachyon-snapshot-import.json")
+            && meta.len() > 0
+        {
+            if meta.len() as usize > MAX_IMPORT_BYTES {
+                anyhow::bail!("Превышен лимит импорта (4 МБ)");
+            }
+            return Ok(std::fs::read_to_string(
+                "/tmp/tachyon-snapshot-import.json",
+            )?);
+        }
         if let Ok(guard) = import_buffer().lock()
             && !guard.is_empty()
         {
@@ -1490,17 +2005,218 @@ where
     }
 }
 
-fn apply_profile_to_state_data(
+fn preserve_store_user_state(
+    next_store: &mut RouterStoreData,
+    current_store: &RouterStoreData,
+    is_template: bool,
+) {
+    let mut merged_sources = current_store.outbound_sources.clone();
+    for inc in &next_store.outbound_sources {
+        if !merged_sources.iter().any(|s| s.id == inc.id) {
+            merged_sources.push(inc.clone());
+        }
+    }
+    next_store.outbound_sources = merged_sources;
+
+    let valid_source_ids: std::collections::HashSet<&str> = next_store
+        .outbound_sources
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+
+    if is_template || next_store.servers.is_empty() {
+        next_store.servers = current_store.servers.clone();
+    }
+
+    #[cfg(feature = "tg-bot")]
+    if next_store.telegram.bot_token.trim().is_empty()
+        && !current_store.telegram.bot_token.trim().is_empty()
+    {
+        next_store.telegram = current_store.telegram.clone();
+    }
+    #[cfg(not(feature = "tg-bot"))]
+    if next_store
+        .telegram
+        .get("bot_token")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+        && !current_store
+            .telegram
+            .get("bot_token")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    {
+        next_store.telegram = current_store.telegram.clone();
+    }
+
+    for (dst, src) in [
+        (
+            &mut next_store.settings.session_secret,
+            &current_store.settings.session_secret,
+        ),
+        (
+            &mut next_store.settings.clash_api_secret,
+            &current_store.settings.clash_api_secret,
+        ),
+        (
+            &mut next_store.settings.agent_api_token,
+            &current_store.settings.agent_api_token,
+        ),
+        (
+            &mut next_store.settings.yacd_secret_key,
+            &current_store.settings.yacd_secret_key,
+        ),
+        (
+            &mut next_store.settings.github_token,
+            &current_store.settings.github_token,
+        ),
+        (
+            &mut next_store.settings.server_subscription_token,
+            &current_store.settings.server_subscription_token,
+        ),
+        (
+            &mut next_store.settings.ai_doctor_api_key,
+            &current_store.settings.ai_doctor_api_key,
+        ),
+    ] {
+        if dst.trim().is_empty() && !src.trim().is_empty() {
+            *dst = src.clone();
+        }
+    }
+
+    for sec in &mut next_store.sections {
+        if let Some(existing) = current_store.sections.iter().find(|s| s.id == sec.id) {
+            if sec.active_selected_tag.trim().is_empty()
+                && !existing.active_selected_tag.trim().is_empty()
+            {
+                sec.active_selected_tag = existing.active_selected_tag.clone();
+            }
+            if sec.outbound_source_refs.is_empty() {
+                sec.outbound_source_refs = existing
+                    .outbound_source_refs
+                    .iter()
+                    .filter(|id| valid_source_ids.contains(id.as_str()))
+                    .cloned()
+                    .collect();
+            }
+            if sec.outbound_group_ref.trim().is_empty()
+                && !existing.outbound_group_ref.trim().is_empty()
+            {
+                sec.outbound_group_ref = existing.outbound_group_ref.clone();
+            }
+            if sec.outbound_group_refs.is_empty() && !existing.outbound_group_refs.is_empty() {
+                sec.outbound_group_refs = existing.outbound_group_refs.clone();
+            }
+            if sec.balancer_refs.is_empty() && !existing.balancer_refs.is_empty() {
+                sec.balancer_refs = existing.balancer_refs.clone();
+            }
+            if sec.mixed_proxy_username.trim().is_empty() {
+                sec.mixed_proxy_username = existing.mixed_proxy_username.clone();
+            }
+            if sec.mixed_proxy_password.trim().is_empty() {
+                sec.mixed_proxy_password = existing.mixed_proxy_password.clone();
+            }
+            if sec.tailscale_auth_key.trim().is_empty() {
+                sec.tailscale_auth_key = existing.tailscale_auth_key.clone();
+            }
+        }
+    }
+}
+
+fn preserve_sections_user_state(
+    next_sections: &mut Map<String, Value>,
+    current_sections: &Map<String, Value>,
+) {
+    for (k, v) in current_sections {
+        let stype = v
+            .as_object()
+            .and_then(|o| o.get(".type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if matches!(
+            stype,
+            "sub_source" | "subscription" | "outbound_source" | "server" | "telegram"
+        ) && !next_sections.contains_key(k)
+        {
+            next_sections.insert(k.clone(), v.clone());
+        }
+    }
+
+    for (k, v) in next_sections.iter_mut() {
+        let Some(cur_obj) = current_sections.get(k).and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(next_obj) = v.as_object_mut() else {
+            continue;
+        };
+        let stype = next_obj.get(".type").and_then(Value::as_str).unwrap_or("");
+        if stype == "section" {
+            for key in [
+                "selected_node",
+                "selected_node_tag",
+                "active_selected_tag",
+                "outbound_tag",
+                "outbound_group_ref",
+            ] {
+                let missing = next_obj
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.trim().is_empty());
+                if missing
+                    && let Some(cur_val) = cur_obj
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                {
+                    next_obj.insert(key.to_string(), Value::String(cur_val.to_string()));
+                }
+            }
+            for key in [
+                "outbound_source_refs",
+                "source_refs",
+                "outbound_group_refs",
+                "balancer_refs",
+            ] {
+                let missing = next_obj
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty);
+                if missing
+                    && let Some(cur_arr) = cur_obj
+                        .get(key)
+                        .and_then(Value::as_array)
+                        .filter(|a| !a.is_empty())
+                {
+                    next_obj.insert(key.to_string(), Value::Array(cur_arr.clone()));
+                }
+            }
+        } else if k == "settings" || stype == "settings" {
+            for (ck, cv) in cur_obj {
+                if is_template_secret_key(ck) && !next_obj.contains_key(ck) {
+                    next_obj.insert(ck.clone(), cv.clone());
+                }
+            }
+        }
+    }
+}
+
+fn apply_profile_to_state_data_with_options(
     current_store: &RouterStoreData,
     current_sections: &Map<String, Value>,
     incoming: &TachyonProfileV1,
     mode: &str,
-) -> (RouterStoreData, Map<String, Value>) {
+    preserve_subscriptions: bool,
+) -> (RouterStoreData, Map<String, Value>, Vec<String>) {
     let is_merge = mode == "merge";
-    let is_full = incoming.scope == "full";
+    let is_template = incoming.template || incoming.scope == "template";
+    let is_full = incoming.scope == "full" || is_template;
 
-    if !is_merge && is_full {
-        let mut next_store = incoming.store_data.clone();
+    let (mut next_store, mut next_sections) = if !is_merge && is_full {
+        let mut next_store = (*incoming.store_data).clone();
         if next_store.sections.is_empty() && !incoming.config_sections.is_empty() {
             next_store.import_from_json_sections(&incoming.config_sections);
         }
@@ -1514,10 +2230,8 @@ fn apply_profile_to_state_data(
                 Value::Object(map) => map,
                 _ => incoming.config_sections.clone(),
             };
-        return (next_store, next_sections);
-    }
-
-    if !is_merge {
+        (next_store, next_sections)
+    } else if !is_merge {
         // Replace routes only, keep global settings / parental / telegram
         let mut next_store = current_store.clone();
         next_store.sections = incoming.store_data.sections.clone();
@@ -1549,69 +2263,77 @@ fn apply_profile_to_state_data(
         for (k, v) in &incoming.config_sections {
             next_sections.insert(k.clone(), v.clone());
         }
-        return (next_store, next_sections);
-    }
-
-    // Merge mode
-    let mut next_store = if is_full {
-        let mut base = incoming.store_data.clone();
-        base.sections = current_store.sections.clone();
-        base.outbound_sources = current_store.outbound_sources.clone();
-        base.outbound_groups = current_store.outbound_groups.clone();
-        base.balancers = current_store.balancers.clone();
-        base.conditions = current_store.conditions.clone();
-        base.servers = current_store.servers.clone();
-        base
+        (next_store, next_sections)
     } else {
-        current_store.clone()
+        // Merge mode
+        let mut next_store = if is_full {
+            let mut base = (*incoming.store_data).clone();
+            base.sections = current_store.sections.clone();
+            base.outbound_sources = current_store.outbound_sources.clone();
+            base.outbound_groups = current_store.outbound_groups.clone();
+            base.balancers = current_store.balancers.clone();
+            base.conditions = current_store.conditions.clone();
+            base.servers = current_store.servers.clone();
+            base
+        } else {
+            current_store.clone()
+        };
+
+        merge_vec_by_id(
+            &mut next_store.sections,
+            incoming.store_data.sections.clone(),
+            |s| &s.id,
+        );
+        merge_vec_by_id(
+            &mut next_store.outbound_sources,
+            incoming.store_data.outbound_sources.clone(),
+            |s| &s.id,
+        );
+        merge_vec_by_id(
+            &mut next_store.outbound_groups,
+            incoming.store_data.outbound_groups.clone(),
+            |g| &g.id,
+        );
+        merge_vec_by_id(
+            &mut next_store.balancers,
+            incoming.store_data.balancers.clone(),
+            |b| &b.id,
+        );
+        merge_vec_by_id(
+            &mut next_store.conditions,
+            incoming.store_data.conditions.clone(),
+            |c| &c.id,
+        );
+        #[cfg(feature = "server-inbounds")]
+        merge_vec_by_id(
+            &mut next_store.servers,
+            incoming.store_data.servers.clone(),
+            |s| &s.id,
+        );
+        #[cfg(not(feature = "server-inbounds"))]
+        merge_vec_by_id(
+            &mut next_store.servers,
+            incoming.store_data.servers.clone(),
+            |s| s.get("id").and_then(Value::as_str).unwrap_or(""),
+        );
+
+        let mut next_sections = current_sections.clone();
+        for (k, v) in &incoming.config_sections {
+            if !is_full && k == "settings" {
+                continue;
+            }
+            next_sections.insert(k.clone(), v.clone());
+        }
+        (next_store, next_sections)
     };
 
-    merge_vec_by_id(
-        &mut next_store.sections,
-        incoming.store_data.sections.clone(),
-        |s| &s.id,
-    );
-    merge_vec_by_id(
-        &mut next_store.outbound_sources,
-        incoming.store_data.outbound_sources.clone(),
-        |s| &s.id,
-    );
-    merge_vec_by_id(
-        &mut next_store.outbound_groups,
-        incoming.store_data.outbound_groups.clone(),
-        |g| &g.id,
-    );
-    merge_vec_by_id(
-        &mut next_store.balancers,
-        incoming.store_data.balancers.clone(),
-        |b| &b.id,
-    );
-    merge_vec_by_id(
-        &mut next_store.conditions,
-        incoming.store_data.conditions.clone(),
-        |c| &c.id,
-    );
-    #[cfg(feature = "server-inbounds")]
-    merge_vec_by_id(
-        &mut next_store.servers,
-        incoming.store_data.servers.clone(),
-        |s| &s.id,
-    );
-    #[cfg(not(feature = "server-inbounds"))]
-    merge_vec_by_id(
-        &mut next_store.servers,
-        incoming.store_data.servers.clone(),
-        |s| s.get("id").and_then(Value::as_str).unwrap_or(""),
-    );
-
-    let mut next_sections = current_sections.clone();
-    for (k, v) in &incoming.config_sections {
-        if !is_full && k == "settings" {
-            continue;
-        }
-        next_sections.insert(k.clone(), v.clone());
+    if preserve_subscriptions {
+        preserve_store_user_state(&mut next_store, current_store, is_template);
+        preserve_sections_user_state(&mut next_sections, current_sections);
     }
-    (next_store, next_sections)
+
+    let sections_needing_proxy = collect_sections_needing_proxy(&next_store, &next_sections);
+    (next_store, next_sections, sections_needing_proxy)
 }
 
 pub enum ImportOutcome {
@@ -1643,10 +2365,79 @@ where
     }
 }
 
+fn parse_preserve_prefix(input: &str) -> (Option<bool>, &str) {
+    if let Some(rest) = input.strip_prefix("preserve:") {
+        (Some(true), rest)
+    } else if let Some(rest) = input.strip_prefix("no-preserve:") {
+        (Some(false), rest)
+    } else {
+        (None, input)
+    }
+}
+
+#[inline(never)]
+fn snapshot_import_with_options_boxed_inner<'a>(
+    state: &'a std::sync::Arc<AppState>,
+    current_sections: &'a Map<String, Value>,
+    arg: Option<&'a str>,
+    preserve_subscriptions: Option<bool>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ImportOutcome> + Send + 'a>> {
+    Box::pin(snapshot_import_with_options_inner(
+        state,
+        current_sections,
+        arg,
+        preserve_subscriptions,
+    ))
+}
+
+#[allow(dead_code)]
 pub async fn snapshot_import(
     state: &std::sync::Arc<AppState>,
     current_sections: &Map<String, Value>,
     arg: Option<&str>,
+) -> ImportOutcome {
+    snapshot_import_with_options_boxed_inner(state, current_sections, arg, None).await
+}
+
+pub async fn snapshot_import_with_options(
+    state: &std::sync::Arc<AppState>,
+    current_sections: &Map<String, Value>,
+    arg: Option<&str>,
+    preserve_subscriptions: Option<bool>,
+) -> ImportOutcome {
+    snapshot_import_with_options_boxed_inner(state, current_sections, arg, preserve_subscriptions)
+        .await
+}
+
+fn append_import_chunk_to_file(path: &Path, decoded: &[u8]) -> anyhow::Result<usize> {
+    let cur_len = match std::fs::metadata(path) {
+        Ok(m) => usize::try_from(m.len()).unwrap_or(MAX_IMPORT_BYTES.saturating_add(1)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(e.into()),
+    };
+    let next_len = cur_len.saturating_add(decoded.len());
+    anyhow::ensure!(
+        next_len <= MAX_IMPORT_BYTES,
+        "Превышен максимальный размер импортируемого профиля (4 МБ)"
+    );
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    file.write_all(decoded)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(next_len)
+}
+
+async fn snapshot_import_with_options_inner(
+    state: &std::sync::Arc<AppState>,
+    current_sections: &Map<String, Value>,
+    arg: Option<&str>,
+    preserve_subscriptions: Option<bool>,
 ) -> ImportOutcome {
     let raw_arg = arg.unwrap_or("/tmp/tachyon-snapshot-import.json").trim();
 
@@ -1678,6 +2469,21 @@ pub async fn snapshot_import(
                 }));
             }
         };
+        if cfg!(target_os = "linux") {
+            return match append_import_chunk_to_file(
+                Path::new("/tmp/tachyon-snapshot-import.json"),
+                &decoded,
+            ) {
+                Ok(total_len) => ImportOutcome::ResponseOnly(json!({
+                    "success": true,
+                    "bytes": total_len
+                })),
+                Err(e) => ImportOutcome::ResponseOnly(json!({
+                    "success": false,
+                    "message": format!("{e}")
+                })),
+            };
+        }
         let mut total_len = 0usize;
         if let Ok(mut guard) = import_buffer().lock() {
             if guard.len().saturating_add(decoded.len()) > MAX_IMPORT_BYTES {
@@ -1688,13 +2494,6 @@ pub async fn snapshot_import(
             }
             guard.extend_from_slice(&decoded);
             total_len = guard.len();
-            if cfg!(target_os = "linux") {
-                let _ = crypto_gen::write_bytes_with_mode_if_changed(
-                    Path::new("/tmp/tachyon-snapshot-import.json"),
-                    &guard,
-                    0o600,
-                );
-            }
         }
         return ImportOutcome::ResponseOnly(json!({
             "success": true,
@@ -1713,6 +2512,7 @@ pub async fn snapshot_import(
             Ok(prof) => ImportOutcome::ResponseOnly(json!({
                 "success": true,
                 "scope": prof.scope,
+                "template": prof.template,
                 "engine": prof.engine,
                 "version": prof.version,
                 "counts": prof.counts,
@@ -1726,13 +2526,14 @@ pub async fn snapshot_import(
     }
 
     if let Some(rest) = raw_arg.strip_prefix("code-apply:") {
-        let (mode, target) = if let Some(t) = rest.strip_prefix("merge:") {
+        let (mode, after_mode) = if let Some(t) = rest.strip_prefix("merge:") {
             ("merge", t)
         } else if let Some(t) = rest.strip_prefix("replace:") {
             ("replace", t)
         } else {
             ("replace", rest)
         };
+        let (prefix_preserve, target) = parse_preserve_prefix(after_mode);
         let target_owned = target.to_string();
         let prof = match offload_import_blocking(move || {
             let txt = read_import_target_text(&target_owned)?;
@@ -1752,10 +2553,22 @@ pub async fn snapshot_import(
         // Save automatic pre-transfer snapshot first
         let _ = snapshot_save(state, current_sections, "pre-transfer").await;
 
+        let effective_preserve = preserve_subscriptions
+            .or(prefix_preserve)
+            .unwrap_or(prof.template || prof.scope == "template");
+
         let current_store = state.data.read().await.clone();
-        let (next_store, next_sections) =
-            apply_profile_to_state_data(&current_store, current_sections, &prof, mode);
-        restore_certs(state, &prof.certs);
+        let (next_store, next_sections, sections_needing_proxy) =
+            apply_profile_to_state_data_with_options(
+                &current_store,
+                current_sections,
+                &prof,
+                mode,
+                effective_preserve,
+            );
+        if !prof.certs.is_empty() {
+            restore_certs(state, &prof.certs);
+        }
 
         if let Ok(mut guard) = import_buffer().lock() {
             guard.clear();
@@ -1776,6 +2589,9 @@ pub async fn snapshot_import(
                 "success": true,
                 "mode": mode,
                 "scope": prof.scope,
+                "template": prof.template,
+                "preserve_subscriptions": effective_preserve,
+                "sections_needing_proxy": sections_needing_proxy,
                 "counts": prof.counts
             }),
             new_sections: next_sections,
@@ -1783,7 +2599,12 @@ pub async fn snapshot_import(
     }
 
     // Profile JSON import into the snapshots list (used by "Import Profile" button in settings.ts)
-    let raw_arg_owned = raw_arg.to_string();
+    let (prefix_preserve, clean_arg) = parse_preserve_prefix(raw_arg);
+    let raw_arg_owned = if clean_arg.is_empty() {
+        "/tmp/tachyon-snapshot-import.json".to_string()
+    } else {
+        clean_arg.to_string()
+    };
     let raw_text =
         match offload_import_blocking(move || read_import_target_text(&raw_arg_owned)).await {
             Ok(t) => t,
@@ -1809,6 +2630,10 @@ pub async fn snapshot_import(
         }
     };
 
+    let json_preserve = parsed_val
+        .get("preserve_subscriptions")
+        .and_then(Value::as_bool);
+
     let mut prof = match parse_profile_value(parsed_val, "imported", unix_now_secs()) {
         Ok(p) => p,
         Err(e) => {
@@ -1817,6 +2642,34 @@ pub async fn snapshot_import(
                 "message": format!("{e}")
             }));
         }
+    };
+
+    let effective_preserve = preserve_subscriptions
+        .or(prefix_preserve)
+        .or(json_preserve)
+        .unwrap_or(prof.template || prof.scope == "template");
+
+    let sections_needing_proxy = if effective_preserve {
+        let current_store = Box::new(state.data.read().await.clone());
+        let (merged_store, merged_sections, needing) = apply_profile_to_state_data_with_options(
+            &current_store,
+            current_sections,
+            &prof,
+            "replace",
+            true,
+        );
+        *prof.store_data = merged_store;
+        prof.config_sections = merged_sections;
+        if prof.certs.is_empty() {
+            prof.certs = collect_certs(state);
+        }
+        let (counts, section_names) =
+            compute_counts(&prof.store_data, &prof.config_sections, prof.certs.len());
+        prof.counts = counts;
+        prof.section_names = section_names;
+        needing
+    } else {
+        collect_sections_needing_proxy(&prof.store_data, &prof.config_sections)
     };
 
     let dir = snapshots_dir(state);
@@ -1874,6 +2727,9 @@ pub async fn snapshot_import(
         "name": prof.name,
         "stamp": prof.stamp,
         "size": serialized.len(),
+        "template": prof.template,
+        "preserve_subscriptions": effective_preserve,
+        "sections_needing_proxy": sections_needing_proxy,
         "counts": prof.counts
     }))
 }
@@ -1953,29 +2809,74 @@ fn stream_copy_executable(src: &Path, dst: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = dst.with_extension(format!("tmp.{}", std::process::id()));
-    {
-        let mut reader = std::fs::File::open(src)?;
-        let mut writer = std::fs::File::create(&tmp)?;
-        let mut buf = [0u8; 65_536];
-        loop {
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
+    let res = (|| -> anyhow::Result<()> {
+        {
+            let mut reader = std::fs::File::open(src)?;
+            let mut writer = std::fs::File::create(&tmp)?;
+            let mut buf = [0u8; 65_536];
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                writer.write_all(&buf[..n])?;
             }
-            writer.write_all(&buf[..n])?;
+            writer.sync_all()?;
         }
-        writer.sync_all()?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
-    }
-    if std::fs::rename(&tmp, dst).is_err() {
-        std::fs::copy(&tmp, dst)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+        }
+        if std::fs::rename(&tmp, dst).is_err() {
+            std::fs::copy(&tmp, dst)?;
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(())
+    })();
+    if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    Ok(())
+    res
+}
+
+pub fn cleanup_stale_backup_temps(data_dir: &Path, component: &str) -> u64 {
+    let Some(norm) = normalize_backup_component(component) else {
+        return 0;
+    };
+    let comp_dir = backups_dir(data_dir).join(norm);
+    let Ok(entries) = std::fs::read_dir(&comp_dir) else {
+        return 0;
+    };
+    let mut freed = 0u64;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("binary.tmp.") {
+            let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(entry.path()).is_ok() {
+                freed = freed.saturating_add(sz);
+            }
+        }
+    }
+    freed
+}
+
+pub fn remove_binary_backup(data_dir: &Path, component: &str) -> u64 {
+    let Some(norm) = normalize_backup_component(component) else {
+        return 0;
+    };
+    let comp_dir = backups_dir(data_dir).join(norm);
+    let mut freed = cleanup_stale_backup_temps(data_dir, norm);
+    for fname in ["binary", "meta.json"] {
+        let p = comp_dir.join(fname);
+        if p.is_file() {
+            let sz = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(&p).is_ok() {
+                freed = freed.saturating_add(sz);
+            }
+        }
+    }
+    freed
 }
 
 pub fn read_backup_meta(data_dir: &Path, component: &str) -> Option<BinaryBackupMeta> {
@@ -2009,6 +2910,7 @@ pub fn backup_binary(
     let (sha256, size) = sha256_file_streaming(src_bin_path)?;
     let comp_dir = backups_dir(data_dir).join(norm);
     std::fs::create_dir_all(&comp_dir)?;
+    cleanup_stale_backup_temps(data_dir, norm);
     let dst_bin = comp_dir.join("binary");
     let meta_path = comp_dir.join("meta.json");
 
@@ -2016,6 +2918,12 @@ pub fn backup_binary(
         .is_some_and(|m| m.sha256 == sha256 && m.size == size && dst_bin.is_file());
 
     if !existing_matches {
+        if dst_bin.is_file()
+            && let Some(avail) = crate::updater::query_available_space_bytes(&comp_dir)
+            && avail < size.saturating_add(2 * 1024 * 1024)
+        {
+            let _ = std::fs::remove_file(&dst_bin);
+        }
         stream_copy_executable(src_bin_path, &dst_bin)?;
     }
 
@@ -2116,7 +3024,14 @@ pub fn encode_client_transfer_ticket(ticket: &ClientTransferTicket) -> anyhow::R
     Ok(format!("tachyon://ticket/{}", B64_URL.encode(bytes)))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn decode_client_transfer_ticket(raw: &str) -> anyhow::Result<ClientTransferTicket> {
+    decode_client_transfer_ticket_with_meta(raw).map(|(ticket, _)| ticket)
+}
+
+fn decode_client_transfer_ticket_with_meta(
+    raw: &str,
+) -> anyhow::Result<(ClientTransferTicket, bool)> {
     let trimmed = raw.trim();
     let payload_bytes = if let Some(b64) = trimmed.strip_prefix("tachyon://ticket/") {
         let token = b64.split(['#', '?']).next().unwrap_or(b64).trim();
@@ -2132,11 +3047,16 @@ pub fn decode_client_transfer_ticket(raw: &str) -> anyhow::Result<ClientTransfer
     if payload_bytes.len() > MAX_IMPORT_BYTES {
         anyhow::bail!("Превышен допустимый размер билета переноса");
     }
-    let ticket: ClientTransferTicket = serde_json::from_slice(&payload_bytes)?;
+    let raw_val: Value = serde_json::from_slice(&payload_bytes)?;
+    let has_explicit_fakeip = raw_val
+        .get("dns")
+        .and_then(Value::as_object)
+        .is_some_and(|d| d.contains_key("fakeip"));
+    let ticket: ClientTransferTicket = serde_json::from_value(raw_val)?;
     if ticket.v != 1 {
         anyhow::bail!("Неподдерживаемая версия билета переноса: {}", ticket.v);
     }
-    Ok(ticket)
+    Ok((ticket, has_explicit_fakeip))
 }
 
 pub async fn build_client_transfer_ticket(state: &AppState) -> Value {
@@ -2241,8 +3161,11 @@ pub async fn build_client_transfer_ticket(state: &AppState) -> Value {
     }
 
     let (lan_ip, _) = crate::sys_info::detect_router_ips();
+    let custom_router_name = d.effective_custom_router_name();
     let tg_router_name = d.preserved_telegram_router_name();
-    let router_name = if !tg_router_name.is_empty() {
+    let router_name = if !custom_router_name.is_empty() {
+        custom_router_name
+    } else if !tg_router_name.is_empty() {
         tg_router_name
     } else if !d.settings.server_subscription_title.trim().is_empty() {
         d.settings.server_subscription_title.trim().to_string()
@@ -2295,8 +3218,8 @@ pub async fn import_client_transfer_ticket(
     current_sections: &Map<String, Value>,
     raw_ticket: &str,
 ) -> ImportOutcome {
-    let ticket = match decode_client_transfer_ticket(raw_ticket) {
-        Ok(t) => t,
+    let (ticket, has_explicit_fakeip) = match decode_client_transfer_ticket_with_meta(raw_ticket) {
+        Ok(pair) => pair,
         Err(e) => {
             return ImportOutcome::ResponseOnly(json!({
                 "success": false,
@@ -2308,6 +3231,10 @@ pub async fn import_client_transfer_ticket(
     let mut next_store = state.data.read().await.clone();
     let mut added_subs = 0usize;
     let mut added_nodes = 0usize;
+    let mut added_trs_lists = 0usize;
+    let mut added_custom_domains = 0usize;
+    let mut added_bypass_domains = 0usize;
+    let mut added_source_ids: Vec<String> = Vec::new();
 
     for (i, sub) in ticket.subscriptions.iter().enumerate() {
         let url = sub.url.trim();
@@ -2338,7 +3265,7 @@ pub async fn import_client_transfer_ticket(
             next_store
                 .outbound_sources
                 .push(crate::store::OutboundSource {
-                    id,
+                    id: id.clone(),
                     enabled: true,
                     name,
                     source_type: "subscription".to_string(),
@@ -2349,6 +3276,7 @@ pub async fn import_client_transfer_ticket(
                     auto_hwid: true,
                     ..Default::default()
                 });
+            added_source_ids.push(id);
             added_subs += 1;
         }
     }
@@ -2379,13 +3307,123 @@ pub async fn import_client_transfer_ticket(
                 next_store
                     .outbound_sources
                     .push(crate::store::OutboundSource {
-                        id: links_src_id,
+                        id: links_src_id.clone(),
                         enabled: true,
                         name: "Импорт из билета".to_string(),
                         source_type: "proxy_links".to_string(),
                         proxy_links: clean_links,
                         ..Default::default()
                     });
+                added_source_ids.push(links_src_id);
+            }
+        }
+    }
+
+    let clean_trs_lists: Vec<String> = ticket
+        .trs_lists
+        .iter()
+        .filter_map(|raw| {
+            let clean = raw.trim().trim_end_matches(".trs").trim_end_matches(".srs");
+            let name = clean.rsplit('/').next().unwrap_or(clean).trim();
+            if name.is_empty() {
+                None
+            } else {
+                Some(name.to_string())
+            }
+        })
+        .collect();
+    let clean_custom_domains: Vec<String> = ticket
+        .custom_domains
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let clean_bypass_domains: Vec<String> = ticket
+        .bypass_domains
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if !clean_trs_lists.is_empty() || !clean_custom_domains.is_empty() {
+        let proxy_idx = if let Some(idx) = next_store.sections.iter().position(|s| {
+            s.action != "bypass"
+                && s.action != "direct"
+                && s.action != "block"
+                && (s.connection_type == "proxy" || s.action == "proxy" || s.id == "Main")
+        }) {
+            idx
+        } else {
+            next_store.sections.push(crate::store::RoutingSection {
+                id: "ticket_proxy".to_string(),
+                enabled: true,
+                label: "Импорт из билета".to_string(),
+                connection_type: "proxy".to_string(),
+                action: "proxy".to_string(),
+                outbound_source_refs: added_source_ids.clone(),
+                ..Default::default()
+            });
+            next_store.sections.len() - 1
+        };
+
+        let proxy_sec = &mut next_store.sections[proxy_idx];
+        if proxy_sec.outbound_source_refs.is_empty() {
+            for sid in &added_source_ids {
+                if !proxy_sec.outbound_source_refs.contains(sid) {
+                    proxy_sec.outbound_source_refs.push(sid.clone());
+                }
+            }
+        }
+        for list_name in clean_trs_lists {
+            if !proxy_sec
+                .community_lists
+                .iter()
+                .any(|existing| existing.trim().eq_ignore_ascii_case(&list_name))
+            {
+                proxy_sec.community_lists.push(list_name);
+                added_trs_lists += 1;
+            }
+        }
+        for dom in clean_custom_domains {
+            let already = proxy_sec
+                .domains
+                .iter()
+                .chain(proxy_sec.user_domains.iter())
+                .any(|existing| existing.trim().eq_ignore_ascii_case(&dom));
+            if !already {
+                proxy_sec.user_domains.push(dom);
+                added_custom_domains += 1;
+            }
+        }
+    }
+
+    if !clean_bypass_domains.is_empty() {
+        let bypass_idx = if let Some(idx) = next_store.sections.iter().position(|s| {
+            s.action == "bypass" || s.action == "direct" || s.connection_type == "direct"
+        }) {
+            idx
+        } else {
+            next_store.sections.push(crate::store::RoutingSection {
+                id: "ticket_bypass".to_string(),
+                enabled: true,
+                label: "Напрямую (билет переноса)".to_string(),
+                connection_type: "direct".to_string(),
+                action: "bypass".to_string(),
+                ..Default::default()
+            });
+            next_store.sections.len() - 1
+        };
+
+        let bypass_sec = &mut next_store.sections[bypass_idx];
+        for dom in clean_bypass_domains {
+            let already = bypass_sec
+                .domains
+                .iter()
+                .chain(bypass_sec.user_domains.iter())
+                .any(|existing| existing.trim().eq_ignore_ascii_case(&dom));
+            if !already {
+                bypass_sec.user_domains.push(dom);
+                added_bypass_domains += 1;
             }
         }
     }
@@ -2395,6 +3433,9 @@ pub async fn import_client_transfer_ticket(
         if !next_store.settings.dns_servers.contains(&up) {
             next_store.settings.dns_servers.insert(0, up);
         }
+    }
+    if ticket.dns.fakeip || has_explicit_fakeip {
+        next_store.settings.fakeip_enabled = ticket.dns.fakeip;
     }
 
     if let Err(e) =
@@ -2419,6 +3460,10 @@ pub async fn import_client_transfer_ticket(
             "success": true,
             "added_subscriptions": added_subs,
             "added_nodes": added_nodes,
+            "added_trs_lists": added_trs_lists,
+            "added_custom_domains": added_custom_domains,
+            "added_bypass_domains": added_bypass_domains,
+            "fakeip_enabled": committed.settings.fakeip_enabled,
         }),
         new_sections,
     }
@@ -2752,5 +3797,414 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&tmp);
         let _ = std::fs::remove_dir_all(&tmp2);
+    }
+
+    #[tokio::test]
+    async fn test_client_transfer_ticket_imports_trs_lists_domains_and_fakeip() {
+        let tmp =
+            std::env::temp_dir().join(format!("tachyon_ticket_parity_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let state = make_test_state(&tmp);
+        {
+            let mut w = state.data.write().await;
+            w.sections.clear();
+            w.outbound_sources.clear();
+            w.settings.fakeip_enabled = false;
+        }
+
+        let ticket = ClientTransferTicket {
+            v: 1,
+            source: "desktop".to_string(),
+            name: "Desktop".to_string(),
+            subscriptions: vec![TransferTicketSub {
+                name: "Main Sub".to_string(),
+                url: "https://example.invalid/sub".to_string(),
+                interval_min: 180,
+            }],
+            nodes: vec![
+                "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#Node1".to_string(),
+            ],
+            trs_lists: vec!["youtube.trs".to_string(), "discord".to_string()],
+            custom_domains: vec!["api.example.com".to_string()],
+            bypass_domains: vec!["lan.local".to_string()],
+            dns: TransferTicketDns {
+                upstream: "https://1.1.1.1/dns-query".to_string(),
+                fakeip: true,
+            },
+            router_lan: TransferTicketRouterLan::default(),
+        };
+        let uri = encode_client_transfer_ticket(&ticket).unwrap();
+        let outcome = import_client_transfer_ticket(&state, &Map::new(), &uri).await;
+        match outcome {
+            ImportOutcome::AppliedState { response, .. } => {
+                assert_eq!(response["success"], true);
+                assert_eq!(response["added_subscriptions"], 1);
+                assert_eq!(response["added_nodes"], 1);
+                assert_eq!(response["added_trs_lists"], 2);
+                assert_eq!(response["added_custom_domains"], 1);
+                assert_eq!(response["added_bypass_domains"], 1);
+                assert_eq!(response["fakeip_enabled"], true);
+            }
+            ImportOutcome::ResponseOnly(v) => panic!("unexpected ResponseOnly: {v}"),
+        }
+
+        let r = state.data.read().await;
+        assert!(r.settings.fakeip_enabled);
+        assert_eq!(
+            r.settings.dns_servers.first().map(String::as_str),
+            Some("https://1.1.1.1/dns-query")
+        );
+        let proxy_sec = r
+            .sections
+            .iter()
+            .find(|s| s.connection_type == "proxy")
+            .expect("proxy section");
+        assert_eq!(proxy_sec.community_lists, vec!["youtube", "discord"]);
+        assert_eq!(proxy_sec.user_domains, vec!["api.example.com"]);
+        let bypass_sec = r
+            .sections
+            .iter()
+            .find(|s| s.action == "bypass")
+            .expect("bypass section");
+        assert_eq!(bypass_sec.user_domains, vec!["lan.local"]);
+        drop(r);
+
+        // Legacy minimal v1 ticket without dns/trs_lists/domains preserves fakeip_enabled = true
+        let legacy_uri = format!(
+            "tachyon://ticket/{}",
+            B64_URL.encode(
+                br#"{"v":1,"source":"mobile","subscriptions":[{"name":"Legacy","url":"https://legacy.invalid/sub"}]}"#
+            )
+        );
+        let legacy_res = import_client_transfer_ticket(&state, &Map::new(), &legacy_uri).await;
+        assert!(matches!(legacy_res, ImportOutcome::AppliedState { .. }));
+        assert!(state.data.read().await.settings.fakeip_enabled);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_template_export_strips_secrets_and_preserves_structure() {
+        let tmp = std::env::temp_dir().join(format!("tachyon_tmpl_exp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let state = make_test_state(&tmp);
+        {
+            let mut w = state.data.write().await;
+            w.sections.clear();
+            w.outbound_sources.clear();
+            w.settings.clash_api_secret = "secret-clash-token".to_string();
+            w.settings.github_token = "ghp_secret_123".to_string();
+            w.settings.dns_servers = vec!["https://1.1.1.1/dns-query".to_string()];
+
+            w.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_main".to_string(),
+                enabled: true,
+                name: "Main Sub".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec!["https://secret.example/sub?token=abc".to_string()],
+                proxy_links: vec![
+                    "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#N1".to_string(),
+                ],
+                ..Default::default()
+            });
+            w.outbound_sources.push(crate::store::OutboundSource {
+                id: "awg_src".to_string(),
+                enabled: true,
+                name: "AWG".to_string(),
+                source_type: "awg".to_string(),
+                wg_private_key: "priv-key-secret".to_string(),
+                wg_preshared_key: "psk-secret".to_string(),
+                ..Default::default()
+            });
+            w.outbound_sources.push(crate::store::OutboundSource {
+                id: "desync_src".to_string(),
+                enabled: true,
+                name: "Desync GT2".to_string(),
+                source_type: "desync".to_string(),
+                desync_preset: "gt2".to_string(),
+                desync_mode: "multi_disorder".to_string(),
+                ..Default::default()
+            });
+
+            w.sections.push(crate::store::RoutingSection {
+                id: "sec_proxy".to_string(),
+                enabled: true,
+                label: "Streaming".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["sub_main".to_string()],
+                active_selected_tag: "N1".to_string(),
+                domains: vec!["example.org".to_string()],
+                ports: vec!["443".to_string()],
+                anycast_ip_overrides: vec!["1.1.1.1".to_string()],
+                ..Default::default()
+            });
+            w.sections.push(crate::store::RoutingSection {
+                id: "sec_desync".to_string(),
+                enabled: true,
+                label: "Desync".to_string(),
+                connection_type: "desync".to_string(),
+                outbound_source_refs: vec!["desync_src".to_string()],
+                desync_preset: "gt3".to_string(),
+                desync_mode: "multi_disorder".to_string(),
+                ..Default::default()
+            });
+        }
+
+        let mut cfg_secs = Map::new();
+        cfg_secs.insert(
+            "sub_main".to_string(),
+            json!({
+                ".type": "sub_source",
+                ".name": "sub_main",
+                "subscription_urls": ["https://secret.example/sub"]
+            }),
+        );
+        cfg_secs.insert(
+            "sec_proxy".to_string(),
+            json!({
+                ".type": "section",
+                ".name": "sec_proxy",
+                "label": "Streaming",
+                "connection_type": "proxy",
+                "selected_node": "N1",
+                "outbound_tag": "N1",
+                "proxy_string": "vless://secret@1.2.3.4:443",
+                "wg_config": "[Interface]\nPrivateKey=abc",
+                "awg_config": "[Interface]\nJc=4",
+                "masque_config": "{\"private_key\":\"xyz\"}",
+                "anycast_ip_overrides": ["1.1.1.1"]
+            }),
+        );
+
+        let exp = snapshot_export(&state, &cfg_secs, Some("template")).await;
+        assert_eq!(exp.get("success").and_then(Value::as_bool), Some(true));
+        let prof = exp.get("profile").expect("profile");
+        assert_eq!(prof.get("template").and_then(Value::as_bool), Some(true));
+        assert_eq!(prof.get("scope").and_then(Value::as_str), Some("template"));
+        assert_eq!(
+            prof["store_data"]["settings"]["clash_api_secret"].as_str(),
+            Some("")
+        );
+        assert_eq!(
+            prof["store_data"]["settings"]["github_token"].as_str(),
+            Some("")
+        );
+        assert_eq!(
+            prof["store_data"]["settings"]["dns_servers"][0].as_str(),
+            Some("https://1.1.1.1/dns-query")
+        );
+
+        let sources = prof["store_data"]["outbound_sources"]
+            .as_array()
+            .expect("outbound_sources");
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0]["id"].as_str(), Some("desync_src"));
+
+        let secs = prof["store_data"]["sections"].as_array().expect("sections");
+        assert_eq!(secs.len(), 2);
+        assert_eq!(secs[0]["id"].as_str(), Some("sec_proxy"));
+        assert_eq!(secs[0]["active_selected_tag"].as_str(), Some(""));
+        assert_eq!(
+            secs[0]["outbound_source_refs"].as_array().map(Vec::len),
+            Some(0)
+        );
+        assert_eq!(secs[0]["anycast_ip_overrides"][0].as_str(), Some("1.1.1.1"));
+        assert_eq!(secs[1]["desync_preset"].as_str(), Some("gt3"));
+        assert_eq!(secs[1]["desync_mode"].as_str(), Some("multi_disorder"));
+
+        assert!(prof["config_sections"].get("sub_main").is_none());
+        let sec_json = &prof["config_sections"]["sec_proxy"];
+        assert!(sec_json.get("selected_node").is_none());
+        assert!(sec_json.get("outbound_tag").is_none());
+        assert!(sec_json.get("proxy_string").is_none());
+        assert!(sec_json.get("wg_config").is_none());
+        assert!(sec_json.get("awg_config").is_none());
+        assert!(sec_json.get("masque_config").is_none());
+        assert_eq!(
+            sec_json["anycast_ip_overrides"][0].as_str(),
+            Some("1.1.1.1")
+        );
+
+        // Also test transfer code export in template mode
+        let code_exp = snapshot_export(&state, &cfg_secs, Some("code:template")).await;
+        assert_eq!(code_exp.get("success").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            code_exp.get("template").and_then(Value::as_bool),
+            Some(true)
+        );
+        let code = code_exp["code"].as_str().expect("template transfer code");
+        assert!(code.starts_with("tachyon://rs2/template/"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_template_import_preserves_subscriptions_and_reports_needing_proxy() {
+        let tmp_src =
+            std::env::temp_dir().join(format!("tachyon_tmpl_imp_src_{}", std::process::id()));
+        let tmp_dst =
+            std::env::temp_dir().join(format!("tachyon_tmpl_imp_dst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_src);
+        let _ = std::fs::remove_dir_all(&tmp_dst);
+
+        let src_state = make_test_state(&tmp_src);
+        {
+            let mut w = src_state.data.write().await;
+            w.sections.clear();
+            w.outbound_sources.clear();
+            w.sections.push(crate::store::RoutingSection {
+                id: "sec_existing".to_string(),
+                enabled: true,
+                label: "Existing Proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                domains: vec!["updated.example".to_string()],
+                ..Default::default()
+            });
+            w.sections.push(crate::store::RoutingSection {
+                id: "sec_new_proxy".to_string(),
+                enabled: true,
+                label: "New Proxy Section".to_string(),
+                connection_type: "proxy".to_string(),
+                domains: vec!["new.example".to_string()],
+                ..Default::default()
+            });
+            w.sections.push(crate::store::RoutingSection {
+                id: "sec_direct".to_string(),
+                enabled: true,
+                label: "Direct".to_string(),
+                connection_type: "direct".to_string(),
+                ..Default::default()
+            });
+        }
+        let code_exp = snapshot_export(&src_state, &Map::new(), Some("code:template")).await;
+        let code = code_exp["code"].as_str().expect("code").to_string();
+
+        let dst_state = make_test_state(&tmp_dst);
+        {
+            let mut w = dst_state.data.write().await;
+            w.sections.clear();
+            w.outbound_sources.clear();
+            w.settings.clash_api_secret = "user-clash-secret".to_string();
+            w.outbound_sources.push(crate::store::OutboundSource {
+                id: "user_sub".to_string(),
+                enabled: true,
+                name: "User Sub".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec!["https://user.example/sub".to_string()],
+                ..Default::default()
+            });
+            w.sections.push(crate::store::RoutingSection {
+                id: "sec_existing".to_string(),
+                enabled: true,
+                label: "Existing Proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["user_sub".to_string()],
+                active_selected_tag: "UserNode1".to_string(),
+                ..Default::default()
+            });
+        }
+
+        let outcome = snapshot_import(
+            &dst_state,
+            &Map::new(),
+            Some(&format!("code-apply:replace:{code}")),
+        )
+        .await;
+        match outcome {
+            ImportOutcome::AppliedState { response, .. } => {
+                assert_eq!(response["success"], true);
+                assert_eq!(response["template"], true);
+                assert_eq!(response["preserve_subscriptions"], true);
+                let needing = response["sections_needing_proxy"]
+                    .as_array()
+                    .expect("sections_needing_proxy");
+                assert_eq!(needing.len(), 1);
+                assert_eq!(needing[0].as_str(), Some("New Proxy Section"));
+            }
+            ImportOutcome::ResponseOnly(v) => panic!("expected AppliedState, got {v}"),
+        }
+
+        let r = dst_state.data.read().await;
+        assert_eq!(r.settings.clash_api_secret, "user-clash-secret");
+        assert_eq!(r.outbound_sources.len(), 1);
+        assert_eq!(r.outbound_sources[0].id, "user_sub");
+        let s_existing = r
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_existing")
+            .expect("sec_existing");
+        assert_eq!(s_existing.active_selected_tag, "UserNode1");
+        assert_eq!(
+            s_existing.outbound_source_refs,
+            vec!["user_sub".to_string()]
+        );
+        assert_eq!(s_existing.domains, vec!["updated.example".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&tmp_src);
+        let _ = std::fs::remove_dir_all(&tmp_dst);
+    }
+
+    #[test]
+    fn test_append_import_chunk_to_file_across_process_resets() {
+        let dir = std::env::temp_dir().join(format!("tachyon_chunk_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("tachyon-snapshot-import.json");
+        let _ = crypto_gen::write_bytes_with_mode_if_changed(&path, b"", 0o600);
+
+        let part1 = br#"{"format":"tachyon-profile-v1","#;
+        let part2 = br#""name":"MultiChunk","#;
+        let part3 = br#""version":1}"#;
+
+        assert_eq!(
+            append_import_chunk_to_file(&path, part1).unwrap(),
+            part1.len()
+        );
+        if let Ok(mut guard) = import_buffer().lock() {
+            guard.clear();
+        }
+        assert_eq!(
+            append_import_chunk_to_file(&path, part2).unwrap(),
+            part1.len() + part2.len()
+        );
+        if let Ok(mut guard) = import_buffer().lock() {
+            guard.clear();
+        }
+        assert_eq!(
+            append_import_chunk_to_file(&path, part3).unwrap(),
+            part1.len() + part2.len() + part3.len()
+        );
+
+        let full = std::fs::read_to_string(&path).expect("read merged chunks");
+        let parsed: Value = serde_json::from_str(&full).expect("valid merged json");
+        assert_eq!(parsed["name"], "MultiChunk");
+        assert_eq!(parsed["version"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_stale_backup_temps_removes_only_tmp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_bk_cleanup_{}_{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let comp_dir = backups_dir(&dir).join("tachyon-core");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&comp_dir).expect("mkdir");
+
+        std::fs::write(comp_dir.join("binary"), b"valid-bin").expect("write bin");
+        std::fs::write(comp_dir.join("meta.json"), b"{}").expect("write meta");
+        std::fs::write(comp_dir.join("binary.tmp.1234"), b"stale1").expect("write tmp1");
+        std::fs::write(comp_dir.join("binary.tmp.9999"), b"stale2").expect("write tmp2");
+
+        let freed = cleanup_stale_backup_temps(&dir, "tachyon-core");
+        assert_eq!(freed, 12);
+        assert!(comp_dir.join("binary").is_file());
+        assert!(comp_dir.join("meta.json").is_file());
+        assert!(!comp_dir.join("binary.tmp.1234").exists());
+        assert!(!comp_dir.join("binary.tmp.9999").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3,9 +3,13 @@ import {
   applyAmneziaConfTextUpdate,
   applyAmneziaFileUpload,
   dedupeAmneziaEntries,
+  detectAwgVersionFromConf,
+  extractWarpAwgFields,
   parseAmneziaEntryMeta,
+  parseAwgConfigText,
   promoteAmneziaEntryToPrimary,
   removeAmneziaEntryAt,
+  splitWgAddresses,
 } from '../amneziaConfigList';
 import { splitAmneziaTextEntries } from '../../validators/validateVpnUrl';
 
@@ -136,6 +140,74 @@ describe('amneziaConfigList', () => {
       name: 'Amnezia #2',
       protocol: 'Amnezia (vpn://)',
       isVpnLink: true,
+    });
+  });
+
+  it('accumulates repeated Address lines, preserves # inside CPS tags, and ignores IP alias for AWG 3.1 detection', () => {
+    const conf = [
+      '[Interface]',
+      'PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      'Address = 172.16.0.2/32',
+      'Address = fd00::2/128, 10.8.1.2/32',
+      'I1 = <b 0x23><r 4> ; comment after tag',
+      'I2 = <b 0x11#22>',
+      'IP = 192.0.2.2/32',
+      '[Peer]',
+      'PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+      'Endpoint = 198.51.100.10:51820 # peer comment',
+    ].join('\n');
+    const kv = parseAwgConfigText(conf);
+    expect(splitWgAddresses(kv.address)).toEqual([
+      '172.16.0.2/32',
+      'fd00::2/128',
+      '10.8.1.2/32',
+    ]);
+    expect(kv.i2).toBe('<b 0x11#22>');
+    expect(kv.endpoint).toBe('198.51.100.10:51820');
+    expect(detectAwgVersionFromConf(kv)).toBe('2.0');
+    expect(
+      detectAwgVersionFromConf({ ...kv, headerprotectionkey: 'KEY==' }),
+    ).toBe('3.0');
+    expect(detectAwgVersionFromConf({ ...kv, randomtrailers: '1' })).toBe(
+      '3.1',
+    );
+  });
+
+  it('extracts WARP/AWG fields from both short and awg_-prefixed keys and parses Reserved from .conf', () => {
+    const conf = [
+      '[Interface]',
+      'PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      'Address = 172.16.0.2/32',
+      'Reserved = 98, 154, 54',
+      '[Peer]',
+      'PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+      'Endpoint = 198.51.100.10:51820',
+    ].join('\n');
+    const kv = parseAwgConfigText(conf);
+    expect(kv.reserved).toBe('98, 154, 54');
+
+    expect(
+      extractWarpAwgFields({
+        jc: 4,
+        jmin: 40,
+        jmax: 70,
+        s1: 0,
+        s2: 0,
+        h1: 1,
+        i1: '<r 8>',
+        awg_i2: '<b 0xc7>',
+        reserved: [98, 154, 54],
+      }),
+    ).toEqual({
+      awg_jc: '4',
+      awg_jmin: '40',
+      awg_jmax: '70',
+      awg_s1: '0',
+      awg_s2: '0',
+      awg_h1: '1',
+      awg_i1: '<r 8>',
+      awg_i2: '<b 0xc7>',
+      reserved: '98,154,54',
     });
   });
 });

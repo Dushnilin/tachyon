@@ -147,7 +147,7 @@ sh /tmp/tachyon-setup.sh --proxy http://192.168.1.10:8080 --mirror https://gh-pr
   <img src="./assets/readme/architecture.svg" width="100%" alt="Tachyon Traffic Classification and Routing Pipeline">
 </p>
 
-Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) on OpenWrt or **`iptables` + `ipset`** rules on Entware alongside Policy Routing (`ip rule` / `ip route` table `100` for TProxy `:1602`, marks `0x04000000` for LAN and `0x10000000` for router output). No `NFQUEUE` chains or secondary local desync proxies are required — `tachyon-core` handles all traffic contours directly:
+Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) on OpenWrt or **`iptables` + `ipset`** rules on Entware alongside Policy Routing (`ip rule` / `ip route` table `100` for TProxy `:1602`, marks `0x20000000` for LAN and `0x10000000` for router output). No `NFQUEUE` chains or secondary local desync proxies are required — `tachyon-core` handles all traffic contours directly:
 
 | Processing Contour | Kernel & Core Mechanism | Purpose |
 |:---|:---|:---|
@@ -177,6 +177,7 @@ Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) o
 * **Supported outbound protocols**: VLESS (Reality, XHTTP, Vision), VMess, Trojan, Shadowsocks (including `2022-blake3-*`), Hysteria2, TUIC, AnyTLS, ShadowTLS, NaiveProxy, Mieru (`TCP`/`UDP`), Snell, MASQUE, TrustTunnel, TewFai, OpenConnect, Tor, OpenVPN, WireGuard, AmneziaWG (`2.0–3.1` `.conf`, `vpn://` via `amnezia_config`, and obfuscation params), Cloudflare WARP, FPTN, CSQTT / WDTT v3, Tailscale, `outbound_json`, SOCKS5, and HTTP.
 * **`tachyon-core` subscription ingestion**: fetches HTTP/HTTPS subscriptions (with DoH and proxy-section fallback), parses `happ://`, `v2raytun://`, `incy://`, performs cross-subscription tag deduplication, supports HWID/uTLS/fragmentation overrides, and extracts quota/expiration metadata.
 * **12 balancer modes**: `least_test` (`urltest`), `stability`, `sticky`, `least_load`, `weighted`, `passive`, `hedged`, `throughput`, `quota`, `round_robin`, `failover`, and multi-tier `priority` (plus manual `selector` pinning on sections/dashboard).
+* **Routing Profiles** *(full release `2.0.3+` / beta `v2.0.3-beta.8+`, core `>= 0.7.5`, `0.7.6` recommended)*: automatic or one-click switching of per-section nodes, rules, and routing strategy (`split` <-> `full_tunnel` whitelist mode) on **WAN Failover** or OpenWrt **`mwan3`** events (`/etc/mwan3.user` hook, instant `0 ms` `clash_mode` switching without duplicating sections; available in **Full** and **Light**).
 * **Built-in key generators (`crypto_gen`)**: `tachyon generate_warp`, `tachyon generate_reality_keypair`, `tachyon generate_wg_keypair`, `tachyon generate_tls_keypair`, and `POST /api/crypto/keygen`.
 
 ---
@@ -331,7 +332,7 @@ curl http://192.168.1.1:1680/api/agent/v1/openapi.json
 
 ### Clean Uninstallation (`uninstall.sh`)
 
-The uninstaller stops active services, cleans up `nftables` (`inet TachyonTable`) or `iptables`/`ipset`, removes Policy Routing table `100` rules (`0x04000000` / `0x10000000`), clears `tc qdisc`, removes Entware/Keenetic/Merlin hooks, restores default `dnsmasq` settings on OpenWrt, and saves a configuration backup (under `/etc/tachyon-backup-<timestamp>` on OpenWrt or `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>` on Entware):
+The uninstaller stops active services, cleans up `nftables` (`inet TachyonTable`) or `iptables`/`ipset`, removes Policy Routing table `100` rules (`0x20000000` / legacy `0x04000000` / `0x10000000`), clears `tc qdisc`, removes Entware/Keenetic/Merlin hooks, restores default `dnsmasq` settings on OpenWrt, and saves a configuration backup (under `/etc/tachyon-backup-<timestamp>` on OpenWrt or `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>` on Entware):
 
 ```bash
 wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh && sh /tmp/tachyon-uninstall.sh

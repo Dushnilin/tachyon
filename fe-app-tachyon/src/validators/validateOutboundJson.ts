@@ -8,7 +8,6 @@ const SERVER_OUTBOUND_TYPES = new Set([
   'socks',
   'http',
   'hysteria2',
-  'hysteria',
   'tuic',
   'anytls',
   'shadowtls',
