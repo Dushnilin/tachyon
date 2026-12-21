@@ -21,7 +21,7 @@ env:
 
 jobs:
   build:
-    name: Build Tachyon S1010 (OpenWrt 25.12.6 / Light / MIPSEL)
+    name: Build Tachyon S1010 minimal (OpenWrt 25.12.6 / Light UI + Light Core / MIPSEL)
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -29,14 +29,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Checkout Tachyon Core fork
-        uses: actions/checkout@v4
-        with:
-          repository: ViktorSelyankin/tachyon-core
-          ref: be265ae3708115e8c7c304bf73301e3c1a07f3d5
-          path: core-src
-          persist-credentials: false
 
       - name: Install build dependencies
         run: |
@@ -57,7 +49,7 @@ jobs:
           cargo --version
           rustc +nightly-2026-10-30 --version
 
-      - name: Build Light LuCI assets
+      - name: Build Tachyon Light frontend assets
         working-directory: fe-app-tachyon
         run: |
           npm ci
@@ -110,35 +102,26 @@ jobs:
           echo "TACHYON_APK=$APK" >> "$GITHUB_ENV"
           sha256sum "$APK" | tee "$GITHUB_WORKSPACE/dist/tachyon/tachyon-apk.sha256"
 
-      - name: Build Tachyon Core from ViktorSelyankin fork (MIPSEL)
+      - name: Install official Tachyon Core Light (MIPSEL)
         shell: bash
-        env:
-          RUSTC_BOOTSTRAP: "1"
         run: |
           set -euo pipefail
-          CORE_DIR="$GITHUB_WORKSPACE/core-src"
           CORE_OUT="$GITHUB_WORKSPACE/dist/core"
           mkdir -p "$CORE_OUT" "$GITHUB_WORKSPACE/s1010/files/usr/bin"
+          CORE_TAG="v0.7.7"
+          CORE_ASSET="tachyon-core-mipsel-${CORE_TAG}_light.tar.gz"
+          CORE_ASSET_SHA256="6d2448628f99e765765d37715b7f8fe51fc46f8daff0386f101a96eab9f07c55"
+          CORE_BIN_SHA256="08a831a59e3303eb40b0cb73f549f0802de0afd78c0769ddb089ff1ffd0c257b"
+          CORE_URL="https://github.com/Dushnilin/tachyon-core/releases/download/${CORE_TAG}/${CORE_ASSET}"
 
-          echo "Core repository: https://github.com/ViktorSelyankin/tachyon-core"
-          echo "Core commit: $(git -C "$CORE_DIR" rev-parse HEAD)"
-          echo "Core workspace manifest:"
-          sed -n '1,45p' "$CORE_DIR/Cargo.toml"
-
-          # MIPS is a Rust tier-3 target: build its standard library from source.
-          # Keep the exact musl/GCC soft-float toolchain prepared above and use
-          # the same MIPS build-std recipe as the Core project's release workflow.
-          cd "$CORE_DIR"
-          cargo +nightly-2026-10-30 build \
-            --locked -p core-cli --features full \
-            --release \
-            --target mipsel-unknown-linux-musl \
-            -Z build-std=std,panic_abort \
-            -Z build-std-features=optimize_for_size 2>&1 | tee "$CORE_OUT/cargo-build.log"
-
-          CORE_BIN="$CORE_DIR/target/mipsel-unknown-linux-musl/release/tachyon-core"
-          test -s "$CORE_BIN" || { echo "::error::Core binary was not produced at $CORE_BIN"; exit 1; }
-          cp "$CORE_BIN" "$CORE_OUT/tachyon-core-mipsel"
+          echo "Core source: https://github.com/Dushnilin/tachyon-core releases ${CORE_TAG} (light, mipsel)"
+          curl -fsSL --retry 3 "$CORE_URL" -o "/tmp/$CORE_ASSET"
+          printf '%s  %s\n' "$CORE_ASSET_SHA256" "/tmp/$CORE_ASSET" | sha256sum -c -
+          tar -xzf "/tmp/$CORE_ASSET" -C "$CORE_OUT"
+          CORE_BIN="$CORE_OUT/tachyon-core-mipsel-${CORE_TAG}_light"
+          test -s "$CORE_BIN" || { echo "::error::Core binary was not extracted from $CORE_ASSET"; exit 1; }
+          printf '%s  %s\n' "$CORE_BIN_SHA256" "$CORE_BIN" | sha256sum -c -
+          mv "$CORE_BIN" "$CORE_OUT/tachyon-core-mipsel"
           chmod 0755 "$CORE_OUT/tachyon-core-mipsel"
 
           file "$CORE_OUT/tachyon-core-mipsel" | tee "$CORE_OUT/file.txt"
@@ -150,18 +133,19 @@ jobs:
           test "$CORE_SIZE" -le 16777216 || { echo "::error::Core binary exceeds the upstream MIPS release budget (16 MiB)"; exit 1; }
 
           install -m 0755 "$CORE_OUT/tachyon-core-mipsel" "$GITHUB_WORKSPACE/s1010/files/usr/bin/tachyon-core"
-          CORE_VERSION="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "core-cli") | .version' | head -n1)"
-          CORE_COMMIT="$(git rev-parse HEAD)"
+          CORE_VERSION="${CORE_TAG}-light"
           CORE_SHA256="$(sha256sum "$GITHUB_WORKSPACE/s1010/files/usr/bin/tachyon-core" | awk '{print $1}')"
           {
             echo "TACHYON_CORE_VERSION=$CORE_VERSION"
-            echo "TACHYON_CORE_COMMIT=$CORE_COMMIT"
             echo "TACHYON_CORE_SHA256=$CORE_SHA256"
             echo "TACHYON_CORE_SIZE=$CORE_SIZE"
           } >> "$GITHUB_ENV"
           {
-            echo "Repository: ViktorSelyankin/tachyon-core"
-            echo "Commit: $CORE_COMMIT"
+            echo "Repository: Dushnilin/tachyon-core (official release)"
+            echo "Release: $CORE_TAG"
+            echo "Edition: light"
+            echo "Asset: $CORE_ASSET"
+            echo "Asset SHA256: $CORE_ASSET_SHA256"
             echo "Version: $CORE_VERSION"
             echo "Target: mipsel-unknown-linux-musl"
             echo "ABI flags: target-cpu=mips32r2; soft-float"
@@ -232,7 +216,9 @@ jobs:
         run: |
           set -euo pipefail
           cd "$IMAGEBUILDER_DIR"
-          PACKAGES="tachyon zram-swap luci-light px5g-mbedtls luci-i18n-base-ru luci-i18n-firewall-ru ca-bundle curl ip-full kmod-inet-diag kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-nft-fib"
+          # LuCI/uhttpd are intentionally absent: the only web UI is Tachyon's
+          # own embedded panel on :1680. rpcd is kept for its ubus session login.
+          PACKAGES="tachyon zram-swap rpcd ca-bundle curl ip-full kmod-inet-diag kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-nft-fib"
           echo "PACKAGES=$PACKAGES" >> "$GITHUB_ENV"
           {
             echo "OpenWrt ImageBuilder package selection:"
@@ -274,8 +260,8 @@ jobs:
           "$IMAGEBUILDER_DIR/staging_dir/host/bin/fwtool" -i "$OUT/sysupgrade-metadata.json" "$IMAGE"
           jq -e '.supported_devices == ["rostelecom,s1010-breed-web"]' "$OUT/sysupgrade-metadata.json"
           MANIFEST="$OUT/openwrt-${OPENWRT_VERSION}-${OPENWRT_TARGET}-${OPENWRT_SUBTARGET}-${OPENWRT_PROFILE}.manifest"
-          for package in tachyon zram-swap kmod-zram luci-base luci-light luci-app-firewall px5g-mbedtls luci-i18n-base-ru luci-i18n-firewall-ru \
-              uhttpd kmod-rt2800-soc kmod-mt76x2 wpad-basic-mbedtls swconfig netifd \
+          for package in tachyon zram-swap kmod-zram rpcd \
+              kmod-rt2800-soc kmod-mt76x2 wpad-basic-mbedtls swconfig netifd \
               dnsmasq dropbear firewall4 nftables-json curl ip-full kmod-inet-diag kmod-tun kmod-nft-tproxy \
               kmod-nft-socket kmod-nft-fib; do
             if ! grep -q "^$package " "$MANIFEST"; then
@@ -283,15 +269,23 @@ jobs:
               exit 1
             fi
           done
-          if grep -q '^luci-app-package-manager ' "$MANIFEST"; then
-            echo "::error::The web package manager was included in the lightweight image"
+          for forbidden in luci-base luci-light luci-app-firewall uhttpd uhttpd-mod-ubus px5g-mbedtls; do
+            if grep -q "^$forbidden " "$MANIFEST"; then
+              echo "::error::Unexpected LuCI/web stack package in the minimal image: $forbidden"
+              exit 1
+            fi
+          done
+          if grep -Eq '^luci-' "$MANIFEST"; then
+            echo "::error::LuCI packages must not be present in the minimal image"
+            grep -E '^luci-' "$MANIFEST" || true
             exit 1
           fi
           ROOTFS="$(mktemp -d)"
           trap 'rm -rf "$ROOTFS"' EXIT
           unsquashfs -no-progress -offset "$ROOTFS_OFFSET" -d "$ROOTFS/root" "$IMAGE" \
             usr/bin/tachyon usr/bin/tachyon-core etc/init.d/tachyon etc/rc.d \
-            etc/uci-defaults/99-tachyon-s1010 lib/upgrade/platform.sh
+            etc/uci-defaults/99-tachyon-s1010 lib/upgrade/platform.sh \
+            www/luci-static/resources/view/tachyon
           for binary in tachyon tachyon-core; do
             bash s1010/check-mipsel-abi.sh "$ROOTFS/root/usr/bin/$binary" > "$OUT/$binary-elf.txt"
           done
@@ -302,7 +296,10 @@ jobs:
           cmp "$ROOTFS/root/lib/upgrade/platform.sh" s1010/files/lib/upgrade/platform.sh
           test -x "$ROOTFS/root/etc/init.d/tachyon"
           test -L "$ROOTFS/root/etc/rc.d/S15zram"
+          test -L "$ROOTFS/root/etc/rc.d/S12rpcd"
           test ! -e "$ROOTFS/root/etc/rc.d/S99tachyon"
+          test ! -e "$ROOTFS/root/etc/init.d/uhttpd"
+          test -s "$ROOTFS/root/www/luci-static/resources/view/tachyon/main.js"
           cmp "$ROOTFS/root/etc/uci-defaults/99-tachyon-s1010" s1010/files/etc/uci-defaults/99-tachyon-s1010
           cp "$IMAGE" "$OUT/"
           python3 s1010/wrap-breed-web.py "$IMAGE" "$OUT/openwrt-s1010-breed-r1337-web-install.bin"
@@ -315,12 +312,12 @@ jobs:
             echo "SquashFS offset: $ROOTFS_OFFSET"
             echo "Physical firmware interval: [0xa0000, 0xf90000)"
             echo "Tachyon edition: Light"
+            echo "Web UI: Tachyon embedded panel on :1680 (LuCI packages excluded)"
             echo "Tachyon source commit: $(git rev-parse HEAD)"
             echo "Tachyon version: $TACHYON_VERSION"
             echo "Tachyon APK SHA256: $(sha256sum "$GITHUB_WORKSPACE/dist/tachyon/tachyon-s1010.apk" | awk '{print $1}')"
-            echo "Tachyon Core repository: ViktorSelyankin/tachyon-core"
-            echo "Tachyon Core version: $TACHYON_CORE_VERSION"
-            echo "Tachyon Core commit: $TACHYON_CORE_COMMIT"
+            echo "Tachyon Core repository: Dushnilin/tachyon-core (official release)"
+            echo "Tachyon Core release: $TACHYON_CORE_VERSION"
             echo "Tachyon Core binary size: $TACHYON_CORE_SIZE bytes"
             echo "Tachyon Core binary SHA256: $TACHYON_CORE_SHA256"
             echo "ImageBuilder SHA256: bc43bf44422882a95381e1e2607074e650bcb53c93459d4bd6c573aa1e410729"
@@ -346,7 +343,6 @@ jobs:
             dist/tachyon/tachyon-s1010.apk
             dist/core/tachyon-core-mipsel
             dist/core/core-build-audit.txt
-            dist/core/cargo-build.log
             dist/core/file.txt
             dist/core/elf-header.txt
             dist/core/elf-attributes.txt
