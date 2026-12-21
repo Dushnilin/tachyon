@@ -38,6 +38,7 @@ import {
   applyDashboardServerFilter,
   getDashboardSections,
   resetDirectClashApiState,
+  sortOutboundsForDashboard,
 } from '../getDashboardSections';
 import { ClashAPI, Tachyon } from '../../../types';
 
@@ -250,6 +251,30 @@ describe('getDashboardSections', () => {
 
     expect(result.success).toBe(true);
     expect(section.outbounds.map((item) => item.code)).toEqual(['main-1-out']);
+  });
+
+  it('preserves unpinned server order after failed probes when sorting is disabled', () => {
+    const base = { type: 'VLESS', selected: false, displayName: 'Server' };
+    const servers = [
+      { ...base, code: 'timeout', latency: -1 },
+      { ...base, code: 'slow', latency: 200 },
+      { ...base, code: 'offline', latency: 0, runtimeAvailable: false },
+      { ...base, code: 'fast', latency: 30 },
+      { ...base, code: 'pinned', latency: -1 },
+    ];
+
+    const result = sortOutboundsForDashboard(servers, {
+      pinnedCode: 'pinned',
+      sortMode: 'default',
+    });
+
+    expect(result.map((server) => server.code)).toEqual([
+      'pinned',
+      'timeout',
+      'slow',
+      'offline',
+      'fast',
+    ]);
   });
 
   it('keeps N/A servers visible when hide_na_servers is disabled', async () => {
