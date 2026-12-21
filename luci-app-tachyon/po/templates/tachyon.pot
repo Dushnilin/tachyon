@@ -2408,7 +2408,7 @@ msgstr ""
 msgid "Block"
 msgstr ""
 
-#: src/tachyon/methods/custom/getDashboardSections.ts:5034
+#: src/tachyon/methods/custom/getDashboardSections.ts:5038
 #: src/tachyon/studioDeck.ts:5723
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3012
 msgid "Block (Reject)"
@@ -4022,7 +4022,7 @@ msgstr ""
 msgid "Confirmed 100% (2/2 consecutive runs)"
 msgstr ""
 
-#: src/tachyon/methods/custom/getDashboardSections.ts:4996
+#: src/tachyon/methods/custom/getDashboardSections.ts:5000
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2012
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:306
 msgid "Conflict"
@@ -5530,7 +5530,7 @@ msgstr ""
 msgid "Direct (Default)"
 msgstr ""
 
-#: src/tachyon/methods/custom/getDashboardSections.ts:5064
+#: src/tachyon/methods/custom/getDashboardSections.ts:5068
 #: src/tachyon/studioDeck.ts:5728
 #: src/tachyon/tabs/dashboard/inboundServers.ts:408
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3019
@@ -7902,8 +7902,8 @@ msgstr ""
 msgid "Faster server search interval"
 msgstr ""
 
-#: src/tachyon/methods/custom/getDashboardSections.ts:2258
-#: src/tachyon/methods/custom/getDashboardSections.ts:2259
+#: src/tachyon/methods/custom/getDashboardSections.ts:2262
+#: src/tachyon/methods/custom/getDashboardSections.ts:2263
 msgid "Fastest"
 msgstr ""
 
@@ -12382,7 +12382,7 @@ msgstr ""
 msgid "Not checked"
 msgstr ""
 
-#: src/tachyon/methods/custom/getDashboardSections.ts:4999
+#: src/tachyon/methods/custom/getDashboardSections.ts:5003
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2015
 #: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:79
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:281
@@ -15927,9 +15927,9 @@ msgstr ""
 
 #: src/tachyon/appShell.ts:2470
 #: src/tachyon/appShell.ts:3850
-#: src/tachyon/methods/custom/getDashboardSections.ts:4492
-#: src/tachyon/methods/custom/getDashboardSections.ts:4509
-#: src/tachyon/methods/custom/getDashboardSections.ts:4994
+#: src/tachyon/methods/custom/getDashboardSections.ts:4496
+#: src/tachyon/methods/custom/getDashboardSections.ts:4513
+#: src/tachyon/methods/custom/getDashboardSections.ts:4998
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1519
 #: src/tachyon/tabs/dashboard/initController.ts:7769
 #: src/tachyon/tabs/dashboard/initController.ts:7872
@@ -17985,8 +17985,8 @@ msgstr ""
 
 #: src/tachyon/appShell.ts:2473
 #: src/tachyon/appShell.ts:3853
-#: src/tachyon/methods/custom/getDashboardSections.ts:4492
-#: src/tachyon/methods/custom/getDashboardSections.ts:4998
+#: src/tachyon/methods/custom/getDashboardSections.ts:4496
+#: src/tachyon/methods/custom/getDashboardSections.ts:5002
 #: src/tachyon/studioDeck.ts:8018
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1494
 #: src/tachyon/tabs/dashboard/initController.ts:7770
@@ -20265,7 +20265,7 @@ msgstr ""
 msgid "Universal TLS proxy with flexible packet-padding scheme"
 msgstr ""
 
-#: src/tachyon/methods/custom/getDashboardSections.ts:5000
+#: src/tachyon/methods/custom/getDashboardSections.ts:5004
 #: src/tachyon/switchHistory.ts:158
 #: src/tachyon/switchHistory.ts:162
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2016
