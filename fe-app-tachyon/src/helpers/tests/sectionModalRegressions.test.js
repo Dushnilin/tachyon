@@ -1701,4 +1701,92 @@ describe('Tachyon 2.0 beta.16 section & modal regressions', () => {
       ]);
     }
   });
+
+  it('reads live form values in optionListValues for dns_server validation (#884)', () => {
+    const sectionSrc = readViewSource('section.ts');
+    const ast = parseTsAst(sectionSrc);
+    const fnSnippets = {};
+    traverse(ast, {
+      FunctionDeclaration(p) {
+        const name = p.node.id?.name;
+        if (
+          name === 'optionListValues' ||
+          name === 'currentLiveDynamicListValues'
+        ) {
+          fnSnippets[name] = sectionSrc.slice(p.node.start, p.node.end);
+        }
+      },
+    });
+    expect(fnSnippets.optionListValues).toBeTruthy();
+    expect(fnSnippets.currentLiveDynamicListValues).toBeTruthy();
+
+    const makeEvaluator = (doc, uciGet) => {
+      const code = transpileSnippet(
+        `${fnSnippets.currentLiveDynamicListValues}\n${fnSnippets.optionListValues}\nreturn optionListValues;`,
+      );
+      const L = {
+        toArray: (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]),
+      };
+      return new Function('UCI_PACKAGE', 'document', 'uci', 'L', code)(
+        'tachyon',
+        doc,
+        { get: uciGet },
+        L,
+      );
+    };
+
+    // 1. Live multiselect handle with empty UCI -> returns live server
+    const liveEval = makeEvaluator(undefined, () => []);
+    const msHandle = {
+      element: { isConnected: true },
+      getValues: () => ['https://dns.magicdns.ru/dns-query'],
+    };
+    const optMs = {
+      option: 'dns_server',
+      cfgvalue: () => [],
+      __tachyonMultiSelectBySection: new Map([['sec_new', msHandle]]),
+    };
+    expect(liveEval(optMs, 'sec_new')).toEqual([
+      'https://dns.magicdns.ru/dns-query',
+    ]);
+
+    // 2. Live DOM DynamicList with empty UCI -> returns hidden items
+    const fakeDoc = {
+      getElementById: (id) =>
+        id === 'cbid.tachyon.sec_new.dns_server'
+          ? {
+              tagName: 'DIV',
+              querySelectorAll: () => [
+                { value: 'https://dns.magicdns.ru/dns-query' },
+              ],
+              querySelector: () => null,
+            }
+          : null,
+    };
+    const domEval = makeEvaluator(fakeDoc, () => []);
+    expect(domEval({ option: 'dns_server', cfgvalue: () => [] }, 'sec_new')).toEqual([
+      'https://dns.magicdns.ru/dns-query',
+    ]);
+
+    // 3. Removed last item in live widget while UCI still has old value -> returns []
+    const clearedOpt = {
+      option: 'dns_server',
+      cfgvalue: () => ['1.1.1.1'],
+      __tachyonMultiSelectBySection: new Map([
+        ['sec_edit', { element: { isConnected: true }, getValues: () => [] }],
+      ]),
+    };
+    expect(liveEval(clearedOpt, 'sec_edit')).toEqual([]);
+
+    // 4. Unmounted widget -> falls back to cfgvalue / uci.get
+    expect(
+      liveEval({ option: 'dns_server', cfgvalue: () => ['8.8.8.8'] }, 'sec_off'),
+    ).toEqual(['8.8.8.8']);
+    expect(
+      makeEvaluator(undefined, () => ['9.9.9.9'])(
+        { option: 'dns_server' },
+        'sec_off',
+      ),
+    ).toEqual(['9.9.9.9']);
+  });
 });
