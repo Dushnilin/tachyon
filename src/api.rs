@@ -10890,7 +10890,10 @@ async fn handle_server_clients_batch(
     body: &[u8],
     host_hdr: Option<&str>,
 ) -> anyhow::Result<()> {
-    let (status, resp) = execute_server_clients_batch_json(state, core, body, host_hdr).await;
+    let (status, resp) = Box::pin(execute_server_clients_batch_json(
+        state, core, body, host_hdr,
+    ))
+    .await;
     send_json(stream, status, &resp).await
 }
 
@@ -10914,131 +10917,161 @@ mod p5_api_contract_tests {
     }
 
     #[cfg(feature = "server-inbounds")]
-    #[tokio::test]
-    async fn test_server_clients_batch_cas_dry_run_idempotency_and_atomicity() {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "tachyon_batch_api_test_{}_{}",
-            std::process::id(),
-            crate::store::unix_now_secs()
-        ));
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        std::fs::create_dir_all(&tmp_dir).unwrap();
-        let store_path = tmp_dir.join("store.json");
-        let rulesets_dir = tmp_dir.join("live_rulesets");
-        std::fs::create_dir_all(&rulesets_dir).unwrap();
+    #[test]
+    fn test_server_clients_batch_cas_dry_run_idempotency_and_atomicity() {
+        std::thread::Builder::new()
+            .name("api-batch-test".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(Box::pin(async move {
+                    let tmp_dir = std::env::temp_dir().join(format!(
+                        "tachyon_batch_api_test_{}_{}",
+                        std::process::id(),
+                        crate::store::unix_now_secs()
+                    ));
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    std::fs::create_dir_all(&tmp_dir).unwrap();
+                    let store_path = tmp_dir.join("store.json");
+                    let rulesets_dir = tmp_dir.join("live_rulesets");
+                    std::fs::create_dir_all(&rulesets_dir).unwrap();
 
-        let mut data = RouterStoreData::default();
-        data.settings.rulesets_dir = rulesets_dir.to_string_lossy().into_owned();
-        data.servers = vec![
-            crate::store::InboundServer {
-                id: "s1".into(),
-                label: "VLESS 1".into(),
-                enabled: true,
-                protocol: "vless".into(),
-                listen_port: 8443,
-                ..Default::default()
-            },
-            crate::store::InboundServer {
-                id: "s2".into(),
-                label: "Trojan 2".into(),
-                enabled: true,
-                protocol: "trojan".into(),
-                listen_port: 9443,
-                ..Default::default()
-            },
-        ];
-        let state = AppState::load_or_create(store_path).unwrap();
-        *state.data.write().await = data;
-        let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                    let mut data = RouterStoreData::default();
+                    data.settings.rulesets_dir = rulesets_dir.to_string_lossy().into_owned();
+                    data.servers = vec![
+                        crate::store::InboundServer {
+                            id: "s1".into(),
+                            label: "VLESS 1".into(),
+                            enabled: true,
+                            protocol: "vless".into(),
+                            listen_port: 8443,
+                            ..Default::default()
+                        },
+                        crate::store::InboundServer {
+                            id: "s2".into(),
+                            label: "Trojan 2".into(),
+                            enabled: true,
+                            protocol: "trojan".into(),
+                            listen_port: 9443,
+                            ..Default::default()
+                        },
+                    ];
+                    let state = AppState::load_or_create(store_path).unwrap();
+                    *state.data.write().await = data;
+                    let core = Arc::new(CoreManager::new(Arc::clone(&state)));
 
-        let gen0 = state.store_generation();
+                    let gen0 = state.store_generation();
 
-        // 1. All-or-nothing: 2nd op references missing server -> 1st op is NOT persisted.
-        let bad_body = serde_json::to_vec(&json!({
-            "operations": [
-                {"op": "upsert", "server_id": "s1", "client": {"id": "c1", "name": "alice"}},
-                {"op": "upsert", "server_id": "missing", "client": {"id": "c2", "name": "bob"}}
-            ]
-        }))
-        .unwrap();
-        let (st, resp) = execute_server_clients_batch_json(&state, &core, &bad_body, None).await;
-        assert_eq!(st, 404, "{resp}");
-        assert_eq!(resp["op_index"], json!(1));
-        assert_eq!(state.store_generation(), gen0);
-        assert!(state.data.read().await.servers[0].clients.is_empty());
+                    // 1. All-or-nothing: 2nd op references missing server -> 1st op is NOT persisted.
+                    let bad_body = serde_json::to_vec(&json!({
+                        "operations": [
+                            {"op": "upsert", "server_id": "s1", "client": {"id": "c1", "name": "alice"}},
+                            {"op": "upsert", "server_id": "missing", "client": {"id": "c2", "name": "bob"}}
+                        ]
+                    }))
+                    .unwrap();
+                    let (st, resp) =
+                        Box::pin(execute_server_clients_batch_json(&state, &core, &bad_body, None))
+                            .await;
+                    assert_eq!(st, 404, "{resp}");
+                    assert_eq!(resp["op_index"], json!(1));
+                    assert_eq!(state.store_generation(), gen0);
+                    assert!(state.data.read().await.servers[0].clients.is_empty());
 
-        // 2. CAS mismatch -> 409 without mutating store.
-        let cas_body = serde_json::to_vec(&json!({
-            "expected_generation": gen0 + 99,
-            "operations": [
-                {"op": "upsert", "server_id": "s1", "client": {"id": "c1", "name": "alice"}}
-            ]
-        }))
-        .unwrap();
-        let (st, resp) = execute_server_clients_batch_json(&state, &core, &cas_body, None).await;
-        assert_eq!(st, 409, "{resp}");
-        assert_eq!(state.store_generation(), gen0);
+                    // 2. CAS mismatch -> 409 without mutating store.
+                    let cas_body = serde_json::to_vec(&json!({
+                        "expected_generation": gen0 + 99,
+                        "operations": [
+                            {"op": "upsert", "server_id": "s1", "client": {"id": "c1", "name": "alice"}}
+                        ]
+                    }))
+                    .unwrap();
+                    let (st, resp) =
+                        Box::pin(execute_server_clients_batch_json(&state, &core, &cas_body, None))
+                            .await;
+                    assert_eq!(st, 409, "{resp}");
+                    assert_eq!(state.store_generation(), gen0);
 
-        // 3. Dry-run -> succeeds, does not change generation or store, leaves live rulesets_dir empty.
-        let dry_body = serde_json::to_vec(&json!({
-            "dry_run": true,
-            "expected_generation": gen0,
-            "operations": [
-                {"op": "upsert", "server_id": "s1", "client": {"id": "c1", "name": "alice"}},
-                {"op": "upsert", "server_id": "s2", "client": {"id": "c2", "name": "bob"}}
-            ]
-        }))
-        .unwrap();
-        let (st, resp) = execute_server_clients_batch_json(&state, &core, &dry_body, None).await;
-        assert_eq!(st, 200, "{resp}");
-        assert_eq!(resp["commit_status"], json!("dry_run"));
-        assert_eq!(state.store_generation(), gen0);
-        assert!(state.data.read().await.servers[0].clients.is_empty());
-        assert_eq!(std::fs::read_dir(&rulesets_dir).unwrap().count(), 0);
+                    // 3. Dry-run -> succeeds, does not change generation or store, leaves live rulesets_dir empty.
+                    let dry_body = serde_json::to_vec(&json!({
+                        "dry_run": true,
+                        "expected_generation": gen0,
+                        "operations": [
+                            {"op": "upsert", "server_id": "s1", "client": {"id": "c1", "name": "alice"}},
+                            {"op": "upsert", "server_id": "s2", "client": {"id": "c2", "name": "bob"}}
+                        ]
+                    }))
+                    .unwrap();
+                    let (st, resp) =
+                        Box::pin(execute_server_clients_batch_json(&state, &core, &dry_body, None))
+                            .await;
+                    assert_eq!(st, 200, "{resp}");
+                    assert_eq!(resp["commit_status"], json!("dry_run"));
+                    assert_eq!(state.store_generation(), gen0);
+                    assert!(state.data.read().await.servers[0].clients.is_empty());
+                    assert_eq!(std::fs::read_dir(&rulesets_dir).unwrap().count(), 0);
 
-        // 4. Multi-inbound live commit with idempotency_key -> 1 generation increment.
-        let key = format!("batch-test-{}", crate::store::unix_now_secs());
-        let ok_body = serde_json::to_vec(&json!({
-            "idempotency_key": key,
-            "expected_generation": gen0,
-            "operations": [
-                {"op": "upsert", "server_id": "s1", "client": {"id": "c1", "name": "alice"}},
-                {"op": "upsert", "server_id": "s2", "client": {"id": "c2", "name": "bob"}}
-            ]
-        }))
-        .unwrap();
-        let (st, resp) = execute_server_clients_batch_json(&state, &core, &ok_body, None).await;
-        assert_eq!(st, 200, "{resp}");
-        assert_eq!(resp["commit_status"], json!("committed"));
-        assert_eq!(resp["replayed"], json!(false));
-        let gen1 = state.store_generation();
-        assert_eq!(gen1, gen0 + 1);
-        assert_eq!(state.data.read().await.servers[0].clients.len(), 1);
-        assert_eq!(state.data.read().await.servers[1].clients.len(), 1);
+                    // 4. Multi-inbound live commit with idempotency_key -> 1 generation increment.
+                    let key = format!("batch-test-{}", crate::store::unix_now_secs());
+                    let ok_body = serde_json::to_vec(&json!({
+                        "idempotency_key": key,
+                        "expected_generation": gen0,
+                        "operations": [
+                            {"op": "upsert", "server_id": "s1", "client": {"id": "c1", "name": "alice"}},
+                            {"op": "upsert", "server_id": "s2", "client": {"id": "c2", "name": "bob"}}
+                        ]
+                    }))
+                    .unwrap();
+                    let (st, resp) =
+                        Box::pin(execute_server_clients_batch_json(&state, &core, &ok_body, None))
+                            .await;
+                    assert_eq!(st, 200, "{resp}");
+                    assert_eq!(resp["commit_status"], json!("committed"));
+                    assert_eq!(resp["replayed"], json!(false));
+                    let gen1 = state.store_generation();
+                    assert_eq!(gen1, gen0 + 1);
+                    assert_eq!(state.data.read().await.servers[0].clients.len(), 1);
+                    assert_eq!(state.data.read().await.servers[1].clients.len(), 1);
 
-        // 5. Idempotency replay with same body -> replayed=true, generation unchanged.
-        let (st, resp) = execute_server_clients_batch_json(&state, &core, &ok_body, None).await;
-        assert_eq!(st, 200, "{resp}");
-        assert_eq!(resp["replayed"], json!(true));
-        assert_eq!(state.store_generation(), gen1);
-        assert!(
-            lookup_batch_idempotency(&key, crate::store::unix_now_secs().max(0) as u64).is_some()
-        );
+                    // 5. Idempotency replay with same body -> replayed=true, generation unchanged.
+                    let (st, resp) =
+                        Box::pin(execute_server_clients_batch_json(&state, &core, &ok_body, None))
+                            .await;
+                    assert_eq!(st, 200, "{resp}");
+                    assert_eq!(resp["replayed"], json!(true));
+                    assert_eq!(state.store_generation(), gen1);
+                    assert!(
+                        lookup_batch_idempotency(&key, crate::store::unix_now_secs().max(0) as u64)
+                            .is_some()
+                    );
 
-        // 6. Idempotency conflict with different body -> 409.
-        let conflict_body = serde_json::to_vec(&json!({
-            "idempotency_key": key,
-            "operations": [
-                {"op": "upsert", "server_id": "s1", "client": {"id": "c3", "name": "carol"}}
-            ]
-        }))
-        .unwrap();
-        let (st, resp) =
-            execute_server_clients_batch_json(&state, &core, &conflict_body, None).await;
-        assert_eq!(st, 409, "{resp}");
-        assert_eq!(resp["error"], json!("idempotency_key_conflict"));
+                    // 6. Idempotency conflict with different body -> 409.
+                    let conflict_body = serde_json::to_vec(&json!({
+                        "idempotency_key": key,
+                        "operations": [
+                            {"op": "upsert", "server_id": "s1", "client": {"id": "c3", "name": "carol"}}
+                        ]
+                    }))
+                    .unwrap();
+                    let (st, resp) = Box::pin(execute_server_clients_batch_json(
+                        &state,
+                        &core,
+                        &conflict_body,
+                        None,
+                    ))
+                    .await;
+                    assert_eq!(st, 409, "{resp}");
+                    assert_eq!(resp["error"], json!("idempotency_key_conflict"));
 
-        let _ = std::fs::remove_dir_all(&tmp_dir);
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }
 

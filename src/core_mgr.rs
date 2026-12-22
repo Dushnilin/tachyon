@@ -6409,7 +6409,7 @@ impl CoreManager {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
-        static PREVIEW_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static PREVIEW_SEQ: PortableAtomicU64 = PortableAtomicU64::new(0);
         let seq = PREVIEW_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let preview_rulesets_dir = std::env::temp_dir().join(format!(
             "tachyon-reload-plan-rulesets-{}-{seq}",
