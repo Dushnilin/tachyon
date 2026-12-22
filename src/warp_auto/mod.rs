@@ -287,6 +287,20 @@ pub async fn start_warp_auto_scan_async(
     })
 }
 
+pub fn clear_source_backoff(state: &AppState, source_id: &str) -> anyhow::Result<()> {
+    let target = source_id.trim();
+    anyhow::ensure!(!target.is_empty(), "source id required");
+    let data_dir = data_dir_for_state(state);
+    let st_path = state_file_path(&data_dir, target);
+    let mut st = load_state_file(&st_path).unwrap_or_else(|| WarpAutoStateFile {
+        source_id: target.to_string(),
+        ..Default::default()
+    });
+    st.next_allowed_scan_unix = 0;
+    st.consecutive_scan_errors = 0;
+    save_state_file(&st_path, &st).map(|_| ())
+}
+
 pub async fn reset_warp_auto_scan_results(
     core: &Arc<CoreManager>,
     source_id: &str,
@@ -329,7 +343,7 @@ pub async fn reset_warp_auto_scan_results(
         ..Default::default()
     });
     policy::apply_reset_scan_state(&mut st);
-    save_state_file(&st_path, &st)?;
+    save_state_file(&st_path, &st).map(|_| ())?;
 
     let status = to_public_status_with_protection(&src_snapshot, &st, &manual_tags, &failover_tags);
     Ok(json!({
@@ -1913,7 +1927,7 @@ async fn scan_and_reconcile_source_with_reg(
             }
         }
     } else {
-        save_state_file(&st_path, &st)?;
+        save_state_file(&st_path, &st).map(|_| ())?;
     }
 
     let status = to_public_status_with_protection(&src_snapshot, &st, &manual_tags, &failover_tags);

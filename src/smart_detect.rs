@@ -58,6 +58,7 @@ const PLUS_SHORT_COMPLETED_MIN_HITS: usize = 2;
 const PLUS_SHORT_COMPLETED_MAX_TX_BYTES: u64 = 8192;
 const PLUS_SHORT_COMPLETED_MAX_RX_BYTES: u64 = 8192;
 const PLUS_SHORT_COMPLETED_MAX_CANDIDATES: usize = 8;
+const PLUS_FLIGHT_FETCH_LIMIT: usize = 256;
 const TMPFS_COOLDOWN_PATH: &str = "/tmp/tachyon/smart_detect_seen.json";
 
 /// Multi-label public suffixes that must never become the registered root domain.
@@ -797,8 +798,9 @@ fn is_direct_outbound_tag(tag: &str) -> bool {
     )
 }
 
-fn is_tproxy_inbound_tag(tag: &str) -> bool {
-    tag.trim().to_ascii_lowercase().starts_with("tproxy")
+fn is_transparent_inbound_tag(tag: &str) -> bool {
+    let lc = tag.trim().to_ascii_lowercase();
+    lc.starts_with("tproxy") || lc.starts_with("ebpf") || lc.starts_with("tun")
 }
 
 fn is_non_failure_err_class(err_class: &str) -> bool {
@@ -825,9 +827,10 @@ fn flight_rx_bytes(entry: &Value) -> Option<u64> {
 /// Extract candidate hostnames that failed over the direct/unproxied path from
 /// `tachyon-core` `/tachyon/anomalies` and `/tachyon/flight`.
 ///
-/// In `plus` mode, repeated short `completed` direct `tproxy*` sessions without an explicit
-/// `error_kind` (typical for client-side TLS certificate verification failures) are also
-/// collected as bounded candidates for rate-limited active HTTPS probing.
+/// In `plus` mode, repeated short `completed` direct transparent (`tproxy*`, `ebpf*`, `tun*`)
+/// sessions without an explicit `error_kind` (typical for client-side TLS certificate verification
+/// failures or silent connection drops) are also collected as bounded candidates for rate-limited
+/// active HTTPS probing.
 pub fn extract_direct_failure_candidates(
     anomalies: Option<&Value>,
     flight_failures: Option<&Value>,
@@ -877,7 +880,7 @@ pub fn extract_direct_failure_candidates(
                 && err_kind.trim().is_empty()
                 && e.get("inbound")
                     .and_then(Value::as_str)
-                    .is_some_and(is_tproxy_inbound_tag)
+                    .is_some_and(is_transparent_inbound_tag)
                 && let (Some(tx), Some(rx)) = (flight_tx_bytes(e), flight_rx_bytes(e))
                 && tx > 0
                 && tx <= PLUS_SHORT_COMPLETED_MAX_TX_BYTES
@@ -2922,7 +2925,7 @@ async fn run_smart_detect_tick_with_canary(
     let (anomalies_res, flight_res) = if is_plus {
         tokio::join!(
             Box::pin(core.clash_request("GET", "/tachyon/anomalies?min_failures=1", None)),
-            Box::pin(core.get_core_flight_filtered(false, None, 60)),
+            Box::pin(core.get_core_flight_filtered(false, None, PLUS_FLIGHT_FETCH_LIMIT)),
         )
     } else {
         tokio::join!(
@@ -3506,6 +3509,40 @@ mod tests {
 
         let plus_cands = extract_direct_failure_candidates(None, Some(&flight), "plus");
         assert_eq!(plus_cands, vec!["www.instagram.com".to_string()]);
+    }
+
+    #[test]
+    fn extract_candidates_plus_selects_short_completed_ebpf_and_tun_inbounds() {
+        let flight = json!({
+            "records": [
+                {"id": 1, "inbound": "ebpf/ebpf-in", "outbound": "direct", "host": "ebpf-slash.example.org", "status": "completed", "error_kind": "", "tx_bytes": 469, "rx_bytes": 0},
+                {"id": 2, "inbound": "ebpf/ebpf-in", "outbound": "direct", "host": "ebpf-slash.example.org", "status": "completed", "error_kind": "", "tx_bytes": 1573, "rx_bytes": 0},
+                {"id": 3, "inbound": "ebpf-in", "outbound": "direct", "host": "ebpf-plain.example.org", "status": "completed", "error_kind": "", "tx_bytes": 469, "rx_bytes": 0},
+                {"id": 4, "inbound": "ebpf-in", "outbound": "direct", "host": "ebpf-plain.example.org", "status": "completed", "error_kind": "", "tx_bytes": 469, "rx_bytes": 0},
+                {"id": 5, "inbound": "tun/tun-in", "outbound": "direct", "host": "tun-slash.example.org", "status": "completed", "error_kind": "", "tx_bytes": 469, "rx_bytes": 0},
+                {"id": 6, "inbound": "tun/tun-in", "outbound": "direct", "host": "tun-slash.example.org", "status": "completed", "error_kind": "", "tx_bytes": 469, "rx_bytes": 0},
+                {"id": 7, "inbound": "mixed-in", "outbound": "direct", "host": "mixed.example.org", "status": "completed", "error_kind": "", "tx_bytes": 469, "rx_bytes": 0},
+                {"id": 8, "inbound": "mixed-in", "outbound": "direct", "host": "mixed.example.org", "status": "completed", "error_kind": "", "tx_bytes": 469, "rx_bytes": 0},
+                {"id": 9, "inbound": "socks/socks-in", "outbound": "direct", "host": "socks.example.org", "status": "completed", "error_kind": "", "tx_bytes": 469, "rx_bytes": 0},
+                {"id": 10, "inbound": "socks/socks-in", "outbound": "direct", "host": "socks.example.org", "status": "completed", "error_kind": "", "tx_bytes": 469, "rx_bytes": 0}
+            ]
+        });
+
+        let default_cands = extract_direct_failure_candidates(None, Some(&flight), "default");
+        assert!(
+            default_cands.is_empty(),
+            "default mode must not select short completed ebpf/tun records: {default_cands:?}"
+        );
+
+        let plus_cands = extract_direct_failure_candidates(None, Some(&flight), "plus");
+        assert_eq!(
+            plus_cands,
+            vec![
+                "ebpf-slash.example.org".to_string(),
+                "ebpf-plain.example.org".to_string(),
+                "tun-slash.example.org".to_string(),
+            ]
+        );
     }
 
     #[test]

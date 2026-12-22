@@ -4661,4 +4661,43 @@ describe('getDashboardSections', () => {
     expect(utOb?.urlTestInfo?.interval).toBe('3m');
     expect(utOb?.urlTestInfo?.activeCheckInterval).toBeUndefined();
   });
+
+  it('preserves original outbound order when sortMode is default even for dead servers', async () => {
+    mocks.getConfigSections.mockResolvedValue([
+      {
+        '.type': 'settings',
+        '.name': 'settings',
+        dashboard_sort_mode: 'default',
+      },
+      proxySection(),
+    ]);
+    mocks.getClashApiProxies.mockResolvedValue({
+      success: true,
+      data: {
+        proxies: {
+          ...clashProxies,
+          'main-1-out': proxy('VLESS', {
+            name: 'main-1-out',
+            history: [{ time: '2026-05-27T00:00:00Z', delay: -1 }],
+          }),
+          'main-2-out': proxy('VLESS', {
+            name: 'main-2-out',
+            history: [{ time: '2026-05-27T00:00:00Z', delay: 200 }],
+          }),
+          'main-3-out': proxy('VLESS', {
+            name: 'main-3-out',
+            history: [{ time: '2026-05-27T00:00:00Z', delay: 50 }],
+          }),
+        },
+      },
+    });
+    const res = await getDashboardSections();
+    expect(res.success).toBe(true);
+    expect(res.data[0].outbounds.map((item) => item.code)).toEqual([
+      'main-urltest-out',
+      'main-1-out',
+      'main-2-out',
+      'main-3-out',
+    ]);
+  });
 });

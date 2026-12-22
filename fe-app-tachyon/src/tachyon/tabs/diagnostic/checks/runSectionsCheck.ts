@@ -392,6 +392,14 @@ export async function runSectionsCheck() {
     title,
     description,
     state,
+    quickFix:
+      state === 'error' || state === 'warning'
+        ? {
+            id: 'reset_outbound_pool',
+            label: tr('Сбросить пул узлов', 'Reset node pool'),
+            riskTier: 'safe',
+          }
+        : undefined,
     items,
   });
 

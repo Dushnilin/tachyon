@@ -337,6 +337,14 @@ export async function runInboundsCheck() {
     title,
     description,
     state,
+    quickFix:
+      state === 'error' || state === 'warning'
+        ? {
+            id: 'restart_core',
+            label: tr('Перезапустить ядро', 'Restart core'),
+            riskTier: 'disruptive',
+          }
+        : undefined,
     items,
   });
 

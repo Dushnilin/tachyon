@@ -14,6 +14,7 @@ import { tr } from '../../../helpers/i18n';
 import { IDiagnosticsChecksStoreItem, store } from '../../../services';
 import {
   areAllCheckCardsExpanded,
+  CheckQuickFixHandler,
   collapseHealthyCheckCards,
   expandAllCheckCards,
   renderCheckSection,
@@ -23,6 +24,7 @@ export interface RenderDiagnosticsModalOptions {
   onRunChecks: () => void;
   onRunDoctor?: (fix?: boolean) => void;
   onRunAiDoctor?: () => void;
+  onQuickFix?: CheckQuickFixHandler;
 }
 
 let activeModalRoot: HTMLElement | null = null;
@@ -244,7 +246,9 @@ function renderModalBodyContent(
       class:
         'tachyon_diagnostic-page__checks-grid tachyon_diagnostic-modal__checks-grid',
     },
-    orderedChecks.map((check) => renderCheckSection(check)),
+    orderedChecks.map((check) =>
+      renderCheckSection({ ...check, onQuickFix: options.onQuickFix }),
+    ),
   );
 
   const footer = E('div', { class: 'tachyon_diagnostic-modal__footer' }, [

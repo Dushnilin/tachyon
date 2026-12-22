@@ -351,6 +351,15 @@ function sanitizeStaleUciDeletes(targetSectionId?: string): void {
 }
 
 const STUDIO_APPLY_DEBOUNCE_MS = 350;
+const STUDIO_TRANSIENT_RETRY_DELAY_MS = 400;
+
+function isTransientSaveTransportError(err: unknown): boolean {
+  const msg =
+    err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  return /xhr request aborted|failed to fetch|networkerror|load failed/i.test(
+    msg,
+  );
+}
 
 export interface StudioUciSyncController {
   notifyChanged: () => Promise<unknown>;
@@ -421,6 +430,29 @@ export function createStudioUciSync(
     }
   };
 
+  const delayMs = (ms: number) =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, ms);
+    });
+
+  const retryOnceOnTransient = async <T>(
+    epoch: number,
+    op: () => Promise<T>,
+  ): Promise<T> => {
+    try {
+      return await op();
+    } catch (err) {
+      if (epoch !== applyEpoch || !isTransientSaveTransportError(err)) {
+        throw err;
+      }
+      await delayMs(STUDIO_TRANSIENT_RETRY_DELAY_MS);
+      if (epoch !== applyEpoch) {
+        throw err;
+      }
+      return op();
+    }
+  };
+
   const scheduleApply = (epoch: number) => {
     if (epoch !== applyEpoch) return;
     if (applyTimer !== null) {
@@ -433,7 +465,7 @@ export function createStudioUciSync(
         pendingUciSaveChain
           .then(() => {
             if (epoch !== applyEpoch) return null;
-            return applySavedChanges();
+            return retryOnceOnTransient(epoch, () => applySavedChanges());
           })
           .catch((err) => {
             showSaveError(err);
@@ -453,7 +485,7 @@ export function createStudioUciSync(
       try {
         sanitizeStaleUciDeletes();
         if (typeof uci !== 'undefined' && typeof uci.save === 'function') {
-          return Promise.resolve(uci.save())
+          return retryOnceOnTransient(epoch, () => Promise.resolve(uci.save()))
             .then(() => {
               if (
                 typeof ui !== 'undefined' &&

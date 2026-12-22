@@ -133,12 +133,39 @@ export async function runTachyonCoreCheck() {
     },
   ];
 
+  const coreFix = !data.tachyon_core_process_running
+    ? {
+        id: 'start_core',
+        label: tr('Запустить ядро', 'Start core'),
+        riskTier: 'disruptive',
+      }
+    : !data.tachyon_core_ports_listening
+      ? {
+          id: 'restart_core',
+          label: tr('Перезапустить ядро', 'Restart core'),
+          riskTier: 'disruptive',
+        }
+      : !data.tachyon_core_version_ok
+        ? {
+            id: 'upgrade_core',
+            label: tr('Обновить ядро', 'Upgrade core'),
+            riskTier: 'config_change',
+          }
+        : !data.tachyon_core_autostart_disabled
+          ? {
+              id: 'enable_autostart',
+              label: tr('Настроить автозапуск', 'Configure autostart'),
+              riskTier: 'safe',
+            }
+          : undefined;
+
   updateCheckStore({
     order,
     code,
     title,
     description,
     state,
+    quickFix: state === 'error' || state === 'warning' ? coreFix : undefined,
     items,
   });
 

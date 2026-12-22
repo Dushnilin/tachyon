@@ -21,6 +21,11 @@ import {
   isIptablesFirewall,
   isOpenWrtOnlyFixCode,
 } from '../../../helpers/platformInfo';
+import {
+  executeQuickFix,
+  formatFixLabel,
+  QUICK_FIX_LABELS,
+} from '../quickFixClient';
 import { Tachyon } from '../../../types';
 import { renderAiDoctorMarkdown } from './renderAiDoctorMarkdown';
 
@@ -30,9 +35,18 @@ export interface AiDoctorHistoryEntry {
   quickFixes: string[];
 }
 
+export interface AiDoctorRemediationStep {
+  fix_id: string;
+  label?: string;
+  reason?: string;
+  risk_tier?: string;
+  advisory_only?: boolean;
+}
+
 export interface AiDoctorModalOptions {
   report: string;
   quickFixes?: string[];
+  remediationPlan?: AiDoctorRemediationStep[];
   backendNodes?: Array<{ name: string; status: 'OK' | 'WARN' | 'FAIL' }> | null;
   onRefreshServices?: () => Promise<void>;
 }
@@ -62,53 +76,11 @@ export function saveAiDoctorHistory(entry: AiDoctorHistoryEntry): void {
 }
 
 export const FIX_LABELS: Record<string, string> = {
-  doctor_fix: _('Auto-repair config & IPv6 rules (doctor --fix)'),
-  start_core: _('Start core service'),
-  restart_core: _('Restart core service'),
-  start_tachyon_core: _('Start Tachyon Core'),
-  hot_reload_core: _('Hot-reload Tachyon Core'),
-  heal_network_stack: _('Auto-heal network stack'),
-  rebuild_rules: _('Rebuild firewall rules'),
-  reconcile_nftables: _('Reconcile nftables rules'),
-  reconcile_firewall: _('Reconcile firewall rules'),
-  reset_firewall: _('Restart firewall'),
-  flush_nftables: _('Flush nftables rules'),
-  fix_dnsmasq: _('Restart dnsmasq'),
-  fix_resolv_symlink: _('Fix resolv.conf'),
-  start_watchdog: _('Start watchdog'),
-  restart_core_dns: _('Restart core DNS'),
-  restart_tachyon_core_dns: _('Restart Tachyon Core DNS'),
-  flush_core_dns: _('Flush Tachyon Core DNS cache'),
-  fix_uci_config: _('Restore config backup'),
-  restore_lkg: _('Restore Last Known Good config'),
-  rollback_known_good: _('Rollback to Last Known Good snapshot'),
-  rollback_core_binary: _('Rollback Tachyon Core binary'),
-  upgrade_core: _('Upgrade Tachyon Core'),
-  fix_wan_interface: _('Reconnect WAN'),
-  fix_gateway: _('Resolve gateway'),
-  clear_dns_cache: _('Clear DNS cache'),
-  update_subscriptions: _('Update subscriptions'),
-  restart_providers: _('Restart outbound providers'),
-  restart_network: _('Restart network'),
-  optimize_memory: _('Optimize RAM memory'),
-  trim_core_memory: _('Trim Tachyon Core memory'),
-  switch_to_doh: _('Switch DNS to DoH'),
-  enable_safe_bypass: _('Enable Direct WAN Bypass'),
-  restore_native_internet: _('Restore Native Internet (Stop Tachyon)'),
-  disable_flow_offloading: _('Disable flow offloading'),
-  sync_flow_offload_guard: _('Sync flow offloading guard'),
-  reset_outbound_pool: _('Reset outbound pool state'),
-  restore_primary_failover: _('Restore primary failover group'),
-  capture_blackbox: _('Capture diagnostics blackbox'),
-  enable_autostart: _('Enable service autostart'),
-  fix_system_time: _('Sync System Time (NTP)'),
-  flush_conntrack: _('Flush Conntrack Table'),
-  fix_bootstrap_dns: _('Reset Bootstrap DNS'),
-  optimize_mtu: _('Optimize AWG MTU'),
+  ...QUICK_FIX_LABELS,
 };
 
 export function getFixLabel(code: string): string {
-  return FIX_LABELS[code] || code;
+  return FIX_LABELS[code] || formatFixLabel(code);
 }
 
 function getUi(): any {
@@ -382,42 +354,55 @@ export function renderAiDoctorModal(options: AiDoctorModalOptions): void {
                   style: 'display: flex; gap: 6px; flex-wrap: wrap;',
                 },
                 quickFixes.map((code) => {
+                  const planStep = options.remediationPlan?.find(
+                    (s) => s.fix_id === code,
+                  );
+                  const friendlyLabel = planStep?.label || getFixLabel(code);
+                  const riskTier = planStep?.risk_tier || 'safe';
+                  if (planStep?.advisory_only) {
+                    return E(
+                      'span',
+                      {
+                        style:
+                          'font-size:12px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-color, rgba(128,128,128,0.3));opacity:0.85;',
+                      },
+                      `${friendlyLabel}${planStep.reason ? ` — ${planStep.reason}` : ''}`,
+                    );
+                  }
                   let applied = false;
-                  const friendlyLabel = getFixLabel(code);
                   const btn = renderButton({
-                    classNames: ['cbi-button-apply'],
+                    classNames:
+                      riskTier === 'config_change'
+                        ? ['cbi-button-action']
+                        : ['cbi-button-apply'],
                     text: friendlyLabel,
                     onClick: async () => {
                       if (applied) return;
                       btn.textContent = _('Applying...') + ' ' + friendlyLabel;
-                      showToast(
-                        _('Applying fix') + ': ' + friendlyLabel + '...',
-                        'success',
-                      );
-                      const fixRes =
-                        await TachyonShellMethods.applyQuickFix(code);
-                      if (
-                        fixRes &&
-                        typeof fixRes === 'object' &&
-                        (fixRes as { success?: boolean }).success
-                      ) {
+                      const parsed = await executeQuickFix(code, {
+                        label: friendlyLabel,
+                        riskTier,
+                      });
+                      if (parsed.ok) {
                         applied = true;
                         btn.textContent = `${friendlyLabel} (${_('Fixed')})`;
                         btn.classList.remove('cbi-button-apply');
                         btn.classList.add('cbi-button-neutral');
-                        showToast(
-                          _('Fix applied') + ': ' + friendlyLabel,
-                          'success',
-                        );
+                        if (options.onRefreshServices) {
+                          await options.onRefreshServices();
+                        }
+                      } else if (parsed.cooldownBlocked) {
+                        btn.textContent = `${friendlyLabel} (Cooldown)`;
+                      } else if (parsed.rolledBack) {
+                        btn.textContent = `${friendlyLabel} (Rollback)`;
                       } else {
                         btn.textContent = friendlyLabel;
-                        showToast(
-                          _('Failed to apply fix') + ': ' + friendlyLabel,
-                          'error',
-                        );
                       }
                     },
                   });
+                  if (planStep?.reason) {
+                    btn.title = `${planStep.reason} [${riskTier}]`;
+                  }
                   return btn;
                 }),
               ),
@@ -747,27 +732,15 @@ export function renderAiDoctorModal(options: AiDoctorModalOptions): void {
                       ),
                       'success',
                     );
-                    const fixRes = await TachyonShellMethods.applyQuickFix(
+                    const parsed = await executeQuickFix(
                       'restore_native_internet',
+                      { riskTier: 'disruptive', skipConfirm: true },
                     );
-                    if (
-                      fixRes &&
-                      typeof fixRes === 'object' &&
-                      (fixRes as { success?: boolean }).success
-                    ) {
-                      showToast(
-                        _('Native internet restored. Tachyon stopped.'),
-                        'success',
-                      );
+                    if (parsed.ok) {
                       uiObj?.hideModal();
                       if (options.onRefreshServices) {
                         await options.onRefreshServices();
                       }
-                    } else {
-                      showToast(
-                        _('Failed to restore native internet'),
-                        'error',
-                      );
                     }
                   },
                 }),

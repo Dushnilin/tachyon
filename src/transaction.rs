@@ -1812,6 +1812,69 @@ where
     unreachable!("loop always returns on max_retries")
 }
 
+/// Apply a targeted mutation with strict compare-and-swap on `expected_generation`.
+/// When `expected_generation` is `Some(g)` and the live generation differs (before
+/// preparation or at commit lock acquisition), fails immediately with `GenerationConflictError`.
+#[cfg_attr(not(feature = "server-inbounds"), allow(dead_code))]
+#[inline(never)]
+pub(crate) async fn commit_patched_transaction_with_expected_generation<T, F>(
+    state: &Arc<AppState>,
+    source: &str,
+    expected_generation: Option<u64>,
+    mut patch: F,
+) -> anyhow::Result<StorePatchOutcome<(T, u64, Option<ConfigPlanReport>)>>
+where
+    T: Send + 'static,
+    F: FnMut(&mut RouterStoreData) -> StorePatchOutcome<T> + Send,
+{
+    let (observed_gen, mut candidate) = {
+        let guard = state.data.read().await;
+        (state.store_generation(), Box::new(guard.clone()))
+    };
+    if let Some(expected) = expected_generation
+        && observed_gen != expected
+    {
+        return Err(anyhow::Error::new(GenerationConflictError {
+            expected_generation: expected,
+            actual_generation: observed_gen,
+        }));
+    }
+    let value = match patch(&mut candidate) {
+        StorePatchOutcome::Commit(val) => val,
+        StorePatchOutcome::Abort(val) => {
+            return Ok(StorePatchOutcome::Abort((val, observed_gen, None)));
+        }
+    };
+    let (candidate, plan, core_cfg) = prepare_transaction_candidate(candidate).await?;
+
+    let _commit_guard = commit_lock().lock().await;
+    let (recorded_id, new_gen) = {
+        let mut committed = state.data.write().await;
+        let actual_gen = state.store_generation();
+        let required_gen = expected_generation.unwrap_or(observed_gen);
+        if actual_gen != required_gen {
+            return Err(anyhow::Error::new(GenerationConflictError {
+                expected_generation: required_gen,
+                actual_generation: actual_gen,
+            }));
+        }
+        let rec_id = commit_locked_swap_and_persist(
+            state,
+            &mut committed,
+            candidate,
+            &core_cfg,
+            source,
+            None,
+            true,
+        )?;
+        (rec_id, state.store_generation())
+    };
+    drop(_commit_guard);
+
+    finalize_live_transaction_state(state, recorded_id, source).await;
+    Ok(StorePatchOutcome::Commit((value, new_gen, Some(plan))))
+}
+
 #[cfg(test)]
 mod bug005_transaction_tests {
     use super::*;

@@ -61,6 +61,20 @@ fn mcp_tools_list_response(id: Value) -> Value {
                     }
                 },
                 {
+                    "name": "run_doctor_repair",
+                    "description": "Run Doctor diagnostics and apply safe or approved remediation fixes in causal order",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "allow_config": { "type": "boolean" },
+                            "fix_ids": {
+                                "type": "array",
+                                "items": { "type": "string" }
+                            }
+                        }
+                    }
+                },
+                {
                     "name": "get_core_health",
                     "description": "Get live tachyon-core telemetry: memory, FDs, UDP NAT, FakeIP pool, DNS servers, and per-outbound DialErrorClass health",
                     "inputSchema": { "type": "object", "properties": {} }
@@ -162,8 +176,8 @@ fn mcp_apply_quick_fix<'a>(
 > {
     Box::pin(async move {
         Box::pin(diagnostics::refresh_live_telemetry(state, core)).await;
-        Box::pin(diagnostics::apply_quick_fix_verified(
-            state, core, fix_id, dry_run, force,
+        Box::pin(diagnostics::apply_quick_fix_verified_with_trigger(
+            state, core, fix_id, dry_run, force, "mcp",
         ))
         .await
     })
@@ -196,6 +210,9 @@ fn mcp_read_resource<'a>(
             }
             "tachyon://doctor" => {
                 json!(mcp_run_local_doctor(state, core).await)
+            }
+            "tachyon://fixes-catalog" => {
+                json!({ "items": crate::remediation::catalog_json_for_current_host(true) })
             }
             "tachyon://health" => core
                 .get_core_health()
@@ -299,6 +316,36 @@ fn mcp_tools_call<'a>(
                     Ok(res) => json!(res),
                     Err(e) => json!({ "ok": false, "error": e.to_string() }),
                 }
+            }
+            "run_doctor_repair" => {
+                let allow_config = args
+                    .get("allow_config")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let fix_ids: Vec<String> = args
+                    .get("fix_ids")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mode = if !fix_ids.is_empty() {
+                    crate::remediation::DoctorPlanMode::Selected(fix_ids)
+                } else if allow_config {
+                    crate::remediation::DoctorPlanMode::AllApproved
+                } else {
+                    crate::remediation::DoctorPlanMode::SafeOnly
+                };
+                Box::pin(diagnostics::refresh_live_telemetry(state, core)).await;
+                let res = Box::pin(crate::remediation::apply_doctor_plan(
+                    state, core, mode, "mcp",
+                ))
+                .await;
+                json!(res)
             }
             "get_core_health" => core
                 .get_core_health()
@@ -449,6 +496,7 @@ pub fn handle_mcp_rpc<'a>(
                         { "uri": "tachyon://status", "name": "Router & Tachyon Status", "mimeType": "application/json" },
                         { "uri": "tachyon://config-plan", "name": "Compiled Configuration Plan", "mimeType": "application/json" },
                         { "uri": "tachyon://doctor", "name": "Local Diagnostics Report", "mimeType": "application/json" },
+                        { "uri": "tachyon://fixes-catalog", "name": "Quick-Fix Catalog", "mimeType": "application/json" },
                         { "uri": "tachyon://health", "name": "Live tachyon-core Health", "mimeType": "application/json" },
                         { "uri": "tachyon://anomalies", "name": "Active Connection Anomalies", "mimeType": "application/json" }
                     ]
@@ -542,7 +590,7 @@ mod tests {
         )
         .await;
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         for required in [
             "get_core_health",
             "get_anomalies",
@@ -551,6 +599,7 @@ mod tests {
             "capture_blackbox",
             "flush_dns",
             "reset_outbound",
+            "run_doctor_repair",
         ] {
             assert!(
                 tools.iter().any(|t| t["name"] == required),

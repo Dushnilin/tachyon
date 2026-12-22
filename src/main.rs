@@ -33,9 +33,11 @@ mod net_stack;
 mod net_stack_iptables;
 mod platform;
 mod platform_keenetic;
+mod remediation;
 #[cfg(feature = "monitoring-full")]
 mod route_guard;
 mod routing_profiles;
+mod self_heal;
 #[cfg(feature = "monitoring-full")]
 mod service_health;
 mod simple_regex;
@@ -507,6 +509,8 @@ pub(crate) fn is_daemon_process() -> bool {
 pub(crate) fn cli_forward_read_timeout_secs(subcommand: Option<&str>) -> u64 {
     match subcommand {
         Some("generate_warp") => 45,
+        Some("doctor") | Some("apply_quick_fix") | Some("quick_fix") => 90,
+        Some("remediation_execute") => 120,
         Some("warp_auto_scan") => 130,
         Some("ai_doctor") => 180,
         _ => 25,
@@ -1520,17 +1524,11 @@ fn main() -> anyhow::Result<()> {
                     .and_then(|p| p.parse::<u16>().ok())
                     .unwrap_or(443);
                 let proto = args.get(4).map(String::as_str).unwrap_or("tcp");
-                let nft_active = net_stack::check_nft_table_active().await;
                 let d = state.data.read().await.clone();
-                let res = diagnostics::build_route_trace_json(
-                    &d,
-                    client_ip,
-                    target,
-                    target,
-                    port,
-                    proto,
-                    nft_active,
-                );
+                let res = diagnostics::explain_route_with_engine(
+                    &core, &d, client_ip, target, port, proto,
+                )
+                .await;
                 println!("{}", serde_json::to_string_pretty(&res)?);
                 Ok(())
             }
@@ -1909,25 +1907,18 @@ fn main() -> anyhow::Result<()> {
             }
             "doctor" => {
                 let do_fix = args.iter().any(|a| a == "--fix");
+                let allow_config = args.iter().any(|a| a == "--allow-config");
                 diagnostics::refresh_live_telemetry(&state, &core).await;
                 if do_fix {
-                    let initial = diagnostics::run_local_doctor_with_core(&state, &core).await;
-                    let mut seen_fixes = std::collections::HashSet::new();
-                    let fixes: Vec<String> = initial
-                        .findings
-                        .iter()
-                        .filter(|f| {
-                            f.suppressed_by.is_none()
-                                && !f.quick_fix_id.is_empty()
-                                && diagnostics::quick_fix_risk_tier(&f.quick_fix_id)
-                                    != "config_change"
-                                && seen_fixes.insert(f.quick_fix_id.clone())
-                        })
-                        .map(|f| f.quick_fix_id.clone())
-                        .collect();
-                    for fid in fixes {
-                        let _ = diagnostics::apply_quick_fix(&state, &core, &fid).await;
-                    }
+                    let mode = if allow_config {
+                        remediation::DoctorPlanMode::AllApproved
+                    } else {
+                        remediation::DoctorPlanMode::SafeOnly
+                    };
+                    let _ = Box::pin(remediation::apply_doctor_plan(
+                        &state, &core, mode, "cli",
+                    ))
+                    .await;
                 }
                 let final_rep = diagnostics::run_local_doctor_with_core(&state, &core).await;
                 println!("{}", serde_json::to_string_pretty(&final_rep)?);
@@ -2047,6 +2038,49 @@ fn main() -> anyhow::Result<()> {
                     let _ = shutdown_done_tx.send(());
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     std::process::exit(0);
+                });
+
+                let derp_state = Arc::clone(&state);
+                let derp_core = Arc::clone(&core);
+                let derp_shutting_down = Arc::clone(&shutting_down);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    loop {
+                        if derp_shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
+                        }
+                        let needs_derp = {
+                            let d = derp_state.data.read().await;
+                            d.settings.webrtc_stun_exceptions.iter().any(|e| {
+                                e.enabled && e.target_mode.eq_ignore_ascii_case("tailscale_derp")
+                            })
+                        };
+                        if needs_derp {
+                            let cache_path = std::path::Path::new(
+                                net_stack::TAILSCALE_DERP_CACHE_PATH,
+                            );
+                            let now_unix = store::unix_now_secs().max(0) as u64;
+                            let stale = net_stack::load_tailscale_derp_cache(cache_path)
+                                .is_none_or(|c| now_unix.saturating_sub(c.updated_at) >= 12 * 3600);
+                            if stale
+                                && let Ok(bytes) = derp_core
+                                    .curl_fetch_with_doh_fallback(
+                                        net_stack::TAILSCALE_DERP_MAP_URL,
+                                        false,
+                                        15,
+                                        None,
+                                    )
+                                    .await
+                                && let Ok(raw) = std::str::from_utf8(&bytes)
+                                && let Ok(parsed) =
+                                    net_stack::parse_tailscale_derpmap_json(raw, now_unix)
+                                && net_stack::save_tailscale_derp_cache(cache_path, &parsed).is_ok()
+                            {
+                                let _ = derp_core.apply_or_reload().await;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+                    }
                 });
 
                 let boot_state = Arc::clone(&state);

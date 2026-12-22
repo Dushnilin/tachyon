@@ -139,6 +139,16 @@ export async function runFakeIPCheck() {
     title,
     description,
     state,
+    quickFix:
+      state === 'error' || state === 'warning'
+        ? {
+            id: !checks.routerFakeIP ? 'flush_core_dns' : 'fix_fakeip_cidr',
+            label: !checks.routerFakeIP
+              ? tr('Сбросить кэш DNS', 'Flush DNS cache')
+              : tr('Исправить подсеть FakeIP', 'Fix FakeIP CIDR'),
+            riskTier: !checks.routerFakeIP ? 'safe' : 'config_change',
+          }
+        : undefined,
     items: [
       {
         state: checks.routerFakeIP ? 'success' : 'error',

@@ -485,13 +485,13 @@ export const DOMAIN_LIST_HINTS: Record<string, string> = {
   tor: '[Маршрут: В Прокси / VPN] Домены и узлы сети Tor, каталогов мостов, I2P, Tails, Whonix и анонимайзеров',
   porn: '[Маршрут: В Прокси / VPN или Desync] Крупнейшие сайты и видео-CDN 18+: Pornhub, XVideos, xHamster, OnlyFans, Fansly, Chaturbate',
   ads_hagezi_pro:
-    '[Маршрут: Блокировать (Block)] Комплексная фильтрация рекламных сетей, аналитики, трекеров и фишинга Hagezi Multi PRO',
+    '[Маршрут: Блокировать (Block)] Комплексная фильтрация рекламных сетей, аналитики, трекеров и фишинга Hagezi Multi PRO. Может блокировать трекеры вроде statsigapi.net и sentry.io — при использовании ChatGPT/Claude в секции ниже BLOCK добавьте их в исключения BLOCK при необходимости',
   ads_hagezi_ultimate:
-    '[Маршрут: Блокировать (Block)] Максимально строгая фильтрация рекламы, трекеров, телеметрии, фишинга и вредоносных доменов (Hagezi Multi ULTIMATE). Повышенное потребление памяти — рекомендуется ≥256 МБ RAM на роутере',
+    '[Маршрут: Блокировать (Block)] Максимально строгая фильтрация рекламы, трекеров, телеметрии, фишинга и вредоносных доменов (Hagezi Multi ULTIMATE). Повышенное потребление памяти — рекомендуется ≥256 МБ RAM на роутере. Может блокировать statsigapi.net и sentry.io — при проблемах с ChatGPT/Claude добавьте их в исключения BLOCK',
   ads_hagezi_light:
     '[Маршрут: Блокировать (Block)] Облегчённый список фильтрации рекламных сетей и счётчиков аналитики (Hagezi Multi Light) с минимальным потреблением памяти для слабых роутеров',
   oisd_big:
-    '[Маршрут: Блокировать (Block)] Популярный список фильтрации рекламы и трекеров OISD Big со сбалансированной фильтрацией и минимумом ложных срабатываний',
+    '[Маршрут: Блокировать (Block)] Популярный список фильтрации рекламы и трекеров OISD Big со сбалансированной фильтрацией и минимумом ложных срабатываний. Может блокировать statsigapi.net и api.statsigcdn.com — при использовании ChatGPT/Claude в секции ниже BLOCK добавьте их в исключения BLOCK при необходимости',
   android_ads_block:
     '[Маршрут: Блокировать (Block)] Вырезает полноэкранную видеорекламу между уровнями в мобильных играх и баннеры внутри бесплатных приложений на Android (StevenBlack Hosts + AdGuard Mobile Ads + все главные рекламные SDK: Google AdMob, Unity Ads, AppLovin MAX, IronSource LevelPlay, Vungle/Liftoff, Mintegral, Chartboost, Pangle, InMobi, AdColony, Tapjoy, Bigo Ads, BidMachine, Яндекс Реклама / Mobile Ads SDK и VK MyTarget)',
   gambling_block:

@@ -221,6 +221,68 @@ pub fn find_running_process_by_name(comm_name: &str) -> Option<(u32, u64)> {
     }
 }
 
+pub fn count_running_processes_by_name(comm_name: &str) -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return 0;
+        };
+        let self_pid = std::process::id();
+        let mut count = 0usize;
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(pid_str) = fname.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+            if pid == self_pid {
+                continue;
+            }
+            if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                && comm.trim() == comm_name
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = comm_name;
+        0
+    }
+}
+
+/// Returns `(avail_bytes, total_bytes, free_pct)` for the filesystem hosting `path`.
+pub fn stat_fs_free_pct(path: &std::path::Path) -> Option<(u64, u64, u8)> {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+        if rc != 0 {
+            return None;
+        }
+        let frsize = u64::from(stat.f_frsize as u32).max(1);
+        let total = (stat.f_blocks as u64).saturating_mul(frsize);
+        let avail = (stat.f_bavail as u64).saturating_mul(frsize);
+        if total == 0 {
+            return None;
+        }
+        let pct = ((avail.saturating_mul(100)) / total).min(100) as u8;
+        Some((avail, total, pct))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Find all live non-zombie PIDs matching `comm_name` via `/proc/{pid}/comm`, `exe`, or `cmdline`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn find_all_running_processes_by_name(comm_name: &str) -> Vec<u32> {

@@ -300,6 +300,86 @@ fn format_bytes_human(bytes: u64) -> String {
 // 1. Diagnostics, AI Doctor, Trace, DNS, Leaks, Failover, Logs, Support
 // ---------------------------------------------------------------------------
 
+fn fix_token_cache() -> &'static std::sync::Mutex<std::collections::VecDeque<(String, String)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::VecDeque<(String, String)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
+}
+
+fn fix_callback_data(fid: &str) -> String {
+    let direct = format!("fix_apply {fid}");
+    if direct.len() <= 64 {
+        return direct;
+    }
+    static SEQ: crate::store::PortableAtomicU64 = crate::store::PortableAtomicU64::new(1);
+    let tok = format!(
+        "{:x}",
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    if let Ok(mut q) = fix_token_cache().lock() {
+        while q.len() >= 64 {
+            q.pop_front();
+        }
+        q.push_back((tok.clone(), fid.to_string()));
+    }
+    format!("fix_tok {tok}")
+}
+
+fn resolve_fix_token(tok: &str) -> Option<String> {
+    let q = fix_token_cache().lock().ok()?;
+    q.iter()
+        .rev()
+        .find(|(k, _)| k == tok)
+        .map(|(_, v)| v.clone())
+}
+
+async fn run_doctor_fix_safe_reply(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
+    let ru = is_ru(&*state.data.read().await);
+    let plan = Box::pin(crate::remediation::apply_doctor_plan(
+        state,
+        core,
+        crate::remediation::DoctorPlanMode::SafeOnly,
+        "telegram",
+    ))
+    .await;
+    let mut lines = vec![format!(
+        "<b>{}</b>",
+        tr(ru, "Результат автовосстановления", "Auto-repair summary")
+    )];
+    lines.push(format!(
+        "{}: {} | {}: {} | {}: {}",
+        tr(ru, "Исправлено", "Fixed"),
+        plan.fixed.len(),
+        tr(ru, "Ошибок", "Failed"),
+        plan.failed.len(),
+        tr(ru, "Требуют подтверждения", "Needs confirmation"),
+        plan.skipped_needs_confirmation.len(),
+    ));
+    for r in plan.fixed.iter().take(6) {
+        lines.push(format!(
+            "[OK] <code>{}</code>: {}",
+            escape_html(&r.fix_id),
+            escape_html(&r.message)
+        ));
+    }
+    for r in plan.failed.iter().take(6) {
+        lines.push(format!(
+            "[FAIL] <code>{}</code>: {}",
+            escape_html(&r.fix_id),
+            escape_html(&r.message)
+        ));
+    }
+    let kb = inline_kb(vec![vec![
+        cb_btn(tr(ru, "Диагностика", "Doctor"), "doc_run"),
+        cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu"),
+    ]]);
+    BotReply::with_kb(
+        super::transport::truncate_html_safe(&lines.join("\n"), TG_TEXT_BUDGET),
+        kb,
+    )
+}
+
 async fn render_doctor(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
     let ru = {
         let d = state.data.read().await;
@@ -362,28 +442,51 @@ async fn render_doctor(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotRep
         } else {
             f.quick_fix_label.clone()
         };
-        finding_btns.push(cb_btn(&format!("[Fix] {lbl}"), &format!("fix_apply {fid}")));
+        finding_btns.push(cb_btn(&format!("[Fix] {lbl}"), &fix_callback_data(fid)));
     }
     for chunk in finding_btns.chunks(2) {
         rows.push(chunk.to_vec());
     }
 
-    // Standard quick-fix actions
+    let is_entware = crate::platform::is_entware();
+    if !rep.findings.is_empty() {
+        rows.push(vec![cb_btn(
+            tr(ru, "Исправить безопасные", "Fix safe issues"),
+            "doc_fix_safe",
+        )]);
+    }
+
+    // Standard quick-fix actions filtered by platform
     rows.push(vec![
         cb_btn(
             tr(ru, "Перезапуск ядра", "Restart Core"),
             "fix_apply restart_core",
         ),
         cb_btn(
-            tr(ru, "Перестроить nftables", "Rebuild nftables"),
-            "fix_apply heal_network_stack",
+            if is_entware {
+                tr(ru, "Перестроить фаервол", "Rebuild firewall")
+            } else {
+                tr(ru, "Перестроить nftables", "Rebuild nftables")
+            },
+            if is_entware {
+                "fix_apply reconcile_firewall"
+            } else {
+                "fix_apply heal_network_stack"
+            },
         ),
     ]);
     rows.push(vec![
-        cb_btn(
-            tr(ru, "Откл. Flow Offload", "Disable Flow Offload"),
-            "fix_apply disable_flow_offloading",
-        ),
+        if is_entware {
+            cb_btn(
+                tr(ru, "Сброс пула узлов", "Reset node pool"),
+                "fix_apply reset_outbound_pool",
+            )
+        } else {
+            cb_btn(
+                tr(ru, "Откл. Flow Offload", "Disable Flow Offload"),
+                "fix_apply disable_flow_offloading",
+            )
+        },
         cb_btn(
             tr(ru, "Сброс кэша DNS", "Flush DNS"),
             "fix_apply clear_dns_cache",
@@ -413,6 +516,7 @@ async fn render_doctor(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotRep
 }
 
 fn render_fix_menu(ru: bool) -> BotReply {
+    let is_entware = crate::platform::is_entware();
     let text = format!(
         "<b>{}</b>\n{}",
         tr(ru, "Быстрые исправления", "Quick Fixes"),
@@ -429,15 +533,30 @@ fn render_fix_menu(ru: bool) -> BotReply {
                 "fix_apply restart_core",
             ),
             cb_btn(
-                tr(ru, "Перестроить nftables", "Rebuild nftables"),
-                "fix_apply heal_network_stack",
+                if is_entware {
+                    tr(ru, "Перестроить фаервол", "Rebuild firewall")
+                } else {
+                    tr(ru, "Перестроить nftables", "Rebuild nftables")
+                },
+                if is_entware {
+                    "fix_apply reconcile_firewall"
+                } else {
+                    "fix_apply heal_network_stack"
+                },
             ),
         ],
         vec![
-            cb_btn(
-                tr(ru, "Откл. Flow Offload", "Disable Flow Offload"),
-                "fix_apply disable_flow_offloading",
-            ),
+            if is_entware {
+                cb_btn(
+                    tr(ru, "Сброс пула узлов", "Reset node pool"),
+                    "fix_apply reset_outbound_pool",
+                )
+            } else {
+                cb_btn(
+                    tr(ru, "Откл. Flow Offload", "Disable Flow Offload"),
+                    "fix_apply disable_flow_offloading",
+                )
+            },
             cb_btn(
                 tr(ru, "Сброс кэша DNS", "Flush DNS"),
                 "fix_apply clear_dns_cache",
@@ -475,19 +594,47 @@ async fn run_quick_fix_reply(
         return render_fix_menu(ru);
     }
 
-    let res = Box::pin(diagnostics::apply_quick_fix(state, core, fix_id)).await;
-    if res.is_ok() {
+    let res = Box::pin(diagnostics::apply_quick_fix_verified_with_trigger(
+        state, core, fix_id, false, false, "telegram",
+    ))
+    .await;
+    if res.as_ref().is_ok_and(|r| r.ok) {
         let d = state.data.read().await.clone();
         sync_tg_store_json_and_cache(&d);
         ubus_bridge::sync_telegram_section_to_json(&d.telegram);
         notify_bot_wakeup();
     }
     let text = match res {
-        Ok(msg) => format!(
-            "[OK] <b>{}</b> (<code>{}</code>)\n{}",
+        Ok(r) if r.ok => format!(
+            "[OK] <b>{}</b> (<code>{}</code>)\n{} -> {}\n{}",
             tr(ru, "Исправление выполнено", "Quick fix applied"),
             escape_html(fix_id),
-            escape_html(&msg)
+            r.before_findings,
+            r.after_findings,
+            escape_html(&r.message)
+        ),
+        Ok(r) if r.cooldown_blocked => format!(
+            "[WAIT] <b>{}</b> (<code>{}</code>, {}s)\n{}",
+            tr(ru, "Ожидание задержки", "Cooldown active"),
+            escape_html(fix_id),
+            r.cooldown_remaining_secs,
+            escape_html(&r.message)
+        ),
+        Ok(r) if r.rolled_back => format!(
+            "[ROLLBACK] <b>{}</b> (<code>{}</code>)\n{} -> {}\n{}",
+            tr(ru, "Выполнен откат", "Rolled back"),
+            escape_html(fix_id),
+            r.before_findings,
+            r.after_findings,
+            escape_html(&r.message)
+        ),
+        Ok(r) => format!(
+            "[ERR] <b>{}</b> (<code>{}</code>)\n{} -> {}\n{}",
+            tr(ru, "Ошибка исправления", "Quick fix failed"),
+            escape_html(fix_id),
+            r.before_findings,
+            r.after_findings,
+            escape_html(&r.message)
         ),
         Err(e) => format!(
             "[ERR] <b>{}</b> (<code>{}</code>)\n{}",
@@ -559,7 +706,7 @@ async fn render_ai_doctor(
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(fid);
-                rec_btns.push(cb_btn(&format!("[Fix] {lbl}"), &format!("fix_apply {fid}")));
+                rec_btns.push(cb_btn(&format!("[Fix] {lbl}"), &fix_callback_data(fid)));
             }
         }
         for chunk in rec_btns.chunks(2) {
@@ -4423,9 +4570,25 @@ async fn dispatch_diag_ops(
                 Box::pin(run_quick_fix_reply(state, core, fid))
             }
         }
+        "doc_fix_safe" => Box::pin(run_doctor_fix_safe_reply(state, core)),
         "fix_apply" => {
             let fid = arg.trim();
             Box::pin(run_quick_fix_reply(state, core, fid))
+        }
+        "fix_tok" => {
+            let tok = arg.trim();
+            if let Some(fid) = resolve_fix_token(tok) {
+                Box::pin(async move { run_quick_fix_reply(state, core, &fid).await })
+            } else {
+                Box::pin(async move {
+                    let ru = is_ru(&*state.data.read().await);
+                    BotReply::text(tr(
+                        ru,
+                        "Токен исправления устарел. Запустите /doctor снова.",
+                        "Fix token expired. Please re-run /doctor.",
+                    ))
+                })
+            }
         }
         "/ai_doctor" | "ai_doc_run" => {
             let q = (!arg.trim().is_empty()).then_some(arg.trim());
@@ -4895,4 +5058,24 @@ pub(crate) async fn handle_ops_prompt(
     core: &Arc<CoreManager>,
 ) -> Option<BotReply> {
     Box::pin(handle_ops_prompt_inner(kind, input, chat_id, state, core)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fix_callback_data_respects_telegram_64_byte_limit() {
+        let short = fix_callback_data("restart_core");
+        assert_eq!(short, "fix_apply restart_core");
+        assert!(short.len() <= 64);
+
+        let long_fid = "reset_outbound_pool:very-long-outbound-node-tag-exceeding-telegram-64-byte-callback-limit";
+        let cb = fix_callback_data(long_fid);
+        assert!(cb.len() <= 64, "callback_data too long: {} bytes", cb.len());
+        let tok = cb
+            .strip_prefix("fix_tok ")
+            .expect("expected fix_tok prefix");
+        assert_eq!(resolve_fix_token(tok).as_deref(), Some(long_fid));
+    }
 }

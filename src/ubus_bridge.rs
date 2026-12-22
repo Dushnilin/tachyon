@@ -2293,13 +2293,54 @@ fn is_allowed_bridge_read_path(p: &str) -> bool {
         || p.starts_with("/etc/tachyon/subscription-cache/")
         || p.starts_with("/etc/tachyon/hosts-lists/")
         || p.starts_with("/etc/tachyon/custom-lists/")
+        || p.starts_with("/etc/tachyon/custom/")
         || p.starts_with("/usr/share/tachyon/rulesets/")
         || path_starts_with_dir(p, &plat.runtime_tmpfs_dir)
         || path_starts_with_dir(p, &plat.rulesets_dir)
         || path_starts_with_dir(p, &plat.data_dir.join("subscription-cache"))
         || path_starts_with_dir(p, &plat.data_dir.join("hosts-lists"))
         || path_starts_with_dir(p, &plat.data_dir.join("custom-lists"))
+        || path_starts_with_dir(p, &plat.data_dir.join("custom"))
         || path_starts_with_dir(p, &plat.share_dir.join("rulesets"))
+}
+
+fn is_configured_local_ruleset_path(p: &str, store: &crate::store::RouterStoreData) -> bool {
+    if !is_safe_abs_path(p) {
+        return false;
+    }
+    if matches!(p, "/etc/shadow" | "/etc/passwd" | "/etc/config/tachyon") {
+        return false;
+    }
+    let lower = p.to_ascii_lowercase();
+    if lower.ends_with("/tachyon.yaml") || lower.ends_with("/tachyon.json") {
+        return false;
+    }
+    const ALLOWED_EXTS: &[&str] = &[".trs", ".srs", ".json", ".lst", ".txt"];
+    if !ALLOWED_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+        return false;
+    }
+    let matches_entry = |raw: &str| {
+        let entry = raw.trim();
+        if entry == p {
+            return true;
+        }
+        if entry.len() > 4 && entry[entry.len() - 4..].eq_ignore_ascii_case(".srs") {
+            let sibling_json = format!("{}.json", &entry[..entry.len() - 4]);
+            if sibling_json == p {
+                return true;
+            }
+        }
+        false
+    };
+    store.sections.iter().any(|sec| {
+        sec.rule_set_urls.iter().any(|e| matches_entry(e))
+            || sec.rule_set_with_subnets.iter().any(|e| matches_entry(e))
+            || sec.domain_ip_lists.iter().any(|e| matches_entry(e))
+    }) || store.conditions.iter().any(|cond| {
+        cond.rule_set.iter().any(|e| matches_entry(e))
+            || cond.rule_set_with_subnets.iter().any(|e| matches_entry(e))
+            || cond.domain_ip_lists.iter().any(|e| matches_entry(e))
+    })
 }
 
 fn is_allowed_bridge_write_path(p: &str) -> bool {
@@ -2393,7 +2434,11 @@ async fn handle_file_read(args: &Value, state: &Arc<AppState>) -> Value {
     let Some(path) = args.get("path").and_then(Value::as_str) else {
         return json!([2]);
     };
-    if !is_allowed_bridge_read_path(path) {
+    let permitted = is_allowed_bridge_read_path(path) || {
+        let d = state.data.read().await;
+        is_configured_local_ruleset_path(path, &d)
+    };
+    if !permitted {
         return json!([6]);
     }
     if let Some(sub_path) = resolve_virtual_sub_cache_file(path)
@@ -3199,7 +3244,12 @@ async fn resolve_and_extract_ruleset(raw_ref: &str, core: &CoreManager) -> Resul
     }
 
     if trimmed.starts_with('/') {
-        if !is_safe_abs_path(trimmed) || !is_allowed_bridge_read_path(trimmed) {
+        let permitted = is_safe_abs_path(trimmed)
+            && (is_allowed_bridge_read_path(trimmed) || {
+                let d = core.state.data.read().await;
+                is_configured_local_ruleset_path(trimmed, &d)
+            });
+        if !permitted {
             return Err("ruleset path is not permitted".to_string());
         }
         let p = Path::new(trimmed);
@@ -5333,65 +5383,129 @@ fn resolve_and_extract_ruleset_boxed<'a>(
     Box::pin(resolve_and_extract_ruleset(raw_ref, core))
 }
 
-async fn handle_fast_diag_doctor(
-    rest: &[String],
+#[derive(Clone)]
+struct QuickFixJobEntry {
+    running: bool,
+    started_at: u64,
+    result: Option<Value>,
+}
+
+const QUICK_FIX_JOB_TTL_SECS: u64 = 300;
+
+fn quick_fix_jobs() -> &'static std::sync::Mutex<std::collections::HashMap<String, QuickFixJobEntry>>
+{
+    static JOBS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, QuickFixJobEntry>>,
+    > = std::sync::OnceLock::new();
+    JOBS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn next_quick_fix_job_id(prefix: &str) -> String {
+    static SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{prefix}-{}-{seq}", crate::store::unix_now_u64())
+}
+
+fn prune_quick_fix_jobs(map: &mut std::collections::HashMap<String, QuickFixJobEntry>, now: u64) {
+    map.retain(|_, v| now.saturating_sub(v.started_at) < QUICK_FIX_JOB_TTL_SECS || v.running);
+}
+
+fn quick_fix_result_json(res: &diagnostics::VerifiedFixResult) -> Value {
+    json!({
+        "success": res.ok,
+        "ok": res.ok,
+        "fix_id": res.fix_id,
+        "label": res.label,
+        "message": res.message,
+        "risk_tier": res.risk_tier,
+        "rolled_back": res.rolled_back,
+        "cooldown_blocked": res.cooldown_blocked,
+        "cooldown_remaining_secs": res.cooldown_remaining_secs,
+        "target_resolved": res.target_resolved,
+        "before_findings": res.before_findings,
+        "after_findings": res.after_findings,
+        "duration_ms": res.duration_ms,
+        "new_critical_findings": res.new_critical_findings,
+    })
+}
+
+async fn build_doctor_payload(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
-) -> CliExecOutput {
-    let do_fix = rest.iter().any(|a| a == "--fix" || a == "fix");
-    let mut doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
+    do_fix: bool,
+    allow_config: bool,
+) -> Value {
     let mut fixed_count = 0usize;
     let mut fix_results: Vec<Value> = Vec::new();
     let mut fix_report_lines: Vec<String> = Vec::new();
-    if do_fix && !doc.findings.is_empty() {
-        let mut seen_fixes = std::collections::HashSet::new();
-        for f in &doc.findings {
-            if f.suppressed_by.is_some()
-                || f.quick_fix_id.is_empty()
-                || diagnostics::quick_fix_risk_tier(&f.quick_fix_id) == "config_change"
-                || !seen_fixes.insert(f.quick_fix_id.clone())
-            {
-                continue;
-            }
-            match Box::pin(diagnostics::apply_quick_fix_verified(
-                state,
-                core,
-                &f.quick_fix_id,
-                false,
-                true,
-            ))
-            .await
-            {
-                Ok(res) => {
-                    if res.ok {
-                        fixed_count += 1;
-                        fix_report_lines.push(format!("- [OK] {}: {}", res.fix_id, res.message));
-                    } else {
-                        fix_report_lines.push(format!("- [FAIL] {}: {}", res.fix_id, res.message));
-                    }
-                    fix_results.push(json!({
-                        "fix_id": res.fix_id,
-                        "ok": res.ok,
-                        "message": res.message,
-                        "cooldown_blocked": res.cooldown_blocked,
-                        "rolled_back": res.rolled_back,
-                    }));
-                }
-                Err(err) => {
-                    let msg = format!("{err:#}");
-                    fix_report_lines.push(format!("- [FAIL] {}: {msg}", f.quick_fix_id));
-                    fix_results.push(json!({
-                        "fix_id": f.quick_fix_id,
-                        "ok": false,
-                        "message": msg,
-                        "cooldown_blocked": false,
-                        "rolled_back": false,
-                    }));
-                }
+    let mut skipped_needs_confirmation: Vec<Value> = Vec::new();
+    let mut advisory_only: Vec<Value> = Vec::new();
+
+    let doc = if do_fix {
+        let mode = if allow_config {
+            crate::remediation::DoctorPlanMode::AllApproved
+        } else {
+            crate::remediation::DoctorPlanMode::SafeOnly
+        };
+        let plan = Box::pin(crate::remediation::apply_doctor_plan(
+            state, core, mode, "ui",
+        ))
+        .await;
+        for r in &plan.fixed {
+            fixed_count += 1;
+            fix_report_lines.push(format!("- [OK] {}: {}", r.fix_id, r.message));
+            fix_results.push(quick_fix_result_json(r));
+        }
+        for r in &plan.failed {
+            let tag = if r.cooldown_blocked {
+                "COOLDOWN"
+            } else if r.rolled_back {
+                "ROLLED_BACK"
+            } else {
+                "FAIL"
+            };
+            fix_report_lines.push(format!("- [{tag}] {}: {}", r.fix_id, r.message));
+            fix_results.push(quick_fix_result_json(r));
+        }
+        skipped_needs_confirmation = plan
+            .skipped_needs_confirmation
+            .iter()
+            .map(|s| json!(s))
+            .collect();
+        advisory_only = plan.advisory_only.iter().map(|a| json!(a)).collect();
+        plan.final_report
+    } else {
+        let initial = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
+        let is_entware = crate::platform::is_entware();
+        let is_keenetic = crate::platform::is_keenetic();
+        for c in crate::remediation::collect_plan_candidates(&initial) {
+            let applicable = crate::remediation::lookup_fix(&c.fix_id)
+                .map(|(spec, _)| {
+                    crate::remediation::is_applicable_for_platform(spec, is_entware, is_keenetic)
+                        && crate::remediation::is_applicable_for_edition(spec)
+                })
+                .unwrap_or(false);
+            if c.risk_tier == crate::remediation::RiskTier::Advisory || !applicable {
+                advisory_only.push(json!({
+                    "finding_id": c.finding_id,
+                    "severity": c.severity,
+                    "title": c.finding_title,
+                    "detail": c.label,
+                }));
+            } else if c.risk_tier == crate::remediation::RiskTier::ConfigChange {
+                skipped_needs_confirmation.push(json!({
+                    "fix_id": c.fix_id,
+                    "label": c.label,
+                    "risk_tier": c.risk_tier.as_str(),
+                    "finding_id": c.finding_id,
+                    "finding_title": c.finding_title,
+                    "reason": "Требуется подтверждение изменения конфигурации",
+                }));
             }
         }
-        doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
-    }
+        initial
+    };
+
     let mut report_lines = vec![format!("=== {} ===", doc.summary)];
     for sub in &doc.subsystems {
         let name = sub.get("name").and_then(Value::as_str).unwrap_or("");
@@ -5429,13 +5543,134 @@ async fn handle_fast_diag_doctor(
         }
     }
     let report_text = report_lines.join("\n");
+    let (en, mode_str, enable_watchdog) = {
+        let d = state.data.read().await;
+        (
+            d.settings.lang.eq_ignore_ascii_case("en"),
+            d.settings.self_heal_mode.clone(),
+            d.settings.enable_watchdog,
+        )
+    };
+    let live = state.live.read().await.clone();
+    let mut incidents = diagnostics::load_incidents();
+    if incidents.len() > 20 {
+        incidents = incidents.split_off(incidents.len() - 20);
+    }
+    let self_heal_status = json!({
+        "enabled": enable_watchdog,
+        "mode": mode_str,
+        "watchdog_state": live.watchdog_state,
+        "last_action": live.watchdog_last_action,
+        "last_action_ts": live.watchdog_last_action_ts,
+        "emergency_bypass_active": live.emergency_bypass_active,
+        "emergency_bypass_since": live.emergency_bypass_since,
+        "emergency_bypass_reason": live.emergency_bypass_reason,
+        "flash_writes_1h": live.self_heal_flash_writes_1h,
+        "actions_10m": live.self_heal_actions_10m,
+    });
     let mut val = serde_json::to_value(&doc).unwrap_or_else(|_| json!({}));
     if let Some(obj) = val.as_object_mut() {
         obj.insert("report".to_string(), json!(report_text));
         obj.insert("issues".to_string(), json!(doc.findings.len()));
         obj.insert("fixed".to_string(), json!(fixed_count));
         obj.insert("fix_results".to_string(), json!(fix_results));
+        obj.insert(
+            "skipped_needs_confirmation".to_string(),
+            json!(skipped_needs_confirmation),
+        );
+        obj.insert("advisory_only".to_string(), json!(advisory_only));
+        obj.insert(
+            "fixes_catalog".to_string(),
+            json!(crate::remediation::catalog_json_for_current_host(en)),
+        );
+        obj.insert("self_heal_status".to_string(), self_heal_status);
+        obj.insert("incidents".to_string(), json!(incidents));
     }
+    val
+}
+
+async fn handle_fast_diag_doctor(
+    rest: &[String],
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> CliExecOutput {
+    if let Some(pos) = rest.iter().position(|a| a == "--status") {
+        let job_id = rest.get(pos + 1).map(String::as_str).unwrap_or("");
+        let now = crate::store::unix_now_u64();
+        let val = if let Ok(mut map) = quick_fix_jobs().lock() {
+            prune_quick_fix_jobs(&mut map, now);
+            match map.get(job_id) {
+                Some(entry) if entry.running => json!({
+                    "success": true,
+                    "running": true,
+                    "job_id": job_id,
+                }),
+                Some(entry) => entry.result.clone().unwrap_or_else(|| {
+                    json!({
+                        "success": false,
+                        "running": false,
+                        "error": "empty job result",
+                    })
+                }),
+                None => json!({
+                    "success": false,
+                    "running": false,
+                    "error": "job not found",
+                }),
+            }
+        } else {
+            json!({ "success": false, "running": false, "error": "job lock poisoned" })
+        };
+        let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+        return (0, format!("{s}\n"), String::new());
+    }
+
+    let do_fix = rest.iter().any(|a| a == "--fix" || a == "fix");
+    let allow_config = rest.iter().any(|a| a == "--allow-config");
+    let is_async = rest.iter().any(|a| a == "--async");
+    if is_async {
+        let job_id = next_quick_fix_job_id("doc");
+        let now = crate::store::unix_now_u64();
+        if let Ok(mut map) = quick_fix_jobs().lock() {
+            prune_quick_fix_jobs(&mut map, now);
+            map.insert(
+                job_id.clone(),
+                QuickFixJobEntry {
+                    running: true,
+                    started_at: now,
+                    result: None,
+                },
+            );
+        }
+        let st = Arc::clone(state);
+        let cm = Arc::clone(core);
+        let jid = job_id.clone();
+        tokio::spawn(async move {
+            let payload = Box::pin(build_doctor_payload(&st, &cm, do_fix, allow_config)).await;
+            let mut wrapped = payload;
+            if let Some(obj) = wrapped.as_object_mut() {
+                obj.entry("success".to_string()).or_insert(json!(true));
+                obj.insert("running".to_string(), json!(false));
+                obj.insert("job_id".to_string(), json!(jid));
+            }
+            if let Ok(mut map) = quick_fix_jobs().lock()
+                && let Some(entry) = map.get_mut(&jid)
+            {
+                entry.running = false;
+                entry.result = Some(wrapped);
+            }
+        });
+        let val = json!({
+            "success": true,
+            "async": true,
+            "running": true,
+            "job_id": job_id,
+        });
+        let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+        return (0, format!("{s}\n"), String::new());
+    }
+
+    let val = Box::pin(build_doctor_payload(state, core, do_fix, allow_config)).await;
     let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
     (0, format!("{s}\n"), String::new())
 }
@@ -14969,25 +15204,118 @@ async fn execute_cli_part_components(
             }
         }
         "apply_quick_fix" => {
-            let fix_id = rest.first().map(String::as_str).unwrap_or("restart_core");
-            match Box::pin(diagnostics::apply_quick_fix_verified(
-                state, core, fix_id, false, false,
-            ))
-            .await
-            {
-                Ok(res) => json!({
-                    "success": res.ok,
-                    "message": res.message,
-                    "risk_tier": res.risk_tier,
-                    "rolled_back": res.rolled_back,
-                    "cooldown_blocked": res.cooldown_blocked,
-                    "before_findings": res.before_findings,
-                    "after_findings": res.after_findings,
-                }),
-                Err(e) => json!({
-                    "success": false,
-                    "message": e.to_string(),
-                }),
+            if rest.iter().any(|a| a == "--catalog") {
+                let en = d.settings.lang.eq_ignore_ascii_case("en");
+                json!({
+                    "success": true,
+                    "ok": true,
+                    "items": crate::remediation::catalog_json_for_current_host(en),
+                })
+            } else if let Some(pos) = rest.iter().position(|a| a == "--status") {
+                let job_id = rest.get(pos + 1).map(String::as_str).unwrap_or("");
+                let now = crate::store::unix_now_u64();
+                if let Ok(mut map) = quick_fix_jobs().lock() {
+                    prune_quick_fix_jobs(&mut map, now);
+                    match map.get(job_id) {
+                        Some(entry) if entry.running => json!({
+                            "success": true,
+                            "running": true,
+                            "job_id": job_id,
+                        }),
+                        Some(entry) => entry.result.clone().unwrap_or_else(|| {
+                            json!({
+                                "success": false,
+                                "ok": false,
+                                "running": false,
+                                "message": "empty job result",
+                            })
+                        }),
+                        None => json!({
+                            "success": false,
+                            "ok": false,
+                            "running": false,
+                            "message": "job not found",
+                        }),
+                    }
+                } else {
+                    json!({ "success": false, "ok": false, "running": false, "message": "job lock poisoned" })
+                }
+            } else {
+                let force = rest.iter().any(|a| a == "--force");
+                let dry_run = rest.iter().any(|a| a == "--dry-run");
+                let is_async = rest.iter().any(|a| a == "--async");
+                let fix_id = rest
+                    .iter()
+                    .map(String::as_str)
+                    .find(|s| !s.is_empty() && !s.starts_with("--"))
+                    .unwrap_or("restart_core")
+                    .to_string();
+                if is_async {
+                    let job_id = next_quick_fix_job_id("qfix");
+                    let now = crate::store::unix_now_u64();
+                    if let Ok(mut map) = quick_fix_jobs().lock() {
+                        prune_quick_fix_jobs(&mut map, now);
+                        map.insert(
+                            job_id.clone(),
+                            QuickFixJobEntry {
+                                running: true,
+                                started_at: now,
+                                result: None,
+                            },
+                        );
+                    }
+                    let st = Arc::clone(state);
+                    let cm = Arc::clone(core);
+                    let jid = job_id.clone();
+                    let fid = fix_id.clone();
+                    tokio::spawn(async move {
+                        let out =
+                            match Box::pin(diagnostics::apply_quick_fix_verified_with_trigger(
+                                &st, &cm, &fid, dry_run, force, "ui",
+                            ))
+                            .await
+                            {
+                                Ok(res) => quick_fix_result_json(&res),
+                                Err(e) => json!({
+                                    "success": false,
+                                    "ok": false,
+                                    "fix_id": fid,
+                                    "message": e.to_string(),
+                                }),
+                            };
+                        let mut wrapped = out;
+                        if let Some(obj) = wrapped.as_object_mut() {
+                            obj.insert("running".to_string(), json!(false));
+                            obj.insert("job_id".to_string(), json!(jid));
+                        }
+                        if let Ok(mut map) = quick_fix_jobs().lock()
+                            && let Some(entry) = map.get_mut(&jid)
+                        {
+                            entry.running = false;
+                            entry.result = Some(wrapped);
+                        }
+                    });
+                    json!({
+                        "success": true,
+                        "async": true,
+                        "running": true,
+                        "job_id": job_id,
+                    })
+                } else {
+                    match Box::pin(diagnostics::apply_quick_fix_verified_with_trigger(
+                        state, core, &fix_id, dry_run, force, "ui",
+                    ))
+                    .await
+                    {
+                        Ok(res) => quick_fix_result_json(&res),
+                        Err(e) => json!({
+                            "success": false,
+                            "ok": false,
+                            "fix_id": fix_id,
+                            "message": e.to_string(),
+                        }),
+                    }
+                }
             }
         }
         "ai_doctor" | "ai_doctor_last" => {
@@ -16919,7 +17247,7 @@ async fn execute_cli_part_routes_state(
             }
         }
         "watchdog" | "watchdog_start" | "watchdog_stop" => {
-            Box::pin(handle_watchdog_command(method, d, state, core)).await
+            Box::pin(handle_watchdog_command(method, rest, d, state, core)).await
         }
         "wan_failover_status" => Box::pin(crate::watchdog::wan_failover_status(state)).await,
         "wan_failover_check" => Box::pin(crate::watchdog::wan_failover_check_now(core)).await,
@@ -17446,7 +17774,7 @@ async fn execute_cli_part_routes_state(
         "escalation_status" => {
             let mut reasons = Vec::new();
             let mut level = 0u32;
-            if d.settings.emergency_direct_bypass {
+            if live.emergency_bypass_active {
                 level = 2;
                 reasons.push("emergency_direct_bypass");
             } else if !live.core_running {
@@ -17476,8 +17804,11 @@ async fn execute_cli_part_routes_state(
                 .filter(|e| e.subsystem == "recovery" || e.subsystem == "watchdog")
                 .count();
             json!({
-                "active": d.settings.emergency_direct_bypass,
-                "failsafe_active": d.settings.emergency_direct_bypass || !live.core_running,
+                "active": live.emergency_bypass_active,
+                "enabled": d.settings.emergency_direct_bypass,
+                "since": live.emergency_bypass_since,
+                "reason": live.emergency_bypass_reason,
+                "failsafe_active": live.emergency_bypass_active || !live.core_running,
                 "recovery_attempts": recovery_attempts
             })
         }
@@ -18213,12 +18544,22 @@ async fn handle_service_action_async(
 
 async fn handle_watchdog_command(
     method: &str,
+    rest: &[String],
     d: &crate::store::RouterStoreData,
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> Value {
-    let enabled = if method == "watchdog_start" || method == "watchdog_stop" {
-        let target = method == "watchdog_start";
+    let sub = rest.first().map(String::as_str).unwrap_or("status");
+    let effective_action = if method == "watchdog_start" {
+        "start"
+    } else if method == "watchdog_stop" {
+        "stop"
+    } else {
+        sub
+    };
+    let mut cleared_backoffs = 0usize;
+    let enabled = if effective_action == "start" || effective_action == "stop" {
+        let target = effective_action == "start";
         let mut candidate = d.clone();
         candidate.settings.enable_watchdog = target;
         let _ = transaction::commit_transaction(state, candidate).await;
@@ -18235,17 +18576,46 @@ async fn handle_watchdog_command(
             persist_json_sections(&store);
         }
         target
+    } else if effective_action == "reset_backoff" {
+        let mut wd = core.watchdog.lock().await;
+        cleared_backoffs = wd.self_heal.backoffs.len();
+        wd.self_heal.reset_all_backoffs();
+        wd.proxy_health_fail_streak = 0;
+        d.settings.enable_watchdog
     } else {
         d.settings.enable_watchdog
     };
     let running = enabled && !core.is_manually_stopped();
+    let live = state.live.read().await.clone();
+    let now = crate::store::unix_now_secs();
+    let (restarts_10m, active_backoffs) = {
+        let wd = core.watchdog.lock().await;
+        let r10 = wd
+            .restart_timestamps
+            .iter()
+            .filter(|&&t| now.saturating_sub(t) <= 600)
+            .count();
+        let backs: Vec<Value> = wd.self_heal.active_backoffs_json(now);
+        (r10, backs)
+    };
     json!({
         "success": true,
         "enabled": enabled,
         "running": running,
         "pid": running.then(std::process::id),
         "uptime_seconds": sys_info::daemon_uptime_secs(),
-        "status": if running { "running" } else { "stopped" }
+        "status": if running { "running" } else { "stopped" },
+        "self_heal_mode": d.settings.self_heal_mode,
+        "watchdog_state": live.watchdog_state,
+        "last_action": live.watchdog_last_action,
+        "last_action_ts": live.watchdog_last_action_ts,
+        "restarts_10m": restarts_10m,
+        "emergency_bypass_active": live.emergency_bypass_active,
+        "emergency_bypass_reason": live.emergency_bypass_reason,
+        "flash_writes_1h": live.self_heal_flash_writes_1h,
+        "actions_10m": live.self_heal_actions_10m,
+        "active_backoffs": active_backoffs,
+        "cleared_backoffs": cleared_backoffs,
     })
 }
 
@@ -23134,9 +23504,46 @@ mod tests {
         assert!(!core.is_watchdog_effectively_running().await);
 
         let d_snap = state.data.read().await.clone();
-        let wjson = Box::pin(handle_watchdog_command("watchdog", &d_snap, &state, &core)).await;
+        let wjson = Box::pin(handle_watchdog_command(
+            "watchdog",
+            &[],
+            &d_snap,
+            &state,
+            &core,
+        ))
+        .await;
         assert_eq!(wjson["running"], false);
         assert_eq!(wjson["status"], "stopped");
+
+        // Regression: default emergency_direct_bypass=true must NOT report active bypass
+        // when live.emergency_bypass_active is false and core/firewall are running.
+        let mut live_snap = state.live.read().await.clone();
+        live_snap.core_running = true;
+        live_snap.nft_table_active = true;
+        live_snap.emergency_bypass_active = false;
+        let esc = Box::pin(execute_cli_part_routes_state(
+            "escalation_status",
+            &[],
+            &state,
+            &core,
+            &d_snap,
+            &live_snap,
+        ))
+        .await;
+        let emg = Box::pin(execute_cli_part_routes_state(
+            "emergency_status",
+            &[],
+            &state,
+            &core,
+            &d_snap,
+            &live_snap,
+        ))
+        .await;
+        let esc_v: Value = serde_json::from_str(&esc.1).unwrap_or_default();
+        let emg_v: Value = serde_json::from_str(&emg.1).unwrap_or_default();
+        assert_eq!(esc_v["active"], false);
+        assert_eq!(esc_v["level"], 0);
+        assert_eq!(emg_v["active"], false);
 
         // Ensure background sync helper with trigger_reload=false does not clear manual stop.
         Box::pin(sync_uci_to_rust_store_with_reload(&state, &core, false))
@@ -24292,6 +24699,88 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
         assert!(!is_safe_uci_config_name("../shadow"));
         assert!(!is_safe_uci_config_name("foo/bar"));
         let _ = std::fs::remove_dir_all(&tmp_dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn custom_and_configured_local_ruleset_paths_are_permitted_safely() {
+        assert!(is_allowed_bridge_read_path(
+            "/etc/tachyon/custom/ai-chat-domains.srs"
+        ));
+        assert!(!is_allowed_bridge_read_path(
+            "/etc/tachyon/custom/../tachyon.yaml"
+        ));
+
+        let mut store = crate::store::RouterStoreData::empty_base();
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "cond_ai".to_string(),
+            enabled: true,
+            name: "AI".to_string(),
+            rule_set: vec![
+                "/opt/my-lists/ai.srs".to_string(),
+                "/etc/tachyon/tachyon.yaml".to_string(),
+                "/etc/shadow".to_string(),
+            ],
+            ..Default::default()
+        });
+        assert!(is_configured_local_ruleset_path(
+            "/opt/my-lists/ai.srs",
+            &store
+        ));
+        assert!(is_configured_local_ruleset_path(
+            "/opt/my-lists/ai.json",
+            &store
+        ));
+        assert!(!is_configured_local_ruleset_path("/tmp/x.srs", &store));
+        assert!(!is_configured_local_ruleset_path("/etc/shadow", &store));
+        assert!(!is_configured_local_ruleset_path(
+            "/etc/tachyon/tachyon.yaml",
+            &store
+        ));
+
+        let dir = std::env::temp_dir().join(format!("tachyon_ruleset_cfg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+        let core = CoreManager::new(Arc::clone(&state));
+
+        let (unconf_code, _, unconf_err) = execute_tachyon_cli(
+            &[
+                "extract_ruleset".to_string(),
+                "/tmp/unconfigured-x.srs".to_string(),
+            ],
+            &state,
+            &core,
+        )
+        .await;
+        assert_ne!(unconf_code, 0);
+        assert!(unconf_err.contains("ruleset path is not permitted"));
+
+        #[cfg(unix)]
+        {
+            let custom_file = dir.join("ai-chat.srs");
+            std::fs::write(&custom_file, b"SRS1").expect("write custom srs");
+            let custom_str = custom_file.to_string_lossy().into_owned();
+            {
+                let mut d = state.data.write().await;
+                d.conditions.push(crate::store::TrafficCondition {
+                    id: "cond_custom".to_string(),
+                    enabled: true,
+                    name: "Custom".to_string(),
+                    rule_set: vec![custom_str.clone()],
+                    ..Default::default()
+                });
+            }
+            let (ok_code, ok_out, ok_err) = execute_tachyon_cli(
+                &["extract_ruleset".to_string(), custom_str.clone()],
+                &state,
+                &core,
+            )
+            .await;
+            assert_eq!(ok_code, 0, "stderr={ok_err}");
+            assert_eq!(ok_out.trim(), custom_str);
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

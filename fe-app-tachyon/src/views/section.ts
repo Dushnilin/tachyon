@@ -3627,6 +3627,30 @@ function dnsTypeChoices() {
 }
 
 function optionListValues(option, section_id) {
+  const handle = option?.__tachyonMultiSelectBySection?.get(section_id);
+  if (handle && typeof handle.getValues === 'function') {
+    const el = handle.element;
+    const connected = !el || !('isConnected' in el) || Boolean(el.isConnected);
+    if (connected) {
+      return L.toArray(handle.getValues())
+        .map((item) => `${item || ''}`.trim())
+        .filter(Boolean);
+    }
+  }
+  if (option?.option) {
+    const liveValues = currentLiveDynamicListValues(section_id, option.option);
+    if (liveValues != null) {
+      return liveValues;
+    }
+  }
+  if (typeof option?.getUIElement === 'function') {
+    const uiEl = option.getUIElement(section_id);
+    if (uiEl && typeof uiEl.getValue === 'function') {
+      return L.toArray(uiEl.getValue())
+        .map((item) => `${item || ''}`.trim())
+        .filter(Boolean);
+    }
+  }
   const value = option.cfgvalue
     ? option.cfgvalue(section_id)
     : uci.get(UCI_PACKAGE, section_id, option.option);

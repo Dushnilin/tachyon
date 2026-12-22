@@ -828,11 +828,11 @@ pub fn append_dns_path_findings(
                 "Подсеть FakeIP пересекается с локальным диапазоном".to_string()
             },
             detail: detail.clone(),
-            quick_fix_id: "doctor_fix".to_string(),
+            quick_fix_id: "fix_fakeip_cidr".to_string(),
             quick_fix_label: if en {
-                "Check FakeIP CIDR".to_string()
+                "Select non-overlapping FakeIP CIDR".to_string()
             } else {
-                "Проверить диапазон FakeIP".to_string()
+                "Подобрать неконфликтный диапазон FakeIP".to_string()
             },
             ..Default::default()
         });

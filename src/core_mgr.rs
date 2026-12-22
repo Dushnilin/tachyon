@@ -3445,6 +3445,9 @@ impl CoreManager {
             live.core_identity = identity;
             live.nft_table_active = nft_ok;
             live.safe_minimal_active = safe_minimal_active;
+            live.emergency_bypass_active = false;
+            live.emergency_bypass_since = 0;
+            live.emergency_bypass_reason.clear();
             live.push_event(
                 "info",
                 "core_mgr",
@@ -3458,6 +3461,12 @@ impl CoreManager {
                     &format!("apply_network_stack failed: {e:#}"),
                 );
             }
+        }
+        {
+            let mut wd = self.watchdog.lock().await;
+            wd.emergency_bypass_active = false;
+            wd.emergency_bypass_since = 0;
+            wd.emergency_bypass_reason.clear();
         }
         boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
         self.record_watchdog_applied_config(
@@ -6394,6 +6403,23 @@ impl CoreManager {
         &self,
         store: &crate::store::RouterStoreData,
     ) -> Value {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        static PREVIEW_SEQ: PortableAtomicU64 = PortableAtomicU64::new(0);
+        let seq = PREVIEW_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let preview_rulesets_dir = std::env::temp_dir().join(format!(
+            "tachyon-reload-plan-rulesets-{}-{seq}",
+            std::process::id()
+        ));
+        let _preview_guard = TempDirGuard(preview_rulesets_dir.clone());
+        let mut preview_store = store.clone();
+        preview_store.settings.rulesets_dir = preview_rulesets_dir.to_string_lossy().into_owned();
+        let store = &preview_store;
+
         let wan6 = crate::store::probe_wan6_runtime_state();
         let (mut cfg_val, _) =
             boxed_fut(|| self.compile_or_safe_minimal_with_wan6(store, Some(wan6.wan6_available)))
@@ -11831,11 +11857,11 @@ impl CoreManager {
         }
     }
 
-    pub async fn poll_telemetry_and_reconcile(&self, tick_count: u64) {
+    pub async fn poll_telemetry_and_reconcile(self: &Arc<Self>, tick_count: u64) {
         Box::pin(self.poll_telemetry_and_reconcile_inner(tick_count)).await
     }
 
-    async fn poll_telemetry_and_reconcile_inner(&self, tick_count: u64) {
+    async fn poll_telemetry_and_reconcile_inner(self: &Arc<Self>, tick_count: u64) {
         if self.is_shutting_down() {
             return;
         }
@@ -12246,10 +12272,10 @@ impl CoreManager {
     }
 
     #[inline(never)]
-    pub fn poll_telemetry_and_reconcile_boxed(
-        &self,
+    pub fn poll_telemetry_and_reconcile_boxed<'a>(
+        self: &'a Arc<Self>,
         tick_count: u64,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(self.poll_telemetry_and_reconcile_inner(tick_count))
     }
 }

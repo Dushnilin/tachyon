@@ -1,0 +1,1849 @@
+//! Single source of truth for Doctor quick-fix actions, risk tiers, platform/edition
+//! scoping, causal ordering, and verified batch remediation plans.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::core_mgr::CoreManager;
+use crate::diagnostics::{self, DoctorReport, VerifiedFixResult};
+use crate::store::AppState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskTier {
+    Safe,
+    Disruptive,
+    ConfigChange,
+    Advisory,
+}
+
+impl RiskTier {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Safe => "safe",
+            Self::Disruptive => "disruptive",
+            Self::ConfigChange => "config_change",
+            Self::Advisory => "advisory",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlatformScope {
+    All,
+    OpenWrtOnly,
+    EntwareOnly,
+    KeeneticOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditionScope {
+    All,
+    FullOnly,
+    WarpAuto,
+    Stream,
+    ServerInbounds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoHealLevel {
+    Never,
+    SafeAuto,
+    FullAuto,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FixSpec {
+    pub id: &'static str,
+    pub accepts_arg: bool,
+    pub risk_tier: RiskTier,
+    pub platform: PlatformScope,
+    pub edition: EditionScope,
+    pub writes_flash: bool,
+    pub auto_heal: AutoHealLevel,
+    pub batch_safe: bool,
+    pub cooldown_secs: i64,
+    pub settle_ms: u64,
+    pub causal_priority: u8,
+    pub label_ru: &'static str,
+    pub label_en: &'static str,
+    pub description_ru: &'static str,
+    pub description_en: &'static str,
+    pub resolves_prefixes: &'static [&'static str],
+    #[cfg_attr(not(any(feature = "ai-doctor", test)), allow(dead_code))]
+    pub ai_exposed: bool,
+}
+
+pub const FIX_CATALOG: &[FixSpec] = &[
+    // 10 — WAN & Network interface
+    FixSpec {
+        id: "fix_wan_interface",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 2000,
+        causal_priority: 10,
+        label_ru: "Проверить и переподключить WAN",
+        label_en: "Check and reconnect WAN",
+        description_ru: "Перезапускает интерфейс WAN (OpenWrt) и проверяет доступность внешнего канала.",
+        description_en: "Reloads WAN interface (OpenWrt) and re-probes upstream reachability.",
+        resolves_prefixes: &["wan_down"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "fix_gateway",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 30,
+        settle_ms: 2000,
+        causal_priority: 10,
+        label_ru: "Проверить шлюз WAN",
+        label_en: "Resolve WAN gateway",
+        description_ru: "Переподключает WAN и проверяет сетевую таблицу.",
+        description_en: "Reconnects WAN and verifies routing table.",
+        resolves_prefixes: &["wan_down"],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "restart_network",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::OpenWrtOnly,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 2500,
+        causal_priority: 10,
+        label_ru: "Перезагрузить сетевую подсистему",
+        label_en: "Reload network subsystem",
+        description_ru: "Выполняет /etc/init.d/network reload и пересобирает перехват.",
+        description_en: "Runs /etc/init.d/network reload and reconciles interception.",
+        resolves_prefixes: &["wan_down"],
+        ai_exposed: false,
+    },
+    // 20 — System clock
+    FixSpec {
+        id: "fix_system_time",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 500,
+        causal_priority: 20,
+        label_ru: "Синхронизировать системное время (NTP)",
+        label_en: "Sync system time (NTP)",
+        description_ru: "Синхронизирует часы роутера через NTP (IP/домен), chronyc или HTTP Date.",
+        description_en: "Syncs router clock via NTP (IP/domain), chronyc, or HTTP Date header.",
+        resolves_prefixes: &["clock_skew"],
+        ai_exposed: true,
+    },
+    // 25 — RAM tmpfs cleanup
+    FixSpec {
+        id: "cleanup_tmpfs_artifacts",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 60,
+        settle_ms: 300,
+        causal_priority: 25,
+        label_ru: "Очистить временные файлы tmpfs",
+        label_en: "Clean up tmpfs artifacts",
+        description_ru: "Удаляет старые .prev логи, лишние дампы Blackbox и временные кэши сканеров из RAM tmpfs.",
+        description_en: "Removes rotated .prev logs, older Blackbox dumps, and scanner temp files from RAM tmpfs.",
+        resolves_prefixes: &["tmpfs_low_space"],
+        ai_exposed: true,
+    },
+    // 30 — Binary & daemon lifecycle
+    FixSpec {
+        id: "rollback_core_binary",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 2500,
+        causal_priority: 30,
+        label_ru: "Откатить бинарник tachyon-core",
+        label_en: "Rollback tachyon-core binary",
+        description_ru: "Восстанавливает предыдущую резервную копию бинарника ядра и запускает его.",
+        description_en: "Restores the backed-up core binary and restarts it.",
+        resolves_prefixes: &["core_binary_corrupt"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "switch_core_full",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::ServerInbounds,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 120,
+        settle_ms: 2500,
+        causal_priority: 30,
+        label_ru: "Переключить tachyon-core на Full",
+        label_en: "Switch tachyon-core to Full",
+        description_ru: "Загружает и устанавливает сборку tachyon-core Full для поддержки входящих серверов.",
+        description_en: "Downloads and installs tachyon-core Full to enable inbound servers.",
+        resolves_prefixes: &["core_edition_mismatch"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "upgrade_core",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 120,
+        settle_ms: 2500,
+        causal_priority: 30,
+        label_ru: "Обновить tachyon-core",
+        label_en: "Upgrade tachyon-core",
+        description_ru: "Запускает задачу обновления бинарника tachyon-core до актуальной версии.",
+        description_en: "Starts the tachyon-core binary update job.",
+        resolves_prefixes: &[],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "restart_tachyon_daemon",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 0,
+        causal_priority: 32,
+        label_ru: "Перезапустить службу Tachyon",
+        label_en: "Restart Tachyon daemon",
+        description_ru: "Отложенно перезапускает управляющий демон Tachyon для перехода на обновлённый бинарник.",
+        description_en: "Schedules a detached Tachyon daemon restart to switch to the updated binary.",
+        resolves_prefixes: &["stale_deleted_binary"],
+        ai_exposed: true,
+    },
+    // 40 — Core process
+    FixSpec {
+        id: "restart_core",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 20,
+        settle_ms: 2500,
+        causal_priority: 40,
+        label_ru: "Запустить / перезапустить tachyon-core",
+        label_en: "Start / restart tachyon-core",
+        description_ru: "Завершает зависшие/дублирующие процессы ядра и запускает чистый экземпляр.",
+        description_en: "Stops stalled/duplicate core processes and starts a clean instance.",
+        resolves_prefixes: &[
+            "core_stopped",
+            "core_unresponsive",
+            "core_duplicate_process",
+        ],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "start_core",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 20,
+        settle_ms: 2500,
+        causal_priority: 40,
+        label_ru: "Запустить ядро",
+        label_en: "Start core",
+        description_ru: "Запускает процесс tachyon-core.",
+        description_en: "Starts the tachyon-core process.",
+        resolves_prefixes: &["core_stopped"],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "start_tachyon_core",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 20,
+        settle_ms: 2500,
+        causal_priority: 40,
+        label_ru: "Запустить tachyon-core",
+        label_en: "Start tachyon-core",
+        description_ru: "Запускает процесс tachyon-core.",
+        description_en: "Starts the tachyon-core process.",
+        resolves_prefixes: &["core_stopped"],
+        ai_exposed: false,
+    },
+    // 50 — Config sync & LKG
+    FixSpec {
+        id: "hot_reload_core",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 15,
+        settle_ms: 1500,
+        causal_priority: 50,
+        label_ru: "Выполнить Hot-Reload ядра",
+        label_en: "Hot-reload core",
+        description_ru: "Пересобирает и применяет текущую конфигурацию ядра без полного простоя.",
+        description_en: "Recompiles and hot-reloads the current core configuration.",
+        resolves_prefixes: &["config_drift", "fakeip6_config_drift", "config_quarantine"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "doctor_fix",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: true,
+        cooldown_secs: 20,
+        settle_ms: 1500,
+        causal_priority: 52,
+        label_ru: "Переприменить конфиг и списки",
+        label_en: "Reapply config and rule-sets",
+        description_ru: "Выполняет Hot-Reload конфигурации ядра; при ошибке обновляет списки и повторяет.",
+        description_en: "Hot-reloads core config; updates rule-sets and retries on failure.",
+        resolves_prefixes: &["fakeip6_config_drift", "config_drift"],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "rollback_known_good",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 2000,
+        causal_priority: 55,
+        label_ru: "Откатиться к Last Known Good (LKG)",
+        label_en: "Rollback to Last Known Good",
+        description_ru: "Восстанавливает последний подтверждённый рабочий снимок конфигурации и перезагружает ядро.",
+        description_en: "Restores the last verified working config snapshot and reloads the core.",
+        resolves_prefixes: &["config_quarantine"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "restore_lkg",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 2000,
+        causal_priority: 55,
+        label_ru: "Восстановить LKG снимок",
+        label_en: "Restore LKG snapshot",
+        description_ru: "Восстанавливает конфигурацию из снимка Last Known Good.",
+        description_en: "Restores configuration from the Last Known Good snapshot.",
+        resolves_prefixes: &["config_quarantine"],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "fix_uci_config",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 2000,
+        causal_priority: 55,
+        label_ru: "Восстановить резервный конфиг",
+        label_en: "Restore config backup",
+        description_ru: "Откатывает конфигурацию к снимку Last Known Good.",
+        description_en: "Rolls back configuration to the Last Known Good snapshot.",
+        resolves_prefixes: &["config_quarantine"],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "ack_store_recovery",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 5,
+        settle_ms: 100,
+        causal_priority: 58,
+        label_ru: "Подтвердить восстановление хранилища",
+        label_en: "Acknowledge store recovery",
+        description_ru: "Сбрасывает предупреждение о недавнем откате хранилища к known_good.",
+        description_en: "Clears the warning about recent store fallback to known_good.",
+        resolves_prefixes: &["store_recovered_from_lkg"],
+        ai_exposed: false,
+    },
+    // 60 — Firewall, net stack & kernel utilities
+    FixSpec {
+        id: "install_entware_netfilter_pkgs",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::EntwareOnly,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 120,
+        settle_ms: 1000,
+        causal_priority: 59,
+        label_ru: "Установить iptables/ipset через opkg",
+        label_en: "Install iptables/ipset via opkg",
+        description_ru: "Выполняет opkg update и доустанавливает отсутствующие пакеты iptables и ipset.",
+        description_en: "Runs opkg update and installs missing iptables/ipset packages.",
+        resolves_prefixes: &["entware_iptables_missing", "entware_ipset_missing"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "repair_tun_or_switch_tproxy",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::FullAuto,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 2000,
+        causal_priority: 59,
+        label_ru: "Загрузить модуль TUN или перейти на TProxy",
+        label_en: "Load TUN module or switch to TProxy",
+        description_ru: "Пробует загрузить модуль tun и создать /dev/net/tun; при отсутствии поддержки переключает режим на TProxy.",
+        description_en: "Attempts to load tun module and create /dev/net/tun; switches to TProxy if unavailable.",
+        resolves_prefixes: &["entware_tun_missing"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "fix_ip_symlink",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::OpenWrtOnly,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 60,
+        settle_ms: 300,
+        causal_priority: 60,
+        label_ru: "Восстановить ссылку /sbin/ip на ip-full",
+        label_en: "Restore /sbin/ip symlink to ip-full",
+        description_ru: "Атомарно восстанавливает симлинк /sbin/ip, перезаписанный BusyBox.",
+        description_en: "Atomically restores /sbin/ip symlink overwritten by BusyBox.",
+        resolves_prefixes: &["ip_symlink_busybox"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "heal_network_stack",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 15,
+        settle_ms: 1000,
+        causal_priority: 60,
+        label_ru: "Пересобрать сетевой стек",
+        label_en: "Rebuild network stack",
+        description_ru: "Перестраивает правила nftables/iptables, ip rule, маршруты и удаляет устаревшие notrack-таблицы.",
+        description_en: "Rebuilds nftables/iptables rules, ip rules, routes, and removes legacy notrack tables.",
+        resolves_prefixes: &[
+            "nft_missing",
+            "legacy_bypass_notrack_active",
+            "routing_table_drift",
+        ],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "reconcile_nftables",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::OpenWrtOnly,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 15,
+        settle_ms: 1000,
+        causal_priority: 60,
+        label_ru: "Восстановить таблицу nftables",
+        label_en: "Reconcile nftables rules",
+        description_ru: "Пересоздаёт inet TachyonTable и правила маршрутизации TProxy.",
+        description_en: "Rebuilds inet TachyonTable and TProxy routing rules.",
+        resolves_prefixes: &["nft_missing", "routing_table_drift"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "reconcile_firewall",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 15,
+        settle_ms: 1000,
+        causal_priority: 60,
+        label_ru: "Восстановить правила фаервола",
+        label_en: "Reconcile firewall rules",
+        description_ru: "Восстанавливает цепочки iptables/ipset или nftables и политику маршрутизации.",
+        description_en: "Restores iptables/ipset or nftables chains and routing policies.",
+        resolves_prefixes: &["nft_missing", "routing_table_drift"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "rebuild_rules",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 15,
+        settle_ms: 1000,
+        causal_priority: 60,
+        label_ru: "Перестроить правила фаервола",
+        label_en: "Rebuild firewall rules",
+        description_ru: "Полностью пересобирает правила перехвата трафика.",
+        description_en: "Rebuilds traffic interception rules.",
+        resolves_prefixes: &["nft_missing", "routing_table_drift"],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "reset_firewall",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 30,
+        settle_ms: 1000,
+        causal_priority: 60,
+        label_ru: "Перезапустить правила фаервола",
+        label_en: "Restart firewall rules",
+        description_ru: "Пересоздаёт правила фаервола Tachyon.",
+        description_en: "Recreates Tachyon firewall rules.",
+        resolves_prefixes: &["nft_missing"],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "sync_flow_offload_guard",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::OpenWrtOnly,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 500,
+        causal_priority: 62,
+        label_ru: "Установить защиту Flow Offloading",
+        label_en: "Install Flow Offloading guard",
+        description_ru: "Создаёт и применяет правило fw4 10-tachyon-offload.nft.",
+        description_en: "Creates and applies fw4 guard 10-tachyon-offload.nft.",
+        resolves_prefixes: &["flow_offloading_guard_missing"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "disable_flow_offloading",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::OpenWrtOnly,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 62,
+        label_ru: "Отключить Flow Offloading в fw4",
+        label_en: "Disable Flow Offloading in fw4",
+        description_ru: "Отключает программный и аппаратный Flow Offloading в UCI firewall и перезагружает fw4.",
+        description_en: "Disables software/hardware Flow Offloading in UCI firewall and reloads fw4.",
+        resolves_prefixes: &["flow_offloading_conflict", "flow_offloading_guard_missing"],
+        ai_exposed: true,
+    },
+    // 70 — DNS cascade, resolv.conf, odhcpd
+    FixSpec {
+        id: "fix_resolv_symlink",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::OpenWrtOnly,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 300,
+        causal_priority: 70,
+        label_ru: "Восстановить /etc/resolv.conf",
+        label_en: "Repair /etc/resolv.conf symlink",
+        description_ru: "Проверяет и восстанавливает симлинк /etc/resolv.conf на локальный резолвер 127.0.0.1.",
+        description_en: "Verifies and repairs /etc/resolv.conf symlink to local 127.0.0.1 resolver.",
+        resolves_prefixes: &["resolv_conf_invalid"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "fix_odhcpd_ipv6_dns",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::OpenWrtOnly,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 60,
+        settle_ms: 800,
+        causal_priority: 71,
+        label_ru: "Настроить IPv6 DNS в odhcpd",
+        label_en: "Configure IPv6 DNS in odhcpd",
+        description_ru: "Синхронизирует ra_dns и list dns в dhcp.lan и перезагружает odhcpd.",
+        description_en: "Synchronizes ra_dns and dns list in dhcp.lan and reloads odhcpd.",
+        resolves_prefixes: &["odhcpd_ipv6_dns_missing"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "fix_dnsmasq",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::OpenWrtOnly,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 1500,
+        causal_priority: 72,
+        label_ru: "Восстановить каскад и перезапустить dnsmasq",
+        label_en: "Repair cascade and restart dnsmasq",
+        description_ru: "Обновляет tachyon.conf, перезапускает dnsmasq и проверяет живой DNS-ответ на 127.0.0.1:53.",
+        description_en: "Updates tachyon.conf, restarts dnsmasq, and verifies live DNS on 127.0.0.1:53.",
+        resolves_prefixes: &["dnsmasq_cascade_broken"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "flush_core_dns",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 15,
+        settle_ms: 800,
+        causal_priority: 74,
+        label_ru: "Сбросить кэш и апстримы DNS ядра",
+        label_en: "Flush core DNS cache & upstreams",
+        description_ru: "Очищает кэш и переподключает DNS-апстримы внутри tachyon-core.",
+        description_en: "Flushes DNS cache and resets DNS upstreams inside tachyon-core.",
+        resolves_prefixes: &["dns_unhealthy", "dns_path_", "outbound_err_dns_fail_"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "clear_dns_cache",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 15,
+        settle_ms: 800,
+        causal_priority: 74,
+        label_ru: "Очистить кэш DNS",
+        label_en: "Clear DNS cache",
+        description_ru: "Очищает кэш DNS ядра и (на OpenWrt) перезапускает dnsmasq.",
+        description_en: "Clears core DNS cache and restarts dnsmasq on OpenWrt.",
+        resolves_prefixes: &["dns_unhealthy", "dns_path_"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "restart_core_dns",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 20,
+        settle_ms: 1000,
+        causal_priority: 74,
+        label_ru: "Перезапустить DNS ядра",
+        label_en: "Restart core DNS",
+        description_ru: "Сбрасывает DNS ядра и перезапускает dnsmasq на OpenWrt.",
+        description_en: "Flushes core DNS and restarts dnsmasq on OpenWrt.",
+        resolves_prefixes: &["dns_unhealthy"],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "restart_tachyon_core_dns",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 20,
+        settle_ms: 1000,
+        causal_priority: 74,
+        label_ru: "Перезапустить DNS tachyon-core",
+        label_en: "Restart tachyon-core DNS",
+        description_ru: "Сбрасывает DNS ядра и перезапускает dnsmasq на OpenWrt.",
+        description_en: "Flushes core DNS and restarts dnsmasq on OpenWrt.",
+        resolves_prefixes: &["dns_unhealthy"],
+        ai_exposed: false,
+    },
+    // 80 — Bootstrap DNS, DoH, FakeIP
+    FixSpec {
+        id: "fix_bootstrap_dns",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::FullAuto,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 80,
+        label_ru: "Подобрать рабочий Bootstrap DNS",
+        label_en: "Auto-select healthy Bootstrap DNS",
+        description_ru: "Проверяет пул Bootstrap DNS прямыми запросами и записывает два рабочих сервера без FakeIP-петли.",
+        description_en: "Probes candidate Bootstrap DNS servers directly and saves two healthy servers without FakeIP loops.",
+        resolves_prefixes: &[
+            "bootstrap_dns_empty",
+            "dns_bootstrap_fakeip_loop",
+            "dns_bootstrap_unreachable",
+        ],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "switch_to_doh",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::FullAuto,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 82,
+        label_ru: "Переключить DNS на защищённый DoH",
+        label_en: "Switch DNS to DoH",
+        description_ru: "Переключает основной резолвер на DoH (Cloudflare + Google) и перезагружает ядро.",
+        description_en: "Switches primary DNS resolver to DoH (Cloudflare + Google) and reloads core.",
+        resolves_prefixes: &["dns_upstream_errors"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "fix_fakeip_cidr",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::FullAuto,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 84,
+        label_ru: "Подобрать неконфликтный диапазон FakeIP",
+        label_en: "Select non-overlapping FakeIP CIDR",
+        description_ru: "Выбирает свободный диапазон RFC 2544 без пересечения с LAN/частными подсетями.",
+        description_en: "Selects a conflict-free RFC 2544 CIDR without overlapping LAN/private subnets.",
+        resolves_prefixes: &["dns_fakeip_subnet_collision"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "enable_fakeip_for_domain_sections",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 85,
+        label_ru: "Включить FakeIP для доменных секций",
+        label_en: "Enable FakeIP for domain sections",
+        description_ru: "Снимает флаг disable_fakeip на активных секциях с доменными правилами.",
+        description_en: "Clears disable_fakeip on active sections that use domain rules.",
+        resolves_prefixes: &["disable_fakeip_with_domain_rules"],
+        ai_exposed: true,
+    },
+    // 90 — Outbounds, WG, WARP, Subscriptions, Rulesets, QUIC
+    FixSpec {
+        id: "reset_outbound_pool",
+        accepts_arg: true,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 1000,
+        causal_priority: 90,
+        label_ru: "Сбросить пул узла",
+        label_en: "Reset outbound pool",
+        description_ru: "Выполняет rebind/probe выбранного узла и закрывает зависшие сессии.",
+        description_en: "Rebinds/probes the selected outbound and closes stalled sessions.",
+        resolves_prefixes: &["outbound_err_", "outbound_wg_stale_"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "stabilize_flapping_group",
+        accepts_arg: true,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 91,
+        label_ru: "Стабилизировать группу узлов",
+        label_en: "Stabilize flapping group",
+        description_ru: "Сбрасывает зависшие сессии группы и расширяет интервал/допуск urltest для подавления частых переключений.",
+        description_en: "Closes stalled sessions and relaxes urltest interval/tolerance to stop flapping.",
+        resolves_prefixes: &["outbound_group_flapping_"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "restore_primary_failover",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 1000,
+        causal_priority: 92,
+        label_ru: "Проверить и вернуть основной узел",
+        label_en: "Probe and restore primary node",
+        description_ru: "Проверяет основной узел в группах failover и возвращает трафик при успешной пробе.",
+        description_en: "Probes primary nodes in failover groups and restores traffic when healthy.",
+        resolves_prefixes: &["failover_on_backup"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "repair_warp_auto",
+        accepts_arg: true,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::WarpAuto,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 60,
+        settle_ms: 500,
+        causal_priority: 93,
+        label_ru: "Пересканировать пул WARP Auto",
+        label_en: "Rescan WARP Auto pool",
+        description_ru: "Сбрасывает паузу ошибок и запускает нативный WARP Scout для восстановления слотов.",
+        description_en: "Clears error backoff and triggers native WARP Scout to repair pool slots.",
+        resolves_prefixes: &["warp_auto_backoff_", "warp_auto_pool_"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "update_subscriptions",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1000,
+        causal_priority: 94,
+        label_ru: "Обновить подписки",
+        label_en: "Update subscriptions",
+        description_ru: "Загружает свежие списки узлов из настроенных подписок.",
+        description_en: "Fetches fresh node lists from configured subscriptions.",
+        resolves_prefixes: &["sub_empty_"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "restart_providers",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1000,
+        causal_priority: 94,
+        label_ru: "Перезапустить провайдеры узлов",
+        label_en: "Restart outbound providers",
+        description_ru: "Обновляет подписки провайдеров.",
+        description_en: "Refreshes provider subscriptions.",
+        resolves_prefixes: &["sub_empty_"],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "update_rulesets",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 120,
+        settle_ms: 1000,
+        causal_priority: 95,
+        label_ru: "Обновить списки маршрутизации (.trs)",
+        label_en: "Update routing rule-sets (.trs)",
+        description_ru: "Скачивает недостающие или повреждённые локальные файлы списков .trs.",
+        description_en: "Downloads missing or corrupted local .trs rule-set files.",
+        resolves_prefixes: &["ruleset_missing_or_corrupt"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "fix_quic_brutal_rate",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 96,
+        label_ru: "Ограничить лимиты Hysteria2 Brutal",
+        label_en: "Clamp Hysteria2 Brutal bandwidth",
+        description_ru: "Снижает завышенные up_mbps/down_mbps (> 1000 Мбит/с) до безопасных значений канала.",
+        description_en: "Clamps excessive up_mbps/down_mbps (> 1000 Mbps) to safe link defaults.",
+        resolves_prefixes: &["quic_hysteria2_brutal_rate"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "fix_masque_mtu",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 96,
+        label_ru: "Выровнять MTU для MASQUE",
+        label_en: "Normalize MASQUE MTU",
+        description_ru: "Устанавливает MTU узлов MASQUE в безопасный диапазон 1280..1360 байт.",
+        description_en: "Sets MASQUE node MTU into the safe 1280..1360 byte range.",
+        resolves_prefixes: &["quic_masque_mtu"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "fix_quic_urltest",
+        accepts_arg: true,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 96,
+        label_ru: "Смягчить параметры QUIC urltest",
+        label_en: "Relax QUIC urltest thresholds",
+        description_ru: "Увеличивает check_interval до >= 60 с и tolerance до >= 150 мс.",
+        description_en: "Raises check_interval to >= 60s and tolerance to >= 150ms.",
+        resolves_prefixes: &["quic_urltest_aggressive_"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "optimize_mtu",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 96,
+        label_ru: "Оптимизировать MTU интерфейса (1400)",
+        label_en: "Optimize interface MTU (1400)",
+        description_ru: "Устанавливает tun_mtu = 1400 для снижения фрагментации пакетов.",
+        description_en: "Sets tun_mtu = 1400 to reduce packet fragmentation.",
+        resolves_prefixes: &[],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "fix_route_guard_order",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 97,
+        label_ru: "Исправить порядок секций маршрутизации",
+        label_en: "Fix routing section order",
+        description_ru: "Перемещает специфичные секции выше затеняющего общего правила (match_all).",
+        description_en: "Moves specific sections above shadowing catch-all rules.",
+        resolves_prefixes: &["route_guard_conflict"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "enable_default_desync",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 60,
+        settle_ms: 1500,
+        causal_priority: 98,
+        label_ru: "Включить секции маршрутизации",
+        label_en: "Enable routing sections",
+        description_ru: "Включает настроенные секции маршрутизации и создаёт профиль десинхронизации при пустом списке источников.",
+        description_en: "Enables configured sections and creates a default desync profile if no sources exist.",
+        resolves_prefixes: &["no_active_sections"],
+        ai_exposed: false,
+    },
+    // 100 — Resources, companions, watchdog, autostart, diagnostics
+    FixSpec {
+        id: "trim_core_memory",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 500,
+        causal_priority: 100,
+        label_ru: "Сжать буферы памяти ядра",
+        label_en: "Trim core memory buffers",
+        description_ru: "Освобождает кэши и неактивные буферы внутри tachyon-core.",
+        description_en: "Frees caches and idle buffers inside tachyon-core.",
+        resolves_prefixes: &[
+            "low_memory",
+            "core_memory_pressure",
+            "fakeip_saturation",
+            "nat_or_cap_pressure",
+        ],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "optimize_memory",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 500,
+        causal_priority: 100,
+        label_ru: "Оптимизировать RAM",
+        label_en: "Optimize RAM memory",
+        description_ru: "Сжимает память ядра и сбрасывает pagecache Linux.",
+        description_en: "Trims core memory and drops Linux pagecache.",
+        resolves_prefixes: &["low_memory", "core_memory_pressure"],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "flush_conntrack",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 800,
+        causal_priority: 101,
+        label_ru: "Сбросить зависшие сессии и conntrack",
+        label_en: "Flush stalled sessions & conntrack",
+        description_ru: "Закрывает активные соединения ядра и очищает таблицу conntrack (если утилита установлена).",
+        description_en: "Closes active core connections and flushes conntrack table (when available).",
+        resolves_prefixes: &["fd_exhaustion"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "restart_stream_service",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::Stream,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 30,
+        settle_ms: 1000,
+        causal_priority: 102,
+        label_ru: "Перезапустить tachyon-stream",
+        label_en: "Restart tachyon-stream",
+        description_ru: "Перезапускает встроенный стример и проверяет локальную пробу /echo.",
+        description_en: "Restarts built-in streamer and checks local /echo probe.",
+        resolves_prefixes: &["stream_service_down"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "start_watchdog",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 30,
+        settle_ms: 300,
+        causal_priority: 105,
+        label_ru: "Включить Watchdog",
+        label_en: "Enable Watchdog",
+        description_ru: "Включает автономное наблюдение и самовосстановление.",
+        description_en: "Enables autonomous monitoring and self-healing.",
+        resolves_prefixes: &["watchdog_disabled"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "enable_autostart",
+        accepts_arg: false,
+        risk_tier: RiskTier::ConfigChange,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: true,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 30,
+        settle_ms: 300,
+        causal_priority: 105,
+        label_ru: "Включить автозапуск службы Tachyon",
+        label_en: "Enable Tachyon autostart",
+        description_ru: "Включает автозапуск init-скрипта Tachyon при загрузке роутера.",
+        description_en: "Enables Tachyon init script autostart on router boot.",
+        resolves_prefixes: &["autostart_disabled"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "capture_blackbox",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 15,
+        settle_ms: 100,
+        causal_priority: 110,
+        label_ru: "Снять дамп Blackbox",
+        label_en: "Capture Blackbox snapshot",
+        description_ru: "Сохраняет диагностический снимок состояния в RAM tmpfs.",
+        description_en: "Saves a diagnostic snapshot into RAM tmpfs.",
+        resolves_prefixes: &[],
+        ai_exposed: true,
+    },
+    // Emergency actions (never run inside batch repair)
+    FixSpec {
+        id: "restore_native_internet",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 10,
+        settle_ms: 1000,
+        causal_priority: 120,
+        label_ru: "Восстановить прямой интернет (остановить Tachyon)",
+        label_en: "Restore Native Internet (Stop Tachyon)",
+        description_ru: "Останавливает ядро, снимает правила перехвата и восстанавливает прямой доступ через провайдера.",
+        description_en: "Stops core, removes interception rules, and restores direct ISP access.",
+        resolves_prefixes: &[],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "enable_safe_bypass",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 10,
+        settle_ms: 1000,
+        causal_priority: 120,
+        label_ru: "Включить прямой обход (Safe Bypass)",
+        label_en: "Enable Direct WAN Bypass",
+        description_ru: "Отключает перехват трафика и восстанавливает прямой доступ в интернет.",
+        description_en: "Disables traffic interception and restores direct internet access.",
+        resolves_prefixes: &[],
+        ai_exposed: false,
+    },
+    FixSpec {
+        id: "flush_nftables",
+        accepts_arg: false,
+        risk_tier: RiskTier::Disruptive,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::Never,
+        batch_safe: false,
+        cooldown_secs: 10,
+        settle_ms: 1000,
+        causal_priority: 120,
+        label_ru: "Сбросить правила перехвата",
+        label_en: "Flush interception rules",
+        description_ru: "Останавливает ядро и восстанавливает штатный сетевой стек.",
+        description_en: "Stops the core and restores native network stack.",
+        resolves_prefixes: &[],
+        ai_exposed: false,
+    },
+];
+
+pub fn lookup_fix(fix_id: &str) -> Option<(&'static FixSpec, Option<&str>)> {
+    let trimmed = fix_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (base, arg) = match trimmed.split_once(':') {
+        Some((head, tail)) => (head.trim(), Some(tail.trim())),
+        None => (trimmed, None),
+    };
+    let spec = FIX_CATALOG.iter().find(|s| s.id == base)?;
+    if let Some(a) = arg
+        && (!spec.accepts_arg || a.is_empty())
+    {
+        return None;
+    }
+    Some((spec, arg))
+}
+
+pub fn is_known_fix(fix_id: &str) -> bool {
+    let trimmed = fix_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains(',') {
+        let mut any = false;
+        for part in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            any = true;
+            if lookup_fix(part).is_none() {
+                return false;
+            }
+        }
+        return any;
+    }
+    lookup_fix(trimmed).is_some()
+}
+
+pub fn risk_tier_single(fix_id: &str) -> RiskTier {
+    lookup_fix(fix_id)
+        .map(|(s, _)| s.risk_tier)
+        .unwrap_or(RiskTier::Advisory)
+}
+
+pub fn risk_tier_str(fix_id: &str) -> &'static str {
+    let trimmed = fix_id.trim();
+    if trimmed.is_empty() {
+        return RiskTier::Advisory.as_str();
+    }
+    if !trimmed.contains(',') {
+        return risk_tier_single(trimmed).as_str();
+    }
+    let mut tier = RiskTier::Safe;
+    for part in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        match risk_tier_single(part) {
+            RiskTier::ConfigChange => return RiskTier::ConfigChange.as_str(),
+            RiskTier::Advisory => return RiskTier::Advisory.as_str(),
+            RiskTier::Disruptive => tier = RiskTier::Disruptive,
+            RiskTier::Safe => {}
+        }
+    }
+    tier.as_str()
+}
+
+#[allow(dead_code)]
+pub fn causal_priority_of(fix_id: &str) -> u8 {
+    lookup_fix(fix_id)
+        .map(|(s, _)| s.causal_priority)
+        .unwrap_or(100)
+}
+
+pub fn settle_ms_of(fix_id: &str) -> u64 {
+    if fix_id.contains(',') {
+        return fix_id
+            .split(',')
+            .filter_map(|p| lookup_fix(p).map(|(s, _)| s.settle_ms))
+            .max()
+            .unwrap_or(0);
+    }
+    lookup_fix(fix_id).map(|(s, _)| s.settle_ms).unwrap_or(0)
+}
+
+pub fn cooldown_secs_of(fix_id: &str) -> i64 {
+    if fix_id.contains(',') {
+        return fix_id
+            .split(',')
+            .filter_map(|p| lookup_fix(p).map(|(s, _)| s.cooldown_secs))
+            .max()
+            .unwrap_or(30);
+    }
+    lookup_fix(fix_id)
+        .map(|(s, _)| s.cooldown_secs)
+        .unwrap_or(30)
+}
+
+#[allow(dead_code)]
+pub fn writes_flash(fix_id: &str) -> bool {
+    fix_id
+        .split(',')
+        .any(|p| lookup_fix(p).is_some_and(|(s, _)| s.writes_flash))
+}
+
+pub fn is_applicable_for_platform(spec: &FixSpec, is_entware: bool, is_keenetic: bool) -> bool {
+    match spec.platform {
+        PlatformScope::All => true,
+        PlatformScope::OpenWrtOnly => !is_entware,
+        PlatformScope::EntwareOnly => is_entware,
+        PlatformScope::KeeneticOnly => is_keenetic,
+    }
+}
+
+pub fn is_applicable_for_edition(spec: &FixSpec) -> bool {
+    match spec.edition {
+        EditionScope::All => true,
+        EditionScope::FullOnly => cfg!(feature = "monitoring-full"),
+        EditionScope::WarpAuto => cfg!(feature = "warp-auto"),
+        EditionScope::Stream => cfg!(feature = "stream"),
+        EditionScope::ServerInbounds => crate::store::HAS_SERVER_INBOUNDS,
+    }
+}
+
+pub fn format_fix_label(fix_id: &str, en: bool) -> String {
+    let trimmed = fix_id.trim();
+    if let Some((spec, arg_opt)) = lookup_fix(trimmed) {
+        let base = if en { spec.label_en } else { spec.label_ru };
+        if let Some(arg) = arg_opt {
+            return if en {
+                format!("{base} \"{arg}\"")
+            } else {
+                format!("{base} «{arg}»")
+            };
+        }
+        return base.to_string();
+    }
+    trimmed.to_string()
+}
+
+pub fn catalog_json_for_current_host(en: bool) -> Vec<Value> {
+    let is_entware = crate::platform::is_entware();
+    let is_keenetic = crate::platform::is_keenetic();
+    FIX_CATALOG
+        .iter()
+        .filter(|s| {
+            is_applicable_for_platform(s, is_entware, is_keenetic) && is_applicable_for_edition(s)
+        })
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "accepts_arg": s.accepts_arg,
+                "risk_tier": s.risk_tier.as_str(),
+                "writes_flash": s.writes_flash,
+                "auto_heal": s.auto_heal,
+                "cooldown_secs": s.cooldown_secs,
+                "causal_priority": s.causal_priority,
+                "label": if en { s.label_en } else { s.label_ru },
+                "description": if en { s.description_en } else { s.description_ru },
+            })
+        })
+        .collect()
+}
+
+#[cfg_attr(not(any(feature = "ai-doctor", test)), allow(dead_code))]
+pub fn ai_doctor_allowed_fix_ids(is_entware: bool) -> String {
+    let is_keenetic = is_entware && crate::platform::is_keenetic();
+    let mut ids = Vec::new();
+    for s in FIX_CATALOG {
+        if !s.ai_exposed
+            || !is_applicable_for_platform(s, is_entware, is_keenetic)
+            || !is_applicable_for_edition(s)
+        {
+            continue;
+        }
+        ids.push(s.id.to_string());
+        if s.accepts_arg {
+            ids.push(format!("{}:<arg>", s.id));
+        }
+    }
+    ids.join(", ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoctorPlanMode {
+    SafeOnly,
+    AllApproved,
+    Selected(Vec<String>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkippedFixInfo {
+    pub fix_id: String,
+    pub label: String,
+    pub risk_tier: String,
+    pub finding_id: String,
+    pub finding_title: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdvisoryInfo {
+    pub finding_id: String,
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoctorPlanResult {
+    pub fixed: Vec<VerifiedFixResult>,
+    pub failed: Vec<VerifiedFixResult>,
+    pub skipped_needs_confirmation: Vec<SkippedFixInfo>,
+    pub advisory_only: Vec<AdvisoryInfo>,
+    pub final_report: DoctorReport,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlannedFixCandidate {
+    pub fix_id: String,
+    pub label: String,
+    pub finding_id: String,
+    pub finding_title: String,
+    pub severity: String,
+    pub detail: String,
+    pub risk_tier: RiskTier,
+    pub batch_safe: bool,
+    pub causal_priority: u8,
+}
+
+pub fn collect_plan_candidates(report: &DoctorReport) -> Vec<PlannedFixCandidate> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for f in &report.findings {
+        if f.suppressed_by.is_some() {
+            continue;
+        }
+        let fid = f.quick_fix_id.trim();
+        if fid.is_empty() {
+            out.push(PlannedFixCandidate {
+                fix_id: String::new(),
+                label: String::new(),
+                finding_id: f.id.clone(),
+                finding_title: f.title.clone(),
+                severity: f.severity.clone(),
+                detail: f.detail.clone(),
+                risk_tier: RiskTier::Advisory,
+                batch_safe: false,
+                causal_priority: 250,
+            });
+            continue;
+        }
+        if !seen.insert(fid.to_string()) {
+            continue;
+        }
+        let Some((spec, _)) = lookup_fix(fid) else {
+            out.push(PlannedFixCandidate {
+                fix_id: fid.to_string(),
+                label: f.quick_fix_label.clone(),
+                finding_id: f.id.clone(),
+                finding_title: f.title.clone(),
+                severity: f.severity.clone(),
+                detail: f.detail.clone(),
+                risk_tier: RiskTier::Advisory,
+                batch_safe: false,
+                causal_priority: 240,
+            });
+            continue;
+        };
+        out.push(PlannedFixCandidate {
+            fix_id: fid.to_string(),
+            label: if f.quick_fix_label.trim().is_empty() {
+                format_fix_label(fid, false)
+            } else {
+                f.quick_fix_label.clone()
+            },
+            finding_id: f.id.clone(),
+            finding_title: f.title.clone(),
+            severity: f.severity.clone(),
+            detail: f.detail.clone(),
+            risk_tier: spec.risk_tier,
+            batch_safe: spec.batch_safe,
+            causal_priority: spec.causal_priority,
+        });
+    }
+    out.sort_by_key(|c| (c.causal_priority, c.fix_id.clone()));
+    out
+}
+
+fn run_doctor_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = DoctorReport> + Send + 'a>> {
+    Box::pin(diagnostics::run_local_doctor_with_core(state, core))
+}
+
+fn run_verified_fix_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    fix_id: &'a str,
+    trigger: &'a str,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<VerifiedFixResult>> + Send + 'a>,
+> {
+    Box::pin(diagnostics::apply_quick_fix_verified_with_trigger(
+        state, core, fix_id, false, true, trigger,
+    ))
+}
+
+pub async fn apply_doctor_plan(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    mode: DoctorPlanMode,
+    trigger: &str,
+) -> DoctorPlanResult {
+    let mut current_report = run_doctor_boxed(state, core).await;
+    let mut fixed = Vec::new();
+    let mut failed = Vec::new();
+    let mut skipped_needs_confirmation = Vec::new();
+    let mut advisory_only = Vec::new();
+    let mut attempted = HashSet::new();
+    let is_entware = crate::platform::is_entware();
+    let is_keenetic = crate::platform::is_keenetic();
+
+    let selected_set: Option<HashSet<String>> = match &mode {
+        DoctorPlanMode::Selected(list) => Some(
+            list.iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        ),
+        _ => None,
+    };
+
+    for _round in 0..12 {
+        let candidates = collect_plan_candidates(&current_report);
+        let mut next_to_run: Option<PlannedFixCandidate> = None;
+
+        for cand in candidates {
+            if cand.fix_id.is_empty() || cand.risk_tier == RiskTier::Advisory {
+                if !advisory_only
+                    .iter()
+                    .any(|a: &AdvisoryInfo| a.finding_id == cand.finding_id)
+                {
+                    advisory_only.push(AdvisoryInfo {
+                        finding_id: cand.finding_id,
+                        severity: cand.severity,
+                        title: cand.finding_title,
+                        detail: cand.detail,
+                    });
+                }
+                continue;
+            }
+            if attempted.contains(&cand.fix_id) {
+                continue;
+            }
+            if let Some(ref sel) = selected_set
+                && !sel.contains(&cand.fix_id)
+            {
+                continue;
+            }
+            if let Some((spec, _)) = lookup_fix(&cand.fix_id)
+                && (!is_applicable_for_platform(spec, is_entware, is_keenetic)
+                    || !is_applicable_for_edition(spec))
+            {
+                continue;
+            }
+            match mode {
+                DoctorPlanMode::SafeOnly => {
+                    if cand.risk_tier == RiskTier::ConfigChange {
+                        if !skipped_needs_confirmation
+                            .iter()
+                            .any(|s: &SkippedFixInfo| s.fix_id == cand.fix_id)
+                        {
+                            skipped_needs_confirmation.push(SkippedFixInfo {
+                                fix_id: cand.fix_id,
+                                label: cand.label,
+                                risk_tier: cand.risk_tier.as_str().to_string(),
+                                finding_id: cand.finding_id,
+                                finding_title: cand.finding_title,
+                                reason: "Требуется подтверждение изменения конфигурации"
+                                    .to_string(),
+                            });
+                        }
+                        continue;
+                    }
+                    if !cand.batch_safe {
+                        continue;
+                    }
+                }
+                DoctorPlanMode::AllApproved => {
+                    if !cand.batch_safe && cand.risk_tier != RiskTier::ConfigChange {
+                        continue;
+                    }
+                }
+                DoctorPlanMode::Selected(_) => {}
+            }
+            next_to_run = Some(cand);
+            break;
+        }
+
+        let Some(cand) = next_to_run else {
+            break;
+        };
+        attempted.insert(cand.fix_id.clone());
+
+        let outcome = run_verified_fix_boxed(state, core, &cand.fix_id, trigger).await;
+        match outcome {
+            Ok(res) if res.ok => fixed.push(res),
+            Ok(res) => failed.push(res),
+            Err(err) => failed.push(VerifiedFixResult {
+                ok: false,
+                fix_id: cand.fix_id.clone(),
+                risk_tier: cand.risk_tier.as_str().to_string(),
+                dry_run: false,
+                message: format!("{err:#}"),
+                before_healthy: current_report.healthy,
+                after_healthy: current_report.healthy,
+                before_findings: current_report
+                    .findings
+                    .iter()
+                    .filter(|f| f.suppressed_by.is_none())
+                    .count(),
+                after_findings: current_report
+                    .findings
+                    .iter()
+                    .filter(|f| f.suppressed_by.is_none())
+                    .count(),
+                rolled_back: false,
+                cooldown_blocked: false,
+                duration_ms: 0,
+                target_resolved: false,
+                cooldown_remaining_secs: 0,
+                new_critical_findings: 0,
+                label: cand.label.clone(),
+                trigger: trigger.to_string(),
+            }),
+        }
+
+        // Re-evaluate after root-cause fixes so resolved downstream symptoms are skipped.
+        if cand.causal_priority <= 75 {
+            current_report = run_doctor_boxed(state, core).await;
+        }
+    }
+
+    let final_report = run_doctor_boxed(state, core).await;
+    DoctorPlanResult {
+        fixed,
+        failed,
+        skipped_needs_confirmation,
+        advisory_only,
+        final_report,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::DoctorFinding;
+
+    #[test]
+    fn catalog_ids_are_unique_and_non_empty() {
+        let mut seen = HashSet::new();
+        for spec in FIX_CATALOG {
+            assert!(!spec.id.is_empty(), "empty fix id in FIX_CATALOG");
+            assert!(
+                seen.insert(spec.id),
+                "duplicate fix id '{}' in FIX_CATALOG",
+                spec.id
+            );
+            assert!(
+                !spec.label_ru.is_empty(),
+                "missing label_ru for {}",
+                spec.id
+            );
+            assert!(
+                !spec.label_en.is_empty(),
+                "missing label_en for {}",
+                spec.id
+            );
+            assert!(
+                spec.id != "restart_zapret",
+                "legacy restart_zapret must be removed"
+            );
+        }
+    }
+
+    #[test]
+    fn parameterized_lookup_and_label_formatting() {
+        assert!(is_known_fix("reset_outbound_pool:node-1"));
+        assert!(!is_known_fix("reset_outbound_pool:"));
+        assert!(!is_known_fix("restart_core:extra"));
+        assert!(is_known_fix("trim_core_memory,flush_core_dns"));
+        assert!(!is_known_fix("trim_core_memory,nonexistent_fix"));
+        assert_eq!(
+            risk_tier_str("trim_core_memory,fix_bootstrap_dns"),
+            "config_change"
+        );
+        assert_eq!(risk_tier_str("trim_core_memory,restart_core"), "disruptive");
+        assert!(format_fix_label("reset_outbound_pool:de-01", false).contains("de-01"));
+        assert!(format_fix_label("reset_outbound_pool:de-01", true).contains("de-01"));
+    }
+
+    #[test]
+    fn platform_filtering_excludes_openwrt_only_on_entware() {
+        let dnsmasq = lookup_fix("fix_dnsmasq").unwrap().0;
+        let opkg = lookup_fix("install_entware_netfilter_pkgs").unwrap().0;
+        assert!(is_applicable_for_platform(dnsmasq, false, false));
+        assert!(!is_applicable_for_platform(dnsmasq, true, true));
+        assert!(is_applicable_for_platform(opkg, true, true));
+        assert!(!is_applicable_for_platform(opkg, false, false));
+        assert!(!ai_doctor_allowed_fix_ids(true).contains("fix_dnsmasq"));
+        assert!(ai_doctor_allowed_fix_ids(false).contains("fix_dnsmasq"));
+    }
+
+    #[test]
+    fn collect_plan_candidates_orders_causally_and_skips_suppressed() {
+        let rep = DoctorReport {
+            findings: vec![
+                DoctorFinding {
+                    id: "fd_exhaustion".into(),
+                    severity: "critical".into(),
+                    subsystem: "resources".into(),
+                    title: "FD".into(),
+                    quick_fix_id: "flush_conntrack".into(),
+                    ..Default::default()
+                },
+                DoctorFinding {
+                    id: "dns_unhealthy".into(),
+                    severity: "critical".into(),
+                    subsystem: "dns".into(),
+                    title: "DNS".into(),
+                    quick_fix_id: "flush_core_dns".into(),
+                    suppressed_by: Some("core_stopped".into()),
+                    ..Default::default()
+                },
+                DoctorFinding {
+                    id: "clock_skew".into(),
+                    severity: "critical".into(),
+                    subsystem: "time".into(),
+                    title: "Clock".into(),
+                    quick_fix_id: "fix_system_time".into(),
+                    ..Default::default()
+                },
+                DoctorFinding {
+                    id: "entware_non_posix_storage".into(),
+                    severity: "critical".into(),
+                    subsystem: "resources".into(),
+                    title: "FAT32".into(),
+                    quick_fix_id: String::new(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let cands = collect_plan_candidates(&rep);
+        assert_eq!(cands.len(), 3);
+        assert_eq!(cands[0].fix_id, "fix_system_time");
+        assert_eq!(cands[1].fix_id, "flush_conntrack");
+        assert_eq!(cands[2].risk_tier, RiskTier::Advisory);
+    }
+}

@@ -1332,6 +1332,18 @@ fn default_off_str() -> String {
     "off".to_string()
 }
 
+fn default_self_heal_mode() -> String {
+    "safe_auto".to_string()
+}
+
+pub fn normalize_self_heal_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "observe" | "off" | "diagnostic" => "observe",
+        "full_auto" | "full" | "aggressive" => "full_auto",
+        _ => "safe_auto",
+    }
+}
+
 fn default_auto_str() -> String {
     "auto".to_string()
 }
@@ -1686,6 +1698,188 @@ pub fn normalize_routing_profiles(items: Vec<RoutingProfile>) -> Vec<RoutingProf
     out
 }
 
+fn default_stun_target_mode() -> String {
+    "cidr".to_string()
+}
+
+fn default_stun_ports() -> Vec<u16> {
+    vec![3478]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebrtcStunException {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default = "default_stun_target_mode")]
+    pub target_mode: String,
+    #[serde(default)]
+    pub target_cidrs: Vec<String>,
+    #[serde(default = "default_stun_ports")]
+    pub udp_ports: Vec<u16>,
+}
+
+impl Default for WebrtcStunException {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            enabled: true,
+            label: String::new(),
+            source: String::new(),
+            target_mode: default_stun_target_mode(),
+            target_cidrs: Vec::new(),
+            udp_ports: default_stun_ports(),
+        }
+    }
+}
+
+pub fn sanitize_stun_exception_id(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(48)
+        .collect()
+}
+
+fn is_valid_mac_addr(s: &str) -> bool {
+    let parts: Vec<&str> = s.split(':').collect();
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn is_valid_ip_or_scoped_cidr(raw: &str, allow_source: bool) -> bool {
+    let s = raw.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if let Ok(_ip) = s.parse::<std::net::IpAddr>() {
+        return true;
+    }
+    if let Some((ip_part, pfx_part)) = s.split_once('/') {
+        let Ok(pfx) = pfx_part.parse::<u8>() else {
+            return false;
+        };
+        if let Ok(_v4) = ip_part.parse::<std::net::Ipv4Addr>() {
+            return (8..=32).contains(&pfx);
+        }
+        if let Ok(_v6) = ip_part.parse::<std::net::Ipv6Addr>() {
+            return (32..=128).contains(&pfx);
+        }
+        return false;
+    }
+    allow_source && is_valid_mac_addr(s)
+}
+
+pub fn validate_webrtc_stun_exception(exc: &WebrtcStunException) -> Result<(), String> {
+    let src = exc.source.trim();
+    if src.is_empty() {
+        return Err("source is required".to_string());
+    }
+    if matches!(src, "0.0.0.0/0" | "::/0") {
+        return Err("wildcard source (0.0.0.0/0 or ::/0) is not allowed".to_string());
+    }
+    if !is_valid_ip_or_scoped_cidr(src, true) {
+        return Err(format!(
+            "invalid source '{src}': expected IPv4/IPv6, CIDR (/8+ v4 or /32+ v6), or MAC address"
+        ));
+    }
+    let mode = exc.target_mode.trim().to_ascii_lowercase();
+    match mode.as_str() {
+        "cidr" => {
+            if exc.target_cidrs.is_empty() {
+                return Err("target_cidrs must not be empty when target_mode is 'cidr'".to_string());
+            }
+            for c in &exc.target_cidrs {
+                let t = c.trim();
+                if matches!(t, "0.0.0.0/0" | "::/0") {
+                    return Err(
+                        "wildcard target CIDR (0.0.0.0/0 or ::/0) is not allowed".to_string()
+                    );
+                }
+                if !is_valid_ip_or_scoped_cidr(t, false) {
+                    return Err(format!(
+                        "invalid target CIDR '{t}': expected IPv4/IPv6 or CIDR (/8+ v4 or /32+ v6)"
+                    ));
+                }
+            }
+        }
+        "tailscale_derp" => {}
+        other => {
+            return Err(format!(
+                "invalid target_mode '{other}': expected 'cidr' or 'tailscale_derp'"
+            ));
+        }
+    }
+    if exc.udp_ports.is_empty() {
+        return Err("udp_ports must not be empty".to_string());
+    }
+    if exc.udp_ports.contains(&0) {
+        return Err("udp_ports must be in 1..=65535".to_string());
+    }
+    Ok(())
+}
+
+pub fn normalize_webrtc_stun_exceptions(
+    items: Vec<WebrtcStunException>,
+) -> Vec<WebrtcStunException> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (idx, mut item) in items.into_iter().enumerate() {
+        let mut id = sanitize_stun_exception_id(&item.id);
+        if id.is_empty() {
+            id = format!("exc_{}", idx + 1);
+        }
+        let base_id = id.clone();
+        let mut suffix = 2usize;
+        while !seen.insert(id.clone()) {
+            id = format!("{base_id}_{suffix}");
+            suffix += 1;
+        }
+        item.id = id;
+        item.label = item.label.trim().to_string();
+        item.source = item.source.trim().to_ascii_lowercase();
+        item.target_mode = match item.target_mode.trim().to_ascii_lowercase().as_str() {
+            "tailscale_derp" => "tailscale_derp".to_string(),
+            _ => "cidr".to_string(),
+        };
+        item.target_cidrs = item
+            .target_cidrs
+            .into_iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if item.udp_ports.is_empty() {
+            item.udp_ports = default_stun_ports();
+        } else {
+            item.udp_ports.retain(|p| *p > 0);
+            item.udp_ports.sort_unstable();
+            item.udp_ports.dedup();
+            if item.udp_ports.is_empty() {
+                item.udp_ports = default_stun_ports();
+            }
+        }
+        out.push(item);
+    }
+    out
+}
+
+pub fn parse_webrtc_stun_exceptions_json(raw: &str) -> Option<Vec<WebrtcStunException>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(Vec::new());
+    }
+    serde_json::from_str::<Vec<WebrtcStunException>>(trimmed)
+        .ok()
+        .map(normalize_webrtc_stun_exceptions)
+}
+
 pub fn parse_routing_profiles_json(raw: &str) -> Option<Vec<RoutingProfile>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1967,6 +2161,8 @@ pub struct GlobalSettings {
     pub webrtc_leak_protect: bool,
     #[serde(default = "default_auto_str")]
     pub webrtc_leak_protect_mode: String,
+    #[serde(default)]
+    pub webrtc_stun_exceptions: Vec<WebrtcStunException>,
     #[serde(default)]
     pub route_router_traffic: bool,
     #[serde(default)]
@@ -2310,6 +2506,8 @@ pub struct GlobalSettings {
     pub preferred_core_edition: String,
     #[serde(default = "default_off_str")]
     pub service_health_mode: String,
+    #[serde(default = "default_self_heal_mode")]
+    pub self_heal_mode: String,
     #[serde(default)]
     pub adaptive_probes_enabled: bool,
     #[serde(default)]
@@ -2493,6 +2691,7 @@ impl Default for GlobalSettings {
             dns_intercept_all_mode: "auto".to_string(),
             webrtc_leak_protect: false,
             webrtc_leak_protect_mode: "auto".to_string(),
+            webrtc_stun_exceptions: Vec::new(),
             route_router_traffic: false,
             route_router_traffic_section: String::new(),
             wifi_calling_direct: false,
@@ -2660,6 +2859,7 @@ impl Default for GlobalSettings {
             preferred_edition: String::new(),
             preferred_core_edition: String::new(),
             service_health_mode: default_off_str(),
+            self_heal_mode: default_self_heal_mode(),
             adaptive_probes_enabled: false,
             mwan3_compat: false,
             stream_enabled: false,
@@ -7461,10 +7661,12 @@ impl RouterStoreData {
                         self.settings.section_failover_threshold = prev.section_failover_threshold;
                         self.settings.qos_priority_engine = prev.qos_priority_engine;
                         self.settings.service_health_mode = prev.service_health_mode;
+                        self.settings.self_heal_mode = prev.self_heal_mode;
                         self.settings.adaptive_probes_enabled = prev.adaptive_probes_enabled;
                         self.settings.routing_profiles = prev.routing_profiles;
                         self.settings.routing_profile_mode = prev.routing_profile_mode;
                         self.settings.active_routing_profile = prev.active_routing_profile;
+                        self.settings.webrtc_stun_exceptions = prev.webrtc_stun_exceptions;
                     }
                     let has_key = |k: &str| b.lists.contains_key(k) || b.options.contains_key(k);
                     if let Some(v) = b.opt("proxy_mode") {
@@ -7956,6 +8158,13 @@ impl RouterStoreData {
                         self.settings.webrtc_leak_protect_mode = mode.clone();
                         self.settings.webrtc_leak_protect = mode == "1";
                     }
+                    if let Some(raw_exc) = b
+                        .opt("webrtc_stun_exceptions_json")
+                        .or_else(|| b.opt("webrtc_stun_exceptions"))
+                        && let Some(parsed) = parse_webrtc_stun_exceptions_json(raw_exc)
+                    {
+                        self.settings.webrtc_stun_exceptions = parsed;
+                    }
                     if let Some(v) = b.opt("tailscale_web_access") {
                         self.settings.tailscale_web_access = normalize_auto_mode(v);
                     }
@@ -8059,6 +8268,9 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("service_health_mode") {
                         self.settings.service_health_mode = v.to_string();
+                    }
+                    if let Some(v) = b.opt("self_heal_mode") {
+                        self.settings.self_heal_mode = normalize_self_heal_mode(v).to_string();
                     }
                     if let Some(v) = b.opt("adaptive_probes_enabled") {
                         self.settings.adaptive_probes_enabled = parse_bool(v);
@@ -12256,6 +12468,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         "disable_quic",
         "disable_quic_mode",
         "routing_profiles",
+        "webrtc_stun_exceptions",
     ];
     if !store.settings.routing_profiles.is_empty()
         && let Ok(serialized) = serde_json::to_string(&store.settings.routing_profiles)
@@ -12263,6 +12476,13 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         settings_extra.push(("routing_profiles_json", Value::String(serialized)));
     } else {
         settings_extra.push(("routing_profiles_json", Value::Null));
+    }
+    if !store.settings.webrtc_stun_exceptions.is_empty()
+        && let Ok(serialized) = serde_json::to_string(&store.settings.webrtc_stun_exceptions)
+    {
+        settings_extra.push(("webrtc_stun_exceptions_json", Value::String(serialized)));
+    } else {
+        settings_extra.push(("webrtc_stun_exceptions_json", Value::Null));
     }
     if !has_main_sec {
         if store.settings.download_lists_via_proxy_section == "Main" {
@@ -14830,6 +15050,14 @@ pub struct IncidentRecord {
     pub rolled_back: bool,
     pub outcome: String,
     pub detail: String,
+    #[serde(default)]
+    pub trigger: String,
+    #[serde(default)]
+    pub before_findings: usize,
+    #[serde(default)]
+    pub after_findings: usize,
+    #[serde(default)]
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -14928,6 +15156,20 @@ pub struct LiveTelemetry {
     pub incidents: Vec<IncidentRecord>,
     #[serde(default)]
     pub last_store_recovery_warning: Option<String>,
+    #[serde(default)]
+    pub emergency_bypass_active: bool,
+    #[serde(default)]
+    pub emergency_bypass_since: i64,
+    #[serde(default)]
+    pub emergency_bypass_reason: String,
+    #[serde(default)]
+    pub core_unresponsive_streak: u32,
+    #[serde(default)]
+    pub self_heal_last_tick: i64,
+    #[serde(default)]
+    pub self_heal_flash_writes_1h: u32,
+    #[serde(default)]
+    pub self_heal_actions_10m: u32,
     #[cfg(feature = "monitoring-full")]
     #[serde(default)]
     pub service_health: crate::service_health::ServiceHealthSummary,
@@ -22629,6 +22871,58 @@ config urltest 'legacy_auto'
                 .mode_overrides,
             sec.mode_overrides
         );
+    }
+
+    #[test]
+    fn test_validate_webrtc_stun_exception_rules() {
+        let valid_v4 = WebrtcStunException {
+            id: "pc_ts".into(),
+            enabled: true,
+            label: "PC".into(),
+            source: "192.168.1.50".into(),
+            target_mode: "cidr".into(),
+            target_cidrs: vec!["203.0.113.0/24".into()],
+            udp_ports: vec![3478],
+        };
+        assert!(validate_webrtc_stun_exception(&valid_v4).is_ok());
+
+        let valid_mac = WebrtcStunException {
+            source: "aa:bb:cc:dd:ee:ff".into(),
+            target_mode: "tailscale_derp".into(),
+            target_cidrs: Vec::new(),
+            ..valid_v4.clone()
+        };
+        assert!(validate_webrtc_stun_exception(&valid_mac).is_ok());
+
+        let bad_empty_src = WebrtcStunException {
+            source: "".into(),
+            ..valid_v4.clone()
+        };
+        assert!(validate_webrtc_stun_exception(&bad_empty_src).is_err());
+
+        let bad_wild_src = WebrtcStunException {
+            source: "0.0.0.0/0".into(),
+            ..valid_v4.clone()
+        };
+        assert!(validate_webrtc_stun_exception(&bad_wild_src).is_err());
+
+        let bad_wild_dst = WebrtcStunException {
+            target_cidrs: vec!["::/0".into()],
+            ..valid_v4.clone()
+        };
+        assert!(validate_webrtc_stun_exception(&bad_wild_dst).is_err());
+
+        let bad_empty_dst = WebrtcStunException {
+            target_cidrs: Vec::new(),
+            ..valid_v4.clone()
+        };
+        assert!(validate_webrtc_stun_exception(&bad_empty_dst).is_err());
+
+        let bad_port = WebrtcStunException {
+            udp_ports: vec![0],
+            ..valid_v4
+        };
+        assert!(validate_webrtc_stun_exception(&bad_port).is_err());
     }
 
     #[test]

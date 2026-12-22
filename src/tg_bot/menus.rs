@@ -211,6 +211,42 @@ fn dispatch_menu_system<'a>(
             Some(Box::pin(handle_sys_action("close_conns", state, core)))
         }
         "sys_toggle_wd" => Some(Box::pin(handle_sys_toggle("wd", state, core))),
+        "wd_mode" => {
+            let m = crate::store::normalize_self_heal_mode(arg).to_string();
+            Some(Box::pin(async move {
+                let mut candidate = state.data.read().await.clone();
+                candidate.settings.self_heal_mode = m.clone();
+                let _ = crate::transaction::commit_transaction(state, candidate).await;
+                let ru = is_ru(&*state.data.read().await);
+                render_watchdog_view(
+                    state,
+                    Some(format!(
+                        "{}: <code>{}</code>",
+                        tr(ru, "Режим самовосстановления", "Self-heal mode"),
+                        escape_html(&m)
+                    )),
+                )
+                .await
+            }))
+        }
+        "wd_reset_backoff" => Some(Box::pin(async move {
+            let cleared = {
+                let mut wd = core.watchdog.lock().await;
+                let n = wd.self_heal.backoffs.len();
+                wd.self_heal.reset_all_backoffs();
+                wd.proxy_health_fail_streak = 0;
+                n
+            };
+            let ru = is_ru(&*state.data.read().await);
+            render_watchdog_view(
+                state,
+                Some(format!(
+                    "{}: {cleared}",
+                    tr(ru, "Сброшено задержек", "Cleared backoffs")
+                )),
+            )
+            .await
+        })),
         "sys_toggle_sqm" => Some(Box::pin(handle_sys_toggle("sqm", state, core))),
         "sys_toggle_fakeip" => Some(Box::pin(handle_sys_toggle("fakeip", state, core))),
         _ => None,
@@ -1622,13 +1658,33 @@ async fn render_watchdog_view(state: &Arc<AppState>, notice: Option<String>) -> 
     } else {
         live.watchdog_state.trim()
     };
+    let last_act = if live.watchdog_last_action.trim().is_empty() {
+        "-"
+    } else {
+        live.watchdog_last_action.trim()
+    };
+    let sh_mode = crate::store::normalize_self_heal_mode(&d.settings.self_heal_mode);
     lines.push(format!(
-        "<b>Watchdog</b>\n{}: {} | {}: <code>{}</code>",
+        "<b>Watchdog</b>\n{}: {} | {}: <code>{}</code>\n{}: <code>{}</code> | {}: <code>{}</code>\n{}: {} | {}: {}",
         tr(ru, "Автовосстановление", "Enabled"),
         status_badge(d.settings.enable_watchdog),
         tr(ru, "Состояние", "State"),
         escape_html(wd_state),
+        tr(ru, "Режим", "Mode"),
+        escape_html(sh_mode),
+        tr(ru, "Последнее действие", "Last action"),
+        escape_html(last_act),
+        tr(ru, "Действий за 10м", "Actions/10m"),
+        live.self_heal_actions_10m,
+        tr(ru, "Записей flash/1ч", "Flash writes/1h"),
+        live.self_heal_flash_writes_1h,
     ));
+    if live.emergency_bypass_active {
+        lines.push(format!(
+            "\n<b>[EMERGENCY BYPASS]</b> {}",
+            escape_html(&live.emergency_bypass_reason)
+        ));
+    }
     let kb = inline_kb(vec![
         vec![cb_btn(
             if d.settings.enable_watchdog {
@@ -1637,6 +1693,36 @@ async fn render_watchdog_view(state: &Arc<AppState>, notice: Option<String>) -> 
                 tr(ru, "Включить Watchdog", "Enable Watchdog")
             },
             "sys_toggle_wd",
+        )],
+        vec![
+            cb_btn(
+                if sh_mode == "observe" {
+                    "[*] observe"
+                } else {
+                    "observe"
+                },
+                "wd_mode observe",
+            ),
+            cb_btn(
+                if sh_mode == "safe_auto" {
+                    "[*] safe_auto"
+                } else {
+                    "safe_auto"
+                },
+                "wd_mode safe_auto",
+            ),
+            cb_btn(
+                if sh_mode == "full_auto" {
+                    "[*] full_auto"
+                } else {
+                    "full_auto"
+                },
+                "wd_mode full_auto",
+            ),
+        ],
+        vec![cb_btn(
+            tr(ru, "Сбросить задержки", "Reset backoff"),
+            "wd_reset_backoff",
         )],
         vec![
             cb_btn(tr(ru, "Система", "System"), "/core"),
