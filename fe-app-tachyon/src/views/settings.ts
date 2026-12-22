@@ -10756,7 +10756,8 @@ function createSettingsContent(section, capabilities) {
               'option',
               {
                 value: 'cidr',
-                selected: exc.target_mode !== 'tailscale_derp' ? 'selected' : undefined,
+                selected:
+                  exc.target_mode !== 'tailscale_derp' ? 'selected' : undefined,
               },
               'IP / CIDR',
             ),
@@ -10764,7 +10765,8 @@ function createSettingsContent(section, capabilities) {
               'option',
               {
                 value: 'tailscale_derp',
-                selected: exc.target_mode === 'tailscale_derp' ? 'selected' : undefined,
+                selected:
+                  exc.target_mode === 'tailscale_derp' ? 'selected' : undefined,
               },
               'Tailscale DERP',
             ),
@@ -10775,7 +10777,8 @@ function createSettingsContent(section, capabilities) {
           class: 'cbi-input-text',
           style: 'width:190px;',
           placeholder: '203.0.113.0/24, 198.51.100.1',
-          disabled: exc.target_mode === 'tailscale_derp' ? 'disabled' : undefined,
+          disabled:
+            exc.target_mode === 'tailscale_derp' ? 'disabled' : undefined,
           value:
             exc.target_mode === 'tailscale_derp'
               ? _tr('Авто (DERP-карта)', 'Auto (DERP map)')
@@ -10897,7 +10900,10 @@ function createSettingsContent(section, capabilities) {
                 }
               },
             },
-            _tr('Обновить список Tailscale DERP', 'Refresh Tailscale DERP list'),
+            _tr(
+              'Обновить список Tailscale DERP',
+              'Refresh Tailscale DERP list',
+            ),
           ),
         ],
       );

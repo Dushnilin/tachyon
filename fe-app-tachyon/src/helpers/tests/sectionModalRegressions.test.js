@@ -1725,7 +1725,8 @@ describe('Tachyon 2.0 beta.16 section & modal regressions', () => {
         `${fnSnippets.currentLiveDynamicListValues}\n${fnSnippets.optionListValues}\nreturn optionListValues;`,
       );
       const L = {
-        toArray: (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]),
+        toArray: (v) =>
+          Array.isArray(v) ? v : v == null || v === '' ? [] : [v],
       };
       return new Function('UCI_PACKAGE', 'document', 'uci', 'L', code)(
         'tachyon',
@@ -1764,9 +1765,9 @@ describe('Tachyon 2.0 beta.16 section & modal regressions', () => {
           : null,
     };
     const domEval = makeEvaluator(fakeDoc, () => []);
-    expect(domEval({ option: 'dns_server', cfgvalue: () => [] }, 'sec_new')).toEqual([
-      'https://dns.magicdns.ru/dns-query',
-    ]);
+    expect(
+      domEval({ option: 'dns_server', cfgvalue: () => [] }, 'sec_new'),
+    ).toEqual(['https://dns.magicdns.ru/dns-query']);
 
     // 3. Removed last item in live widget while UCI still has old value -> returns []
     const clearedOpt = {
@@ -1780,7 +1781,10 @@ describe('Tachyon 2.0 beta.16 section & modal regressions', () => {
 
     // 4. Unmounted widget -> falls back to cfgvalue / uci.get
     expect(
-      liveEval({ option: 'dns_server', cfgvalue: () => ['8.8.8.8'] }, 'sec_off'),
+      liveEval(
+        { option: 'dns_server', cfgvalue: () => ['8.8.8.8'] },
+        'sec_off',
+      ),
     ).toEqual(['8.8.8.8']);
     expect(
       makeEvaluator(undefined, () => ['9.9.9.9'])(
