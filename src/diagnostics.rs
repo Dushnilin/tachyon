@@ -4997,8 +4997,7 @@ fn doctor_check_runtime_and_rulesets(ctx: &DoctorEvalCtx<'_>, findings: &mut Vec
     }
 
     #[cfg(target_os = "linux")]
-    if !cfg!(test) && live.core_running && matches!(proxy_mode.as_str(), "tproxy" | "tun" | "ebpf")
-    {
+    if !cfg!(test) && live.core_running && matches!(proxy_mode, "tproxy" | "tun" | "ebpf") {
         let ip_bin = if Path::new("/usr/sbin/ip").is_file() {
             "/usr/sbin/ip"
         } else {
