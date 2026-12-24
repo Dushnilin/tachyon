@@ -7852,7 +7852,25 @@ fn rollback_snapshot_pinned<'a>(
 fn poll_telemetry_and_reconcile_boxed<'a>(
     core: &'a Arc<CoreManager>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
-    Box::pin(core.poll_telemetry_and_reconcile(0))
+    Box::pin(async move {
+        struct VerifyFixGuard<'b>(&'b std::sync::atomic::AtomicBool);
+        impl Drop for VerifyFixGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let acquired = core
+            .in_verify_fix
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok();
+        let _guard = acquired.then_some(VerifyFixGuard(&core.in_verify_fix));
+        core.poll_telemetry_and_reconcile(0).await;
+    })
 }
 
 #[inline(never)]

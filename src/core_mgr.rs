@@ -357,6 +357,7 @@ pub struct CoreManager {
     last_ipv6_resync_ts: PortableAtomicU64,
     boot_recovery_attempts: AtomicU32,
     last_boot_recovery_ts: PortableAtomicU64,
+    pub(crate) in_verify_fix: AtomicBool,
     pub watchdog: Mutex<crate::watchdog::WatchdogState>,
     #[cfg(feature = "monitoring-full")]
     pub(crate) selector_op_lock: Mutex<()>,
@@ -529,6 +530,7 @@ impl CoreManager {
             last_ipv6_resync_ts: PortableAtomicU64::new(0),
             boot_recovery_attempts: AtomicU32::new(0),
             last_boot_recovery_ts: PortableAtomicU64::new(0),
+            in_verify_fix: AtomicBool::new(false),
             watchdog: Mutex::new(crate::watchdog::WatchdogState::default()),
             #[cfg(feature = "monitoring-full")]
             selector_op_lock: Mutex::new(()),
@@ -12175,7 +12177,9 @@ impl CoreManager {
             if self.is_shutting_down() {
                 return;
             }
-            crate::watchdog::run_watchdog_tick_boxed(self, core_alive, tick_count).await;
+            if !self.in_verify_fix.load(Ordering::Acquire) {
+                crate::watchdog::run_watchdog_tick_boxed(self, core_alive, tick_count).await;
+            }
             if self.is_shutting_down() {
                 return;
             }
