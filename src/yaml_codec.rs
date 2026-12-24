@@ -2705,13 +2705,18 @@ mod tests {
             }
         }
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        for rel in [
+        #[cfg(windows)]
+        const CANDIDATES: &[&str] = &[
             "../tachyon-core/target/debug/tachyon-core.exe",
-            "../tachyon-core/target/debug/tachyon-core",
             "../tachyon-core/target/release/tachyon-core.exe",
+        ];
+        #[cfg(not(windows))]
+        const CANDIDATES: &[&str] = &[
+            "../tachyon-core/target/debug/tachyon-core",
             "../tachyon-core/target/release/tachyon-core",
             "../tachyon-core/target/x86_64-unknown-linux-musl/release/tachyon-core",
-        ] {
+        ];
+        for rel in CANDIDATES {
             let p = manifest_dir.join(rel);
             if p.is_file() {
                 return Some(p);
