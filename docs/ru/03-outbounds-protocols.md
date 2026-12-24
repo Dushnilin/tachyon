@@ -12,13 +12,15 @@
 
 | Тип (`source_type`) | Назначение и особенности |
 |---|---|
-| `subscription` | Удалённая подписка по HTTP/HTTPS (включая `happ://crypt*`, `happ://add/`, `v2raytun://import/`, `incy://add/`, форматы Base64, JSON и Clash YAML). Парсинг выполняется через `tachyon-core subscription` с fallback на встроенный парсер |
+| `subscription` | Удалённая подписка по HTTP/HTTPS (включая `happ://crypt*`, `happ://add/`, `v2raytun://import/`, `incy://add/`, форматы Base64, JSON и YAML-профили). Парсинг выполняется через `tachyon-core subscription` с fallback на встроенный парсер |
 | `proxy_links` | Ручной список share-ссылок (по одной на строку). Поддерживает `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://` (`hy2://`), `tuic://`, `anytls://`, `shadowtls://`, `naive+https://`, `naive+quic://` (`naive://`, `naive+h2://`, `naive+h3://`), `mieru://`, `mierus://`, `snell://`, `tewfai://`, `trusttunnel://`, `masque://`, `openconnect://`, `anyconnect://`, `mtproto://`, `tg://`, `socks://`, `socks4://`, `socks4a://`, `socks5://`, `http://`, `https://`, `ssh://`, `wireguard://`, `wg://`, `awg://`, `amneziawg://`, `vpn://`, `fptn://`, `fptnb://`, `phobos://`, `wdtt://`, `csqtt://`, `qwdtt://` |
 | `amnezia_config` | Импорт мульти-конфигураций Amnezia (`vpn://` с распаковкой zlib/`qCompress`, контейнерные профили `amnezia-awg`, `amnezia-awg2`, `amnezia-xray`, `amnezia-ssxray`, `amnezia-shadowsocks`, множественные `.conf` файлы и inline-конфиги) |
+| `amnezia_premium` | Нативный клиент **Amnezia Premium** (`amnezia_premium_key`, встроенный шлюз + RSA + S3 failover, проверка ключа и синхронизация локаций с ротацией устройства) |
 | `awg` | Ручная настройка параметров нативного клиента **AmneziaWG** версий **2.0**, **3.0** и **3.1** (ключи, эндпоинт, MTU и обфускация) и совместимых конфигураций WireGuard |
 | `warp` | Клиент Cloudflare WARP на уровне ядра (автогенерация или ввод зарегистрированных ключей, выбор эндпоинта, MTU и секция регистрации `warp_proxy_section`) |
+| `warp_auto` *(Full)* | Автоматический сканер эндпоинтов Cloudflare WARP (`auto`, `awg20`, `awg31`, `masque`, `masque-h2`, `wg`) с управлением слотами, `warp_auto_resource_tier` и проверкой сервисов |
 | `fptn` | Поддержка туннелей **FPTN** по токену доступа и параметрам шлюза |
-| `openvpn` | Клиент OpenVPN (`.ovpn`-профиль, сертификаты, аутентификация по логину/паролю) |
+| `openvpn` | Клиент OpenVPN (`.ovpn`-профиль, сертификаты, аутентификация по логину/паролю, сохранение `data_ciphers`) |
 | `tewfai` | Протокол **TewFai** с постквантовым обменом ключей (ML-KEM) и параметрами `tewfai_transport`, `tewfai_inner_cipher`, `tewfai_morph_profile`, `tewfai_desync_enabled` |
 | `csqtt` / `wdtt` | Ретрансляционный транспорт **CSQTT / WDTT v3** (`wdtt://`, `csqtt://`, `qwdtt://`) с поддержкой TURN-серверов, `vk_cookie` / `vk_client_ids` и WireGuard поверх CSQTT |
 | `anytls` | Протокол **AnyTLS** с управлением сессиями поверх TLS |
@@ -30,6 +32,7 @@
 | `openconnect` | Совместимость с корпоративными шлюзами **OpenConnect / AnyConnect** |
 | `shadowtls` | Обёртка **ShadowTLS** поверх легитимного TLS-рукопожатия заданного SNI |
 | `trusttunnel` | Протокол **TrustTunnel** |
+| `mtproto` | Клиент MTProto и встроенный мост **Telegram WS Proxy** (`mtproto_telegram_ws`, прямой WebSocket-туннель к DC Telegram) |
 | `tor` | Встроенный клиент **Tor Network (SOCKS5)** (`tor_socks_port` по умолчанию `9050`, мосты `tor_bridges`) |
 | `tailscale` | Исходящий туннель **Tailscale Mesh VPN** (`tailscale_mode`, `auth_key`, `exit_node`, `advertise_routes`) |
 | `interface` | Прямой выход через существующий сетевой интерфейс (`wg0`, `awg0`, `tun0` -> `direct` с `bind_interface`) |
@@ -61,7 +64,8 @@
 - **Единый пул и уникализация тегов**: при наличии нескольких источников и подписок генератор `tachyon-core` автоматически обеспечивает глобальную уникальность тегов между всеми источниками и обновляет внутренние ссылки `detour` / `outbounds`.
 - **Обновление и jitter**: настраиваемый интервал (`1h`, `12h`, `1d`), разброс времени опроса (`subscription_update_jitter`: `15%`, `25%`, `40%`), автоподбор User-Agent (`auto_user_agent`) и загрузка через рабочую секцию (`download_via_proxy_enabled`).
 - **HWID и метаданные устройства**: поддержка `auto_hwid`, `hwid` (с генератором) и заголовков `custom_device_headers` (`device_os`, `ver_os`, `device_model`, `device_locale`, `app_version`, `accept_language`).
-- **Группы и фильтры**: `include_urltest_groups`, `hide_urltest_group_outbounds`, `urltest_idle_timeout`, `hide_detour_outbounds`, `subscription_insecure`, фильтрация по странам (`include_countries` / `exclude_countries`), ключевым словам (`subscription_filter_include_keywords` / `exclude_keywords`) и регулярным выражениям (`filter_allow_regex` / `deny_regex`). При сравнении имён серверов динамическая телеметрия квоты и срока (`| 150 GB`, `exp: ...`) автоматически отбрасывается.
+- **Группы и фильтры**: `include_urltest_groups`, `hide_urltest_group_outbounds`, `urltest_idle_timeout`, `hide_detour_outbounds`, `subscription_insecure`, фильтрация по странам (`include_countries` / `exclude_countries`), **по протоколам (`include_protocols` / `exclude_protocols`)**, ключевым словам (`subscription_filter_include_keywords` / `exclude_keywords`) и регулярным выражениям (`filter_allow_regex` / `deny_regex`). При сравнении имён серверов динамическая телеметрия квоты и срока (`| 150 GB`, `exp: ...`) автоматически отбрасывается.
+- **Проброс `finalmask.tcp` (`xmc` / `header-custom`)**: параметры маскировки TCP-заголовков из ссылок и профилей автоматически переносятся в конфигурацию `tachyon-core`.
 - **Переопределения TLS / фрагментации**: для подписок и `proxy_links` доступны `tls_fingerprint` (uTLS: `chrome`, `firefox`, `safari`, `ios`, `edge`, `android`, `random`, `randomized`) и `tls_fragment_mode` (`tls_record`, `tls_fragment`, `tcp_fragment` с `tcp_fragment_length` и `tcp_fragment_delay`).
 - На карточке источника отображаются остаток квоты, использованный трафик, дата истечения и кнопка принудительного обновления **`Обновить`**.
 
@@ -90,6 +94,16 @@ vless://<uuid>@example.com:443?encryption=none&security=tls&type=xhttp&mode=pack
 ```
 
 Поддерживаемые значения `mode`: `auto` (по умолчанию), `packet-up`, `stream-up`, `stream-one`. Дополнительно распознаются `path`, `host` и JSON-объект `extra` (URL-кодированный, включая поля `xPaddingBytes`, `noGRPCHeader`, `noSSEHeader`, `scMaxEachPostBytes`, `scMinPostsIntervalMs` и `xmux`).
+
+#### Amnezia Premium, WARP Auto, Telegram WS Proxy и привязка через Telegram
+
+- **Amnezia Premium (`amnezia_premium`)**: введите ключ `vpn://...`, проверьте его через **`Проверить ключ`** (`POST /api/outbounds/amnezia-premium/inspect`), выберите протокол (`auto`, `awg`, `vless`, `all`) и синхронизируйте локации через **`Синхр.`** (`POST /api/outbounds/amnezia-premium/sync`). При необходимости доступно переопределение `amnezia_premium_endpoint` / `amnezia_premium_public_key` и ротация устройства (`rotate_device`).
+- **WARP Auto (`warp_auto`, Full)**: автоматически подбирает рабочие эндпоинты под заданный `warp_auto_protocol`, число слотов (`warp_auto_count`), уровень ресурсов (`warp_auto_resource_tier`: `low` / `standard` / `high`) и целевые сервисы (`youtube`, `discord`, `telegram`, custom URL), с закреплением узлов и безопасным экспортом без ключей.
+- **Telegram WS Proxy (`mtproto`)**: при `mtproto_telegram_ws = '1'` используется прямой мост `wss://kws*.web.telegram.org/apiws` (`mtproto_ws_fallback`, `mtproto_ws_path`, `mtproto_ws_dc_ips`); при `'0'` — классический MTProto.
+- **Привязка роутера через Telegram (`device_enroll`)**: кнопка **`Подключить через Telegram`** в тулбаре `Узлы и подписки` поддерживает онлайн-привязку (DPoP + deep-link `tachyon://invite/...`) и офлайн-обмен файлами `.tachyon-req` / `.tachyon-bundle` (`TACHYON-BUNDLE-V1`).
+- **CSQTT / WDTT (`vk`-хэши)**: в `csqtt_hashes` поддерживаются прямые хэши и ссылки звонков `https://vk.com/call/join/...` для работы через TURN.
+
+Полный разбор всех полей вкладок источника приведён в [Маршруты: Узлы и подписки](ui-02-routing.md#b-маршруты---узлы-и-подписки).
 
 #### AmneziaWG (`awg` 2.0 / 3.0 / 3.1) и Cloudflare WARP
 

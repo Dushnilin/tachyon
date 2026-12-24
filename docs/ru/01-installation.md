@@ -81,7 +81,7 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/ins
 
 ## Миграция с Tachyon 1.x на 2.0
 
-При установке версии 2.0 поверх Tachyon 1.x на OpenWrt установщик и сервис автоматически переносят конфигурацию из старого UCI (`/etc/config/tachyon`) в новое JSON-хранилище `/etc/tachyon/tachyon.json`:
+При установке версии 2.0 поверх Tachyon 1.x на OpenWrt установщик и сервис автоматически переносят конфигурацию из старого UCI (`/etc/config/tachyon`) в единое YAML-хранилище `/etc/tachyon/tachyon.yaml` (`schema: tachyon/v1`; существующий legacy `tachyon.json` также автоматически мигрируется при старте):
 
 1. Исходный файл `/etc/config/tachyon` не перезаписывается деструктивно — создаётся резервная копия.
 2. Переносятся секции маршрутизации, условия трафика, пулы исходящих подключений, балансировщики, профили, расписания, гостевой режим, входящие серверы и параметры Telegram-бота.
@@ -100,7 +100,7 @@ tachyon config_plan
 tachyon status
 ```
 
-На Entware конфигурация создаётся сразу в `${ENTWARE_ROOT}/etc/tachyon/tachyon.json` (миграция из UCI не требуется).
+На Entware конфигурация создаётся сразу в `${ENTWARE_ROOT}/etc/tachyon/tachyon.yaml` (миграция из UCI не требуется).
 
 ## Политика релизов и каналы обновлений
 
@@ -116,8 +116,8 @@ tachyon status
 
 Для корректного удаления пакета с сохранением резервной копии настроек:
 
-- на OpenWrt копия сохраняется в `/etc/tachyon-backup-<timestamp>` (`tachyon.json`, `data.json`, `tachyon.uci`);
-- на Entware копия сохраняется в `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>`, также удаляются init-скрипт `S99tachyon`, хуки Keenetic NDM и запись в `/jffs/scripts/firewall-start` (Asuswrt-Merlin).
+- на OpenWrt копия сохраняется в `/etc/tachyon-backup-<timestamp>` (`tachyon.yaml`, legacy `tachyon.json`, `data.json`, `tachyon.uci`);
+- на Entware копия сохраняется в `${ENTWARE_ROOT}/etc/tachyon/tachyon.yaml.backup-<timestamp>` (либо `tachyon.json.backup-<timestamp>` для legacy-установок), также удаляются init-скрипт `S99tachyon`, хуки Keenetic NDM и запись в `/jffs/scripts/firewall-start` (Asuswrt-Merlin).
 
 ```sh
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh)" -- -y

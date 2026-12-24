@@ -1,6 +1,6 @@
 # Редакции Tachyon: Full и Light
 
-Начиная с ветки `2.0`, `tachyon` и ядро `tachyon-core` собираются в двух взаимозаменяемых редакциях — **Full** и **Light**. Обе используют один формат конфигурации `/etc/tachyon/tachyon.json` (или `/opt/etc/tachyon/tachyon.json` на Entware), одинаково работают с `nftables` / `iptables` и полностью поддерживают переключение туда и обратно без потери настроек.
+Начиная с ветки `2.0`, `tachyon` и ядро `tachyon-core` собираются в двух взаимозаменяемых редакциях — **Full** и **Light**. Обе используют один формат конфигурации `/etc/tachyon/tachyon.yaml` (`schema: tachyon/v1`; на Entware — `/opt/etc/tachyon/tachyon.yaml`, с автоматической миграцией legacy `tachyon.json`), одинаково работают с `nftables` / `iptables` и полностью поддерживают переключение туда и обратно без потери настроек.
 
 ![Сравнение архитектуры Tachyon Full и Tachyon Light](../assets/images/editions-architecture-ru.svg)
 
@@ -13,7 +13,7 @@
 - Все секции маршрутизации (`Direct`, `Proxy`, `Desync`, `Block`, `Hosts`, цепочки и условия с `expression`).
 - Все исходящие протоколы (`VLESS`, `VMess`, `Trojan`, `Shadowsocks 2022`, `Hysteria2`, `TUIC`, `AnyTLS`, `MASQUE`, `AmneziaWG 2.0–3.1`, `WireGuard`, `WARP`, `FPTN`, `TewFai`, `CSQTT/WDTT`, `Tailscale`, `Tor`).
 - Подписки через `tachyon-core`, дедупликация узлов, генераторы ключей `crypto_gen` и все **12 режимов балансировки**.
-- Tachyon DNS (`DoH`, `DoT`, `DoQ`, `tdns://` с cert pinning), FakeIP (`198.18.0.0/15`, `fc00::/18`), NCSI-исключения и замер скорости DNS.
+- Tachyon DNS (`DoH`, `DoT`, `DoQ`, `tdns://` с cert pinning), FakeIP (`198.18.0.0/15`, `2001:2::/48`), NCSI-исключения и замер скорости DNS.
 - Нативный **Outbound Desync** в `tachyon-core` (TCP/TLS/UDP, пресеты и `auto_tune`).
 - Watchdog, 180-секундная защита **Last-Known-Good (LKG)**, именованные снимки конфигурации и **Эко-режим** (`nice 15` + Short-Circuit).
 
@@ -35,7 +35,7 @@
 <div class="ty-seg" data-ty-filter-target="ty-editions-matrix">
   <button type="button" data-filter="all" aria-pressed="true">Все функции</button>
   <button type="button" data-filter="both" aria-pressed="false">База (Light + Full)</button>
-  <button type="button" data-filter="full" aria-pressed="false">Только Full (11 фич)</button>
+  <button type="button" data-filter="full" aria-pressed="false">Только Full (14 фич)</button>
 </div>
 
 <table id="ty-editions-matrix">
@@ -88,7 +88,7 @@
       <td><code>server-inbounds</code> — Входящие серверы</td>
       <td><span class="ty-badge" data-kind="full">Full</span></td>
       <td><span class="ty-badge" data-kind="light">Нет</span></td>
-      <td>Вкладки и API серверов скрыты; созданные ранее серверы сохраняются в <code>tachyon.json</code> и не запускаются</td>
+      <td>Вкладки и API серверов скрыты; созданные ранее серверы сохраняются в <code>tachyon.yaml</code> и не запускаются</td>
     </tr>
     <tr data-edition="full">
       <td><code>tg-bot</code> — Telegram-бот и парк (до 64)</td>
@@ -150,8 +150,29 @@
       <td><span class="ty-badge" data-kind="light">Нет</span></td>
       <td>Расширенные витрины трафика и аномалий отключены ради экономии ОЗУ</td>
     </tr>
+    <tr data-edition="full">
+      <td><code>warp-auto</code> — Автоподбор Cloudflare WARP</td>
+      <td><span class="ty-badge" data-kind="full">Full</span></td>
+      <td><span class="ty-badge" data-kind="light">Нет</span></td>
+      <td>Фоновое сканирование эндпоинтов и управление слотами отключены; ручной <code>warp</code> и <code>awg</code> доступны</td>
+    </tr>
+    <tr data-edition="full">
+      <td><code>stream</code> — Стример <code>tachyon-stream</code></td>
+      <td><span class="ty-badge" data-kind="full">Full</span></td>
+      <td><span class="ty-badge" data-kind="light">Нет</span></td>
+      <td>Встроенный BitTorrent/DLNA-стример исключён из сборки для экономии RAM и Flash</td>
+    </tr>
+    <tr data-edition="full">
+      <td><code>tv-skip</code> — Помощник Tachyon TV</td>
+      <td><span class="ty-badge" data-kind="full">Full</span></td>
+      <td><span class="ty-badge" data-kind="light">Нет</span></td>
+      <td>Модуль автопропуска SponsorBlock на Smart TV исключён из сборки Light</td>
+    </tr>
   </tbody>
 </table>
+
+> [!NOTE]
+> Режим **Selective eBPF (`proxy_mode = "ebpf"`)**, нативный клиент **Amnezia Premium** и **привязка роутера через Telegram / DPoP (`device_enroll`)** опираются на базовый клиентский стек и доступны согласно требованиям ядра ОС и окружения.
 
 ## Рекомендуемые профили по объёму ОЗУ роутера
 
@@ -196,7 +217,7 @@
 
 ## Переключение между Full и Light на работающем роутере
 
-Переход с **Full** на **Light** и обратно полностью обратим. Все настройки серверной части, Telegram-бота, профилей, расписаний и гостевого режима **не удаляются** из `tachyon.json` — при возврате на Full они автоматически возвращаются в строй.
+Переход с **Full** на **Light** и обратно полностью обратим. Все настройки серверной части, Telegram-бота, профилей, расписаний и гостевого режима **не удаляются** из `tachyon.yaml` — при возврате на Full они автоматически возвращаются в строй.
 
 ### Через CLI (`tachyon edition`)
 
@@ -250,7 +271,7 @@ tachyon edition switch full --with-core
 
 ## Сборка собственной редакции из исходников
 
-В файле [Cargo.toml](https://github.com/Dushnilin/tachyon/blob/main/Cargo.toml) каждая из 11 функций оформлена как независимая Cargo-фича. Можно собрать гибридный бинарник — например, `light` плюс `tg-bot` и `fuzzer`, без `server-inbounds` и `ai-doctor`:
+В файле [Cargo.toml](https://github.com/Dushnilin/tachyon/blob/main/Cargo.toml) каждая из 14 функций оформлена как независимая Cargo-фича. Можно собрать гибридный бинарник — например, `light` плюс `tg-bot` и `fuzzer`, без `server-inbounds` и `ai-doctor`:
 
 ```sh
 # Штатная сборка Full и Light (пакеты + фронтенд):

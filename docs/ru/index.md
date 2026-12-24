@@ -90,22 +90,33 @@ OpenWrt 23.05 / 24.10 / 25.x (<code>ipk</code> и <code>apk</code>) и Entware (
 </div>
 
 <div class="ty-card" markdown="1">
+<h3>Интерфейс (по вкладкам)</h3>
+
+- [Дашборд и оболочка](ui-01-dashboard.md)<span>Меню, горячие клавиши, мастер подключения и все 8 виджетов</span>
+- [Маршруты](ui-02-routing.md)<span>Секции, 26 типов источников, условия и 12 режимов балансировки</span>
+- [Клиенты и серверы](ui-03-clients-servers.md)<span>Профили, расписания, гости, QoS и 23 протокола серверов</span>
+- [Аналитика](ui-04-analytics.md)<span>Телеметрия, 17 проверок Doctor, фаззер (7 вкладок) и мониторинг</span>
+- [Настройки: сеть и сервисы](ui-05-settings-network.md)<span>Интерфейс, DNS, eBPF/TUN, CAKE, Stream, TV и Smart Detect</span>
+- [Настройки: система и ИИ](ui-06-settings-system.md)<span>Обновления, Safe Update, Watchdog/Self-Heal, Telegram и Recovery</span>
+</div>
+
+<div class="ty-card" markdown="1">
 <h3>Сервисы и управление</h3>
 
 - [Входящие серверы и Tailscale](06-inbound-servers-tailscale.md)<span>Поднятие серверов VLESS Reality, AWG, TewFai, WDTT, QR/подписки, mesh</span>
 - [Устройства, профили и QoS](08-devices-parental-guest-qos.md)<span>Реестр LAN, семейные профили, SafeSearch, гостевой режим, SQM CAKE и BBR</span>
-- [Мониторинг и AI Doctor](09-monitoring-diagnostics-ai.md)<span>Живые сессии, 16 проверок Doctor, Blackbox-дампы и агентный AI Doctor v4</span>
-- [Telegram-бот и парк роутеров](10-telegram-bot.md)<span>Удалённое управление, команды, тихие часы и парк до 64 роутеров</span>
-- [Обновления и система](11-updates-settings.md)<span>Каналы beta/rc/stable, автообновления, защита NAND, TUN/TProxy, IPv6</span>
+- [Мониторинг и AI Doctor](09-monitoring-diagnostics-ai.md)<span>Живые сессии, 17 проверок Doctor, Self-Heal, Blackbox и AI Doctor v4</span>
+- [Telegram-бот и парк роутеров](10-telegram-bot.md)<span>Удалённое управление, команды, привязка DPoP и парк до 64 роутеров</span>
+- [Обновления и система](11-updates-settings.md)<span>Каналы beta/rc/stable, Safe Update, защита NAND, eBPF/TUN/TProxy, IPv6</span>
 </div>
 
 <div class="ty-card" markdown="1">
 <h3>Справочник</h3>
 
 - [Протоколы и форматы](16-protocols-reference.md)<span>Полная таблица протоколов, транспортов, шифров и наборов правил .trs/.srs</span>
-- [CLI и конфигурация](13-cli-and-config.md)<span>Подкоманды tachyon, пути OpenWrt/Entware, схема tachyon.json, tmpfs</span>
-- [Agent REST API и MCP](14-api-and-mcp.md)<span>Авторизация, OpenAPI /api/agent/v1/*, 11 инструментов и 5 ресурсов MCP</span>
-- [Устранение неполадок и FAQ](12-troubleshooting-faq.md)<span>Карантин секций, откат LKG, Keenetic PPE, диагностика DNS и утечек</span>
+- [CLI и конфигурация](13-cli-and-config.md)<span>Подкоманды tachyon, пути OpenWrt/Entware, схема tachyon.yaml, tmpfs</span>
+- [Agent REST API и MCP](14-api-and-mcp.md)<span>Авторизация, OpenAPI /api/agent/v1/*, 12 инструментов и 6 ресурсов MCP</span>
+- [Устранение неполадок и FAQ](12-troubleshooting-faq.md)<span>Карантин секций, откат LKG, Keenetic PPE, eBPF и Recovery Bundle</span>
 </div>
 </div>
 
@@ -124,10 +135,10 @@ OpenWrt 23.05 / 24.10 / 25.x (<code>ipk</code> и <code>apk</code>) и Entware (
 | **Эко-режим, Watchdog и LKG** | Да | Да |
 | **Входящие серверы (`server-inbounds`)** | Да (`VLESS Reality`, `AWG`, `TewFai`, `WDTT` и др.) | Нет (настройки в JSON сохраняются) |
 | **AI Doctor, Blackbox и Фаззер** | Да | Нет (базовый `tachyon doctor` и `explain` остаются) |
-| **Telegram-бот, Профили, Гости, MCP** | Да | Нет (данные в `tachyon.json` не удаляются) |
+| **Telegram-бот, Профили, Гости, MCP** | Да | Нет (данные в `tachyon.yaml` не удаляются) |
 | **Переключение на живом роутере** | `tachyon edition switch light --with-core` | `tachyon edition switch full --with-core` |
 
-Подробная матрица всех 11 модулей, отличия бинарников `tachyon` и `tachyon-core` и префлайт переключения — в разделе [Редакции Full и Light](00-editions-full-vs-light.md).
+Подробная матрица всех 14 модулей, отличия бинарников `tachyon` и `tachyon-core` и префлайт переключения — в разделе [Редакции Full и Light](00-editions-full-vs-light.md).
 
 ## Архитектурные гарантии
 

@@ -33,7 +33,9 @@
 
 В глобальных сетевых настройках также управляются:
 - **Selective TProxy (`selective_tproxy`)**: перехват в TProxy только диапазонов FakeIP, Tailscale CGNAT и явных подсетей — прямой WAN-трафик остаётся в ядерном `forward` с сохранением Hardware/Software Flow Offloading (`10-tachyon-offload.nft`).
+- **Selective eBPF (`proxy_mode = "ebpf"`)**: альтернативный перехват на уровне **eBPF TC (`bpf_sk_assign`)** с выбором интерфейсов (`ebpf_interfaces`), автоматическим откатом в `tproxy` при отсутствии поддержки в ядре (`ebpf_auto_fallback_tproxy`), DSCP-маркировкой (`ebpf_dscp_enabled`, `ebpf_default_dscp`, `ebpf_dscp_rules`), мостами `ebpf-in`, поддержкой `non-cidr` IP-диапазонов из `.trs` и live-статистикой (`/api/ebpf/status`, `/api/ebpf/stats`).
 - **Блокировка QUIC (`disable_quic`)**: `off`, `tunneled` (только для проксируемых маршрутов) или `all` (отклонять любой UDP/443).
+- **Временные переопределения (`temp_overrides`)**: на Дашборде и через `/api/routing/temp-overrides` можно временно перевести секцию на другой узел или прямой выход без изменения постоянной конфигурации.
 
 ### Политика отказа секции (`fail_policy`) и Kill-Switch
 
@@ -53,7 +55,7 @@
 
 ### Атомарные и составные условия
 
-- **Атомарное условие (`atomic`)**: поддерживает префиксы доменов (`full:`, `domain:`, `keyword:`, `regex:` / `domain_regex:`, комментарии `//`), удалённые и локальные списки доменов и подсетей (`remote_domain_lists`, `remote_subnet_lists`, `domain_ip_lists`, `rule_set`, `rule_set_with_subnets`, `community_subnets`), исключения (`exclude_domains`, `exclude_subnets`, `excluded_ips`, `exclude_ports`, `excluded_protocol`), `source_macs`, `source_inbounds` (трафик входящих серверов), `fully_routed_ips`, `source_ports`, `dscp`, `time_window` (расписание, например `Mon-Fri 22:00-07:00`), `geoip_mode` (`include`, `exclude`, `exclude_direct`, `include_all`), `geosite_codes`, `asn_list`, а также привязку к LAN-устройствам или семейным профилям.
+- **Атомарное условие (`atomic`)**: поддерживает префиксы доменов (`full:`, `domain:`, `keyword:`, `regex:` / `domain_regex:`, комментарии `//`), удалённые и локальные списки доменов и подсетей (`remote_domain_lists`, `remote_subnet_lists`, `domain_ip_lists`, `rule_set`, `rule_set_with_subnets`, `community_subnets`), исключения (`exclude_domains`, `exclude_subnets`, `excluded_ips`, `exclude_ports`, `excluded_protocol`), `source_macs`, **`source_policies` (политики доступа Keenetic)**, `source_inbounds` (трафик входящих серверов), `fully_routed_ips`, `source_ports`, `dscp`, `time_window` (расписание, например `Mon-Fri 22:00-07:00`), `geoip_mode` (`include`, `exclude`, `exclude_direct`, `include_all`), `geosite_codes`, `asn_list`, а также привязку к LAN-устройствам или семейным профилям. В каталоге списков фильтрации также доступен **`ads_hagezi_ultimate`** (Hagezi Multi ULTIMATE, рекомендуется при RAM ≥ 256 MiB).
 - **Составное условие и булевы выражения**: режимы `all` (`AND`), `any` (`OR`), `not`, `composite` с инверсией (`invert`) и свободным булевым выражением **`expression`** (например, `(a AND b) AND NOT c` с проверкой отсутствия циклов).
 - **Умный подбор списков сообщества**: встроенный выборщик с поиском (`searchableCheckboxMultiSelect`) подсвечивает перекрывающиеся наборы правил (например, `russia_inside`, `ai_all`, `games_all`, `ru_domains`) и рекомендуемые маршруты.
 
@@ -99,8 +101,10 @@ https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon/<
 
 ### Основные параметры балансировщика
 
-- **`testing_url` / `testing_urls` (или `health_url` / `health_urls`)**: одиночный или мульти-URL адрес проверки доступности (`https://cp.cloudflare.com/generate_204`, `https://www.gstatic.com/generate_204`) и стратегия оценки **`multi_url_strategy`** (`worst_case`, `best_case`, `best_case_target`, `average`).
-- **`check_interval`, `check_interval_jitter` и `tolerance`**: частота проверок, случайный разброс (`15%`, `25%`, `40%`), быстрая проверка только активного узла (`urltest_active_check_interval`) и гистерезис переключения в миллисекундах.
+- **`testing_url` / `testing_urls` (или `health_url` / `health_urls`)**: одиночный или мульти-URL адрес проверки доступности (`https://cp.cloudflare.com/generate_204`, `https://www.gstatic.com/generate_204`), ожидаемые коды для отдельных URL (`expected_status_by_url`, например `https://sentry.io=200,302`) и стратегия оценки **`multi_url_strategy`** (`worst_case`, `best_case`, `best_case_target`, `average`).
+- **`check_interval`, `check_interval_jitter` и `tolerance`**: частота проверок, случайный разброс (`15%`, `25%`, `40%`), **live-проверка только активного узла** (`urltest_active_check_interval` / `active_check_interval` в окне Дашборда без опроса всего пула) и гистерезис переключения в миллисекундах.
+- **Вложенный `urltest` в `priority` и `tiers`**: уровни `priority`-балансировщика поддерживают вложенные `urltest`-группы; в `urltest` также поддерживаются уровни (`tiers`) и фильтры протоколов (`include_protocols` / `exclude_protocols`).
+- Полное описание всех полей редактора секций, условий и балансировщиков приведено в [Маршруты: Секции, Узлы, Условия и Балансировщики](ui-02-routing.md).
 - **`balancer_pool`**: ограничение рабочего пула до Top N лучших здоровых узлов (для `sticky`, `round_robin`, `least_load`, `weighted`, `hedged`, `throughput`, `quota`).
 - **`idle_timeout` и `interrupt_exist_connections`**: замедление фоновых проверок при простое и управление разрывом существующих соединений при переключении узла.
 - **Тайминги `priority`**: `pick_fastest`, `switch_to_faster_same_priority`, `active_check_interval`, `check_timeout`, `recovery_check_interval`, `fastest_check_interval`, а также **`fallback_section`** — резервная секция при отказе всех уровней.

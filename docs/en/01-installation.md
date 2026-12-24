@@ -81,7 +81,7 @@ Installation logs are written to `/tmp/tachyon-install.log`.
 
 ## Migrating from Tachyon 1.x to 2.0
 
-When installing 2.0 on top of Tachyon 1.x on OpenWrt, the installer and service automatically import legacy UCI settings (`/etc/config/tachyon`) into `/etc/tachyon/tachyon.json`:
+When installing 2.0 on top of Tachyon 1.x on OpenWrt, the installer and service automatically import legacy UCI settings (`/etc/config/tachyon`) into `/etc/tachyon/tachyon.yaml` (`schema: tachyon/v1`; any legacy `tachyon.json` is also auto-migrated at startup):
 
 1. A backup of `/etc/config/tachyon` is preserved before applying changes.
 2. Routing sections, traffic conditions, outbound pools, balancers, family profiles, schedules, guest mode settings, inbound servers, and Telegram bot configuration are migrated.
@@ -100,7 +100,7 @@ tachyon config_plan
 tachyon status
 ```
 
-On Entware, configuration is created directly at `${ENTWARE_ROOT}/etc/tachyon/tachyon.json` (no UCI migration applies).
+On Entware, configuration is created directly at `${ENTWARE_ROOT}/etc/tachyon/tachyon.yaml` (no UCI migration applies).
 
 ## Release Policy and Channels
 
@@ -116,8 +116,8 @@ See [Updates, Channels, and System Settings](11-updates-settings.md) for configu
 
 To remove Tachyon while preserving a configuration backup:
 
-- on OpenWrt, backups (`tachyon.json`, `data.json`, `tachyon.uci`) are saved under `/etc/tachyon-backup-<timestamp>`;
-- on Entware, a backup is saved to `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>`, and `S99tachyon`, Keenetic NDM hooks, and `/jffs/scripts/firewall-start` entries are cleaned up.
+- on OpenWrt, backups (`tachyon.yaml`, legacy `tachyon.json`, `data.json`, `tachyon.uci`) are saved under `/etc/tachyon-backup-<timestamp>`;
+- on Entware, a backup is saved to `${ENTWARE_ROOT}/etc/tachyon/tachyon.yaml.backup-<timestamp>` (or `tachyon.json.backup-<timestamp>` for legacy installs), and `S99tachyon`, Keenetic NDM hooks, and `/jffs/scripts/firewall-start` entries are cleaned up.
 
 ```sh
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh)" -- -y

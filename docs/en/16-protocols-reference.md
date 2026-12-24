@@ -9,8 +9,8 @@ All connection handling, DNS resolution, and packet desynchronization run inside
 | Protocol (`type`) | Outbound (Full & Light) | Inbound Server (Full only) | TCP | UDP | Highlights in `tachyon-core` |
 |---|---|---|---|---|---|
 | `vless` | Yes | Yes | Yes | Yes (`xudp` / `packetaddr`) | `xtls-rprx-vision`, REALITY, uTLS, post-quantum `mlkem768x25519plus`, `ws`/`grpc`/`http`/`httpupgrade`/`xhttp` |
-| `vmess` | Yes | Yes | Yes | Yes (`chunk` / `xudp`) | AEAD ciphers, replay window (`±120s`), all V2Ray transports, `h2mux` |
-| `trojan` | Yes | Yes | Yes | Yes | SHA-224 auth, `fallback`, `fallback_for_alpn`, REALITY, all V2Ray transports |
+| `vmess` | Yes | Yes | Yes | Yes (`chunk` / `xudp`) | AEAD ciphers, replay window (`±120s`), all stream transports, `h2mux` |
+| `trojan` | Yes | Yes | Yes | Yes | SHA-224 auth, `fallback`, `fallback_for_alpn`, REALITY, all stream transports |
 | `shadowsocks` | Yes | Yes | Yes | Yes (native / UoT) | `2022-blake3-aes-128-gcm`, `2022-blake3-aes-256-gcm`, `2022-blake3-chacha20-poly1305`, AEAD, multi-user & relay |
 | `hysteria2` | Yes | Yes | Yes | Yes (QUIC datagram) | Bandwidth pacing, Salamander and Gecko obfuscation |
 | `tuic` (v5) | Yes | Yes | Yes | Yes (`native` / `quic` / `uot`) | EKM authentication, 0-RTT, datagram and uni-stream modes |
@@ -26,9 +26,10 @@ All connection handling, DNS resolution, and packet desynchronization run inside
 | `trusttunnel` | Yes | Yes | Yes | Yes (+ ICMP) | HTTP/2 and HTTP/3 CONNECT, `_udp2` UDP multiplexer |
 | `openconnect` | Yes | Yes | Yes | Yes (`ip` / `dtls` / `esp`) | CSTP / SSL-VPN / DTLS / ESP across 6 dialects (`anyconnect`, `gp`, `nc`, `pulse`, `f5`, `fortinet`) |
 | `wireguard` / `awg` | Yes | Yes | Yes | Yes | `endpoints[].type = "wireguard"`, AmneziaWG `2.0–3.1` (`.conf`, `vpn://`, `i1`–`i5`/`j1`–`j3`), UDP port hopping |
+| `amnezia_premium` | Yes | — | Yes | Yes | Native Amnezia Premium client (built-in gateway + RSA + S3 failover, `awg`/`vless` selection) |
 | `tailscale` | Yes | — (mesh) | Yes | Yes | Userspace mesh, DERP, STUN/DISCO, Exit Node, MagicDNS `100.100.100.100` |
-| `mtproto` | Yes | Yes | Yes | No | 16-byte secrets, `abridged`/`intermediate`/`padded_intermediate`/`full` framing, `telegram-ws` |
-| `openvpn-client` | Yes | — | Yes | Yes | `endpoints[].type = "openvpn-client"` (`static_key`) |
+| `mtproto` | Yes | Yes | Yes | No | 16-byte secrets, `abridged`/`intermediate`/`padded_intermediate`/`full` framing, built-in **Telegram WS Proxy** (`mtproto_telegram_ws`) |
+| `openvpn-client` | Yes | — | Yes | Yes | `endpoints[].type = "openvpn-client"` (`static_key`, `.ovpn`, preserves `data_ciphers`) |
 | `desync` | Yes | — | Yes | Yes | Native first-flight TCP/TLS and UDP/QUIC packet shaping with `auto_tune` |
 | `socks` / `http` / `mixed` | Yes | Yes | Yes | Yes (SOCKS5) | Local/transparent listeners alongside `tproxy`, `redirect`, and `tun` (`smoltcp`) |
 
@@ -36,7 +37,7 @@ All connection handling, DNS resolution, and packet desynchronization run inside
 
 ## Transports, TLS, and Multiplexing
 
-### V2Ray-Family Transports (`vless`, `vmess`, `trojan`)
+### Stream Transports (`vless`, `vmess`, `trojan`)
 
 | Transport | Underlying Protocol | Notes |
 |---|---|---|
@@ -74,5 +75,5 @@ All connection handling, DNS resolution, and packet desynchronization run inside
 
 - **Direct URIs**: `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://` (`hy2://`), `tuic://`, `anytls://`, `naive+https://`, `snell://`, `wg://`, `awg://`, `fptn://`, `tewfai://`, `socks://`, `http://`.
 - **App-specific schemes**: `vpn://` (`amnezia_config`), `happ://`, `v2raytun://`, `incy://`.
-- **Config files & subscription payloads**: WireGuard / AmneziaWG `2.0–3.1` `.conf`, `usque` / `WarpScout` profiles (batch MASQUE import), Clash YAML, Sing-box JSON, and Base64 URI lists.
+- **Config files & subscription payloads**: WireGuard / AmneziaWG `2.0–3.1` `.conf`, `usque` / `WarpScout` profiles (batch MASQUE import), YAML subscription profiles, external JSON routing profiles, and Base64 URI lists.
 - **DNS URIs**: `https://...` (DoH), `tls://...` (DoT), `quic://...` (DoQ), `h3://...` (DoH3), and `tdns://...` (with SHA-256 cert pinning).

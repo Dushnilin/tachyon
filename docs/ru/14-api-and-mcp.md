@@ -45,8 +45,13 @@ Tachyon 2.0 предоставляет машиночитаемый **Agent REST
 
 На том же порту (`1680`) обслуживаются маршруты веб-приложения и сервисные эндпоинты:
 - **Аутентификация**: `/api/auth/status`, `/api/login`, `/api/logout`, `/api/auth/credentials`.
-- **Диагностика и самовосстановление**: `/api/diagnostics/core-health`, `anomalies`, `flight-failures`, `blackbox`, `blackbox/capture`, `blackbox/<id>`, `incidents`, `remediation/execute`, `leak-check`, `dns-bench`, `fuzzer`, `sni-scan`, `unlock-probe`, `failover`, `failover-restore`, `known-good/promote`, `known-good/rollback`.
-- **Конфигурация, устройства, DNS и обновления**: `/api/config/history`, `/api/config/history/rollback`, `/api/snapshots*`, `/api/backup`, `/api/restore`, `/api/devices/meta`, `/api/devices/assign`, `/api/profiles/quota`, `/api/dns/block-stats`, `/api/dns/block-stats/clear`, `/api/components/*`, `/api/releases`, `/api/updates/*`, `/api/jobs`, `/api/telemetry`, `/api/bootstrap`, `/api/core/connections`, а также управление стримером `/api/stream/status` и `/api/stream/action` *(Full)* и подписки входящих серверов `/sub/:token` и `/cgi-bin/tachyon-sub/:token`.
+- **YAML-конфиг и overlay**: `GET /api/config/yaml`, `POST /api/config/yaml/validate`, `PUT /api/config/yaml`.
+- **Selective eBPF TC**: `GET /api/ebpf/status`, `GET/DELETE /api/ebpf/stats`, `GET/PUT/POST /api/ebpf/policy`, `GET/PUT/POST /api/ebpf/dscp`.
+- **WebRTC STUN / DERP-исключения**: `GET/POST /api/webrtc/stun-exceptions`, `GET /api/webrtc/stun-exceptions/status`, `POST /api/webrtc/stun-exceptions/refresh-derp`.
+- **Привязка роутера (`device-enroll`), transfer tickets и Recovery Bundle**: `GET /api/device-enroll/status`, `POST /api/device-enroll/start|poll|sync|offline-request|import-bundle`, `DELETE /api/device-enroll`; `GET/POST /api/ticket/export`, `POST /api/ticket/import`; `GET/POST /api/recovery/bundle`, `POST /api/recovery/verify`.
+- **Amnezia Premium и WARP Auto**: `POST /api/outbounds/amnezia-premium/inspect`, `POST /api/outbounds/amnezia-premium/sync`; `GET /api/warp-auto/status|services|export`, `POST /api/warp-auto/scan|cancel|reset|pin|deploy`.
+- **Диагностика, Self-Heal, потоки WebSocket**: `/api/diagnostics/core-health`, `anomalies`, `flight-failures`, `blackbox`, `blackbox/capture`, `blackbox/<id>`, `incidents`, `remediation/execute`, `fixes-catalog`, `doctor/fix`, `self-heal/status`, `self-heal/reset-backoff`, `device-trace`, `bugreport`, `service-health`, `preview-section-reorder`, `desync/scoreboard`, `desync/checkpoint/status|save`, `speedtest/start|status|cancel`, `mtu-scan`, `leak-check`, `dns-bench`, `fuzzer`, `sni-scan`, `unlock-probe`, `failover`, `failover-restore`, `known-good/promote`, `known-good/rollback`; `/api/core/kick`, `/api/core/route-recheck`, `/api/core/memory-trim`, `/api/core/connections/close-filtered`; WebSocket: `/api/core/ws/traffic`, `/api/core/ws/connections`, `/api/core/ws/logs`.
+- **Устройства, QoS, временные правила, серверы, DNS и обновления**: `/api/config/history`, `/api/config/history/rollback`, `/api/snapshots*`, `/api/backup`, `/api/restore`, `/api/devices/meta`, `/api/devices/assign`, `GET/POST /api/devices/qos`, `POST /api/devices/wol`, `POST /api/devices/limit`, `GET/POST /api/routing/temp-overrides`, `POST /api/routing/temp-overrides/clear`, `/api/profiles/quota`, `/api/dns/block-stats`, `/api/dns/block-stats/clear`, `POST /api/dns/hosts/update`, `/api/components/*`, `/api/releases`, `/api/updates/*`, `GET/POST /api/updates/safe-update/status|confirm|rollback`, `/api/jobs`, `/api/telemetry`, `/api/bootstrap`, `/api/core/connections`; медиа-сервисы *(Full)*: `GET/POST /api/stream/status|action|settings`, `GET /api/tv-skip/status|discover`, `POST /api/tv-skip/action|settings|pair|devices/toggle|devices/delete`; серверные подписки и пакетные клиенты: `/sub/:token`, `/cgi-bin/tachyon-sub/:token`, `/api/servers/clients/batch`, `GET/POST /api/servers/sub-wan/status|apply`.
 - **Сценарии маршрутизации (`Tachyon 2.0.3+` / `v2.0.3-beta.8+`, ядро `>= 0.7.5`, Full и Light)**:
   - `GET /api/routing-profiles` — список сценариев, активный профиль, причина, статус аплинка и `mwan3`;
   - `POST /api/routing-profiles/save` — сохранение и применение списка сценариев (`profiles`, `mode`);
@@ -134,30 +139,32 @@ Tachyon 2.0 поддерживает два транспорта протоко�
 1. **HTTP**: `POST http://<router>:1680/mcp` или `POST http://<router>:1680/api/agent/v1/mcp` (с заголовком `Authorization: Bearer <token>`).
 2. **Stdio (через SSH или локально)**: `tachyon mcp`.
 
-### Полный перечень всех 11 MCP-инструментов и 5 ресурсов
+### Полный перечень всех 12 MCP-инструментов и 6 ресурсов
 
 Вызов `tools/call` принимает как точные имена инструментов, так и имена с опциональным префиксом `tachyon_` (например, `tachyon_get_status`):
 
 | Инструмент | Аргументы (`inputSchema`) | Назначение |
 |---|---|---|
 | `get_status` | `{}` | Возвращает обезличенный статус системы, ядра `tachyon-core` и отчёт Doctor |
-| `route_explain` | `target` (*обязателен*), `client_ip`, `port`, `protocol` | Моделирует выбор маршрута через активные секции и условия |
+| `route_explain` | `target` (*обязателен*), `client_ip`, `port`, `protocol`, `inbound`, `auth_user` | Моделирует выбор маршрута через активные секции и условия (и живой `route-check` ядра) |
 | `config_plan` | `{}` | Валидирует текущую конфигурацию и проверяет коллизии правил |
 | `apply_quick_fix` | `fix_id` (*обязателен*), `dry_run`, `force` | Применяет автоисправление (или предпросмотр `dry_run`) с верификацией «до и после» |
+| `run_doctor_repair` | `allow_config`, `fix_ids` | Запускает Doctor (`17` проверок) и применяет верифицированные исправления в каузальном порядке |
 | `get_core_health` | `{}` | Живая телеметрия `tachyon-core`: память, файловые дескрипторы, UDP NAT, пул FakeIP, DNS-серверы и ошибки `DialErrorClass` по каждому выходу |
 | `get_anomalies` | `{}` | Возвращает домены с повторяющимися ошибками соединения за последние 5 минут |
-| `get_flight_failures` | `outbound`, `limit` | Последние неудачные или нулевые сессии из Flight Recorder с полями `error_kind` и `dial_ms` |
+| `get_flight_failures` | `outbound`, `limit`, `inbound`, `host`, `auth_user`, `since_ms`, `only_failed` | Последние неудачные или нулевые сессии из Flight Recorder с полями `error_kind` и `dial_ms` |
 | `get_core_logs` | `level`, `limit` | Свежие структурированные логи `tachyon-core`, отфильтрованные по уровню важности |
 | `capture_blackbox` | `reason` | Снимает анонимизированный диагностический снимок Blackbox в `tmpfs` (без записи во flash) |
 | `flush_dns` | `scope` (`cache`, `upstream`, `all`) | Очищает кэш DNS-ответов и/или кэш адресов upstream-резолверов |
 | `reset_outbound` | `tag` (*обязателен*), `close_sessions`, `stalled_only_ms` | Перезапускает/перепривязывает исходящий узел (например, WireGuard rebind / Urltest probe) и при необходимости сбрасывает зависшие потоки |
 
-Также поддерживаются методы `resources/list` и `resources/read` для **5 MCP-ресурсов**:
+Также поддерживаются методы `resources/list` и `resources/read` для **6 MCP-ресурсов**:
 - `tachyon://status` — сводка состояния системы и ядра.
 - `tachyon://config-plan` — план валидации конфигурации и коллизий.
 - `tachyon://doctor` — отчёт локальной диагностики.
 - `tachyon://health` — телеметрия здоровья ядра `tachyon-core`.
 - `tachyon://anomalies` — текущие аномалии соединений.
+- `tachyon://fixes-catalog` — каталог быстрых исправлений для текущей платформы.
 
 ### Примеры подключения MCP-клиента
 

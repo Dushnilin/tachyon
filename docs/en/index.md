@@ -90,22 +90,33 @@ OpenWrt 23.05 / 24.10 / 25.x (<code>ipk</code> and <code>apk</code>) and Entware
 </div>
 
 <div class="ty-card" markdown="1">
+<h3>Interface (By Tab)</h3>
+
+- [Dashboard & Shell](ui-01-dashboard.md)<span>Navigation, hotkeys, setup wizard, and all 8 widgets</span>
+- [Routing](ui-02-routing.md)<span>Sections, 26 source types, conditions, and 12 balancer modes</span>
+- [Clients & Servers](ui-03-clients-servers.md)<span>Profiles, schedules, guest mode, QoS, and 23 server protocols</span>
+- [Analytics](ui-04-analytics.md)<span>Telemetry, 17 Doctor checks, 7-tab fuzzer, and live monitoring</span>
+- [Settings: Network & Services](ui-05-settings-network.md)<span>Interface, DNS, eBPF/TUN, CAKE, Stream, TV, and Smart Detect</span>
+- [Settings: System & AI](ui-06-settings-system.md)<span>Updates, Safe Update, Watchdog/Self-Heal, Telegram, and Recovery</span>
+</div>
+
+<div class="ty-card" markdown="1">
 <h3>Services & Operations</h3>
 
 - [Inbound Servers & Tailscale](06-inbound-servers-tailscale.md)<span>Hosting VLESS Reality, AWG, TewFai, WDTT servers, QR/sub tokens, mesh</span>
 - [Devices, Profiles & QoS](08-devices-parental-guest-qos.md)<span>LAN registry, family profiles, SafeSearch, guest isolation, SQM CAKE & BBR</span>
-- [Monitoring & AI Doctor](09-monitoring-diagnostics-ai.md)<span>Live connections, 16 Doctor checks, Blackbox dumps, and agentic AI Doctor v4</span>
-- [Telegram Bot & Fleet](10-telegram-bot.md)<span>Remote router control, bot commands, quiet hours, fleet up to 64 routers</span>
-- [Updates & System Settings](11-updates-settings.md)<span>beta/rc/stable channels, auto-updates, NAND wear protection, TUN/TProxy, IPv6</span>
+- [Monitoring & AI Doctor](09-monitoring-diagnostics-ai.md)<span>Live connections, 17 Doctor checks, Self-Heal, Blackbox, and AI Doctor v4</span>
+- [Telegram Bot & Fleet](10-telegram-bot.md)<span>Remote router control, commands, DPoP enrollment, fleet up to 64 routers</span>
+- [Updates & System Settings](11-updates-settings.md)<span>beta/rc/stable channels, Safe Update, NAND wear protection, eBPF/TUN/TProxy, IPv6</span>
 </div>
 
 <div class="ty-card" markdown="1">
 <h3>Reference</h3>
 
 - [Protocols & Formats](16-protocols-reference.md)<span>Complete matrix of protocols, transports, ciphers, and .trs/.srs rule sets</span>
-- [CLI & Config Schema](13-cli-and-config.md)<span>tachyon subcommands, OpenWrt/Entware paths, tachyon.json schema, tmpfs</span>
-- [Agent REST API & MCP](14-api-and-mcp.md)<span>Auth, OpenAPI /api/agent/v1/* endpoints, 11 MCP tools and 5 resources</span>
-- [Troubleshooting & FAQ](12-troubleshooting-faq.md)<span>Section quarantine, LKG rollback, Keenetic PPE, DNS and leak checks</span>
+- [CLI & Config Schema](13-cli-and-config.md)<span>tachyon subcommands, OpenWrt/Entware paths, tachyon.yaml schema, tmpfs</span>
+- [Agent REST API & MCP](14-api-and-mcp.md)<span>Auth, OpenAPI /api/agent/v1/* endpoints, 12 MCP tools and 6 resources</span>
+- [Troubleshooting & FAQ](12-troubleshooting-faq.md)<span>Section quarantine, LKG rollback, Keenetic PPE, eBPF, and Recovery Bundle</span>
 </div>
 </div>
 
@@ -124,10 +135,10 @@ OpenWrt 23.05 / 24.10 / 25.x (<code>ipk</code> and <code>apk</code>) and Entware
 | **Eco Mode, Watchdog & LKG** | Yes | Yes |
 | **Inbound Servers (`server-inbounds`)** | Yes (`VLESS Reality`, `AWG`, `TewFai`, `WDTT`, etc.) | No (saved server configs are preserved) |
 | **AI Doctor, Blackbox & Fuzzer** | Yes | No (basic `tachyon doctor` and `explain` remain) |
-| **Telegram Bot, Profiles, Guest, MCP** | Yes | No (stored data in `tachyon.json` stays intact) |
+| **Telegram Bot, Profiles, Guest, MCP** | Yes | No (stored data in `tachyon.yaml` stays intact) |
 | **Live Edition Switching** | `tachyon edition switch light --with-core` | `tachyon edition switch full --with-core` |
 
-See [Full and Light Editions](00-editions-full-vs-light.md) for the complete 11-feature breakdown, `tachyon-core` pairing, and preflight behavior.
+See [Full and Light Editions](00-editions-full-vs-light.md) for the complete 14-feature breakdown, `tachyon-core` pairing, and preflight behavior.
 
 ## Architectural Guarantees
 

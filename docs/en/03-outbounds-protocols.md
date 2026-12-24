@@ -12,13 +12,15 @@ All `source_type` options available in the outbound pool editor:
 
 | `source_type` | Purpose and Capabilities |
 |---|---|
-| `subscription` | HTTP/HTTPS remote subscriptions (including `happ://crypt*`, `happ://add/`, `v2raytun://import/`, `incy://add/`, Base64, JSON, and Clash YAML). Parsed via `tachyon-core subscription` with built-in fallback |
+| `subscription` | HTTP/HTTPS remote subscriptions (including `happ://crypt*`, `happ://add/`, `v2raytun://import/`, `incy://add/`, Base64, JSON, and YAML profiles). Parsed via `tachyon-core subscription` with built-in fallback |
 | `proxy_links` | Line-separated share URIs: `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://` (`hy2://`), `tuic://`, `anytls://`, `shadowtls://`, `naive+https://`, `naive+quic://` (`naive://`, `naive+h2://`, `naive+h3://`), `mieru://`, `mierus://`, `snell://`, `tewfai://`, `trusttunnel://`, `masque://`, `openconnect://`, `anyconnect://`, `mtproto://`, `tg://`, `socks://`, `socks4://`, `socks4a://`, `socks5://`, `http://`, `https://`, `ssh://`, `wireguard://`, `wg://`, `awg://`, `amneziawg://`, `vpn://`, `fptn://`, `fptnb://`, `phobos://`, `wdtt://`, `csqtt://`, `qwdtt://` |
 | `amnezia_config` | Multi-profile Amnezia importer (`vpn://` with zlib/`qCompress` decompression, container profiles `amnezia-awg`, `amnezia-awg2`, `amnezia-xray`, `amnezia-ssxray`, `amnezia-shadowsocks`, multiple `.conf` files, and inline configs) |
+| `amnezia_premium` | Native **Amnezia Premium** client (`amnezia_premium_key`, built-in gateway + RSA + S3 failover, key inspect, location sync, and device rotation) |
 | `awg` | Manual **AmneziaWG** (**2.0**, **3.0**, and **3.1**) and WireGuard tunnel parameters (endpoint, keys, MTU, and obfuscation fields) |
 | `warp` | Native Cloudflare WARP tunnel client with automatic key provisioning, endpoint selection, MTU tuning, and `warp_proxy_section` registration routing |
+| `warp_auto` *(Full)* | Automated Cloudflare WARP endpoint scanner (`auto`, `awg20`, `awg31`, `masque`, `masque-h2`, `wg`) with slots, `warp_auto_resource_tier`, and service checks |
 | `fptn` | **FPTN** tunnel transport authenticated by access token |
-| `openvpn` | OpenVPN client profile (`.ovpn` configuration, TLS certificates, username/password credentials) |
+| `openvpn` | OpenVPN client profile (`.ovpn` configuration, TLS certificates, username/password credentials, preserves `data_ciphers`) |
 | `tewfai` | **TewFai** post-quantum (ML-KEM) transport with `tewfai_transport`, `tewfai_inner_cipher`, `tewfai_morph_profile`, and `tewfai_desync_enabled` |
 | `csqtt` / `wdtt` | **CSQTT / WDTT v3** call-relay transport (`wdtt://`, `csqtt://`, `qwdtt://`) supporting TURN servers, `vk_cookie` / `vk_client_ids`, and WireGuard over CSQTT |
 | `anytls` | **AnyTLS** session-multiplexed TLS transport |
@@ -30,6 +32,7 @@ All `source_type` options available in the outbound pool editor:
 | `openconnect` | Compatibility with **OpenConnect / AnyConnect** SSL VPN gateways |
 | `shadowtls` | **ShadowTLS** handshake wrapper utilizing a target SNI |
 | `trusttunnel` | **TrustTunnel** encrypted transport |
+| `mtproto` | MTProto client and built-in **Telegram WS Proxy** bridge (`mtproto_telegram_ws`, direct WebSocket tunnel to Telegram DCs) |
 | `tor` | Embedded **Tor Network (SOCKS5)** client (`tor_socks_port` default `9050`, `tor_bridges`) |
 | `tailscale` | **Tailscale Mesh VPN** outbound (`tailscale_mode`, `auth_key`, `exit_node`, `advertise_routes`) |
 | `interface` | Direct egress bound to a local network interface (`wg0`, `awg0`, `tun0` -> `direct` with `bind_interface`) |
@@ -61,7 +64,8 @@ Clicking **`+ Add an outbound source`** or **`Edit`** opens a two-tab modal: `So
 - **Cross-Subscription Tag Deduplication**: `tachyon-core` compilation enforces globally unique outbound tags across all sources and rewrites internal `detour` / `outbounds` references automatically.
 - **Refresh & Jitter**: configurable intervals (`1h`, `12h`, `1d`), update jitter (`subscription_update_jitter`: `15%`, `25%`, `40%`), automatic User-Agent selection (`auto_user_agent`), and proxy-assisted fetching (`download_via_proxy_enabled`).
 - **HWID & Device Headers**: supports `auto_hwid`, `hwid` (with built-in generator), and `custom_device_headers` (`device_os`, `ver_os`, `device_model`, `device_locale`, `app_version`, `accept_language`).
-- **Groups & Filters**: `include_urltest_groups`, `hide_urltest_group_outbounds`, `urltest_idle_timeout`, `hide_detour_outbounds`, `subscription_insecure`, country filters (`include_countries` / `exclude_countries`), keyword filters (`subscription_filter_include_keywords` / `exclude_keywords`), and regex filters (`filter_allow_regex` / `deny_regex`). Dynamic server telemetry tails (`| 150 GB`, `exp: ...`) are stripped automatically when matching node names.
+- **Groups & Filters**: `include_urltest_groups`, `hide_urltest_group_outbounds`, `urltest_idle_timeout`, `hide_detour_outbounds`, `subscription_insecure`, country filters (`include_countries` / `exclude_countries`), **protocol filters (`include_protocols` / `exclude_protocols`)**, keyword filters (`subscription_filter_include_keywords` / `exclude_keywords`), and regex filters (`filter_allow_regex` / `deny_regex`). Dynamic server telemetry tails (`| 150 GB`, `exp: ...`) are stripped automatically when matching node names.
+- **`finalmask.tcp` (`xmc` / `header-custom`) Passthrough**: TCP header masking options in URIs and profiles are forwarded cleanly to `tachyon-core`.
 - **TLS / Fragmentation Overrides**: available on both `subscription` and `proxy_links` via `tls_fingerprint` (uTLS: `chrome`, `firefox`, `safari`, `ios`, `edge`, `android`, `random`, `randomized`) and `tls_fragment_mode` (`tls_record`, `tls_fragment`, `tcp_fragment` with `tcp_fragment_length` and `tcp_fragment_delay`).
 - Quota usage (`used_bytes / total_bytes`), expiration date, and an immediate **`Update`** trigger are shown on the source card.
 
@@ -90,6 +94,16 @@ vless://<uuid>@example.com:443?encryption=none&security=tls&type=xhttp&mode=pack
 ```
 
 Supported `mode` values: `auto` (default), `packet-up`, `stream-up`, `stream-one`. The compiler also recognizes `path`, `host`, and a URL-encoded `extra` JSON object (including `xPaddingBytes`, `noGRPCHeader`, `noSSEHeader`, `scMaxEachPostBytes`, `scMinPostsIntervalMs`, and `xmux`).
+
+#### Amnezia Premium, WARP Auto, Telegram WS Proxy, and Telegram Enrollment
+
+- **Amnezia Premium (`amnezia_premium`)**: paste a `vpn://...` key, validate it with **`Inspect key`** (`POST /api/outbounds/amnezia-premium/inspect`), select protocol (`auto`, `awg`, `vless`, `all`), and synchronize locations with **`Sync`** (`POST /api/outbounds/amnezia-premium/sync`). Optional `amnezia_premium_endpoint` / `amnezia_premium_public_key` overrides and `rotate_device` are supported.
+- **WARP Auto (`warp_auto`, Full)**: continuously selects working WARP endpoints for the chosen `warp_auto_protocol`, slot count (`warp_auto_count`), `warp_auto_resource_tier` (`low` / `standard` / `high`), and service probes (`youtube`, `discord`, `telegram`, custom URL), with pin/unpin and key-free export.
+- **Telegram WS Proxy (`mtproto`)**: when `mtproto_telegram_ws = '1'`, traffic uses the direct `wss://kws*.web.telegram.org/apiws` bridge (`mtproto_ws_fallback`, `mtproto_ws_path`, `mtproto_ws_dc_ips`); when `'0'`, classic MTProto is used.
+- **Connect via Telegram (`device_enroll`)**: the toolbar button on `Nodes & Sources` supports online enrollment (DPoP + deep-link `tachyon://invite/...`) and offline `.tachyon-req` / `.tachyon-bundle` exchange (`TACHYON-BUNDLE-V1`).
+- **CSQTT / WDTT (`vk` hashes)**: `csqtt_hashes` accepts both raw call hashes and `https://vk.com/call/join/...` links for TURN relays.
+
+See [Routing: Nodes & Sources](ui-02-routing.md#b-routing---nodes--sources) for every field in the modal.
 
 #### AmneziaWG (`awg` 2.0 / 3.0 / 3.1) and Cloudflare WARP
 

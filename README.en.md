@@ -20,7 +20,7 @@
 
 **Tachyon 2.0** is a network routing, selective proxy orchestration, and L3/L4 traffic-shaping package for **OpenWrt** (`23.05`, `24.10`, `25.x`, `SNAPSHOT`, `nftables`) and **Entware** (Keenetic NDMS, Asuswrt-Merlin, Padavan, Generic Entware, `iptables` + `ipset`) routers. Branch `2.0` runs on a unified **Pure Rust** stack (`zero-c-crypto`, zero C/FFI dependencies and zero external script runtimes).
 
-A single control daemon (`tachyon` at `/usr/bin/tachyon` on OpenWrt or `/opt/bin/tachyon` on Entware) provides the web UI (`:1680/` + LuCI launcher), routing & firewall compiler, autonomous Watchdog with Last-Known-Good (`LKG`) confirmation, **AI Doctor** self-diagnostics, a **Telegram management bot**, an **HTTP REST Agent API**, and an **MCP server** (11 tools and 5 resources). Connection handling, DNS resolution, and built-in packet desynchronization (`Outbound Desync`) run natively inside **[tachyon-core](https://github.com/Dushnilin/tachyon-core)** (~4.2 MiB idle RAM) without third-party proxy engines or external desync daemons.
+A single control daemon (`tachyon` at `/usr/bin/tachyon` on OpenWrt or `/opt/bin/tachyon` on Entware) provides the web UI (`:1680/` + LuCI launcher), routing & firewall compiler, autonomous Watchdog with Last-Known-Good (`LKG`) confirmation, **AI Doctor** self-diagnostics, a **Telegram management bot**, an **HTTP REST Agent API**, and an **MCP server** (12 tools and 6 resources). Connection handling, DNS resolution, and built-in packet desynchronization (`Outbound Desync`) run natively inside **[tachyon-core](https://github.com/Dushnilin/tachyon-core)** (~4.2 MiB idle RAM) without third-party proxy engines or external desync daemons.
 
 ---
 
@@ -41,14 +41,20 @@ Complete user and engineering documentation for **Tachyon 2.0 (Full & Light)** w
 | [04 — Routing Sections, Conditions, .trs & Balancers](docs/en/04-routing-sections-balancers.md) | Priority ordering, `fail_policy`, `anycast_ip_overrides`, Selective TProxy, boolean `expression` conditions, `.trs` lists, 12 balancer modes |
 | [05 — DNS, FakeIP, Hosts & AdGuard Home](docs/en/05-dns-hosts-adguard.md) | DoH/DoT/DoQ/`tdns://` (cert pinning), Bootstrap & Fallback, FakeIP + NCSI, DNS Speed Test, `adguard_hosts` compiler & block stats |
 | [06 — Inbound Servers & Tailscale](docs/en/06-inbound-servers-tailscale.md) | Hosting servers (`VLESS Reality`, `AWG`, `TewFai`, `WDTT`, etc.), `Auto-configure`, `/sub/:token` & QR codes, embedded Tailscale |
-| [07 — Packet Desynchronization & Fuzzer](docs/en/07-desync-fuzzer.md) | Native `desync` in `tachyon-core`, splitting/fooling flags, `Discord Desync`, `auto_tune`, 5 fuzzer tabs and 11 probe suites |
+| [UI — Dashboard & Shell](docs/en/ui-01-dashboard.md) | Navigation (20 views), hotkeys (`Ctrl+K`, `Alt+P`), setup wizard, and all 8 widgets + `Tailscale` |
+| [UI — Routing](docs/en/ui-02-routing.md) | Field-by-field guide for `Sections`, `Nodes & Sources` (26 types), `Conditions`, and `Balancers` (12 modes) |
+| [UI — Clients & Servers](docs/en/ui-03-clients-servers.md) | `Family Profiles`, `Parental Control`, `Guest Mode`, QoS, and `Inbound Servers` (23 protocols) |
+| [UI — Analytics](docs/en/ui-04-analytics.md) | `Diagnostics` (telemetry, 17 Doctor checks, 7-tab fuzzer) and `Live Monitoring` |
+| [UI — Settings: Network & Services](docs/en/ui-05-settings-network.md) | `Dashboard & Interface`, `DNS & Protection`, `Network & TUN` (eBPF/TUN/CAKE), and `Services & Ports` |
+| [UI — Settings: System & AI](docs/en/ui-06-settings-system.md) | `Components & Core`, `Lists & Presets`, `AI & Watchdog`, `Telegram Bot`, and `Advanced Settings` |
+| [07 — Packet Desynchronization & Fuzzer](docs/en/07-desync-fuzzer.md) | Native `desync` in `tachyon-core`, splitting/fooling flags, `Discord Desync`, `auto_tune`, 7 fuzzer tabs and 12 probe suites |
 | [08 — Devices, Parental Control, Guest Mode & QoS](docs/en/08-devices-parental-guest-qos.md) | LAN device registry, family profiles, SafeSearch, DoH/DoT blocking, schedules, guest isolation, SQM (`fq_codel`/CAKE) & BBR |
-| [09 — Monitoring, Diagnostics & AI](docs/en/09-monitoring-diagnostics-ai.md) | Live connections (`Active`/`Closed`/`Blocked`), DNS block stats, `Switch History`, 16 Doctor checks, Blackbox & AI Doctor v4 |
+| [09 — Monitoring, Diagnostics & AI](docs/en/09-monitoring-diagnostics-ai.md) | Live connections (`Active`/`Closed`/`Blocked`), DNS block stats, `Switch History`, 17 Doctor checks, Self-Heal & AI Doctor v4 |
 | [10 — Telegram Bot & Fleet Management](docs/en/10-telegram-bot.md) | Token setup, `admin_ids`, Long-Polling, chat import, quiet hours, `managed_routers` (up to 64 peers), full command reference |
 | [11 — Updates, Channels & System Settings](docs/en/11-updates-settings.md) | `auto`/`stable`/`beta` (`rc`) channels, scheduled auto-updates, `component_backup_enabled`, NAND wear guard, TProxy/TUN, IPv6 |
 | [12 — Troubleshooting & FAQ](docs/en/12-troubleshooting-faq.md) | Quarantined sections, DNS/leak checks, `LKG` rollback, Entware/Keenetic (PPE) diagnostics, RAM/Flash tuning, `support_bundle` |
-| [13 — CLI & Configuration Reference](docs/en/13-cli-and-config.md) | `tachyon` subcommands, env vars, OpenWrt/Entware paths, `tachyon.json` schema, and `tmpfs` paths |
-| [14 — Agent REST API & MCP Server](docs/en/14-api-and-mcp.md) | Auth, `/api/agent/v1/*` & `/api/*` endpoints, `stdio` & HTTP MCP setup across all 11 tools and 5 resources |
+| [13 — CLI & Configuration Reference](docs/en/13-cli-and-config.md) | `tachyon` subcommands, env vars, OpenWrt/Entware paths, `tachyon.yaml` schema, and `tmpfs` paths |
+| [14 — Agent REST API & MCP Server](docs/en/14-api-and-mcp.md) | Auth, `/api/agent/v1/*` & `/api/*` endpoints, `stdio` & HTTP MCP setup across all 12 tools and 6 resources |
 | [15 — Practical Scenarios](docs/en/15-examples-scenarios.md) | Step-by-step setups for Light routers, Full gateways, Entware, Outbound Desync, and per-device rules |
 | [16 — Protocols, Transports & Formats](docs/en/16-protocols-reference.md) | Complete `tachyon-core` protocol matrix, transports, CPU cipher guide, `.trs`/`.srs`, and subscription formats |
 
@@ -92,7 +98,7 @@ sh /tmp/tachyon-setup.sh --dry-run --channel beta
 | `--reinstall` / `--repair` | Reinstalls packages over existing configs, restarts services, and rebuilds network hooks |
 | `--skip-core` | Installs or updates `tachyon` without downloading the `tachyon-core` binary |
 | Integrity verification (`sha256`) | Verifies downloaded archives against the release `SHA256SUMS` file prior to installation |
-| `1.x -> 2.0` migration | On OpenWrt, backs up `/etc/config/tachyon` to `/etc/tachyon/backup-pre-2.0/tachyon.uci` and imports settings into `/etc/tachyon/tachyon.json` |
+| `1.x -> 2.0` migration | On OpenWrt, backs up `/etc/config/tachyon` to `/etc/tachyon/backup-pre-2.0/tachyon.uci` and imports settings into `/etc/tachyon/tachyon.yaml` |
 
 ### Supported OpenWrt and Entware Architectures
 
@@ -156,7 +162,7 @@ Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) o
 | **3. L4/L7 Proxy Protocols** | Native clients and load-balancing groups inside `tachyon-core` | Selective routing by sections, `.trs`/`.srs` rule-sets, subnets, and MACs over VLESS (Reality/XHTTP/Vision), VMess, Trojan, Shadowsocks 2022, Hysteria2, TUIC, AnyTLS, NaiveProxy, Mieru, Snell, ShadowTLS, MASQUE, TrustTunnel, TewFai, OpenConnect, Tor |
 | **4. L3 / UDP Tunnels** | Built-in `wireguard`, `awg`, `amnezia_config`, `warp`, `fptn`, `openvpn` clients | AmneziaWG (`2.0–3.1`, `.conf`, `vpn://`, CPS `i1`–`i5`/`j1`–`j3`), WireGuard, Cloudflare WARP (`warp_proxy_section`), and FPTN (`fwmark 0x00300000`) |
 | **5. Mesh & Special Transports** | `tailscale`, `csqtt` / `wdtt`, `socks5`, `http` | Tailscale (`100.64.0.0/10` + MagicDNS `100.100.100.100`, bypass mask `0x00340000`) and CSQTT / WDTT v3 |
-| **6. Smart DNS** | `dnsmasq` -> `127.0.0.42#53` (or `:1053` redirect on Entware) + FakeIP (`198.18.0.0/15`, `fc00::/18`) | Encrypted resolution over DoH, DoT, DoQ, and `tdns://` with cert pinning, NCSI exclusions, direct Bootstrap DNS, and hijack protection |
+| **6. Smart DNS** | `dnsmasq` -> `127.0.0.42#53` (or `:1053` redirect on Entware) + FakeIP (`198.18.0.0/15`, `2001:2::/48`) | Encrypted resolution over DoH, DoT, DoQ, and `tdns://` with cert pinning, NCSI exclusions, direct Bootstrap DNS, and hijack protection |
 
 ---
 
@@ -184,7 +190,7 @@ Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) o
 
 ### 3. Smart DNS & Hosts Engine
 
-* **FakeIP pool (`198.18.0.0/15` and `fc00::/18`)**: instant connection setup without waiting for remote DNS RTT, with 13 built-in NCSI/captive exclusions.
+* **FakeIP pool (`198.18.0.0/15` and `2001:2::/48`)**: instant connection setup without waiting for remote DNS RTT, with 13 built-in NCSI/captive exclusions.
 * **Core-managed DNS routing**: DoH, DoT, DoQ, and `tdns://` (with `pin`/`cert_sha256` certificate pinning), local zone routing and Tailscale MagicDNS (`100.100.100.100`), AdGuard Home coexistence, and Entware DNS modes (`redirect`/`override`).
 * **`.trs` rule-sets & `adguard_hosts` compiler**: integrates `tachyon-lists` (143 curated categories), `action = 'hosts'` sections with 4-tier AdGuard/Hosts compilation into `.trs` (`TSRS v2`), and DNS Block Statistics.
 * **DNS benchmarking & speed tests**: built-in `tachyon dns_benchmark` and `dns_speed_test` (1–32 domains, up to 24 servers).
@@ -195,7 +201,7 @@ Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) o
 
 * **Core-native processing (`"type": "desync"`)**: first-packet segmentation and desynchronization run inside `tachyon-core` outbound sockets with zero `NFQUEUE` rules or helper daemons.
 * **Desync capabilities**: `fake_disorder`, `fake_split`, `tlsrec`, `disorder`, `split`, `multi_split`, `oob`, `hostfakesplit`, UDP gaming presets `gt1`–`gt4`, and `Discord Desync (TCP + UDP)`; configurable `split_pos` (`sni`, `midsld`, `1,sni`, `sni,endhost-1`), `anycast_ip_overrides`, `fooling` (`badseq`, `badsum`, `md5`, `timestamp`), `fake_ttl`, `fake_sni` / `sni_pool`, `wssize`, `seqovl`, `syndata`, `ipfrag`, and UDP options (`udp_fake`, `udp_repeats`, `udp_fake_ttl`, `udplen`).
-* **Strategy fuzzer (`fuzzer`)**: 5 tabs (`Benchmark & Test`, `Pattern Builder`, `My Strategies`, `AI Doctor RAG`, `History`), 4 search modes, 11 built-in probe suites, and combinatorial `ds_matrix_*` driven via `tachyon fuzzer_start`.
+* **Strategy fuzzer (`fuzzer`)**: 7 tabs (`Benchmark & Test`, `Path Inspector`, `Pattern Builder`, `My Strategies`, `AI Doctor RAG`, `History`, `L3 Scoreboard`), 4 search modes, 12 built-in probe suites, and combinatorial `ds_matrix_*` driven via `tachyon fuzzer_start`.
 
 ---
 
@@ -206,11 +212,11 @@ Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) o
 </p>
 
 * **Local & LLM Diagnostics (`src/diagnostics.rs`, `src/ai_doctor.rs`)**:
-  * **16 local health checks** (`tachyon doctor` / `tachyon global_check` / `tachyon explain` / `tachyon route_explain`) with causal symptom suppression covering `tachyon-core`, `nftables`/`iptables`, Bootstrap DNS, available RAM, clock sanity, subscription caches, Entware/Keenetic PPE hints, and `Flow Offloading`.
+  * **17 local health checks** (`tachyon doctor` / `tachyon global_check` / `tachyon explain` / `tachyon route_explain`) with causal symptom suppression covering `tachyon-core`, `nftables`/`iptables`, Bootstrap DNS, available RAM, clock sanity, subscription caches, Entware/Keenetic PPE hints, and `Flow Offloading`.
   * Agentic AI Doctor v4 (3 protocols: `OpenAiCompat`, `Anthropic`, `Gemini`; 8 read-only tools) and local RAG (`tachyon ai_doctor` and `tachyon ai_doctor_last`).
 * **Emergency Recovery & Tracing**: `tachyon quick_fix restore_native_internet` drops interception rules for direct WAN restoration; `tachyon rollback` restores the LKG snapshot; `Blackbox` dumps live in `tmpfs`.
 * **HTTP REST Agent API (`/api/agent/v1/*`)**: built-in HTTP API with Bearer token / session / local IPC token auth, `/api/agent/v1/openapi.json` manifest, and `/cgi-bin/tachyon-agent/*` aliases.
-* **Model Context Protocol (`MCP`)**: 11 tools and 5 resources (`tachyon://status`, `config-plan`, `doctor`, `health`, `anomalies`) over HTTP (`POST /api/agent/v1/mcp` and `POST /mcp`) and `stdio` (`tachyon mcp`).
+* **Model Context Protocol (`MCP`)**: 12 tools and 6 resources (`tachyon://status`, `config-plan`, `doctor`, `health`, `anomalies`, `fixes-catalog`) over HTTP (`POST /api/agent/v1/mcp` and `POST /mcp`) and `stdio` (`tachyon mcp`).
 
 <details>
 <summary><b>Quick-fix identifiers in <code>src/diagnostics.rs</code> (<code>tachyon quick_fix &lt;id&gt;</code>)</b></summary>
@@ -256,7 +262,7 @@ Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) o
 
 ### 8. Parental Control, Time Quotas & Smart QoS
 
-* **Device profiles & schedules**: L2 MAC access policies, 6 UI category presets, SafeSearch enforcement, bypass DoH blocking, and overnight weekly schedules.
+* **Device profiles & schedules**: L2 MAC access policies, 6 UI category presets, SafeSearch enforcement, prevent third-party DoH, and overnight weekly schedules.
 * **Daily quotas & pause**: per-device daily minute quotas (`daily_quota_minutes`, `used_minutes_today`) and instant pause toggles (`/api/profiles/quota` and `/parental`).
 * **Traffic prioritization (Smart QoS / DSCP)**: DSCP marking per section/condition plus queueing discipline tuning (`fq_codel` via `smart_queue`, CAKE when `sqm_upload_kbps > 0`, and `TCP BBR` enabled by default).
 
@@ -269,7 +275,7 @@ Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) o
 </p>
 
 * **Embedded UI on `:1680/` & LuCI entry**: served directly by `tachyon` on port `1680` (base path `/`) and linked from the OpenWrt LuCI menu (`Services -> Tachyon`).
-* **Interactive UI features**: **18 built-in themes** + custom theme editor, **Command Palette (`Ctrl+K`)**, **Privacy Mode (`Alt+P`)**, diff history with one-click rollback, 7 customizable Dashboard widgets, Quick Connection Wizard (Outbound & Inbound), section/rule editor, `desync` strategy fuzzer, component updater (`auto`/`stable`/`beta` channels), and parental quota controls.
+* **Interactive UI features**: **18 built-in themes** + custom theme editor, **Command Palette (`Ctrl+K`)**, **Privacy Mode (`Alt+P`)**, diff history with one-click rollback, 8 customizable Dashboard widgets, Quick Connection Wizard (Outbound & Inbound), section/rule editor, `desync` strategy fuzzer, component updater (`auto`/`stable`/`beta` channels), and parental quota controls.
 
 ---
 
@@ -289,7 +295,7 @@ tachyon start | stop | reload | restart         # Lifecycle and rule reloads
 tachyon import-legacy                           # Import 1.x /etc/config/tachyon into JSON
 
 # Diagnostics, tracing & rollback
-tachyon doctor [--fix]                          # Full local health check (16 checks)
+tachyon doctor [--fix]                          # Full local health check (17 checks)
 tachyon diag [--raw]                            # Compact diagnostics output
 tachyon global_check                            # Summary report (supports masked flag)
 tachyon ai_doctor                               # LLM-assisted diagnostics
@@ -332,7 +338,7 @@ curl http://192.168.1.1:1680/api/agent/v1/openapi.json
 
 ### Clean Uninstallation (`uninstall.sh`)
 
-The uninstaller stops active services, cleans up `nftables` (`inet TachyonTable`) or `iptables`/`ipset`, removes Policy Routing table `100` rules (`0x20000000` / legacy `0x04000000` / `0x10000000`), clears `tc qdisc`, removes Entware/Keenetic/Merlin hooks, restores default `dnsmasq` settings on OpenWrt, and saves a configuration backup (under `/etc/tachyon-backup-<timestamp>` on OpenWrt or `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>` on Entware):
+The uninstaller stops active services, cleans up `nftables` (`inet TachyonTable`) or `iptables`/`ipset`, removes Policy Routing table `100` rules (`0x20000000` / legacy `0x04000000` / `0x10000000`), clears `tc qdisc`, removes Entware/Keenetic/Merlin hooks, restores default `dnsmasq` settings on OpenWrt, and saves a configuration backup (under `/etc/tachyon-backup-<timestamp>` on OpenWrt or `${ENTWARE_ROOT}/etc/tachyon/tachyon.yaml.backup-<timestamp>` on Entware):
 
 ```bash
 wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh && sh /tmp/tachyon-uninstall.sh

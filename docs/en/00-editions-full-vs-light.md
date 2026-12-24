@@ -1,6 +1,6 @@
 # Tachyon Editions: Full vs Light
 
-Starting with branch `2.0`, both the `tachyon` orchestrator and the `tachyon-core` routing engine are built in two interchangeable editions: **Full** and **Light**. Both read and write the exact same configuration store (`/etc/tachyon/tachyon.json` or `/opt/etc/tachyon/tachyon.json` on Entware), manage `nftables` / `iptables` identically, and support lossless switching in either direction.
+Starting with branch `2.0`, both the `tachyon` orchestrator and the `tachyon-core` routing engine are built in two interchangeable editions: **Full** and **Light**. Both read and write the exact same configuration store (`/etc/tachyon/tachyon.yaml`, `schema: tachyon/v1`; `/opt/etc/tachyon/tachyon.yaml` on Entware, with automatic migration from legacy `tachyon.json`), manage `nftables` / `iptables` identically, and support lossless switching in either direction.
 
 ![Tachyon Full vs Tachyon Light Architecture](../assets/images/editions-architecture-en.svg)
 
@@ -13,7 +13,7 @@ The entire **routing and forwarding core** in Light has 100% parity with Full:
 - Routing sections (`Direct`, `Proxy`, `Desync`, `Block`, `Hosts`, chains, and boolean `expression` conditions).
 - All outbound protocols (`VLESS`, `VMess`, `Trojan`, `Shadowsocks 2022`, `Hysteria2`, `TUIC`, `AnyTLS`, `MASQUE`, `AmneziaWG 2.0–3.1`, `WireGuard`, `WARP`, `FPTN`, `TewFai`, `CSQTT/WDTT`, `Tailscale`, `Tor`).
 - Subscriptions fetched via `tachyon-core`, node deduplication, `crypto_gen` key generators, and all **12 balancer algorithms**.
-- Tachyon DNS (`DoH`, `DoT`, `DoQ`, `tdns://` with cert pinning), FakeIP (`198.18.0.0/15`, `fc00::/18`), NCSI exclusions, and DNS speed testing.
+- Tachyon DNS (`DoH`, `DoT`, `DoQ`, `tdns://` with cert pinning), FakeIP (`198.18.0.0/15`, `2001:2::/48`), NCSI exclusions, and DNS speed testing.
 - Native **Outbound Desync** inside `tachyon-core` (TCP/TLS/UDP, presets, and `auto_tune`).
 - Watchdog, 180-second **Last-Known-Good (LKG)** rollback protection, named config snapshots, and **Eco Mode** (`nice 15` + Short-Circuit).
 
@@ -35,7 +35,7 @@ Filter the matrix below by shared baseline capabilities or modules exclusive to 
 <div class="ty-seg" data-ty-filter-target="ty-editions-matrix">
   <button type="button" data-filter="all" aria-pressed="true">All features</button>
   <button type="button" data-filter="both" aria-pressed="false">Baseline (Light + Full)</button>
-  <button type="button" data-filter="full" aria-pressed="false">Full only (11 flags)</button>
+  <button type="button" data-filter="full" aria-pressed="false">Full only (14 flags)</button>
 </div>
 
 <table id="ty-editions-matrix">
@@ -88,7 +88,7 @@ Filter the matrix below by shared baseline capabilities or modules exclusive to 
       <td><code>server-inbounds</code> — Inbound Servers</td>
       <td><span class="ty-badge" data-kind="full">Full</span></td>
       <td><span class="ty-badge" data-kind="light">No</span></td>
-      <td>Server tabs and endpoints disabled; existing server configs stay intact in <code>tachyon.json</code></td>
+      <td>Server tabs and endpoints disabled; existing server configs stay intact in <code>tachyon.yaml</code></td>
     </tr>
     <tr data-edition="full">
       <td><code>tg-bot</code> — Telegram Bot &amp; Fleet (64)</td>
@@ -150,8 +150,29 @@ Filter the matrix below by shared baseline capabilities or modules exclusive to 
       <td><span class="ty-badge" data-kind="light">No</span></td>
       <td>Extended traffic and anomaly views disabled to reduce RAM usage</td>
     </tr>
+    <tr data-edition="full">
+      <td><code>warp-auto</code> — Automated Cloudflare WARP</td>
+      <td><span class="ty-badge" data-kind="full">Full</span></td>
+      <td><span class="ty-badge" data-kind="light">No</span></td>
+      <td>Endpoint scanning and slot automation disabled; manual <code>warp</code> and <code>awg</code> remain available</td>
+    </tr>
+    <tr data-edition="full">
+      <td><code>stream</code> — <code>tachyon-stream</code> Media Streamer</td>
+      <td><span class="ty-badge" data-kind="full">Full</span></td>
+      <td><span class="ty-badge" data-kind="light">No</span></td>
+      <td>Built-in BitTorrent/DLNA streamer excluded to save RAM and Flash</td>
+    </tr>
+    <tr data-edition="full">
+      <td><code>tv-skip</code> — Tachyon TV Helper</td>
+      <td><span class="ty-badge" data-kind="full">Full</span></td>
+      <td><span class="ty-badge" data-kind="light">No</span></td>
+      <td>Smart TV SponsorBlock skip helper excluded from Light builds</td>
+    </tr>
   </tbody>
 </table>
+
+> [!NOTE]
+> **Selective eBPF (`proxy_mode = "ebpf"`)**, native **Amnezia Premium**, and **Telegram / DPoP device enrollment (`device_enroll`)** build on the base client stack and are available wherever kernel and platform requirements are met.
 
 ## Recommended Profiles by Router RAM
 
@@ -171,7 +192,7 @@ Use this matrix when selecting an edition and memory limits for your hardware (e
 1. **`tachyon-core` builds**:
    - `full` compiles with `clash-api`, `router-inbounds`, `server-inbounds`, and `core-tls/server`.
    - `light` compiles with `clash-api` and `router-inbounds`, omitting inbound server listeners (`server-inbounds`) and server TLS code (`core-tls/server`).
-   - If inbound servers are enabled in `tachyon.json` while `tachyon-core` is running the `light` binary, Doctor reports `core_edition_mismatch` and recommends aligning the core edition.
+   - If inbound servers are enabled in `tachyon.yaml` while `tachyon-core` is running the `light` binary, Doctor reports `core_edition_mismatch` and recommends aligning the core edition.
 2. **Web UI (`luci-app-tachyon-light`)**:
    - `fe-app-tachyon/build-views.js` omits `server.ts` and `parental.ts` and strips `@tachyon-full-only` blocks when `TACHYON_EDITION=light`, preventing 404 requests in LuCI.
    - Calling any Full-only API method in Light returns a structured JSON error: `"Feature requires tachyon full edition"` along with `"edition": "light"`.
@@ -196,7 +217,7 @@ If a `tachyon-core` Light archive is unavailable for a specific release tag, `in
 
 ## Switching Editions on a Live Router
 
-Switching between **Full** and **Light** is reversible and non-destructive. Inbound servers, Telegram settings, family profiles, schedules, and guest mode configs stay intact in `tachyon.json` and become active again when you switch back to Full.
+Switching between **Full** and **Light** is reversible and non-destructive. Inbound servers, Telegram settings, family profiles, schedules, and guest mode configs stay intact in `tachyon.yaml` and become active again when you switch back to Full.
 
 ### Via CLI (`tachyon edition`)
 
@@ -243,7 +264,7 @@ tachyon edition switch full --with-core
 
 ### Via Web UI and REST API
 
-1. Before switching, `edition_preflight` inspects `tachyon.json` and returns:
+1. Before switching, `edition_preflight` inspects `tachyon.yaml` and returns:
    - `preserved_full_config` — counts of servers, profiles, schedules, hosts lists, and Telegram state that will remain preserved;
    - `warnings` — clear notices if active inbound servers or Full-only features will pause in Light or require switching `tachyon-core` back to Full.
 2. In **Settings → Updates & Components**, you can review the preflight summary and switch editions with a single click.

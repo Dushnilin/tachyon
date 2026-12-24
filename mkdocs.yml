@@ -112,6 +112,13 @@ plugins:
             Установка и миграция: Installation and Migration
             Быстрый старт: Quick Start
             Готовые сценарии: Practical Scenarios
+            Интерфейс: Interface
+            Дашборд и оболочка: Dashboard and Shell
+            Маршруты (секции, узлы, условия, балансировщики): Routing (Sections, Nodes, Conditions, Balancers)
+            Клиенты, контроль и входящие серверы: Clients, Controls, and Inbound Servers
+            Аналитика (диагностика и мониторинг): Analytics (Diagnostics and Monitoring)
+            Настройки (интерфейс, DNS, сеть и сервисы): Settings (Interface, DNS, Network, Services)
+            Настройки (обновления, ИИ, Telegram и система): Settings (Updates, AI, Telegram, System)
             Руководства: Guides
             Исходящие источники и протоколы: Outbound Sources and Protocols
             Секции, условия, .trs и балансировщики: Sections, Conditions, .trs Lists, and Balancers
@@ -135,6 +142,13 @@ nav:
       - Установка и миграция: 01-installation.md
       - Быстрый старт: 02-quickstart.md
       - Готовые сценарии: 15-examples-scenarios.md
+  - Интерфейс:
+      - Дашборд и оболочка: ui-01-dashboard.md
+      - Маршруты (секции, узлы, условия, балансировщики): ui-02-routing.md
+      - Клиенты, контроль и входящие серверы: ui-03-clients-servers.md
+      - Аналитика (диагностика и мониторинг): ui-04-analytics.md
+      - Настройки (интерфейс, DNS, сеть и сервисы): ui-05-settings-network.md
+      - Настройки (обновления, ИИ, Telegram и система): ui-06-settings-system.md
   - Руководства:
       - Исходящие источники и протоколы: 03-outbounds-protocols.md
       - Секции, условия, .trs и балансировщики: 04-routing-sections-balancers.md

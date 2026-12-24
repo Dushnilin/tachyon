@@ -46,11 +46,11 @@ When **`desync_auto_tune`** (Adaptive 2.0 Auto-Learning) is enabled, the engine 
 
 ## Built-in Strategy Fuzzer
 
-Directly from the `desync` source modal, `Analytics -> Diagnostics`, or the `/fuzzer` Telegram command, open **Strategy Fuzzer** with **5 tabs**: `Benchmark & Test`, `Pattern Builder`, `My Strategies`, `AI Doctor RAG`, and `History` (up to 30 runs).
+Directly from the `desync` source modal, `Analytics -> Diagnostics`, or the `/fuzzer` Telegram command, open **Strategy Fuzzer** with **7 tabs**: `Benchmark & Test`, `Path Inspector` (built-in `tachyon-core inspect`, stages 0–5), `Pattern Builder`, `My Strategies`, `AI Doctor RAG`, `History`, and **`L3 Scoreboard`** (`ClientHello` slice visualizer and adaptive scoreboard).
 
 - **4 search modes**: `presets`, `adaptive`, `combinatorial`, and `custom`.
-- **11 built-in test suites**: `youtube_suite`, `discord_suite`, `cs2_faceit_suite`, `gaming_udp_suite`, `twitch_suite`, `twitter_suite`, `chatgpt_suite`, `instagram_suite`, `telegram_suite`, `rutracker_suite`, and `quic_http3`, plus an option to test domains directly from a chosen routing section.
-- **Isolation & persistence**: probe flows use `routing_mark = 0x40000000` without disrupting live traffic, support one-click `Auto-Apply`, and store artifacts in `fuzzer-patterns.json`, `fuzzer_ai_strategies.json`, and `fuzzer-history.json`.
+- **12 built-in test suites**: `youtube_suite` (including `i.ytimg.com` and distinguishing `IPDROP` from TLS aborts on control SNI), `discord_suite`, `cs2_faceit_suite`, `gaming_udp_suite`, `twitch_suite`, `twitter_suite`, `chatgpt_suite`, `instagram_suite`, `telegram_suite`, `rutracker_suite`, `quic_http3`, and `custom`, plus testing domains from a chosen routing section.
+- **Isolation, `calibrate-ttl`, and Checkpoints**: probe flows use `routing_mark = 0x40000000` without disrupting live traffic; supports `Auto-Apply`, `calibrate-ttl`, **L3 Scoreboard** (`/api/diagnostics/desync/scoreboard`), and **Adaptive Checkpoints** (SHA-256 verified learning snapshots saved to USB via `/api/desync/checkpoint/status` and `/api/desync/checkpoint/save`). See [Analytics: Diagnostics & Monitoring](ui-04-analytics.md) for every tab.
 
 ---
 

@@ -161,10 +161,18 @@ tachyon quick_fix restart_core
 
 ### 6. Особенности и диагностика на Entware (Keenetic, Asuswrt-Merlin, Padavan)
 
-- **Пути файлов**: конфигурация хранится в `/opt/etc/tachyon/tachyon.json`, конфиг ядра в `/opt/etc/tachyon-core/config.json`, init-скрипт — `/opt/etc/init.d/S99tachyon`, а временное состояние (`daemon.pid`, `ipc.token`, `blackbox/`) при отсутствии `tmpfs` в `/var/run` автоматически размещается в `/tmp/tachyon-rs/`.
+- **Пути файлов**: конфигурация хранится в `/opt/etc/tachyon/tachyon.yaml` (legacy `tachyon.json` мигрируется автоматически), конфиг ядра в `/opt/etc/tachyon-core/config.json`, init-скрипт — `/opt/etc/init.d/S99tachyon`, а временное состояние (`daemon.pid`, `ipc.token`, `blackbox/`) при отсутствии `tmpfs` в `/var/run` автоматически размещается в `/tmp/tachyon-rs/`.
 - **Файловая система USB-накопителя**: Entware должен располагаться на POSIX-разделе (`ext4`/`ext3`/`ext2`) без флага `noexec`; накопители с `FAT32`/`exFAT`/`NTFS` не поддерживаются.
 - **Аппаратный NAT (PPE) на Keenetic**: в режиме `tproxy` аппаратный ускоритель маршрутизации Keenetic может пропускать пакеты мимо `iptables TPROXY`. Если трафик не попадает в правила, отключите PPE в прошивке либо переключите `proxy_mode` на `tun` (при наличии `/dev/net/tun`).
 - **Режим DNS на Entware (`entware_dns_mode`)**: по умолчанию используется `redirect` (порт `1053` перехватывается правилами `iptables`), при необходимости можно выбрать `override` (порт `53`) или `manual`.
+
+### 7. Диагностика eBPF TC, `ip-full`, `stale_deleted_binary` и Recovery Bundle
+
+- **`eBPF TC` откатился в `tproxy`**: если в настройках выбран `proxy_mode = "ebpf"`, но ядро ОС не поддерживает нужные TC-программы (`bpf_sk_assign`), при включённом `ebpf_auto_fallback_tproxy` Tachyon безопасно переключается в `tproxy`. Проверить статус можно через `/api/ebpf/status` и в системной полосе экрана `Диагностика`.
+- **Сломанная ссылка `/sbin/ip -> busybox` (`ip_symlink_busybox`)**: на OpenWrt маршрутизация политик требует `ip-full`. При обнаружении предупреждения в `tachyon doctor` выполните `opkg install ip-full` (или `apk add ip-full`) и перезапустите сервис.
+- **Устаревший бинарник в памяти (`stale_deleted_binary`)**: появляется, если бинарник `tachyon-core` заменён на диске без перезапуска процесса — выполните `tachyon quick_fix restart_core`.
+- **Конфликт аппаратного NAT и TUN на Keenetic (`keenetic_fastnat_tun_conflict`)**: в `TUN`-режиме на Keenetic рекомендуется отключить аппаратный ускоритель маршрутизации или перейти на `tproxy`.
+- **Восстановление через `Recovery Bundle`**: сохранённый в `Настройки -> Расширенные настройки` JSON-архив (`_recovery_bundle`) можно предварительно проверить через `POST /api/recovery/verify` (проверка SHA-256 и структуры) перед переносом на новый роутер.
 
 ## FAQ: Часто задаваемые вопросы
 
@@ -172,7 +180,7 @@ tachyon quick_fix restart_core
 Полностью нативный Rust-сервис `/usr/bin/tachyon` (и `/opt/bin/tachyon` на Entware) заменил прежние ucode-скрипты и сторонние ядра: единое штатное ядро `tachyon-core`, заметно меньше нагрузка на CPU и RAM, нативный формат правил `.trs`, 12 встроенных режимов балансировки, нативная пакетная десинхронизация, встроенные REST API v1 и MCP-сервер.
 
 **Нужно ли вручную переносить конфиги при обновлении с 1.x?**
-На OpenWrt установщик `install.sh` и первый запуск `tachyon` автоматически импортируют `/etc/config/tachyon` в `/etc/tachyon/tachyon.json` с сохранением резервной копии (при необходимости запустите `tachyon import-legacy`). На Entware UCI отсутствует — конфигурация сразу создаётся в `/opt/etc/tachyon/tachyon.json`.
+На OpenWrt установщик `install.sh` и первый запуск `tachyon` автоматически импортируют `/etc/config/tachyon` (и legacy `tachyon.json`) в `/etc/tachyon/tachyon.yaml` с сохранением резервной копии (при необходимости запустите `tachyon import-legacy` или `tachyon config migrate`). На Entware UCI отсутствует — конфигурация сразу создаётся в `/opt/etc/tachyon/tachyon.yaml`.
 
 **Могут ли сторонние ссылки `.srs` работать в 2.0?**
 Да, пользовательские URL и файлы `.srs` поддерживаются как режим совместимости, но все встроенные пресеты и списки Tachyon работают в нативном формате `.trs`.

@@ -1,6 +1,6 @@
 # Practical Scenarios
 
-This guide covers five common Tachyon 2.0 deployments: a memory-constrained OpenWrt router running **Light**, a full-featured home gateway running **Full**, an **Entware** router, a hybrid **Outbound Desync + Proxy failover** setup, and per-device LAN routing policies.
+This guide collects practical Tachyon 2.0 (`tachyon.yaml`) setups: memory-constrained **Light** routers, **Full** home gateways, **Entware**, `Outbound Desync`, `mwan3`, `Selective eBPF + CAKE QoS`, and `Amnezia Premium + Tachyon Stream`.
 
 ---
 
@@ -159,6 +159,29 @@ When a backup or mobile uplink restricts connectivity and domain split-lists are
    - Either keep **`Manual only`** or bind it to an interface (`wwan0`) via **`By WAN interface`**.
 3. Inside sections that should be turned off during whitelist mode (such as `Desync`), set Scenario Override to **`Disable in this scenario`** (keep `Direct` sections as `As usual`).
 4. Toggle between **`Auto` / `Primary` / `Whitelist Mode`** with one click on the **Dashboard**, via `/profile` in Telegram *(Full)*, or with `tachyon profile set whitelist`.
+
+## Scenario 8: Selective eBPF + Per-device CAKE QoS (OpenWrt)
+
+On OpenWrt kernels with eBPF TC (`bpf_sk_assign`) and SQM/CAKE installed, you can reduce `nftables` overhead while keeping interactive traffic responsive under load:
+
+1. Open **`Settings -> Network & TUN`**:
+   - Set `proxy_mode = "ebpf"` and keep **`ebpf_auto_fallback_tproxy`** enabled (falls back to `tproxy` automatically if the kernel lacks TC support).
+   - Enable **`ebpf_stats_enabled`** for live counters under `/api/ebpf/stats` and **`ebpf_dscp_enabled`** for direct DSCP marking.
+   - Enable **`smart_queue`** and **`qos_cake_diffserv`** (`diffserv4` instead of `besteffort`), and set **`qos_inbound_limit_kbps`** to your real link rate.
+2. Open **`Analytics -> Live Monitoring`**, click **`Trace / QoS`** on your gaming PC or console, and apply **`Gaming`** (or timed **`Boost 30m`**).
+3. Verify eBPF status:
+
+```sh
+curl -fsS -H "Authorization: Bearer YOUR_AGENT_TOKEN" http://192.168.1.1:1680/api/ebpf/status
+```
+
+---
+
+## Scenario 9: Amnezia Premium, Telegram Enrollment, and Tachyon Stream (Full)
+
+1. **Amnezia Premium**: open **`Routing -> Nodes & Sources`**, click **`+ Add Source`**, choose `amnezia_premium`, paste your `vpn://...` key, click **`Inspect key`**, select protocol (`auto`, `awg`, `vless`, `all`), and click **`Sync`** (locations sync automatically with built-in gateway and S3 failover).
+2. **Telegram Device Enrollment**: click **`Connect via Telegram`** in the same toolbar for online enrollment (`tachyon://invite/...` + `deep_link_tg`) or offline `.tachyon-req` / `.tachyon-bundle` exchange.
+3. **Tachyon Stream (media streamer)**: open **`Settings -> Services & Ports`** -> **`Tachyon Stream`**, configure port (`8090`), `RAM Cache` (`32` MiB on 256+ MiB RAM; point larger caches to USB storage as NAND writes are blocked), optionally toggle `DLNA/UPnP`, and click **`Start`**.
 
 ---
 

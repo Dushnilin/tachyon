@@ -9,8 +9,8 @@
 | Протокол (`type`) | Исходящий (Full & Light) | Входящий сервер (только Full) | TCP | UDP | Особенности в `tachyon-core` |
 |---|---|---|---|---|---|
 | `vless` | Да | Да | Да | Да (`xudp` / `packetaddr`) | `xtls-rprx-vision`, REALITY, uTLS, постквантовый `mlkem768x25519plus`, транспорты `ws`, `grpc`, `http`, `httpupgrade`, `xhttp` |
-| `vmess` | Да | Да | Да | Да (`chunk` / `xudp`) | AEAD-шифры, защита от повторов (`±120s`), все V2Ray-транспорты, `h2mux` |
-| `trojan` | Да | Да | Да | Да | SHA-224, `fallback`, `fallback_for_alpn`, REALITY, все V2Ray-транспорты |
+| `vmess` | Да | Да | Да | Да (`chunk` / `xudp`) | AEAD-шифры, защита от повторов (`±120s`), все потоковые транспорты, `h2mux` |
+| `trojan` | Да | Да | Да | Да | SHA-224, `fallback`, `fallback_for_alpn`, REALITY, все потоковые транспорты |
 | `shadowsocks` | Да | Да | Да | Да (native / UoT) | `2022-blake3-aes-128-gcm`, `2022-blake3-aes-256-gcm`, `2022-blake3-chacha20-poly1305`, AEAD, multi-user и relay |
 | `hysteria2` | Да | Да | Да | Да (QUIC datagram) | Управление полосой, обфускация Salamander и Gecko |
 | `tuic` (v5) | Да | Да | Да | Да (`native` / `quic` / `uot`) | EKM-аутентификация, 0-RTT, datagram и uni-stream |
@@ -26,9 +26,10 @@
 | `trusttunnel` | Да | Да | Да | Да (+ ICMP) | HTTP/2 и HTTP/3 CONNECT, UDP-мультиплексор `_udp2` |
 | `openconnect` | Да | Да | Да | Да (`ip` / `dtls` / `esp`) | CSTP / SSL-VPN / DTLS / ESP, 6 диалектов (`anyconnect`, `gp`, `nc`, `pulse`, `f5`, `fortinet`) |
 | `wireguard` / `awg` | Да | Да | Да | Да | `endpoints[].type = "wireguard"`, AmneziaWG `2.0–3.1` (`.conf`, `vpn://`, `i1`–`i5`/`j1`–`j3`), ротация портов |
+| `amnezia_premium` | Да | — | Да | Да | Нативный клиент Amnezia Premium (встроенный шлюз + RSA + S3 failover, выбор `awg`/`vless`) |
 | `tailscale` | Да | — (mesh) | Да | Да | Userspace mesh, DERP, STUN/DISCO, Exit Node, MagicDNS `100.100.100.100` |
-| `mtproto` | Да | Да | Да | Нет | Секреты 16 байт, режимы `abridged`, `intermediate`, `padded_intermediate`, `full`, `telegram-ws` |
-| `openvpn-client` | Да | — | Да | Да | `endpoints[].type = "openvpn-client"` (`static_key`) |
+| `mtproto` | Да | Да | Да | Нет | Секреты 16 байт, режимы `abridged`, `intermediate`, `padded_intermediate`, `full`, встроенный мост **Telegram WS Proxy** (`mtproto_telegram_ws`) |
+| `openvpn-client` | Да | — | Да | Да | `endpoints[].type = "openvpn-client"` (`static_key`, `.ovpn`, сохранение `data_ciphers`) |
 | `desync` | Да | — | Да | Да | Встроенная десинхронизация первого полёта TCP/TLS и UDP/QUIC с `auto_tune` |
 | `socks` / `http` / `mixed` | Да | Да | Да | Да (SOCKS5) | Локальные и перехватывающие прокси, `tproxy`, `redirect`, `tun` (`smoltcp`) |
 
@@ -36,7 +37,7 @@
 
 ## Транспорты, TLS и мультиплексирование
 
-### Транспорты V2Ray-семейства (`vless`, `vmess`, `trojan`)
+### Потоковые транспорты (`vless`, `vmess`, `trojan`)
 
 | Транспорт | Протокол | Примечания |
 |---|---|---|
@@ -74,5 +75,5 @@
 
 - **Прямые URI**: `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://` (`hy2://`), `tuic://`, `anytls://`, `naive+https://`, `snell://`, `wg://`, `awg://`, `fptn://`, `tewfai://`, `socks://`, `http://`.
 - **Внешние схемы приложений**: `vpn://` (`amnezia_config` с автоконвертацией), `happ://`, `v2raytun://`, `incy://`.
-- **Сырые конфигурации**: нативные `.conf` WireGuard / AmneziaWG 2.0–3.1, профили `usque` / `WarpScout` (пакетный импорт MASQUE), Clash YAML, Sing-box JSON, Base64-списки подписок.
+- **Сырые конфигурации**: нативные `.conf` WireGuard / AmneziaWG 2.0–3.1, профили `usque` / `WarpScout` (пакетный импорт MASQUE), YAML-профили подписок, внешние JSON-профили маршрутизации, Base64-списки подписок.
 - **DNS URI**: `https://...` (DoH), `tls://...` (DoT), `quic://...` (DoQ), `h3://...` (DoH3), `tdns://...` (с привязкой SHA-256 сертификата).

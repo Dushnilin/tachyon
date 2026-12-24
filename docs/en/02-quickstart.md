@@ -28,20 +28,21 @@ The Dashboard consolidates engine telemetry, network health, leak guards, and ac
 - **`Eco Mode` (Lite)**: runs the core process at `nice 15`, enables `ct mark Short-Circuit + connlimit`, and hibernates background probes under load.
 - **`Stop` / `Restart`**: immediate lifecycle control for `tachyon` and `tachyon-core`.
 - **`+ Connection`**: launches the guided Quick Connection Wizard for outbound sources or inbound servers.
-- **Appearance and Layout Controls**: switch navigation (`Top bar` / `Sidebar`), collapse sidebar and top bar, toggle layout width (`compact` 1360px / `full` 100%), toggle background animation, switch language (`RU` / `EN`), choose from **18 built-in themes** (14 dark and 4 light) or the custom theme editor (12 color tokens, JSON import/export), configure automatic theme switching (`manual` / `system` / `schedule`), and pick typography presets (5 sans fonts, 4 mono fonts, 3 sizes: `13px`, `14px`, `15px`).
+- **Appearance and Layout Controls**: switch navigation (`Top bar` / `Sidebar`), collapse sidebar and top bar, toggle layout width (`compact` 1360px / `full` 100%), toggle background animation, switch language (`RU` / `EN`), choose from **18 built-in themes** (13 dark and 5 light) or the custom theme editor (12 color tokens, JSON import/export), configure automatic theme switching (`manual` / `system` / `schedule`), and pick typography presets (5 sans fonts, 4 mono fonts, 3 sizes: `13px`, `14px`, `15px`).
 - **Component Update Notifications**: when an update is available on the selected release channel, a top notification banner displays the pending versions with an **`Open Updates`** shortcut, alongside count badges in the sidebar and top bar.
 
 ### Dashboard Customization and Main Widgets
 
-The Dashboard provides 5 layout presets (`standard`, `command_center`, `noc_analytics`, `bento_cards`, `minimal_zen`) plus a `custom` layout to reorder, hide, or resize (`half` / `full`) **7 widgets**:
+The Dashboard provides 5 layout presets (`standard`, `command_center`, `noc_analytics`, `bento_cards`, `minimal_zen`) plus a `custom` layout to reorder, hide, or resize (`half` / `full`) **8 built-in widgets** (plus optional `Tailscale`):
 
 1. **KPI Cards (`kpi`)**: active LAN clients and connection count, enabled route count, cumulative session traffic (`download` / `upload`), and average outbound latency.
 2. **Traffic Graph (`traffic_chart`)**: real-time throughput chart and active connection counter.
-3. **System Status (`system_status`)**: active interception mode (`TProxy + Fake-IP` or `TUN`), Eco Mode state, CPU load and temperature, IPv4/IPv6 state (`Leak Guard` indicator), and exit country.
+3. **System Status (`system_status`)**: active interception mode (`TProxy + Fake-IP`, `TUN`, **`eBPF TC`**, or `SOCKS`), Eco Mode state, CPU load and temperature, IPv4/IPv6 state (`Leak Guard` indicator), and exit country.
 4. **Router Services (`router_services`)**: running status, RAM footprint, and uptime for `Tachyon`, `Tachyon Core`, and `Dnsmasq`.
 5. **Inbound Servers (`inbounds`)**: live summary of VPN/proxy servers hosted on the router with subscription URL and QR shortcuts.
-6. **Active Clients (`active_clients`)**: active LAN devices with per-device connection counts and throughput.
-7. **Routing Sections (`routing_sections`)**: interactive rule cards filterable by type (`proxy`, `dpi`, `dns`, `direct`, `block`), displaying current exit nodes, measured latencies, and quick node switching for balancers. `Studio Deck` switches section/node lists between `cards` and `pipeline` layouts.
+6. **Ad Blocking (`adblock`)**: blocked DNS query count, top blocked domains and clients with `1h`/`24h`/`7d`/`all` range selector and link to monitoring.
+7. **Active Clients (`active_clients`)**: active LAN devices with per-device connection counts and throughput.
+8. **Routing Sections (`routing_sections`)**: interactive rule cards filterable by type (`proxy`, `dpi`, `dns`, `direct`, `block`), displaying current exit nodes, measured latencies, live probes, and quick node switching for balancers. For every control and layout mode, see [Dashboard and Interface Shell](ui-01-dashboard.md).
 
 ## Using the Quick Connection Wizard
 

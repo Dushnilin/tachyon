@@ -33,7 +33,9 @@ Additional per-section controls include `priority_level` (tiered priority orderi
 
 Global network settings also provide:
 - **Selective TProxy (`selective_tproxy`)**: intercepts only FakeIP ranges, Tailscale CGNAT, and explicit subnets into TProxy, keeping direct WAN flows on kernel forwarding with Hardware/Software Flow Offloading (`10-tachyon-offload.nft`).
+- **Selective eBPF (`proxy_mode = "ebpf"`)**: alternative **eBPF TC (`bpf_sk_assign`)** interception with explicit interfaces (`ebpf_interfaces`), automatic fallback to `tproxy` if kernel support is missing (`ebpf_auto_fallback_tproxy`), DSCP marking (`ebpf_dscp_enabled`, `ebpf_default_dscp`, `ebpf_dscp_rules`), `ebpf-in` bridges, `non-cidr` IP range support from `.trs`, and live counters (`/api/ebpf/status`, `/api/ebpf/stats`).
 - **QUIC Control (`disable_quic`)**: `off`, `tunneled` (proxied traffic only), or `all` (rejects any UDP/443).
+- **Temporary Overrides (`temp_overrides`)**: temporarily switch a section to another node or direct egress from the Dashboard or `/api/routing/temp-overrides` without editing permanent rules.
 
 ### Section Failure Policy (`fail_policy`) and Kill-Switch
 
@@ -53,7 +55,7 @@ Under `Routing -> Traffic Conditions`, you define reusable traffic matchers shar
 
 ### Atomic and Composite Conditions
 
-- **Atomic condition (`atomic`)**: supports domain prefixes (`full:`, `domain:`, `keyword:`, `regex:` / `domain_regex:`, `//` comments), remote/local domain and subnet lists (`remote_domain_lists`, `remote_subnet_lists`, `domain_ip_lists`, `rule_set`, `rule_set_with_subnets`, `community_subnets`), exclusions (`exclude_domains`, `exclude_subnets`, `excluded_ips`, `exclude_ports`, `excluded_protocol`), `source_macs`, `source_inbounds` (traffic arriving on inbound servers), `fully_routed_ips`, `source_ports`, `dscp`, `time_window` (e.g. `Mon-Fri 22:00-07:00`), `geoip_mode` (`include`, `exclude`, `exclude_direct`, `include_all`), `geosite_codes`, `asn_list`, and source LAN devices or family profiles.
+- **Atomic condition (`atomic`)**: supports domain prefixes (`full:`, `domain:`, `keyword:`, `regex:` / `domain_regex:`, `//` comments), remote/local domain and subnet lists (`remote_domain_lists`, `remote_subnet_lists`, `domain_ip_lists`, `rule_set`, `rule_set_with_subnets`, `community_subnets`), exclusions (`exclude_domains`, `exclude_subnets`, `excluded_ips`, `exclude_ports`, `excluded_protocol`), `source_macs`, **`source_policies` (Keenetic access policies)**, `source_inbounds` (traffic arriving on inbound servers), `fully_routed_ips`, `source_ports`, `dscp`, `time_window` (e.g. `Mon-Fri 22:00-07:00`), `geoip_mode` (`include`, `exclude`, `exclude_direct`, `include_all`), `geosite_codes`, `asn_list`, and source LAN devices or family profiles. The blocklist catalog also includes **`ads_hagezi_ultimate`** (Hagezi Multi ULTIMATE, recommended with ≥ 256 MiB RAM).
 - **Composite Conditions & Boolean Expressions**: supports `all` (`AND`), `any` (`OR`), `not`, and `composite` modes with `invert` and free-form **`expression`** evaluation (e.g., `(a AND b) AND NOT c` with cycle detection).
 - **Smart Community List Picker**: searchable checkbox picker (`searchableCheckboxMultiSelect`) highlighting superset overlaps (such as `russia_inside`, `ai_all`, `games_all`, `ru_domains`) and recommended route tags.
 
@@ -99,8 +101,10 @@ In the Web UI, balancers provide **2 base types**: **`urltest`** (11 dynamic pee
 
 ### Key Balancer Settings
 
-- **`testing_url` / `testing_urls` (or `health_url` / `health_urls`)**: single or multi-URL probe targets (such as `https://cp.cloudflare.com/generate_204` or `https://www.gstatic.com/generate_204`) combined with **`multi_url_strategy`** (`worst_case`, `best_case`, `best_case_target`, `average`).
-- **`check_interval`, `check_interval_jitter`, and `tolerance`**: probe cadence, randomized jitter (`15%`, `25%`, `40%`), fast active-only probe (`urltest_active_check_interval`), and hysteresis window (ms).
+- **`testing_url` / `testing_urls` (or `health_url` / `health_urls`)**: single or multi-URL probe targets (such as `https://cp.cloudflare.com/generate_204` or `https://www.gstatic.com/generate_204`), per-URL expected status codes (`expected_status_by_url`, e.g. `https://sentry.io=200,302`), and **`multi_url_strategy`** (`worst_case`, `best_case`, `best_case_target`, `average`).
+- **`check_interval`, `check_interval_jitter`, and `tolerance`**: probe cadence, randomized jitter (`15%`, `25%`, `40%`), **active-node-only live probing** (`urltest_active_check_interval` / `active_check_interval` in the Dashboard modal without polling the entire pool), and hysteresis window (ms).
+- **Nested `urltest` inside `priority` and `tiers`**: `priority` tiers can nest `urltest` groups; `urltest` also supports `tiers` and protocol filters (`include_protocols` / `exclude_protocols`).
+- See [Routing: Sections, Nodes, Conditions & Balancers](ui-02-routing.md) for every field in these screens.
 - **`balancer_pool`**: caps the active pool to the top N healthy nodes (`sticky`, `round_robin`, `least_load`, `weighted`, `hedged`, `throughput`, `quota`).
 - **`idle_timeout` and `interrupt_exist_connections`**: reduces background probe frequency when idle and controls whether switching terminates active streams.
 - **Priority Timings**: `pick_fastest`, `switch_to_faster_same_priority`, `active_check_interval`, `check_timeout`, `recovery_check_interval`, `fastest_check_interval`, plus **`fallback_section`** when all tiers fail.

@@ -156,10 +156,18 @@ tachyon quick_fix restart_core
 
 ### 6. Entware Diagnostics (Keenetic, Asuswrt-Merlin, Padavan)
 
-- **Directory Layout**: configuration lives at `/opt/etc/tachyon/tachyon.json`, core config at `/opt/etc/tachyon-core/config.json`, init script at `/opt/etc/init.d/S99tachyon`, and runtime state (`daemon.pid`, `ipc.token`, `blackbox/`) automatically uses `/tmp/tachyon-rs/` if `/var/run` is not `tmpfs`.
+- **Directory Layout**: configuration lives at `/opt/etc/tachyon/tachyon.yaml` (legacy `tachyon.json` is auto-migrated), core config at `/opt/etc/tachyon-core/config.json`, init script at `/opt/etc/init.d/S99tachyon`, and runtime state (`daemon.pid`, `ipc.token`, `blackbox/`) automatically uses `/tmp/tachyon-rs/` if `/var/run` is not `tmpfs`.
 - **USB Filesystem**: Entware must run on a POSIX filesystem (`ext4`/`ext3`/`ext2`) without `noexec`; `FAT32`/`exFAT`/`NTFS` drives are unsupported.
 - **Keenetic Hardware NAT (PPE)**: when running in `tproxy` mode, Keenetic hardware PPE acceleration can intercept flows before `iptables TPROXY`. Disable PPE in firmware settings or switch `proxy_mode` to `tun` (requires `/dev/net/tun`).
 - **Entware DNS Modes (`entware_dns_mode`)**: defaults to `redirect` (port `1053` via `iptables`), with `override` (port `53`) and `manual` options available.
+
+### 7. eBPF TC Diagnostics, `ip-full`, `stale_deleted_binary`, and Recovery Bundle
+
+- **`eBPF TC` fell back to `tproxy`**: when `proxy_mode = "ebpf"` is selected on a kernel missing required TC support (`bpf_sk_assign`), `ebpf_auto_fallback_tproxy` falls back to `tproxy` cleanly. Inspect status via `/api/ebpf/status` or the Diagnostics system bar.
+- **Broken `/sbin/ip -> busybox` symlink (`ip_symlink_busybox`)**: policy routing on OpenWrt requires `ip-full`. Install it (`opkg install ip-full` or `apk add ip-full`) and restart the service.
+- **Stale running binary (`stale_deleted_binary`)**: reported when the `tachyon-core` binary on disk was replaced without restarting the process — run `tachyon quick_fix restart_core`.
+- **Keenetic hardware NAT vs TUN (`keenetic_fastnat_tun_conflict`)**: when using `TUN` on Keenetic, disable hardware NAT acceleration or switch back to `tproxy`.
+- **Restoring via `Recovery Bundle`**: export bundles from `Settings -> Advanced Settings` (`_recovery_bundle`) can be validated for SHA-256 and structure via `POST /api/recovery/verify` prior to importing onto another router.
 
 ## FAQ
 
@@ -167,7 +175,7 @@ tachyon quick_fix restart_core
 Version 2.0 replaces legacy `ucode` scripts and third-party cores with a unified native Rust service (`/usr/bin/tachyon` on OpenWrt, `/opt/bin/tachyon` on Entware) paired with `tachyon-core`, bringing lower CPU/RAM overhead, `.trs` rule sets, 12 balancer modes, native packet desynchronization, Agent REST API v1, and an embedded MCP server.
 
 **Do I need to rebuild my 1.x configuration manually?**
-On OpenWrt, installing 2.0 automatically imports `/etc/config/tachyon` into `/etc/tachyon/tachyon.json` while keeping a backup (you can re-run `tachyon import-legacy` anytime). On Entware, UCI does not exist and configuration is initialized directly at `/opt/etc/tachyon/tachyon.json`.
+On OpenWrt, installing 2.0 automatically imports `/etc/config/tachyon` (and legacy `tachyon.json`) into `/etc/tachyon/tachyon.yaml` while keeping a backup (you can re-run `tachyon import-legacy` or `tachyon config migrate` anytime). On Entware, UCI does not exist and configuration is initialized directly at `/opt/etc/tachyon/tachyon.yaml`.
 
 **Do existing `.srs` rule-set URLs still work in 2.0?**
 Yes. User-supplied third-party `.srs` URLs continue to work as compatibility fallbacks, while all built-in presets and lists default to native `.trs`.

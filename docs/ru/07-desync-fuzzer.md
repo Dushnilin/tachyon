@@ -46,11 +46,11 @@
 
 ## Встроенный фаззер стратегий
 
-Непосредственно из модального окна `desync`-источника, из `Аналитика -> Диагностика` или через Telegram-команду `/fuzzer` открывается окно **Strategy Fuzzer** с **5 вкладками**: `Benchmark & Test`, `Pattern Builder`, `My Strategies`, `AI Doctor RAG` и `History` (до 30 последних запусков).
+Непосредственно из модального окна `desync`-источника, из `Аналитика -> Диагностика` или через Telegram-команду `/fuzzer` открывается окно **Strategy Fuzzer** с **7 вкладками**: `Benchmark & Test`, `Path Inspector` (встроенный `tachyon-core inspect`, стадии 0–5), `Pattern Builder`, `My Strategies`, `AI Doctor RAG`, `History` и **`L3 Scoreboard`** (визуализатор нарезки `ClientHello` и адаптивный скорборд).
 
 - **4 режима поиска**: `presets`, `adaptive`, `combinatorial` и `custom`.
-- **11 встроенных наборов тестов**: `youtube_suite`, `discord_suite`, `cs2_faceit_suite`, `gaming_udp_suite`, `twitch_suite`, `twitter_suite`, `chatgpt_suite`, `instagram_suite`, `telegram_suite`, `rutracker_suite`, `quic_http3`, а также режим проверки доменов из выбранной секции маршрутизации.
-- **Изоляция и применение**: тестовые потоки маркируются `routing_mark = 0x40000000` (не затрагивают рабочий трафик), поддерживается `Auto-Apply` в 1 клик, а паттерны, AI-стратегии и история сохраняются в `fuzzer-patterns.json`, `fuzzer_ai_strategies.json` и `fuzzer-history.json`.
+- **12 встроенных наборов тестов**: `youtube_suite` (включая `i.ytimg.com` и разграничение `IPDROP` и обрыва TLS на контрольном SNI), `discord_suite`, `cs2_faceit_suite`, `gaming_udp_suite`, `twitch_suite`, `twitter_suite`, `chatgpt_suite`, `instagram_suite`, `telegram_suite`, `rutracker_suite`, `quic_http3`, `custom`, а также проверка доменов из выбранной секции маршрутизации.
+- **Изоляция, `calibrate-ttl` и сохранение состояния**: тестовые потоки маркируются `routing_mark = 0x40000000` (не затрагивают рабочий трафик); поддерживаются `Auto-Apply`, калибровка TTL (`calibrate-ttl`), **L3 Scoreboard** (`/api/diagnostics/desync/scoreboard`) и **Adaptive Checkpoints** (периодические снимки накопленного обучения с проверкой SHA-256 на USB-носитель: `/api/desync/checkpoint/status`, `/api/desync/checkpoint/save`). Подробнее об элементах экрана см. [Аналитика: Диагностика и Мониторинг](ui-04-analytics.md).
 
 ---
 

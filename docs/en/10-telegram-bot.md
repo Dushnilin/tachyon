@@ -26,6 +26,16 @@ Granular real-time alerts can be toggled independently in settings or via `/noti
 - DNS leaks (`notify_dns_leak`), route alerts (`notify_route_alert` — fires after 5 consecutive failures with a `6h` cooldown), `Smart Detect` events (`notify_smart_detect`), parental alerts (`notify_parental`), certificate alerts (`notify_cert`), and `honeypot` triggers (`notify_honeypot`).
 - **Quiet Hours** (`/quiet`, `quiet_hours_enabled`, `quiet_hours_start` / `quiet_hours_end`): routine alerts are skipped (dropped from the outbox) during the configured schedule window. Critical events (`crash`, `dns_leak`, `honeypot`, `wan` outage, and fleet `Outage` alerts) are always delivered immediately.
 
+## Telegram Device Enrollment, DPoP, and Offline Bundles
+
+In addition to hosting your own admin bot, Tachyon supports secure router enrollment (`src/device_enroll.rs`, **`Connect via Telegram`** button in `Routing -> Nodes & Sources`):
+
+- **Online Enrollment (RFC 9449 DPoP + deep-link)**: enter a `tachyon://invite/...` link (or panel URL and device name) to obtain a `user_code` and `deep_link_tg` confirmation link; the router polls confirmation and syncs subscriptions automatically (`/api/device-enroll/start|poll|sync`).
+- **Offline File Exchange (`TACHYON-BUNDLE-V1`)**: without direct access to the provider panel, generate a `.tachyon-req` file (plus QR code) and import the returned `.tachyon-bundle` after verifying its `TP-XXXX-...` fingerprint and public key (`/api/device-enroll/offline-request`, `/api/device-enroll/import-bundle`).
+- **Transfer Tickets**: export and import transfer tickets via `GET/POST /api/ticket/export` and `POST /api/ticket/import`.
+
+See [Settings: Telegram Bot](ui-06-settings-system.md#settings---telegram-bot-telegram-full) for every form field.
+
 ## Router Fleet Management (`managed_routers`)
 
 Add up to **64 peer routers** running Tachyon to **`managed_routers`** using their address, port, and API token:
@@ -48,6 +58,11 @@ Add up to **64 peer routers** running Tachyon to **`managed_routers`** using the
 | `/sections` (`/sec`, `/rules`) | List routing sections, toggle states, and switch active nodes |
 | `/profile` (`/profiles`) | Switch active routing profile (`Auto`, `Primary`, or custom scenarios) *(from `Tachyon 2.0.3` / `v2.0.3-beta.8+`, core `>= 0.7.5`, Full)* |
 | `/sources` (`/subs`, `/outbounds`) | Inspect outbound sources and trigger subscription updates |
+| `/proxies` | List active proxy nodes and switch manually |
+| `/clients` | Manage inbound server clients |
+| `/smart` (`/smart_detect`) | Review and add `Smart Detect` domains |
+| `/report`, `/qos`, `/connections` (`/conns`), `/eco` | Summary report, QoS status, active connections, and Eco Mode toggle |
+| `/speed` (`/speedtest`) | Run router-side speedtest |
 | `/ping` | Run latency probes across active outbound nodes |
 | `/failover` | Show balancer and priority failover tier status |
 | `/servers` (`/srv`) | View and manage hosted inbound servers |
