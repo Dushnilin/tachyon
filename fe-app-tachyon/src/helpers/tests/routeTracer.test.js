@@ -751,8 +751,8 @@ describe('routing section tracer configured rule sets', () => {
       ruleType: 'Resolved IP -> IPs (UCI)',
     });
 
-    // Case 2: match_all section above a lower domain section must win first.
-    const resMatchAllFirst = await runScenario(
+    // Case 2: bypass/block below match_all is hoisted ahead of match_all (matches config_gen.rs).
+    const resHoistedBypass = await runScenario(
       [
         {
           '.name': 'proxy_all',
@@ -764,6 +764,31 @@ describe('routing section tracer configured rule sets', () => {
           '.name': 'lower_bypass',
           enabled: '1',
           action: 'bypass',
+          user_domains: ['ya.ru'],
+        },
+      ],
+      'ya.ru',
+      [],
+    );
+    expect(resHoistedBypass).toMatchObject({
+      matched: true,
+      sectionName: 'lower_bypass',
+      ruleType: 'Domains (UCI)',
+    });
+
+    // Case 3: match_all above a non-bypass/non-block section still wins first.
+    const resMatchAllFirst = await runScenario(
+      [
+        {
+          '.name': 'proxy_all',
+          enabled: '1',
+          action: 'connection',
+          match_all: '1',
+        },
+        {
+          '.name': 'lower_proxy',
+          enabled: '1',
+          action: 'connection',
           user_domains: ['ya.ru'],
         },
       ],

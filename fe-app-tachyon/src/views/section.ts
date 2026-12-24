@@ -21431,8 +21431,13 @@ async function performTraceRules(query, rulesetSnapshots) {
     ).toLowerCase();
     if (action !== 'desync' && connType !== 'desync') return false;
     if (isMatchAllSec(s)) return false;
-    const hasScope = (key) =>
-      normalizeOptionValues(uci.get(UCI_PACKAGE, id, key)).length > 0;
+    const hasScope = (key) => {
+      const raw = uci.get(UCI_PACKAGE, id, key);
+      if (Array.isArray(raw)) {
+        return raw.some((v) => String(v || '').trim().length > 0);
+      }
+      return String(raw || '').trim().length > 0;
+    };
     return (
       hasScope('source_ip_cidr') ||
       hasScope('source_macs') ||

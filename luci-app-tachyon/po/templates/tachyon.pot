@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 08:30+0300\n"
-"PO-Revision-Date: 2026-12-24 08:30+0300\n"
+"POT-Creation-Date: 2026-12-24 09:00+0300\n"
+"PO-Revision-Date: 2026-12-24 09:00+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -144,7 +144,7 @@ msgstr ""
 msgid "-60s"
 msgstr ""
 
-#: src/views/section.ts:22658
+#: src/views/section.ts:22669
 msgid ".lst Lists"
 msgstr ""
 
@@ -3303,7 +3303,7 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderCoreTelemetry.ts:751
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:587
-#: src/views/section.ts:22268
+#: src/views/section.ts:22279
 msgid "Clear"
 msgstr ""
 
@@ -3643,7 +3643,7 @@ msgstr ""
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:696
 #: src/tachyon/themes/themeControls.ts:552
 #: src/views/dns_speed_test.ts:140
-#: src/views/section.ts:22687
+#: src/views/section.ts:22698
 #: src/views/section.ts:6645
 #: src/views/server.ts:4553
 #: src/views/server.ts:4616
@@ -3796,7 +3796,7 @@ msgstr ""
 msgid "Command failed"
 msgstr ""
 
-#: src/views/section.ts:22651
+#: src/views/section.ts:22662
 msgid "Community Lists"
 msgstr ""
 
@@ -5066,11 +5066,11 @@ msgstr ""
 msgid "DNS-only sections"
 msgstr ""
 
-#: src/views/section.ts:22414
+#: src/views/section.ts:22425
 msgid "DNS: Resolved %s to %s"
 msgstr ""
 
-#: src/views/section.ts:22469
+#: src/views/section.ts:22480
 msgid "DNS: Resolved to %s (no subnet rules matched)"
 msgstr ""
 
@@ -5097,7 +5097,7 @@ msgstr ""
 
 #: src/views/section.ts:10800
 #: src/views/section.ts:19670
-#: src/views/section.ts:22664
+#: src/views/section.ts:22675
 msgid "DSCP marks (QoS)"
 msgstr ""
 
@@ -5967,7 +5967,7 @@ msgstr ""
 #: src/views/section.ts:10801
 #: src/views/section.ts:18530
 #: src/views/section.ts:19009
-#: src/views/section.ts:22652
+#: src/views/section.ts:22663
 msgid "Domains"
 msgstr ""
 
@@ -6713,7 +6713,7 @@ msgstr ""
 msgid "Error running generator:"
 msgstr ""
 
-#: src/views/section.ts:22501
+#: src/views/section.ts:22512
 msgid "Error running trace:"
 msgstr ""
 
@@ -6870,7 +6870,7 @@ msgid "Excluded Destination Subnets (CIDR)"
 msgstr ""
 
 #: src/views/section.ts:19579
-#: src/views/section.ts:22654
+#: src/views/section.ts:22665
 msgid "Excluded Domains"
 msgstr ""
 
@@ -8509,7 +8509,7 @@ msgstr ""
 msgid "GeoIP routing mode"
 msgstr ""
 
-#: src/views/section.ts:22660
+#: src/views/section.ts:22671
 msgid "GeoSite / GeoIP"
 msgstr ""
 
@@ -9101,7 +9101,7 @@ msgstr ""
 msgid "IP Address"
 msgstr ""
 
-#: src/views/section.ts:22656
+#: src/views/section.ts:22667
 msgid "IP Addresses (IP CIDR)"
 msgstr ""
 
@@ -11372,7 +11372,7 @@ msgstr ""
 msgid "Master and family devices with full LAN and router access. Any device NOT in this list will be treated as a guest."
 msgstr ""
 
-#: src/views/section.ts:22336
+#: src/views/section.ts:22347
 msgid "Match Found"
 msgstr ""
 
@@ -12034,7 +12034,7 @@ msgstr ""
 msgid "No A/AAAA DNS records for apex"
 msgstr ""
 
-#: src/views/section.ts:22459
+#: src/views/section.ts:22470
 msgid "No Custom Rules Matched"
 msgstr ""
 
@@ -12592,7 +12592,7 @@ msgstr ""
 #: src/views/outbounds.ts:1925
 #: src/views/outbounds.ts:1957
 #: src/views/outbounds.ts:2040
-#: src/views/section.ts:22598
+#: src/views/section.ts:22609
 msgid "Not set"
 msgstr ""
 
@@ -13946,7 +13946,7 @@ msgstr ""
 #: src/views/outbounds.ts:2104
 #: src/views/section.ts:10799
 #: src/views/section.ts:19662
-#: src/views/section.ts:22663
+#: src/views/section.ts:22674
 msgid "Ports"
 msgstr ""
 
@@ -14200,7 +14200,7 @@ msgstr ""
 
 #: src/helpers/priorityTiersEditor.ts:751
 #: src/views/section.ts:17884
-#: src/views/section.ts:22401
+#: src/views/section.ts:22412
 msgid "Priority"
 msgstr ""
 
@@ -15968,7 +15968,7 @@ msgstr ""
 msgid "Routing Profile"
 msgstr ""
 
-#: src/views/section.ts:22263
+#: src/views/section.ts:22274
 msgid "Routing Rule Tracer"
 msgstr ""
 
@@ -16022,7 +16022,7 @@ msgstr ""
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:355
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:391
 #: src/tachyon/tabs/monitoring/filters.ts:1256
-#: src/views/section.ts:22354
+#: src/views/section.ts:22365
 msgid "Rule"
 msgstr ""
 
@@ -16034,7 +16034,7 @@ msgstr ""
 msgid "Rule Sets (.trs / .srs / .json / URL)"
 msgstr ""
 
-#: src/views/section.ts:22657
+#: src/views/section.ts:22668
 msgid "Rule Sets (.trs / .srs / .json)"
 msgstr ""
 
@@ -16550,7 +16550,7 @@ msgstr ""
 msgid "Section Priority Tiers (Override)"
 msgstr ""
 
-#: src/views/section.ts:22669
+#: src/views/section.ts:22680
 msgid "Section Rules Content"
 msgstr ""
 
@@ -16558,7 +16558,7 @@ msgstr ""
 msgid "Section Types"
 msgstr ""
 
-#: src/views/section.ts:22640
+#: src/views/section.ts:22651
 msgid "Section action"
 msgstr ""
 
@@ -17399,7 +17399,7 @@ msgstr ""
 msgid "Shaper Profile"
 msgstr ""
 
-#: src/views/section.ts:22443
+#: src/views/section.ts:22454
 msgid "Shared CDN / Anycast Warning"
 msgstr ""
 
@@ -17742,7 +17742,7 @@ msgstr ""
 #: src/views/balancers.ts:792
 #: src/views/conditions.ts:242
 #: src/views/outbounds.ts:3545
-#: src/views/section.ts:22366
+#: src/views/section.ts:22377
 #: src/views/section.ts:3377
 #: src/views/section.ts:3432
 msgid "Source"
@@ -17760,7 +17760,7 @@ msgstr ""
 msgid "Source Device MAC Addresses"
 msgstr ""
 
-#: src/views/section.ts:22662
+#: src/views/section.ts:22673
 msgid "Source Devices"
 msgstr ""
 
@@ -18338,7 +18338,7 @@ msgstr ""
 msgid "Subnet %s belongs to a shared Anycast/CDN range (%s). Third-party websites hosted on this CDN will also be routed through this section."
 msgstr ""
 
-#: src/views/section.ts:21929
+#: src/views/section.ts:21940
 msgid "Subnet %s is a Cloudflare Anycast range used by Discord Voice. Only UDP voice traffic (ports 50000-65535, 3478, 19294-19344, 5000-5020) is routed through this section; web traffic (TCP 80/443) goes direct."
 msgstr ""
 
@@ -19659,7 +19659,7 @@ msgstr ""
 
 #: src/views/section.ts:14302
 #: src/views/section.ts:14306
-#: src/views/section.ts:23216
+#: src/views/section.ts:23227
 #: src/views/server.ts:4794
 #: src/views/server.ts:4813
 #: src/views/server.ts:4818
@@ -19923,7 +19923,7 @@ msgid "Total targets"
 msgstr ""
 
 #: src/views/conditions.ts:556
-#: src/views/section.ts:22267
+#: src/views/section.ts:22278
 msgid "Trace"
 msgstr ""
 
@@ -19943,7 +19943,7 @@ msgstr ""
 msgid "Tracing routing decision pipeline..."
 msgstr ""
 
-#: src/views/section.ts:22311
+#: src/views/section.ts:22322
 msgid "Tracing routing rules..."
 msgstr ""
 
@@ -20023,7 +20023,7 @@ msgstr ""
 msgid "Traffic type filter"
 msgstr ""
 
-#: src/views/section.ts:22460
+#: src/views/section.ts:22471
 msgid "Traffic will go through the default route (Direct/Default)."
 msgstr ""
 
@@ -21215,7 +21215,7 @@ msgstr ""
 msgid "Value must be a positive integer"
 msgstr ""
 
-#: src/views/section.ts:23219
+#: src/views/section.ts:23230
 #: src/views/server.ts:4822
 msgid "Value must not contain control characters"
 msgstr ""
@@ -21987,7 +21987,7 @@ msgstr ""
 msgid "e.g. \\|WL\\|, Bypass"
 msgstr ""
 
-#: src/views/section.ts:22266
+#: src/views/section.ts:22277
 msgid "e.g. google.com, 1.1.1.1, 443"
 msgstr ""
 

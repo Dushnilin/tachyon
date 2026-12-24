@@ -7508,299 +7508,67 @@ fn poll_telemetry_and_reconcile_boxed<'a>(
     Box::pin(core.poll_telemetry_and_reconcile(0))
 }
 
-/// Verified Quick Fix executor with dry-run preview, per-action cooldown, settle wait,
-/// target verification, automatic config rollback on regression, and zero-flash-wear tmpfs IncidentMemory recording.
-#[cfg_attr(not(test), allow(dead_code))]
-pub async fn apply_quick_fix_verified(
-    state: &Arc<AppState>,
-    core: &Arc<CoreManager>,
-    fix_id: &str,
-    dry_run: bool,
-    force: bool,
-) -> anyhow::Result<VerifiedFixResult> {
-    apply_quick_fix_verified_with_trigger(state, core, fix_id, dry_run, force, "manual").await
+#[inline(never)]
+fn clone_store_boxed_sync(d: &RouterStoreData) -> Box<RouterStoreData> {
+    Box::new(d.clone())
 }
 
-pub async fn apply_quick_fix_verified_with_trigger(
-    state: &Arc<AppState>,
-    core: &Arc<CoreManager>,
-    fix_id: &str,
-    dry_run: bool,
-    force: bool,
-    trigger: &str,
-) -> anyhow::Result<VerifiedFixResult> {
-    let risk_tier = quick_fix_risk_tier(fix_id).to_string();
-    let label = crate::remediation::format_fix_label(fix_id, false);
-    anyhow::ensure!(
-        is_known_quick_fix(fix_id),
-        "Неизвестный код быстрого исправления: {fix_id}"
-    );
-    let cooldown_secs = crate::remediation::cooldown_secs_of(fix_id);
+#[inline(never)]
+fn clone_state_data_boxed<'a>(
+    state: &'a Arc<AppState>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<RouterStoreData>> + Send + 'a>> {
+    Box::pin(async move { clone_store_boxed_sync(&*state.data.read().await) })
+}
 
-    if let Some((spec, _)) = crate::remediation::lookup_fix(fix_id) {
-        let is_entware = crate::platform::is_entware();
-        let is_keenetic = crate::platform::is_keenetic();
-        if !crate::remediation::is_applicable_for_platform(spec, is_entware, is_keenetic) {
-            return Ok(VerifiedFixResult {
-                ok: false,
-                fix_id: fix_id.to_string(),
-                risk_tier,
-                dry_run,
-                message: format!(
-                    "Действие '{fix_id}' неприменимо на текущей платформе ({})",
-                    if is_entware { "Entware" } else { "OpenWrt" }
-                ),
-                before_healthy: true,
-                after_healthy: true,
-                before_findings: 0,
-                after_findings: 0,
-                rolled_back: false,
-                cooldown_blocked: false,
-                duration_ms: 0,
-                target_resolved: false,
-                cooldown_remaining_secs: 0,
-                new_critical_findings: 0,
-                label,
-                trigger: trigger.to_string(),
-            });
-        }
-        if !crate::remediation::is_applicable_for_edition(spec) {
-            return Ok(VerifiedFixResult {
-                ok: false,
-                fix_id: fix_id.to_string(),
-                risk_tier,
-                dry_run,
-                message: format!("Действие '{fix_id}' недоступно в текущей редакции Tachyon"),
-                before_healthy: true,
-                after_healthy: true,
-                before_findings: 0,
-                after_findings: 0,
-                rolled_back: false,
-                cooldown_blocked: false,
-                duration_ms: 0,
-                target_resolved: false,
-                cooldown_remaining_secs: 0,
-                new_critical_findings: 0,
-                label,
-                trigger: trigger.to_string(),
-            });
-        }
-    }
+#[inline(never)]
+fn run_local_doctor_report_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<DoctorReport>> + Send + 'a>> {
+    Box::pin(async move { Box::new(run_local_doctor_with_core_boxed(state, core).await) })
+}
 
-    if dry_run {
-        let report = run_local_doctor_with_core_boxed(state, core).await;
-        let active_findings = report
-            .findings
-            .iter()
-            .filter(|f| f.suppressed_by.is_none())
-            .count();
-        return Ok(VerifiedFixResult {
-            ok: true,
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn record_quick_fix_incident_boxed<'a>(
+    state: &'a Arc<AppState>,
+    fix_id: &'a str,
+    trigger: &'a str,
+    message: &'a str,
+    before_healthy: bool,
+    after_healthy: bool,
+    before_count: usize,
+    after_count: usize,
+    rolled_back: bool,
+    final_ok: bool,
+    duration_ms: u64,
+    subsystem: String,
+    root_cause_str: String,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        let inc = IncidentRecord {
+            id: format!("inc-{}-{}", unix_now_secs(), crypto_gen::generate_hex(3)),
+            timestamp: unix_now_secs(),
+            subsystem,
+            root_cause: root_cause_str,
             fix_id: fix_id.to_string(),
-            risk_tier: risk_tier.clone(),
-            dry_run: true,
-            message: format!(
-                "Dry-Run: действие '{fix_id}' (риск: {risk_tier}) будет выполнено без немедленных изменений (текущих проблем: {active_findings})"
-            ),
-            before_healthy: report.healthy,
-            after_healthy: report.healthy,
-            before_findings: active_findings,
-            after_findings: active_findings,
-            rolled_back: false,
-            cooldown_blocked: false,
-            duration_ms: 0,
-            target_resolved: false,
-            cooldown_remaining_secs: 0,
-            new_critical_findings: 0,
-            label,
-            trigger: trigger.to_string(),
-        });
-    }
-
-    let now = unix_now_secs();
-    if !force {
-        let key = format!("qfix:{fix_id}");
-        let (ready, rem) = {
-            let mut wd = core.watchdog.lock().await;
-            let rem = wd.cooldown_remaining_secs(&key, now, cooldown_secs);
-            if rem > 0 {
-                (false, rem)
+            before_ok: before_healthy,
+            after_ok: after_healthy,
+            rolled_back,
+            outcome: if rolled_back {
+                "rolled_back".to_string()
+            } else if final_ok {
+                "verified_ok".to_string()
             } else {
-                wd.action_cooldowns.insert(key, now);
-                (true, 0)
-            }
+                "failed".to_string()
+            },
+            detail: message.to_string(),
+            trigger: trigger.to_string(),
+            before_findings: before_count,
+            after_findings: after_count,
+            duration_ms,
         };
-        if !ready {
-            let report = run_local_doctor_with_core_boxed(state, core).await;
-            let active_findings = report
-                .findings
-                .iter()
-                .filter(|f| f.suppressed_by.is_none())
-                .count();
-            return Ok(VerifiedFixResult {
-                ok: false,
-                fix_id: fix_id.to_string(),
-                risk_tier,
-                dry_run: false,
-                message: format!(
-                    "Действие '{fix_id}' ограничено паузой cooldown (осталось {rem} с, можно повторить принудительно)"
-                ),
-                before_healthy: report.healthy,
-                after_healthy: report.healthy,
-                before_findings: active_findings,
-                after_findings: active_findings,
-                rolled_back: false,
-                cooldown_blocked: true,
-                duration_ms: 0,
-                target_resolved: false,
-                cooldown_remaining_secs: rem,
-                new_critical_findings: 0,
-                label,
-                trigger: trigger.to_string(),
-            });
-        }
-    }
-
-    let started = Instant::now();
-    let before = run_local_doctor_with_core_boxed(state, core).await;
-    let before_count = before
-        .findings
-        .iter()
-        .filter(|f| f.suppressed_by.is_none())
-        .count();
-    let before_critical = before
-        .findings
-        .iter()
-        .filter(|f| f.suppressed_by.is_none() && f.severity == "critical")
-        .count();
-    let prev_snapshot: Option<Box<RouterStoreData>> = if risk_tier == "config_change" {
-        Some(Box::new(state.data.read().await.clone()))
-    } else {
-        None
-    };
-
-    let fix_res = apply_quick_fix_boxed(state, core, fix_id).await;
-    let (exec_ok, mut message) = match fix_res {
-        Ok(m) => (true, m),
-        Err(e) => (false, format!("Ошибка выполнения '{fix_id}': {e}")),
-    };
-
-    // Bounded settle window for reload/restart actions to avoid false rollbacks on slower MIPS routers.
-    let settle_ms = crate::remediation::settle_ms_of(fix_id);
-    if exec_ok && settle_ms > 0 && !cfg!(test) {
-        let deadline = Instant::now() + Duration::from_millis(settle_ms);
-        while Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            if core_health_ok_boxed(core).await {
-                break;
-            }
-        }
-    }
-
-    let core_c = core.clone();
-    poll_telemetry_and_reconcile_boxed(&core_c).await;
-    let after = run_local_doctor_with_core_boxed(state, core).await;
-    let after_count = after
-        .findings
-        .iter()
-        .filter(|f| f.suppressed_by.is_none())
-        .count();
-    let after_critical = after
-        .findings
-        .iter()
-        .filter(|f| f.suppressed_by.is_none() && f.severity == "critical")
-        .count();
-    let new_critical_findings = after_critical.saturating_sub(before_critical);
-
-    let target_prefixes = crate::remediation::lookup_fix(fix_id)
-        .map(|(s, _)| s.resolves_prefixes)
-        .unwrap_or(&[]);
-    let target_resolved = if target_prefixes.is_empty() {
-        exec_ok && after_count <= before_count
-    } else {
-        let before_t = before
-            .findings
-            .iter()
-            .filter(|f| {
-                f.suppressed_by.is_none() && target_prefixes.iter().any(|p| f.id.starts_with(p))
-            })
-            .count();
-        let after_t = after
-            .findings
-            .iter()
-            .filter(|f| {
-                f.suppressed_by.is_none() && target_prefixes.iter().any(|p| f.id.starts_with(p))
-            })
-            .count();
-        before_t == 0 || after_t < before_t
-    };
-
-    let base_id = fix_id
-        .split_once(':')
-        .map(|(head, _)| head)
-        .unwrap_or(fix_id);
-    let preserve_bypass_on_ok = exec_ok
-        && matches!(
-            base_id,
-            "restore_native_internet"
-                | "enable_safe_bypass"
-                | "flush_nftables"
-                | "rollback_known_good"
-                | "fix_uci_config"
-                | "restore_lkg"
-        );
-    let mut rolled_back = false;
-    let regressed = !exec_ok
-        || new_critical_findings > 0
-        || (before.healthy && !after.healthy)
-        || (after_count > before_count && !target_resolved);
-    if let Some(prev) = prev_snapshot
-        && !preserve_bypass_on_ok
-        && regressed
-        && rollback_snapshot_pinned(state, core, prev).await
-    {
-        rolled_back = true;
-        message = format!(
-            "{message}. Обнаружено ухудшение состояния ({before_count} -> {after_count} проблем); выполнен автоматический откат конфигурации."
-        );
-    }
-
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let final_ok = exec_ok && !rolled_back;
-    let root_cause_str = before
-        .root_causes
-        .first()
-        .cloned()
-        .unwrap_or_else(|| before.summary.clone());
-    let inc = IncidentRecord {
-        id: format!("inc-{}-{}", unix_now_secs(), crypto_gen::generate_hex(3)),
-        timestamp: unix_now_secs(),
-        subsystem: before
-            .findings
-            .iter()
-            .find(|f| f.suppressed_by.is_none())
-            .map(|f| f.subsystem.clone())
-            .unwrap_or_else(|| "system".to_string()),
-        root_cause: root_cause_str,
-        fix_id: fix_id.to_string(),
-        before_ok: before.healthy,
-        after_ok: after.healthy,
-        rolled_back,
-        outcome: if rolled_back {
-            "rolled_back".to_string()
-        } else if final_ok {
-            "verified_ok".to_string()
-        } else {
-            "failed".to_string()
-        },
-        detail: message.clone(),
-        trigger: trigger.to_string(),
-        before_findings: before_count,
-        after_findings: after_count,
-        duration_ms,
-    };
-    let incidents = append_incident_in(&incidents_path(), inc);
-    {
+        let incidents = append_incident_in(&incidents_path(), inc);
         let mut live = state.live.write().await;
         live.incidents = incidents;
         live.push_event(
@@ -7808,26 +7576,327 @@ pub async fn apply_quick_fix_verified_with_trigger(
             "diagnostics",
             &format!("QuickFix '{fix_id}' [{trigger}]: {message}"),
         );
-    }
+    })
+}
 
-    Ok(VerifiedFixResult {
-        ok: final_ok,
-        fix_id: fix_id.to_string(),
-        risk_tier,
-        dry_run: false,
-        message,
-        before_healthy: before.healthy,
-        after_healthy: after.healthy,
-        before_findings: before_count,
-        after_findings: after_count,
-        rolled_back,
-        cooldown_blocked: false,
-        duration_ms,
-        target_resolved,
-        cooldown_remaining_secs: 0,
-        new_critical_findings,
-        label,
-        trigger: trigger.to_string(),
+/// Verified Quick Fix executor with dry-run preview, per-action cooldown, settle wait,
+/// target verification, automatic config rollback on regression, and zero-flash-wear tmpfs IncidentMemory recording.
+#[cfg_attr(not(test), allow(dead_code))]
+#[inline(never)]
+pub async fn apply_quick_fix_verified(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    fix_id: &str,
+    dry_run: bool,
+    force: bool,
+) -> anyhow::Result<VerifiedFixResult> {
+    Box::pin(apply_quick_fix_verified_with_trigger(
+        state, core, fix_id, dry_run, force, "manual",
+    ))
+    .await
+}
+
+#[inline(never)]
+pub fn apply_quick_fix_verified_with_trigger<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    fix_id: &'a str,
+    dry_run: bool,
+    force: bool,
+    trigger: &'a str,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<VerifiedFixResult>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        let risk_tier = quick_fix_risk_tier(fix_id).to_string();
+        let label = crate::remediation::format_fix_label(fix_id, false);
+        anyhow::ensure!(
+            is_known_quick_fix(fix_id),
+            "Неизвестный код быстрого исправления: {fix_id}"
+        );
+        let cooldown_secs = crate::remediation::cooldown_secs_of(fix_id);
+
+        if let Some((spec, _)) = crate::remediation::lookup_fix(fix_id) {
+            let is_entware = crate::platform::is_entware();
+            let is_keenetic = crate::platform::is_keenetic();
+            if !crate::remediation::is_applicable_for_platform(spec, is_entware, is_keenetic) {
+                return Ok(VerifiedFixResult {
+                    ok: false,
+                    fix_id: fix_id.to_string(),
+                    risk_tier,
+                    dry_run,
+                    message: format!(
+                        "Действие '{fix_id}' неприменимо на текущей платформе ({})",
+                        if is_entware { "Entware" } else { "OpenWrt" }
+                    ),
+                    before_healthy: true,
+                    after_healthy: true,
+                    before_findings: 0,
+                    after_findings: 0,
+                    rolled_back: false,
+                    cooldown_blocked: false,
+                    duration_ms: 0,
+                    target_resolved: false,
+                    cooldown_remaining_secs: 0,
+                    new_critical_findings: 0,
+                    label,
+                    trigger: trigger.to_string(),
+                });
+            }
+            if !crate::remediation::is_applicable_for_edition(spec) {
+                return Ok(VerifiedFixResult {
+                    ok: false,
+                    fix_id: fix_id.to_string(),
+                    risk_tier,
+                    dry_run,
+                    message: format!("Действие '{fix_id}' недоступно в текущей редакции Tachyon"),
+                    before_healthy: true,
+                    after_healthy: true,
+                    before_findings: 0,
+                    after_findings: 0,
+                    rolled_back: false,
+                    cooldown_blocked: false,
+                    duration_ms: 0,
+                    target_resolved: false,
+                    cooldown_remaining_secs: 0,
+                    new_critical_findings: 0,
+                    label,
+                    trigger: trigger.to_string(),
+                });
+            }
+        }
+
+        if dry_run {
+            let report = run_local_doctor_report_boxed(state, core).await;
+            let active_findings = report
+                .findings
+                .iter()
+                .filter(|f| f.suppressed_by.is_none())
+                .count();
+            return Ok(VerifiedFixResult {
+                ok: true,
+                fix_id: fix_id.to_string(),
+                risk_tier: risk_tier.clone(),
+                dry_run: true,
+                message: format!(
+                    "Dry-Run: действие '{fix_id}' (риск: {risk_tier}) будет выполнено без немедленных изменений (текущих проблем: {active_findings})"
+                ),
+                before_healthy: report.healthy,
+                after_healthy: report.healthy,
+                before_findings: active_findings,
+                after_findings: active_findings,
+                rolled_back: false,
+                cooldown_blocked: false,
+                duration_ms: 0,
+                target_resolved: false,
+                cooldown_remaining_secs: 0,
+                new_critical_findings: 0,
+                label,
+                trigger: trigger.to_string(),
+            });
+        }
+
+        let now = unix_now_secs();
+        if !force {
+            let key = format!("qfix:{fix_id}");
+            let (ready, rem) = {
+                let mut wd = core.watchdog.lock().await;
+                let rem = wd.cooldown_remaining_secs(&key, now, cooldown_secs);
+                if rem > 0 {
+                    (false, rem)
+                } else {
+                    wd.action_cooldowns.insert(key, now);
+                    (true, 0)
+                }
+            };
+            if !ready {
+                let report = run_local_doctor_report_boxed(state, core).await;
+                let active_findings = report
+                    .findings
+                    .iter()
+                    .filter(|f| f.suppressed_by.is_none())
+                    .count();
+                return Ok(VerifiedFixResult {
+                    ok: false,
+                    fix_id: fix_id.to_string(),
+                    risk_tier,
+                    dry_run: false,
+                    message: format!(
+                        "Действие '{fix_id}' ограничено паузой cooldown (осталось {rem} с, можно повторить принудительно)"
+                    ),
+                    before_healthy: report.healthy,
+                    after_healthy: report.healthy,
+                    before_findings: active_findings,
+                    after_findings: active_findings,
+                    rolled_back: false,
+                    cooldown_blocked: true,
+                    duration_ms: 0,
+                    target_resolved: false,
+                    cooldown_remaining_secs: rem,
+                    new_critical_findings: 0,
+                    label,
+                    trigger: trigger.to_string(),
+                });
+            }
+        }
+
+        let started = Instant::now();
+        let before = run_local_doctor_report_boxed(state, core).await;
+        let before_count = before
+            .findings
+            .iter()
+            .filter(|f| f.suppressed_by.is_none())
+            .count();
+        let before_critical = before
+            .findings
+            .iter()
+            .filter(|f| f.suppressed_by.is_none() && f.severity == "critical")
+            .count();
+        let prev_snapshot: Option<Box<RouterStoreData>> = if risk_tier == "config_change" {
+            Some(clone_state_data_boxed(state).await)
+        } else {
+            None
+        };
+
+        let fix_res = apply_quick_fix_boxed(state, core, fix_id).await;
+        let (exec_ok, mut message) = match fix_res {
+            Ok(m) => (true, m),
+            Err(e) => (false, format!("Ошибка выполнения '{fix_id}': {e}")),
+        };
+
+        // Bounded settle window for reload/restart actions to avoid false rollbacks on slower MIPS routers.
+        let settle_ms = crate::remediation::settle_ms_of(fix_id);
+        if exec_ok && settle_ms > 0 && !cfg!(test) {
+            let deadline = Instant::now() + Duration::from_millis(settle_ms);
+            while Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if core_health_ok_boxed(core).await {
+                    break;
+                }
+            }
+        }
+
+        let core_c = core.clone();
+        poll_telemetry_and_reconcile_boxed(&core_c).await;
+        let after = run_local_doctor_report_boxed(state, core).await;
+        let after_count = after
+            .findings
+            .iter()
+            .filter(|f| f.suppressed_by.is_none())
+            .count();
+        let after_critical = after
+            .findings
+            .iter()
+            .filter(|f| f.suppressed_by.is_none() && f.severity == "critical")
+            .count();
+        let new_critical_findings = after_critical.saturating_sub(before_critical);
+
+        let target_prefixes = crate::remediation::lookup_fix(fix_id)
+            .map(|(s, _)| s.resolves_prefixes)
+            .unwrap_or(&[]);
+        let target_resolved = if target_prefixes.is_empty() {
+            exec_ok && after_count <= before_count
+        } else {
+            let before_t = before
+                .findings
+                .iter()
+                .filter(|f| {
+                    f.suppressed_by.is_none() && target_prefixes.iter().any(|p| f.id.starts_with(p))
+                })
+                .count();
+            let after_t = after
+                .findings
+                .iter()
+                .filter(|f| {
+                    f.suppressed_by.is_none() && target_prefixes.iter().any(|p| f.id.starts_with(p))
+                })
+                .count();
+            before_t == 0 || after_t < before_t
+        };
+
+        let base_id = fix_id
+            .split_once(':')
+            .map(|(head, _)| head)
+            .unwrap_or(fix_id);
+        let preserve_bypass_on_ok = exec_ok
+            && matches!(
+                base_id,
+                "restore_native_internet"
+                    | "enable_safe_bypass"
+                    | "flush_nftables"
+                    | "rollback_known_good"
+                    | "fix_uci_config"
+                    | "restore_lkg"
+            );
+        let mut rolled_back = false;
+        let regressed = !exec_ok
+            || new_critical_findings > 0
+            || (before.healthy && !after.healthy)
+            || (after_count > before_count && !target_resolved);
+        if let Some(prev) = prev_snapshot
+            && !preserve_bypass_on_ok
+            && regressed
+            && rollback_snapshot_pinned(state, core, prev).await
+        {
+            rolled_back = true;
+            message = format!(
+                "{message}. Обнаружено ухудшение состояния ({before_count} -> {after_count} проблем); выполнен автоматический откат конфигурации."
+            );
+        }
+
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let final_ok = exec_ok && !rolled_back;
+        let subsystem = before
+            .findings
+            .iter()
+            .find(|f| f.suppressed_by.is_none())
+            .map(|f| f.subsystem.clone())
+            .unwrap_or_else(|| "system".to_string());
+        let root_cause_str = before
+            .root_causes
+            .first()
+            .cloned()
+            .unwrap_or_else(|| before.summary.clone());
+        let before_healthy = before.healthy;
+        let after_healthy = after.healthy;
+        drop(before);
+        drop(after);
+        record_quick_fix_incident_boxed(
+            state,
+            fix_id,
+            trigger,
+            &message,
+            before_healthy,
+            after_healthy,
+            before_count,
+            after_count,
+            rolled_back,
+            final_ok,
+            duration_ms,
+            subsystem,
+            root_cause_str,
+        )
+        .await;
+
+        Ok(VerifiedFixResult {
+            ok: final_ok,
+            fix_id: fix_id.to_string(),
+            risk_tier,
+            dry_run: false,
+            message,
+            before_healthy,
+            after_healthy,
+            before_findings: before_count,
+            after_findings: after_count,
+            rolled_back,
+            cooldown_blocked: false,
+            duration_ms,
+            target_resolved,
+            cooldown_remaining_secs: 0,
+            new_critical_findings,
+            label,
+            trigger: trigger.to_string(),
+        })
     })
 }
 
