@@ -2957,77 +2957,112 @@ fn assemble_doctor_report_with_dns_path_and_quic(
     )
 }
 
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-fn assemble_doctor_report_core(
-    state: &Arc<AppState>,
-    d: &RouterStoreData,
-    balancers_count: usize,
-    live: &DoctorLiveSnapshot,
-    resolved_bin_path: Option<&str>,
-    health_val: Option<Value>,
-    anomalies_val: Option<Value>,
-    flight_val: Option<Value>,
-    failover_val: Option<Value>,
+struct DoctorEvalCtx<'a> {
+    state: &'a Arc<AppState>,
+    d: &'a RouterStoreData,
+    live: &'a DoctorLiveSnapshot,
+    resolved_bin_path: Option<&'a str>,
+    health_val: Option<&'a Value>,
+    anomalies_val: Option<&'a Value>,
+    flight_val: Option<&'a Value>,
+    failover_val: Option<&'a Value>,
     odhcpd_present: bool,
-    dhcp_raw: &str,
+    dhcp_raw: &'a str,
     fw4_guard_ok: bool,
     legacy_notrack_active: bool,
-    pctx: &PlatformDoctorContext,
-    dnsmasq_cascade_override: Option<&net_stack::DnsmasqCascadeStatus>,
-    iptables_check: Option<&crate::net_stack_iptables::IptablesActiveCheck>,
-    quic_audit_opt: Option<&QuicConfigAuditSnapshot>,
-    #[cfg(feature = "monitoring-full")] dns_path_opt: Option<&crate::dns_doctor::DnsPathReport>,
-) -> DoctorReport {
-    let owned_quic_audit;
-    let quic_audit = match quic_audit_opt {
-        Some(qa) => qa,
-        None => {
-            owned_quic_audit = extract_quic_config_audit_snapshot(d);
-            &owned_quic_audit
-        }
-    };
-    let inbound_only_wireguard_tags =
-        read_inbound_only_wireguard_endpoint_tags(&d.settings.core_config_path);
-    let is_entware = pctx.platform.is_entware();
-    let is_iptables = pctx.firewall_kind == crate::platform::FirewallKind::Iptables;
-    let effective_nft_table_active = if is_iptables {
-        iptables_check.map_or(live.nft_table_active, |c| c.active)
-    } else {
-        live.nft_table_active
-    };
-    let dns_probe_addr = local_dns_probe_addr_for(pctx.platform, &d.settings);
-    let mut findings = Vec::new();
-    let en = is_en_lang(&d.settings.lang);
-    let core_bin_path = d.settings.core_bin_path.clone();
-    let proxy_mode = d.settings.proxy_mode.clone();
-    let smart_queue = d.settings.smart_queue;
-    let bootstrap_dns_empty = d.settings.bootstrap_dns_servers.is_empty();
-    let fakeip_enabled = d.settings.fakeip_enabled;
-    let enable_watchdog = d.settings.enable_watchdog;
-    let enabled_sections = d.sections.iter().filter(|s| s.enabled).count();
-    let total_sections = d.sections.len();
-    let empty_subs: Vec<(String, String)> = d
-        .outbound_sources
-        .iter()
-        .filter(|s| {
-            s.enabled
-                && s.source_type == "subscription"
-                && s.cached_nodes.is_empty()
-                && s.proxy_links.is_empty()
-        })
-        .map(|s| (s.id.clone(), s.name.clone()))
-        .collect();
-    let sources_len = d.outbound_sources.len();
-    let balancers_len = balancers_count;
-    let (total_servers, enabled_servers) = if crate::store::HAS_SERVER_INBOUNDS {
-        d.preserved_servers_counts()
-    } else {
-        (0, 0)
-    };
-    let sys = sys_info::collect_host_info();
-    let checks_total = 17usize;
+    pctx: &'a PlatformDoctorContext,
+    dnsmasq_cascade_override: Option<&'a net_stack::DnsmasqCascadeStatus>,
+    iptables_check: Option<&'a crate::net_stack_iptables::IptablesActiveCheck>,
+    quic_audit: &'a QuicConfigAuditSnapshot,
+    #[cfg(feature = "monitoring-full")]
+    dns_path_opt: Option<&'a crate::dns_doctor::DnsPathReport>,
+    inbound_only_wireguard_tags: &'a [String],
+    is_entware: bool,
+    is_iptables: bool,
+    effective_nft_table_active: bool,
+    dns_probe_addr: std::net::SocketAddr,
+    en: bool,
+    core_bin_path: &'a str,
+    proxy_mode: &'a str,
+    smart_queue: bool,
+    bootstrap_dns_empty: bool,
+    fakeip_enabled: bool,
+    enable_watchdog: bool,
+    enabled_sections: usize,
+    total_sections: usize,
+    empty_subs: &'a [(String, String)],
+    sources_len: usize,
+    balancers_len: usize,
+    total_servers: usize,
+    enabled_servers: usize,
+    sys: &'a sys_info::HostSysInfo,
+    checks_total: usize,
+}
 
+struct DoctorSec1To4 {
+    bin_check_res: Result<(), String>,
+    config_drift: bool,
+    fw_rules_missing: bool,
+    iptables_failure_summary: Option<String>,
+}
+
+struct DoctorSec5To6 {
+    dns_upstream_warning: bool,
+    fip_used: u64,
+    fip_cap: u64,
+    fip_evictions: u64,
+}
+
+struct DoctorSec7To9<'a> {
+    pressure: &'a str,
+    fd_open: u64,
+    fd_limit: u64,
+    nat_evictions: u64,
+    cap_drops: u64,
+    anom_hosts: Vec<Value>,
+}
+
+struct DoctorSec10To11b {
+    offload_any: bool,
+    flow_offload_sqm_conflict: bool,
+    flow_offload_guard_missing: bool,
+    odhcpd_ok: bool,
+    odhcpd_detail: String,
+    resolv_ok: bool,
+    dnsmasq_cascade_ok: bool,
+    dnsmasq_cascade_reason: Option<&'static str>,
+}
+
+struct DoctorSummary<'a> {
+    root_causes: Vec<String>,
+    checks_passed: usize,
+    healthy: bool,
+    pipeline_nodes: Vec<Value>,
+    summary: String,
+    fakeip_v4_doc: &'a str,
+    wan_status: &'static str,
+    dns_status: &'static str,
+    outbounds_bad: bool,
+    resources_bad: bool,
+    failover_backup: bool,
+}
+
+#[inline(never)]
+fn doctor_check_core_and_firewall(
+    ctx: &DoctorEvalCtx<'_>,
+    findings: &mut Vec<DoctorFinding>,
+) -> DoctorSec1To4 {
+    let state = ctx.state;
+    let live = ctx.live;
+    let resolved_bin_path = ctx.resolved_bin_path;
+    let health_val = ctx.health_val;
+    let iptables_check = ctx.iptables_check;
+    let is_iptables = ctx.is_iptables;
+    let effective_nft_table_active = ctx.effective_nft_table_active;
+    let en = ctx.en;
+    let core_bin_path = ctx.core_bin_path.to_string();
+    let proxy_mode = ctx.proxy_mode.to_string();
+    let enabled_servers = ctx.enabled_servers;
     if crate::store::HAS_SERVER_INBOUNDS
         && enabled_servers > 0
         && live.core_running
@@ -3436,6 +3471,30 @@ fn assemble_doctor_report_core(
         });
     }
 
+    DoctorSec1To4 {
+        bin_check_res,
+        config_drift,
+        fw_rules_missing,
+        iptables_failure_summary,
+    }
+}
+
+#[inline(never)]
+fn doctor_check_dns_and_sections(
+    ctx: &DoctorEvalCtx<'_>,
+    findings: &mut Vec<DoctorFinding>,
+) -> DoctorSec5To6 {
+    let d = ctx.d;
+    let live = ctx.live;
+    let health_val = ctx.health_val;
+    #[cfg(feature = "monitoring-full")]
+    let dns_path_opt = ctx.dns_path_opt;
+    let dns_probe_addr = ctx.dns_probe_addr;
+    let en = ctx.en;
+    let bootstrap_dns_empty = ctx.bootstrap_dns_empty;
+    #[allow(unused_variables)]
+    let fakeip_enabled = ctx.fakeip_enabled;
+    let enabled_sections = ctx.enabled_sections;
     // 5. DNS pipeline checks
     if bootstrap_dns_empty {
         findings.push(DoctorFinding {
@@ -3620,7 +3679,7 @@ fn assemble_doctor_report_core(
 
     #[cfg(feature = "monitoring-full")]
     if let Some(dp) = dns_path_opt {
-        crate::dns_doctor::append_dns_path_findings(&mut findings, dp, en);
+        crate::dns_doctor::append_dns_path_findings(findings, dp, en);
     } else if fakeip_enabled
         && let Some(detail) =
             crate::dns_doctor::check_fakeip_cidr_collision(&d.settings.fakeip_inet4_range)
@@ -3674,6 +3733,31 @@ fn assemble_doctor_report_core(
         });
     }
 
+    DoctorSec5To6 {
+        dns_upstream_warning,
+        fip_used,
+        fip_cap,
+        fip_evictions,
+    }
+}
+
+#[inline(never)]
+fn doctor_check_resources_and_outbounds<'a>(
+    ctx: &DoctorEvalCtx<'a>,
+    findings: &mut Vec<DoctorFinding>,
+) -> DoctorSec7To9<'a> {
+    #[allow(unused_variables)]
+    let state = ctx.state;
+    let d = ctx.d;
+    let live = ctx.live;
+    let health_val = ctx.health_val;
+    let anomalies_val = ctx.anomalies_val;
+    let failover_val = ctx.failover_val;
+    let quic_audit = ctx.quic_audit;
+    let inbound_only_wireguard_tags = ctx.inbound_only_wireguard_tags;
+    let en = ctx.en;
+    let empty_subs = ctx.empty_subs;
+    let sys = ctx.sys;
     // 7. System & core resources: RAM, pressure level, FD usage, UDP NAT, inbound cap
     if sys.mem_total_bytes > 0 && !sys.mem_avail_unknown {
         let avail_bytes = sys.mem_total_bytes.saturating_sub(sys.mem_used_bytes);
@@ -3810,7 +3894,7 @@ fn assemble_doctor_report_core(
                 .or_insert(group.as_str());
         }
     }
-    let active_tags = collect_active_outbound_tags(health_val.as_ref(), &live.outbound_health, d);
+    let active_tags = collect_active_outbound_tags(health_val, &live.outbound_health, d);
     let mut unselected_dead: BTreeMap<&str, Vec<(&str, &str, u64)>> = BTreeMap::new();
 
     let outbound_rows: Vec<OutboundHealthRow<'_>> = if let Some(out_arr) = health_val
@@ -4020,7 +4104,7 @@ fn assemble_doctor_report_core(
 
     // 8a-1. Outbound group flapping detector (rolling 10-minute `selected` transitions)
     append_group_flapping_findings(
-        &mut findings,
+        findings,
         live,
         quic_audit,
         &compiled_quic,
@@ -4030,7 +4114,7 @@ fn assemble_doctor_report_core(
     );
 
     // 8a-2. Hysteria2 Brutal CC, MASQUE MTU, and aggressive urltest audit on QUIC groups
-    append_quic_config_audit_findings(&mut findings, quic_audit, &compiled_quic, en);
+    append_quic_config_audit_findings(findings, quic_audit, &compiled_quic, en);
 
     // 8b. WARP Auto pool health, backoff, and explicit scanner availability
     #[cfg(feature = "warp-auto")]
@@ -4118,7 +4202,7 @@ fn assemble_doctor_report_core(
         }
     }
 
-    if has_true_failover_backup(failover_val.as_ref()) {
+    if has_true_failover_backup(failover_val) {
         findings.push(DoctorFinding {
             id: "failover_on_backup".to_string(),
             severity: "warning".to_string(),
@@ -4173,6 +4257,37 @@ fn assemble_doctor_report_core(
         });
     }
 
+    DoctorSec7To9 {
+        pressure,
+        fd_open,
+        fd_limit,
+        nat_evictions,
+        cap_drops,
+        anom_hosts,
+    }
+}
+
+#[inline(never)]
+fn doctor_check_offload_and_platform(
+    ctx: &DoctorEvalCtx<'_>,
+    findings: &mut Vec<DoctorFinding>,
+) -> DoctorSec10To11b {
+    let state = ctx.state;
+    let d = ctx.d;
+    let live = ctx.live;
+    let odhcpd_present = ctx.odhcpd_present;
+    let dhcp_raw = ctx.dhcp_raw;
+    let fw4_guard_ok = ctx.fw4_guard_ok;
+    let legacy_notrack_active = ctx.legacy_notrack_active;
+    let pctx = ctx.pctx;
+    let dnsmasq_cascade_override = ctx.dnsmasq_cascade_override;
+    let is_entware = ctx.is_entware;
+    let effective_nft_table_active = ctx.effective_nft_table_active;
+    let en = ctx.en;
+    let proxy_mode = ctx.proxy_mode;
+    let smart_queue = ctx.smart_queue;
+    #[allow(unused_variables)]
+    let fakeip_enabled = ctx.fakeip_enabled;
     // 10. Firewall flow offloading compatibility check (OpenWrt fw4 only; skipped on Entware)
     let (sw_offload, hw_offload) = if is_entware {
         (false, false)
@@ -4183,7 +4298,7 @@ fn assemble_doctor_report_core(
     let flow_offload_sqm_conflict = offload_any && smart_queue;
     let flow_offload_guard_missing = offload_any
         && !smart_queue
-        && matches!(proxy_mode.as_str(), "tproxy" | "ebpf" | "redirect" | "tun")
+        && matches!(proxy_mode, "tproxy" | "ebpf" | "redirect" | "tun")
         && !fw4_guard_ok;
     if flow_offload_sqm_conflict {
         findings.push(DoctorFinding {
@@ -4279,16 +4394,16 @@ fn assemble_doctor_report_core(
 
     append_fastnat_and_deleted_binary_findings(
         is_entware,
-        &proxy_mode,
+        proxy_mode,
         keenetic_fastnat_enabled(),
         running_deleted_binary(),
         en,
-        &mut findings,
+        findings,
     );
     append_ip_symlink_busybox_finding(
         crate::net_stack::detect_busybox_clobbered_ip_symlink(),
         en,
-        &mut findings,
+        findings,
     );
 
     // 11. odhcpd IPv6 DNS check (OpenWrt only; skipped on Entware)
@@ -4702,6 +4817,30 @@ fn assemble_doctor_report_core(
         });
     }
 
+    DoctorSec10To11b {
+        offload_any,
+        flow_offload_sqm_conflict,
+        flow_offload_guard_missing,
+        odhcpd_ok,
+        odhcpd_detail,
+        resolv_ok,
+        dnsmasq_cascade_ok,
+        dnsmasq_cascade_reason,
+    }
+}
+
+#[inline(never)]
+fn doctor_check_runtime_and_rulesets(ctx: &DoctorEvalCtx<'_>, findings: &mut Vec<DoctorFinding>) {
+    let d = ctx.d;
+    #[cfg(target_os = "linux")]
+    let live = ctx.live;
+    let pctx = ctx.pctx;
+    #[cfg(target_os = "linux")]
+    let is_entware = ctx.is_entware;
+    let en = ctx.en;
+    #[cfg(target_os = "linux")]
+    let proxy_mode = ctx.proxy_mode;
+    let enable_watchdog = ctx.enable_watchdog;
     // 12. Extra runtime checks: tmpfs space, watchdog, autostart, routing table rules, route_guard, rule-sets
     if let Some((avail_b, total_b, free_pct)) = crate::sys_info::stat_fs_free_pct(&pctx.runtime_dir)
         && free_pct < 15
@@ -5022,11 +5161,37 @@ fn assemble_doctor_report_core(
             ..Default::default()
         });
     }
+}
 
+#[inline(never)]
+fn doctor_build_pipeline_and_summary<'a>(
+    ctx: &'a DoctorEvalCtx<'a>,
+    findings: &mut [DoctorFinding],
+    s1_4: &DoctorSec1To4,
+    s5_6: &DoctorSec5To6,
+    s7_9: &DoctorSec7To9<'_>,
+) -> DoctorSummary<'a> {
+    let d = ctx.d;
+    let live = ctx.live;
+    let flight_val = ctx.flight_val;
+    let failover_val = ctx.failover_val;
+    let is_iptables = ctx.is_iptables;
+    let effective_nft_table_active = ctx.effective_nft_table_active;
+    let en = ctx.en;
+    let proxy_mode = ctx.proxy_mode;
+    let checks_total = ctx.checks_total;
+    let bin_check_res = &s1_4.bin_check_res;
+    let config_drift = s1_4.config_drift;
+    let dns_upstream_warning = s5_6.dns_upstream_warning;
+    let fip_used = s5_6.fip_used;
+    let fip_cap = s5_6.fip_cap;
+    let pressure = s7_9.pressure;
+    let fd_open = s7_9.fd_open;
+    let fd_limit = s7_9.fd_limit;
     // Resolving that still answers probes (FakeIP/cache) means partially
     // unreachable DNS upstreams are not a resolver failure: keep their counters
     // visible but out of the score.
-    let root_causes = apply_causal_suppression(&mut findings, live.dns_healthy);
+    let root_causes = apply_causal_suppression(findings, live.dns_healthy);
     let active_findings_count = findings
         .iter()
         .filter(|f| f.suppressed_by.is_none())
@@ -5127,7 +5292,7 @@ fn assemble_doctor_report_core(
                     "TProxy :1602".into()
                 }
             } else {
-                proxy_mode.clone()
+                proxy_mode.to_string()
             },
         ),
         (
@@ -5242,8 +5407,78 @@ fn assemble_doctor_report_core(
             "low_memory" | "core_memory_pressure" | "fd_exhaustion" | "nat_or_cap_pressure"
         )
     });
-    let failover_backup = has_true_failover_backup(failover_val.as_ref());
+    let failover_backup = has_true_failover_backup(failover_val);
 
+    DoctorSummary {
+        root_causes,
+        checks_passed,
+        healthy,
+        pipeline_nodes,
+        summary,
+        fakeip_v4_doc,
+        wan_status,
+        dns_status,
+        outbounds_bad,
+        resources_bad,
+        failover_backup,
+    }
+}
+
+#[inline(never)]
+fn doctor_build_subsystems(
+    ctx: &DoctorEvalCtx<'_>,
+    s1_4: &DoctorSec1To4,
+    s5_6: &DoctorSec5To6,
+    s7_9: &DoctorSec7To9<'_>,
+    s10_11b: &DoctorSec10To11b,
+    sum: &DoctorSummary<'_>,
+) -> Vec<Value> {
+    let d = ctx.d;
+    let live = ctx.live;
+    let legacy_notrack_active = ctx.legacy_notrack_active;
+    let pctx = ctx.pctx;
+    let is_entware = ctx.is_entware;
+    let is_iptables = ctx.is_iptables;
+    let effective_nft_table_active = ctx.effective_nft_table_active;
+    let dns_probe_addr = ctx.dns_probe_addr;
+    let en = ctx.en;
+    let proxy_mode = ctx.proxy_mode;
+    let fakeip_enabled = ctx.fakeip_enabled;
+    let enable_watchdog = ctx.enable_watchdog;
+    let enabled_sections = ctx.enabled_sections;
+    let total_sections = ctx.total_sections;
+    let sources_len = ctx.sources_len;
+    let balancers_len = ctx.balancers_len;
+    let total_servers = ctx.total_servers;
+    let enabled_servers = ctx.enabled_servers;
+    let sys = ctx.sys;
+    let bin_check_res = &s1_4.bin_check_res;
+    let config_drift = s1_4.config_drift;
+    let fw_rules_missing = s1_4.fw_rules_missing;
+    let iptables_failure_summary = &s1_4.iptables_failure_summary;
+    let fip_used = s5_6.fip_used;
+    let fip_cap = s5_6.fip_cap;
+    let fip_evictions = s5_6.fip_evictions;
+    let pressure = s7_9.pressure;
+    let fd_open = s7_9.fd_open;
+    let fd_limit = s7_9.fd_limit;
+    let nat_evictions = s7_9.nat_evictions;
+    let cap_drops = s7_9.cap_drops;
+    let anom_hosts = &s7_9.anom_hosts;
+    let offload_any = s10_11b.offload_any;
+    let flow_offload_sqm_conflict = s10_11b.flow_offload_sqm_conflict;
+    let flow_offload_guard_missing = s10_11b.flow_offload_guard_missing;
+    let odhcpd_ok = s10_11b.odhcpd_ok;
+    let odhcpd_detail = &s10_11b.odhcpd_detail;
+    let resolv_ok = s10_11b.resolv_ok;
+    let dnsmasq_cascade_ok = s10_11b.dnsmasq_cascade_ok;
+    let dnsmasq_cascade_reason = s10_11b.dnsmasq_cascade_reason;
+    let fakeip_v4_doc = sum.fakeip_v4_doc;
+    let wan_status = sum.wan_status;
+    let dns_status = sum.dns_status;
+    let outbounds_bad = sum.outbounds_bad;
+    let resources_bad = sum.resources_bad;
+    let failover_backup = sum.failover_backup;
     #[inline(never)]
     fn make_sub(
         name: impl Into<String>,
@@ -5705,7 +5940,7 @@ fn assemble_doctor_report_core(
                 "Цепочки iptables TACHYON_* не активны"
             };
             match iptables_failure_summary {
-                Some(ref summary) => format!("{base} ({summary})"),
+                Some(summary) => format!("{base} ({summary})"),
                 None => base.to_string(),
             }
         } else if en {
@@ -5818,16 +6053,129 @@ fn assemble_doctor_report_core(
         },
     ));
 
+    subsystems
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn assemble_doctor_report_core(
+    state: &Arc<AppState>,
+    d: &RouterStoreData,
+    balancers_count: usize,
+    live: &DoctorLiveSnapshot,
+    resolved_bin_path: Option<&str>,
+    health_val: Option<Value>,
+    anomalies_val: Option<Value>,
+    flight_val: Option<Value>,
+    failover_val: Option<Value>,
+    odhcpd_present: bool,
+    dhcp_raw: &str,
+    fw4_guard_ok: bool,
+    legacy_notrack_active: bool,
+    pctx: &PlatformDoctorContext,
+    dnsmasq_cascade_override: Option<&net_stack::DnsmasqCascadeStatus>,
+    iptables_check: Option<&crate::net_stack_iptables::IptablesActiveCheck>,
+    quic_audit_opt: Option<&QuicConfigAuditSnapshot>,
+    #[cfg(feature = "monitoring-full")] dns_path_opt: Option<&crate::dns_doctor::DnsPathReport>,
+) -> DoctorReport {
+    let owned_quic_audit;
+    let quic_audit = match quic_audit_opt {
+        Some(qa) => qa,
+        None => {
+            owned_quic_audit = extract_quic_config_audit_snapshot(d);
+            &owned_quic_audit
+        }
+    };
+    let inbound_only_wireguard_tags =
+        read_inbound_only_wireguard_endpoint_tags(&d.settings.core_config_path);
+    let is_entware = pctx.platform.is_entware();
+    let is_iptables = pctx.firewall_kind == crate::platform::FirewallKind::Iptables;
+    let effective_nft_table_active = if is_iptables {
+        iptables_check.map_or(live.nft_table_active, |c| c.active)
+    } else {
+        live.nft_table_active
+    };
+    let dns_probe_addr = local_dns_probe_addr_for(pctx.platform, &d.settings);
+    let en = is_en_lang(&d.settings.lang);
+    let empty_subs: Vec<(String, String)> = d
+        .outbound_sources
+        .iter()
+        .filter(|s| {
+            s.enabled
+                && s.source_type == "subscription"
+                && s.cached_nodes.is_empty()
+                && s.proxy_links.is_empty()
+        })
+        .map(|s| (s.id.clone(), s.name.clone()))
+        .collect();
+    let (total_servers, enabled_servers) = if crate::store::HAS_SERVER_INBOUNDS {
+        d.preserved_servers_counts()
+    } else {
+        (0, 0)
+    };
+    let sys = sys_info::collect_host_info();
+    let checks_total = 17usize;
+    let ctx = DoctorEvalCtx {
+        state,
+        d,
+        live,
+        resolved_bin_path,
+        health_val: health_val.as_ref(),
+        anomalies_val: anomalies_val.as_ref(),
+        flight_val: flight_val.as_ref(),
+        failover_val: failover_val.as_ref(),
+        odhcpd_present,
+        dhcp_raw,
+        fw4_guard_ok,
+        legacy_notrack_active,
+        pctx,
+        dnsmasq_cascade_override,
+        iptables_check,
+        quic_audit,
+        #[cfg(feature = "monitoring-full")]
+        dns_path_opt,
+        inbound_only_wireguard_tags: &inbound_only_wireguard_tags,
+        is_entware,
+        is_iptables,
+        effective_nft_table_active,
+        dns_probe_addr,
+        en,
+        core_bin_path: &d.settings.core_bin_path,
+        proxy_mode: &d.settings.proxy_mode,
+        smart_queue: d.settings.smart_queue,
+        bootstrap_dns_empty: d.settings.bootstrap_dns_servers.is_empty(),
+        fakeip_enabled: d.settings.fakeip_enabled,
+        enable_watchdog: d.settings.enable_watchdog,
+        enabled_sections: d.sections.iter().filter(|s| s.enabled).count(),
+        total_sections: d.sections.len(),
+        empty_subs: &empty_subs,
+        sources_len: d.outbound_sources.len(),
+        balancers_len: balancers_count,
+        total_servers,
+        enabled_servers,
+        sys: &sys,
+        checks_total,
+    };
+
+    let mut findings = Vec::new();
+    let s1_4 = doctor_check_core_and_firewall(&ctx, &mut findings);
+    let s5_6 = doctor_check_dns_and_sections(&ctx, &mut findings);
+    let s7_9 = doctor_check_resources_and_outbounds(&ctx, &mut findings);
+    let s10_11b = doctor_check_offload_and_platform(&ctx, &mut findings);
+    doctor_check_runtime_and_rulesets(&ctx, &mut findings);
+    let sum = doctor_build_pipeline_and_summary(&ctx, &mut findings, &s1_4, &s5_6, &s7_9);
+    let subsystems = doctor_build_subsystems(&ctx, &s1_4, &s5_6, &s7_9, &s10_11b, &sum);
+
     DoctorReport {
-        healthy,
+        healthy: sum.healthy,
         timestamp: unix_now_secs(),
         checks_total,
-        checks_passed,
+        checks_passed: sum.checks_passed,
         subsystems,
         findings,
-        summary,
-        pipeline_nodes,
-        root_causes,
+        summary: sum.summary,
+        pipeline_nodes: sum.pipeline_nodes,
+        root_causes: sum.root_causes,
         #[cfg(feature = "monitoring-full")]
         dns_path: dns_path_opt.cloned(),
     }
