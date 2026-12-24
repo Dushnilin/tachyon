@@ -4559,10 +4559,19 @@ function createOutboundsContent(section) {
         'csqtt_port',
         'csqtt_password',
         'csqtt_mode',
-        'csqtt_obfs',
         'csqtt_raw_port',
         'csqtt_wg_port',
         'csqtt_local_port',
+        'csqtt_chunk1',
+        'csqtt_wg_private_key',
+        'csqtt_wg_peer_public_key',
+        'csqtt_wg_address',
+        'csqtt_uri',
+      ].forEach((k) => uci.unset(UCI_PACKAGE, sectionId, k));
+    }
+    if (st !== 'csqtt' && st !== 'wdtt') {
+      [
+        'csqtt_obfs',
         'csqtt_hashes',
         'csqtt_workers',
         'csqtt_turn_transport',
@@ -4575,11 +4584,6 @@ function createOutboundsContent(section) {
         'csqtt_vk_client_ids',
         'csqtt_mtu',
         'csqtt_device_id',
-        'csqtt_chunk1',
-        'csqtt_wg_private_key',
-        'csqtt_wg_peer_public_key',
-        'csqtt_wg_address',
-        'csqtt_uri',
       ].forEach((k) => uci.unset(UCI_PACKAGE, sectionId, k));
     }
     if (st !== 'wdtt') {
@@ -11183,16 +11187,22 @@ function createOutboundsContent(section) {
     'general',
     form.DynamicList,
     'csqtt_hashes',
-    _('Peer Hashes / Keys'),
+    _('VK Call Hashes / Peer Hashes'),
+    _(
+      'VK call links (https://vk.com/call/join/...) or call hashes for VK TURN relay (whitelist mode).',
+    ),
   );
   o.modalonly = true;
+  o.placeholder = 'https://vk.com/call/join/...';
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption('general', form.Value, 'csqtt_workers', _('Workers'));
   o.modalonly = true;
   o.datatype = 'uinteger';
   o.placeholder = '1';
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption(
     'general',
@@ -11208,6 +11218,7 @@ function createOutboundsContent(section) {
   o.value('tcp_tls', 'tcp_tls');
   o.value('tls', 'tls');
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption(
     'general',
@@ -11218,6 +11229,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = 'turn.example.com:3478';
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption(
     'general',
@@ -11228,6 +11240,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = 'turn:turn.example.com:3478?transport=udp';
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption(
     'general',
@@ -11237,6 +11250,7 @@ function createOutboundsContent(section) {
   );
   o.modalonly = true;
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption(
     'general',
@@ -11247,6 +11261,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.password = true;
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption(
     'general',
@@ -11267,6 +11282,7 @@ function createOutboundsContent(section) {
   o.value('yandex', 'yandex');
   o.value('telemost', 'telemost');
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption(
     'general',
@@ -11280,6 +11296,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.password = true;
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption(
     'general',
@@ -11289,12 +11306,14 @@ function createOutboundsContent(section) {
   );
   o.modalonly = true;
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption('general', form.Value, 'csqtt_mtu', _('MTU'));
   o.modalonly = true;
   o.datatype = 'uinteger';
   o.placeholder = '1350';
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption(
     'general',
@@ -11314,6 +11333,7 @@ function createOutboundsContent(section) {
   );
   o.modalonly = true;
   o.depends('source_type', 'csqtt');
+  o.depends('source_type', 'wdtt');
 
   o = section.taboption(
     'general',

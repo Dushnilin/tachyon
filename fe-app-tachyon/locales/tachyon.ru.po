@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-22 09:36+0300\n"
-"PO-Revision-Date: 2026-12-22 09:36+0300\n"
+"POT-Creation-Date: 2026-12-24 10:38+0300\n"
+"PO-Revision-Date: 2026-12-24 10:38+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -9395,9 +9395,6 @@ msgstr "Полезный груз (I5)"
 msgid "Peer Hashes (comma-separated)"
 msgstr "Хеши / Ключи узлов (через запятую)"
 
-msgid "Peer Hashes / Keys"
-msgstr "Хэши / ключи пиров"
-
 msgid "Peer Public Key"
 msgstr "Публичный ключ пира"
 
@@ -14471,6 +14468,9 @@ msgstr "Используются системные логин и пароль �
 msgid "VK Auth Mode"
 msgstr "Режим авторизации VK"
 
+msgid "VK Call Hashes / Peer Hashes"
+msgstr ""
+
 msgid "VK Client IDs (comma-separated)"
 msgstr "VK Client IDs (через запятую)"
 
@@ -14485,6 +14485,9 @@ msgstr "VK Cookie (для режима авторизации по cookie)"
 
 msgid "VK anonymous token endpoints may require captcha or cookies under rate-limiting. For higher reliability, supply VK Cookie in cookie mode, configure a custom TURN server/URLs, or use wg / raw direct UDP mode."
 msgstr "Анонимные эндпоинты токенов VK при ограничениях частоты могут требовать капчу или cookie. Для большей стабильности укажите VK Cookie в режиме cookie, настройте свой TURN-сервер/URL или используйте режим wg / raw direct UDP."
+
+msgid "VK call links (https://vk.com/call/join/...) or call hashes for VK TURN relay (whitelist mode)."
+msgstr ""
 
 msgid "VK session Cookie header value used when VK Auth Mode is cookie (or auto-detected when non-empty)."
 msgstr "Значение заголовка Cookie сессии VK для режима авторизации cookie (или определяется автоматически, если не пусто)."
@@ -15688,6 +15691,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Peer Hashes / Keys"
+msgstr "Хэши / ключи пиров"
 
 msgid "Issues"
 msgstr "Проблемы"

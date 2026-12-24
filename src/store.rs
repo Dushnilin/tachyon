@@ -9535,7 +9535,14 @@ impl RouterStoreData {
                         csqtt_vk_client_ids: b.list("csqtt_vk_client_ids"),
                         csqtt_mtu: b.opt_u16(&["csqtt_mtu"]),
                         csqtt_device_id: b.opt_str("csqtt_device_id"),
-                        csqtt_uri: b.opt_str("csqtt_uri"),
+                        csqtt_uri: {
+                            let u = b.opt_str("csqtt_uri");
+                            if u.is_empty() {
+                                b.opt_str("warp_flow_uri")
+                            } else {
+                                u
+                            }
+                        },
                         csqtt_chunk1: b.opt("csqtt_chunk1").is_some_and(parse_bool),
                         csqtt_wg_private_key: b.opt_str("csqtt_wg_private_key"),
                         csqtt_wg_peer_public_key: b.opt_str("csqtt_wg_peer_public_key"),
@@ -10369,7 +10376,14 @@ impl RouterStoreData {
                         csqtt_vk_client_ids: b.list("csqtt_vk_client_ids"),
                         csqtt_mtu: b.opt_u16(&["csqtt_mtu"]),
                         csqtt_device_id: b.opt_str("csqtt_device_id"),
-                        csqtt_uri: b.opt_str("csqtt_uri"),
+                        csqtt_uri: {
+                            let u = b.opt_str("csqtt_uri");
+                            if u.is_empty() {
+                                b.opt_str("warp_flow_uri")
+                            } else {
+                                u
+                            }
+                        },
                         csqtt_chunk1: b.opt("csqtt_chunk1").is_some_and(parse_bool),
                         csqtt_wg_private_key: b.opt_str("csqtt_wg_private_key"),
                         csqtt_wg_peer_public_key: b.opt_str("csqtt_wg_peer_public_key"),

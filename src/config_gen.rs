@@ -1909,9 +1909,14 @@ struct WdttUriOverrides<'a> {
     mtu: u16,
     device_id: &'a str,
     obfs: &'a str,
+    hashes: &'a [String],
     vk_auth_mode: &'a str,
     vk_cookie: &'a str,
+    vk_client_ids: &'a [String],
     turn_server: &'a str,
+    turn_urls: &'a [String],
+    turn_username: &'a str,
+    turn_password: &'a str,
     turn_transport: &'a str,
 }
 
@@ -1946,6 +1951,28 @@ fn apply_wdtt_uri_overrides(obj: &mut Map<String, Value>, ov: &WdttUriOverrides<
     if matches!(obfs.as_str(), "audio" | "video" | "unified") {
         obj.insert("obfs".into(), json!(obfs));
     }
+    if !ov.hashes.is_empty() {
+        let mut merged_hashes: Vec<String> = obj
+            .get("hashes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for h in parse_csqtt_hashes_tokens(ov.hashes.iter().map(String::as_str)) {
+            if !merged_hashes.iter().any(|existing| existing == &h) {
+                merged_hashes.push(h);
+            }
+        }
+        if !merged_hashes.is_empty() {
+            obj.insert("hashes".into(), json!(merged_hashes));
+        }
+    }
     let vk_auth = ov.vk_auth_mode.trim().to_ascii_lowercase();
     if is_valid_wdtt_vk_auth_mode(&vk_auth) {
         obj.insert("vk_auth_mode".into(), json!(vk_auth));
@@ -1953,8 +1980,20 @@ fn apply_wdtt_uri_overrides(obj: &mut Map<String, Value>, ov: &WdttUriOverrides<
     if !ov.vk_cookie.is_empty() {
         obj.insert("vk_cookie".into(), json!(ov.vk_cookie));
     }
+    if !ov.vk_client_ids.is_empty() {
+        obj.insert("vk_client_ids".into(), json!(ov.vk_client_ids));
+    }
     if !ov.turn_server.trim().is_empty() {
         obj.insert("turn_server".into(), json!(ov.turn_server.trim()));
+    }
+    if !ov.turn_urls.is_empty() {
+        obj.insert("turn_urls".into(), json!(ov.turn_urls));
+    }
+    if !ov.turn_username.is_empty() {
+        obj.insert("turn_username".into(), json!(ov.turn_username));
+    }
+    if !ov.turn_password.is_empty() {
+        obj.insert("turn_password".into(), json!(ov.turn_password));
     }
     let turn_tr = ov.turn_transport.trim().to_ascii_lowercase();
     if matches!(turn_tr.as_str(), "auto" | "tcp" | "udp" | "tcp_tls" | "tls") {
@@ -8332,12 +8371,32 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             }
         }
         "wdtt" | "csqtt" => {
+            let uri_overrides = WdttUriOverrides {
+                workers: src.csqtt_workers,
+                mtu: src.csqtt_mtu,
+                device_id: &src.csqtt_device_id,
+                obfs: &src.csqtt_obfs,
+                hashes: &src.csqtt_hashes,
+                vk_auth_mode: &src.csqtt_vk_auth_mode,
+                vk_cookie: &src.csqtt_vk_cookie,
+                vk_client_ids: &src.csqtt_vk_client_ids,
+                turn_server: &src.csqtt_turn_server,
+                turn_urls: &src.csqtt_turn_urls,
+                turn_username: &src.csqtt_turn_username,
+                turn_password: &src.csqtt_turn_password,
+                turn_transport: &src.csqtt_turn_transport,
+            };
             if !src.proxy_links.is_empty() {
                 for (idx, link) in src.proxy_links.iter().enumerate() {
-                    if let Some(node) = parse_proxy_uri(link, idx)
+                    if let Some(mut node) = parse_proxy_uri(link, idx)
                         && passes_source_filters(src, &node.tag, &node.country)
                         && !out.iter().any(|(t, _)| t == &node.tag)
                     {
+                        if let Some(obj) = node.outbound_json.as_object_mut()
+                            && obj.get("type").and_then(Value::as_str) == Some("wdtt")
+                        {
+                            apply_wdtt_uri_overrides(obj, &uri_overrides);
+                        }
                         out.push((node.tag, node.outbound_json));
                     }
                 }
@@ -8355,19 +8414,7 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                         && let Some(obj) = node.outbound_json.as_object_mut()
                     {
                         obj.insert("tag".into(), json!(tag));
-                        apply_wdtt_uri_overrides(
-                            obj,
-                            &WdttUriOverrides {
-                                workers: src.csqtt_workers,
-                                mtu: src.csqtt_mtu,
-                                device_id: &src.csqtt_device_id,
-                                obfs: &src.csqtt_obfs,
-                                vk_auth_mode: &src.csqtt_vk_auth_mode,
-                                vk_cookie: &src.csqtt_vk_cookie,
-                                turn_server: &src.csqtt_turn_server,
-                                turn_transport: &src.csqtt_turn_transport,
-                            },
-                        );
+                        apply_wdtt_uri_overrides(obj, &uri_overrides);
                         out.push((tag, node.outbound_json));
                     }
                 } else {
@@ -27632,9 +27679,14 @@ fn resolve_section_outbound(
                                 mtu: eff_mtu,
                                 device_id: eff_did,
                                 obfs: &sec.csqtt_obfs,
+                                hashes: &sec.csqtt_hashes,
                                 vk_auth_mode: &sec.csqtt_vk_auth_mode,
                                 vk_cookie: &sec.csqtt_vk_cookie,
+                                vk_client_ids: &sec.csqtt_vk_client_ids,
                                 turn_server: &sec.csqtt_turn_server,
+                                turn_urls: &sec.csqtt_turn_urls,
+                                turn_username: &sec.csqtt_turn_username,
+                                turn_password: &sec.csqtt_turn_password,
                                 turn_transport: &sec.csqtt_turn_transport,
                             },
                         );
@@ -34567,6 +34619,39 @@ mod tests {
         let roundtrip_wg = parse_proxy_uri(&wg_uri, 0).expect("roundtrip wdtt wg uri");
         assert_eq!(roundtrip_wg.outbound_json["type"], "wdtt");
         assert_eq!(roundtrip_wg.outbound_json["mode"], "wg");
+    }
+
+    #[test]
+    fn test_wdtt_uri_source_applies_vk_hashes_and_turn_overrides() {
+        let src_uri = OutboundSource {
+            id: "vk_uri".into(),
+            enabled: true,
+            source_type: "wdtt".into(),
+            csqtt_uri: "csqtt://connect?v=2&host=example.com&peer=46000&password=secret".into(),
+            csqtt_hashes: vec!["https://vk.com/call/join/TestVkHash123".into()],
+            csqtt_vk_auth_mode: "vkcalls".into(),
+            ..Default::default()
+        };
+        let built_uri = build_source_outbounds(&src_uri);
+        assert_eq!(built_uri.len(), 1);
+        assert_eq!(built_uri[0].1["type"], "wdtt");
+        assert_eq!(built_uri[0].1["hashes"], json!(["TestVkHash123"]));
+        assert_eq!(built_uri[0].1["vk_auth_mode"], "vkcalls");
+
+        let src_link = OutboundSource {
+            id: "vk_link".into(),
+            enabled: true,
+            source_type: "csqtt".into(),
+            proxy_links: vec![
+                "csqtt://connect?v=2&host=example.com&peer=46000&password=secret".into(),
+            ],
+            csqtt_hashes: vec!["TestVkHash456".into()],
+            ..Default::default()
+        };
+        let built_link = build_source_outbounds(&src_link);
+        assert_eq!(built_link.len(), 1);
+        assert_eq!(built_link[0].1["type"], "wdtt");
+        assert_eq!(built_link[0].1["hashes"], json!(["TestVkHash456"]));
     }
 
     #[test]

@@ -15564,10 +15564,15 @@ function createSectionContent(section) {
     'settings',
     form.DynamicList,
     'csqtt_hashes',
-    _('Peer Hashes / Keys'),
+    _('VK Call Hashes / Peer Hashes'),
+    _(
+      'VK call links (https://vk.com/call/join/...) or call hashes for VK TURN relay (whitelist mode).',
+    ),
   );
   o.modalonly = true;
+  o.placeholder = 'https://vk.com/call/join/...';
   o.depends('action', 'csqtt');
+  o.depends('action', 'wdtt');
 
   o = section.taboption('settings', form.Value, 'csqtt_workers', _('Workers'));
   o.modalonly = true;
@@ -15590,6 +15595,7 @@ function createSectionContent(section) {
   o.value('tcp_tls', 'tcp_tls');
   o.value('tls', 'tls');
   o.depends('action', 'csqtt');
+  o.depends('action', 'wdtt');
 
   o = section.taboption(
     'settings',
@@ -15601,6 +15607,7 @@ function createSectionContent(section) {
   o.rmempty = true;
   o.placeholder = 'turn.example.com:3478';
   o.depends('action', 'csqtt');
+  o.depends('action', 'wdtt');
 
   o = section.taboption(
     'settings',
@@ -15611,6 +15618,7 @@ function createSectionContent(section) {
   o.modalonly = true;
   o.placeholder = 'turn:turn.example.com:3478?transport=udp';
   o.depends('action', 'csqtt');
+  o.depends('action', 'wdtt');
 
   o = section.taboption(
     'settings',
@@ -15621,6 +15629,7 @@ function createSectionContent(section) {
   o.modalonly = true;
   o.rmempty = true;
   o.depends('action', 'csqtt');
+  o.depends('action', 'wdtt');
 
   o = section.taboption(
     'settings',
@@ -15632,6 +15641,7 @@ function createSectionContent(section) {
   o.rmempty = true;
   o.password = true;
   o.depends('action', 'csqtt');
+  o.depends('action', 'wdtt');
 
   o = section.taboption(
     'settings',
@@ -15652,6 +15662,7 @@ function createSectionContent(section) {
   o.value('yandex', 'yandex');
   o.value('telemost', 'telemost');
   o.depends('action', 'csqtt');
+  o.depends('action', 'wdtt');
 
   o = section.taboption(
     'settings',
@@ -15666,6 +15677,7 @@ function createSectionContent(section) {
   o.rmempty = true;
   o.password = true;
   o.depends('action', 'csqtt');
+  o.depends('action', 'wdtt');
 
   o = section.taboption(
     'settings',
@@ -15675,6 +15687,7 @@ function createSectionContent(section) {
   );
   o.modalonly = true;
   o.depends('action', 'csqtt');
+  o.depends('action', 'wdtt');
 
   o = section.taboption('settings', form.Value, 'csqtt_mtu', _('MTU'));
   o.modalonly = true;

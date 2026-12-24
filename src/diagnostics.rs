@@ -665,9 +665,28 @@ pub async fn refresh_live_telemetry(state: &Arc<AppState>, core: &Arc<CoreManage
     }
 }
 
+#[inline(never)]
+fn build_doctor_report_boxed<'a>(
+    state: &'a Arc<AppState>,
+    resolved_bin_path: Option<&'a str>,
+    health_val: Option<Value>,
+    anomalies_val: Option<Value>,
+    flight_val: Option<Value>,
+    failover_val: Option<Value>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = DoctorReport> + Send + 'a>> {
+    Box::pin(build_doctor_report(
+        state,
+        resolved_bin_path,
+        health_val,
+        anomalies_val,
+        flight_val,
+        failover_val,
+    ))
+}
+
 /// Run Local Doctor without querying live Clash endpoints directly (uses stored telemetry).
 pub async fn run_local_doctor(state: &Arc<AppState>) -> DoctorReport {
-    Box::pin(build_doctor_report(state, None, None, None, None, None)).await
+    build_doctor_report_boxed(state, None, None, None, None, None).await
 }
 
 /// Full causal Local Doctor querying live `tachyon-core` health, anomalies, Flight failures, and failover.
@@ -691,14 +710,14 @@ pub async fn run_local_doctor_with_core(
         (None, None, None, None)
     };
     let bin_path = core.resolve_bin_path().await;
-    Box::pin(build_doctor_report(
+    build_doctor_report_boxed(
         state,
         Some(bin_path.as_str()),
         health,
         anomalies,
         flight_failures,
         failover,
-    ))
+    )
     .await
 }
 
@@ -2127,7 +2146,7 @@ async fn build_doctor_report(
     let (d, balancers_count, quic_audit, bootstrap_servers) = {
         let store = state.data.read().await;
         let (snap, bal_cnt) = build_doctor_store_snapshot(&store);
-        let qa = extract_quic_config_audit_snapshot(&store);
+        let qa = Box::new(extract_quic_config_audit_snapshot(&store));
         let bootstrap: Vec<String> = store
             .settings
             .bootstrap_dns_servers
@@ -2135,20 +2154,20 @@ async fn build_doctor_report(
             .take(crate::dns_doctor::MAX_BOOTSTRAP_PROBES)
             .cloned()
             .collect();
-        (snap, bal_cnt, qa, bootstrap)
+        (Box::new(snap), bal_cnt, qa, bootstrap)
     };
     #[cfg(not(feature = "monitoring-full"))]
     let (d, balancers_count, quic_audit) = {
         let store = state.data.read().await;
         let (snap, bal_cnt) = build_doctor_store_snapshot(&store);
-        let qa = extract_quic_config_audit_snapshot(&store);
-        (snap, bal_cnt, qa)
+        let qa = Box::new(extract_quic_config_audit_snapshot(&store));
+        (Box::new(snap), bal_cnt, qa)
     };
     let live = {
         let live = state.live.read().await;
-        DoctorLiveSnapshot::from(&*live)
+        Box::new(DoctorLiveSnapshot::from(&*live))
     };
-    let pctx = PlatformDoctorContext::detect_live();
+    let pctx = Box::new(PlatformDoctorContext::detect_live());
     let (odhcpd_present, dhcp_raw, fw4_guard_ok) = if cfg!(windows) || pctx.platform.is_entware() {
         (
             false,
@@ -6359,14 +6378,136 @@ fn spawn_detached_daemon_restart(init_script: &Path) -> anyhow::Result<()> {
     }
 }
 
+#[inline(never)]
+fn core_health_ok_boxed<'a>(
+    core: &'a Arc<CoreManager>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+    Box::pin(async move { core.get_core_health().await.is_ok() })
+}
+
+#[inline(never)]
+fn qf_part_prefix_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    fix_id: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<anyhow::Result<String>>> + Send + 'a>>
+{
+    Box::pin(qf_part_prefix(state, core, fix_id))
+}
+
+#[inline(never)]
+fn qf_part_core_dns_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    fix_id: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send + 'a>> {
+    Box::pin(qf_part_core_dns(state, core, fix_id))
+}
+
+#[inline(never)]
+fn qf_part_runtime_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    fix_id: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send + 'a>> {
+    Box::pin(qf_part_runtime(state, core, fix_id))
+}
+
+#[inline(never)]
+fn qf_part_tuning_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    fix_id: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send + 'a>> {
+    Box::pin(qf_part_tuning(state, core, fix_id))
+}
+
 async fn apply_quick_fix_single(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
     fix_id: &str,
 ) -> anyhow::Result<String> {
+    if let Some(res) = qf_part_prefix_boxed(state, core, fix_id).await {
+        return res;
+    }
+    match fix_id {
+        "restart_core"
+        | "start_core"
+        | "start_tachyon_core"
+        | "hot_reload_core"
+        | "doctor_fix"
+        | "heal_network_stack"
+        | "rebuild_rules"
+        | "reset_firewall"
+        | "reconcile_nftables"
+        | "reconcile_firewall"
+        | "fix_bootstrap_dns"
+        | "switch_to_doh"
+        | "clear_dns_cache"
+        | "restart_core_dns"
+        | "restart_tachyon_core_dns"
+        | "flush_core_dns"
+        | "fix_dnsmasq"
+        | "fix_odhcpd_ipv6_dns"
+        | "fix_resolv_symlink"
+        | "start_watchdog"
+        | "optimize_memory"
+        | "trim_core_memory"
+        | "optimize_mtu"
+        | "flush_conntrack" => qf_part_core_dns_boxed(state, core, fix_id).await,
+        "fix_system_time"
+        | "update_subscriptions"
+        | "restart_providers"
+        | "fix_wan_interface"
+        | "fix_gateway"
+        | "restart_network"
+        | "reset_outbound_pool"
+        | "restore_primary_failover"
+        | "rollback_core_binary"
+        | "capture_blackbox"
+        | "restore_native_internet"
+        | "enable_safe_bypass"
+        | "flush_nftables"
+        | "enable_autostart"
+        | "enable_default_desync"
+        | "rollback_known_good"
+        | "fix_uci_config"
+        | "restore_lkg"
+        | "switch_core_full"
+        | "fix_fakeip_cidr"
+        | "fix_ip_symlink"
+        | "restart_tachyon_daemon"
+        | "repair_warp_auto" => qf_part_runtime_boxed(state, core, fix_id).await,
+        "fix_quic_brutal_rate"
+        | "fix_masque_mtu"
+        | "fix_quic_urltest"
+        | "enable_fakeip_for_domain_sections"
+        | "repair_tun_or_switch_tproxy"
+        | "install_entware_netfilter_pkgs"
+        | "cleanup_tmpfs_artifacts"
+        | "update_rulesets"
+        | "restart_stream_service"
+        | "fix_route_guard_order"
+        | "ack_store_recovery"
+        | "upgrade_core"
+        | "sync_flow_offload_guard"
+        | "disable_flow_offloading" => qf_part_tuning_boxed(state, core, fix_id).await,
+        _ => anyhow::bail!("Неизвестный код быстрого исправления: {fix_id}"),
+    }
+}
+
+async fn qf_part_prefix(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    fix_id: &str,
+) -> Option<anyhow::Result<String>> {
     if let Some(src_id) = fix_id.strip_prefix("repair_warp_auto:") {
         let src_id = src_id.trim();
-        anyhow::ensure!(!src_id.is_empty(), "Пустой source_id для repair_warp_auto");
+        if src_id.is_empty() {
+            return Some(Err(anyhow::anyhow!(
+                "Пустой source_id для repair_warp_auto"
+            )));
+        }
         #[cfg(feature = "warp-auto")]
         {
             let _ = crate::warp_auto::clear_source_backoff(state, src_id);
@@ -6376,48 +6517,57 @@ async fn apply_quick_fix_single(
             .await;
             let ok = res.get("success").and_then(Value::as_bool).unwrap_or(false)
                 || res.get("ok").and_then(Value::as_bool).unwrap_or(false);
-            anyhow::ensure!(
-                ok,
-                "{}",
-                res.get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("не удалось запустить WARP Auto скан")
-            );
-            return Ok(format!(
+            if !ok {
+                return Some(Err(anyhow::anyhow!(
+                    "{}",
+                    res.get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("не удалось запустить WARP Auto скан")
+                )));
+            }
+            return Some(Ok(format!(
                 "Пауза ошибок сброшена и запущено сканирование WARP Auto '{src_id}'"
-            ));
+            )));
         }
         #[cfg(not(feature = "warp-auto"))]
         {
             let _ = (state, core);
-            anyhow::bail!("Модуль WARP Auto недоступен в сборке Light");
+            return Some(Err(anyhow::anyhow!(
+                "Модуль WARP Auto недоступен в сборке Light"
+            )));
         }
     }
 
     if let Some(bal_id) = fix_id.strip_prefix("fix_quic_urltest:") {
         let bal_id = bal_id.trim();
-        anyhow::ensure!(
-            !bal_id.is_empty(),
-            "Пустой balancer_id для fix_quic_urltest"
-        );
+        if bal_id.is_empty() {
+            return Some(Err(anyhow::anyhow!(
+                "Пустой balancer_id для fix_quic_urltest"
+            )));
+        }
         let mut changed = 0usize;
         let mut candidate = Box::new(state.data.read().await.clone());
         changed += relax_quic_urltest_in_store(&mut candidate, Some(bal_id));
         if changed > 0 {
-            Box::pin(transaction::commit_transaction(state, *candidate)).await?;
-            Box::pin(core.apply_or_reload()).await?;
+            if let Err(e) = Box::pin(transaction::commit_transaction(state, *candidate)).await {
+                return Some(Err(e));
+            }
+            if let Err(e) = Box::pin(core.apply_or_reload()).await {
+                return Some(Err(e));
+            }
         }
-        return Ok(format!(
+        return Some(Ok(format!(
             "Параметры urltest для балансировщика '{bal_id}' смягчены (>= 60 с, tolerance >= 150 мс; изменений: {changed})"
-        ));
+        )));
     }
 
     if let Some(group) = fix_id.strip_prefix("stabilize_flapping_group:") {
         let group = group.trim();
-        anyhow::ensure!(
-            !group.is_empty(),
-            "Пустая группа для stabilize_flapping_group"
-        );
+        if group.is_empty() {
+            return Some(Err(anyhow::anyhow!(
+                "Пустая группа для stabilize_flapping_group"
+            )));
+        }
         let kicked = core
             .kick_core_filtered(None, None, Some(group), Some(30_000))
             .await
@@ -6427,8 +6577,12 @@ async fn apply_quick_fix_single(
         let mut candidate = Box::new(state.data.read().await.clone());
         let relaxed = relax_quic_urltest_in_store(&mut candidate, Some(group));
         if relaxed > 0 {
-            Box::pin(transaction::commit_transaction(state, *candidate)).await?;
-            Box::pin(core.apply_or_reload()).await?;
+            if let Err(e) = Box::pin(transaction::commit_transaction(state, *candidate)).await {
+                return Some(Err(e));
+            }
+            if let Err(e) = Box::pin(core.apply_or_reload()).await {
+                return Some(Err(e));
+            }
         }
         state
             .live
@@ -6436,18 +6590,22 @@ async fn apply_quick_fix_single(
             .await
             .group_selection_history
             .remove(group);
-        return Ok(format!(
+        return Some(Ok(format!(
             "Группа '{group}' стабилизирована (закрыто зависших сессий: {kicked}, обновлено балансировщиков: {relaxed})"
-        ));
+        )));
     }
 
     if let Some(tag) = fix_id.strip_prefix("reset_outbound_pool:") {
         let tag = tag.trim();
-        anyhow::ensure!(
-            !tag.is_empty(),
-            "Пустой тег outbound для reset_outbound_pool"
-        );
-        let res = core.reset_core_outbound(tag, true, None).await?;
+        if tag.is_empty() {
+            return Some(Err(anyhow::anyhow!(
+                "Пустой тег outbound для reset_outbound_pool"
+            )));
+        }
+        let res = match core.reset_core_outbound(tag, true, None).await {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
         let kicked = core
             .kick_core_filtered(None, None, Some(tag), Some(30_000))
             .await
@@ -6458,12 +6616,20 @@ async fn apply_quick_fix_single(
             .get("closed_sessions")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        return Ok(format!(
+        return Some(Ok(format!(
             "Пул узла '{tag}' сброшен (rebind/probe, закрыто сессий: {}, зависших: {kicked})",
             closed
-        ));
+        )));
     }
 
+    None
+}
+
+async fn qf_part_core_dns(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    fix_id: &str,
+) -> anyhow::Result<String> {
     match fix_id {
         "restart_core" | "start_core" | "start_tachyon_core" => {
             qf_core_start(core).await?;
@@ -6711,6 +6877,16 @@ async fn apply_quick_fix_single(
                 Ok("Таблица активных сессий ядра и conntrack очищена".to_string())
             }
         }
+        _ => anyhow::bail!("Неизвестный код быстрого исправления: {fix_id}"),
+    }
+}
+
+async fn qf_part_runtime(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    fix_id: &str,
+) -> anyhow::Result<String> {
+    match fix_id {
         "fix_system_time" => {
             if !cfg!(windows) {
                 let ntp_servers = ["216.239.35.0", "162.159.200.1", "pool.ntp.org"];
@@ -6989,6 +7165,16 @@ async fn apply_quick_fix_single(
                 anyhow::bail!("Модуль WARP Auto недоступен в сборке Light");
             }
         }
+        _ => anyhow::bail!("Неизвестный код быстрого исправления: {fix_id}"),
+    }
+}
+
+async fn qf_part_tuning(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    fix_id: &str,
+) -> anyhow::Result<String> {
+    match fix_id {
         "fix_quic_brutal_rate" => {
             let cap_mbps = if sys_info::collect_host_info().mem_total_bytes <= 268_435_456 {
                 200
@@ -7504,7 +7690,7 @@ pub async fn apply_quick_fix_verified_with_trigger(
         let deadline = Instant::now() + Duration::from_millis(settle_ms);
         while Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(250)).await;
-            if core.get_core_health().await.is_ok() {
+            if core_health_ok_boxed(core).await {
                 break;
             }
         }

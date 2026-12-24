@@ -1574,6 +1574,7 @@ pub fn collect_plan_candidates(report: &DoctorReport) -> Vec<PlannedFixCandidate
     out
 }
 
+#[inline(never)]
 fn run_doctor_boxed<'a>(
     state: &'a Arc<AppState>,
     core: &'a Arc<CoreManager>,
@@ -1581,6 +1582,7 @@ fn run_doctor_boxed<'a>(
     Box::pin(diagnostics::run_local_doctor_with_core(state, core))
 }
 
+#[inline(never)]
 fn run_verified_fix_boxed<'a>(
     state: &'a Arc<AppState>,
     core: &'a Arc<CoreManager>,
