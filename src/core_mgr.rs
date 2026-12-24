@@ -13406,7 +13406,7 @@ fn subscription_source_is_due(
     }
 }
 
-fn read_inbound_port_from_config(config_path: &str, tag: &str) -> Option<u16> {
+pub(crate) fn read_inbound_port_from_config(config_path: &str, tag: &str) -> Option<u16> {
     let resolved = CoreManager::candidate_runtime_core_config_paths(config_path)
         .into_iter()
         .find(|p| p.is_file())?;

@@ -8844,8 +8844,7 @@ fn client_matches_entry(
     false
 }
 
-/// Deterministic offline route explanation helper for `route_guard` preflight without `/proc` reads.
-#[cfg(feature = "monitoring-full")]
+/// Deterministic offline route explanation helper for `route_guard` preflight and service checks without `/proc` reads.
 pub(crate) fn explain_route_static(store: &RouterStoreData, target: &str) -> RouteExplainResult {
     explain_route_with_mac_table(
         store,
@@ -8870,7 +8869,7 @@ pub fn explain_route(
     explain_route_with_mac_table(store, client_ip, target, port, protocol, &mac_table)
 }
 
-fn domain_matches_excluded_token(target_lower: &str, raw_rule: &str) -> bool {
+pub(crate) fn domain_matches_excluded_token(target_lower: &str, raw_rule: &str) -> bool {
     let clean = raw_rule.split('#').next().unwrap_or("").trim();
     if clean.is_empty() || clean.starts_with("//") {
         return false;

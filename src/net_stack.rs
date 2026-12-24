@@ -6555,6 +6555,15 @@ async fn apply_uci_dnsmasq_mutations(
     uci_run(&["commit", "dhcp"]).await;
 }
 
+pub(crate) async fn is_adguard_home_dnsmasq_active() -> bool {
+    if cfg!(not(target_os = "linux")) || crate::platform::is_entware() {
+        return false;
+    }
+    uci_query(&["-q", "get", "dhcp.@dnsmasq[0].port"])
+        .await
+        .is_some_and(|v| v.trim() == "0")
+}
+
 pub(crate) async fn sync_dnsmasq_uci_for_settings(
     settings: &GlobalSettings,
 ) -> Option<(bool, bool)> {

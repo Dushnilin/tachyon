@@ -653,24 +653,6 @@ fn local_secs_for_quiet_check() -> i64 {
     now_unix
 }
 
-#[cfg(test)]
-mod p5_bug012_tz_tests {
-    use super::{parse_posix_fixed_tz_offset_secs, parse_utc_numeric_offset_secs};
-
-    #[test]
-    fn test_p5_bug012_posix_tz_fixed_offsets_avoid_date_subprocess() {
-        assert_eq!(parse_posix_fixed_tz_offset_secs("MSK-3"), Some(3 * 3600));
-        assert_eq!(parse_posix_fixed_tz_offset_secs("UTC0"), Some(0));
-        assert_eq!(
-            parse_posix_fixed_tz_offset_secs("<+0530>-5:30"),
-            Some(5 * 3600 + 30 * 60)
-        );
-        assert_eq!(parse_posix_fixed_tz_offset_secs("EST5EDT"), None);
-        assert_eq!(parse_utc_numeric_offset_secs("+0300"), Some(3 * 3600));
-        assert_eq!(parse_utc_numeric_offset_secs("-0500"), Some(-5 * 3600));
-    }
-}
-
 pub(crate) fn is_quiet_hours_now(tg: &crate::store::TgBotConfig) -> bool {
     tg.quiet_hours_enabled
         && is_in_quiet_hours_at(
@@ -3962,4 +3944,22 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod p5_bug012_tz_tests {
+    use super::{parse_posix_fixed_tz_offset_secs, parse_utc_numeric_offset_secs};
+
+    #[test]
+    fn test_p5_bug012_posix_tz_fixed_offsets_avoid_date_subprocess() {
+        assert_eq!(parse_posix_fixed_tz_offset_secs("MSK-3"), Some(3 * 3600));
+        assert_eq!(parse_posix_fixed_tz_offset_secs("UTC0"), Some(0));
+        assert_eq!(
+            parse_posix_fixed_tz_offset_secs("<+0530>-5:30"),
+            Some(5 * 3600 + 30 * 60)
+        );
+        assert_eq!(parse_posix_fixed_tz_offset_secs("EST5EDT"), None);
+        assert_eq!(parse_utc_numeric_offset_secs("+0300"), Some(3 * 3600));
+        assert_eq!(parse_utc_numeric_offset_secs("-0500"), Some(-5 * 3600));
+    }
 }

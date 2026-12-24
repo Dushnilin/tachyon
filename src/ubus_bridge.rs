@@ -15339,7 +15339,7 @@ async fn execute_cli_part_components(
                 "check-custom" | "check-domain" | "check-single" => {
                     let arg = rest.get(1).map(String::as_str).unwrap_or("example.com");
                     let mut section = "Custom".to_string();
-                    let mut route_type = "connection".to_string();
+                    let mut explicit_rt: Option<String> = None;
                     let mut domain = arg.to_string();
                     if arg.trim_start().starts_with('{')
                         && let Ok(v) = serde_json::from_str::<Value>(arg)
@@ -15347,28 +15347,47 @@ async fn execute_cli_part_components(
                         if let Some(s) = v.get("section").and_then(Value::as_str) {
                             section = s.to_string();
                         }
-                        if let Some(rt) = v.get("route_type").and_then(Value::as_str) {
-                            route_type = rt.to_string();
+                        if let Some(rt) = v
+                            .get("route_type")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+                        {
+                            explicit_rt = Some(rt.to_string());
                         }
                         if let Some(dom) = v.get("domain").and_then(Value::as_str) {
                             domain = dom.to_string();
                         }
                     } else if sub == "check-single" && rest.len() >= 4 {
                         section = rest[1].clone();
-                        route_type = rest[2].clone();
+                        let rt = rest[2].trim();
+                        if !rt.is_empty() && !rt.eq_ignore_ascii_case("auto") {
+                            explicit_rt = Some(rt.to_string());
+                        }
                         domain = rest[3].clone();
-                    } else {
-                        route_type = infer_domain_route_type(
-                            &domain,
-                            &d.sections,
-                            &d.outbound_sources,
-                            &d.conditions,
-                        );
                     }
-                    let socks_proxy = (d.settings.proxy_mode == "socks" && route_type != "direct")
-                        .then(|| "socks5h://127.0.0.1:1080".to_string());
+                    let is_entware = crate::platform::is_entware();
+                    let is_adguard_dnsmasq = if is_entware {
+                        false
+                    } else {
+                        crate::net_stack::is_adguard_home_dnsmasq_active().await
+                    };
+                    let plan = resolve_service_probe_route(
+                        d,
+                        &domain,
+                        explicit_rt.as_deref(),
+                        is_entware,
+                        is_adguard_dnsmasq,
+                    );
+                    if section == "Custom"
+                        && let Some(ref lbl) = plan.matched_section_label
+                        && !lbl.trim().is_empty()
+                    {
+                        section = lbl.clone();
+                    }
+                    let socks_proxy = resolve_service_probe_socks_proxy(state, d, &plan).await;
                     let fakeip_ranges =
-                        (d.settings.fakeip_enabled && socks_proxy.is_none()).then(|| {
+                        (plan.expects_router_fakeip && socks_proxy.is_none()).then(|| {
                             (
                                 d.settings.fakeip_inet4_range.clone(),
                                 d.settings.fakeip_inet6_range.clone(),
@@ -15376,7 +15395,7 @@ async fn execute_cli_part_components(
                         });
                     let res = probe_service_target(
                         section,
-                        route_type,
+                        plan.route_type,
                         domain,
                         socks_proxy,
                         fakeip_ranges,
@@ -15392,43 +15411,52 @@ async fn execute_cli_part_components(
                         &d.conditions,
                         is_all,
                     );
-                    let is_socks_mode = d.settings.proxy_mode == "socks";
-                    let fakeip_cfg = d.settings.fakeip_enabled.then(|| {
-                        (
-                            d.settings.fakeip_inet4_range.clone(),
-                            d.settings.fakeip_inet6_range.clone(),
-                        )
-                    });
-                    let mut results = vec![Value::Null; targets.len()];
+                    let is_entware = crate::platform::is_entware();
+                    let is_adguard_dnsmasq = if is_entware {
+                        false
+                    } else {
+                        crate::net_stack::is_adguard_home_dnsmasq_active().await
+                    };
+                    let fakeip_cfg = (
+                        d.settings.fakeip_inet4_range.clone(),
+                        d.settings.fakeip_inet6_range.clone(),
+                    );
+                    let mut planned = Vec::with_capacity(targets.len());
+                    for t in &targets {
+                        let sec = t
+                            .get("section")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Service")
+                            .to_string();
+                        let rt = t
+                            .get("route_type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("connection");
+                        let dom = t
+                            .get("domain")
+                            .and_then(Value::as_str)
+                            .unwrap_or("cp.cloudflare.com")
+                            .to_string();
+                        let plan = resolve_service_probe_route(
+                            d,
+                            &dom,
+                            Some(rt),
+                            is_entware,
+                            is_adguard_dnsmasq,
+                        );
+                        let socks_proxy = resolve_service_probe_socks_proxy(state, d, &plan).await;
+                        let fakeip_ranges = (plan.expects_router_fakeip && socks_proxy.is_none())
+                            .then(|| fakeip_cfg.clone());
+                        planned.push((sec, plan.route_type, dom, socks_proxy, fakeip_ranges));
+                    }
+                    let mut results = vec![Value::Null; planned.len()];
                     let mut set = tokio::task::JoinSet::new();
                     let mut next_idx = 0usize;
-                    while next_idx < targets.len() || !set.is_empty() {
-                        while set.len() < 4 && next_idx < targets.len() {
+                    while next_idx < planned.len() || !set.is_empty() {
+                        while set.len() < 4 && next_idx < planned.len() {
                             let idx = next_idx;
                             next_idx += 1;
-                            let t = &targets[idx];
-                            let sec = t
-                                .get("section")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Service")
-                                .to_string();
-                            let rt = t
-                                .get("route_type")
-                                .and_then(Value::as_str)
-                                .unwrap_or("connection")
-                                .to_string();
-                            let dom = t
-                                .get("domain")
-                                .and_then(Value::as_str)
-                                .unwrap_or("cp.cloudflare.com")
-                                .to_string();
-                            let socks_proxy = (is_socks_mode && rt != "direct")
-                                .then(|| "socks5h://127.0.0.1:1080".to_string());
-                            let fakeip_ranges = if socks_proxy.is_none() {
-                                fakeip_cfg.clone()
-                            } else {
-                                None
-                            };
+                            let (sec, rt, dom, socks_proxy, fakeip_ranges) = planned[idx].clone();
                             set.spawn(async move {
                                 (
                                     idx,
@@ -20005,7 +20033,7 @@ fn resolve_section_route_type(
     if matches!(conn.as_str(), "block" | "reject") || matches!(act.as_str(), "block" | "reject") {
         return None;
     }
-    if conn == "direct" || act == "direct" {
+    if matches!(conn.as_str(), "direct" | "bypass") || matches!(act.as_str(), "direct" | "bypass") {
         return Some("direct");
     }
     if matches!(conn.as_str(), "hosts" | "dns") || matches!(act.as_str(), "hosts" | "dns") {
@@ -20058,6 +20086,209 @@ fn map_list_key_to_service(list_key: &str) -> Option<(&'static str, &'static [&'
         "steam" => Some(("Steam", &["store.steampowered.com"])),
         "rutracker" => Some(("RuTracker", &["rutracker.org"])),
         _ => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServiceProbeRoutePlan {
+    route_type: String,
+    matched_section_label: Option<String>,
+    expects_router_fakeip: bool,
+    use_core_mixed_proxy: bool,
+    section_mixed_port: Option<u16>,
+}
+
+fn condition_has_client_scope(
+    cond_id: &str,
+    conditions: &[crate::store::TrafficCondition],
+    visited: &mut std::collections::HashSet<String>,
+) -> bool {
+    if !visited.insert(cond_id.to_string()) {
+        return false;
+    }
+    let Some(cond) = conditions.iter().find(|c| c.enabled && c.id == cond_id) else {
+        return false;
+    };
+    let direct_scope = !cond.client_ips.is_empty()
+        || !cond.source_macs.is_empty()
+        || !cond.source_policies.is_empty()
+        || !cond.source_hostnames.is_empty()
+        || !cond.source_inbounds.is_empty()
+        || !cond.fully_routed_ips.is_empty();
+    if direct_scope {
+        return true;
+    }
+    cond.children
+        .iter()
+        .any(|child| condition_has_client_scope(child, conditions, visited))
+}
+
+fn section_has_client_scope(
+    sec: &crate::store::RoutingSection,
+    conditions: &[crate::store::TrafficCondition],
+) -> bool {
+    if !sec.source_ip_cidr.is_empty()
+        || !sec.source_macs.is_empty()
+        || !sec.source_policies.is_empty()
+        || !sec.source_hostnames.is_empty()
+        || !sec.source_inbounds.is_empty()
+        || !sec.fully_routed_ips.is_empty()
+    {
+        return true;
+    }
+    let mut visited = std::collections::HashSet::new();
+    sec.condition_refs
+        .iter()
+        .any(|cid| condition_has_client_scope(cid, conditions, &mut visited))
+}
+
+fn is_domain_fakeip_excluded(clean_domain: &str, settings: &crate::store::GlobalSettings) -> bool {
+    let target = clean_domain
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if target.is_empty() {
+        return false;
+    }
+    if crate::store::DEFAULT_FAKEIP_EXCLUDE_DOMAINS
+        .iter()
+        .any(|d| {
+            let entry = d.trim().trim_end_matches('.').to_ascii_lowercase();
+            target == entry || target.ends_with(&format!(".{entry}"))
+        })
+    {
+        return true;
+    }
+    settings
+        .fakeip_exclude
+        .iter()
+        .any(|rule| crate::diagnostics::domain_matches_excluded_token(&target, rule))
+}
+
+fn resolve_service_probe_route(
+    store: &crate::store::RouterStoreData,
+    raw_domain: &str,
+    explicit_route_type: Option<&str>,
+    is_entware: bool,
+    is_adguard_dnsmasq: bool,
+) -> ServiceProbeRoutePlan {
+    let explicit_clean = explicit_route_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+    let Some(clean) = sanitize_probe_host(raw_domain) else {
+        return ServiceProbeRoutePlan {
+            route_type: explicit_clean.unwrap_or("direct").to_string(),
+            matched_section_label: None,
+            expects_router_fakeip: false,
+            use_core_mixed_proxy: false,
+            section_mixed_port: None,
+        };
+    };
+    let explained = crate::diagnostics::explain_route_static(store, &clean);
+    let matched_sec = store
+        .sections
+        .iter()
+        .find(|s| s.enabled && s.id == explained.matched_section_id);
+    let route_type = if explicit_clean == Some("direct") {
+        "direct".to_string()
+    } else if let Some(sec) = matched_sec {
+        resolve_section_route_type(sec, &store.outbound_sources)
+            .unwrap_or("direct")
+            .to_string()
+    } else if explained.matched_section_id == "unknown" {
+        explicit_clean.map(str::to_string).unwrap_or_else(|| {
+            infer_domain_route_type(
+                &clean,
+                &store.sections,
+                &store.outbound_sources,
+                &store.conditions,
+            )
+        })
+    } else if matches!(
+        explained.connection_type.as_str(),
+        "direct" | "local" | "bypass" | "block"
+    ) || explained.resolved_outbound == "direct"
+    {
+        "direct".to_string()
+    } else if let Some(rt) = explicit_clean {
+        rt.to_string()
+    } else {
+        infer_domain_route_type(
+            &clean,
+            &store.sections,
+            &store.outbound_sources,
+            &store.conditions,
+        )
+    };
+    let rt_lower = route_type.trim().to_ascii_lowercase();
+    let is_proxy_route = matches!(rt_lower.as_str(), "connection" | "proxy" | "outbound");
+    let client_scoped = store
+        .settings
+        .keenetic_policy_mode
+        .trim()
+        .eq_ignore_ascii_case("selected")
+        || matched_sec.is_some_and(|s| section_has_client_scope(s, &store.conditions));
+    let router_dns_uses_tachyon = !store.settings.dont_touch_dhcp
+        && !is_adguard_dnsmasq
+        && (!is_entware
+            || store
+                .settings
+                .entware_dns_mode
+                .trim()
+                .eq_ignore_ascii_case("override"));
+    let section_disables_fakeip =
+        matched_sec.is_some_and(|s| s.disable_fakeip || s.routed_dns_enabled);
+    let domain_fakeip_excluded = is_domain_fakeip_excluded(&clean, &store.settings);
+    let expects_router_fakeip = is_proxy_route
+        && store.settings.fakeip_enabled
+        && store.settings.proxy_mode != "socks"
+        && router_dns_uses_tachyon
+        && !section_disables_fakeip
+        && !domain_fakeip_excluded
+        && !client_scoped;
+    let section_mixed_port = matched_sec
+        .filter(|s| s.mixed_proxy_enabled && s.mixed_proxy_port > 0 && !s.mixed_proxy_auth_enabled)
+        .map(|s| s.mixed_proxy_port);
+    let use_core_mixed_proxy = is_proxy_route
+        && store.settings.proxy_mode != "socks"
+        && !expects_router_fakeip
+        && (!client_scoped || section_mixed_port.is_some());
+    let matched_section_label = matched_sec.map(clean_section_label);
+    ServiceProbeRoutePlan {
+        route_type,
+        matched_section_label,
+        expects_router_fakeip,
+        use_core_mixed_proxy,
+        section_mixed_port,
+    }
+}
+
+async fn resolve_service_probe_socks_proxy(
+    state: &AppState,
+    store: &crate::store::RouterStoreData,
+    plan: &ServiceProbeRoutePlan,
+) -> Option<String> {
+    if store.settings.proxy_mode == "socks" && plan.route_type != "direct" {
+        return Some("socks5h://127.0.0.1:1080".to_string());
+    }
+    if !plan.use_core_mixed_proxy {
+        return None;
+    }
+    let port = plan.section_mixed_port.or_else(|| {
+        let cfg_p = CoreManager::effective_core_config_path_for(state, &store.settings);
+        let cfg_str = cfg_p.to_string_lossy();
+        crate::core_mgr::read_inbound_port_from_config(&cfg_str, "service-mixed-in")
+    })?;
+    if tokio::time::timeout(
+        Duration::from_millis(150),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .is_ok_and(|res| res.is_ok())
+    {
+        Some(format!("socks5h://127.0.0.1:{port}"))
+    } else {
+        None
     }
 }
 
@@ -20206,6 +20437,10 @@ fn build_service_health_targets(
         }
     }
 
+    let mut probe_store = crate::store::RouterStoreData::empty_base();
+    probe_store.sections = sections.to_vec();
+    probe_store.outbound_sources = outbounds.to_vec();
+    probe_store.conditions = conditions.to_vec();
     let baseline = [
         ("YouTube", default_tunnel_rt, "www.youtube.com"),
         ("YouTube", default_tunnel_rt, "i.ytimg.com"),
@@ -20219,15 +20454,12 @@ fn build_service_health_targets(
         ("Базовая связность", "direct", "ya.ru"),
     ];
     for (svc, rt, dom) in baseline {
-        let inferred = infer_domain_route_type(dom, sections, outbounds, conditions);
         let effective_rt = if svc == "Базовая связность" {
-            "direct"
-        } else if !inferred.is_empty() {
-            inferred.as_str()
+            "direct".to_string()
         } else {
-            rt
+            resolve_service_probe_route(&probe_store, dom, Some(rt), false, false).route_type
         };
-        push_target(svc, effective_rt, dom);
+        push_target(svc, &effective_rt, dom);
     }
 
     if include_all {
@@ -20244,7 +20476,7 @@ fn build_service_health_targets(
             ("Docker Hub", "registry-1.docker.io"),
         ];
         for (svc, dom) in extended {
-            let rt = infer_domain_route_type(dom, sections, outbounds, conditions);
+            let rt = resolve_service_probe_route(&probe_store, dom, None, false, false).route_type;
             push_target(svc, &rt, dom);
         }
     }
@@ -20370,7 +20602,11 @@ fn detect_fakeip_route_mismatch(
         }
         std::net::IpAddr::V6(_) => {
             let r = fakeip_v6.trim();
-            if r.is_empty() { "fc00::/18" } else { r }
+            if r.is_empty() {
+                crate::store::DEFAULT_FAKEIP_V6
+            } else {
+                r
+            }
         }
     };
     !ip_in_cidr(ip, cidr)
@@ -20541,6 +20777,200 @@ mod service_http_outcome_tests {
             "127.0.0.1",
             "198.18.0.0/15",
             "fc00::/18"
+        ));
+    }
+
+    fn base_probe_store() -> crate::store::RouterStoreData {
+        let mut store = crate::store::RouterStoreData::empty_base();
+        store.settings.fakeip_enabled = true;
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.dont_touch_dhcp = false;
+        store.settings.fakeip_inet4_range = "198.18.0.0/15".to_string();
+        store.settings.fakeip_inet6_range = crate::store::DEFAULT_FAKEIP_V6.to_string();
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            connection_type: "connection".to_string(),
+            action: "connection".to_string(),
+            domains: vec!["chatgpt.com".to_string()],
+            ..Default::default()
+        });
+        store
+    }
+
+    #[test]
+    fn resolve_section_route_type_treats_bypass_as_direct() {
+        let sec_conn = crate::store::RoutingSection {
+            id: "s1".to_string(),
+            enabled: true,
+            connection_type: "bypass".to_string(),
+            ..Default::default()
+        };
+        let sec_act = crate::store::RoutingSection {
+            id: "s2".to_string(),
+            enabled: true,
+            action: "bypass".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::resolve_section_route_type(&sec_conn, &[]),
+            Some("direct")
+        );
+        assert_eq!(
+            super::resolve_section_route_type(&sec_act, &[]),
+            Some("direct")
+        );
+    }
+
+    #[test]
+    fn resolve_service_probe_route_disables_fakeip_expectation_and_uses_core_proxy_when_section_disables_fakeip()
+     {
+        let mut store = base_probe_store();
+        store.sections[0].disable_fakeip = true;
+        let plan = super::resolve_service_probe_route(&store, "chatgpt.com", None, false, false);
+        assert_eq!(plan.route_type, "connection");
+        assert_eq!(plan.matched_section_label.as_deref(), Some("Main"));
+        assert!(!plan.expects_router_fakeip);
+        assert!(plan.use_core_mixed_proxy);
+    }
+
+    #[test]
+    fn resolve_service_probe_route_respects_routed_dns_and_fakeip_exclude_and_ncsi() {
+        let mut store = base_probe_store();
+        store.sections[0].routed_dns_enabled = true;
+        let plan = super::resolve_service_probe_route(&store, "chatgpt.com", None, false, false);
+        assert!(!plan.expects_router_fakeip);
+        assert!(plan.use_core_mixed_proxy);
+
+        let mut store_excl = base_probe_store();
+        store_excl
+            .settings
+            .fakeip_exclude
+            .push("chatgpt.com".to_string());
+        let plan_excl =
+            super::resolve_service_probe_route(&store_excl, "chatgpt.com", None, false, false);
+        assert!(!plan_excl.expects_router_fakeip);
+        assert!(plan_excl.use_core_mixed_proxy);
+
+        let mut store_ncsi = base_probe_store();
+        store_ncsi.sections[0]
+            .domains
+            .push("dns.msftncsi.com".to_string());
+        let plan_ncsi =
+            super::resolve_service_probe_route(&store_ncsi, "dns.msftncsi.com", None, false, false);
+        assert!(!plan_ncsi.expects_router_fakeip);
+        assert!(plan_ncsi.use_core_mixed_proxy);
+    }
+
+    #[test]
+    fn resolve_service_probe_route_respects_client_scope_and_keenetic_selected_policies() {
+        let mut store_sec = base_probe_store();
+        store_sec.sections[0].source_ip_cidr = vec!["192.168.1.236/32".to_string()];
+        let plan_sec =
+            super::resolve_service_probe_route(&store_sec, "chatgpt.com", None, false, false);
+        assert!(!plan_sec.expects_router_fakeip);
+        assert!(!plan_sec.use_core_mixed_proxy);
+
+        let mut store_cond = base_probe_store();
+        store_cond.sections[0].domains.clear();
+        store_cond.sections[0].condition_refs = vec!["c_parent".to_string()];
+        store_cond.conditions.push(crate::store::TrafficCondition {
+            id: "c_parent".to_string(),
+            enabled: true,
+            condition_type: "all".to_string(),
+            children: vec!["c_dom".to_string(), "c_dev".to_string()],
+            ..Default::default()
+        });
+        store_cond.conditions.push(crate::store::TrafficCondition {
+            id: "c_dom".to_string(),
+            enabled: true,
+            domains: vec!["chatgpt.com".to_string()],
+            ..Default::default()
+        });
+        store_cond.conditions.push(crate::store::TrafficCondition {
+            id: "c_dev".to_string(),
+            enabled: true,
+            client_ips: vec!["192.168.1.100/32".to_string()],
+            ..Default::default()
+        });
+        let plan_cond =
+            super::resolve_service_probe_route(&store_cond, "chatgpt.com", None, false, false);
+        assert_eq!(plan_cond.matched_section_label.as_deref(), Some("Main"));
+        assert!(!plan_cond.expects_router_fakeip);
+        assert!(!plan_cond.use_core_mixed_proxy);
+
+        let mut store_mixed = base_probe_store();
+        store_mixed.sections[0].source_ip_cidr = vec!["192.168.1.100/32".to_string()];
+        store_mixed.sections[0].mixed_proxy_enabled = true;
+        store_mixed.sections[0].mixed_proxy_port = 5500;
+        let plan_mixed =
+            super::resolve_service_probe_route(&store_mixed, "chatgpt.com", None, false, false);
+        assert_eq!(plan_mixed.matched_section_label.as_deref(), Some("Main"));
+        assert!(!plan_mixed.expects_router_fakeip);
+        assert!(plan_mixed.use_core_mixed_proxy);
+        assert_eq!(plan_mixed.section_mixed_port, Some(5500));
+
+        let mut store_keenetic = base_probe_store();
+        store_keenetic.settings.keenetic_policy_mode = "selected".to_string();
+        let plan_keenetic =
+            super::resolve_service_probe_route(&store_keenetic, "chatgpt.com", None, true, false);
+        assert!(!plan_keenetic.expects_router_fakeip);
+        assert!(!plan_keenetic.use_core_mixed_proxy);
+    }
+
+    #[test]
+    fn resolve_service_probe_route_handles_entware_redirect_and_dont_touch_dhcp_and_adguard() {
+        let mut store_entware = base_probe_store();
+        store_entware.settings.entware_dns_mode = "redirect".to_string();
+        let plan_redirect =
+            super::resolve_service_probe_route(&store_entware, "chatgpt.com", None, true, false);
+        assert!(!plan_redirect.expects_router_fakeip);
+        assert!(plan_redirect.use_core_mixed_proxy);
+
+        store_entware.settings.entware_dns_mode = "override".to_string();
+        let plan_override =
+            super::resolve_service_probe_route(&store_entware, "chatgpt.com", None, true, false);
+        assert!(plan_override.expects_router_fakeip);
+        assert!(!plan_override.use_core_mixed_proxy);
+
+        let mut store_dhcp = base_probe_store();
+        store_dhcp.settings.dont_touch_dhcp = true;
+        let plan_dhcp =
+            super::resolve_service_probe_route(&store_dhcp, "chatgpt.com", None, false, false);
+        assert!(!plan_dhcp.expects_router_fakeip);
+        assert!(plan_dhcp.use_core_mixed_proxy);
+
+        let store_adg = base_probe_store();
+        let plan_adg =
+            super::resolve_service_probe_route(&store_adg, "chatgpt.com", None, false, true);
+        assert!(!plan_adg.expects_router_fakeip);
+        assert!(plan_adg.use_core_mixed_proxy);
+    }
+
+    #[test]
+    fn resolve_service_probe_route_keeps_fakeip_mismatch_check_for_normal_openwrt_proxy_section() {
+        let store = base_probe_store();
+        let plan = super::resolve_service_probe_route(&store, "chatgpt.com", None, false, false);
+        assert_eq!(plan.route_type, "connection");
+        assert_eq!(plan.matched_section_label.as_deref(), Some("Main"));
+        assert!(plan.expects_router_fakeip);
+        assert!(!plan.use_core_mixed_proxy);
+    }
+
+    #[test]
+    fn detect_fakeip_route_mismatch_uses_default_fakeip_v6_range() {
+        assert!(!super::detect_fakeip_route_mismatch(
+            "connection",
+            "2001:2::42",
+            "198.18.0.0/15",
+            ""
+        ));
+        assert!(super::detect_fakeip_route_mismatch(
+            "connection",
+            "fc00::42",
+            "198.18.0.0/15",
+            ""
         ));
     }
 }
@@ -20901,11 +21331,17 @@ async fn probe_service_target(
                 false
             };
 
+            let display_ip = if socks_proxy.is_some() && matches!(remote_ip, "127.0.0.1" | "::1") {
+                "via proxy"
+            } else {
+                remote_ip
+            };
+
             json!({
                 "section": section,
                 "route_type": route_type,
                 "domain": clean_domain,
-                "ip": remote_ip,
+                "ip": display_ip,
                 "dns_ms": dns_ms,
                 "tcp_ms": tcp_ms,
                 "tls_ms": tls_ms,

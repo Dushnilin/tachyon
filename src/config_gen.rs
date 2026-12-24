@@ -16217,8 +16217,11 @@ fn wrap_rule_with_inverted_subrules(
         && obj.get("rules").is_some_and(Value::is_array);
     if is_logical_and {
         if let Some(arr) = obj.get_mut("rules").and_then(Value::as_array_mut) {
-            arr.extend(exc_dom_subs.iter().cloned());
-            arr.extend(effective_proto.iter().cloned());
+            for sub in exc_dom_subs.iter().chain(effective_proto.iter()) {
+                if !arr.contains(sub) {
+                    arr.push(sub.clone());
+                }
+            }
         }
         for (k, v) in saved_actions {
             obj.insert(k.to_string(), v);
@@ -16230,8 +16233,11 @@ fn wrap_rule_with_inverted_subrules(
     if !obj.is_empty() {
         sub_rules.push(Value::Object(std::mem::take(obj)));
     }
-    sub_rules.extend(exc_dom_subs.iter().cloned());
-    sub_rules.extend(effective_proto.iter().cloned());
+    for sub in exc_dom_subs.iter().chain(effective_proto.iter()) {
+        if !sub_rules.contains(sub) {
+            sub_rules.push(sub.clone());
+        }
+    }
     let mut wrapper = Map::new();
     wrapper.insert("type".into(), json!("logical"));
     wrapper.insert("mode".into(), json!("and"));
@@ -53139,5 +53145,37 @@ proxies:
             parsed.outbound_json["finalmask"]["tcp"][0]["type"],
             json!("xmc")
         );
+    }
+
+    #[test]
+    fn wrap_rule_with_inverted_subrules_deduplicates_repeated_exclusions() {
+        let excl = json!({
+            "domain_suffix": ["deepseek.com"],
+            "invert": true
+        });
+        let logical_rule = json!({
+            "type": "logical",
+            "mode": "and",
+            "rules": [
+                { "rule_set": ["trs-ai_all"] },
+                excl.clone()
+            ],
+            "action": "route",
+            "outbound": "proxy"
+        });
+        let wrapped_logical =
+            wrap_rule_with_inverted_subrules(logical_rule, &[excl.clone(), excl.clone()], &[]);
+        let rules_arr = wrapped_logical["rules"].as_array().expect("rules array");
+        assert_eq!(rules_arr.iter().filter(|r| **r == excl).count(), 1);
+
+        let plain_rule = json!({
+            "rule_set": ["trs-ai_all"],
+            "action": "route",
+            "outbound": "proxy"
+        });
+        let wrapped_plain =
+            wrap_rule_with_inverted_subrules(plain_rule, &[excl.clone(), excl.clone()], &[]);
+        let plain_arr = wrapped_plain["rules"].as_array().expect("rules array");
+        assert_eq!(plain_arr.iter().filter(|r| **r == excl).count(), 1);
     }
 }
