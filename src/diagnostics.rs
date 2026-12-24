@@ -5015,7 +5015,7 @@ fn doctor_check_runtime_and_rulesets(ctx: &DoctorEvalCtx<'_>, findings: &mut Vec
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
-        if let Err(err_msg) = check_routing_table_rules_output(&rule_out, &route_out, &proxy_mode) {
+        if let Err(err_msg) = check_routing_table_rules_output(&rule_out, &route_out, proxy_mode) {
             findings.push(DoctorFinding {
                 id: "routing_table_drift".to_string(),
                 severity: "critical".to_string(),
