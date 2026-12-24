@@ -3613,6 +3613,8 @@ pub struct AmneziaPremiumMeta {
     pub last_error: String,
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub last_sync_unix: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub rate_limited_until_unix: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -23647,6 +23649,7 @@ config outbound_source 'awg_v6'
                 }],
                 last_error: String::new(),
                 last_sync_unix: 1_750_000_000,
+                rate_limited_until_unix: 0,
             })),
             ..Default::default()
         });

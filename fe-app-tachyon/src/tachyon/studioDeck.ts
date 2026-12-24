@@ -3536,15 +3536,24 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                 const outbounds = rawOutbounds.filter((ob: any) => {
                   const name = resolveObName(ob);
                   const proto = String(ob?.type || '').toUpperCase();
-                  return (
-                    Boolean(name) &&
-                    !ob?.__tachyon_unsupported &&
-                    proto !== 'URLTEST' &&
-                    proto !== 'SELECTOR' &&
-                    proto !== 'DIRECT' &&
-                    proto !== 'BLOCK' &&
-                    proto !== 'DNS'
-                  );
+                  if (!name || ob?.__tachyon_unsupported) return false;
+                  if (
+                    proto === 'SELECTOR' ||
+                    proto === 'DIRECT' ||
+                    proto === 'BLOCK' ||
+                    proto === 'DNS'
+                  ) {
+                    return false;
+                  }
+                  // Keep country/location URLTEST groups emitted by subscriptions
+                  // while hiding internal auto-generated groups (auto-main, auto-lte, bal-*, sel-*).
+                  if (proto === 'URLTEST') {
+                    return (
+                      !ob?.__tachyon_internal &&
+                      !/^(?:auto|bal|sel|urltest)[-_]/i.test(name)
+                    );
+                  }
+                  return true;
                 });
                 const servers: SubCacheServerItem[] = [];
                 outbounds.forEach((ob: any, idx: number) => {
@@ -7218,11 +7227,15 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                       );
                     }
                     if (raw.node_prefix) {
+                      const basePrefix = String(raw.node_prefix).replace(
+                        /_copy\d*$/i,
+                        '',
+                      );
                       uci.set(
                         UCI_PACKAGE,
                         newSid,
                         'node_prefix',
-                        `${raw.node_prefix}_copy${idx > 1 ? idx : ''}`,
+                        `${basePrefix}_copy${idx > 1 ? idx : ''}`,
                       );
                     }
                     notifyUciChanged();

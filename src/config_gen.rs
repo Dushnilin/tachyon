@@ -20982,6 +20982,17 @@ fn compile_core_config_with_rt_dir(
             .filter(|s| s.enabled && s.is_embedded_tailscale())
         {
             let inb_tag = format!("srv-{}", srv.id);
+            // Connections arriving from the Tailscale endpoint itself targeting
+            // the router's own Tailscale IP must hit local services instead of
+            // looping back into the same endpoint (#885). Only emit when the
+            // endpoint is not LAN-isolated (so `lo-direct-out` exists).
+            if lan_accessible_inbounds.iter().any(|t| t == &inb_tag) {
+                ts_route_rules.push(json!({
+                    "inbound": [inb_tag.clone()],
+                    "ip_cidr": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"],
+                    "outbound": "lo-direct-out",
+                }));
+            }
             if !has_cgnat_rule {
                 has_cgnat_rule = true;
                 ts_route_rules.push(json!({
@@ -39828,10 +39839,19 @@ PersistentKeepalive = 25
                 r["outbound"] == "lan-direct-out" && r["ip_cidr"] == json!(["192.168.1.0/24"])
             })
             .expect("lan-direct-out rule");
+        let idx_ts_self_lo = rules
+            .iter()
+            .position(|r| {
+                r["inbound"] == json!(["srv-ts"])
+                    && r["outbound"] == "lo-direct-out"
+                    && r["ip_cidr"] == json!(["100.64.0.0/10", "fd7a:115c:a1e0::/48"])
+            })
+            .expect("tailscale self-IP lo-direct-out rule (#885)");
         let idx_ts_cgnat = rules
             .iter()
             .position(|r| {
-                r["outbound"] == "srv-ts"
+                r.get("inbound").is_none()
+                    && r["outbound"] == "srv-ts"
                     && r["ip_cidr"] == json!(["100.64.0.0/10", "fd7a:115c:a1e0::/48"])
             })
             .expect("tailscale CGNAT/ULA rule");
@@ -39861,7 +39881,8 @@ PersistentKeepalive = 25
 
         assert!(idx_hijack < idx_lo);
         assert!(idx_lo < idx_lan);
-        assert!(idx_lan < idx_ts_cgnat);
+        assert!(idx_lan < idx_ts_self_lo);
+        assert!(idx_ts_self_lo < idx_ts_cgnat);
         assert!(idx_ts_cgnat < idx_private_direct);
         assert!(idx_private_direct < idx_mode_section);
 

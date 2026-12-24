@@ -1607,6 +1607,12 @@ async fn resolve_s3_proxy_relays(
     Vec::new()
 }
 
+struct GatewayPostResp {
+    status: u16,
+    body: Value,
+    retry_after_secs: Option<u64>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn gateway_post_json(
     core: &CoreManager,
@@ -1617,7 +1623,7 @@ async fn gateway_post_json(
     proxy_url: Option<&str>,
     fallback_proxy_url: Option<&str>,
     insecure: bool,
-) -> anyhow::Result<(u16, Value)> {
+) -> anyhow::Result<GatewayPostResp> {
     let session = build_gateway_envelope(payload, gateway_pub_pem)?;
     let body_bytes = serde_json::to_vec(&session.body_json)?;
     let headers = vec![
@@ -1643,7 +1649,11 @@ async fn gateway_post_json(
         .map_err(|e| anyhow::anyhow!("{}", redact_string(&e.message)))?;
 
     let decoded = unwrap_gateway_response(&res.body, &session)?;
-    Ok((res.status_code, decoded))
+    Ok(GatewayPostResp {
+        status: res.status_code,
+        body: decoded,
+        retry_after_secs: res.retry_after_secs,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1656,7 +1666,7 @@ async fn gateway_post_action_with_failover(
     proxy_url: Option<&str>,
     fallback_proxy_url: Option<&str>,
     insecure: bool,
-) -> anyhow::Result<(u16, Value)> {
+) -> anyhow::Result<GatewayPostResp> {
     let is_default_gw = base_endpoint
         .to_ascii_lowercase()
         .contains("gw.amnezia.org");
@@ -1764,11 +1774,21 @@ async fn fetch_account_info(
         )
         .await
         {
-            Ok((status, val)) if (200..300).contains(&status) => {
+            Ok(GatewayPostResp {
+                status, body: val, ..
+            }) if (200..300).contains(&status) => {
                 return Ok(Some(val));
             }
-            Ok((status, val)) => {
+            Ok(GatewayPostResp {
+                status,
+                body: val,
+                retry_after_secs,
+            }) => {
                 let msg = extract_gateway_error_message(status, &val);
+                if status == 429 {
+                    let wait = retry_after_secs.unwrap_or(60);
+                    anyhow::bail!("HTTP 429: {msg} (retry_after_secs={wait})");
+                }
                 if matches!(status, 404 | 405 | 501) {
                     last_err = Some(anyhow::anyhow!("{msg}"));
                     continue;
@@ -1804,6 +1824,7 @@ fn merge_account_info_into_meta(
         locations: key_info.available_countries.clone(),
         last_error: String::new(),
         last_sync_unix: now_unix,
+        rate_limited_until_unix: 0,
     };
     let mut is_expired = key_info.is_expired;
 
@@ -1898,6 +1919,17 @@ pub async fn sync_amnezia_premium_source(
     let device_uuid = src.amnezia_device_uuid.clone();
     let insecure = src.subscription_insecure;
     let now_unix = unix_now_secs();
+    if let Some(prev_meta) = src.amnezia_premium_meta.as_deref()
+        && prev_meta.rate_limited_until_unix > now_unix
+    {
+        let remaining = prev_meta.rate_limited_until_unix - now_unix;
+        let msg = format!(
+            "gateway rate limit (HTTP 429): waiting {remaining}s until next retry (until unix {})",
+            prev_meta.rate_limited_until_unix
+        );
+        src.sub_last_error = msg.clone();
+        anyhow::bail!("{msg}");
+    }
 
     let acct_val = match fetch_account_info(
         core,
@@ -1921,6 +1953,14 @@ pub async fn sync_amnezia_premium_source(
             meta.service_type = key_info.service_type.clone();
             meta.last_error = msg.clone();
             meta.last_sync_unix = now_unix;
+            if let Some(wait_pos) = msg.find("(retry_after_secs=") {
+                let after = &msg[wait_pos + "(retry_after_secs=".len()..];
+                if let Some(wait_str) = after.split(')').next()
+                    && let Ok(wait_secs) = wait_str.parse::<i64>()
+                {
+                    meta.rate_limited_until_unix = now_unix.saturating_add(wait_secs.max(1));
+                }
+            }
             src.amnezia_premium_meta = Some(Box::new(meta));
             src.sub_last_error = msg.clone();
             return Err(anyhow::anyhow!("{msg}"));
@@ -1970,7 +2010,6 @@ pub async fn sync_amnezia_premium_source(
         std::time::Duration::from_millis(250)
     };
     let mut made_config_req = false;
-    let mut consecutive_429 = 0u32;
 
     'sync_locs: for loc in &meta.locations {
         let protos = select_protocols_for_location(
@@ -2001,35 +2040,24 @@ pub async fn sync_amnezia_premium_source(
             payload.insert("public_key".into(), json!(pub_key_field));
             let payload_val = Value::Object(payload);
 
-            let mut attempt = 0u32;
-            let req_res = loop {
-                let res = gateway_post_action_with_failover(
-                    core,
-                    &key_info.api_endpoint,
-                    "v1/config",
-                    &payload_val,
-                    &key_info.gateway_public_key,
-                    proxy_url,
-                    fallback_proxy_url,
-                    insecure,
-                )
-                .await;
-                if matches!(&res, Ok((429, _))) && attempt < 2 {
-                    attempt += 1;
-                    let backoff_ms = if loopback_gw {
-                        10 * u64::from(attempt)
-                    } else {
-                        1500 * u64::from(attempt)
-                    };
-                    tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
-                    continue;
-                }
-                break res;
-            };
+            let req_res = gateway_post_action_with_failover(
+                core,
+                &key_info.api_endpoint,
+                "v1/config",
+                &payload_val,
+                &key_info.gateway_public_key,
+                proxy_url,
+                fallback_proxy_url,
+                insecure,
+            )
+            .await;
 
             match req_res {
-                Ok((status, resp_val)) if (200..300).contains(&status) => {
-                    consecutive_429 = 0;
+                Ok(GatewayPostResp {
+                    status,
+                    body: resp_val,
+                    ..
+                }) if (200..300).contains(&status) => {
                     let Some(raw_cfg) = resp_val
                         .get("config")
                         .or_else(|| resp_val.get("vpn_uri"))
@@ -2070,8 +2098,23 @@ pub async fn sync_amnezia_premium_source(
                         }
                     }
                 }
-                Ok((status, resp_val)) => {
+                Ok(GatewayPostResp {
+                    status,
+                    body: resp_val,
+                    retry_after_secs,
+                }) => {
                     let err_msg = extract_gateway_error_message(status, &resp_val);
+                    if status == 429 {
+                        let wait_secs =
+                            retry_after_secs.unwrap_or(if loopback_gw { 5 } else { 60 });
+                        let until = unix_now_secs().saturating_add(wait_secs as i64);
+                        meta.rate_limited_until_unix = until;
+                        warnings.push(format!(
+                            "{} ({proto}): {err_msg}; paused source for {wait_secs}s (Retry-After) until unix {until}",
+                            loc.country_code
+                        ));
+                        break 'sync_locs;
+                    }
                     if is_terminal_gateway_error(status, &err_msg) {
                         meta.last_error = err_msg.clone();
                         src.amnezia_premium_meta = Some(Box::new(meta));
@@ -2079,21 +2122,8 @@ pub async fn sync_amnezia_premium_source(
                         anyhow::bail!("{err_msg}");
                     }
                     warnings.push(format!("{} ({proto}): {err_msg}", loc.country_code));
-                    if status == 429 {
-                        consecutive_429 += 1;
-                        if consecutive_429 >= 3 {
-                            warnings.push(
-                                "gateway rate limit (HTTP 429): stopped fetching remaining locations; select a single protocol or retry later"
-                                    .to_string(),
-                            );
-                            break 'sync_locs;
-                        }
-                    } else {
-                        consecutive_429 = 0;
-                    }
                 }
                 Err(e) => {
-                    consecutive_429 = 0;
                     warnings.push(format!("{} ({proto}): {e:#}", loc.country_code));
                 }
             }
@@ -2155,7 +2185,9 @@ pub async fn revoke_amnezia_premium_config(
     if let Ok(wg_pub) = derive_wg_public_key_b64(&src.amnezia_wg_privkey) {
         payload.insert("public_key".into(), json!(wg_pub));
     }
-    let (status, val) = gateway_post_action_with_failover(
+    let GatewayPostResp {
+        status, body: val, ..
+    } = gateway_post_action_with_failover(
         core,
         &key_info.api_endpoint,
         "v1/revoke_config",
@@ -2771,16 +2803,13 @@ mod tests {
         let n_clone = n.clone();
 
         let server = tokio::spawn(async move {
-            // Serve 7 requests:
+            // Serve 5 requests (on 429 Retry-After, sync stops immediately without retrying):
             // 1. v1/account_info -> 404 (triggers v1/get_info fallback)
             // 2. v1/get_info -> encrypted DE(awg, xray) + NL(awg)
-            // 3. v1/config DE awg -> 429 (tests retry backoff)
-            // 4. v1/config DE awg -> 200
-            // 5. v1/config DE xray -> 200
-            // 6. v1/config NL awg -> 200
-            // 7. v1/revoke_config -> 200
+            // 3. v1/config DE awg -> 429 + Retry-After: 60
+            // 4. (not sent during rate-limit window)
             let mut de_awg_429_sent = false;
-            for _ in 0..7usize {
+            for _ in 0..4usize {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     break;
                 };
@@ -2935,8 +2964,13 @@ mod tests {
                 let enc_resp =
                     aes256_cbc_encrypt(&aes_key, &iv16, &serde_json::to_vec(&resp_val).unwrap());
                 let resp_b64 = B64_STD.encode(enc_resp);
+                let extra_hdr = if status_line.starts_with("429") {
+                    "Retry-After: 60\r\n"
+                } else {
+                    ""
+                };
                 let http_resp = format!(
-                    "HTTP/1.1 {status_line}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_b64}",
+                    "HTTP/1.1 {status_line}\r\nContent-Type: text/plain\r\n{extra_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{resp_b64}",
                     resp_b64.len()
                 );
                 let _ = stream.write_all(http_resp.as_bytes()).await;
@@ -2970,44 +3004,42 @@ mod tests {
             ..Default::default()
         };
 
-        let report = sync_amnezia_premium_source(&core, &mut src, None, None)
+        // With Retry-After: 60 on the first v1/config 429, sync must pause immediately
+        // without issuing retry loops or requesting remaining locations (#889).
+        let err1 = sync_amnezia_premium_source(&core, &mut src, None, None)
             .await
-            .expect("sync succeeds");
-        assert_eq!(report.node_count, 3);
-        assert_eq!(src.cached_nodes.len(), 3);
-        assert_eq!(src.cached_nodes[0].tag, "Germany (DE) [AWG]");
-        assert_eq!(
-            src.cached_nodes[0].outbound_json["private_key"],
-            src.amnezia_wg_privkey
+            .expect_err("429 with Retry-After must pause sync");
+        assert!(
+            err1.to_string().contains("429") || err1.to_string().contains("rate limit"),
+            "unexpected err1: {err1:#}"
         );
-        assert_eq!(src.cached_nodes[1].tag, "Germany (DE) [VLESS]");
-        assert_eq!(
-            src.cached_nodes[1].outbound_json["uuid"],
-            src.amnezia_xray_uuid
-        );
-        assert_eq!(src.cached_nodes[2].tag, "Netherlands (NL) [AWG]");
         let meta = src.amnezia_premium_meta.as_ref().expect("meta");
-        assert_eq!(meta.subscription_status, "active");
-        assert_eq!(meta.active_device_count, Some(1));
-        assert_eq!(meta.max_device_count, Some(5));
-        assert_eq!(meta.locations.len(), 2);
-
+        assert!(
+            meta.rate_limited_until_unix > unix_now_secs(),
+            "rate_limited_until_unix must be set into the future"
+        );
         let rev = revoke_amnezia_premium_config(&core, &src, None, None)
             .await
             .expect("revoke succeeds");
         assert_eq!(rev["revoked"], true);
 
+        // Second sync during the cooldown window must send 0 HTTP requests.
+        let err2 = sync_amnezia_premium_source(&core, &mut src, None, None)
+            .await
+            .expect_err("sync during cooldown must bail locally");
+        assert!(
+            err2.to_string().contains("waiting") || err2.to_string().contains("rate limit"),
+            "unexpected err2: {err2:#}"
+        );
+
         let _ = server.await;
         let reqs = captured_requests.lock().unwrap();
-        assert_eq!(reqs.len(), 7);
+        assert_eq!(reqs.len(), 4, "expected account_info, get_info, single 429 config, revoke: {reqs:?}");
         assert_eq!(reqs[0].1["user_country_code"], "ru");
-        assert_eq!(
-            reqs[3].1["public_key"],
-            derive_wg_public_key_b64(&src.amnezia_wg_privkey).unwrap()
-        );
-        assert_eq!(reqs[4].1["public_key"], src.amnezia_xray_uuid);
-        assert_eq!(reqs[6].0, "/v1/revoke_config");
-        assert_eq!(reqs[6].1["installation_uuid"], src.amnezia_device_uuid);
+        let config_reqs = reqs.iter().filter(|(p, _)| p == "/v1/config").count();
+        assert_eq!(config_reqs, 1, "must send only 1 v1/config request on 429 Retry-After");
+        assert_eq!(reqs[3].0, "/v1/revoke_config");
+        assert_eq!(reqs[3].1["installation_uuid"], src.amnezia_device_uuid);
 
         let _ = std::fs::remove_dir_all(&dir);
                 });

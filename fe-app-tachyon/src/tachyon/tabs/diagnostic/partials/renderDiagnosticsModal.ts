@@ -97,6 +97,8 @@ function renderModalBodyContent(
   const passedCount = checks.filter((c) => c.state === 'success').length;
   const warnCount = checks.filter((c) => c.state === 'warning').length;
   const errorCount = checks.filter((c) => c.state === 'error').length;
+  const applicableTotal = checks.filter((c) => c.state !== 'skipped').length;
+  const summaryTotal = applicableTotal > 0 ? applicableTotal : totalCount;
   const totalAssertions = checks.reduce((acc, c) => acc + c.items.length, 0);
   const passedAssertions = checks.reduce(
     (acc, c) =>
@@ -106,9 +108,9 @@ function renderModalBodyContent(
   );
 
   const progressPct =
-    totalCount > 0
+    summaryTotal > 0
       ? isRunning
-        ? Math.max(8, Math.round((completedCount / totalCount) * 100))
+        ? Math.max(8, Math.round((completedCount / summaryTotal) * 100))
         : 100
       : 0;
 
@@ -130,12 +132,12 @@ function renderModalBodyContent(
         : renderCircleXIcon24();
 
   const summaryTitle = isRunning
-    ? `${tr('Выполняется диагностика подсистем', 'Running subsystem diagnostics')}: ${completedCount} / ${totalCount}`
+    ? `${tr('Выполняется диагностика подсистем', 'Running subsystem diagnostics')}: ${completedCount} / ${summaryTotal}`
     : errorCount > 0
       ? `${tr('Обнаружены ошибки в подсистемах', 'Subsystem errors detected')} (${errorCount})`
       : warnCount > 0
         ? `${tr('Диагностика завершена с предупреждениями', 'Diagnostics finished with warnings')} (${warnCount})`
-        : `${tr('Все подсистемы работают исправно', 'All subsystems are healthy')} (${passedCount} / ${totalCount})`;
+        : `${tr('Все подсистемы работают исправно', 'All subsystems are healthy')} (${passedCount} / ${summaryTotal})`;
 
   const summarySubtitle = isRunning
     ? loadingCheck

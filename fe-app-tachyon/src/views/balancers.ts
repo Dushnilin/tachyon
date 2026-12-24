@@ -462,12 +462,40 @@ function updateSectionsRef(refKey, targetId, selectedSectionIds) {
     const has = current.includes(targetId);
     if (want.has(sid) && !has) {
       uci.set(UCI_PACKAGE, sid, refKey, [...current, targetId]);
+      if (refKey === 'balancer_refs') {
+        const curSelected = String(
+          uci.get(UCI_PACKAGE, sid, 'active_selected_tag') || '',
+        ).trim();
+        if (!curSelected.startsWith(`bal-${sid}-`)) {
+          uci.set(
+            UCI_PACKAGE,
+            sid,
+            'active_selected_tag',
+            `bal-${sid}-${targetId}`,
+          );
+        }
+      }
     } else if (!want.has(sid) && has) {
       const next = current.filter((id) => id !== targetId);
       if (next.length) uci.set(UCI_PACKAGE, sid, refKey, next);
       else uci.unset(UCI_PACKAGE, sid, refKey);
 
       if (refKey === 'balancer_refs') {
+        const curSelected = String(
+          uci.get(UCI_PACKAGE, sid, 'active_selected_tag') || '',
+        ).trim();
+        if (curSelected === `bal-${sid}-${targetId}`) {
+          if (next.length) {
+            uci.set(
+              UCI_PACKAGE,
+              sid,
+              'active_selected_tag',
+              `bal-${sid}-${next[0]}`,
+            );
+          } else {
+            uci.unset(UCI_PACKAGE, sid, 'active_selected_tag');
+          }
+        }
         const rawSettings = uci.get(UCI_PACKAGE, sid, 'balancer_settings');
         if (
           typeof rawSettings === 'string' &&

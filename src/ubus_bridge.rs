@@ -3275,6 +3275,7 @@ async fn resolve_and_extract_ruleset(raw_ref: &str, core: &CoreManager) -> Resul
         plat.rulesets_dir.as_path(),
         Path::new("/etc/tachyon/rulesets"),
         Path::new(RULESET_EXTRACT_CACHE_DIR),
+        Path::new("/tmp/tachyon-rulesets"),
         share_rulesets.as_path(),
         Path::new("/usr/share/tachyon/rulesets"),
     ];

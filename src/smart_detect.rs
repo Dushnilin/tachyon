@@ -397,6 +397,7 @@ enum ParsedDomainRule {
     Exact(String),
     Suffix(String),
     Keyword(String),
+    Regex(String),
 }
 
 fn parse_domain_rule_tokens(raw_rule: &str) -> Vec<ParsedDomainRule> {
@@ -406,7 +407,8 @@ fn parse_domain_rule_tokens(raw_rule: &str) -> Vec<ParsedDomainRule> {
     }
     let mut out = Vec::new();
     for tok in before_comment.split([',', ' ', '\t']) {
-        let lower = tok.trim().to_ascii_lowercase();
+        let trimmed = tok.trim();
+        let lower = trimmed.to_ascii_lowercase();
         if lower.is_empty() {
             continue;
         }
@@ -434,8 +436,15 @@ fn parse_domain_rule_tokens(raw_rule: &str) -> Vec<ParsedDomainRule> {
             if !clean.is_empty() {
                 out.push(ParsedDomainRule::Keyword(clean.to_string()));
             }
-        } else if lower.starts_with("regex:") || lower.starts_with("domain_regex:") {
-            continue;
+        } else if let Some(prefix_len) = lower
+            .starts_with("domain_regex:")
+            .then_some("domain_regex:".len())
+            .or_else(|| lower.starts_with("regex:").then_some("regex:".len()))
+        {
+            let pat = trimmed[prefix_len..].trim();
+            if !pat.is_empty() {
+                out.push(ParsedDomainRule::Regex(pat.to_string()));
+            }
         } else {
             let clean = lower
                 .trim_start_matches("*.")
@@ -458,6 +467,7 @@ fn host_matches_domain_rule(host: &str, raw_rule: &str) -> bool {
                 host == clean || host.ends_with(&format!(".{clean}"))
             }
             ParsedDomainRule::Keyword(kw) => host.contains(&kw),
+            ParsedDomainRule::Regex(pat) => crate::simple_regex::regex_is_match(&pat, host),
         })
 }
 
@@ -514,6 +524,10 @@ pub fn expand_to_registrable_domain(
                     clean == candidate || clean.ends_with(&candidate_suffix)
                 }
                 ParsedDomainRule::Keyword(kw) => candidate.contains(&kw) && !host.contains(&kw),
+                ParsedDomainRule::Regex(pat) => {
+                    crate::simple_regex::regex_is_match(&pat, &candidate)
+                        && !crate::simple_regex::regex_is_match(&pat, host)
+                }
             })
     });
     if would_swallow_exclude {
@@ -760,21 +774,30 @@ pub fn explain_domain_exclusion(host: &str, data: &RouterStoreData) -> Option<St
 
     for sec in data.sections.iter().filter(|s| s.enabled) {
         if sec
+            .exclude_domains
+            .iter()
+            .any(|d| host_matches_domain_rule(host, d))
+        {
+            continue;
+        }
+        if sec
             .domains
             .iter()
             .chain(sec.user_domains.iter())
-            .chain(sec.exclude_domains.iter())
             .any(|d| host_matches_domain_rule(host, d))
         {
             return Some(format!("section:{}", sec.id));
         }
         for cref in &sec.condition_refs {
             if let Some(cond) = data.conditions.iter().find(|c| c.id == *cref)
+                && !cond
+                    .exclude_domains
+                    .iter()
+                    .any(|d| host_matches_domain_rule(host, d))
                 && cond
                     .domains
                     .iter()
                     .chain(cond.user_domains.iter())
-                    .chain(cond.exclude_domains.iter())
                     .any(|d| host_matches_domain_rule(host, d))
             {
                 return Some(format!("condition:{}", cond.id));
@@ -5855,6 +5878,35 @@ mod tests {
             payload.get("record_health"),
             Some(&json!(false)),
             "smart_detect diagnostic delay-batch probes must set record_health=false: {payload}"
+        );
+    }
+
+    #[test]
+    fn test_explain_domain_exclusion_supports_regex_and_respects_exclude_and_disabled() {
+        let mut data = RouterStoreData::default();
+        data.sections.clear();
+        let mut bypass = mk_section("bypass", "direct", "direct", &[]);
+        bypass.enabled = true;
+        bypass.domains = vec!["regex:^derp[0-9]+[a-z0-9-]*[.]tailscale[.]com$".to_string()];
+        bypass.exclude_domains = vec!["derp28e.tailscale.com".to_string()];
+        data.sections.push(bypass);
+
+        assert_eq!(
+            explain_domain_exclusion("derp27b.tailscale.com", &data),
+            Some("section:bypass".to_string()),
+            "domain matched by bypass regex must be excluded from Smart Detect VPN addition"
+        );
+        assert_eq!(
+            explain_domain_exclusion("derp28e.tailscale.com", &data),
+            None,
+            "domain explicitly listed in bypass.exclude_domains must not be suppressed"
+        );
+
+        data.sections[0].enabled = false;
+        assert_eq!(
+            explain_domain_exclusion("derp27b.tailscale.com", &data),
+            None,
+            "disabled section must not suppress Smart Detect"
         );
     }
 }

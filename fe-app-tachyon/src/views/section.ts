@@ -20858,10 +20858,16 @@ async function findCachedRulesetFile(
   );
   const candidates = [
     `/tmp/tachyon-core/rulesets/${community}.trs`,
+    `/tmp/tachyon-core/rulesets/trs-${community}.trs`,
+    `/tmp/tachyon-rulesets/${community}.trs`,
+    `/tmp/tachyon-rulesets/trs-${community}.trs`,
+    `/tmp/tachyon-rulesets/community-${community}.trs`,
     `/etc/tachyon/rulesets/${community}.trs`,
+    `/etc/tachyon/rulesets/trs-${community}.trs`,
     `/tmp/tachyon-core/rulesets/community-${community}.trs`,
     `/etc/tachyon/rulesets/community-${community}.trs`,
     `/tmp/tachyon-core/rulesets/${community}.srs`,
+    `/tmp/tachyon-core/rulesets/trs-${community}.srs`,
     `/etc/tachyon/rulesets/${community}.srs`,
     `/tmp/tachyon-core/rulesets/community-${community}.srs`,
     `/etc/tachyon/rulesets/community-${community}.srs`,
@@ -21018,7 +21024,11 @@ async function matchConfiguredRulesets(secName, query, type, snapshots) {
       ...(type === 'ip' ? ['--ip', query] : ['--domain', query.toLowerCase()]),
     ];
     let checked = false;
-    for (const bin of ['/usr/bin/tachyon-core', '/usr/sbin/tachyon-core']) {
+    for (const bin of [
+      '/usr/bin/tachyon-core',
+      '/usr/sbin/tachyon-core',
+      '/opt/bin/tachyon-core',
+    ]) {
       const result = await fs.exec(bin, args).catch(() => null);
       if (!result || result.code !== 0) continue;
       const output = (result.stdout || '') + (result.stderr || '');

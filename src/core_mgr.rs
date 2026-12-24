@@ -5546,11 +5546,12 @@ impl CoreManager {
                 *last_exit_code = Some(code);
             }
             if out.status.success() && !out.stdout.is_empty() {
-                let (_, body_slice, http_code) = split_http_response_bytes(&out.stdout);
+                let (headers, body_slice, http_code) = split_http_response_bytes(&out.stdout);
                 if http_code > 0 {
                     return Some(CurlPostResult {
                         status_code: http_code,
                         body: body_slice.to_vec(),
+                        retry_after_secs: parse_retry_after_header(&headers),
                     });
                 }
             }
@@ -12375,6 +12376,64 @@ pub(crate) struct CurlFetchResult {
 pub(crate) struct CurlPostResult {
     pub status_code: u16,
     pub body: Vec<u8>,
+    pub retry_after_secs: Option<u64>,
+}
+
+fn parse_retry_after_header(headers: &str) -> Option<u64> {
+    for line in headers.lines() {
+        let Some((name, val)) = line.split_once(':') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("retry-after") {
+            continue;
+        }
+        let raw = val.trim();
+        if let Ok(secs) = raw.parse::<u64>() {
+            return Some(secs.clamp(1, 86_400));
+        }
+        // Basic RFC 7231 IMF-fixdate support: "Wed, 21 Oct 2015 07:28:00 GMT"
+        let parts: Vec<&str> = raw.split_whitespace().collect();
+        if parts.len() == 6 && parts[5].eq_ignore_ascii_case("gmt") {
+            let day: u32 = parts[1].parse().ok()?;
+            let month: u32 = match parts[2].to_ascii_lowercase().as_str() {
+                "jan" => 1,
+                "feb" => 2,
+                "mar" => 3,
+                "apr" => 4,
+                "may" => 5,
+                "jun" => 6,
+                "jul" => 7,
+                "aug" => 8,
+                "sep" => 9,
+                "oct" => 10,
+                "nov" => 11,
+                "dec" => 12,
+                _ => return None,
+            };
+            let year: i64 = parts[3].parse().ok()?;
+            let mut hms = parts[4].split(':');
+            let hour: i64 = hms.next()?.parse().ok()?;
+            let min: i64 = hms.next()?.parse().ok()?;
+            let sec: i64 = hms.next()?.parse().ok()?;
+            // Howard Hinnant days_from_civil
+            let y = if month <= 2 { year - 1 } else { year };
+            let era = y.div_euclid(400);
+            let yoe = y - era * 400;
+            let m = i64::from(month);
+            let d = i64::from(day);
+            let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+            let days = era * 146_097 + doe - 719_468;
+            let target = days * 86_400 + hour * 3600 + min * 60 + sec;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let delta = target.saturating_sub(now);
+            return Some((delta.max(1) as u64).min(86_400));
+        }
+    }
+    None
 }
 
 pub(crate) struct CurlFetchError {
