@@ -6839,7 +6839,23 @@ function createSettingsContent(section, capabilities) {
         headers: bodyObj ? { 'Content-Type': 'application/json' } : undefined,
         body: bodyObj ? JSON.stringify(bodyObj) : undefined,
       });
-      return res.json();
+      const text = await res.text();
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch (_e) {
+          data = null;
+        }
+      }
+      if (!res.ok) {
+        const msg =
+          (data && (data.error || data.message)) ||
+          text ||
+          `HTTP ${res.status}`;
+        throw new Error(msg);
+      }
+      return data;
     };
 
     const slugifyRu = (raw, existing) => {

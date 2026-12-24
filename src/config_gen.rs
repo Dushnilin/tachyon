@@ -787,6 +787,9 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             if let Some(tr) = build_transport_object(&params) {
                 obj.insert("transport".into(), tr);
             }
+            if let Some(fm) = extract_preserved_finalmask_from_params(&params) {
+                obj.insert("finalmask".into(), fm);
+            }
             Value::Object(obj)
         }
         "trojan" | "trojan-go" => {
@@ -801,6 +804,9 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             }
             if let Some(tr) = build_transport_object(&params) {
                 obj.insert("transport".into(), tr);
+            }
+            if let Some(fm) = extract_preserved_finalmask_from_params(&params) {
+                obj.insert("finalmask".into(), fm);
             }
             Value::Object(obj)
         }
@@ -5914,6 +5920,49 @@ fn normalize_utls_fingerprint(raw: &str) -> String {
     "chrome".to_string()
 }
 
+fn is_fragment_finalmask_entry(item: &Map<String, Value>) -> bool {
+    item.get("type").and_then(Value::as_str).is_some_and(|t| {
+        t.eq_ignore_ascii_case("fragment") || t.eq_ignore_ascii_case("tcp_fragment")
+    })
+}
+
+fn extract_preserved_finalmask_val(fm_val: &Value) -> Option<Value> {
+    let tcp_items: Vec<Map<String, Value>> = match fm_val.get("tcp") {
+        Some(Value::Array(arr)) => arr.iter().filter_map(Value::as_object).cloned().collect(),
+        Some(Value::Object(m)) => vec![m.clone()],
+        _ => Vec::new(),
+    };
+    let udp_items: Vec<Map<String, Value>> = match fm_val.get("udp") {
+        Some(Value::Array(arr)) => arr.iter().filter_map(Value::as_object).cloned().collect(),
+        Some(Value::Object(m)) => vec![m.clone()],
+        _ => Vec::new(),
+    };
+    let keep_tcp = !tcp_items.is_empty() && !tcp_items.iter().all(is_fragment_finalmask_entry);
+    if !keep_tcp && udp_items.is_empty() {
+        return None;
+    }
+    let mut out = Map::new();
+    if keep_tcp {
+        out.insert(
+            "tcp".into(),
+            Value::Array(tcp_items.into_iter().map(Value::Object).collect()),
+        );
+    }
+    if !udp_items.is_empty() {
+        out.insert(
+            "udp".into(),
+            Value::Array(udp_items.into_iter().map(Value::Object).collect()),
+        );
+    }
+    Some(Value::Object(out))
+}
+
+fn extract_preserved_finalmask_from_params(params: &HashMap<String, String>) -> Option<Value> {
+    let raw = params.get("fm").or_else(|| params.get("finalmask"))?;
+    let val = serde_json::from_str::<Value>(raw.trim()).ok()?;
+    extract_preserved_finalmask_val(&val)
+}
+
 fn build_tls_object(params: &HashMap<String, String>, default_host: &str) -> Option<Value> {
     build_tls_object_with_default(params, default_host, false)
 }
@@ -8389,7 +8438,7 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             if !src.proxy_links.is_empty() {
                 for (idx, link) in src.proxy_links.iter().enumerate() {
                     if let Some(mut node) = parse_proxy_uri(link, idx)
-                        && passes_source_filters(src, &node.tag, &node.country)
+                        && passes_source_filters(src, &node.tag, &node.country, &node.protocol)
                         && !out.iter().any(|(t, _)| t == &node.tag)
                     {
                         if let Some(obj) = node.outbound_json.as_object_mut()
@@ -9249,7 +9298,27 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             }
         }
         "amnezia_premium" => {
-            return build_filtered_source_nodes(src);
+            let mut nodes = build_filtered_source_nodes(src);
+            let proto_filter = src.amnezia_premium_protocol.trim().to_ascii_lowercase();
+            if !proto_filter.is_empty() && !matches!(proto_filter.as_str(), "auto" | "all") {
+                let want_norm = normalize_proxy_protocol(&proto_filter);
+                let filtered: Vec<_> = nodes
+                    .iter()
+                    .filter(|(_, val, _)| {
+                        val.get("type").and_then(Value::as_str).is_some_and(|t| {
+                            let tn = normalize_proxy_protocol(t);
+                            tn == want_norm
+                                || (want_norm == "amneziawg" && tn == "wireguard")
+                                || (want_norm == "wireguard" && tn == "amneziawg")
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                if !filtered.is_empty() {
+                    nodes = filtered;
+                }
+            }
+            return nodes;
         }
         _ => {
             return build_filtered_source_nodes(src);
@@ -10290,6 +10359,12 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             if let Some(tr) = xray_transport_from_stream(stream) {
                 obj.insert("transport".into(), tr);
             }
+            if let Some(fm) = stream
+                .get("finalmask")
+                .and_then(extract_preserved_finalmask_val)
+            {
+                obj.insert("finalmask".into(), fm);
+            }
         }
         "vmess" => {
             let vnext = settings
@@ -10331,6 +10406,12 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             if let Some(tr) = xray_transport_from_stream(stream) {
                 obj.insert("transport".into(), tr);
             }
+            if let Some(fm) = stream
+                .get("finalmask")
+                .and_then(extract_preserved_finalmask_val)
+            {
+                obj.insert("finalmask".into(), fm);
+            }
         }
         "trojan" => {
             let srv = settings
@@ -10359,6 +10440,12 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             }
             if let Some(tr) = xray_transport_from_stream(stream) {
                 obj.insert("transport".into(), tr);
+            }
+            if let Some(fm) = stream
+                .get("finalmask")
+                .and_then(extract_preserved_finalmask_val)
+            {
+                obj.insert("finalmask".into(), fm);
             }
         }
         "shadowsocks" | "ss" => {
@@ -10405,6 +10492,12 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
                 && let Some(tr) = xray_transport_from_stream(stream)
             {
                 obj.insert("transport".into(), tr);
+            }
+            if let Some(fm) = stream
+                .get("finalmask")
+                .and_then(extract_preserved_finalmask_val)
+            {
+                obj.insert("finalmask".into(), fm);
             }
         }
         "socks" | "socks5" | "http" => {
@@ -13107,7 +13200,7 @@ fn build_filtered_source_nodes(src: &OutboundSource) -> Vec<(String, Value, bool
         } else {
             n.country.clone()
         };
-        if !passes_source_filters(src, &base_name, &eff_cc) {
+        if !passes_source_filters(src, &base_name, &eff_cc, &n.protocol) {
             continue;
         }
         if src.prefix_nodes && !src.node_prefix.trim().is_empty() {
@@ -14809,7 +14902,39 @@ pub(crate) fn subscription_keyword_passes(
     !has_include
 }
 
-fn passes_source_filters(src: &OutboundSource, tag: &str, country: &str) -> bool {
+fn normalize_proxy_protocol(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "hy2" | "hysteria2" => "hysteria2".to_string(),
+        "ss" | "shadowsocks" => "shadowsocks".to_string(),
+        "wg" | "wireguard" => "wireguard".to_string(),
+        "awg" | "amneziawg" => "amneziawg".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn passes_source_filters(src: &OutboundSource, tag: &str, country: &str, protocol: &str) -> bool {
+    if !src.include_protocols.is_empty() {
+        let norm_node = normalize_proxy_protocol(protocol);
+        if norm_node.is_empty()
+            || !src
+                .include_protocols
+                .iter()
+                .any(|p| normalize_proxy_protocol(p) == norm_node)
+        {
+            return false;
+        }
+    }
+    if !src.exclude_protocols.is_empty() {
+        let norm_node = normalize_proxy_protocol(protocol);
+        if !norm_node.is_empty()
+            && src
+                .exclude_protocols
+                .iter()
+                .any(|p| normalize_proxy_protocol(p) == norm_node)
+        {
+            return false;
+        }
+    }
     if !src.include_countries.is_empty()
         && !country.is_empty()
         && !src
@@ -15975,7 +16100,7 @@ fn build_fail_closed_dns_exclusion_subrules(
     rule_sets: &mut Vec<Value>,
     seen_rule_sets: &mut HashMap<String, bool>,
     ipv6_active: bool,
-    resolve_dns_server: &str,
+    resolve_dns_server: Option<&str>,
     outbounds: &mut [Value],
 ) -> Vec<Value> {
     let mut subs = Vec::new();
@@ -18787,22 +18912,25 @@ fn emit_scoped_ip_resolve_rule(
     rules: &mut Vec<Value>,
     wrapped: &Value,
     fallback_macs: &[String],
-    resolve_dns_server: &str,
+    resolve_dns_server: Option<&str>,
     emitted_ip_resolve_keys: &mut HashSet<String>,
 ) {
     let src_scope = extract_rule_source_ip_cidr(wrapped);
     let mac_scope =
         merge_mac_scope_with_fallback(extract_rule_source_mac_address(wrapped), fallback_macs);
     let rkey = format!(
-        "{resolve_dns_server}|{}|{}",
+        "{}|{}|{}",
+        resolve_dns_server.unwrap_or(""),
         src_scope.as_ref().map(Value::to_string).unwrap_or_default(),
         mac_scope.as_ref().map(Value::to_string).unwrap_or_default(),
     );
     if emitted_ip_resolve_keys.insert(rkey) {
         let mut res_rule = json!({
-            "action": "resolve",
-            "server": resolve_dns_server
+            "action": "resolve"
         });
+        if let Some(srv) = resolve_dns_server {
+            res_rule["server"] = json!(srv);
+        }
         if let Some(src) = src_scope {
             res_rule["source_ip_cidr"] = src;
         }
@@ -18823,7 +18951,7 @@ fn maybe_emit_ip_pre_resolve(
     pre_resolve_ip: bool,
     target_outbound_tag: &str,
     has_following_catchall: bool,
-    resolve_dns_server: &str,
+    resolve_dns_server: Option<&str>,
     emitted_ip_resolve_keys: &mut HashSet<String>,
 ) {
     if fakeip_enabled
@@ -19575,6 +19703,7 @@ fn compile_core_config_with_rt_dir(
     let mut per_sec_aaaa_dns_rules: Vec<Value> = Vec::new();
     let mut section_dns_plans: Vec<SectionDnsPlan<'_>> = Vec::new();
     let mut emitted_ip_resolve_keys: HashSet<String> = HashSet::new();
+    let has_custom_hosts = store_has_custom_static_hosts(store);
     let any_routed_dns_section = store.sections.iter().any(|s| {
         s.enabled
             && s.routed_dns_enabled
@@ -19777,7 +19906,11 @@ fn compile_core_config_with_rt_dir(
                             &mut rule_sets,
                             &mut seen_rule_sets,
                             ipv6_active,
-                            "dns-remote",
+                            if has_custom_hosts {
+                                None
+                            } else {
+                                Some("dns-remote")
+                            },
                             &mut outbounds,
                         );
                         rules.push(wrap_rule_with_inverted_subrules(
@@ -20060,7 +20193,13 @@ fn compile_core_config_with_rt_dir(
             && !matches!(sec.connection_type.as_str(), "hosts" | "block")
             && (sec.routed_dns_use_global || !resolve_routed_dns_servers(sec).is_empty());
         let sec_routed_dns_tag = sec_routed_dns_enabled.then(|| format!("dns-routed-{}", sec.id));
-        let resolve_dns_server = sec_routed_dns_tag.as_deref().unwrap_or("dns-remote");
+        let resolve_dns_server: Option<&str> = if let Some(tag) = sec_routed_dns_tag.as_deref() {
+            Some(tag)
+        } else if has_custom_hosts {
+            None
+        } else {
+            Some("dns-remote")
+        };
 
         let mut section_matched_any = false;
         if !sec.anycast_ip_overrides.is_empty() {
@@ -23128,9 +23267,12 @@ fn build_clash_api_object(store: &RouterStoreData, ipv6_active: bool) -> Map<Str
         .as_deref()
         .filter(|p| *p != "rule")
         .unwrap_or_else(|| store.settings.clash_mode.trim());
-    if !default_mode.is_empty() && !default_mode.eq_ignore_ascii_case("rule") {
-        clash_api_obj.insert("default_mode".into(), json!(default_mode));
-    }
+    let default_mode = if default_mode.is_empty() {
+        "rule"
+    } else {
+        default_mode
+    };
+    clash_api_obj.insert("default_mode".into(), json!(default_mode));
     clash_api_obj
 }
 
@@ -23748,6 +23890,26 @@ pub(crate) fn collect_inline_static_hosts_map(
         }
     }
     map
+}
+
+fn store_has_custom_static_hosts(store: &RouterStoreData) -> bool {
+    if store
+        .sections
+        .iter()
+        .any(|s| s.enabled && !s.anycast_ip_overrides.is_empty())
+    {
+        return true;
+    }
+    #[cfg(feature = "adguard-hosts")]
+    {
+        !crate::adguard_hosts::collect_inline_rules(store)
+            .static_hosts
+            .is_empty()
+    }
+    #[cfg(not(feature = "adguard-hosts"))]
+    {
+        !collect_inline_static_hosts_map(store).is_empty()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -25484,7 +25646,7 @@ fn expand_section_rules_for_mode_overrides(
                     seen_rule_sets,
                     ipv6_active,
                     pre_resolve_ip && !target_is_direct_or_block,
-                    "dns-remote",
+                    Some("dns-remote"),
                     target_is_direct_or_block,
                     outbounds,
                 ));
@@ -25503,7 +25665,7 @@ fn expand_section_rules_for_mode_overrides(
                         seen_rule_sets,
                         ipv6_active,
                         pre_resolve_ip && !target_is_direct_or_block,
-                        "dns-remote",
+                        Some("dns-remote"),
                         target_is_direct_or_block,
                         outbounds,
                     ));
@@ -26503,6 +26665,24 @@ impl ServerFilterSpec {
             &mut exclude_securities,
             &json_string_list(obj, "exclude_security_types"),
         );
+        let include_protocols = json_string_list(obj, "include_protocols");
+        let include_transports = json_string_list(obj, "include_transports");
+        let include_securities = json_string_list(obj, "include_securities");
+        let include_ports = json_string_list(obj, "include_ports");
+        let include_proxy_parameters = json_flag_enabled(obj, "include_proxy_parameters")
+            || !include_protocols.is_empty()
+            || !include_transports.is_empty()
+            || !include_securities.is_empty()
+            || !include_ports.is_empty();
+        let exclude_protocols = json_string_list(obj, "exclude_protocols");
+        let exclude_transports = json_string_list(obj, "exclude_transports");
+        let exclude_securities = json_string_list(obj, "exclude_securities");
+        let exclude_ports = json_string_list(obj, "exclude_ports");
+        let exclude_proxy_parameters = json_flag_enabled(obj, "exclude_proxy_parameters")
+            || !exclude_protocols.is_empty()
+            || !exclude_transports.is_empty()
+            || !exclude_securities.is_empty()
+            || !exclude_ports.is_empty();
         Self {
             filter_mode,
             detect_server_country,
@@ -26510,20 +26690,20 @@ impl ServerFilterSpec {
             include_countries,
             include_outbounds,
             include_regex: json_string_list(obj, "include_regex"),
-            include_proxy_parameters: json_flag_enabled(obj, "include_proxy_parameters"),
-            include_protocols: json_string_list(obj, "include_protocols"),
-            include_transports: json_string_list(obj, "include_transports"),
+            include_proxy_parameters,
+            include_protocols,
+            include_transports,
             include_securities,
-            include_ports: json_string_list(obj, "include_ports"),
+            include_ports,
             exclude_prefixes: json_string_list(obj, "exclude_prefixes"),
             exclude_countries,
             exclude_outbounds,
             exclude_regex: json_string_list(obj, "exclude_regex"),
-            exclude_proxy_parameters: json_flag_enabled(obj, "exclude_proxy_parameters"),
-            exclude_protocols: json_string_list(obj, "exclude_protocols"),
-            exclude_transports: json_string_list(obj, "exclude_transports"),
+            exclude_proxy_parameters,
+            exclude_protocols,
+            exclude_transports,
             exclude_securities,
-            exclude_ports: json_string_list(obj, "exclude_ports"),
+            exclude_ports,
         }
     }
 
@@ -26752,6 +26932,17 @@ fn candidate_matches_criteria(
             !val.is_empty() && selected.iter().any(|s| s.eq_ignore_ascii_case(val))
         }
     };
+    let proto_matches = |val: &str, selected: &[String]| -> bool {
+        if selected.is_empty() {
+            true
+        } else {
+            let norm_v = normalize_proxy_protocol(val);
+            !norm_v.is_empty()
+                && selected
+                    .iter()
+                    .any(|s| normalize_proxy_protocol(s) == norm_v)
+        }
+    };
     let port_matches = |p: u16, selected: &[String]| -> bool {
         if selected.is_empty() {
             true
@@ -26761,7 +26952,8 @@ fn candidate_matches_criteria(
     };
 
     if criteria.proxy_operator_or {
-        let any_param = (!criteria.protocols.is_empty() && attr_matches(proto, criteria.protocols))
+        let any_param = (!criteria.protocols.is_empty()
+            && proto_matches(proto, criteria.protocols))
             || (!criteria.transports.is_empty() && attr_matches(trans, criteria.transports))
             || (!criteria.securities.is_empty() && attr_matches(sec, criteria.securities))
             || (!criteria.ports.is_empty() && port_matches(port, criteria.ports));
@@ -26769,7 +26961,7 @@ fn candidate_matches_criteria(
     }
 
     let eff_base = if !base_configured { true } else { base_matches };
-    let all_params = attr_matches(proto, criteria.protocols)
+    let all_params = proto_matches(proto, criteria.protocols)
         && attr_matches(trans, criteria.transports)
         && attr_matches(sec, criteria.securities)
         && port_matches(port, criteria.ports);
@@ -27835,7 +28027,8 @@ fn resolve_section_outbound(
     // If balancers are attached to this section, synthesize section-scoped balancer outbounds
     // populated strictly with `candidate_tags` from this section across all 14 algorithms!
     // Build non-priority balancers first so priority tiers can reference their tags regardless of order.
-    let active_balancers: Vec<&BalancerConfig> = sec
+    let explicit_bal_ids: HashSet<&str> = sec.balancer_refs.iter().map(String::as_str).collect();
+    let mut active_balancers: Vec<&BalancerConfig> = sec
         .balancer_refs
         .iter()
         .filter_map(|bal_id| bal_map.get(bal_id.as_str()).copied())
@@ -27849,6 +28042,27 @@ fn resolve_section_outbound(
         };
         bal.balancer_type == "priority" || matches!(raw_mode.as_str(), "priority" | "failover")
     };
+    let mut nested_bal_refs: Vec<&BalancerConfig> = Vec::new();
+    for &bal in &active_balancers {
+        if !is_bal_priority(bal) {
+            continue;
+        }
+        for lvl in resolve_priority_tier_levels(sec, bal) {
+            if let Some(&sub_bal) = bal_map.get(lvl.as_str())
+                && sub_bal.enabled
+                && !is_bal_priority(sub_bal)
+                && !active_balancers.iter().any(|b| b.id == sub_bal.id)
+                && !nested_bal_refs.iter().any(|b| b.id == sub_bal.id)
+            {
+                nested_bal_refs.push(sub_bal);
+            }
+        }
+    }
+    let implicit_nested_tags: HashSet<String> = nested_bal_refs
+        .iter()
+        .map(|b| format!("bal-{}-{}", sec.id, b.id))
+        .collect();
+    active_balancers.extend(nested_bal_refs);
 
     let mut built_tags_by_id: HashMap<&str, String> = HashMap::new();
     let mut balancer_member_tags: Vec<String> = Vec::new();
@@ -27970,9 +28184,13 @@ fn resolve_section_outbound(
                         }
                     }
                 }
-                for m in &final_candidates {
-                    if !balancer_member_tags.iter().any(|existing| existing == m) {
-                        balancer_member_tags.push(m.clone());
+                if explicit_bal_ids.contains(bal.id.as_str()) {
+                    for m in &final_candidates {
+                        if !implicit_nested_tags.contains(m)
+                            && !balancer_member_tags.iter().any(|existing| existing == m)
+                        {
+                            balancer_member_tags.push(m.clone());
+                        }
                     }
                 }
                 outbounds.push(build_balancer_outbound(
@@ -27989,6 +28207,9 @@ fn resolve_section_outbound(
     let mut built_bal_tags = Vec::new();
     let mut priority_bal_tag: Option<String> = None;
     for &bal in &active_balancers {
+        if !explicit_bal_ids.contains(bal.id.as_str()) {
+            continue;
+        }
         let bal_tag = format!("bal-{}-{}", sec.id, bal.id);
         if priority_bal_tag.is_none() && is_bal_priority(bal) {
             priority_bal_tag = Some(bal_tag.clone());
@@ -28755,12 +28976,29 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
             }
         }
 
-        let active_balancers: Vec<&BalancerConfig> = sec
+        let mut active_balancers: Vec<&BalancerConfig> = sec
             .balancer_refs
             .iter()
             .filter_map(|bal_id| bal_map.get(bal_id.as_str()).copied())
             .filter(|bal| bal.enabled)
             .collect();
+        let mut nested_bal_refs: Vec<&BalancerConfig> = Vec::new();
+        for &bal in &active_balancers {
+            if !is_balancer_priority(bal) {
+                continue;
+            }
+            for lvl in resolve_priority_tier_levels(sec, bal) {
+                if let Some(&sub_bal) = bal_map.get(lvl.as_str())
+                    && sub_bal.enabled
+                    && !is_balancer_priority(sub_bal)
+                    && !active_balancers.iter().any(|b| b.id == sub_bal.id)
+                    && !nested_bal_refs.iter().any(|b| b.id == sub_bal.id)
+                {
+                    nested_bal_refs.push(sub_bal);
+                }
+            }
+        }
+        active_balancers.extend(nested_bal_refs);
 
         let mut urltest_groups = Map::new();
         let mut priority_groups = Map::new();
@@ -31065,7 +31303,7 @@ fn build_condition_rules(
     seen_rule_sets: &mut HashMap<String, bool>,
     enable_ipv6: bool,
     pre_resolve_ip: bool,
-    resolve_dns_server: &str,
+    resolve_dns_server: Option<&str>,
     inject_ru_domains: bool,
     outbounds: &mut [Value],
 ) -> Vec<Value> {
@@ -31186,7 +31424,9 @@ fn build_condition_rules(
                 resolve_rule.insert(k.clone(), v.clone());
             }
             resolve_rule.insert("action".into(), json!("resolve"));
-            resolve_rule.insert("server".into(), json!(resolve_dns_server));
+            if let Some(srv) = resolve_dns_server {
+                resolve_rule.insert("server".into(), json!(srv));
+            }
             out_rules.push(wrap_rule_with_inverted_subrules(
                 Value::Object(resolve_rule),
                 &cond_exc_dom_subs,
@@ -36479,12 +36719,14 @@ config timeserver 'ntp'
         assert!(!passes_source_filters(
             &deny_src,
             "DE Berlin [99.1 GiB]",
-            "DE"
+            "DE",
+            ""
         ));
         assert!(passes_source_filters(
             &deny_src,
             "NL Amsterdam [99.1 GiB]",
-            "NL"
+            "NL",
+            ""
         ));
 
         // active_selected_tag fallback across telemetry quota changes
@@ -36865,7 +37107,7 @@ config timeserver 'ntp'
             &mut seen_rs,
             false,
             false,
-            "dns-remote",
+            Some("dns-remote"),
             false,
             &mut outbounds,
         );
@@ -52639,5 +52881,263 @@ proxies:
         let sel_members = sel["outbounds"].as_array().expect("selector outbounds");
         assert!(sel_members.iter().any(|m| m == "Germany (DE) [AWG]"));
         assert!(sel_members.iter().any(|m| m == "Netherlands (NL) [VLESS]"));
+    }
+
+    #[test]
+    fn test_protocol_filters_and_server_filter_spec_auto_enable() {
+        let inc_src = OutboundSource {
+            include_protocols: vec!["hy2".to_string()],
+            ..Default::default()
+        };
+        assert!(passes_source_filters(&inc_src, "Node 1", "DE", "hysteria2"));
+        assert!(!passes_source_filters(&inc_src, "Node 2", "DE", "vless"));
+
+        let exc_src = OutboundSource {
+            exclude_protocols: vec!["ss".to_string()],
+            ..Default::default()
+        };
+        assert!(!passes_source_filters(
+            &exc_src,
+            "Node 3",
+            "NL",
+            "shadowsocks"
+        ));
+        assert!(passes_source_filters(&exc_src, "Node 4", "NL", "trojan"));
+
+        let map = serde_json::json!({
+            "filter_mode": "include",
+            "include_protocols": ["hy2"]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let spec = ServerFilterSpec::from_json_map(&map);
+        assert!(spec.include_proxy_parameters);
+        let tags = vec!["n-hy2".to_string(), "n-vless".to_string()];
+        let outs = vec![
+            json!({"tag": "n-hy2", "type": "hysteria2", "server_port": 443}),
+            json!({"tag": "n-vless", "type": "vless", "server_port": 443}),
+        ];
+        let filtered = apply_server_filter_spec(&tags, &spec, &[], &HashMap::new(), &outs);
+        assert_eq!(filtered, vec!["n-hy2".to_string()]);
+    }
+
+    #[test]
+    fn test_amnezia_premium_protocol_filter_in_config_gen() {
+        let store = RouterStoreData {
+            outbound_sources: vec![OutboundSource {
+                id: "amz_prem".to_string(),
+                enabled: true,
+                name: "Amnezia Premium".to_string(),
+                source_type: "amnezia_premium".to_string(),
+                amnezia_premium_key: "vpn://dummy".to_string(),
+                amnezia_premium_protocol: "awg".to_string(),
+                cached_nodes: vec![
+                    ParsedProxyNode {
+                        tag: "Germany (DE) [AWG]".to_string(),
+                        protocol: "wireguard".to_string(),
+                        server: "198.51.100.10".to_string(),
+                        server_port: 51820,
+                        country: "DE".to_string(),
+                        raw_uri: String::new(),
+                        outbound_json: json!({
+                            "type": "wireguard",
+                            "tag": "Germany (DE) [AWG]",
+                            "server": "198.51.100.10",
+                            "server_port": 51820
+                        }),
+                    },
+                    ParsedProxyNode {
+                        tag: "Netherlands (NL) [VLESS]".to_string(),
+                        protocol: "vless".to_string(),
+                        server: "198.51.100.20".to_string(),
+                        server_port: 443,
+                        country: "NL".to_string(),
+                        raw_uri: String::new(),
+                        outbound_json: json!({
+                            "type": "vless",
+                            "tag": "Netherlands (NL) [VLESS]",
+                            "server": "198.51.100.20",
+                            "server_port": 443,
+                            "uuid": "11111111-1111-4111-8111-111111111111"
+                        }),
+                    },
+                ],
+                ..Default::default()
+            }],
+            sections: vec![RoutingSection {
+                id: "Main".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                match_all: true,
+                outbound_source_refs: vec!["amz_prem".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cfg = compile_core_config(&store).expect("compile");
+        let eps = cfg["endpoints"].as_array().expect("endpoints");
+        assert!(eps.iter().any(|e| e["tag"] == "Germany (DE) [AWG]"));
+        let outs = cfg["outbounds"].as_array().expect("outbounds");
+        assert!(!outs.iter().any(|o| o["tag"] == "Netherlands (NL) [VLESS]"));
+    }
+
+    #[test]
+    fn test_priority_compiles_nested_urltest_omitted_from_section_refs() {
+        let store = RouterStoreData {
+            outbound_sources: vec![OutboundSource {
+                id: "src_pool".to_string(),
+                enabled: true,
+                source_type: "links".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#Alpha".to_string(),
+                    "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#Beta".to_string(),
+                ],
+                ..Default::default()
+            }],
+            balancers: vec![
+                BalancerConfig {
+                    id: "bal_ut".to_string(),
+                    enabled: true,
+                    name: "Fast".to_string(),
+                    balancer_type: "urltest".to_string(),
+                    mode: "least_test".to_string(),
+                    ..Default::default()
+                },
+                BalancerConfig {
+                    id: "bal_prio".to_string(),
+                    enabled: true,
+                    name: "Prio".to_string(),
+                    balancer_type: "priority".to_string(),
+                    mode: "priority".to_string(),
+                    outbound_group_levels: vec!["direct".to_string(), "bal_ut".to_string()],
+                    ..Default::default()
+                },
+            ],
+            sections: vec![RoutingSection {
+                id: "Sec".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                outbound_source_refs: vec!["src_pool".to_string()],
+                balancer_refs: vec!["bal_prio".to_string()],
+                user_domains: vec!["example.com".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let cfg = compile_core_config(&store).expect("compile");
+        let outs = cfg["outbounds"].as_array().unwrap();
+        assert!(
+            outs.iter().any(|o| o["tag"] == "bal-Sec-bal_ut"),
+            "nested urltest must be compiled"
+        );
+        let prio = outs
+            .iter()
+            .find(|o| o["tag"] == "bal-Sec-bal_prio")
+            .expect("priority balancer");
+        assert_eq!(
+            prio["balancer"]["tiers"],
+            json!([["direct"], ["bal-Sec-bal_ut"]])
+        );
+        let sel = outs
+            .iter()
+            .find(|o| o["tag"] == "sel-Sec")
+            .expect("sel-Sec");
+        assert!(
+            !sel["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m == "bal-Sec-bal_ut"),
+            "nested urltest should not be added as top-level selector entry"
+        );
+    }
+
+    #[test]
+    fn test_desync_preresolve_omits_forced_dns_remote_with_custom_hosts_and_default_mode_rule() {
+        let mut store = RouterStoreData::default();
+        store.settings.fakeip_enabled = true;
+        store.sections.push(RoutingSection {
+            id: "ds_ig".to_string(),
+            enabled: true,
+            action: "desync".to_string(),
+            connection_type: "desync".to_string(),
+            user_domains: vec!["instagram.com".to_string()],
+            ..Default::default()
+        });
+
+        let cfg_no_hosts = compile_core_config_with_wan6(&store, false).expect("compile no hosts");
+        assert_eq!(
+            cfg_no_hosts["experimental"]["clash_api"]["default_mode"],
+            json!("rule")
+        );
+        let r_no_hosts = cfg_no_hosts["route"]["rules"].as_array().unwrap();
+        assert!(
+            r_no_hosts.iter().any(|r| {
+                r["action"] == "resolve"
+                    && r["server"] == "dns-remote"
+                    && r["domain_suffix"] == json!(["instagram.com"])
+            }),
+            "without custom hosts, desync pre-resolve should use dns-remote"
+        );
+
+        store.settings.static_hosts = vec!["157.240.205.174 instagram.com".to_string()];
+        let cfg_hosts = compile_core_config_with_wan6(&store, false).expect("compile hosts");
+        let r_hosts = cfg_hosts["route"]["rules"].as_array().unwrap();
+        let res_rule = r_hosts
+            .iter()
+            .find(|r| r["action"] == "resolve" && r["domain_suffix"] == json!(["instagram.com"]))
+            .expect("expected resolve rule for instagram.com");
+        assert!(
+            res_rule.get("server").is_none(),
+            "with custom static hosts, resolve must omit forced dns-remote: {res_rule}"
+        );
+    }
+
+    #[test]
+    fn test_finalmask_xmc_preserved_from_xray_json_and_vless_uri() {
+        let xray_ob = json!({
+            "protocol": "vless",
+            "settings": {
+                "vnext": [{
+                    "address": "198.51.100.7",
+                    "port": 25565,
+                    "users": [{ "id": "11111111-1111-4111-8111-111111111111" }]
+                }]
+            },
+            "streamSettings": {
+                "network": "tcp",
+                "finalmask": {
+                    "tcp": [{
+                        "type": "xmc",
+                        "settings": {
+                            "hostname": "mc.example.com",
+                            "password": "secret",
+                            "profiles": [{
+                                "username": "Notch",
+                                "uuid": "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+                                "texturesValue": "v",
+                                "texturesSignature": "s"
+                            }]
+                        }
+                    }]
+                }
+            }
+        });
+        let converted =
+            convert_xray_outbound_to_singbox(&xray_ob, "xmc-node").expect("convert xray outbound");
+        assert_eq!(converted["finalmask"]["tcp"][0]["type"], json!("xmc"));
+
+        let fm_json = r#"{"tcp":[{"type":"xmc","settings":{"password":"secret","noPadding":true,"profiles":[{"username":"Notch","uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","texturesValue":"v","texturesSignature":"s"}]}}]}"#;
+        let uri = format!(
+            "vless://11111111-1111-4111-8111-111111111111@198.51.100.7:25565?type=tcp&security=none&fm={}#XMC",
+            crate::store::url_encode_component(fm_json)
+        );
+        let parsed = parse_proxy_uri(&uri, 0).expect("parse vless uri with xmc fm");
+        assert_eq!(
+            parsed.outbound_json["finalmask"]["tcp"][0]["type"],
+            json!("xmc")
+        );
     }
 }

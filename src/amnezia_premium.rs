@@ -997,6 +997,15 @@ pub fn parse_amnezia_premium_key(
         .ok_or_else(|| anyhow::anyhow!("Amnezia Premium key JSON must be an object"))?;
 
     let api_config_obj = root.get("api_config").and_then(Value::as_object);
+    let api_config_url = root
+        .get("api_config")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| {
+            let low = s.to_ascii_lowercase();
+            low.starts_with("http://") || low.starts_with("https://")
+        })
+        .map(str::to_string);
     let lookup_root_or_api = |keys: &[&str]| -> Option<String> {
         lookup_str_in_obj(root, keys)
             .or_else(|| api_config_obj.and_then(|c| lookup_str_in_obj(c, keys)))
@@ -1006,6 +1015,7 @@ pub fn parse_amnezia_premium_key(
         endpoint_override.trim().to_string()
     } else {
         lookup_root_or_api(&["api_endpoint", "apiEndpoint", "endpoint", "api_url", "url"])
+            .or(api_config_url)
             .unwrap_or_else(|| DEFAULT_AMNEZIA_GATEWAY_ENDPOINT.to_string())
     };
     let api_endpoint = validate_gateway_endpoint_url(&endpoint_raw)?;
@@ -3047,5 +3057,16 @@ mod tests {
             .expect("spawn amz-prem-test")
             .join()
             .expect("amz-prem-test panicked");
+    }
+
+    #[test]
+    fn test_parse_amnezia_key_accepts_api_config_url_string() {
+        let raw_json = serde_json::json!({
+            "api_config": "https://gw.example.org:8443",
+            "auth_data": { "api_key": "test-key-123" }
+        })
+        .to_string();
+        let info = parse_amnezia_premium_key(&raw_json, "", "").expect("parse key");
+        assert_eq!(info.api_endpoint, "https://gw.example.org:8443");
     }
 }

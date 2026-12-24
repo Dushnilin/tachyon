@@ -1067,9 +1067,10 @@ pub async fn apply_routing_profile(
 
     let tier = if needs_deep_reload {
         core.apply_or_reload().await?;
+        let _ = core.set_clash_mode(&target).await;
         "deep_reload"
     } else if changed {
-        let _ = core.set_clash_mode(&target).await;
+        core.set_clash_mode(&target).await?;
         "instant_mode"
     } else {
         "noop"

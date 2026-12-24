@@ -19962,9 +19962,13 @@ function createSectionContent(section) {
   let routingProfilesFetchPromise = null;
   const syncRoutingProfileClashChoices = (data) => {
     if (!data || !Array.isArray(data.profiles)) return;
+    const existingKeys = new Set(
+      Array.isArray(clashModesOption.keylist) ? clashModesOption.keylist : [],
+    );
     for (const p of data.profiles) {
-      if (p?.id) {
+      if (p?.id && !existingKeys.has(p.id)) {
         clashModesOption.value(p.id, p.name ? `${p.name} (${p.id})` : p.id);
+        existingKeys.add(p.id);
       }
     }
   };
@@ -21375,7 +21379,98 @@ async function performTraceRules(query, rulesetSnapshots) {
   }
 
   const type = detectQueryType(query);
-  const sections = uci.sections(UCI_PACKAGE, 'section') || [];
+  const rawSections = (uci.sections(UCI_PACKAGE, 'section') || []).filter(
+    (s) => {
+      const action = String(
+        uci.get(UCI_PACKAGE, s['.name'], 'action') || '',
+      ).toLowerCase();
+      const connType = String(
+        uci.get(UCI_PACKAGE, s['.name'], 'connection_type') || '',
+      ).toLowerCase();
+      return action !== 'hosts' && connType !== 'hosts';
+    },
+  );
+  const isBypassOrBlockSec = (s) => {
+    const id = s['.name'];
+    const action = String(
+      uci.get(UCI_PACKAGE, id, 'action') || '',
+    ).toLowerCase();
+    const connType = String(
+      uci.get(UCI_PACKAGE, id, 'connection_type') || '',
+    ).toLowerCase();
+    return (
+      action === 'bypass' ||
+      action === 'direct' ||
+      action === 'block' ||
+      connType === 'bypass' ||
+      connType === 'direct' ||
+      connType === 'block'
+    );
+  };
+  const isDnsSec = (s) => {
+    const id = s['.name'];
+    const action = String(
+      uci.get(UCI_PACKAGE, id, 'action') || '',
+    ).toLowerCase();
+    const connType = String(
+      uci.get(UCI_PACKAGE, id, 'connection_type') || '',
+    ).toLowerCase();
+    return action === 'dns' || connType === 'dns';
+  };
+  const isMatchAllSec = (s) => {
+    const v = uci.get(UCI_PACKAGE, s['.name'], 'match_all');
+    return v === '1' || v === true || v === 'true';
+  };
+  const isDeviceScopedDesyncSec = (s) => {
+    const id = s['.name'];
+    const action = String(
+      uci.get(UCI_PACKAGE, id, 'action') || '',
+    ).toLowerCase();
+    const connType = String(
+      uci.get(UCI_PACKAGE, id, 'connection_type') || '',
+    ).toLowerCase();
+    if (action !== 'desync' && connType !== 'desync') return false;
+    if (isMatchAllSec(s)) return false;
+    const hasScope = (key) =>
+      normalizeOptionValues(uci.get(UCI_PACKAGE, id, key)).length > 0;
+    return (
+      hasScope('source_ip_cidr') ||
+      hasScope('source_macs') ||
+      hasScope('source_policies') ||
+      hasScope('source_hostnames')
+    );
+  };
+  const firstCatchallIdx = rawSections.findIndex(
+    (s) => !isBypassOrBlockSec(s) && !isDnsSec(s) && isMatchAllSec(s),
+  );
+  const baseOrdered =
+    firstCatchallIdx >= 0
+      ? [
+          ...rawSections.slice(0, firstCatchallIdx),
+          ...rawSections.slice(firstCatchallIdx + 1).filter(isBypassOrBlockSec),
+          rawSections[firstCatchallIdx],
+          ...rawSections
+            .slice(firstCatchallIdx + 1)
+            .filter((s) => !isBypassOrBlockSec(s)),
+        ]
+      : rawSections;
+  const sections = [];
+  let dsSegment = [];
+  const flushDsSegment = () => {
+    if (dsSegment.length === 0) return;
+    sections.push(...dsSegment.filter(isDeviceScopedDesyncSec));
+    sections.push(...dsSegment.filter((s) => !isDeviceScopedDesyncSec(s)));
+    dsSegment = [];
+  };
+  for (const s of baseOrdered) {
+    if (isBypassOrBlockSec(s) || isDnsSec(s) || isMatchAllSec(s)) {
+      flushDsSegment();
+      sections.push(s);
+    } else {
+      dsSegment.push(s);
+    }
+  }
+  flushDsSegment();
   const totalSections = sections.length;
 
   let queryForMatching = query;
@@ -22638,6 +22733,23 @@ function cascadeDeleteSection(section_id) {
           uci.remove(UCI_PACKAGE, item['.name']);
         });
     });
+
+    const orphanCondId = `cond_${section_id}`;
+    const condExists = (uci.sections(UCI_PACKAGE, 'condition') || []).some(
+      (c) => c['.name'] === orphanCondId,
+    );
+    if (condExists) {
+      const stillReferenced = (uci.sections(UCI_PACKAGE, 'section') || []).some(
+        (sec) => {
+          if (sec['.name'] === section_id) return false;
+          const refs = normalizeOptionValues(sec.condition_refs);
+          return refs.includes(orphanCondId);
+        },
+      );
+      if (!stillReferenced) {
+        uci.remove(UCI_PACKAGE, orphanCondId);
+      }
+    }
   } catch (_e) {}
 
   // 2. Clean references in settings

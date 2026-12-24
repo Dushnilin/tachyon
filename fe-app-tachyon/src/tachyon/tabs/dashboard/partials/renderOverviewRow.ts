@@ -2879,6 +2879,41 @@ export function resolveSectionEngineMeta(
       pushBadge(protoRaw, 'proxy');
     }
 
+    const allProtoLabels = new Set<string>();
+    const normalizeProtoBadge = (raw: string): string => {
+      const up = raw.trim().toUpperCase();
+      if (!up || groupMetaTypes.has(up) || dpiTypes.has(up.toLowerCase())) {
+        return '';
+      }
+      if (up.includes('FPTN')) return 'FPTN';
+      if (up.includes('WARP') || up === 'MASQUE') {
+        return up.includes('AWG') ? 'WARP (AWG)' : 'WARP';
+      }
+      if (up.includes('AWG') || up.includes('AMNEZIA')) return 'AmneziaWG';
+      if (up.includes('WIREGUARD') || up === 'WG') return 'WireGuard';
+      if (up.includes('CSQTT') || up === 'WDTT') return 'CSQTT / WDTT';
+      if (up.includes('HYSTERIA2') || up === 'HY2') return 'Hysteria2';
+      if (up.includes('SHADOWSOCKS') || up === 'SS') return 'Shadowsocks';
+      if (up === 'INTERFACE') return tr('Интерфейс', 'Interface');
+      return up;
+    };
+    if (protoRaw) {
+      const n = normalizeProtoBadge(protoRaw);
+      if (n) allProtoLabels.add(n);
+    }
+    for (const m of info?.outbounds || []) {
+      const n = normalizeProtoBadge(m?.type || '');
+      if (n) allProtoLabels.add(n);
+    }
+    for (const o of section.outbounds || []) {
+      const n = normalizeProtoBadge(o?.type || '');
+      if (n) allProtoLabels.add(n);
+    }
+    if (allProtoLabels.size > 1) {
+      const list = Array.from(allProtoLabels);
+      pushBadge(`+${list.length - 1}`, 'proxy', list.join(', '));
+    }
+
     const isProxyTransportEligible =
       !isDpiOnly &&
       ![

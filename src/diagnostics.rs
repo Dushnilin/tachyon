@@ -690,6 +690,7 @@ pub async fn run_local_doctor(state: &Arc<AppState>) -> DoctorReport {
 }
 
 /// Full causal Local Doctor querying live `tachyon-core` health, anomalies, Flight failures, and failover.
+#[inline(never)]
 pub async fn run_local_doctor_with_core(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -13530,6 +13531,7 @@ fn build_effective_inbounds_summary(store: &RouterStoreData) -> Vec<Value> {
     out
 }
 
+#[inline(never)]
 async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) -> Value {
     let (mut raw_store, effective_inbounds) = {
         let d = state.data.read().await;
@@ -13554,7 +13556,7 @@ async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) ->
     let redacted_store = crypto_gen::redact_json_value(&raw_store);
     let sys = sys_info::collect_host_info();
     #[cfg(feature = "warp-auto")]
-    let warp_auto_status = crate::warp_auto::get_public_status(state, None).await;
+    let warp_auto_status = Box::pin(crate::warp_auto::get_public_status(state, None)).await;
     #[cfg(not(feature = "warp-auto"))]
     let warp_auto_status = Value::Null;
     let live = state.live.read().await;
@@ -13587,6 +13589,7 @@ async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) ->
 }
 
 /// Assemble a Support Bundle querying live `tachyon-core` state via `CoreManager`.
+#[inline(never)]
 #[cfg_attr(not(feature = "mcp"), allow(dead_code))]
 pub async fn build_support_bundle_with_core(
     state: &Arc<AppState>,
@@ -13657,7 +13660,7 @@ pub async fn build_bugreport_yaml(state: &Arc<AppState>, core: &Arc<CoreManager>
 
     let sys = sys_info::collect_host_info();
     #[cfg(feature = "warp-auto")]
-    let warp_auto_status = crate::warp_auto::get_public_status(state, None).await;
+    let warp_auto_status = Box::pin(crate::warp_auto::get_public_status(state, None)).await;
     #[cfg(not(feature = "warp-auto"))]
     let warp_auto_status = Value::Null;
 

@@ -2131,8 +2131,8 @@ pub async fn remove_detected_domain(
     };
     let mut removed = false;
     let mut updated_sec_domains: Option<Vec<String>> = None;
-    let mut linked_cond_id: Option<String> = None;
-    let mut updated_cond_domains: Option<Vec<String>> = None;
+    let mut linked_cond_ids: Vec<String> = Vec::new();
+    let mut updated_cond_domains: Vec<(String, Vec<String>)> = Vec::new();
 
     if let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == section_id) {
         let before = sec.user_domains.len();
@@ -2142,19 +2142,19 @@ pub async fn remove_detected_domain(
             removed = true;
         }
         updated_sec_domains = Some(sec.user_domains.clone());
-        linked_cond_id = sec.condition_refs.first().cloned();
+        linked_cond_ids = sec.condition_refs.clone();
     }
 
-    if let Some(ref cid) = linked_cond_id
-        && let Some(cond) = candidate.conditions.iter_mut().find(|c| c.id == *cid)
-    {
-        let before = cond.user_domains.len();
-        cond.user_domains
-            .retain(|d| !d.trim().eq_ignore_ascii_case(&target_dom));
-        if cond.user_domains.len() != before {
-            removed = true;
+    for cid in &linked_cond_ids {
+        if let Some(cond) = candidate.conditions.iter_mut().find(|c| c.id == *cid) {
+            let before = cond.user_domains.len();
+            cond.user_domains
+                .retain(|d| !d.trim().eq_ignore_ascii_case(&target_dom));
+            if cond.user_domains.len() != before {
+                removed = true;
+                updated_cond_domains.push((cid.clone(), cond.user_domains.clone()));
+            }
         }
-        updated_cond_domains = Some(cond.user_domains.clone());
     }
 
     let mut excluded_added = false;
@@ -2180,12 +2180,18 @@ pub async fn remove_detected_domain(
     if removed || excluded_added {
         Box::pin(commit_boxed_candidate(state, candidate)).await?;
         if let Some(ref sdoms) = updated_sec_domains {
-            ubus_bridge::sync_section_user_domains_to_json(
-                section_id,
-                sdoms,
-                linked_cond_id.as_deref(),
-                updated_cond_domains.as_deref(),
-            );
+            if updated_cond_domains.is_empty() {
+                ubus_bridge::sync_section_user_domains_to_json(section_id, sdoms, None, None);
+            } else {
+                for (cid, cdoms) in &updated_cond_domains {
+                    ubus_bridge::sync_section_user_domains_to_json(
+                        section_id,
+                        sdoms,
+                        Some(cid.as_str()),
+                        Some(cdoms.as_slice()),
+                    );
+                }
+            }
         }
         if let Some(ref excl) = updated_excludes {
             ubus_bridge::sync_smart_detect_exclude_to_json(excl);

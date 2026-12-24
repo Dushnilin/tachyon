@@ -4502,6 +4502,8 @@ function createOutboundsContent(section) {
     if (st !== 'subscription') {
       uci.unset(UCI_PACKAGE, sectionId, 'url');
       uci.unset(UCI_PACKAGE, sectionId, 'subscription_urls');
+      uci.unset(UCI_PACKAGE, sectionId, 'include_protocols');
+      uci.unset(UCI_PACKAGE, sectionId, 'exclude_protocols');
     }
     if (st !== 'proxy_links' && st !== 'links') {
       uci.unset(UCI_PACKAGE, sectionId, 'proxy_links');
@@ -12628,6 +12630,60 @@ function createOutboundsContent(section) {
   );
   o.modalonly = true;
   o.depends('source_type', 'subscription');
+
+  o = section.taboption(
+    'advanced',
+    form.MultiValue,
+    'include_protocols',
+    _tr('Включить протоколы', 'Include Protocols'),
+    _tr(
+      'Импортировать из подписки только серверы указанных протоколов.',
+      'Only import subscription servers matching the selected protocols.',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('source_type', 'subscription');
+  [
+    ['vless', 'VLESS'],
+    ['vmess', 'VMess'],
+    ['trojan', 'Trojan'],
+    ['shadowsocks', 'Shadowsocks'],
+    ['hysteria2', 'Hysteria2'],
+    ['tuic', 'TUIC'],
+    ['wireguard', 'WireGuard'],
+    ['amneziawg', 'AmneziaWG'],
+    ['anytls', 'AnyTLS'],
+    ['naive', 'Naive'],
+    ['socks', 'SOCKS5'],
+    ['http', 'HTTP'],
+  ].forEach(([val, lbl]) => o.value(val, lbl));
+
+  o = section.taboption(
+    'advanced',
+    form.MultiValue,
+    'exclude_protocols',
+    _tr('Исключить протоколы', 'Exclude Protocols'),
+    _tr(
+      'Пропускать при импорте из подписки серверы указанных протоколов.',
+      'Skip subscription servers matching any of the selected protocols.',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('source_type', 'subscription');
+  [
+    ['vless', 'VLESS'],
+    ['vmess', 'VMess'],
+    ['trojan', 'Trojan'],
+    ['shadowsocks', 'Shadowsocks'],
+    ['hysteria2', 'Hysteria2'],
+    ['tuic', 'TUIC'],
+    ['wireguard', 'WireGuard'],
+    ['amneziawg', 'AmneziaWG'],
+    ['anytls', 'AnyTLS'],
+    ['naive', 'Naive'],
+    ['socks', 'SOCKS5'],
+    ['http', 'HTTP'],
+  ].forEach(([val, lbl]) => o.value(val, lbl));
 
   /* @tachyon-full-only:start */
   if (warpAutoSupported) {

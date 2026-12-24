@@ -76,9 +76,11 @@ fn collect_changed_subscription_ids(
         .outbound_sources
         .iter()
         .filter(|cur| {
+            let is_sub = cur.source_type == "subscription" && !cur.subscription_urls.is_empty();
+            let is_amz =
+                cur.source_type == "amnezia_premium" && !cur.amnezia_premium_key.trim().is_empty();
             cur.enabled
-                && cur.source_type == "subscription"
-                && !cur.subscription_urls.is_empty()
+                && (is_sub || is_amz)
                 && prev_subs.get(&cur.id).is_some_and(|prev| {
                     crate::store::subscription_fetch_settings_changed(prev, cur)
                 })

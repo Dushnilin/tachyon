@@ -1893,24 +1893,51 @@ async fn handle_profile_set(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> BotReply {
+    let mut err_note: Option<String> = None;
     if target.eq_ignore_ascii_case("auto") {
         let mut candidate = Box::new(state.data.read().await.clone());
         candidate.settings.routing_profile_mode = "auto".to_string();
-        let _ = commit_and_sync_tg_tx_boxed(state, candidate).await;
-        let _ =
-            crate::routing_profiles::evaluate_and_apply_auto_profile(core, "tg_auto", None, None)
-                .await;
-    } else {
-        let _ = crate::routing_profiles::apply_routing_profile(
-            core,
-            target,
-            Some("manual"),
-            "telegram",
-            true,
-        )
-        .await;
+        if let Err(e) = commit_and_sync_tg_tx_boxed(state, candidate).await {
+            err_note = Some(e.to_string());
+        } else {
+            let res = crate::routing_profiles::evaluate_and_apply_auto_profile(
+                core, "tg_auto", None, None,
+            )
+            .await;
+            if res.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+                err_note = res
+                    .get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("failed".to_string()));
+            }
+        }
+    } else if let Err(e) = crate::routing_profiles::apply_routing_profile(
+        core,
+        target,
+        Some("manual"),
+        "telegram",
+        true,
+    )
+    .await
+    {
+        err_note = Some(e.to_string());
     }
-    render_profile_view(state).await
+    let mut reply = render_profile_view(state).await;
+    if let Some(err) = err_note {
+        let ru = is_ru(&*state.data.read().await);
+        reply.text = format!(
+            "⚠️ {}: <code>{}</code>\n\n{}",
+            tr(
+                ru,
+                "Ошибка переключения сценария",
+                "Failed to switch scenario"
+            ),
+            escape_html(&err),
+            reply.text
+        );
+    }
+    reply
 }
 
 pub(crate) async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply {

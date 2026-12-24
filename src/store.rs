@@ -4341,6 +4341,10 @@ pub struct OutboundSource {
     pub include_countries: Vec<String>,
     #[serde(default)]
     pub exclude_countries: Vec<String>,
+    #[serde(default)]
+    pub include_protocols: Vec<String>,
+    #[serde(default)]
+    pub exclude_protocols: Vec<String>,
     #[serde(default = "default_true")]
     pub subscription_update_enabled: bool,
     #[serde(default)]
@@ -4484,6 +4488,7 @@ pub(crate) fn subscription_fetch_settings_changed(
         || prev.device_locale.trim() != cur.device_locale.trim()
         || prev.app_version.trim() != cur.app_version.trim()
         || prev.accept_language.trim() != cur.accept_language.trim()
+        || prev.amnezia_premium_protocol.trim() != cur.amnezia_premium_protocol.trim()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -9615,6 +9620,8 @@ impl RouterStoreData {
                             .raw_list("subscription_filter_exclude_keywords"),
                         include_countries: b.list("include_countries"),
                         exclude_countries: b.list("exclude_countries"),
+                        include_protocols: b.list("include_protocols"),
+                        exclude_protocols: b.list("exclude_protocols"),
                         download_via_proxy_enabled: b
                             .opt("download_via_proxy_enabled")
                             .is_some_and(parse_bool),

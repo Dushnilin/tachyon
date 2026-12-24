@@ -636,7 +636,7 @@ impl StreamEngine {
                             timeout
                         };
                         if idle_secs >= effective_timeout
-                            || (!resolving_meta && mem_tight && idle_secs >= 10)
+                            || (!resolving_meta && mem_tight && idle_secs >= 30)
                         {
                             eng.stop_swarm(&rt).await;
                         }
@@ -755,6 +755,7 @@ impl StreamEngine {
         for rt in runtimes {
             if let Some(st) = rt.storage.read().await.as_ref() {
                 st.set_limits(cache_bytes, clean.readahead_pieces);
+                st.set_readahead_pct(clean.reader_readahead_pct);
             }
         }
         let _ = self.cache_registry.ensure_headroom(0, 0);
@@ -809,6 +810,7 @@ impl StreamEngine {
             disk_dir,
             Arc::clone(&self.cache_registry),
         );
+        storage.set_readahead_pct(s.reader_readahead_pct);
         {
             let mut m_lock = rt.meta.write().await;
             *m_lock = Some(Arc::new(meta.clone()));
@@ -1153,13 +1155,15 @@ impl StreamEngine {
             let disk_dir = self.resolve_disk_dir_for_torrent(&s, &rt.hash);
             let mut storage = rt.storage.write().await;
             if storage.is_none() || storage.as_ref().is_some_and(|st| st.is_closed()) {
-                *storage = Some(PieceStorage::new_with_registry(
+                let st = PieceStorage::new_with_registry(
                     meta,
                     s.cache_size_mb * 1024 * 1024,
                     s.readahead_pieces,
                     disk_dir,
                     Arc::clone(&self.cache_registry),
-                ));
+                );
+                st.set_readahead_pct(s.reader_readahead_pct);
+                *storage = Some(st);
             }
         }
 

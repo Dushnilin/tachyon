@@ -13,9 +13,11 @@ use crate::sha1::Sha1;
 
 pub const STREAM_BLOCK_SIZE: usize = 16 * 1024;
 const BLOCK_STALE_URGENT: Duration = Duration::from_secs(2);
-const BLOCK_STALE_NORMAL: Duration = Duration::from_secs(4);
+const BLOCK_STALE_NORMAL: Duration = Duration::from_secs(2);
 const ENDGAME_RACE_DELAY: Duration = Duration::from_millis(500);
+const ENDGAME_RACE_DELAY_READAHEAD: Duration = Duration::from_millis(1500);
 const ENDGAME_REMAINING_THRESHOLD: usize = 8;
+const ENDGAME_READAHEAD_REMAINING_THRESHOLD: usize = 4;
 const MEMINFO_CACHE_TTL: Duration = Duration::from_secs(1);
 
 const BLOCKED_FLASH_FS: &[&str] = &["overlay", "squashfs", "jffs2", "ubifs", "yaffs", "yaffs2"];
@@ -408,6 +410,7 @@ struct StorageInner {
     touch_seq: usize,
     next_reader_id: usize,
     readahead_pieces: usize,
+    reader_readahead_pct: usize,
     verified_total_pieces: usize,
     disk_dir: Option<PathBuf>,
 }
@@ -500,6 +503,7 @@ impl PieceStorage {
                 touch_seq: 0,
                 next_reader_id: 1,
                 readahead_pieces: readahead_pieces.max(2),
+                reader_readahead_pct: 95,
                 verified_total_pieces: 0,
                 disk_dir: verified_disk_dir,
             }),
@@ -591,6 +595,25 @@ impl PieceStorage {
         Self::evict_to_target_locked(&mut g, piece_len, target);
         drop(g);
         self.work_ready.notify_waiters();
+    }
+
+    pub fn set_readahead_pct(&self, pct: usize) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.reader_readahead_pct = pct.clamp(10, 95);
+        drop(g);
+        self.work_ready.notify_waiters();
+    }
+
+    fn effective_readahead_window(
+        readahead_pieces: usize,
+        reader_readahead_pct: usize,
+        eff_budget: usize,
+        piece_len: usize,
+        max_window: usize,
+    ) -> usize {
+        let by_pct = (eff_budget.saturating_mul(reader_readahead_pct.clamp(10, 95)) / 100)
+            / piece_len.max(1);
+        readahead_pieces.max(by_pct).min(max_window)
     }
 
     pub fn pin_file_head_and_tail(&self, file_id: Option<usize>) {
@@ -854,7 +877,13 @@ impl PieceStorage {
         let eff_budget = g.max_cache_bytes.min(local_budget);
         let cache_piece_cap = (eff_budget / piece_len.max(1)).max(1);
         let max_window = cache_piece_cap.saturating_sub(1).max(1);
-        let window = g.readahead_pieces.min(max_window);
+        let window = Self::effective_readahead_window(
+            g.readahead_pieces,
+            g.reader_readahead_pct,
+            eff_budget,
+            piece_len,
+            max_window,
+        );
 
         // Keep immediate next piece (d = 1) ahead of background head/tail pins so active playback
         // never pauses while background pins finish.
@@ -915,7 +944,11 @@ impl PieceStorage {
         if cap <= 2 {
             1
         } else {
-            let desired = active_readers.clamp(2, 4);
+            let desired = if piece_len <= 1024 * 1024 {
+                active_readers.clamp(4, 6)
+            } else {
+                active_readers.clamp(2, 4)
+            };
             (cap / 2).clamp(2, desired)
         }
     }
@@ -1047,20 +1080,26 @@ impl PieceStorage {
                         }
                     }
 
-                    // Pass C: Endgame racing on active reader-head pieces with <= 8 blocks left.
-                    if claimed.len() < max_blocks
-                        && *is_urgent
-                        && state.remaining_blocks() <= ENDGAME_REMAINING_THRESHOLD
-                    {
+                    // Pass C: Endgame racing on active reader-head pieces (<= 8 blocks, 500ms)
+                    // and gentle endgame on nearest readahead pieces (<= 4 blocks, 1500ms).
+                    let endgame_eligible = (*is_urgent
+                        && state.remaining_blocks() <= ENDGAME_REMAINING_THRESHOLD)
+                        || (!*is_urgent
+                            && state.remaining_blocks() <= ENDGAME_READAHEAD_REMAINING_THRESHOLD);
+                    let endgame_delay = if *is_urgent {
+                        ENDGAME_RACE_DELAY
+                    } else {
+                        ENDGAME_RACE_DELAY_READAHEAD
+                    };
+                    if claimed.len() < max_blocks && endgame_eligible {
                         for b_idx in 0..state.num_blocks {
                             if claimed.len() >= max_blocks {
                                 break;
                             }
                             if !state.received[b_idx]
                                 && !state.is_assigned_to(b_idx, peer_token)
-                                && state.assigned_peer[b_idx].is_some_and(|(_, ts)| {
-                                    now.duration_since(ts) >= ENDGAME_RACE_DELAY
-                                })
+                                && state.assigned_peer[b_idx]
+                                    .is_some_and(|(_, ts)| now.duration_since(ts) >= endgame_delay)
                                 && state.endgame_raced[b_idx].is_none_or(|(_, ts)| {
                                     now.duration_since(ts) >= BLOCK_STALE_URGENT
                                 })
@@ -1178,9 +1217,13 @@ impl PieceStorage {
         if g.active_readers.is_empty() {
             return false;
         }
-        let window = g
-            .readahead_pieces
-            .min((g.max_cache_bytes / self.meta.piece_length.max(1)).max(1));
+        let window = Self::effective_readahead_window(
+            g.readahead_pieces,
+            g.reader_readahead_pct,
+            g.max_cache_bytes,
+            self.meta.piece_length,
+            (g.max_cache_bytes / self.meta.piece_length.max(1)).max(1),
+        );
         g.active_readers.values().any(|&rp| {
             let end = rp.saturating_add(window).min(total.saturating_sub(1));
             (rp..=end).any(|idx| {
@@ -1196,7 +1239,11 @@ impl PieceStorage {
 
         let reader_positions: Vec<usize> = g.active_readers.values().copied().collect();
         let approx_cap = (g.max_cache_bytes / piece_len.max(1)).max(1);
-        let eff_window = g.readahead_pieces.min(
+        let eff_window = Self::effective_readahead_window(
+            g.readahead_pieces,
+            g.reader_readahead_pct,
+            g.max_cache_bytes,
+            piece_len,
             approx_cap
                 .saturating_sub(reader_positions.len().max(1))
                 .max(1),

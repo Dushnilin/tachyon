@@ -214,12 +214,10 @@ fn mcp_read_resource<'a>(
             "tachyon://fixes-catalog" => {
                 json!({ "items": crate::remediation::catalog_json_for_current_host(true) })
             }
-            "tachyon://health" => core
-                .get_core_health()
+            "tachyon://health" => Box::pin(core.get_core_health())
                 .await
                 .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
-            "tachyon://anomalies" => core
-                .get_core_anomalies()
+            "tachyon://anomalies" => Box::pin(core.get_core_anomalies())
                 .await
                 .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
             _ => json!({ "error": format!("Unknown resource URI: {uri}") }),
@@ -256,6 +254,141 @@ fn mcp_capture_blackbox<'a>(
 }
 
 #[inline(never)]
+fn mcp_route_explain<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    args: &'a Value,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+    Box::pin(async move {
+        let client_ip = args
+            .get("client_ip")
+            .and_then(Value::as_str)
+            .unwrap_or("192.168.1.100");
+        let target = args
+            .get("target")
+            .and_then(Value::as_str)
+            .unwrap_or("youtube.com");
+        let port = args.get("port").and_then(Value::as_u64).unwrap_or(443) as u16;
+        let proto = args
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or("tcp");
+        let inbound = args.get("inbound").and_then(Value::as_str);
+        let auth_user = args.get("auth_user").and_then(Value::as_str);
+        let store = Box::new(state.data.read().await.clone());
+        if inbound.is_some_and(|s| !s.trim().is_empty())
+            || auth_user.is_some_and(|s| !s.trim().is_empty())
+        {
+            Box::pin(diagnostics::explain_route_with_engine_ctx(
+                core, &store, client_ip, target, port, proto, inbound, auth_user,
+            ))
+            .await
+        } else {
+            let mut sim = json!(diagnostics::explain_route(
+                &store, client_ip, target, port, proto
+            ));
+            sim["evidence_kind"] = json!("simulation");
+            sim
+        }
+    })
+}
+
+#[inline(never)]
+fn mcp_run_doctor_repair<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    args: &'a Value,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+    Box::pin(async move {
+        let allow_config = args
+            .get("allow_config")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let fix_ids: Vec<String> = args
+            .get("fix_ids")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mode = if !fix_ids.is_empty() {
+            crate::remediation::DoctorPlanMode::Selected(fix_ids)
+        } else if allow_config {
+            crate::remediation::DoctorPlanMode::AllApproved
+        } else {
+            crate::remediation::DoctorPlanMode::SafeOnly
+        };
+        Box::pin(diagnostics::refresh_live_telemetry(state, core)).await;
+        let res = Box::pin(crate::remediation::apply_doctor_plan(
+            state, core, mode, "mcp",
+        ))
+        .await;
+        json!(res)
+    })
+}
+
+#[inline(never)]
+fn mcp_get_flight_failures<'a>(
+    core: &'a Arc<CoreManager>,
+    args: &'a Value,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+    Box::pin(async move {
+        let only_failed = args
+            .get("only_failed")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let outbound = args.get("outbound").and_then(Value::as_str);
+        let inbound = args.get("inbound").and_then(Value::as_str);
+        let host = args.get("host").and_then(Value::as_str);
+        let auth_user = args.get("auth_user").and_then(Value::as_str);
+        let since_ms = args.get("since_ms").and_then(Value::as_u64);
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .clamp(1, 100) as usize;
+        match Box::pin(core.get_core_flight_query(
+            only_failed,
+            outbound,
+            inbound,
+            host,
+            auth_user,
+            since_ms,
+            limit,
+        ))
+        .await
+        {
+            Ok(mut val) => {
+                if let Some(obj) = val.as_object_mut() {
+                    let matched_count = obj
+                        .get("entries")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let found = matched_count > 0;
+                    obj.insert("evidence_kind".to_string(), json!("runtime"));
+                    obj.insert("found".to_string(), json!(found));
+                    obj.insert("matched_count".to_string(), json!(matched_count));
+                    if !found {
+                        obj.insert(
+                            "note".to_string(),
+                            json!("No matching flight entries found for the specified filters; an empty filtered result does not prove traffic succeeded."),
+                        );
+                    }
+                }
+                val
+            }
+            Err(e) => {
+                json!({ "ok": false, "evidence_kind": "runtime", "found": false, "error": e.to_string() })
+            }
+        }
+    })
+}
+
+#[inline(never)]
 fn mcp_tools_call<'a>(
     state: &'a Arc<AppState>,
     core: &'a Arc<CoreManager>,
@@ -269,38 +402,7 @@ fn mcp_tools_call<'a>(
         let args = params.get("arguments").unwrap_or(&empty_args);
         let output = match canonical_tool {
             "get_status" => mcp_build_support_bundle(state, core).await,
-            "route_explain" => {
-                let client_ip = args
-                    .get("client_ip")
-                    .and_then(Value::as_str)
-                    .unwrap_or("192.168.1.100");
-                let target = args
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .unwrap_or("youtube.com");
-                let port = args.get("port").and_then(Value::as_u64).unwrap_or(443) as u16;
-                let proto = args
-                    .get("protocol")
-                    .and_then(Value::as_str)
-                    .unwrap_or("tcp");
-                let inbound = args.get("inbound").and_then(Value::as_str);
-                let auth_user = args.get("auth_user").and_then(Value::as_str);
-                let store = state.data.read().await.clone();
-                if inbound.is_some_and(|s| !s.trim().is_empty())
-                    || auth_user.is_some_and(|s| !s.trim().is_empty())
-                {
-                    Box::pin(diagnostics::explain_route_with_engine_ctx(
-                        core, &store, client_ip, target, port, proto, inbound, auth_user,
-                    ))
-                    .await
-                } else {
-                    let mut sim = json!(diagnostics::explain_route(
-                        &store, client_ip, target, port, proto
-                    ));
-                    sim["evidence_kind"] = json!("simulation");
-                    sim
-                }
-            }
+            "route_explain" => mcp_route_explain(state, core, args).await,
             "config_plan" => {
                 let d = state.data.read().await;
                 json!(transaction::analyze_config_plan(&d))
@@ -317,95 +419,14 @@ fn mcp_tools_call<'a>(
                     Err(e) => json!({ "ok": false, "error": e.to_string() }),
                 }
             }
-            "run_doctor_repair" => {
-                let allow_config = args
-                    .get("allow_config")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let fix_ids: Vec<String> = args
-                    .get("fix_ids")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let mode = if !fix_ids.is_empty() {
-                    crate::remediation::DoctorPlanMode::Selected(fix_ids)
-                } else if allow_config {
-                    crate::remediation::DoctorPlanMode::AllApproved
-                } else {
-                    crate::remediation::DoctorPlanMode::SafeOnly
-                };
-                Box::pin(diagnostics::refresh_live_telemetry(state, core)).await;
-                let res = Box::pin(crate::remediation::apply_doctor_plan(
-                    state, core, mode, "mcp",
-                ))
-                .await;
-                json!(res)
-            }
-            "get_core_health" => core
-                .get_core_health()
+            "run_doctor_repair" => mcp_run_doctor_repair(state, core, args).await,
+            "get_core_health" => Box::pin(core.get_core_health())
                 .await
                 .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
-            "get_anomalies" => core
-                .get_core_anomalies()
+            "get_anomalies" => Box::pin(core.get_core_anomalies())
                 .await
                 .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
-            "get_flight_failures" => {
-                let only_failed = args
-                    .get("only_failed")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let outbound = args.get("outbound").and_then(Value::as_str);
-                let inbound = args.get("inbound").and_then(Value::as_str);
-                let host = args.get("host").and_then(Value::as_str);
-                let auth_user = args.get("auth_user").and_then(Value::as_str);
-                let since_ms = args.get("since_ms").and_then(Value::as_u64);
-                let limit = args
-                    .get("limit")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(20)
-                    .clamp(1, 100) as usize;
-                match core
-                    .get_core_flight_query(
-                        only_failed,
-                        outbound,
-                        inbound,
-                        host,
-                        auth_user,
-                        since_ms,
-                        limit,
-                    )
-                    .await
-                {
-                    Ok(mut val) => {
-                        if let Some(obj) = val.as_object_mut() {
-                            let matched_count = obj
-                                .get("entries")
-                                .and_then(Value::as_array)
-                                .map_or(0, Vec::len);
-                            let found = matched_count > 0;
-                            obj.insert("evidence_kind".to_string(), json!("runtime"));
-                            obj.insert("found".to_string(), json!(found));
-                            obj.insert("matched_count".to_string(), json!(matched_count));
-                            if !found {
-                                obj.insert(
-                                    "note".to_string(),
-                                    json!("No matching flight entries found for the specified filters; an empty filtered result does not prove traffic succeeded."),
-                                );
-                            }
-                        }
-                        val
-                    }
-                    Err(e) => {
-                        json!({ "ok": false, "evidence_kind": "runtime", "found": false, "error": e.to_string() })
-                    }
-                }
-            }
+            "get_flight_failures" => mcp_get_flight_failures(core, args).await,
             "get_core_logs" => {
                 let level = args.get("level").and_then(Value::as_str).unwrap_or("warn");
                 let limit = args
@@ -413,7 +434,7 @@ fn mcp_tools_call<'a>(
                     .and_then(Value::as_u64)
                     .unwrap_or(50)
                     .clamp(1, 256) as usize;
-                core.get_core_recent_logs(level, limit)
+                Box::pin(core.get_core_recent_logs(level, limit))
                     .await
                     .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
             }
@@ -429,7 +450,7 @@ fn mcp_tools_call<'a>(
             }
             "flush_dns" => {
                 let scope = args.get("scope").and_then(Value::as_str).unwrap_or("all");
-                core.flush_core_dns(scope)
+                Box::pin(core.flush_core_dns(scope))
                     .await
                     .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
             }
@@ -440,7 +461,7 @@ fn mcp_tools_call<'a>(
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 let stalled_only_ms = args.get("stalled_only_ms").and_then(Value::as_u64);
-                core.reset_core_outbound(tag, close_sessions, stalled_only_ms)
+                Box::pin(core.reset_core_outbound(tag, close_sessions, stalled_only_ms))
                     .await
                     .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
             }

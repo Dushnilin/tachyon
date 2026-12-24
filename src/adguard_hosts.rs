@@ -2833,6 +2833,13 @@ fn parse_text_log_dns_block(
     dedup_tracker: &BatchDedupTracker<'_>,
 ) -> Option<(String, DnsBlockEvent)> {
     let lower = line.to_ascii_lowercase();
+    if lower.contains("udp")
+        && (lower.contains(":443") || lower.contains("port=443") || lower.contains("port 443"))
+        && !lower.contains("adguard")
+        && !lower.contains("nxdomain")
+    {
+        return None;
+    }
     let has_dns_block_marker = (lower.contains("adguard") && !lower.contains("adguard-allow"))
         || (lower.contains("dns")
             && (lower.contains("nxdomain")
@@ -3076,6 +3083,30 @@ fn parse_json_entry_dns_block(
             && (combined_lower.contains("dns") || combined_lower.contains("predefined")));
     let is_dns_blocked = combined_lower.contains("dns")
         && (combined_lower.contains("blocked") || combined_lower.contains("rejected"));
+
+    // Skip `disable_quic` UDP/443 rejections so they do not pollute adblock counters.
+    let net_str = obj
+        .get("network")
+        .or_else(|| entry.pointer("/metadata/network"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let dst_port_u64 = obj
+        .get("dst_port")
+        .or_else(|| obj.get("port"))
+        .or_else(|| entry.pointer("/metadata/destinationPort"))
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        })
+        .unwrap_or(0);
+    let is_quic_reject = net_str.eq_ignore_ascii_case("udp")
+        && dst_port_u64 == 443
+        && !explicit_adguard
+        && !is_dns_nxdomain
+        && !is_dns_blocked;
+    if is_quic_reject {
+        return None;
+    }
 
     if !is_route_block && !explicit_adguard && !is_dns_nxdomain && !is_dns_blocked {
         if !msg.is_empty() {
@@ -4834,6 +4865,58 @@ example.com#%#//scriptlet('noop')
         assert_eq!(stats.clients.len(), 1);
         assert_eq!(stats.clients[0].client_ip, "192.168.1.42");
         assert_eq!(stats.clients[0].blocked_count, 1);
+        let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
+    fn test_quic_udp_443_reject_excluded_from_adblock_stats() {
+        let rt_dir = std::env::temp_dir().join(format!(
+            "tachyon-adg-quic-{}-{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&rt_dir);
+        let now = unix_now_secs();
+        let store = RouterStoreData::default();
+        let flight_json = json!({
+            "entries": [
+                {
+                    "timestamp_ms": (now + 1) * 1000,
+                    "network": "udp",
+                    "src_ip": "192.168.1.50",
+                    "host": "video.example",
+                    "dst_port": 443,
+                    "outbound": "block",
+                    "rule": "network=udp port=443 => route(block)",
+                    "error": "blocked by outbound block"
+                },
+                {
+                    "timestamp_ms": (now + 2) * 1000,
+                    "network": "udp",
+                    "src_ip": "192.168.1.50",
+                    "host": "ads.explicit.example",
+                    "dst_port": 53,
+                    "rule": "rule_set=adguard-block => dns(reject)",
+                    "rcode": "NXDOMAIN"
+                }
+            ]
+        });
+
+        let added = ingest_core_telemetry_payloads_in(
+            &rt_dir,
+            &store,
+            &[],
+            None,
+            Some(&flight_json),
+            None,
+            now + 5,
+        )
+        .unwrap();
+        assert_eq!(added, 1);
+
+        let stats = query_dns_block_stats_in(&rt_dir, "24h", now + 5, &HashMap::new()).unwrap();
+        assert_eq!(stats.total_blocked, 1);
+        assert_eq!(stats.top_domains[0].domain, "ads.explicit.example");
         let _ = std::fs::remove_dir_all(&rt_dir);
     }
 }
