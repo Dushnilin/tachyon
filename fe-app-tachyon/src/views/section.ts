@@ -20858,19 +20858,22 @@ async function findCachedRulesetFile(
   );
   const candidates = [
     `/tmp/tachyon-core/rulesets/${community}.trs`,
+    `/etc/tachyon/rulesets/${community}.trs`,
+    `/tmp/tachyon-core/rulesets/community-${community}.trs`,
+    `/etc/tachyon/rulesets/community-${community}.trs`,
     `/tmp/tachyon-core/rulesets/trs-${community}.trs`,
+    `/etc/tachyon/rulesets/trs-${community}.trs`,
     `/tmp/tachyon-rulesets/${community}.trs`,
     `/tmp/tachyon-rulesets/trs-${community}.trs`,
     `/tmp/tachyon-rulesets/community-${community}.trs`,
-    `/etc/tachyon/rulesets/${community}.trs`,
-    `/etc/tachyon/rulesets/trs-${community}.trs`,
-    `/tmp/tachyon-core/rulesets/community-${community}.trs`,
-    `/etc/tachyon/rulesets/community-${community}.trs`,
     `/tmp/tachyon-core/rulesets/${community}.srs`,
-    `/tmp/tachyon-core/rulesets/trs-${community}.srs`,
     `/etc/tachyon/rulesets/${community}.srs`,
     `/tmp/tachyon-core/rulesets/community-${community}.srs`,
     `/etc/tachyon/rulesets/community-${community}.srs`,
+    `/tmp/tachyon-core/rulesets/trs-${community}.srs`,
+    `/tmp/tachyon-rulesets/${community}.srs`,
+    `/tmp/tachyon-rulesets/trs-${community}.srs`,
+    `/tmp/tachyon-rulesets/community-${community}.srs`,
   ];
   if (isEntwareEnv) {
     candidates.push(

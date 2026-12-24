@@ -332,14 +332,32 @@ describe('routing section tracer community caches', () => {
       tracer.fs.stat.mock.calls.filter(([file]) =>
         file.endsWith('/community-youtube.trs'),
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
 
     await tracer.performTrace('unlisted.example');
     expect(
       tracer.fs.stat.mock.calls.filter(([file]) =>
         file.endsWith('/community-youtube.trs'),
       ),
-    ).toHaveLength(4);
+    ).toHaveLength(6);
+  });
+
+  it('finds trs-prefixed caches in /tmp/tachyon-rulesets', async () => {
+    const file = '/tmp/tachyon-rulesets/trs-youtube.trs';
+    const tracer = setup([file]);
+    await expect(tracer.performTrace('youtube.com')).resolves.toMatchObject({
+      matched: true,
+      sectionName: 'desync',
+      action: 'desync',
+      ruleType: 'Community List (youtube)',
+    });
+    expect(tracer.fs.exec).toHaveBeenCalledWith('/usr/bin/tachyon-core', [
+      'rule-set',
+      'match',
+      file,
+      '--domain',
+      'youtube.com',
+    ]);
   });
 
   it('keeps community match results separate for domain and resolved IP queries', async () => {
