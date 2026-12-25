@@ -3487,8 +3487,9 @@ mod tests {
                         let mut peek_buf = [0u8; 1];
                         let mut closed = false;
                         while tokio::time::Instant::now() < deadline {
-                            let step = Duration::from_millis(25)
-                                .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+                            let step = Duration::from_millis(25).min(
+                                deadline.saturating_duration_since(tokio::time::Instant::now()),
+                            );
                             if step.is_zero() {
                                 break;
                             }
