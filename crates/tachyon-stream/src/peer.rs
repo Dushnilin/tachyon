@@ -31,6 +31,7 @@ const PEER_STALL_DISCONNECT: Duration = Duration::from_secs(10);
 const CHOKED_NEED_WORK_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(45);
 const MAINT_TICK_INTERVAL: Duration = Duration::from_millis(250);
+const SAMPLE_REPORT_INTERVAL: Duration = Duration::from_millis(250);
 const METADATA_PIECE_SIZE: usize = 16 * 1024;
 const LOCAL_UT_METADATA_ID: u8 = 1;
 const LOCAL_UT_PEX_ID: u8 = 2;
@@ -100,6 +101,10 @@ impl RateLimiter {
     }
 }
 
+pub type PeerTokenCallback = Arc<dyn Fn(SocketAddr, usize) + Send + Sync>;
+pub type PeerSampleCallback = Arc<dyn Fn(SocketAddr, usize, f64, bool) + Send + Sync>;
+pub type PeerChokeCallback = Arc<dyn Fn(SocketAddr, bool) + Send + Sync>;
+
 pub struct PeerCallbacks {
     pub info_hash: [u8; 20],
     pub peer_id: [u8; 20],
@@ -113,6 +118,9 @@ pub struct PeerCallbacks {
     pub get_storage: Arc<dyn Fn() -> Option<Arc<PieceStorage>> + Send + Sync>,
     pub on_metadata: Arc<dyn Fn(TorrentMeta) + Send + Sync>,
     pub on_discovered_peers: Arc<dyn Fn(Vec<SocketAddr>) + Send + Sync>,
+    pub on_peer_token: Option<PeerTokenCallback>,
+    pub on_peer_sample: Option<PeerSampleCallback>,
+    pub on_peer_choke: Option<PeerChokeCallback>,
 }
 
 fn build_handshake(info_hash: &[u8; 20], peer_id: &[u8; 20]) -> [u8; 68] {
@@ -283,7 +291,7 @@ struct PeerBlocksGuard {
 }
 
 impl PeerBlocksGuard {
-    fn ensure_registered(&mut self, storage: &Arc<PieceStorage>) {
+    fn ensure_registered(&mut self, storage: &Arc<PieceStorage>) -> Option<usize> {
         let same = self
             .storage
             .as_ref()
@@ -292,8 +300,12 @@ impl PeerBlocksGuard {
             if let Some(prev) = self.storage.take() {
                 prev.release_peer_blocks(self.peer_token);
             }
-            self.peer_token = storage.alloc_peer_token();
+            let tok = storage.alloc_peer_token();
+            self.peer_token = tok;
             self.storage = Some(Arc::clone(storage));
+            Some(tok)
+        } else {
+            None
         }
     }
 
@@ -356,17 +368,33 @@ pub async fn serve_inbound_peer(
         let _ = send_bt_message(&mut stream, 1, &[]).await; // Unchoke inbound requester
     }
     let _ = send_bt_message(&mut stream, 2, &[]).await;
-    run_peer_session_loop(stream, cb, shutdown_rx, peer_supports_fast).await
+    let peer_addr = stream.peer_addr().ok();
+    run_peer_session_loop(stream, peer_addr, cb, shutdown_rx, None, peer_supports_fast).await
 }
 
 /// Run a single bounded outbound BitTorrent peer session until cancellation, EOF, or error.
 pub async fn run_peer_session(
     addr: SocketAddr,
     cb: Arc<PeerCallbacks>,
+    global_permit: OwnedSemaphorePermit,
+    torrent_permit: OwnedSemaphorePermit,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
+    run_peer_session_with_evict(addr, cb, global_permit, torrent_permit, shutdown_rx, None).await
+}
+
+/// Run a bounded outbound BitTorrent peer session with optional preemption eviction channel.
+pub async fn run_peer_session_with_evict(
+    addr: SocketAddr,
+    cb: Arc<PeerCallbacks>,
     _global_permit: OwnedSemaphorePermit,
     _torrent_permit: OwnedSemaphorePermit,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    evict_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<()> {
+    if evict_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Ok(());
+    }
     let mut stream = connect_tcp_marked(addr, cb.direct_bypass, Duration::from_secs(4)).await?;
     let _ = stream.set_nodelay(true);
 
@@ -391,13 +419,49 @@ pub async fn run_peer_session(
         let _ = send_bt_message(&mut stream, 1, &[]).await;
     }
 
-    run_peer_session_loop(stream, cb, shutdown_rx, peer_supports_fast).await
+    run_peer_session_loop(
+        stream,
+        Some(addr),
+        cb,
+        shutdown_rx,
+        evict_rx,
+        peer_supports_fast,
+    )
+    .await
+}
+
+fn flush_peer_sample(
+    cb: &PeerCallbacks,
+    peer_addr: Option<SocketAddr>,
+    window_start: &mut tokio::time::Instant,
+    sample_bytes: &mut usize,
+    sample_rtt_sum_ms: &mut f64,
+    sample_rtt_count: &mut usize,
+    peer_choking: bool,
+) {
+    if *sample_bytes > 0
+        && let Some(addr) = peer_addr
+        && let Some(ref on_sample) = cb.on_peer_sample
+    {
+        let avg_rtt_ms = if *sample_rtt_count > 0 {
+            *sample_rtt_sum_ms / (*sample_rtt_count as f64)
+        } else {
+            0.0
+        };
+        on_sample(addr, *sample_bytes, avg_rtt_ms, peer_choking);
+    }
+    *window_start = tokio::time::Instant::now();
+    *sample_bytes = 0;
+    *sample_rtt_sum_ms = 0.0;
+    *sample_rtt_count = 0;
 }
 
 async fn run_peer_session_loop(
     mut stream: TcpStream,
+    peer_addr: Option<SocketAddr>,
     cb: Arc<PeerCallbacks>,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    mut evict_rx: Option<tokio::sync::watch::Receiver<bool>>,
     peer_supports_fast: bool,
 ) -> Result<()> {
     let mut peer_choking = true;
@@ -405,6 +469,10 @@ async fn run_peer_session_loop(
     let mut last_tx_at = tokio::time::Instant::now();
     let mut last_block_rx = tokio::time::Instant::now();
     let mut last_reject_backoff: Option<tokio::time::Instant> = None;
+    let mut sample_window_start = tokio::time::Instant::now();
+    let mut sample_bytes: usize = 0;
+    let mut sample_rtt_sum_ms: f64 = 0.0;
+    let mut sample_rtt_count: usize = 0;
     let mut peer_has: Vec<bool> = Vec::new();
     let mut peer_have_all = false;
     let mut allowed_fast: HashSet<usize> = HashSet::new();
@@ -427,7 +495,16 @@ async fn run_peer_session_loop(
     let mut meta_requested = false;
 
     loop {
-        if *shutdown_rx.borrow() {
+        if *shutdown_rx.borrow() || evict_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            flush_peer_sample(
+                &cb,
+                peer_addr,
+                &mut sample_window_start,
+                &mut sample_bytes,
+                &mut sample_rtt_sum_ms,
+                &mut sample_rtt_count,
+                peer_choking,
+            );
             return Ok(());
         }
         let storage_opt = (cb.get_storage)();
@@ -435,7 +512,12 @@ async fn run_peer_session_loop(
             if storage.is_closed() {
                 return Ok(());
             }
-            blocks_guard.ensure_registered(storage);
+            if let Some(tok) = blocks_guard.ensure_registered(storage)
+                && let Some(addr) = peer_addr
+                && let Some(ref on_token) = cb.on_peer_token
+            {
+                on_token(addr, tok);
+            }
             let total = storage.meta.piece_hashes.len();
             if peer_has.len() < total {
                 peer_has.resize(total, peer_have_all);
@@ -535,7 +617,36 @@ async fn run_peer_session_loop(
         let listen_work_ready =
             (!peer_choking || can_request_allowed_fast) && pending_blocks.len() < effective_target;
         let (id, payload) = tokio::select! {
-            _ = shutdown_rx.changed() => return Ok(()),
+            _ = shutdown_rx.changed() => {
+                flush_peer_sample(
+                    &cb,
+                    peer_addr,
+                    &mut sample_window_start,
+                    &mut sample_bytes,
+                    &mut sample_rtt_sum_ms,
+                    &mut sample_rtt_count,
+                    peer_choking,
+                );
+                return Ok(());
+            }
+            _ = async {
+                if let Some(rx) = evict_rx.as_mut() {
+                    let _ = rx.changed().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if evict_rx.is_some() => {
+                flush_peer_sample(
+                    &cb,
+                    peer_addr,
+                    &mut sample_window_start,
+                    &mut sample_bytes,
+                    &mut sample_rtt_sum_ms,
+                    &mut sample_rtt_count,
+                    peer_choking,
+                );
+                return Ok(());
+            }
             () = async {
                 if let Some(n) = cancel_notified.as_mut().as_pin_mut() {
                     n.await;
@@ -588,6 +699,17 @@ async fn run_peer_session_loop(
                     send_keepalive(&mut stream).await?;
                     last_tx_at = tokio::time::Instant::now();
                 }
+                if sample_bytes > 0 && sample_window_start.elapsed() >= SAMPLE_REPORT_INTERVAL {
+                    flush_peer_sample(
+                        &cb,
+                        peer_addr,
+                        &mut sample_window_start,
+                        &mut sample_bytes,
+                        &mut sample_rtt_sum_ms,
+                        &mut sample_rtt_count,
+                        peer_choking,
+                    );
+                }
                 continue;
             }
             res = frame_reader.read_next_frame(&mut stream) => {
@@ -597,9 +719,23 @@ async fn run_peer_session_loop(
 
         match id {
             0 => {
+                flush_peer_sample(
+                    &cb,
+                    peer_addr,
+                    &mut sample_window_start,
+                    &mut sample_bytes,
+                    &mut sample_rtt_sum_ms,
+                    &mut sample_rtt_count,
+                    peer_choking,
+                );
                 peer_choking = true;
                 if choked_since.is_none() {
                     choked_since = Some(tokio::time::Instant::now());
+                }
+                if let Some(addr) = peer_addr
+                    && let Some(ref on_choke) = cb.on_peer_choke
+                {
+                    on_choke(addr, true);
                 }
                 // BEP-3: Choke discards all pending block requests on the remote peer;
                 // release only this peer's unreceived blocks while preserving completed blocks.
@@ -612,6 +748,14 @@ async fn run_peer_session_loop(
                 peer_choking = false;
                 choked_since = None;
                 last_block_rx = tokio::time::Instant::now();
+                if sample_bytes == 0 {
+                    sample_window_start = tokio::time::Instant::now();
+                }
+                if let Some(addr) = peer_addr
+                    && let Some(ref on_choke) = cb.on_peer_choke
+                {
+                    on_choke(addr, false);
+                }
             }
             4 if payload.len() >= 4 => {
                 let idx =
@@ -674,14 +818,28 @@ async fn run_peer_session_loop(
                         BlockSubmitOutcome::Accepted | BlockSubmitOutcome::PieceCompleted
                     ) {
                         last_block_rx = tokio::time::Instant::now();
+                        sample_bytes = sample_bytes.saturating_add(block.len());
                         if let Some(t) = sent_at {
                             let rtt = t.elapsed();
+                            sample_rtt_sum_ms += rtt.as_secs_f64() * 1000.0;
+                            sample_rtt_count += 1;
                             let effective_max = remote_reqq.min(MAX_IN_FLIGHT_BLOCKS);
                             if rtt < Duration::from_millis(600) {
                                 target_pipeline = (target_pipeline + 4).min(effective_max);
                             } else if rtt < Duration::from_millis(1500) {
                                 target_pipeline = (target_pipeline + 2).min(effective_max);
                             }
+                        }
+                        if sample_window_start.elapsed() >= SAMPLE_REPORT_INTERVAL {
+                            flush_peer_sample(
+                                &cb,
+                                peer_addr,
+                                &mut sample_window_start,
+                                &mut sample_bytes,
+                                &mut sample_rtt_sum_ms,
+                                &mut sample_rtt_count,
+                                peer_choking,
+                            );
                         }
                     }
                 }
@@ -1044,6 +1202,9 @@ mod tests {
             get_storage: Arc::new(move || Some(Arc::clone(&storage_cb))),
             on_metadata: Arc::new(|_| {}),
             on_discovered_peers: Arc::new(|_| {}),
+            on_peer_token: None,
+            on_peer_sample: None,
+            on_peer_choke: None,
         });
         let g_sem = Arc::new(Semaphore::new(4));
         let t_sem = Arc::new(Semaphore::new(4));
@@ -1129,6 +1290,9 @@ mod tests {
             get_storage: Arc::new(move || Some(Arc::clone(&storage_cb))),
             on_metadata: Arc::new(|_| {}),
             on_discovered_peers: Arc::new(|_| {}),
+            on_peer_token: None,
+            on_peer_sample: None,
+            on_peer_choke: None,
         });
         let g_sem = Arc::new(Semaphore::new(4));
         let t_sem = Arc::new(Semaphore::new(4));
@@ -1202,6 +1366,9 @@ mod tests {
             get_storage: Arc::new(move || Some(Arc::clone(&storage_cb))),
             on_metadata: Arc::new(|_| {}),
             on_discovered_peers: Arc::new(|_| {}),
+            on_peer_token: None,
+            on_peer_sample: None,
+            on_peer_choke: None,
         });
         let g_sem = Arc::new(Semaphore::new(4));
         let t_sem = Arc::new(Semaphore::new(4));
@@ -1355,6 +1522,9 @@ mod tests {
                 meta_ready_cb.notify_waiters();
             }),
             on_discovered_peers: Arc::new(|_| {}),
+            on_peer_token: None,
+            on_peer_sample: None,
+            on_peer_choke: None,
         });
         let g_sem = Arc::new(Semaphore::new(4));
         let t_sem = Arc::new(Semaphore::new(4));
@@ -1563,6 +1733,9 @@ mod tests {
             get_storage: Arc::new(move || Some(Arc::clone(&storage_cb))),
             on_metadata: Arc::new(|_| {}),
             on_discovered_peers: Arc::new(|_| {}),
+            on_peer_token: None,
+            on_peer_sample: None,
+            on_peer_choke: None,
         });
         let g_sem = Arc::new(Semaphore::new(4));
         let t_sem = Arc::new(Semaphore::new(4));

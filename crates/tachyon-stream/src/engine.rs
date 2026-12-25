@@ -20,7 +20,8 @@ use crate::metainfo::{
 };
 use crate::net_mark::connect_tcp_host_marked;
 use crate::peer::{
-    PeerCallbacks, RateLimiter, read_inbound_handshake, run_peer_session, serve_inbound_peer,
+    PeerCallbacks, RateLimiter, read_inbound_handshake, run_peer_session_with_evict,
+    serve_inbound_peer,
 };
 use crate::storage::{
     CachePieceState, GlobalCacheRegistry, PieceStorage, ReaderLease,
@@ -36,14 +37,201 @@ const DEFAULT_PUBLIC_UDP_TRACKERS: &[&str] = &[
     "udp://open.demonii.com:1337/announce",
 ];
 
+const PEER_HISTORY_MAX: usize = 512;
+const RECENT_TOKENS_TTL: Duration = Duration::from_secs(60);
+const RECENT_TOKENS_MAX: usize = 512;
+const EMA_ALPHA: f64 = 0.3;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreemptPolicy {
+    pub check_interval: Duration,
+    pub grace_period: Duration,
+    pub median_warmup: Duration,
+    pub choke_stall_timeout: Duration,
+    pub min_bps: f64,
+    pub median_fraction: f64,
+    pub evict_cooldown: Duration,
+}
+
+impl Default for PreemptPolicy {
+    fn default() -> Self {
+        Self {
+            check_interval: Duration::from_secs(8),
+            grace_period: Duration::from_secs(10),
+            median_warmup: Duration::from_secs(5),
+            choke_stall_timeout: Duration::from_secs(8),
+            min_bps: 64.0 * 1024.0,
+            median_fraction: 0.15,
+            evict_cooldown: Duration::from_secs(30),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ActivePeerStats {
+    pub connected_at: Instant,
+    pub last_progress_at: Instant,
+    pub last_sample_at: Instant,
+    pub ema_bps: f64,
+    pub ema_block_ms: f64,
+    pub bytes_received: usize,
+    pub peer_token: usize,
+    pub choking: bool,
+    pub evict_tx: Option<watch::Sender<bool>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PeerScoreHistory {
+    pub last_ema_bps: f64,
+    pub bad_hash_strikes: u32,
+    pub last_seen: Instant,
+}
+
+fn evict_oldest_history_entry(history: &mut HashMap<SocketAddr, PeerScoreHistory>) {
+    if let Some(oldest_addr) = history
+        .iter()
+        .min_by_key(|(_, v)| v.last_seen)
+        .map(|(&addr, _)| addr)
+    {
+        history.remove(&oldest_addr);
+    }
+}
+
+pub(crate) fn select_preemption_victim(
+    active_peers: &HashMap<SocketAddr, ActivePeerStats>,
+    connections_limit: usize,
+    has_probe_candidate: bool,
+    now: Instant,
+    policy: &PreemptPolicy,
+) -> Option<SocketAddr> {
+    if !has_probe_candidate || active_peers.len() < connections_limit || active_peers.is_empty() {
+        return None;
+    }
+
+    let mut warm_speeds: Vec<f64> = active_peers
+        .values()
+        .filter(|s| {
+            now.saturating_duration_since(s.connected_at) >= policy.median_warmup && s.ema_bps > 0.0
+        })
+        .map(|s| s.ema_bps)
+        .collect();
+    warm_speeds.sort_by(f64::total_cmp);
+    let median_bps = if warm_speeds.is_empty() {
+        0.0
+    } else if warm_speeds.len() % 2 == 1 {
+        warm_speeds[warm_speeds.len() / 2]
+    } else {
+        let mid = warm_speeds.len() / 2;
+        (warm_speeds[mid - 1] + warm_speeds[mid]) * 0.5
+    };
+
+    let active_count = active_peers.len();
+    let mut best_victim: Option<(SocketAddr, &ActivePeerStats)> = None;
+    for (&addr, stats) in active_peers {
+        if now.saturating_duration_since(stats.connected_at) < policy.grace_period {
+            continue;
+        }
+        if active_count >= 3 && median_bps > 0.0 && stats.ema_bps >= median_bps {
+            continue;
+        }
+        let stalled_choke = stats.choking
+            && now.saturating_duration_since(stats.last_progress_at) >= policy.choke_stall_timeout;
+        let below_floor = stats.ema_bps < policy.min_bps;
+        let far_below_median =
+            median_bps > 0.0 && stats.ema_bps < median_bps * policy.median_fraction;
+
+        if !(stalled_choke || below_floor || far_below_median) {
+            continue;
+        }
+
+        let replace = match best_victim {
+            None => true,
+            Some((cur_addr, cur)) => match stats.ema_bps.total_cmp(&cur.ema_bps) {
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Greater => false,
+                std::cmp::Ordering::Equal => {
+                    match stats.last_progress_at.cmp(&cur.last_progress_at) {
+                        std::cmp::Ordering::Less => true,
+                        std::cmp::Ordering::Greater => false,
+                        std::cmp::Ordering::Equal => addr < cur_addr,
+                    }
+                }
+            },
+        };
+        if replace {
+            best_victim = Some((addr, stats));
+        }
+    }
+    best_victim.map(|(addr, _)| addr)
+}
+
+pub(crate) fn rank_peer_candidates(
+    known_peers: &HashSet<SocketAddr>,
+    connecting_peers: &HashSet<SocketAddr>,
+    backoff_until: &HashMap<SocketAddr, Instant>,
+    peer_history: &HashMap<SocketAddr, PeerScoreHistory>,
+    now: Instant,
+) -> Vec<SocketAddr> {
+    const PROVEN_FAST_FLOOR_BPS: f64 = 64.0 * 1024.0;
+    let mut eligible: Vec<(u8, u32, f64, SocketAddr)> = known_peers
+        .iter()
+        .copied()
+        .filter(|addr| {
+            !connecting_peers.contains(addr)
+                && !backoff_until.get(addr).is_some_and(|until| *until > now)
+        })
+        .map(|addr| {
+            let (tier, strikes, score) = match peer_history.get(&addr) {
+                Some(h) if h.last_ema_bps >= PROVEN_FAST_FLOOR_BPS => {
+                    (0u8, h.bad_hash_strikes, h.last_ema_bps)
+                }
+                Some(h) if h.last_ema_bps > 0.0 || h.bad_hash_strikes > 0 => {
+                    (2u8, h.bad_hash_strikes, h.last_ema_bps)
+                }
+                _ => (1u8, 0, 0.0),
+            };
+            (tier, strikes, score, addr)
+        })
+        .collect();
+    eligible.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    eligible.into_iter().map(|(_, _, _, addr)| addr).collect()
+}
+
 struct ActivePeerGuard {
     rt: Arc<TorrentRuntime>,
     addr: SocketAddr,
 }
 
 impl ActivePeerGuard {
-    fn new(rt: Arc<TorrentRuntime>, addr: SocketAddr) -> Self {
+    fn new(
+        rt: Arc<TorrentRuntime>,
+        addr: SocketAddr,
+        evict_tx: Option<watch::Sender<bool>>,
+    ) -> Self {
+        let now = Instant::now();
         rt.active_peers.fetch_add(1, Ordering::Relaxed);
+        rt.active_peer_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                addr,
+                ActivePeerStats {
+                    connected_at: now,
+                    last_progress_at: now,
+                    last_sample_at: now,
+                    ema_bps: 0.0,
+                    ema_block_ms: 0.0,
+                    bytes_received: 0,
+                    peer_token: 0,
+                    choking: true,
+                    evict_tx,
+                },
+            );
         Self { rt, addr }
     }
 }
@@ -68,6 +256,56 @@ impl Drop for ActivePeerGuard {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.addr);
+        let removed_stats = self
+            .rt
+            .active_peer_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.addr);
+        if let Some(stats) = removed_stats {
+            let now = Instant::now();
+            if stats.peer_token != 0 {
+                let mut recent = self
+                    .rt
+                    .recent_tokens
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if recent.len() >= RECENT_TOKENS_MAX {
+                    recent.retain(|_, (_, ts)| {
+                        now.saturating_duration_since(*ts) <= RECENT_TOKENS_TTL
+                    });
+                    if recent.len() >= RECENT_TOKENS_MAX
+                        && let Some(oldest_tok) = recent
+                            .iter()
+                            .min_by_key(|(_, (_, ts))| *ts)
+                            .map(|(&tok, _)| tok)
+                    {
+                        recent.remove(&oldest_tok);
+                    }
+                }
+                recent.insert(stats.peer_token, (self.addr, now));
+            }
+            if stats.ema_bps > 0.0 {
+                let mut hist = self
+                    .rt
+                    .peer_history
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !hist.contains_key(&self.addr) && hist.len() >= PEER_HISTORY_MAX {
+                    evict_oldest_history_entry(&mut hist);
+                }
+                hist.entry(self.addr)
+                    .and_modify(|e| {
+                        e.last_ema_bps = stats.ema_bps;
+                        e.last_seen = now;
+                    })
+                    .or_insert(PeerScoreHistory {
+                        last_ema_bps: stats.ema_bps,
+                        bad_hash_strikes: 0,
+                        last_seen: now,
+                    });
+            }
+        }
     }
 }
 
@@ -248,7 +486,10 @@ pub struct TorrentRuntime {
     known_peers: StdMutex<HashSet<SocketAddr>>,
     connecting_peers: StdMutex<HashSet<SocketAddr>>,
     peer_backoff_until: StdMutex<HashMap<SocketAddr, Instant>>,
-    peer_cursor: AtomicUsize,
+    active_peer_stats: StdMutex<HashMap<SocketAddr, ActivePeerStats>>,
+    peer_history: StdMutex<HashMap<SocketAddr, PeerScoreHistory>>,
+    recent_tokens: StdMutex<HashMap<usize, (SocketAddr, Instant)>>,
+    preempt_policy: StdMutex<PreemptPolicy>,
     active_peers: Arc<AtomicUsize>,
     swarm_active: AtomicBool,
     last_activity_unix: AtomicUsize,
@@ -260,6 +501,93 @@ impl TorrentRuntime {
     fn touch(&self) {
         self.last_activity_unix
             .store(unix_secs_now(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn process_bad_hash_contributors(
+        &self,
+        events: Vec<(usize, Vec<usize>)>,
+        now: Instant,
+    ) {
+        if events.is_empty() {
+            return;
+        }
+        let mut offending_addrs: Vec<SocketAddr> = Vec::new();
+        {
+            let active = self
+                .active_peer_stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut recent = self.recent_tokens.lock().unwrap_or_else(|e| e.into_inner());
+            recent.retain(|_, (_, ts)| now.saturating_duration_since(*ts) <= RECENT_TOKENS_TTL);
+            for (_piece_idx, tokens) in events {
+                let mut seen_in_piece = HashSet::new();
+                for tok in tokens {
+                    if !seen_in_piece.insert(tok) {
+                        continue;
+                    }
+                    if let Some((&addr, _)) = active.iter().find(|(_, st)| st.peer_token == tok) {
+                        offending_addrs.push(addr);
+                    } else if let Some(&(addr, ts)) = recent.get(&tok)
+                        && now.saturating_duration_since(ts) <= RECENT_TOKENS_TTL
+                    {
+                        offending_addrs.push(addr);
+                    }
+                }
+            }
+        }
+        if offending_addrs.is_empty() {
+            return;
+        }
+
+        let mut to_evict: Vec<watch::Sender<bool>> = Vec::new();
+        for addr in offending_addrs {
+            let strikes = {
+                let mut hist = self.peer_history.lock().unwrap_or_else(|e| e.into_inner());
+                if !hist.contains_key(&addr) && hist.len() >= PEER_HISTORY_MAX {
+                    evict_oldest_history_entry(&mut hist);
+                }
+                let entry = hist.entry(addr).or_insert(PeerScoreHistory {
+                    last_ema_bps: 0.0,
+                    bad_hash_strikes: 0,
+                    last_seen: now,
+                });
+                entry.bad_hash_strikes = entry.bad_hash_strikes.saturating_add(1);
+                entry.last_seen = now;
+                entry.bad_hash_strikes
+            };
+            let penalty = if strikes <= 1 {
+                Duration::from_secs(60)
+            } else {
+                Duration::from_secs(300)
+            };
+            let until = now + penalty;
+            {
+                let mut backoff = self
+                    .peer_backoff_until
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                backoff
+                    .entry(addr)
+                    .and_modify(|cur| {
+                        if *cur < until {
+                            *cur = until;
+                        }
+                    })
+                    .or_insert(until);
+            }
+            if let Some(tx) = self
+                .active_peer_stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&addr)
+                .and_then(|st| st.evict_tx.clone())
+            {
+                to_evict.push(tx);
+            }
+        }
+        for tx in to_evict {
+            let _ = tx.send(true);
+        }
     }
 
     fn current_speed_bps(&self, total_bytes: usize) -> usize {
@@ -439,7 +767,10 @@ impl StreamEngine {
                             known_peers: StdMutex::new(HashSet::new()),
                             connecting_peers: StdMutex::new(HashSet::new()),
                             peer_backoff_until: StdMutex::new(HashMap::new()),
-                            peer_cursor: AtomicUsize::new(0),
+                            active_peer_stats: StdMutex::new(HashMap::new()),
+                            peer_history: StdMutex::new(HashMap::new()),
+                            recent_tokens: StdMutex::new(HashMap::new()),
+                            preempt_policy: StdMutex::new(PreemptPolicy::default()),
                             active_peers: Arc::new(AtomicUsize::new(0)),
                             swarm_active: AtomicBool::new(false),
                             last_activity_unix: AtomicUsize::new(unix_secs_now()),
@@ -590,6 +921,9 @@ impl StreamEngine {
                                         }
                                     })
                                 },
+                                on_peer_token: None,
+                                on_peer_sample: None,
+                                on_peer_choke: None,
                             });
                             let _ = serve_inbound_peer(stream, peer_hs, cb, g_permit, t_permit, conn_stop).await;
                         });
@@ -938,7 +1272,10 @@ impl StreamEngine {
                 known_peers: StdMutex::new(HashSet::new()),
                 connecting_peers: StdMutex::new(HashSet::new()),
                 peer_backoff_until: StdMutex::new(HashMap::new()),
-                peer_cursor: AtomicUsize::new(0),
+                active_peer_stats: StdMutex::new(HashMap::new()),
+                peer_history: StdMutex::new(HashMap::new()),
+                recent_tokens: StdMutex::new(HashMap::new()),
+                preempt_policy: StdMutex::new(PreemptPolicy::default()),
                 active_peers: Arc::new(AtomicUsize::new(0)),
                 swarm_active: AtomicBool::new(false),
                 last_activity_unix: AtomicUsize::new(unix_secs_now()),
@@ -1199,10 +1536,14 @@ impl StreamEngine {
         let settings_init = self.get_settings().await;
         let torrent_sem = Arc::new(Semaphore::new(settings_init.connections_limit));
         let mut last_announce = Instant::now() - Duration::from_secs(120);
+        let mut last_preempt_check = Instant::now();
 
         let rt_meta_eng = Arc::clone(&self);
         let rt_meta_ref = Arc::clone(&rt);
         let rt_peers_ref = Arc::clone(&rt);
+        let rt_tok_ref = Arc::clone(&rt);
+        let rt_sample_ref = Arc::clone(&rt);
+        let rt_choke_ref = Arc::clone(&rt);
 
         let callbacks = Arc::new(PeerCallbacks {
             info_hash: rt.info_hash,
@@ -1242,6 +1583,81 @@ impl StreamEngine {
                     }
                 }
             }),
+            on_peer_token: Some(Arc::new(move |addr, tok| {
+                let now = Instant::now();
+                if let Some(st) = rt_tok_ref
+                    .active_peer_stats
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_mut(&addr)
+                {
+                    st.peer_token = tok;
+                }
+                let mut recent = rt_tok_ref
+                    .recent_tokens
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if recent.len() >= RECENT_TOKENS_MAX {
+                    recent.retain(|_, (_, ts)| {
+                        now.saturating_duration_since(*ts) <= RECENT_TOKENS_TTL
+                    });
+                    if recent.len() >= RECENT_TOKENS_MAX
+                        && let Some(oldest_tok) = recent
+                            .iter()
+                            .min_by_key(|(_, (_, ts))| *ts)
+                            .map(|(&t, _)| t)
+                    {
+                        recent.remove(&oldest_tok);
+                    }
+                }
+                recent.insert(tok, (addr, now));
+            })),
+            on_peer_sample: Some(Arc::new(
+                move |addr, block_bytes, block_rtt_ms, is_choking| {
+                    let mut active = rt_sample_ref
+                        .active_peer_stats
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(st) = active.get_mut(&addr) {
+                        let now = Instant::now();
+                        st.choking = is_choking;
+                        st.bytes_received = st.bytes_received.saturating_add(block_bytes);
+                        if block_bytes > 0 {
+                            let dt = now
+                                .duration_since(st.last_sample_at)
+                                .as_secs_f64()
+                                .max(0.05);
+                            let inst_bps = (block_bytes as f64) / dt;
+                            st.ema_bps = if st.ema_bps <= 0.0 {
+                                inst_bps
+                            } else {
+                                EMA_ALPHA * inst_bps + (1.0 - EMA_ALPHA) * st.ema_bps
+                            };
+                            st.last_progress_at = now;
+                            st.last_sample_at = now;
+                        }
+                        if block_rtt_ms > 0.0 {
+                            st.ema_block_ms = if st.ema_block_ms <= 0.0 {
+                                block_rtt_ms
+                            } else {
+                                EMA_ALPHA * block_rtt_ms + (1.0 - EMA_ALPHA) * st.ema_block_ms
+                            };
+                        }
+                    }
+                },
+            )),
+            on_peer_choke: Some(Arc::new(move |addr, is_choking| {
+                let mut active = rt_choke_ref
+                    .active_peer_stats
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(st) = active.get_mut(&addr) {
+                    st.choking = is_choking;
+                    if !is_choking {
+                        st.last_sample_at = Instant::now();
+                    }
+                }
+            })),
         });
 
         loop {
@@ -1359,18 +1775,19 @@ impl StreamEngine {
                 }
             }
 
-            // Connect to idle known peers (skipping cooled-down failed peers and rotating
-            // across the peer pool so healthy seeders are discovered quickly).
-            let candidates: Vec<SocketAddr> = {
+            // Drain bad-hash piece contributors and penalize/evict offending peers.
+            if let Some(st) = rt.storage.try_read().ok().and_then(|g| g.clone()) {
+                let events = st.take_bad_hash_contributors();
+                if !events.is_empty() {
+                    rt.process_bad_hash_contributors(events, Instant::now());
+                }
+            }
+
+            // Rank eligible known peers (proven fast -> unprobed -> proven slow).
+            let ranked_candidates: Vec<SocketAddr> = {
                 let now = Instant::now();
-                let known: Vec<SocketAddr> = rt
-                    .known_peers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .copied()
-                    .collect();
-                let active = rt
+                let known = rt.known_peers.lock().unwrap_or_else(|e| e.into_inner());
+                let connecting = rt
                     .connecting_peers
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
@@ -1381,28 +1798,62 @@ impl StreamEngine {
                 if backoff.len() > 256 {
                     backoff.retain(|_, until| *until > now);
                 }
-                let n = known.len();
-                let start = if n > 0 {
-                    rt.peer_cursor.fetch_add(16, Ordering::Relaxed) % n
-                } else {
-                    0
-                };
-                let mut picked = Vec::with_capacity(16);
-                for offset in 0..n {
-                    if picked.len() >= 16 {
-                        break;
-                    }
-                    let addr = known[(start + offset) % n];
-                    if active.contains(&addr) {
-                        continue;
-                    }
-                    if backoff.get(&addr).is_some_and(|until| *until > now) {
-                        continue;
-                    }
-                    picked.push(addr);
-                }
-                picked
+                let history = rt.peer_history.lock().unwrap_or_else(|e| e.into_inner());
+                rank_peer_candidates(&known, &connecting, &backoff, &history, now)
             };
+
+            // Periodically preempt at most 1 worst bad incumbent when slots are full and a probe candidate is waiting.
+            let policy = *rt.preempt_policy.lock().unwrap_or_else(|e| e.into_inner());
+            if last_preempt_check.elapsed() >= policy.check_interval {
+                let active_count = rt.active_peers.load(Ordering::Relaxed);
+                let need_meta = rt.meta.try_read().ok().is_some_and(|g| g.is_none());
+                let has_active_readers = rt
+                    .storage
+                    .try_read()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .is_some_and(|st| st.active_reader_count() > 0);
+                if active_count > 0 && (has_active_readers || need_meta) {
+                    last_preempt_check = Instant::now();
+                    let has_probe_candidate = !ranked_candidates.is_empty();
+                    let now = Instant::now();
+                    let victim_evict_tx = {
+                        let active_stats = rt
+                            .active_peer_stats
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        select_preemption_victim(
+                            &active_stats,
+                            settings_init.connections_limit,
+                            has_probe_candidate,
+                            now,
+                            &policy,
+                        )
+                        .map(|victim_addr| {
+                            let tx = active_stats
+                                .get(&victim_addr)
+                                .and_then(|s| s.evict_tx.clone());
+                            (victim_addr, tx)
+                        })
+                    };
+                    if let Some((victim_addr, tx_opt)) = victim_evict_tx {
+                        let until = now + policy.evict_cooldown;
+                        rt.peer_backoff_until
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .entry(victim_addr)
+                            .and_modify(|cur| {
+                                if *cur < until {
+                                    *cur = until;
+                                }
+                            })
+                            .or_insert(until);
+                        if let Some(tx) = tx_opt {
+                            let _ = tx.send(true);
+                        }
+                    }
+                }
+            }
 
             let global_sem = self
                 .global_peer_sem
@@ -1410,7 +1861,7 @@ impl StreamEngine {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
 
-            for addr in candidates {
+            for addr in ranked_candidates.into_iter().take(16) {
                 let Ok(g_permit) = Arc::clone(&global_sem).try_acquire_owned() else {
                     break;
                 };
@@ -1426,21 +1877,36 @@ impl StreamEngine {
                         continue;
                     }
                 }
+                let (evict_tx, evict_rx) = watch::channel(false);
                 let cb_c = Arc::clone(&callbacks);
                 let peer_stop = stop_rx.clone();
                 let peer_rt = Arc::clone(&rt);
-                let peer_guard = ActivePeerGuard::new(Arc::clone(&rt), addr);
+                let peer_guard = ActivePeerGuard::new(Arc::clone(&rt), addr, Some(evict_tx));
                 tokio::spawn(async move {
                     let _peer_guard = peer_guard;
-                    if run_peer_session(addr, cb_c, g_permit, t_permit, peer_stop)
-                        .await
-                        .is_err()
+                    if run_peer_session_with_evict(
+                        addr,
+                        cb_c,
+                        g_permit,
+                        t_permit,
+                        peer_stop,
+                        Some(evict_rx),
+                    )
+                    .await
+                    .is_err()
                     {
+                        let until = Instant::now() + Duration::from_secs(20);
                         peer_rt
                             .peer_backoff_until
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .insert(addr, Instant::now() + Duration::from_secs(20));
+                            .entry(addr)
+                            .and_modify(|cur| {
+                                if *cur < until {
+                                    *cur = until;
+                                }
+                            })
+                            .or_insert(until);
                     }
                 });
             }
@@ -1877,7 +2343,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(addr);
-        let guard = ActivePeerGuard::new(Arc::clone(&rt), addr);
+        let guard = ActivePeerGuard::new(Arc::clone(&rt), addr, None);
         assert_eq!(rt.active_peers.load(Ordering::Relaxed), 1);
 
         engine.stop_swarm(&rt).await;
@@ -2204,6 +2670,392 @@ mod tests {
         drop(lease);
         st.close();
         let _ = feeder.await;
+        engine.shutdown();
+    }
+
+    #[test]
+    fn preemption_evicts_worst_slow_peer_only_when_candidate_available() {
+        let now = Instant::now();
+        let policy = PreemptPolicy::default();
+        let fast1: SocketAddr = "10.0.0.1:6881".parse().unwrap();
+        let fast2: SocketAddr = "10.0.0.2:6881".parse().unwrap();
+        let fast3: SocketAddr = "10.0.0.3:6881".parse().unwrap();
+        let slow: SocketAddr = "10.0.0.4:6881".parse().unwrap();
+
+        let make_stats = |age_secs: u64, bps: f64| ActivePeerStats {
+            connected_at: now - Duration::from_secs(age_secs),
+            last_progress_at: now - Duration::from_secs(1),
+            last_sample_at: now - Duration::from_secs(1),
+            ema_bps: bps,
+            ema_block_ms: 20.0,
+            bytes_received: 64 * 1024,
+            peer_token: 1,
+            choking: false,
+            evict_tx: None,
+        };
+
+        let mut active = HashMap::new();
+        active.insert(fast1, make_stats(15, 2.0 * 1024.0 * 1024.0));
+        active.insert(fast2, make_stats(15, 2.0 * 1024.0 * 1024.0));
+        active.insert(fast3, make_stats(15, 2.0 * 1024.0 * 1024.0));
+        active.insert(slow, make_stats(15, 20.0 * 1024.0));
+
+        // 4 active peers with probe candidate available -> evicts worst slow peer.
+        assert_eq!(
+            select_preemption_victim(&active, 4, true, now, &policy),
+            Some(slow)
+        );
+
+        // Anti-thrashing: without probe candidate, never evict working incumbents.
+        assert_eq!(
+            select_preemption_victim(&active, 4, false, now, &policy),
+            None
+        );
+
+        // Grace period: slow peer connected < 10s must not be evicted.
+        active.insert(slow, make_stats(5, 20.0 * 1024.0));
+        assert_eq!(
+            select_preemption_victim(&active, 4, true, now, &policy),
+            None
+        );
+
+        // Single fast peer -> never evicted.
+        let mut single_fast = HashMap::new();
+        single_fast.insert(fast1, make_stats(15, 2.0 * 1024.0 * 1024.0));
+        assert_eq!(
+            select_preemption_victim(&single_fast, 1, true, now, &policy),
+            None
+        );
+
+        // All peers fast (> 1 MiB/s, none < 15% median) -> none evicted.
+        active.insert(slow, make_stats(15, 1.5 * 1024.0 * 1024.0));
+        assert_eq!(
+            select_preemption_victim(&active, 4, true, now, &policy),
+            None
+        );
+    }
+
+    #[test]
+    fn rank_peer_candidates_prefers_fast_then_unknown_then_slow() {
+        let now = Instant::now();
+        let fast: SocketAddr = "10.0.1.1:6881".parse().unwrap();
+        let unknown: SocketAddr = "10.0.1.2:6881".parse().unwrap();
+        let slow: SocketAddr = "10.0.1.3:6881".parse().unwrap();
+        let active: SocketAddr = "10.0.1.4:6881".parse().unwrap();
+        let backed_off: SocketAddr = "10.0.1.5:6881".parse().unwrap();
+
+        let known: HashSet<SocketAddr> = [fast, unknown, slow, active, backed_off].into();
+        let connecting: HashSet<SocketAddr> = [active].into();
+        let mut backoff = HashMap::new();
+        backoff.insert(backed_off, now + Duration::from_secs(30));
+
+        let mut history = HashMap::new();
+        history.insert(
+            fast,
+            PeerScoreHistory {
+                last_ema_bps: 1_500_000.0,
+                bad_hash_strikes: 0,
+                last_seen: now - Duration::from_secs(10),
+            },
+        );
+        history.insert(
+            slow,
+            PeerScoreHistory {
+                last_ema_bps: 10.0 * 1024.0,
+                bad_hash_strikes: 0,
+                last_seen: now - Duration::from_secs(10),
+            },
+        );
+
+        let ranked = rank_peer_candidates(&known, &connecting, &backoff, &history, now);
+        assert_eq!(ranked, vec![fast, unknown, slow]);
+    }
+
+    #[tokio::test]
+    async fn bad_hash_strikes_escalate_backoff_and_evict_contributor() {
+        let settings = StreamSettings {
+            enable_dht: false,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(0, None, false, settings);
+        let hash = to_hex(&[0x55; 20]);
+        engine
+            .add_torrent(&hash, TorrentExtra::default(), None, false)
+            .await
+            .unwrap();
+        let rt = engine.torrents.read().await.get(&hash).unwrap().clone();
+
+        let active_bad: SocketAddr = "10.0.2.1:6881".parse().unwrap();
+        let recent_bad: SocketAddr = "10.0.2.2:6881".parse().unwrap();
+        let (evict_tx, evict_rx) = watch::channel(false);
+
+        let now = Instant::now();
+        {
+            let mut active = rt
+                .active_peer_stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            active.insert(
+                active_bad,
+                ActivePeerStats {
+                    connected_at: now,
+                    last_progress_at: now,
+                    last_sample_at: now,
+                    ema_bps: 0.0,
+                    ema_block_ms: 0.0,
+                    bytes_received: 0,
+                    peer_token: 101,
+                    choking: false,
+                    evict_tx: Some(evict_tx),
+                },
+            );
+        }
+        {
+            let mut recent = rt.recent_tokens.lock().unwrap_or_else(|e| e.into_inner());
+            recent.insert(202, (recent_bad, now));
+        }
+
+        // Strike 1 for active_bad and recent_bad -> >= 60s backoff + eviction signal.
+        rt.process_bad_hash_contributors(vec![(0, vec![101, 202])], now);
+        assert!(
+            *evict_rx.borrow(),
+            "active bad-hash contributor must receive immediate eviction signal"
+        );
+        {
+            let backoff = rt
+                .peer_backoff_until
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(
+                backoff
+                    .get(&active_bad)
+                    .is_some_and(|u| *u >= now + Duration::from_secs(60))
+            );
+            assert!(
+                backoff
+                    .get(&recent_bad)
+                    .is_some_and(|u| *u >= now + Duration::from_secs(60))
+            );
+        }
+
+        // Strike 2 for active_bad -> >= 300s backoff.
+        rt.process_bad_hash_contributors(vec![(1, vec![101])], now);
+        {
+            let backoff = rt
+                .peer_backoff_until
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(
+                backoff
+                    .get(&active_bad)
+                    .is_some_and(|u| *u >= now + Duration::from_secs(300))
+            );
+        }
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn swarm_preempts_slow_mock_peer_for_fast_candidate() {
+        use crate::bencode::{self, BValue};
+        use crate::sha1::Sha1;
+        use std::collections::BTreeMap;
+
+        let piece_len = 64 * 1024;
+        let num_pieces = 8usize;
+        let mut pieces_bytes = Vec::new();
+        let mut raw_pieces = Vec::new();
+        for i in 0..num_pieces {
+            let chunk = vec![(i as u8).wrapping_add(0x41); piece_len];
+            pieces_bytes.extend_from_slice(&Sha1::digest(&chunk));
+            raw_pieces.push(chunk);
+        }
+        let total_size = (num_pieces * piece_len) as i64;
+        let mut info = BTreeMap::new();
+        info.insert(b"length".to_vec(), BValue::Int(total_size));
+        info.insert(b"name".to_vec(), BValue::Bytes(b"preempt.mkv".to_vec()));
+        info.insert(b"piece length".to_vec(), BValue::Int(piece_len as i64));
+        info.insert(b"pieces".to_vec(), BValue::Bytes(pieces_bytes));
+        let mut root = BTreeMap::new();
+        root.insert(b"info".to_vec(), BValue::Dict(info));
+        let raw_torrent = bencode::encode(&BValue::Dict(root));
+        let meta = crate::metainfo::parse_torrent_bytes(&raw_torrent).unwrap();
+
+        async fn spawn_throttled_seed(
+            meta: TorrentMeta,
+            pieces: Vec<Vec<u8>>,
+            block_delay: Duration,
+        ) -> (SocketAddr, Arc<AtomicBool>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let disconnected = Arc::new(AtomicBool::new(false));
+            let disconnected_c = Arc::clone(&disconnected);
+            let meta = Arc::new(meta);
+            let pieces = Arc::new(pieces);
+            tokio::spawn(async move {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut peer_hs = [0u8; 68];
+                if stream.read_exact(&mut peer_hs).await.is_err() {
+                    return;
+                }
+                let mut my_hs = [0u8; 68];
+                my_hs[..20].copy_from_slice(b"\x13BitTorrent protocol");
+                my_hs[25] = 0x10;
+                my_hs[28..48].copy_from_slice(&meta.info_hash);
+                my_hs[48..68].copy_from_slice(b"-TS0001-SLOWMOCK0000");
+                if stream.write_all(&my_hs).await.is_err() {
+                    return;
+                }
+                let bf_len = pieces.len().div_ceil(8);
+                let bf = vec![0xffu8; bf_len];
+                let mut bf_msg = Vec::with_capacity(5 + bf.len());
+                bf_msg.extend_from_slice(&((1 + bf.len()) as u32).to_be_bytes());
+                bf_msg.push(5);
+                bf_msg.extend_from_slice(&bf);
+                let _ = stream.write_all(&bf_msg).await;
+                let _ = stream.write_all(&1u32.to_be_bytes()).await;
+                let _ = stream.write_all(&[1u8]).await;
+
+                loop {
+                    let mut len_buf = [0u8; 4];
+                    if stream.read_exact(&mut len_buf).await.is_err() {
+                        disconnected_c.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    let len = u32::from_be_bytes(len_buf) as usize;
+                    if len == 0 {
+                        continue;
+                    }
+                    let mut body = vec![0u8; len];
+                    if stream.read_exact(&mut body).await.is_err() {
+                        disconnected_c.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    if body[0] == 6 && body.len() == 13 {
+                        tokio::time::sleep(block_delay).await;
+                        let idx = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
+                        let begin =
+                            u32::from_be_bytes([body[5], body[6], body[7], body[8]]) as usize;
+                        let rlen =
+                            u32::from_be_bytes([body[9], body[10], body[11], body[12]]) as usize;
+                        if let Some(p) = pieces.get(idx)
+                            && let Some(slice) = p.get(begin..begin + rlen)
+                        {
+                            let msg_len = (9 + slice.len()) as u32;
+                            let mut resp = Vec::with_capacity(4 + msg_len as usize);
+                            resp.extend_from_slice(&msg_len.to_be_bytes());
+                            resp.push(7);
+                            resp.extend_from_slice(&(idx as u32).to_be_bytes());
+                            resp.extend_from_slice(&(begin as u32).to_be_bytes());
+                            resp.extend_from_slice(slice);
+                            if stream.write_all(&resp).await.is_err() {
+                                disconnected_c.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            (addr, disconnected)
+        }
+
+        // Two slow seeds (~20 KiB/s: 16 KiB per 800ms) occupy connections_limit = 2.
+        let (slow1_addr, slow1_disc) =
+            spawn_throttled_seed(meta.clone(), raw_pieces.clone(), Duration::from_millis(800))
+                .await;
+        let (slow2_addr, slow2_disc) =
+            spawn_throttled_seed(meta.clone(), raw_pieces.clone(), Duration::from_millis(800))
+                .await;
+        let (fast_addr, _fast_stop) =
+            crate::peer::spawn_mock_bt_seed(meta.clone(), raw_pieces.clone()).await;
+
+        let settings = StreamSettings {
+            cache_size_mb: 4,
+            readahead_pieces: 8,
+            connections_limit: 2,
+            enable_dht: false,
+            enable_lpd: false,
+            disable_pex: true,
+            retrackers_mode: 2,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(0, None, true, settings);
+        let st_info = engine
+            .add_torrent("", TorrentExtra::default(), Some(&raw_torrent), false)
+            .await
+            .unwrap();
+        let rt = engine
+            .torrents
+            .read()
+            .await
+            .get(&st_info.hash)
+            .unwrap()
+            .clone();
+        *rt.preempt_policy.lock().unwrap_or_else(|e| e.into_inner()) = PreemptPolicy {
+            check_interval: Duration::from_millis(150),
+            grace_period: Duration::from_millis(350),
+            median_warmup: Duration::from_millis(150),
+            choke_stall_timeout: Duration::from_millis(350),
+            ..PreemptPolicy::default()
+        };
+        {
+            let mut known = rt.known_peers.lock().unwrap_or_else(|e| e.into_inner());
+            known.insert(slow1_addr);
+            known.insert(slow2_addr);
+        }
+
+        let st = rt.storage.read().await.clone().unwrap();
+        let lease = st.register_reader(0);
+        engine.ensure_swarm_started(&st_info.hash).await.unwrap();
+
+        // Wait until both slow seeds occupy connections_limit = 2.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while rt.active_peers.load(Ordering::Relaxed) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("slow seeds must occupy both slots");
+
+        // Now add the fast seed as a waiting probe candidate.
+        rt.known_peers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(fast_addr);
+
+        let file = st.meta.select_file(None).unwrap().clone();
+        let mut out = Vec::with_capacity(total_size as usize);
+        let mut scratch = Vec::with_capacity(64 * 1024);
+        let mut pos = 0u64;
+        while pos < total_size as u64 {
+            let step = (64 * 1024).min((total_size as u64 - pos) as usize);
+            scratch.clear();
+            let n = StreamEngine::stream_file_chunk_into(
+                &rt,
+                &st,
+                &lease,
+                &file,
+                pos,
+                step,
+                &mut scratch,
+                Duration::from_secs(3),
+            )
+            .await
+            .expect("transfer must complete promptly via fast seed after preemption");
+            out.extend_from_slice(&scratch[..n]);
+            pos += n as u64;
+        }
+        assert_eq!(out.len(), total_size as usize);
+        for (i, chunk) in out.chunks(piece_len).enumerate() {
+            assert_eq!(chunk, &raw_pieces[i][..]);
+        }
+        assert!(
+            slow1_disc.load(Ordering::Relaxed) || slow2_disc.load(Ordering::Relaxed),
+            "at least one slow seed must have been evicted by preemption"
+        );
+
+        drop(lease);
         engine.shutdown();
     }
 }
