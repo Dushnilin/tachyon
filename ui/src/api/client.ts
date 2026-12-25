@@ -476,3 +476,346 @@ export function closeFilteredConnections(
     body: { filter, dry_run },
   });
 }
+
+// --- Full-only: Inbound Servers ---
+
+export function saveServer(
+  server: Record<string, unknown>,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/servers/save', { method: 'POST', body: server });
+}
+
+export function deleteServer(
+  id: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/servers/delete', { method: 'POST', body: { id } });
+}
+
+export function autoConfigureServer(
+  protocol: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/servers/auto-configure', {
+    method: 'POST',
+    body: { protocol },
+  });
+}
+
+export function getServerShare(
+  id: string,
+): Promise<{
+  ok?: boolean;
+  id?: string;
+  label?: string;
+  protocol?: string;
+  uri?: string;
+  wg_conf?: string;
+  sub_url?: string;
+}> {
+  return apiFetch(`/api/servers/share?id=${encodeURIComponent(id)}`);
+}
+
+export function getServerClients(
+  serverId: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch(
+    `/api/servers/clients?server_id=${encodeURIComponent(serverId)}`,
+  );
+}
+
+export function saveServerClient(
+  serverId: string,
+  client: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/servers/clients', {
+    method: 'POST',
+    body: { server_id: serverId, client },
+  });
+}
+
+export function deleteServerClient(
+  serverId: string,
+  clientId: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/servers/clients/delete', {
+    method: 'POST',
+    body: { server_id: serverId, client_id: clientId },
+  });
+}
+
+export function toggleServerClient(
+  serverId: string,
+  clientId: string,
+  enabled?: boolean,
+): Promise<{ ok?: boolean; enabled?: boolean; error?: string }> {
+  return apiFetch('/api/servers/clients/toggle', {
+    method: 'POST',
+    body:
+      typeof enabled === 'boolean'
+        ? { server_id: serverId, client_id: clientId, enabled }
+        : { server_id: serverId, client_id: clientId },
+  });
+}
+
+export function resetServerClientTraffic(
+  serverId: string,
+  clientId: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/servers/clients/reset-traffic', {
+    method: 'POST',
+    body: { server_id: serverId, client_id: clientId },
+  });
+}
+
+// --- Full-only: Parental, Schedules & Guest Mode ---
+
+export function saveProfile(
+  profile: Record<string, unknown>,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/profiles/save', { method: 'POST', body: profile });
+}
+
+export function deleteProfile(
+  id: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/profiles/delete', { method: 'POST', body: { id } });
+}
+
+export function profileQuotaAction(
+  id: string,
+  action: 'add30' | 'pause' | 'resume' | 'reset',
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/profiles/quota', {
+    method: 'POST',
+    body: { id, action },
+  });
+}
+
+export function saveSchedule(
+  schedule: Record<string, unknown>,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/schedules/save', { method: 'POST', body: schedule });
+}
+
+export function deleteSchedule(
+  id: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/schedules/delete', { method: 'POST', body: { id } });
+}
+
+export function saveGuestMode(
+  guestMode: Record<string, unknown>,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/guest-mode/save', { method: 'POST', body: guestMode });
+}
+
+// --- Full-only: Diagnostics & Config History ---
+
+export function runDoctor(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/doctor', {
+    method: 'POST',
+    body: {},
+    timeoutMs: 60000,
+  });
+}
+
+export function applyDoctorFix(payload?: {
+  allow_config?: boolean;
+  fix_ids?: string[];
+}): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/doctor/fix', {
+    method: 'POST',
+    body: payload || {},
+    timeoutMs: 60000,
+  });
+}
+
+export function runAiDoctor(
+  query?: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/ai-doctor', {
+    method: 'POST',
+    body: query ? { query } : {},
+    timeoutMs: 90000,
+  });
+}
+
+export function runRouteExplain(payload: {
+  domain?: string;
+  ip?: string;
+  source_ip?: string;
+}): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/route-explain', {
+    method: 'POST',
+    body: {
+      target: payload.domain || payload.ip || '',
+      source_ip: payload.source_ip || undefined,
+    },
+  });
+}
+
+export function runLeakCheck(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/leak-check', {
+    method: 'POST',
+    body: {},
+    timeoutMs: 45000,
+  });
+}
+
+export function runMtuScan(
+  target?: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/mtu-scan', {
+    method: 'POST',
+    body: target ? { target } : {},
+    timeoutMs: 60000,
+  });
+}
+
+export function runDesyncFuzzer(
+  target: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/fuzzer', {
+    method: 'POST',
+    body: { target },
+    timeoutMs: 90000,
+  });
+}
+
+export function runSniScan(
+  domains?: string[],
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/sni-scan', {
+    method: 'POST',
+    body: domains && domains.length > 0 ? { domains } : {},
+    timeoutMs: 60000,
+  });
+}
+
+export function runUnlockProbe(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/unlock-probe', {
+    method: 'POST',
+    body: {},
+    timeoutMs: 60000,
+  });
+}
+
+export function getServiceHealth(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/service-health');
+}
+
+export function startSpeedtest(payload?: {
+  size_mb?: number;
+  section?: string;
+  mirror?: string;
+}): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/speedtest/start', {
+    method: 'POST',
+    body: payload || {},
+  });
+}
+
+export function getSpeedtestStatus(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/speedtest/status');
+}
+
+export function cancelSpeedtest(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/speedtest/cancel', {
+    method: 'POST',
+    body: {},
+  });
+}
+
+export function getSupportBundle(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/diagnostics/support-bundle', { timeoutMs: 60000 });
+}
+
+export function getConfigHistory(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/config/history');
+}
+
+export function rollbackConfigHistory(payload: {
+  target?: 'lkg';
+  id?: string;
+  mode?: 'before' | 'after';
+}): Promise<Record<string, unknown>> {
+  return apiFetch('/api/config/history/rollback', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 45000,
+  });
+}
+
+// --- Full-only: Studio services (Stream, TV Skip, WARP Auto) ---
+
+export function getStreamStatus(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/stream/status');
+}
+
+export function streamAction(
+  action: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/stream/action', { method: 'POST', body: { action } });
+}
+
+export function getStreamSettings(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/stream/settings');
+}
+
+export function saveStreamSettings(
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/stream/settings', { method: 'POST', body: payload });
+}
+
+export function getTvSkipStatus(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/tv-skip/status');
+}
+
+export function tvSkipAction(
+  action: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/tv-skip/action', { method: 'POST', body: { action } });
+}
+
+export function saveTvSkipSettings(
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/tv-skip/settings', { method: 'POST', body: payload });
+}
+
+export function getWarpAutoStatus(
+  id?: string,
+): Promise<Record<string, unknown>> {
+  const qs = id ? `?id=${encodeURIComponent(id)}` : '';
+  return apiFetch(`/api/warp-auto/status${qs}`);
+}
+
+export function runWarpAutoScan(payload: {
+  id?: string;
+  force?: boolean;
+  async?: boolean;
+}): Promise<Record<string, unknown>> {
+  return apiFetch('/api/warp-auto/scan', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 60000,
+  });
+}
+
+export function cancelWarpAutoScan(
+  id?: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/warp-auto/cancel', {
+    method: 'POST',
+    body: id ? { id } : {},
+  });
+}
+
+export function resetWarpAuto(
+  id?: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/warp-auto/reset', {
+    method: 'POST',
+    body: id ? { id } : {},
+  });
+}

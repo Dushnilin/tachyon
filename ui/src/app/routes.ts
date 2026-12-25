@@ -33,12 +33,6 @@ export interface RouteDef {
   }) => Promise<ComponentType>;
 }
 
-const makePlaceholder =
-  (titleKey: TranslationKey, legacyHref: string) => async () => {
-    const mod = await import('../pages/PlaceholderPage');
-    return () => mod.PlaceholderPage({ titleKey, legacyHref });
-  };
-
 const BASE_ROUTES: RouteDef[] = [
   {
     id: 'dashboard',
@@ -168,7 +162,10 @@ const FULL_ONLY_ROUTES: RouteDef[] =
           icon: 'servers',
           legacyHref: '/tachyon/server',
           fullOnly: true,
-          load: makePlaceholder('nav.servers', '/tachyon/server'),
+          load: async () => {
+            const mod = await import('../pages/servers/ServersPage');
+            return mod.ServersPage;
+          },
         },
         {
           id: 'parental',
@@ -176,7 +173,10 @@ const FULL_ONLY_ROUTES: RouteDef[] =
           icon: 'parental',
           legacyHref: '/tachyon/parental',
           fullOnly: true,
-          load: makePlaceholder('nav.parental', '/tachyon/parental'),
+          load: async () => {
+            const mod = await import('../pages/parental/ParentalPage');
+            return mod.ParentalPage;
+          },
         },
         {
           id: 'diagnostic',
@@ -184,7 +184,10 @@ const FULL_ONLY_ROUTES: RouteDef[] =
           icon: 'diagnostic',
           legacyHref: '/tachyon/diagnostic',
           fullOnly: true,
-          load: makePlaceholder('nav.diagnostic', '/tachyon/diagnostic'),
+          load: async () => {
+            const mod = await import('../pages/diagnostic/DiagnosticPage');
+            return mod.DiagnosticPage;
+          },
         },
         {
           id: 'studio',
@@ -193,7 +196,10 @@ const FULL_ONLY_ROUTES: RouteDef[] =
           legacyHref: '/tachyon/dashboard',
           fullOnly: true,
           advancedOnly: true,
-          load: makePlaceholder('nav.studio', '/tachyon/dashboard'),
+          load: async () => {
+            const mod = await import('../pages/studio/StudioDeckPage');
+            return mod.StudioDeckPage;
+          },
         },
       ]
     : [];

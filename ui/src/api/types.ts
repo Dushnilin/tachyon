@@ -114,6 +114,108 @@ export interface RoutingSection {
   output_interface?: string;
 }
 
+export interface InboundClient {
+  id: string;
+  name: string;
+  enabled: boolean;
+  status?: string;
+  uuid?: string;
+  password?: string;
+  flow?: string;
+  sub_id?: string;
+  up?: number;
+  down?: number;
+  traffic_accounting_supported?: boolean;
+  total_limit_bytes?: number;
+  expiry_time?: number;
+  ip_limit?: number;
+  wg_public_key?: string;
+  wg_client_ip?: string;
+  uri?: string;
+  wg_conf?: string;
+  sub_url?: string;
+}
+
+export interface InboundServer {
+  id: string;
+  enabled: boolean;
+  label?: string;
+  country?: string;
+  protocol: string;
+  listen?: string;
+  listen_port?: number;
+  public_host?: string;
+  public_port?: number;
+  open_firewall_port?: boolean;
+  routing_mode?: string;
+  routing_section?: string;
+  security?: string;
+  server_uuid?: string;
+  password?: string;
+  method?: string;
+  tls_server_name?: string;
+  reality_handshake_server?: string;
+  reality_private_key?: string;
+  reality_public_key?: string;
+  reality_short_id?: string;
+  transport?: string;
+  clients_managed?: boolean;
+  clients?: InboundClient[];
+}
+
+export interface ParentalProfile {
+  id: string;
+  enabled: boolean;
+  label: string;
+  avatar?: string;
+  device_ips?: string[];
+  safe_search?: boolean;
+  block_doh?: boolean;
+  daily_quota_minutes?: number;
+  used_minutes_today?: number;
+  paused_until_unix?: number;
+  blocked_categories?: string[];
+  blocked_domains?: string[];
+  schedule_ref?: string;
+  notify?: boolean;
+}
+
+export interface ScheduleRule {
+  id: string;
+  enabled: boolean;
+  label: string;
+  profile_refs?: string[];
+  device_ips?: string[];
+  target?: string;
+  sections?: string[];
+  action?: string;
+  time_mode?: string;
+  start_time?: string;
+  end_time?: string;
+  days?: string[];
+  daily_quota_minutes?: number;
+  blocked_domains?: string[];
+  blocked_categories?: string[];
+  notify?: boolean;
+}
+
+export interface GuestModeConfig {
+  enabled: boolean;
+  mode?: string;
+  guest_devices?: string[];
+  trusted_devices?: string[];
+  isolate_lan?: boolean;
+  block_router_admin?: boolean;
+  allow_proxy?: boolean;
+  daily_time_limit?: number;
+  daily_traffic_limit?: number;
+  bandwidth_limit_mbps?: number;
+  start_time?: string;
+  end_time?: string;
+  days?: string[];
+  notify?: boolean;
+}
+
 export interface StoreData {
   settings?: Record<string, unknown>;
   sections?: RoutingSection[];
@@ -122,6 +224,10 @@ export interface StoreData {
   balancers?: BalancerItem[];
   traffic_conditions?: Array<{ id: string; name?: string }>;
   devices?: Array<Record<string, unknown>>;
+  servers?: InboundServer[];
+  profiles?: ParentalProfile[];
+  schedules?: ScheduleRule[];
+  guest_mode?: GuestModeConfig;
 }
 
 export interface CoreActionResponse {

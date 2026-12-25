@@ -12,6 +12,7 @@ export function Input({
   autoComplete?: string;
   autoFocus?: boolean;
   required?: boolean;
+  readOnly?: boolean;
 }) {
   return (
     <input
