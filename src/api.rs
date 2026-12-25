@@ -64,32 +64,18 @@ fn should_use_dual_stack_v6_bind(listen_addr: &str, bindv6only_content: Option<&
     listen_addr.trim() == "0.0.0.0" && bindv6only_content.map(str::trim) == Some("0")
 }
 
-/// Extract LuCI SPA subview path for GET requests targeting the router control panel.
-/// Returns `Some(None)` for the root SPA view, `Some(Some(sub))` for a subview
-/// (`/tachyon/settings`, `/admin/services/tachyon/section`, etc.), and `None` for other routes.
-fn extract_luci_shell_subview(path: &str) -> Option<Option<&str>> {
-    if matches!(
-        path,
-        "/" | "/index.html" | "/cgi-bin/luci" | "/cgi-bin/luci/"
-    ) {
-        return Some(None);
+fn resolve_v2_redirect_location(path: &str, query: &str) -> Option<String> {
+    let rest = if path == "/v2" {
+        ""
+    } else {
+        path.strip_prefix("/v2/")?
+    };
+    let mut loc = format!("/{rest}");
+    if !query.is_empty() {
+        loc.push('?');
+        loc.push_str(query);
     }
-    for prefix in [
-        "/cgi-bin/luci/admin/services/tachyon",
-        "/admin/services/tachyon",
-        "/tachyon",
-    ] {
-        if path == prefix {
-            return Some(None);
-        }
-        if let Some(rest) = path.strip_prefix(prefix)
-            && rest.starts_with('/')
-        {
-            let trimmed = rest.trim_matches('/');
-            return Some((!trimmed.is_empty()).then_some(trimmed));
-        }
-    }
-    None
+    Some(loc)
 }
 
 fn percent_decode_query_val(raw: &str) -> String {
@@ -486,13 +472,7 @@ async fn handle_conn(
                 peer_mac.as_deref(),
                 tailscale_enabled,
             ) {
-                let is_api_or_cgi = path.starts_with("/api/")
-                    || path == "/ubus"
-                    || path.starts_with("/ubus/")
-                    || path.starts_with("/cgi-bin/luci/admin/ubus")
-                    || path.starts_with("/cgi-bin/luci/admin/uci")
-                    || path.starts_with("/cgi-bin/cgi-exec")
-                    || path.starts_with("/cgi-bin/cgi-download");
+                let is_api_or_cgi = path.starts_with("/api/") || path.starts_with("/mcp");
                 if is_api_or_cgi {
                     return send_json(
                         &mut stream,
@@ -527,71 +507,14 @@ async fn handle_conn(
     }
     let local_ipc_hdr = parse_header(&head_str, "x-tachyon-local-token").unwrap_or_default();
 
-    // Serve standalone Preact UI (`/v2` and `/v2/*`) before legacy LuCI shell routes.
+    // Public static assets and standalone Preact UI served at `/`.
     if method == "GET" {
-        if path == "/v2" {
-            let resp = "HTTP/1.1 302 Found\r\nLocation: /v2/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        if let Some(loc) = resolve_v2_redirect_location(path, query) {
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
             stream.write_all(resp.as_bytes()).await?;
             return Ok(());
-        }
-        if let Some(rel) = path.strip_prefix("/v2/") {
-            let accept_gzip = parse_header(&head_str, "accept-encoding")
-                .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
-            if let Some(asset) = ui_static::resolve_ui_asset(rel, accept_gzip) {
-                let inm = parse_header(&head_str, "if-none-match");
-                if inm == Some(asset.etag.as_str()) {
-                    return send_not_modified(&mut stream, &asset.etag).await;
-                }
-                let cache_ctrl = if asset.is_immutable {
-                    "public, max-age=31536000, immutable"
-                } else {
-                    "no-cache"
-                };
-                return stream_static_file_encoded(
-                    &mut stream,
-                    &asset.path,
-                    asset.content_type,
-                    asset.size,
-                    &asset.etag,
-                    cache_ctrl,
-                    asset.is_gzip,
-                )
-                .await;
-            }
-            return send_json(
-                &mut stream,
-                404,
-                &json!({"error": "standalone UI assets not installed"}),
-            )
-            .await;
-        }
-    }
-
-    // Serve 1:1 TypeScript LuCI SPA (`fe-app-tachyon`) or login page at `/`, `/tachyon*`, and `/cgi-bin/luci/admin/services/tachyon*`
-    if method == "GET" {
-        if let Some(sub) = extract_luci_shell_subview(path) {
-            let (ui_lang, auth_enabled, auth_mode, custom_router_name) = {
-                let d = state.data.read().await;
-                (
-                    d.settings.lang.clone(),
-                    d.settings.panel_auth_enabled,
-                    crate::store::effective_panel_auth_mode(&d.settings.panel_auth_mode),
-                    d.effective_custom_router_name(),
-                )
-            };
-            if auth_enabled
-                && !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await
-            {
-                let html = ubus_bridge::serve_login_page_with_router_name(
-                    &ui_lang,
-                    &auth_mode,
-                    &custom_router_name,
-                );
-                return send_html(&mut stream, &html).await;
-            }
-            let html =
-                ubus_bridge::serve_luci_shell_with_router_name(sub, &ui_lang, &custom_router_name);
-            return send_html(&mut stream, &html).await;
         }
         if path == "/favicon.svg" || path == "/favicon.ico" {
             let etag = "\"tachyon-favicon-v1\"";
@@ -608,46 +531,6 @@ async fn handle_conn(
                 &mut stream,
                 "image/svg+xml; charset=utf-8",
                 ubus_bridge::TACHYON_FAVICON_SVG.as_bytes(),
-                etag,
-                cache_ctrl,
-            )
-            .await;
-        }
-        if let Some(lang) = path
-            .strip_prefix("/cgi-bin/luci/admin/translations/")
-            .or_else(|| path.strip_prefix("/admin/translations/"))
-        {
-            if lang.starts_with("ru")
-                && let Some((file_path, mime, size, etag)) =
-                    ubus_bridge::resolve_static_asset("resources/view/tachyon/i18n_ru.js")
-            {
-                let inm = parse_header(&head_str, "if-none-match");
-                if inm == Some(etag.as_str()) {
-                    return send_not_modified(&mut stream, &etag).await;
-                }
-                let cache_ctrl = if query.contains("v=") {
-                    "public, max-age=31536000, immutable"
-                } else {
-                    "public, max-age=300"
-                };
-                return stream_static_file(&mut stream, &file_path, mime, size, &etag, cache_ctrl)
-                    .await;
-            }
-            let etag = ubus_bridge::translations_etag(lang);
-            let inm = parse_header(&head_str, "if-none-match");
-            if inm == Some(etag) {
-                return send_not_modified(&mut stream, etag).await;
-            }
-            let js = ubus_bridge::serve_translations_js(lang);
-            let cache_ctrl = if query.contains("v=") {
-                "public, max-age=31536000, immutable"
-            } else {
-                "public, max-age=300"
-            };
-            return send_cached_bytes(
-                &mut stream,
-                "application/javascript; charset=utf-8",
-                js.as_bytes(),
                 etag,
                 cache_ctrl,
             )
@@ -739,21 +622,53 @@ async fn handle_conn(
             )
             .await;
         }
-        if let Some(rel) = path.strip_prefix("/luci-static/") {
-            if let Some((file_path, mime, size, etag)) = ubus_bridge::resolve_static_asset(rel) {
+        let is_non_ui_route = path.starts_with("/api/")
+            || path == "/api"
+            || path.starts_with("/sub/")
+            || path.starts_with("/cgi-bin/tachyon-sub")
+            || path.starts_with("/mcp");
+        if !is_non_ui_route {
+            let rel = path.trim_start_matches('/');
+            let accept_gzip = parse_header(&head_str, "accept-encoding")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
+            #[cfg(test)]
+            let resolved = {
+                let ov = state.ui_dir_override.read().ok().and_then(|g| g.clone());
+                ui_static::resolve_ui_asset_with_override(ov.as_deref(), rel, accept_gzip)
+            };
+            #[cfg(not(test))]
+            let resolved = ui_static::resolve_ui_asset(rel, accept_gzip);
+            if let Some(asset) = resolved {
                 let inm = parse_header(&head_str, "if-none-match");
-                if inm == Some(etag.as_str()) {
-                    return send_not_modified(&mut stream, &etag).await;
+                if inm == Some(asset.etag.as_str()) {
+                    return send_not_modified(&mut stream, &asset.etag).await;
                 }
-                let cache_ctrl = if query.contains("v=") {
+                let cache_ctrl = if asset.is_immutable {
                     "public, max-age=31536000, immutable"
                 } else {
-                    "public, max-age=60"
+                    "no-cache"
                 };
-                return stream_static_file(&mut stream, &file_path, mime, size, &etag, cache_ctrl)
-                    .await;
+                return stream_static_file_encoded(
+                    &mut stream,
+                    &asset.path,
+                    asset.content_type,
+                    asset.size,
+                    &asset.etag,
+                    cache_ctrl,
+                    asset.is_gzip,
+                )
+                .await;
             }
-            return send_json(&mut stream, 404, &json!({"error": "asset not found"})).await;
+            if rel.starts_with("assets/") {
+                return send_json(&mut stream, 404, &json!({"error": "asset not found"})).await;
+            }
+            return send_bytes(
+                &mut stream,
+                503,
+                "text/html; charset=utf-8",
+                b"<!doctype html><meta charset=\"utf-8\"><title>Tachyon</title><p>UI assets are not installed.</p>",
+            )
+            .await;
         }
     }
 
@@ -899,30 +814,6 @@ async fn handle_conn(
         }
     }
 
-    // LuCI / ubus JSON-RPC 2.0 endpoint (single or batch)
-    if method == "POST"
-        && (path == "/ubus"
-            || path.starts_with("/ubus/")
-            || path == "/cgi-bin/luci/admin/ubus"
-            || path.starts_with("/cgi-bin/luci/admin/ubus/"))
-    {
-        let resp = ubus_bridge::handle_ubus_post(body, state, core).await;
-        return send_json(&mut stream, 200, &resp).await;
-    }
-
-    // LuCI HTTP UCI apply/confirm/revert endpoints
-    if method == "POST"
-        && let Some(action) = path
-            .strip_prefix("/cgi-bin/luci/admin/uci/")
-            .or_else(|| path.strip_prefix("/admin/uci/"))
-    {
-        let (status, payload) = ubus_bridge::handle_uci_http_action(action, state, core).await;
-        if let Some(val) = payload {
-            return send_json(&mut stream, status, &val).await;
-        }
-        return send_bytes(&mut stream, status, "text/plain; charset=utf-8", b"").await;
-    }
-
     // WebSocket reverse-proxy to local `tachyon-core` Clash API (`/traffic`, `/connections`, `/logs`)
     if is_ws_upgrade
         && let Some(upstream_ws_path) = match path {
@@ -941,13 +832,6 @@ async fn handle_conn(
             &buf[header_end..total],
         )
         .await;
-    }
-
-    // Direct CGI helpers (`fs.exec_direct` / `fs.read_direct`)
-    if method == "POST" && (path == "/cgi-bin/cgi-exec" || path == "/cgi-bin/cgi-download") {
-        let (status, mime, out_bytes) =
-            ubus_bridge::handle_cgi_direct(path, body, state, core).await;
-        return send_bytes(&mut stream, status, mime, &out_bytes).await;
     }
 
     Box::pin(dispatch_api(
@@ -7753,17 +7637,6 @@ async fn send_redirect(stream: &mut TcpStream, location: &str) -> anyhow::Result
     Ok(())
 }
 
-async fn send_html(stream: &mut TcpStream, html: &str) -> anyhow::Result<()> {
-    let bytes = html.as_bytes();
-    let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nConnection: close\r\n\r\n",
-        bytes.len()
-    );
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(bytes).await?;
-    Ok(())
-}
-
 #[cfg(feature = "server-inbounds")]
 async fn send_plain(stream: &mut TcpStream, text: &str) -> anyhow::Result<()> {
     let bytes = text.as_bytes();
@@ -11933,6 +11806,14 @@ mod tests {
                         .join(format!("tachyon-api-dnsstats-{}", std::process::id()));
                     let _ = std::fs::remove_dir_all(&dir);
                     let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                    let ui_dir = dir.join("ui");
+                    std::fs::create_dir_all(&ui_dir).unwrap();
+                    std::fs::write(
+                        ui_dir.join("index.html"),
+                        "<!doctype html><html><body><div id=\"app\"></div></body></html>",
+                    )
+                    .unwrap();
+                    *state.ui_dir_override.write().unwrap() = Some(ui_dir);
                     {
                         let mut sessions = state.sessions.write().await;
                         sessions.insert(
@@ -12283,6 +12164,14 @@ mod tests {
                     ));
                     let _ = std::fs::remove_dir_all(&dir);
                     let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                    let ui_dir = dir.join("ui");
+                    std::fs::create_dir_all(&ui_dir).unwrap();
+                    std::fs::write(
+                        ui_dir.join("index.html"),
+                        "<!doctype html><html><body><div id=\"app\"></div></body></html>",
+                    )
+                    .unwrap();
+                    *state.ui_dir_override.write().unwrap() = Some(ui_dir);
                     {
                         let mut d = state.data.write().await;
                         d.settings.panel_auth_enabled = true;
@@ -12330,14 +12219,22 @@ mod tests {
                     let local = tokio::task::LocalSet::new();
                     local
                         .run_until(async move {
-                            // 1. LAN without session gets login page on GET /, 302 on /yacd, 401 on /ubus
+                            // 1. LAN without session gets standalone SPA on GET /, 302 on /yacd, 401 on /api/status, 302 on /v2/*
                             let root_resp = send_lan(
                                 "GET / HTTP/1.1\r\nHost: 192.168.1.1:1680\r\nConnection: close\r\n\r\n"
                                     .to_string(),
                             )
                             .await;
                             assert!(root_resp.starts_with("HTTP/1.1 200 "), "{root_resp}");
-                            assert!(root_resp.contains("tachyon-login-form"));
+                            assert!(root_resp.contains("<div id=\"app\"></div>"));
+
+                            let v2_resp = send_lan(
+                                "GET /v2/settings?tab=dns HTTP/1.1\r\nHost: 192.168.1.1:1680\r\nConnection: close\r\n\r\n"
+                                    .to_string(),
+                            )
+                            .await;
+                            assert!(v2_resp.starts_with("HTTP/1.1 302 "), "{v2_resp}");
+                            assert!(v2_resp.contains("Location: /settings?tab=dns\r\n"), "{v2_resp}");
 
                             let yacd_resp = send_lan(
                                 "GET /yacd/ HTTP/1.1\r\nHost: 192.168.1.1:1680\r\nConnection: close\r\n\r\n"
@@ -12346,12 +12243,12 @@ mod tests {
                             .await;
                             assert!(yacd_resp.starts_with("HTTP/1.1 302 "), "{yacd_resp}");
 
-                            let ubus_unauth = send_lan(
-                                "POST /ubus HTTP/1.1\r\nHost: 192.168.1.1:1680\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                            let api_unauth = send_lan(
+                                "GET /api/status HTTP/1.1\r\nHost: 192.168.1.1:1680\r\nConnection: close\r\n\r\n"
                                     .to_string(),
                             )
                             .await;
-                            assert!(ubus_unauth.starts_with("HTTP/1.1 401 "), "{ubus_unauth}");
+                            assert!(api_unauth.starts_with("HTTP/1.1 401 "), "{api_unauth}");
 
                             // 2. Local IPC token bypasses browser auth for CLI forwarding
                             let ipc_resp = send_lan(format!(
@@ -12385,12 +12282,13 @@ mod tests {
                             .unwrap();
                             let cookie_tok = login_json["token"].as_str().unwrap().to_string();
 
-                            // Authenticated LAN GET / returns full SPA shell
+                            // Authenticated LAN GET / returns standalone SPA shell
                             let authed_root = send_lan(format!(
                                 "GET / HTTP/1.1\r\nHost: 192.168.1.1:1680\r\nCookie: tachyon_session={cookie_tok}\r\nConnection: close\r\n\r\n"
                             ))
                             .await;
-                            assert!(authed_root.contains("tachyon-boot-loader"));
+                            assert!(authed_root.starts_with("HTTP/1.1 200 "), "{authed_root}");
+                            assert!(authed_root.contains("<div id=\"app\"></div>"));
 
                             // 4. Switch credentials -> reject wrong current password, accept valid switch to LuCI, logout revokes
                             let bad_switch = r#"{"current_password":"nope","mode":"luci"}"#;
@@ -12426,7 +12324,7 @@ mod tests {
                                     .to_string(),
                             )
                             .await;
-                            assert!(lan_open.contains("tachyon-boot-loader"));
+                            assert!(lan_open.contains("<div id=\"app\"></div>"));
                         })
                         .await;
 
@@ -12439,37 +12337,19 @@ mod tests {
     }
 
     #[test]
-    fn extract_luci_shell_subview_handles_root_and_submenus() {
-        assert_eq!(extract_luci_shell_subview("/"), Some(None));
-        assert_eq!(extract_luci_shell_subview("/index.html"), Some(None));
-        assert_eq!(extract_luci_shell_subview("/cgi-bin/luci"), Some(None));
-        assert_eq!(extract_luci_shell_subview("/tachyon"), Some(None));
-        assert_eq!(extract_luci_shell_subview("/tachyon/"), Some(None));
+    fn resolve_v2_redirect_location_handles_root_and_subpaths() {
+        assert_eq!(resolve_v2_redirect_location("/v2", ""), Some("/".into()));
+        assert_eq!(resolve_v2_redirect_location("/v2/", ""), Some("/".into()));
         assert_eq!(
-            extract_luci_shell_subview("/tachyon/settings"),
-            Some(Some("settings"))
+            resolve_v2_redirect_location("/v2/settings", "tab=dns"),
+            Some("/settings?tab=dns".into())
         );
         assert_eq!(
-            extract_luci_shell_subview("/tachyon/section"),
-            Some(Some("section"))
+            resolve_v2_redirect_location("/v2/outbounds/", ""),
+            Some("/outbounds/".into())
         );
-        assert_eq!(
-            extract_luci_shell_subview("/tachyon/diagnostic"),
-            Some(Some("diagnostic"))
-        );
-        assert_eq!(
-            extract_luci_shell_subview("/cgi-bin/luci/admin/services/tachyon/settings"),
-            Some(Some("settings"))
-        );
-        assert_eq!(
-            extract_luci_shell_subview("/admin/services/tachyon/diagnostic/"),
-            Some(Some("diagnostic"))
-        );
-        assert_eq!(extract_luci_shell_subview("/api/status"), None);
-        assert_eq!(
-            extract_luci_shell_subview("/luci-static/resources/main.js"),
-            None
-        );
+        assert_eq!(resolve_v2_redirect_location("/api/status", ""), None);
+        assert_eq!(resolve_v2_redirect_location("/v20/test", ""), None);
     }
 
     #[test]
@@ -12658,6 +12538,14 @@ mod tests {
                         format!("api_ov_{}_{:06x}", std::process::id(), rand::random::<u32>());
 
                     let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                    let ui_dir = dir.join("ui");
+                    std::fs::create_dir_all(&ui_dir).unwrap();
+                    std::fs::write(
+                        ui_dir.join("index.html"),
+                        "<!doctype html><html><body><div id=\"app\"></div></body></html>",
+                    )
+                    .unwrap();
+                    *state.ui_dir_override.write().unwrap() = Some(ui_dir);
                     {
                         let mut d = state.data.write().await;
                         d.settings.panel_auth_enabled = false;

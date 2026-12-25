@@ -269,6 +269,15 @@ fi
 
 rm -f /tmp/luci-indexcache* /usr/share/tachyon/tachyon.ru.po 2>/dev/null || true
 rm -rf /tmp/luci-modulecache 2>/dev/null || true
+if [ -d /www/luci-static/resources/view/tachyon ]; then
+    for _old_ui in /www/luci-static/resources/view/tachyon/*; do
+        [ -e "$_old_ui" ] || continue
+        case "$_old_ui" in
+            */launcher.js) continue ;;
+            *) rm -rf "$_old_ui" 2>/dev/null || true ;;
+        esac
+    done
+fi
 for _js in /www/luci-static/resources/view/tachyon/*.js /www/luci-static/resources/luci.js /www/luci-static/resources/view/tachyon /www/luci-static/resources; do
     [ -e "$_js" ] && touch "$_js" 2>/dev/null || true
 done
@@ -528,6 +537,10 @@ def _add_apk_tar_entry(
         tf.addfile(ti, io.BytesIO(data))
 
 
+UI_ASSET_EXTENSIONS = (".html", ".js", ".mjs", ".css", ".svg", ".json", ".gz", ".ico", ".png", ".jpg", ".jpeg", ".webp", ".woff2", ".woff", ".txt")
+UI_BINARY_EXTENSIONS = (".gz", ".ico", ".png", ".jpg", ".jpeg", ".webp", ".woff2", ".woff")
+
+
 def _collect_view_assets(views_dir: str) -> list[tuple[str, bytes]]:
     assets: list[tuple[str, bytes]] = []
     if not os.path.isdir(views_dir):
@@ -535,11 +548,17 @@ def _collect_view_assets(views_dir: str) -> list[tuple[str, bytes]]:
     for root, dirs, files in os.walk(views_dir):
         dirs.sort()
         for entry in sorted(files):
+            lower = entry.lower()
+            if not lower.endswith(UI_ASSET_EXTENSIONS):
+                continue
             full = os.path.join(root, entry)
             if os.path.isfile(full):
                 rel = os.path.relpath(full, views_dir).replace(os.sep, "/")
                 with open(full, "rb") as f:
-                    assets.append((rel, f.read()))
+                    raw = f.read()
+                if not lower.endswith(UI_BINARY_EXTENSIONS):
+                    raw = raw.replace(b"\r\n", b"\n")
+                assets.append((rel, raw))
     return sorted(assets, key=lambda item: item[0])
 
 
@@ -988,8 +1007,8 @@ def main() -> None:
     ap.add_argument("--po", default="", help="Optional path to Russian .po dictionary (unused when i18n_ru.js is precompiled)")
     ap.add_argument(
         "--views-dir",
-        default="luci-app-tachyon/htdocs/luci-static/resources/view/tachyon",
-        help="Path to compiled LuCI JS views directory",
+        default="ui/dist",
+        help="Path to compiled standalone web UI assets directory",
     )
     ap.add_argument("--launcher-js", default="openwrt/launcher.js", help="Path to LuCI launcher JS view")
     ap.add_argument(
@@ -1090,9 +1109,7 @@ def main() -> None:
             )
 
     for name, content in _collect_view_assets(args.views_dir):
-        if has_launcher_js and name == "launcher.js":
-            continue
-        rel_target = f"www/luci-static/resources/view/tachyon/{name}"
+        rel_target = f"usr/share/tachyon/ui/{name}"
         parent_rel = os.path.dirname(rel_target).replace(os.sep, "/")
         if parent_rel:
             _ensure_dir(parent_rel)

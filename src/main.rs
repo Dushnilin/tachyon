@@ -60,6 +60,7 @@ mod tg_bot;
 mod transaction;
 #[cfg(feature = "tv-skip")]
 mod tv_skip;
+#[allow(dead_code)]
 mod ubus_bridge;
 mod ui_static;
 mod updater;

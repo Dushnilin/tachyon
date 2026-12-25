@@ -24,7 +24,6 @@ export interface RouteDef {
   id: RouteId;
   labelKey: TranslationKey;
   icon: IconName;
-  legacyHref: string;
   advancedOnly?: boolean;
   fullOnly?: boolean;
   load: (props: {
@@ -38,7 +37,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'dashboard',
     labelKey: 'nav.dashboard',
     icon: 'dashboard',
-    legacyHref: '/tachyon/dashboard',
     load: async (props) => {
       const mod = await import('../pages/DashboardPage');
       return () =>
@@ -52,7 +50,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'sections',
     labelKey: 'nav.sections',
     icon: 'sections',
-    legacyHref: '/tachyon/section',
     load: async () => {
       const mod = await import('../pages/sections/SectionsPage');
       return mod.SectionsPage;
@@ -62,7 +59,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'outbounds',
     labelKey: 'nav.outbounds',
     icon: 'outbounds',
-    legacyHref: '/tachyon/outbounds',
     load: async () => {
       const mod = await import('../pages/outbounds/OutboundsPage');
       return mod.OutboundsPage;
@@ -72,7 +68,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'balancers',
     labelKey: 'nav.balancers',
     icon: 'balancers',
-    legacyHref: '/tachyon/balancers',
     advancedOnly: true,
     load: async () => {
       const mod = await import('../pages/balancers/BalancersPage');
@@ -83,7 +78,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'conditions',
     labelKey: 'nav.conditions',
     icon: 'conditions',
-    legacyHref: '/tachyon/conditions',
     advancedOnly: true,
     load: async () => {
       const mod = await import('../pages/conditions/ConditionsPage');
@@ -94,7 +88,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'monitoring',
     labelKey: 'nav.monitoring',
     icon: 'monitoring',
-    legacyHref: '/tachyon/monitoring',
     load: async () => {
       const mod = await import('../pages/monitoring/MonitoringPage');
       return mod.MonitoringPage;
@@ -104,7 +97,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'devices',
     labelKey: 'nav.devices',
     icon: 'devices',
-    legacyHref: '/tachyon/local_devices',
     load: async () => {
       const mod = await import('../pages/devices/DevicesPage');
       return mod.DevicesPage;
@@ -114,7 +106,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'dns-speed-test',
     labelKey: 'nav.dnsSpeedTest',
     icon: 'dns',
-    legacyHref: '/tachyon/dns_speed_test',
     advancedOnly: true,
     load: async () => {
       const mod = await import('../pages/dns/DnsSpeedTestPage');
@@ -125,7 +116,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'wizard',
     labelKey: 'nav.wizard',
     icon: 'wizard',
-    legacyHref: '/tachyon/dashboard',
     load: async () => {
       const mod = await import('../pages/wizard/WizardPage');
       return mod.WizardPage;
@@ -135,7 +125,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'settings',
     labelKey: 'nav.settings',
     icon: 'settings',
-    legacyHref: '/tachyon/settings',
     load: async () => {
       const mod = await import('../pages/settings/SettingsPage');
       return mod.SettingsPage;
@@ -145,7 +134,6 @@ const BASE_ROUTES: RouteDef[] = [
     id: 'updates',
     labelKey: 'nav.updates',
     icon: 'updates',
-    legacyHref: '/tachyon/updates',
     load: async () => {
       const mod = await import('../pages/updates/UpdatesPage');
       return mod.UpdatesPage;
@@ -160,7 +148,6 @@ const FULL_ONLY_ROUTES: RouteDef[] =
           id: 'servers',
           labelKey: 'nav.servers',
           icon: 'servers',
-          legacyHref: '/tachyon/server',
           fullOnly: true,
           load: async () => {
             const mod = await import('../pages/servers/ServersPage');
@@ -171,7 +158,6 @@ const FULL_ONLY_ROUTES: RouteDef[] =
           id: 'parental',
           labelKey: 'nav.parental',
           icon: 'parental',
-          legacyHref: '/tachyon/parental',
           fullOnly: true,
           load: async () => {
             const mod = await import('../pages/parental/ParentalPage');
@@ -182,7 +168,6 @@ const FULL_ONLY_ROUTES: RouteDef[] =
           id: 'diagnostic',
           labelKey: 'nav.diagnostic',
           icon: 'diagnostic',
-          legacyHref: '/tachyon/diagnostic',
           fullOnly: true,
           load: async () => {
             const mod = await import('../pages/diagnostic/DiagnosticPage');
@@ -193,7 +178,6 @@ const FULL_ONLY_ROUTES: RouteDef[] =
           id: 'studio',
           labelKey: 'nav.studio',
           icon: 'studio',
-          legacyHref: '/tachyon/dashboard',
           fullOnly: true,
           advancedOnly: true,
           load: async () => {
@@ -209,11 +193,23 @@ export const APP_ROUTES: readonly RouteDef[] = [
   ...FULL_ONLY_ROUTES,
 ];
 
+const LEGACY_ROUTE_ALIASES: Record<string, RouteId> = {
+  section: 'sections',
+  local_devices: 'devices',
+  dns_speed_test: 'dns-speed-test',
+  server: 'servers',
+};
+
 export function resolveRouteFromPath(pathname: string): RouteDef {
   const clean = pathname
+    .replace(/^\/cgi-bin\/luci\/admin\/services\/tachyon\/?/, '')
+    .replace(/^\/admin\/services\/tachyon\/?/, '')
+    .replace(/^\/tachyon\/?/, '')
     .replace(/^\/v2\/?/, '')
+    .replace(/^\/+/, '')
     .replace(/\/+$/, '')
     .toLowerCase();
-  const matched = APP_ROUTES.find((r) => r.id === clean);
+  const normalized = LEGACY_ROUTE_ALIASES[clean] || clean;
+  const matched = APP_ROUTES.find((r) => r.id === normalized);
   return matched || APP_ROUTES[0];
 }

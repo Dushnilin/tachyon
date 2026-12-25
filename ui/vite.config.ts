@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => {
       : 'full';
 
   return {
-    base: '/v2/',
+    base: '/',
     plugins: [preact()],
     resolve: {
       preserveSymlinks: true,

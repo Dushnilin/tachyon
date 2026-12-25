@@ -65,7 +65,7 @@ export function App() {
   }, [route, bootstrap, authStatus.value, loadBootstrap]);
 
   const navigate = (id: RouteId) => {
-    const nextPath = id === 'dashboard' ? '/v2/' : `/v2/${id}`;
+    const nextPath = id === 'dashboard' ? '/' : `/${id}`;
     if (window.location.pathname !== nextPath) {
       window.history.pushState(null, '', nextPath);
     }

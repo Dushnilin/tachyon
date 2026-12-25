@@ -98,7 +98,7 @@ jobs:
           echo "Resolved release version: ${ver} (${tag}, prerelease=${is_pre}, make_latest=${make_latest})"
 
   frontend:
-    name: Build LuCI Frontend
+    name: Build Standalone UI
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -109,22 +109,21 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: fe-app-tachyon/package-lock.json
+          cache-dependency-path: ui/package-lock.json
 
-      - name: Install and build frontend
-        working-directory: fe-app-tachyon
+      - name: Install and build standalone UI
+        working-directory: ui
         run: |
           npm ci
           npm run ci
-          npm run build:light
 
-      - name: Upload frontend assets
+      - name: Upload UI assets
         uses: actions/upload-artifact@v4
         with:
-          name: fe-assets
+          name: ui-assets
           path: |
-            luci-app-tachyon/htdocs/luci-static/resources/view/tachyon/
-            luci-app-tachyon-light/htdocs/luci-static/resources/view/tachyon/
+            ui/dist/
+            ui/dist-light/
           if-no-files-found: error
 
   build:
@@ -165,10 +164,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download built frontend assets
+      - name: Download built UI assets
         uses: actions/download-artifact@v4
         with:
-          name: fe-assets
+          name: ui-assets
           path: .
 
       - name: Prepare MIPS musl cache directory

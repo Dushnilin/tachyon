@@ -27267,6 +27267,8 @@ tls=TLSv1.3
             last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
+            #[cfg(test)]
+            ui_dir_override: std::sync::RwLock::new(None),
         });
         let core = CoreManager::new(Arc::clone(&state));
 
@@ -27319,6 +27321,8 @@ tls=TLSv1.3
             last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
+            #[cfg(test)]
+            ui_dir_override: std::sync::RwLock::new(None),
         });
         {
             let mut live = state.live.write().await;
@@ -27357,6 +27361,8 @@ tls=TLSv1.3
             last_disk_fingerprint: std::sync::RwLock::new(None),
             last_disk_sha256: std::sync::RwLock::new(String::new()),
             store_generation: crate::store::PortableAtomicU64::new(1),
+            #[cfg(test)]
+            ui_dir_override: std::sync::RwLock::new(None),
         });
         {
             let mut data = state.data.write().await;

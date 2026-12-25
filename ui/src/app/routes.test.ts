@@ -26,11 +26,17 @@ describe('APP_ROUTES', () => {
     }
   });
 
-  it('resolves full-only paths accurately', () => {
+  it('resolves root and legacy paths accurately', () => {
+    expect(resolveRouteFromPath('/').id).toBe('dashboard');
+    expect(resolveRouteFromPath('/servers').id).toBe('servers');
+    expect(resolveRouteFromPath('/parental/').id).toBe('parental');
+    expect(resolveRouteFromPath('/diagnostic').id).toBe('diagnostic');
+    expect(resolveRouteFromPath('/studio').id).toBe('studio');
     expect(resolveRouteFromPath('/v2/servers').id).toBe('servers');
-    expect(resolveRouteFromPath('/v2/parental/').id).toBe('parental');
-    expect(resolveRouteFromPath('/v2/diagnostic').id).toBe('diagnostic');
-    expect(resolveRouteFromPath('/v2/studio').id).toBe('studio');
-    expect(resolveRouteFromPath('/v2/unknown').id).toBe('dashboard');
+    expect(resolveRouteFromPath('/tachyon/section').id).toBe('sections');
+    expect(resolveRouteFromPath('/cgi-bin/luci/admin/services/tachyon/local_devices').id).toBe('devices');
+    expect(resolveRouteFromPath('/tachyon/dns_speed_test').id).toBe('dns-speed-test');
+    expect(resolveRouteFromPath('/tachyon/server').id).toBe('servers');
+    expect(resolveRouteFromPath('/unknown').id).toBe('dashboard');
   });
 });

@@ -33,24 +33,24 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
   if [[ "${SKIP_FE_BUILD:-0}" != "1" ]]; then
     if ! command -v npm >/dev/null 2>&1; then
-      echo "npm is required to build fe-app-tachyon (set SKIP_FE_BUILD=1 to use prebuilt assets)" >&2
+      echo "npm is required to build ui (set SKIP_FE_BUILD=1 to use prebuilt assets)" >&2
       exit 1
     fi
-    echo "Building LuCI frontend assets..."
-    pushd "$ROOT_DIR/fe-app-tachyon" >/dev/null
+    echo "Building standalone UI assets..."
+    pushd "$ROOT_DIR/ui" >/dev/null
     if [[ ! -d node_modules ]]; then
       npm ci
     fi
     npm run build
-    if [[ " ${TACHYON_EDITIONS:-full light} " == *" light "* ]] && npm run | grep -q "build:light"; then
+    if [[ " ${TACHYON_EDITIONS:-full light} " == *" light "* ]]; then
       npm run build:light
     fi
     popd >/dev/null
   fi
 
   TACHYON_EDITIONS="${TACHYON_EDITIONS:-full light}"
-  FULL_VIEWS_DIR="${TACHYON_FULL_VIEWS_DIR:-$ROOT_DIR/luci-app-tachyon/htdocs/luci-static/resources/view/tachyon}"
-  LIGHT_VIEWS_DIR="${TACHYON_LIGHT_VIEWS_DIR:-$ROOT_DIR/luci-app-tachyon-light/htdocs/luci-static/resources/view/tachyon}"
+  FULL_VIEWS_DIR="${TACHYON_FULL_VIEWS_DIR:-$ROOT_DIR/ui/dist}"
+  LIGHT_VIEWS_DIR="${TACHYON_LIGHT_VIEWS_DIR:-$ROOT_DIR/ui/dist-light}"
 
   for pair in $TACHYON_TARGETS; do
     triple="${pair%%:*}"
@@ -128,7 +128,6 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
         --version "$RELEASE_VERSION" \
         --edition "$edition" \
         --views-dir "$views_dir" \
-        --luci-base-dir "$ROOT_DIR/entware/www/luci-static" \
         --init "$ROOT_DIR/entware/S99tachyon" \
         --hooks-dir "$ROOT_DIR/entware" \
         --out-tgz "$OUTPUT_DIR/${entware_name}.tar.gz"

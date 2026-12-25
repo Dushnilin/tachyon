@@ -44,21 +44,13 @@ EXPECTED_MODES = {
     "share/tachyon/hooks/ndm/fs.d/100-tachyon.sh": 0o755,
     "share/tachyon/hooks/merlin/firewall-start.snippet": 0o644,
     "share/tachyon/entware-manifest.json": 0o644,
-    "share/tachyon/www/luci-static/bootstrap/cascade.css": 0o644,
-    "share/tachyon/www/luci-static/bootstrap/mobile.css": 0o644,
-    "share/tachyon/www/luci-static/resources/cbi.js": 0o644,
-    "share/tachyon/www/luci-static/resources/luci.js": 0o644,
-    "share/tachyon/www/luci-static/resources/ui.js": 0o644,
-    "share/tachyon/www/luci-static/resources/form.js": 0o644,
-    "share/tachyon/www/luci-static/resources/uci.js": 0o644,
-    "share/tachyon/www/luci-static/resources/rpc.js": 0o644,
-    "share/tachyon/www/luci-static/resources/fs.js": 0o644,
-    "share/tachyon/www/luci-static/resources/network.js": 0o644,
-    "share/tachyon/www/luci-static/resources/tools/widgets.js": 0o644,
-    "share/tachyon/www/luci-static/resources/view/tachyon/app.js": 0o644,
-    "share/tachyon/www/luci-static/resources/view/tachyon/style.css": 0o644,
-    "share/tachyon/www/luci-static/resources/view/tachyon/logo.svg": 0o644,
-    "share/tachyon/www/luci-static/resources/view/tachyon/sub/meta.json": 0o644,
+    "share/tachyon/www/ui/index.html": 0o644,
+    "share/tachyon/www/ui/index.html.gz": 0o644,
+    "share/tachyon/www/ui/assets/app.js": 0o644,
+    "share/tachyon/www/ui/assets/app.js.gz": 0o644,
+    "share/tachyon/www/ui/assets/style.css": 0o644,
+    "share/tachyon/www/ui/logo.svg": 0o644,
+    "share/tachyon/www/ui/sub/meta.json": 0o644,
 }
 
 
@@ -91,10 +83,18 @@ def check_entware_tarball() -> None:
             f.write(b"\x7fELFmock-tachyon-binary-payload\n")
 
         views_dir = os.path.join(td, "views")
+        os.makedirs(os.path.join(views_dir, "assets"), exist_ok=True)
         os.makedirs(os.path.join(views_dir, "sub"), exist_ok=True)
-        with open(os.path.join(views_dir, "app.js"), "wb") as f:
+        gz_payload = b"\x1f\x8b\x08\x00\r\n\x01\x02binary-gzip"
+        with open(os.path.join(views_dir, "index.html"), "wb") as f:
+            f.write(b"<!doctype html><div id='app'></div>\n")
+        with open(os.path.join(views_dir, "index.html.gz"), "wb") as f:
+            f.write(gz_payload)
+        with open(os.path.join(views_dir, "assets", "app.js"), "wb") as f:
             f.write(b"console.log('tachyon');\n")
-        with open(os.path.join(views_dir, "style.css"), "wb") as f:
+        with open(os.path.join(views_dir, "assets", "app.js.gz"), "wb") as f:
+            f.write(gz_payload)
+        with open(os.path.join(views_dir, "assets", "style.css"), "wb") as f:
             f.write(b"body { margin: 0; }\n")
         with open(os.path.join(views_dir, "logo.svg"), "wb") as f:
             f.write(b"<svg xmlns='http://www.w3.org/2000/svg'/>\n")
@@ -108,13 +108,7 @@ def check_entware_tarball() -> None:
         env = dict(os.environ)
         env["SOURCE_DATE_EPOCH"] = "1700000000"
 
-        luci_base_dir = os.path.join(REPO_ROOT, "entware", "www", "luci-static")
         expected_modes = dict(EXPECTED_MODES)
-        for root_dir, _dirs, filenames in os.walk(luci_base_dir):
-            for fname in filenames:
-                full_p = os.path.join(root_dir, fname)
-                rel_p = os.path.relpath(full_p, luci_base_dir).replace(os.sep, "/")
-                expected_modes[f"share/tachyon/www/luci-static/{rel_p}"] = 0o644
 
         for out_path in (out1, out2):
             cmd = [
@@ -128,8 +122,6 @@ def check_entware_tarball() -> None:
                 "v2.0.0-rc.1",
                 "--views-dir",
                 views_dir,
-                "--luci-base-dir",
-                luci_base_dir,
                 "--init",
                 os.path.join(REPO_ROOT, "entware", "S99tachyon"),
                 "--hooks-dir",
@@ -153,8 +145,11 @@ def check_entware_tarball() -> None:
                 elif member.isdir():
                     assert (member.mode & 0o777) == 0o755, f"Unexpected dir mode for {member.name}"
 
-        assert "share/tachyon/www/luci-static/resources/view/tachyon/ignored.map" not in archived_files, (
+        assert "share/tachyon/www/ui/ignored.map" not in archived_files, (
             "Non-asset .map file must not be packaged"
+        )
+        assert archived_files["share/tachyon/www/ui/assets/app.js.gz"][1] == gz_payload, (
+            "Binary .gz asset must not be CRLF-rewritten"
         )
 
         for expected_path, expected_mode in expected_modes.items():
@@ -163,7 +158,7 @@ def check_entware_tarball() -> None:
             assert actual_mode == expected_mode, (
                 f"Wrong mode for {expected_path}: got {oct(actual_mode)}, expected {oct(expected_mode)}"
             )
-            if expected_path != "bin/tachyon" and not expected_path.endswith((".png", ".gif", ".woff2")):
+            if expected_path != "bin/tachyon" and not expected_path.endswith((".gz", ".png", ".gif", ".woff2")):
                 assert b"\r\n" not in data, f"CRLF found inside archived text file {expected_path}"
 
         manifest_raw = archived_files["share/tachyon/entware-manifest.json"][1]

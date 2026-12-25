@@ -247,7 +247,11 @@ class OpenWrtPackageTest(unittest.TestCase):
             binary = directory / "tachyon"
             binary.write_bytes(payload)
             views = directory / "views"
-            views.mkdir()
+            (views / "assets").mkdir(parents=True)
+            (views / "index.html").write_text("<!doctype html><div id='app'></div>", encoding="utf-8")
+            gz_bytes = b"\x1f\x8b\x08\x00\r\nfixture-gz"
+            (views / "assets" / "app.js.gz").write_bytes(gz_bytes)
+            (views / "assets" / "app.js.map").write_text("map-ignored", encoding="utf-8")
             ipk, apk = directory / "test.ipk", directory / "test.apk"
 
             def run(arch, target_triple):
@@ -275,10 +279,26 @@ class OpenWrtPackageTest(unittest.TestCase):
             with tarfile.open(ipk, "r:gz") as outer:
                 data = outer.extractfile("./data.tar.gz").read()
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+                names = set(archive.getnames())
                 self.assertEqual(archive.extractfile("./usr/bin/tachyon").read(), payload)
+                self.assertIn("./usr/share/tachyon/ui/index.html", names)
+                self.assertEqual(
+                    archive.extractfile("./usr/share/tachyon/ui/assets/app.js.gz").read(),
+                    gz_bytes,
+                )
+                self.assertNotIn("./usr/share/tachyon/ui/assets/app.js.map", names)
+                self.assertIn("./www/luci-static/resources/view/tachyon/launcher.js", names)
             with tarfile.open(fileobj=io.BytesIO(gzip.decompress(apk.read_bytes())),
                               mode="r:", ignore_zeros=True) as archive:
+                names = set(archive.getnames())
                 self.assertEqual(archive.extractfile("usr/bin/tachyon").read(), payload)
+                self.assertIn("usr/share/tachyon/ui/index.html", names)
+                self.assertEqual(
+                    archive.extractfile("usr/share/tachyon/ui/assets/app.js.gz").read(),
+                    gz_bytes,
+                )
+                self.assertNotIn("usr/share/tachyon/ui/assets/app.js.map", names)
+                self.assertIn("www/luci-static/resources/view/tachyon/launcher.js", names)
 
     def test_tachyon_init_hardening(self):
         init_path = ROOT / "openwrt" / "tachyon.init"

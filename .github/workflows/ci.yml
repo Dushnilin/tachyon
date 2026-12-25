@@ -112,7 +112,7 @@ jobs:
         run: bash ./build.sh 2.0.0-ci /tmp/tachyon-arm-packages
 
   frontend:
-    name: Frontend CI & Locale Sync
+    name: Standalone UI CI
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -123,31 +123,15 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: fe-app-tachyon/package-lock.json
+          cache-dependency-path: ui/package-lock.json
 
       - name: Install dependencies
-        working-directory: fe-app-tachyon
+        working-directory: ui
         run: npm ci
 
-      - name: Actualize locales and run frontend CI
-        working-directory: fe-app-tachyon
-        run: |
-          npm run locales:actualize
-          npm run ci
-          npm run build:light
-
-      - name: Ensure generated frontend and locale files are committed
-        run: |
-          set -euo pipefail
-          if git diff -I "POT-Creation-Date" -I "PO-Revision-Date" --quiet -- fe-app-tachyon/locales luci-app-tachyon/po; then
-            git checkout -- fe-app-tachyon/locales/*.pot fe-app-tachyon/locales/*.po luci-app-tachyon/po/ 2>/dev/null || true
-          fi
-          if ! git diff --quiet; then
-            echo "Generated frontend or locale files are out of date:" >&2
-            git status --short >&2
-            git diff --stat >&2
-            exit 1
-          fi
+      - name: Run standalone UI CI (lint, test, full & light builds)
+        working-directory: ui
+        run: npm run ci
 
   shellcheck:
     name: ShellCheck & Packager Check

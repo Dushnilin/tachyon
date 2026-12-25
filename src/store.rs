@@ -16065,6 +16065,8 @@ pub struct AppState {
     pub last_disk_fingerprint: std::sync::RwLock<Option<DiskFingerprint>>,
     pub last_disk_sha256: std::sync::RwLock<String>,
     pub store_generation: PortableAtomicU64,
+    #[cfg(test)]
+    pub ui_dir_override: std::sync::RwLock<Option<PathBuf>>,
 }
 
 impl AppState {
@@ -16568,6 +16570,8 @@ impl AppState {
             last_disk_fingerprint: std::sync::RwLock::new(disk_fp),
             last_disk_sha256: std::sync::RwLock::new(disk_sha),
             store_generation: PortableAtomicU64::new(1),
+            #[cfg(test)]
+            ui_dir_override: std::sync::RwLock::new(None),
         })
     }
 

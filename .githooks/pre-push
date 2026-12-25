@@ -56,21 +56,15 @@ if [[ -n "$bad_deps" ]]; then
   exit 1
 fi
 
-echo "==> [pre-push] Running frontend locales actualization and CI..."
+echo "==> [pre-push] Running standalone UI CI..."
 (
-  cd "$ROOT_DIR/fe-app-tachyon"
-  npm run locales:actualize
+  cd "$ROOT_DIR/ui"
   npm run ci
 )
 
-# Discard timestamp-only PO/POT header changes so working tree stays clean
-if git diff -I "POT-Creation-Date" -I "PO-Revision-Date" --quiet -- fe-app-tachyon/locales luci-app-tachyon/po; then
-  git checkout -- fe-app-tachyon/locales/*.pot fe-app-tachyon/locales/*.po luci-app-tachyon/po/ 2>/dev/null || true
-fi
-
 if ! git diff --quiet || ! git diff --cached --quiet; then
   echo "ERROR: Uncommitted changes detected after pre-push build and checks." >&2
-  echo "Commit generated assets/locales before pushing so CI stays clean:" >&2
+  echo "Commit generated assets before pushing so CI stays clean:" >&2
   git status --short >&2
   exit 1
 fi

@@ -1,4 +1,4 @@
-//! Static asset resolver for the standalone web UI (`/v2/*`).
+//! Static asset resolver for the standalone web UI (`/*`).
 //!
 //! Serves pre-compressed `.gz` assets when the client advertises `gzip` in
 //! `Accept-Encoding`, with strict path-traversal rejection and SPA fallback
@@ -17,13 +17,18 @@ pub struct ResolvedUiAsset {
 }
 
 fn candidate_ui_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(env_dir) = std::env::var_os("TACHYON_UI_DIR")
+        && !env_dir.is_empty()
+    {
+        roots.push(PathBuf::from(env_dir));
+    }
     let p = crate::platform::paths();
-    vec![
-        p.share_dir.join("ui"),
-        p.share_dir.join("www/ui"),
-        PathBuf::from("/usr/share/tachyon/ui"),
-        PathBuf::from("ui/dist"),
-    ]
+    roots.push(p.share_dir.join("ui"));
+    roots.push(p.share_dir.join("www/ui"));
+    roots.push(PathBuf::from("/usr/share/tachyon/ui"));
+    roots.push(PathBuf::from("ui/dist"));
+    roots
 }
 
 fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
@@ -188,6 +193,18 @@ pub fn resolve_ui_asset_in_roots(
 pub fn resolve_ui_asset(raw_rel: &str, accept_gzip: bool) -> Option<ResolvedUiAsset> {
     let roots = candidate_ui_roots();
     resolve_ui_asset_in_roots(&roots, raw_rel, accept_gzip)
+}
+
+#[cfg(test)]
+pub fn resolve_ui_asset_with_override(
+    override_dir: Option<&Path>,
+    raw_rel: &str,
+    accept_gzip: bool,
+) -> Option<ResolvedUiAsset> {
+    if let Some(dir) = override_dir {
+        return resolve_ui_asset_in_roots(&[dir.to_path_buf()], raw_rel, accept_gzip);
+    }
+    resolve_ui_asset(raw_rel, accept_gzip)
 }
 
 #[cfg(test)]

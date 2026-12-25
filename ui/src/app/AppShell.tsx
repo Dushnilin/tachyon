@@ -157,10 +157,6 @@ export function AppShell({
               <span>{collapsed ? t('app.expand') : t('app.collapse')}</span>
             )}
           </button>
-          <a class={styles.navItem} href="/">
-            <Icon name="logout" />
-            {!collapsed && <span>{t('app.legacyUi')}</span>}
-          </a>
         </div>
       </aside>
 
