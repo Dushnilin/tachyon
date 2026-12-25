@@ -13,7 +13,7 @@ use tokio::sync::OwnedSemaphorePermit;
 
 use crate::bencode::{self, BValue};
 use crate::metainfo::{TorrentMeta, parse_info_dict_bytes};
-use crate::net_mark::connect_tcp_marked;
+use crate::net_mark::{connect_tcp_marked, connect_tcp_via_proxy};
 use crate::sha1::Sha1;
 use crate::storage::{BlockSubmitOutcome, PieceStorage};
 use crate::tracker::{parse_compact_peers_v4, parse_compact_peers_v6};
@@ -110,6 +110,7 @@ pub struct PeerCallbacks {
     pub peer_id: [u8; 20],
     pub trackers: Vec<String>,
     pub direct_bypass: bool,
+    pub proxy_url: Option<String>,
     pub disable_pex: bool,
     pub enable_ipv6: bool,
     pub disable_upload: bool,
@@ -395,7 +396,19 @@ pub async fn run_peer_session_with_evict(
     if evict_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
         return Ok(());
     }
-    let mut stream = connect_tcp_marked(addr, cb.direct_bypass, Duration::from_secs(4)).await?;
+    let mut stream = if let Some(ref proxy) = cb.proxy_url
+        && !proxy.trim().is_empty()
+    {
+        connect_tcp_via_proxy(
+            &addr.to_string(),
+            proxy,
+            cb.direct_bypass,
+            Duration::from_secs(4),
+        )
+        .await?
+    } else {
+        connect_tcp_marked(addr, cb.direct_bypass, Duration::from_secs(4)).await?
+    };
     let _ = stream.set_nodelay(true);
 
     let hs = build_handshake(&cb.info_hash, &cb.peer_id);
@@ -1194,6 +1207,7 @@ mod tests {
             peer_id: *b"-TS0001-CLIENT000000",
             trackers: Vec::new(),
             direct_bypass: false,
+            proxy_url: None,
             disable_pex: false,
             enable_ipv6: false,
             disable_upload: true,
@@ -1282,6 +1296,7 @@ mod tests {
             peer_id: *b"-TS0001-CLIENT000001",
             trackers: Vec::new(),
             direct_bypass: false,
+            proxy_url: None,
             disable_pex: false,
             enable_ipv6: false,
             disable_upload: true,
@@ -1358,6 +1373,7 @@ mod tests {
             peer_id: *b"-TS0001-INBOUND00000",
             trackers: Vec::new(),
             direct_bypass: false,
+            proxy_url: None,
             disable_pex: false,
             enable_ipv6: false,
             disable_upload: false,
@@ -1510,6 +1526,7 @@ mod tests {
             peer_id: *b"-TS0001-FASTCLNT0000",
             trackers: Vec::new(),
             direct_bypass: false,
+            proxy_url: None,
             disable_pex: false,
             enable_ipv6: false,
             disable_upload: true,
@@ -1725,6 +1742,7 @@ mod tests {
             peer_id: *b"-TS0001-CAP24CLNT000",
             trackers: Vec::new(),
             direct_bypass: false,
+            proxy_url: None,
             disable_pex: false,
             enable_ipv6: false,
             disable_upload: true,

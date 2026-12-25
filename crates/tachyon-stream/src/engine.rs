@@ -18,7 +18,7 @@ use crate::metainfo::{
     TorrentFileInfo, TorrentMeta, decode_hex_hash, parse_info_dict_bytes, parse_magnet_uri,
     parse_torrent_bytes, to_hex,
 };
-use crate::net_mark::connect_tcp_host_marked;
+use crate::net_mark::{connect_tcp_host_marked, connect_tcp_via_proxy};
 use crate::peer::{
     PeerCallbacks, RateLimiter, read_inbound_handshake, run_peer_session_with_evict,
     serve_inbound_peer,
@@ -27,7 +27,7 @@ use crate::storage::{
     CachePieceState, GlobalCacheRegistry, PieceStorage, ReaderLease,
     is_safe_disk_cache_path_with_mounts,
 };
-use crate::tracker::{announce_tracker_with_ipv6, validate_public_http_url};
+use crate::tracker::{announce_tracker_with_proxy, validate_public_http_url};
 
 const DEFAULT_PUBLIC_UDP_TRACKERS: &[&str] = &[
     "udp://tracker.opentrackr.org:1337/announce",
@@ -316,19 +316,42 @@ fn unix_secs_now() -> usize {
         .unwrap_or(0)
 }
 
-fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Ok(existing) = std::fs::read(path)
         && existing == bytes
     {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("file"));
+    let tmp = path.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
     Ok(())
+}
+
+fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_bytes_atomic(path, bytes)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -343,6 +366,7 @@ pub struct StreamSettings {
     pub disk_cache_path: String,
     pub disconnect_timeout_secs: usize,
     pub direct_bypass: bool,
+    pub proxy_url: String,
     pub username: String,
     pub password: String,
     pub preload_cache_pct: usize,
@@ -375,6 +399,7 @@ impl Default for StreamSettings {
             disk_cache_path: String::new(),
             disconnect_timeout_secs: 45,
             direct_bypass: false,
+            proxy_url: String::new(),
             username: String::new(),
             password: String::new(),
             preload_cache_pct: 50,
@@ -409,6 +434,7 @@ impl StreamSettings {
         self.download_rate_limit_kib = self.download_rate_limit_kib.min(1_000_000);
         self.upload_rate_limit_kib = self.upload_rate_limit_kib.min(1_000_000);
         self.retrackers_mode = self.retrackers_mode.min(3);
+        self.proxy_url = self.proxy_url.trim().to_string();
         self
     }
 }
@@ -946,6 +972,7 @@ impl StreamEngine {
                                 peer_id: eng_c.peer_id,
                                 trackers: rt.trackers.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                                 direct_bypass: s.direct_bypass,
+                                proxy_url: None,
                                 disable_pex: s.disable_pex,
                                 enable_ipv6: s.enable_ipv6,
                                 disable_upload: s.disable_upload,
@@ -1242,8 +1269,12 @@ impl StreamEngine {
             derived_name = mag.name;
             (mag.hash_hex, mag.info_hash)
         } else if trimmed_link.starts_with("http://") || trimmed_link.starts_with("https://") {
-            let direct_bypass = self.settings.read().await.direct_bypass;
-            let bytes = fetch_http_bytes_checked(trimmed_link, direct_bypass).await?;
+            let (direct_bypass, proxy_url) = {
+                let s = self.settings.read().await;
+                (s.direct_bypass, s.proxy_url.clone())
+            };
+            let proxy_opt = Some(proxy_url.trim()).filter(|p| !p.is_empty());
+            let bytes = fetch_http_bytes_checked(trimmed_link, direct_bypass, proxy_opt).await?;
             let meta = parse_torrent_bytes(&bytes)?;
             let hex = meta.hash_hex.clone();
             let ih = meta.info_hash;
@@ -1603,6 +1634,7 @@ impl StreamEngine {
         let rt_sample_ref = Arc::clone(&rt);
         let rt_choke_ref = Arc::clone(&rt);
 
+        let proxy_init = Some(settings_init.proxy_url.trim().to_string()).filter(|p| !p.is_empty());
         let callbacks = Arc::new(PeerCallbacks {
             info_hash: rt.info_hash,
             peer_id: self.peer_id,
@@ -1612,6 +1644,7 @@ impl StreamEngine {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
             direct_bypass: settings_init.direct_bypass,
+            proxy_url: proxy_init,
             disable_pex: settings_init.disable_pex,
             enable_ipv6: settings_init.enable_ipv6,
             disable_upload: settings_init.disable_upload,
@@ -1761,9 +1794,11 @@ impl StreamEngine {
                     let pid = self.peer_id;
                     let bypass = s.direct_bypass;
                     let enable_ipv6 = s.enable_ipv6;
+                    let proxy_owned =
+                        Some(s.proxy_url.trim().to_string()).filter(|p| !p.is_empty());
                     let rt_tr = Arc::clone(&rt);
                     tokio::spawn(async move {
-                        if let Ok(found) = announce_tracker_with_ipv6(
+                        if let Ok(found) = announce_tracker_with_proxy(
                             &tr,
                             &ih,
                             &pid,
@@ -1772,6 +1807,7 @@ impl StreamEngine {
                             left,
                             bypass,
                             enable_ipv6,
+                            proxy_owned.as_deref(),
                         )
                         .await
                         {
@@ -2001,7 +2037,12 @@ impl StreamEngine {
         }
     }
 
-    async fn fetch_extra_retrackers(&self, list_url: &str, direct_bypass: bool) -> Vec<String> {
+    async fn fetch_extra_retrackers(
+        &self,
+        list_url: &str,
+        direct_bypass: bool,
+        proxy_url: Option<&str>,
+    ) -> Vec<String> {
         let trimmed = list_url.trim();
         if trimmed.is_empty() {
             return DEFAULT_PUBLIC_UDP_TRACKERS
@@ -2020,7 +2061,7 @@ impl StreamEngine {
             }
         }
         if validate_public_http_url(trimmed).await.is_ok()
-            && let Ok(bytes) = fetch_http_bytes_checked(trimmed, direct_bypass).await
+            && let Ok(bytes) = fetch_http_bytes_checked(trimmed, direct_bypass, proxy_url).await
         {
             let parsed: Vec<String> = String::from_utf8_lossy(&bytes)
                 .lines()
@@ -2066,8 +2107,9 @@ impl StreamEngine {
             }
             2 => {}
             3 => {
+                let proxy_opt = Some(s.proxy_url.trim()).filter(|p| !p.is_empty());
                 for t in self
-                    .fetch_extra_retrackers(&s.trackers_list_url, s.direct_bypass)
+                    .fetch_extra_retrackers(&s.trackers_list_url, s.direct_bypass, proxy_opt)
                     .await
                 {
                     add_unique(&mut out, t);
@@ -2078,8 +2120,9 @@ impl StreamEngine {
                     add_unique(&mut out, t.clone());
                 }
                 if s.enable_dht || !s.trackers_list_url.trim().is_empty() {
+                    let proxy_opt = Some(s.proxy_url.trim()).filter(|p| !p.is_empty());
                     for t in self
-                        .fetch_extra_retrackers(&s.trackers_list_url, s.direct_bypass)
+                        .fetch_extra_retrackers(&s.trackers_list_url, s.direct_bypass, proxy_opt)
                         .await
                     {
                         add_unique(&mut out, t);
@@ -2378,12 +2421,17 @@ impl StreamEngine {
     }
 }
 
-async fn fetch_http_bytes_checked(url: &str, direct_bypass: bool) -> Result<Vec<u8>> {
+async fn fetch_http_bytes_checked(
+    url: &str,
+    direct_bypass: bool,
+    proxy_url: Option<&str>,
+) -> Result<Vec<u8>> {
     let mut current_url = url.to_string();
     for _redirect in 0..4u8 {
         validate_public_http_url(&current_url).await?;
         if current_url.starts_with("https://") {
-            return crate::tracker::fetch_url_via_curl(&current_url, 10).await;
+            return crate::tracker::fetch_url_via_curl_with_proxy(&current_url, 10, proxy_url)
+                .await;
         }
         let rest = current_url
             .strip_prefix("http://")
@@ -2392,13 +2440,22 @@ async fn fetch_http_bytes_checked(url: &str, direct_bypass: bool) -> Result<Vec<
             Some((hp, p)) => (hp, format!("/{p}")),
             None => (rest, "/".to_string()),
         };
-        let target = if host_port.contains(':') {
+        let target = if host_port.starts_with('[') {
+            if host_port.contains("]:") {
+                host_port.to_string()
+            } else {
+                format!("{host_port}:80")
+            }
+        } else if host_port.contains(':') {
             host_port.to_string()
         } else {
             format!("{host_port}:80")
         };
-        let mut stream =
-            connect_tcp_host_marked(&target, direct_bypass, Duration::from_secs(5)).await?;
+        let mut stream = if let Some(proxy) = proxy_url.map(str::trim).filter(|p| !p.is_empty()) {
+            connect_tcp_via_proxy(&target, proxy, direct_bypass, Duration::from_secs(5)).await?
+        } else {
+            connect_tcp_host_marked(&target, direct_bypass, Duration::from_secs(5)).await?
+        };
         let req = format!(
             "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: tachyon-stream/0.1\r\nConnection: close\r\n\r\n"
         );
@@ -3241,5 +3298,33 @@ mod tests {
         // Zero pct or zero file_len yields 0.
         assert_eq!(compute_preload_budget_bytes(cache, 0, 100 * 1024 * 1024), 0);
         assert_eq!(compute_preload_budget_bytes(cache, 50, 0), 0);
+    }
+
+    #[test]
+    fn write_bytes_atomic_skips_unchanged_and_replaces_cleanly() {
+        let dir = std::env::temp_dir().join(format!("ts_atomic_write_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("settings.json");
+
+        write_bytes_atomic(&target, br#"{"v":1}"#).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), br#"{"v":1}"#);
+        let mtime1 = std::fs::metadata(&target).unwrap().modified().unwrap();
+
+        std::thread::sleep(Duration::from_millis(35));
+        write_bytes_atomic(&target, br#"{"v":1}"#).unwrap();
+        let mtime2 = std::fs::metadata(&target).unwrap().modified().unwrap();
+        assert_eq!(mtime1, mtime2, "unchanged write must skip disk write");
+
+        write_bytes_atomic(&target, br#"{"v":2}"#).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), br#"{"v":2}"#);
+
+        let entries: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["settings.json".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

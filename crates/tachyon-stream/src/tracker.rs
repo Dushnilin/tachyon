@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::lookup_host;
 
 use crate::bencode::{self, BValue};
-use crate::net_mark::{bind_udp_marked, connect_tcp_host_marked};
+use crate::net_mark::{bind_udp_marked, connect_tcp_host_marked, connect_tcp_via_proxy};
 
 fn url_encode_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 3);
@@ -221,25 +221,50 @@ pub(crate) fn extract_http_header_value<'a>(head: &'a str, name: &str) -> Option
     })
 }
 
-pub(crate) async fn fetch_url_via_curl(url: &str, timeout_secs: u64) -> Result<Vec<u8>> {
+pub(crate) async fn fetch_url_via_curl_with_proxy(
+    url: &str,
+    timeout_secs: u64,
+    proxy_url: Option<&str>,
+) -> Result<Vec<u8>> {
     let url_owned = url.to_string();
     let max_time = timeout_secs.clamp(3, 20).to_string();
+    let proxy_owned = proxy_url
+        .map(str::trim)
+        .filter(|p| {
+            !p.is_empty()
+                && !p.bytes().any(|b| b.is_ascii_control())
+                && (p.starts_with("http://")
+                    || p.starts_with("https://")
+                    || p.starts_with("socks5://")
+                    || p.starts_with("socks5h://"))
+        })
+        .map(str::to_string);
     tokio::task::spawn_blocking(move || {
-        let out = std::process::Command::new("curl")
-            .args([
-                "-fsSL",
-                "--max-redirs",
-                "5",
-                "--max-time",
-                &max_time,
-                "--max-filesize",
-                "4194304",
-                "-A",
-                "tachyon-stream/0.1",
-                &url_owned,
-            ])
-            .output()
-            .map_err(|e| anyhow::anyhow!("curl execution failed: {e}"))?;
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args([
+            "-fsSL",
+            "--max-redirs",
+            "5",
+            "--max-time",
+            &max_time,
+            "--max-filesize",
+            "4194304",
+            "-A",
+            "tachyon-stream/0.1",
+        ]);
+        if let Some(ref proxy) = proxy_owned {
+            cmd.args(["-x", proxy]);
+        }
+        cmd.arg(&url_owned);
+        let out = cmd.output().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                anyhow::anyhow!(
+                    "curl binary is missing (required for HTTPS tracker/URL fetch): {e}"
+                )
+            } else {
+                anyhow::anyhow!("curl execution failed: {e}")
+            }
+        })?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
             bail!("curl fetch failed ({}): {}", out.status, stderr.trim());
@@ -266,6 +291,7 @@ fn build_http_tracker_query_url(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn announce_http(
     url: &str,
     info_hash: &[u8; 20],
@@ -274,13 +300,14 @@ async fn announce_http(
     downloaded: usize,
     left: u64,
     direct_bypass: bool,
+    proxy_url: Option<&str>,
 ) -> Result<Vec<SocketAddr>> {
     let mut current_url =
         build_http_tracker_query_url(url, info_hash, peer_id, listen_port, downloaded, left);
 
     for _redirect in 0..4u8 {
         if current_url.starts_with("https://") {
-            let body = fetch_url_via_curl(&current_url, 8).await?;
+            let body = fetch_url_via_curl_with_proxy(&current_url, 8, proxy_url).await?;
             return parse_tracker_bencode_peers(&body);
         }
         let rest = current_url
@@ -290,7 +317,13 @@ async fn announce_http(
             Some((hp, p)) => (hp, format!("/{p}")),
             None => (rest, "/announce".to_string()),
         };
-        let connect_target = if host_port.contains(':') {
+        let connect_target = if host_port.starts_with('[') {
+            if host_port.contains("]:") {
+                host_port.to_string()
+            } else {
+                format!("{host_port}:80")
+            }
+        } else if host_port.contains(':') {
             host_port.to_string()
         } else {
             format!("{host_port}:80")
@@ -300,8 +333,17 @@ async fn announce_http(
             "GET {req_path} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: tachyon-stream/0.1\r\nConnection: close\r\n\r\n"
         );
 
-        let mut stream =
-            connect_tcp_host_marked(&connect_target, direct_bypass, Duration::from_secs(4)).await?;
+        let mut stream = if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+            connect_tcp_via_proxy(
+                &connect_target,
+                proxy,
+                direct_bypass,
+                Duration::from_secs(4),
+            )
+            .await?
+        } else {
+            connect_tcp_host_marked(&connect_target, direct_bypass, Duration::from_secs(4)).await?
+        };
         tokio::time::timeout(Duration::from_secs(3), stream.write_all(req.as_bytes())).await??;
 
         let mut raw = Vec::new();
@@ -355,10 +397,11 @@ async fn announce_https(
     listen_port: u16,
     downloaded: usize,
     left: u64,
+    proxy_url: Option<&str>,
 ) -> Result<Vec<SocketAddr>> {
     let query_url =
         build_http_tracker_query_url(url, info_hash, peer_id, listen_port, downloaded, left);
-    let body = fetch_url_via_curl(&query_url, 8).await?;
+    let body = fetch_url_via_curl_with_proxy(&query_url, 8, proxy_url).await?;
     parse_tracker_bencode_peers(&body)
 }
 
@@ -478,7 +521,7 @@ async fn announce_udp(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn announce_tracker_with_ipv6(
+pub async fn announce_tracker_with_proxy(
     url: &str,
     info_hash: &[u8; 20],
     peer_id: &[u8; 20],
@@ -487,6 +530,7 @@ pub async fn announce_tracker_with_ipv6(
     left: u64,
     direct_bypass: bool,
     enable_ipv6: bool,
+    proxy_url: Option<&str>,
 ) -> Result<Vec<SocketAddr>> {
     let trimmed = url.trim();
     let mut peers = if trimmed.starts_with("udp://") {
@@ -510,10 +554,20 @@ pub async fn announce_tracker_with_ipv6(
             downloaded,
             left,
             direct_bypass,
+            proxy_url,
         )
         .await?
     } else if trimmed.starts_with("https://") {
-        announce_https(trimmed, info_hash, peer_id, listen_port, downloaded, left).await?
+        announce_https(
+            trimmed,
+            info_hash,
+            peer_id,
+            listen_port,
+            downloaded,
+            left,
+            proxy_url,
+        )
+        .await?
     } else {
         bail!("unsupported tracker scheme: {trimmed}")
     };
@@ -521,6 +575,31 @@ pub async fn announce_tracker_with_ipv6(
         peers.retain(|p| p.is_ipv4());
     }
     Ok(peers)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn announce_tracker_with_ipv6(
+    url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    listen_port: u16,
+    downloaded: usize,
+    left: u64,
+    direct_bypass: bool,
+    enable_ipv6: bool,
+) -> Result<Vec<SocketAddr>> {
+    announce_tracker_with_proxy(
+        url,
+        info_hash,
+        peer_id,
+        listen_port,
+        downloaded,
+        left,
+        direct_bypass,
+        enable_ipv6,
+        None,
+    )
+    .await
 }
 
 pub async fn announce_tracker(

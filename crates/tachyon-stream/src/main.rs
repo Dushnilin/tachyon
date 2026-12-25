@@ -18,6 +18,7 @@ struct CliArgs {
     data_dir: Option<PathBuf>,
     cache_mb: Option<usize>,
     max_peers: Option<usize>,
+    proxy_url: Option<String>,
     read_only: bool,
     dlna: bool,
 }
@@ -30,6 +31,7 @@ impl Default for CliArgs {
             data_dir: None,
             cache_mb: None,
             max_peers: None,
+            proxy_url: None,
             read_only: false,
             dlna: false,
         }
@@ -76,6 +78,13 @@ fn parse_cli_args(args: &[String]) -> Result<CliArgs> {
                 cfg.max_peers = Some(v.parse::<usize>()?);
                 i += 2;
             }
+            "--proxy-url" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --proxy-url"))?;
+                cfg.proxy_url = Some(v.clone());
+                i += 2;
+            }
             "--read-only" | "-r" => {
                 cfg.read_only = true;
                 i += 1;
@@ -112,7 +121,7 @@ fn main() -> Result<()> {
         .any(|a| matches!(a.as_str(), "--help" | "-h" | "help"))
     {
         println!(
-            "tachyon-stream {}\nUsage: tachyon-stream [--bind 0.0.0.0] [--port 8090] [--data-dir DIR] [--cache-mb 32] [--max-peers 24] [--read-only] [--dlna]",
+            "tachyon-stream {}\nUsage: tachyon-stream [--bind 0.0.0.0] [--port 8090] [--data-dir DIR] [--cache-mb 32] [--max-peers 24] [--proxy-url URL] [--read-only] [--dlna]",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -147,6 +156,9 @@ fn main() -> Result<()> {
         }
         if let Some(mp) = cli.max_peers {
             initial.connections_limit = mp;
+        }
+        if let Some(proxy) = cli.proxy_url {
+            initial.proxy_url = proxy;
         }
         if cli.dlna {
             initial.enable_dlna = true;
@@ -200,6 +212,8 @@ mod tests {
             "48",
             "--max-peers",
             "16",
+            "--proxy-url",
+            "socks5h://127.0.0.1:2080",
             "--read-only",
             "--dlna",
         ]
@@ -211,6 +225,10 @@ mod tests {
         assert_eq!(parsed.port, 9099);
         assert_eq!(parsed.cache_mb, Some(48));
         assert_eq!(parsed.max_peers, Some(16));
+        assert_eq!(
+            parsed.proxy_url.as_deref(),
+            Some("socks5h://127.0.0.1:2080")
+        );
         assert!(parsed.read_only);
         assert!(parsed.dlna);
     }
