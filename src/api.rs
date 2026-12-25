@@ -2373,11 +2373,19 @@ async fn dispatch_api(
                 if src.source_type == "amnezia_premium" {
                     let prev_opt = prev_sources.get(&src.id);
                     preserve_redacted_amnezia_fields(src, prev_opt);
+                    src.amnezia_premium_countries =
+                        crate::amnezia_premium::normalize_selected_countries(
+                            &src.amnezia_premium_countries,
+                        )
+                        .into_iter()
+                        .take(crate::amnezia_premium::MAX_AMNEZIA_SYNC_COUNTRIES)
+                        .collect();
                     crate::amnezia_premium::ensure_amnezia_credentials(src);
                     let key_changed = prev_opt.is_some_and(|p| {
                         p.amnezia_premium_key.trim() != src.amnezia_premium_key.trim()
                             || p.amnezia_premium_protocol.trim()
                                 != src.amnezia_premium_protocol.trim()
+                            || p.amnezia_premium_countries != src.amnezia_premium_countries
                             || p.amnezia_premium_endpoint.trim()
                                 != src.amnezia_premium_endpoint.trim()
                     });
@@ -2811,11 +2819,19 @@ async fn dispatch_api(
             {
                 if src.source_type == "amnezia_premium" {
                     preserve_redacted_amnezia_fields(&mut src, Some(existing));
+                    src.amnezia_premium_countries =
+                        crate::amnezia_premium::normalize_selected_countries(
+                            &src.amnezia_premium_countries,
+                        )
+                        .into_iter()
+                        .take(crate::amnezia_premium::MAX_AMNEZIA_SYNC_COUNTRIES)
+                        .collect();
                     crate::amnezia_premium::ensure_amnezia_credentials(&mut src);
                     let cfg_changed = existing.amnezia_premium_key.trim()
                         != src.amnezia_premium_key.trim()
                         || existing.amnezia_premium_protocol.trim()
                             != src.amnezia_premium_protocol.trim()
+                        || existing.amnezia_premium_countries != src.amnezia_premium_countries
                         || existing.amnezia_premium_endpoint.trim()
                             != src.amnezia_premium_endpoint.trim();
                     if src.amnezia_premium_meta.is_none() && !cfg_changed {
@@ -2843,6 +2859,13 @@ async fn dispatch_api(
                 *existing = src;
             } else {
                 if src.source_type == "amnezia_premium" {
+                    src.amnezia_premium_countries =
+                        crate::amnezia_premium::normalize_selected_countries(
+                            &src.amnezia_premium_countries,
+                        )
+                        .into_iter()
+                        .take(crate::amnezia_premium::MAX_AMNEZIA_SYNC_COUNTRIES)
+                        .collect();
                     crate::amnezia_premium::ensure_amnezia_credentials(&mut src);
                     amnezia_needs_sync =
                         !src.amnezia_premium_key.trim().is_empty() && src.cached_nodes.is_empty();
@@ -3017,12 +3040,38 @@ async fn dispatch_api(
                 .or_else(|| val.get("subscription_insecure"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let source_id = val
+                .get("source_id")
+                .or_else(|| val.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let req_device_uuid = val
+                .get("device_uuid")
+                .or_else(|| val.get("amnezia_device_uuid"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let existing_device_uuid = if req_device_uuid.is_some() {
+                req_device_uuid
+            } else if let Some(sid) = source_id {
+                let d = state.data.read().await;
+                d.outbound_sources
+                    .iter()
+                    .find(|s| s.id == sid)
+                    .map(|s| s.amnezia_device_uuid.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            };
             let res = if fetch_account {
-                crate::amnezia_premium::fetch_live_account_preview(
+                crate::amnezia_premium::fetch_live_account_preview_with_device(
                     core,
                     raw_key,
                     endpoint_ov,
                     pubkey_ov,
+                    existing_device_uuid.as_deref(),
                     None,
                     None,
                     insecure,
@@ -3130,6 +3179,26 @@ async fn dispatch_api(
                     .and_then(Value::as_str)
                 {
                     slot.amnezia_premium_protocol = p.trim().to_string();
+                    changed = true;
+                }
+                if let Some(raw_countries) = val
+                    .get("countries")
+                    .or_else(|| val.get("amnezia_premium_countries"))
+                {
+                    let parsed_raw: Vec<String> = match raw_countries {
+                        Value::Array(arr) => arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect(),
+                        Value::String(s) => vec![s.clone()],
+                        _ => Vec::new(),
+                    };
+                    slot.amnezia_premium_countries =
+                        crate::amnezia_premium::normalize_selected_countries(&parsed_raw)
+                            .into_iter()
+                            .take(crate::amnezia_premium::MAX_AMNEZIA_SYNC_COUNTRIES)
+                            .collect();
                     changed = true;
                 }
                 if let Some(ep) = val

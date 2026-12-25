@@ -673,6 +673,7 @@ export namespace Tachyon {
     amnezia_premium_endpoint?: string;
     amnezia_premium_public_key?: string;
     amnezia_premium_protocol?: 'auto' | 'awg' | 'vless' | 'all' | string;
+    amnezia_premium_countries?: string[] | string;
     amnezia_device_uuid?: string;
     amnezia_wg_privkey?: string;
     amnezia_xray_uuid?: string;
@@ -2308,8 +2309,10 @@ export namespace Tachyon {
     max_device_count?: number;
     locations?: AmneziaPremiumLocation[];
     available_countries?: AmneziaPremiumLocation[];
+    active_countries?: string[];
     last_error?: string;
     last_sync_unix?: number;
+    rate_limited_until_unix?: number;
   }
 
   export interface AmneziaPremiumKeyInfo {

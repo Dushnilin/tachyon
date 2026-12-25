@@ -3609,6 +3609,8 @@ pub struct AmneziaPremiumMeta {
     pub max_device_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locations: Vec<AmneziaPremiumLocation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_countries: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_error: String,
     #[serde(default, skip_serializing_if = "is_zero_i64")]
@@ -4453,6 +4455,8 @@ pub struct OutboundSource {
     pub amnezia_premium_public_key: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub amnezia_premium_protocol: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amnezia_premium_countries: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub amnezia_device_uuid: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -4489,6 +4493,7 @@ pub(crate) fn subscription_fetch_settings_changed(
         || prev.app_version.trim() != cur.app_version.trim()
         || prev.accept_language.trim() != cur.accept_language.trim()
         || prev.amnezia_premium_protocol.trim() != cur.amnezia_premium_protocol.trim()
+        || prev.amnezia_premium_countries != cur.amnezia_premium_countries
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -9171,6 +9176,27 @@ impl RouterStoreData {
                             .opt("amnezia_premium_protocol")
                             .unwrap_or("")
                             .to_string(),
+                        amnezia_premium_countries: {
+                            let mut out = Vec::new();
+                            let raw_items = b.list("amnezia_premium_countries");
+                            let raw_iter: Vec<&str> = if raw_items.is_empty() {
+                                b.opt("amnezia_premium_countries")
+                                    .map(|s| s.split([',', ' ', '\n', '\r', ';']).collect())
+                                    .unwrap_or_default()
+                            } else {
+                                raw_items
+                                    .iter()
+                                    .flat_map(|s| s.split([',', ' ', '\n', '\r', ';']))
+                                    .collect()
+                            };
+                            for part in raw_iter {
+                                let cc = part.trim().to_ascii_uppercase();
+                                if !cc.is_empty() && !out.iter().any(|x| x == &cc) {
+                                    out.push(cc);
+                                }
+                            }
+                            out
+                        },
                         amnezia_device_uuid: b.opt("amnezia_device_uuid").unwrap_or("").to_string(),
                         amnezia_wg_privkey: b.opt("amnezia_wg_privkey").unwrap_or("").to_string(),
                         amnezia_xray_uuid: b.opt("amnezia_xray_uuid").unwrap_or("").to_string(),
@@ -9823,6 +9849,7 @@ impl RouterStoreData {
                         if src.amnezia_premium_key.trim() == prev.amnezia_premium_key.trim()
                             && src.amnezia_premium_protocol.trim()
                                 == prev.amnezia_premium_protocol.trim()
+                            && src.amnezia_premium_countries == prev.amnezia_premium_countries
                             && src.amnezia_premium_endpoint.trim()
                                 == prev.amnezia_premium_endpoint.trim()
                         {
@@ -23668,6 +23695,7 @@ config outbound_source 'awg_v6'
                     country_name: "Germany".to_string(),
                     protocols: vec!["awg".to_string(), "xray".to_string()],
                 }],
+                active_countries: Vec::new(),
                 last_error: String::new(),
                 last_sync_unix: 1_750_000_000,
                 rate_limited_until_unix: 0,

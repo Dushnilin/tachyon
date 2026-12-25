@@ -1271,11 +1271,7 @@ export function shouldAutoCreateWizardBalancer(
   outboundMethod: string,
   expectedNodeCount: number,
 ): boolean {
-  return (
-    outboundMethod === 'subscription' ||
-    outboundMethod === 'amnezia_premium' ||
-    expectedNodeCount >= 2
-  );
+  return outboundMethod === 'subscription' || expectedNodeCount >= 2;
 }
 
 export function detectQuickConnectionInput(
@@ -1507,6 +1503,7 @@ export function openConnectionWizardModal(
   let amneziaText = '';
   let amneziaPremiumKey = '';
   let amneziaPremiumProtocol: 'auto' | 'awg' | 'vless' | 'all' = 'auto';
+  let amneziaPremiumCountries = '';
   let amneziaPremiumEndpoint = '';
   let amneziaPremiumPublicKey = '';
   let amneziaPremiumInspectLoading = false;
@@ -2695,12 +2692,31 @@ export function openConnectionWizardModal(
                   selected: amneziaPremiumProtocol === 'all' ? true : undefined,
                 },
                 tr(
-                  'Все доступные (AWG + VLESS)',
-                  'All available (AWG + VLESS)',
+                  'Все доступные (только для 1 страны)',
+                  'All available (1 country only)',
                 ),
               ),
             ],
           ),
+        ]),
+        E('div', { class: 'tachyon-wizard__field' }, [
+          E(
+            'label',
+            { class: 'tachyon-wizard__label' },
+            tr(
+              'Страны Amnezia Premium (до 3 кодов, пусто = 1 первая)',
+              'Amnezia Premium Countries (up to 3 codes, empty = first 1)',
+            ),
+          ),
+          E('input', {
+            type: 'text',
+            class: 'cbi-input-text tachyon-wizard__input',
+            placeholder: 'DE',
+            value: amneziaPremiumCountries,
+            input: (ev: Event) => {
+              amneziaPremiumCountries = (ev.target as HTMLInputElement).value;
+            },
+          }),
         ]),
         E(
           'details',
@@ -7347,6 +7363,7 @@ export function openConnectionWizardModal(
     if (actualSourceType !== 'amnezia_premium') {
       unsetUciOpt('amnezia_premium_key');
       unsetUciOpt('amnezia_premium_protocol');
+      unsetUciOpt('amnezia_premium_countries');
       unsetUciOpt('amnezia_premium_endpoint');
       unsetUciOpt('amnezia_premium_public_key');
     }
@@ -7412,6 +7429,24 @@ export function openConnectionWizardModal(
         'amnezia_premium_protocol',
         amneziaPremiumProtocol || 'auto',
       );
+      const selectedCountries = Array.from(
+        new Set(
+          String(amneziaPremiumCountries || '')
+            .split(/[\s,;]+/)
+            .map((x) => x.trim().toUpperCase())
+            .filter(Boolean),
+        ),
+      ).slice(0, 3);
+      if (selectedCountries.length > 0) {
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srcId,
+          'amnezia_premium_countries',
+          selectedCountries,
+        );
+      } else {
+        unsetUciOpt('amnezia_premium_countries');
+      }
       if (amneziaPremiumEndpoint.trim()) {
         uciObj.set(
           TACHYON_UCI_PACKAGE,

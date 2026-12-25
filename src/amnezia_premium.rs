@@ -15,7 +15,7 @@ use num_bigint::BigUint;
 use rand::RngCore;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha512};
+use sha2::{Digest, Sha256, Sha512};
 use tokio::sync::Mutex;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -31,9 +31,14 @@ use crate::store::{
 };
 
 const AMNEZIA_APP_VERSION: &str = "5.1.1.10";
-const AMNEZIA_CLI_NAME: &str = "amnezia";
-const AMNEZIA_CLI_VERSION: &str = "5.1.1.10";
+const AMNEZIA_CLI_NAME: &str = "AmneziaVPN";
+const AMNEZIA_DISTRIBUTION: &str = "github";
+const AMNEZIA_APP_LANGUAGE: &str = "en";
 const AMNEZIA_OS_VERSION: &str = "linux";
+pub const MAX_AMNEZIA_SYNC_COUNTRIES: usize = 3;
+const AMNEZIA_MULTI_COUNTRY_PACING_MS: u64 = 1500;
+const AMNEZIA_RATE_LIMIT_COOLDOWN_SECS: u64 = 300;
+const AMNEZIA_LOOPBACK_COOLDOWN_SECS: u64 = 5;
 const MAX_VPN_UNWRAP_DEPTH: usize = 4;
 
 const DEFAULT_AMNEZIA_GATEWAY_ENDPOINT: &str = "http://gw.amnezia.org:80";
@@ -1502,7 +1507,8 @@ fn build_gateway_base_payload(
     map.insert("os_version".into(), json!(AMNEZIA_OS_VERSION));
     map.insert("app_version".into(), json!(AMNEZIA_APP_VERSION));
     map.insert("cli_name".into(), json!(AMNEZIA_CLI_NAME));
-    map.insert("cli_version".into(), json!(AMNEZIA_CLI_VERSION));
+    map.insert("distribution".into(), json!(AMNEZIA_DISTRIBUTION));
+    map.insert("app_language".into(), json!(AMNEZIA_APP_LANGUAGE));
     map.insert("installation_uuid".into(), json!(device_uuid));
     map.insert(
         "user_country_code".into(),
@@ -1511,6 +1517,219 @@ fn build_gateway_base_payload(
     map.insert("service_type".into(), json!(key_info.service_type));
     map.insert("auth_data".into(), json!({ "api_key": key_info.api_key }));
     map
+}
+
+fn deterministic_preview_device_uuid(api_key: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"tachyon-amnezia-preview:");
+    hasher.update(api_key.trim().as_bytes());
+    let digest = hasher.finalize();
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&digest[..16]);
+    // Set RFC 4122 version (5) and variant bits for a stable UUID representation.
+    b[6] = (b[6] & 0x0f) | 0x50;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
+}
+
+pub fn normalize_selected_countries(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        for part in item.split([',', ' ', '\n', '\r', ';']) {
+            let cc = part.trim().to_ascii_uppercase();
+            if !cc.is_empty() && !out.iter().any(|x| x == &cc) {
+                out.push(cc);
+            }
+        }
+    }
+    out
+}
+
+fn select_target_locations<'a>(
+    selected_countries: &[String],
+    available: &'a [AmneziaPremiumLocation],
+    warnings: &mut Vec<String>,
+) -> Vec<&'a AmneziaPremiumLocation> {
+    if available.is_empty() {
+        return Vec::new();
+    }
+    let normalized = normalize_selected_countries(selected_countries);
+    if normalized.is_empty() {
+        return vec![&available[0]];
+    }
+    let mut picked: Vec<&'a AmneziaPremiumLocation> = Vec::new();
+    for want in &normalized {
+        if let Some(loc) = available.iter().find(|l| {
+            l.country_code.trim().eq_ignore_ascii_case(want)
+                || l.country_name.trim().eq_ignore_ascii_case(want)
+        }) && !picked.iter().any(|p| {
+            p.server_country_code_or_name()
+                .eq_ignore_ascii_case(loc.server_country_code_or_name())
+        }) {
+            picked.push(loc);
+        }
+    }
+    if picked.is_empty() {
+        warnings.push(format!(
+            "Selected country ({}) was not returned by gateway; falling back to {}",
+            normalized.join(", "),
+            available[0].server_country_code_or_name()
+        ));
+        return vec![&available[0]];
+    }
+    if picked.len() > MAX_AMNEZIA_SYNC_COUNTRIES {
+        warnings.push(format!(
+            "Limiting Amnezia Premium sync to first {} selected countries to avoid gateway rate limits",
+            MAX_AMNEZIA_SYNC_COUNTRIES
+        ));
+        picked.truncate(MAX_AMNEZIA_SYNC_COUNTRIES);
+    } else if normalized.len() > MAX_AMNEZIA_SYNC_COUNTRIES {
+        warnings.push(format!(
+            "Limiting Amnezia Premium sync to first {} selected countries to avoid gateway rate limits",
+            MAX_AMNEZIA_SYNC_COUNTRIES
+        ));
+    }
+    picked
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GatewayLogicalError {
+    RateLimited {
+        status: u16,
+        wait_secs: u64,
+        message: String,
+    },
+    CaptchaRequired {
+        status: u16,
+        wait_secs: u64,
+        message: String,
+    },
+    ConfigLimit {
+        status: u16,
+        message: String,
+    },
+    Terminal {
+        status: u16,
+        message: String,
+    },
+}
+
+impl GatewayLogicalError {
+    fn message(&self) -> &str {
+        match self {
+            Self::RateLimited { message, .. }
+            | Self::CaptchaRequired { message, .. }
+            | Self::ConfigLimit { message, .. }
+            | Self::Terminal { message, .. } => message,
+        }
+    }
+
+    fn cooldown_secs(&self) -> Option<u64> {
+        match self {
+            Self::RateLimited { wait_secs, .. } | Self::CaptchaRequired { wait_secs, .. } => {
+                Some(*wait_secs)
+            }
+            Self::ConfigLimit { .. } | Self::Terminal { .. } => None,
+        }
+    }
+}
+
+fn parse_inner_http_status(body: &Value) -> Option<u16> {
+    let raw = body.get("http_status")?;
+    match raw {
+        Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
+        Value::String(s) => s.trim().parse::<u16>().ok(),
+        _ => None,
+    }
+}
+
+fn has_non_empty_field(body: &Value, key: &str) -> bool {
+    match body.get(key) {
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Null) | None => false,
+        Some(_) => true,
+    }
+}
+
+fn inspect_gateway_logical_error(
+    outer_status: u16,
+    body: &Value,
+    retry_after_secs: Option<u64>,
+    loopback_gw: bool,
+) -> Option<GatewayLogicalError> {
+    let inner_status = parse_inner_http_status(body);
+    let eff_status = inner_status.filter(|&s| s >= 400).unwrap_or(outer_status);
+    let raw_msg = extract_gateway_error_message(eff_status, body);
+    let lc = raw_msg.to_ascii_lowercase();
+    let has_captcha_fields =
+        has_non_empty_field(body, "captcha_id") || has_non_empty_field(body, "captcha_image");
+    let mentions_captcha = lc.contains("captcha");
+    let mentions_rate_limit = lc.contains("rate_limit_exceeded")
+        || lc.contains("rate limit")
+        || lc.contains("too many requests");
+    let default_wait = if loopback_gw {
+        AMNEZIA_LOOPBACK_COOLDOWN_SECS
+    } else {
+        AMNEZIA_RATE_LIMIT_COOLDOWN_SECS
+    };
+
+    if eff_status == 402 || has_captcha_fields || mentions_captcha {
+        return Some(GatewayLogicalError::CaptchaRequired {
+            status: if eff_status >= 400 { eff_status } else { 402 },
+            wait_secs: retry_after_secs.unwrap_or(default_wait).max(default_wait),
+            message: format!(
+                "Amnezia gateway requires captcha verification (HTTP {}); sync stopped to protect subscription",
+                if eff_status >= 400 { eff_status } else { 402 }
+            ),
+        });
+    }
+    if eff_status == 429 || mentions_rate_limit {
+        let wait_secs = retry_after_secs.unwrap_or(default_wait);
+        return Some(GatewayLogicalError::RateLimited {
+            status: if eff_status >= 400 { eff_status } else { 429 },
+            wait_secs,
+            message: raw_msg,
+        });
+    }
+    if eff_status == 409 {
+        return Some(GatewayLogicalError::ConfigLimit {
+            status: 409,
+            message: format!("Amnezia gateway config/device limit reached (HTTP 409): {raw_msg}"),
+        });
+    }
+    if matches!(eff_status, 401..=403 | 422 | 428)
+        || is_terminal_gateway_error(eff_status, &raw_msg)
+    {
+        return Some(GatewayLogicalError::Terminal {
+            status: eff_status,
+            message: raw_msg,
+        });
+    }
+    if eff_status >= 400 {
+        return Some(GatewayLogicalError::Terminal {
+            status: eff_status,
+            message: raw_msg,
+        });
+    }
+    None
 }
 
 fn extract_gateway_error_message(status: u16, val: &Value) -> String {
@@ -1770,6 +1989,7 @@ async fn fetch_account_info(
     insecure: bool,
 ) -> anyhow::Result<Option<Value>> {
     let base_payload = Value::Object(build_gateway_base_payload(key_info, device_uuid));
+    let loopback_gw = is_loopback_endpoint(&key_info.api_endpoint);
     let mut last_err: Option<anyhow::Error> = None;
     for action in ["v1/account_info", "v1/get_info"] {
         match gateway_post_action_with_failover(
@@ -1785,25 +2005,34 @@ async fn fetch_account_info(
         .await
         {
             Ok(GatewayPostResp {
-                status, body: val, ..
-            }) if (200..300).contains(&status) => {
-                return Ok(Some(val));
-            }
-            Ok(GatewayPostResp {
                 status,
                 body: val,
                 retry_after_secs,
             }) => {
-                let msg = extract_gateway_error_message(status, &val);
-                if status == 429 {
-                    let wait = retry_after_secs.unwrap_or(60);
-                    anyhow::bail!("HTTP 429: {msg} (retry_after_secs={wait})");
+                if let Some(logical_err) =
+                    inspect_gateway_logical_error(status, &val, retry_after_secs, loopback_gw)
+                {
+                    let eff_status = match &logical_err {
+                        GatewayLogicalError::RateLimited { status, .. }
+                        | GatewayLogicalError::CaptchaRequired { status, .. }
+                        | GatewayLogicalError::ConfigLimit { status, .. }
+                        | GatewayLogicalError::Terminal { status, .. } => *status,
+                    };
+                    if matches!(eff_status, 404 | 405 | 501)
+                        && matches!(logical_err, GatewayLogicalError::Terminal { .. })
+                    {
+                        last_err = Some(anyhow::anyhow!("{}", logical_err.message()));
+                        continue;
+                    }
+                    if let Some(wait) = logical_err.cooldown_secs() {
+                        anyhow::bail!("{} (retry_after_secs={wait})", logical_err.message());
+                    }
+                    anyhow::bail!("{}", logical_err.message());
                 }
-                if matches!(status, 404 | 405 | 501) {
-                    last_err = Some(anyhow::anyhow!("{msg}"));
-                    continue;
+                if (200..300).contains(&status) {
+                    return Ok(Some(val));
                 }
-                anyhow::bail!("{msg}");
+                anyhow::bail!("{}", extract_gateway_error_message(status, &val));
             }
             Err(e) => {
                 last_err = Some(e);
@@ -1832,6 +2061,7 @@ fn merge_account_info_into_meta(
         active_device_count: None,
         max_device_count: None,
         locations: key_info.available_countries.clone(),
+        active_countries: Vec::new(),
         last_error: String::new(),
         last_sync_unix: now_unix,
         rate_limited_until_unix: 0,
@@ -1882,6 +2112,7 @@ fn merge_account_info_into_meta(
     (meta, is_expired)
 }
 
+#[cfg(test)]
 pub async fn fetch_live_account_preview(
     core: &CoreManager,
     raw_key: &str,
@@ -1891,12 +2122,40 @@ pub async fn fetch_live_account_preview(
     fallback_proxy_url: Option<&str>,
     insecure: bool,
 ) -> anyhow::Result<Value> {
+    fetch_live_account_preview_with_device(
+        core,
+        raw_key,
+        endpoint_override,
+        public_key_override,
+        None,
+        proxy_url,
+        fallback_proxy_url,
+        insecure,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_live_account_preview_with_device(
+    core: &CoreManager,
+    raw_key: &str,
+    endpoint_override: &str,
+    public_key_override: &str,
+    existing_device_uuid: Option<&str>,
+    proxy_url: Option<&str>,
+    fallback_proxy_url: Option<&str>,
+    insecure: bool,
+) -> anyhow::Result<Value> {
     let info = parse_amnezia_premium_key(raw_key, endpoint_override, public_key_override)?;
-    let probe_uuid = generate_uuid_v4();
+    let stable_uuid = existing_device_uuid
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| deterministic_preview_device_uuid(&info.api_key));
     let acct = fetch_account_info(
         core,
         &info,
-        &probe_uuid,
+        &stable_uuid,
         proxy_url,
         fallback_proxy_url,
         insecure,
@@ -2007,30 +2266,41 @@ pub async fn sync_amnezia_premium_source(
     let mut nodes: Vec<ParsedProxyNode> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut used_protocols: Vec<String> = Vec::new();
+    let mut active_countries: Vec<String> = Vec::new();
     let mut node_seq = 0usize;
 
-    let multi_proto_requested = src
-        .amnezia_premium_protocol
-        .trim()
-        .eq_ignore_ascii_case("all");
+    let target_locations = select_target_locations(
+        &src.amnezia_premium_countries,
+        &meta.locations,
+        &mut warnings,
+    );
+    let mut effective_protocol_pref = src.amnezia_premium_protocol.clone();
+    let multi_proto_requested = effective_protocol_pref.trim().eq_ignore_ascii_case("all");
+    if multi_proto_requested && target_locations.len() > 1 {
+        warnings.push(
+            "Protocol 'all' with multiple countries is restricted to one protocol per country to avoid gateway rate limits"
+                .to_string(),
+        );
+        effective_protocol_pref = "auto".to_string();
+    }
     let loopback_gw = is_loopback_endpoint(&key_info.api_endpoint);
     let pacing_delay = if loopback_gw {
         std::time::Duration::ZERO
     } else {
-        std::time::Duration::from_millis(250)
+        std::time::Duration::from_millis(AMNEZIA_MULTI_COUNTRY_PACING_MS)
     };
     let mut made_config_req = false;
 
-    'sync_locs: for loc in &meta.locations {
+    'sync_locs: for loc in target_locations {
         let protos = select_protocols_for_location(
-            &src.amnezia_premium_protocol,
+            &effective_protocol_pref,
             &key_info.default_protocol,
             &loc.protocols,
         );
         if protos.is_empty() {
             continue;
         }
-        let include_badge = multi_proto_requested || protos.len() > 1;
+        let include_badge = multi_proto_requested && protos.len() > 1;
         for proto in protos {
             if made_config_req && !pacing_delay.is_zero() {
                 tokio::time::sleep(pacing_delay).await;
@@ -2066,8 +2336,37 @@ pub async fn sync_amnezia_premium_source(
                 Ok(GatewayPostResp {
                     status,
                     body: resp_val,
-                    ..
-                }) if (200..300).contains(&status) => {
+                    retry_after_secs,
+                }) => {
+                    if let Some(logical_err) = inspect_gateway_logical_error(
+                        status,
+                        &resp_val,
+                        retry_after_secs,
+                        loopback_gw,
+                    ) {
+                        let err_msg = logical_err.message().to_string();
+                        if let Some(wait_secs) = logical_err.cooldown_secs() {
+                            let until = unix_now_secs().saturating_add(wait_secs as i64);
+                            meta.rate_limited_until_unix = until;
+                            meta.last_error = err_msg.clone();
+                            warnings.push(format!(
+                                "{} ({proto}): {err_msg}; paused source for {wait_secs}s until unix {until}",
+                                loc.country_code
+                            ));
+                            src.amnezia_premium_meta = Some(Box::new(meta.clone()));
+                            src.sub_last_error = err_msg.clone();
+                            break 'sync_locs;
+                        }
+                        meta.last_error = err_msg.clone();
+                        src.amnezia_premium_meta = Some(Box::new(meta));
+                        src.sub_last_error = err_msg.clone();
+                        anyhow::bail!("{err_msg}");
+                    }
+                    if !(200..300).contains(&status) {
+                        let err_msg = extract_gateway_error_message(status, &resp_val);
+                        warnings.push(format!("{} ({proto}): {err_msg}", loc.country_code));
+                        continue;
+                    }
                     let Some(raw_cfg) = resp_val
                         .get("config")
                         .or_else(|| resp_val.get("vpn_uri"))
@@ -2093,6 +2392,12 @@ pub async fn sync_amnezia_premium_source(
                         Ok(decoded) if !decoded.is_empty() => {
                             node_seq += decoded.len();
                             nodes.extend(decoded);
+                            let cc = loc.server_country_code_or_name().to_ascii_uppercase();
+                            if !cc.is_empty()
+                                && !active_countries.iter().any(|c| c.eq_ignore_ascii_case(&cc))
+                            {
+                                active_countries.push(cc);
+                            }
                             if !used_protocols.iter().any(|p| p == &proto) {
                                 used_protocols.push(proto);
                             }
@@ -2107,31 +2412,6 @@ pub async fn sync_amnezia_premium_source(
                             warnings.push(format!("{} ({proto}): {e:#}", loc.country_code));
                         }
                     }
-                }
-                Ok(GatewayPostResp {
-                    status,
-                    body: resp_val,
-                    retry_after_secs,
-                }) => {
-                    let err_msg = extract_gateway_error_message(status, &resp_val);
-                    if status == 429 {
-                        let wait_secs =
-                            retry_after_secs.unwrap_or(if loopback_gw { 5 } else { 60 });
-                        let until = unix_now_secs().saturating_add(wait_secs as i64);
-                        meta.rate_limited_until_unix = until;
-                        warnings.push(format!(
-                            "{} ({proto}): {err_msg}; paused source for {wait_secs}s (Retry-After) until unix {until}",
-                            loc.country_code
-                        ));
-                        break 'sync_locs;
-                    }
-                    if is_terminal_gateway_error(status, &err_msg) {
-                        meta.last_error = err_msg.clone();
-                        src.amnezia_premium_meta = Some(Box::new(meta));
-                        src.sub_last_error = err_msg.clone();
-                        anyhow::bail!("{err_msg}");
-                    }
-                    warnings.push(format!("{} ({proto}): {err_msg}", loc.country_code));
                 }
                 Err(e) => {
                     warnings.push(format!("{} ({proto}): {e:#}", loc.country_code));
@@ -2162,6 +2442,7 @@ pub async fn sync_amnezia_premium_source(
 
     meta.last_error.clear();
     meta.last_sync_unix = unix_now_secs().max(now_unix);
+    meta.active_countries = active_countries;
     src.cached_nodes = nodes;
     src.last_updated_unix = meta.last_sync_unix;
     src.sub_last_error.clear();
@@ -2175,6 +2456,42 @@ pub async fn sync_amnezia_premium_source(
         meta,
         warnings,
     })
+}
+
+fn collect_revoke_countries(src: &OutboundSource) -> Vec<String> {
+    if let Some(meta) = src.amnezia_premium_meta.as_deref()
+        && !meta.active_countries.is_empty()
+    {
+        return normalize_selected_countries(&meta.active_countries);
+    }
+    let mut from_nodes = Vec::new();
+    for node in &src.cached_nodes {
+        let cc = node.country.trim().to_ascii_uppercase();
+        if !cc.is_empty() && !from_nodes.iter().any(|x| x == &cc) {
+            from_nodes.push(cc);
+        }
+    }
+    if !from_nodes.is_empty() {
+        return from_nodes;
+    }
+    let selected = normalize_selected_countries(&src.amnezia_premium_countries);
+    if !selected.is_empty() {
+        return selected
+            .into_iter()
+            .take(MAX_AMNEZIA_SYNC_COUNTRIES)
+            .collect();
+    }
+    if let Some(first_loc) = src
+        .amnezia_premium_meta
+        .as_deref()
+        .and_then(|m| m.locations.first())
+    {
+        let cc = first_loc.server_country_code_or_name().to_ascii_uppercase();
+        if !cc.is_empty() {
+            return vec![cc];
+        }
+    }
+    Vec::new()
 }
 
 pub async fn revoke_amnezia_premium_config(
@@ -2191,27 +2508,49 @@ pub async fn revoke_amnezia_premium_config(
         &src.amnezia_premium_endpoint,
         &src.amnezia_premium_public_key,
     )?;
-    let mut payload = build_gateway_base_payload(&key_info, src.amnezia_device_uuid.trim());
-    if let Ok(wg_pub) = derive_wg_public_key_b64(&src.amnezia_wg_privkey) {
-        payload.insert("public_key".into(), json!(wg_pub));
+    let countries = collect_revoke_countries(src);
+    if countries.is_empty() {
+        anyhow::bail!("Amnezia Premium source has no known server_country_code to revoke");
     }
-    let GatewayPostResp {
-        status, body: val, ..
-    } = gateway_post_action_with_failover(
-        core,
-        &key_info.api_endpoint,
-        "v1/revoke_config",
-        &Value::Object(payload),
-        &key_info.gateway_public_key,
-        proxy_url,
-        fallback_proxy_url,
-        src.subscription_insecure,
-    )
-    .await?;
-    if !(200..300).contains(&status) {
-        anyhow::bail!("{}", extract_gateway_error_message(status, &val));
+    let loopback_gw = is_loopback_endpoint(&key_info.api_endpoint);
+    let pacing_delay = if loopback_gw {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_millis(AMNEZIA_MULTI_COUNTRY_PACING_MS)
+    };
+    let mut last_val = Value::Null;
+    for (idx, cc) in countries.iter().enumerate() {
+        if idx > 0 && !pacing_delay.is_zero() {
+            tokio::time::sleep(pacing_delay).await;
+        }
+        let mut payload = build_gateway_base_payload(&key_info, src.amnezia_device_uuid.trim());
+        payload.insert("server_country_code".into(), json!(cc));
+        let GatewayPostResp {
+            status,
+            body: val,
+            retry_after_secs,
+        } = gateway_post_action_with_failover(
+            core,
+            &key_info.api_endpoint,
+            "v1/revoke_config",
+            &Value::Object(payload),
+            &key_info.gateway_public_key,
+            proxy_url,
+            fallback_proxy_url,
+            src.subscription_insecure,
+        )
+        .await?;
+        if let Some(logical_err) =
+            inspect_gateway_logical_error(status, &val, retry_after_secs, loopback_gw)
+        {
+            anyhow::bail!("{}", logical_err.message());
+        }
+        if !(200..300).contains(&status) {
+            anyhow::bail!("{}", extract_gateway_error_message(status, &val));
+        }
+        last_val = val;
     }
-    Ok(val)
+    Ok(last_val)
 }
 
 trait LocationExt {
@@ -3046,10 +3385,19 @@ mod tests {
         let reqs = captured_requests.lock().unwrap();
         assert_eq!(reqs.len(), 4, "expected account_info, get_info, single 429 config, revoke: {reqs:?}");
         assert_eq!(reqs[0].1["user_country_code"], "ru");
+        assert_eq!(reqs[0].1["cli_name"], "AmneziaVPN");
+        assert!(reqs[0].1.get("cli_version").is_none(), "cli_version must not be sent");
+        assert_eq!(reqs[0].1["distribution"], "github");
+        assert_eq!(reqs[0].1["app_language"], "en");
         let config_reqs = reqs.iter().filter(|(p, _)| p == "/v1/config").count();
         assert_eq!(config_reqs, 1, "must send only 1 v1/config request on 429 Retry-After");
         assert_eq!(reqs[3].0, "/v1/revoke_config");
         assert_eq!(reqs[3].1["installation_uuid"], src.amnezia_device_uuid);
+        assert_eq!(reqs[3].1["server_country_code"], "DE");
+        assert!(
+            reqs[3].1.get("public_key").is_none(),
+            "revoke_config must not send public_key"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
                 });
@@ -3068,5 +3416,462 @@ mod tests {
         .to_string();
         let info = parse_amnezia_premium_key(&raw_json, "", "").expect("parse key");
         assert_eq!(info.api_endpoint, "https://gw.example.org:8443");
+    }
+
+    async fn spawn_encrypted_mock_gateway(
+        handler: impl Fn(&str, &Value) -> (&'static str, Value) + Send + Sync + 'static,
+    ) -> (
+        std::net::SocketAddr,
+        String,
+        Arc<Mutex<Vec<(String, Value)>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (n, _e, d, pem) = test_rsa_keypair();
+        let mod_bytes = (n.bits() as usize).div_ceil(8);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let captured = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let captured_clone = Arc::clone(&captured);
+        let handler = Arc::new(handler);
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let accept_res =
+                    tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                        .await;
+                let Ok(Ok((mut stream, _))) = accept_res else {
+                    break;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut content_len = 0usize;
+                let mut hdr_end = None;
+                while let Ok(read_n) = stream.read(&mut tmp).await {
+                    if read_n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..read_n]);
+                    if hdr_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        hdr_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(he) = hdr_end
+                        && buf.len() >= he + content_len
+                    {
+                        break;
+                    }
+                }
+                let he = hdr_end.unwrap_or(buf.len());
+                let hdr_str = String::from_utf8_lossy(&buf[..he]).to_string();
+                let path = hdr_str
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let body_val: Value = serde_json::from_slice(&buf[he..]).unwrap_or_default();
+                let key_cipher = B64_STD
+                    .decode(body_val["key_payload"].as_str().unwrap())
+                    .unwrap();
+                let key_plain = rsa_decrypt_pkcs1_v15_test(&key_cipher, &d, &n, mod_bytes);
+                let key_obj: Value = serde_json::from_slice(&key_plain).unwrap();
+                let aes_key: [u8; 32] = B64_STD
+                    .decode(key_obj["aes_key"].as_str().unwrap())
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+                let aes_iv = B64_STD.decode(key_obj["aes_iv"].as_str().unwrap()).unwrap();
+                let iv16: [u8; 16] = aes_iv[..16].try_into().unwrap();
+                let api_cipher = B64_STD
+                    .decode(body_val["api_payload"].as_str().unwrap())
+                    .unwrap();
+                let api_plain = aes256_cbc_decrypt(&aes_key, &iv16, &api_cipher).unwrap();
+                let req_json: Value = serde_json::from_slice(&api_plain).unwrap();
+                captured_clone
+                    .lock()
+                    .unwrap()
+                    .push((path.clone(), req_json.clone()));
+
+                let (status_line, resp_val) = handler(&path, &req_json);
+                let enc_resp =
+                    aes256_cbc_encrypt(&aes_key, &iv16, &serde_json::to_vec(&resp_val).unwrap());
+                let resp_b64 = B64_STD.encode(enc_resp);
+                let http_resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_b64}",
+                    resp_b64.len()
+                );
+                let _ = stream.write_all(http_resp.as_bytes()).await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (addr, pem, captured, handle)
+    }
+
+    fn make_mock_vpn_key(addr: std::net::SocketAddr, pem: &str, api_key: &str) -> String {
+        let key_json = json!({
+            "config_version": 2,
+            "api_endpoint": format!("http://{addr}"),
+            "auth_data": { "api_key": api_key },
+            "gateway_public_key": pem,
+            "api_config": {
+                "service_type": "amnezia-premium",
+                "user_country_code": "ru"
+            },
+            "description": "Mock Premium"
+        });
+        format!(
+            "vpn://{}",
+            B64_STD.encode(serde_json::to_vec(&key_json).unwrap())
+        )
+    }
+
+    fn mock_awg_config_uri(ip: &str) -> String {
+        let cfg_json = json!({
+            "hostName": ip,
+            "containers": [{
+                "container": "amnezia-awg",
+                "awg": {
+                    "port": "51820",
+                    "server_pub_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                    "Jc": "5",
+                    "Jmin": "40",
+                    "Jmax": "70",
+                    "last_config": "[Interface]\nPrivateKey = $WIREGUARD_CLIENT_PRIVATE_KEY\nAddress = 10.8.0.2/32\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = $REMOTE_HOST:51820\nAllowedIPs = 0.0.0.0/0\n"
+                }
+            }]
+        });
+        format!(
+            "vpn://{}",
+            B64_STD.encode(serde_json::to_vec(&cfg_json).unwrap())
+        )
+    }
+
+    #[test]
+    fn test_sync_defaults_to_single_country_and_caps_at_three() {
+        std::thread::Builder::new()
+            .name("amz-cap-test".to_string())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("tokio rt");
+                rt.block_on(async {
+                    let dir = std::env::temp_dir().join(format!(
+                        "tachyon_amz_cap_{}_{}",
+                        std::process::id(),
+                        crate::crypto_gen::generate_hex(4)
+                    ));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let state = AppState::load_or_create(dir.join("store.json")).expect("load");
+                    let core = CoreManager::new(Arc::clone(&state));
+                    let (addr, pem, captured, server) =
+                        spawn_encrypted_mock_gateway(|path, req| {
+                            if path == "/v1/account_info" {
+                                (
+                                    "200 OK",
+                                    json!({
+                                        "subscription": {
+                                            "status": "active",
+                                            "end_date": "2030-01-01T00:00:00Z"
+                                        },
+                                        "available_countries": [
+                                            {"server_country_code": "DE", "server_country_name": "Germany", "available_protocols": ["awg"]},
+                                            {"server_country_code": "NL", "server_country_name": "Netherlands", "available_protocols": ["awg"]},
+                                            {"server_country_code": "US", "server_country_name": "United States", "available_protocols": ["awg"]},
+                                            {"server_country_code": "SG", "server_country_name": "Singapore", "available_protocols": ["awg"]},
+                                            {"server_country_code": "JP", "server_country_name": "Japan", "available_protocols": ["awg"]}
+                                        ]
+                                    }),
+                                )
+                            } else if path == "/v1/config" {
+                                let ip = match req["server_country_code"].as_str().unwrap_or("") {
+                                    "NL" => "198.51.100.2",
+                                    "US" => "198.51.100.3",
+                                    "SG" => "198.51.100.4",
+                                    "JP" => "198.51.100.5",
+                                    _ => "198.51.100.1",
+                                };
+                                ("200 OK", json!({ "config": mock_awg_config_uri(ip) }))
+                            } else {
+                                ("200 OK", json!({ "revoked": true }))
+                            }
+                        })
+                        .await;
+                    let vpn_key = make_mock_vpn_key(addr, &pem, "cap-secret");
+
+                    // 1) Empty country selection -> exactly 1 v1/config request (DE).
+                    let mut src1 = OutboundSource {
+                        id: "amz_one".to_string(),
+                        enabled: true,
+                        name: "One".to_string(),
+                        source_type: "amnezia_premium".to_string(),
+                        amnezia_premium_key: vpn_key.clone(),
+                        amnezia_premium_protocol: "auto".to_string(),
+                        ..Default::default()
+                    };
+                    let rep1 = sync_amnezia_premium_source(&core, &mut src1, None, None)
+                        .await
+                        .expect("single country sync");
+                    assert_eq!(rep1.meta.active_countries, vec!["DE".to_string()]);
+                    let cfg_calls_1: Vec<String> = captured
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(p, _)| p == "/v1/config")
+                        .map(|(_, v)| v["server_country_code"].as_str().unwrap().to_string())
+                        .collect();
+                    assert_eq!(cfg_calls_1, vec!["DE".to_string()]);
+
+                    // 2) 5 selected countries -> capped at 3 with warning.
+                    captured.lock().unwrap().clear();
+                    let mut src2 = OutboundSource {
+                        id: "amz_five".to_string(),
+                        enabled: true,
+                        name: "Five".to_string(),
+                        source_type: "amnezia_premium".to_string(),
+                        amnezia_premium_key: vpn_key,
+                        amnezia_premium_protocol: "all".to_string(),
+                        amnezia_premium_countries: vec![
+                            "DE".into(),
+                            "NL".into(),
+                            "US".into(),
+                            "SG".into(),
+                            "JP".into(),
+                        ],
+                        ..Default::default()
+                    };
+                    let rep2 = sync_amnezia_premium_source(&core, &mut src2, None, None)
+                        .await
+                        .expect("capped sync");
+                    assert_eq!(
+                        rep2.meta.active_countries,
+                        vec!["DE".to_string(), "NL".to_string(), "US".to_string()]
+                    );
+                    assert!(
+                        rep2.warnings.iter().any(|w| w.contains("first 3")),
+                        "expected cap warning: {:?}",
+                        rep2.warnings
+                    );
+                    let cfg_calls_2: Vec<String> = captured
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(p, _)| p == "/v1/config")
+                        .map(|(_, v)| v["server_country_code"].as_str().unwrap().to_string())
+                        .collect();
+                    assert_eq!(cfg_calls_2.len(), 3);
+
+                    server.abort();
+                    let _ = std::fs::remove_dir_all(&dir);
+                });
+            })
+            .expect("spawn amz-cap-test")
+            .join()
+            .expect("amz-cap-test panicked");
+    }
+
+    #[test]
+    fn test_sync_stops_immediately_on_http_200_embedded_402_captcha_and_409() {
+        std::thread::Builder::new()
+            .name("amz-inner-status".to_string())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("tokio rt");
+                rt.block_on(async {
+                    let dir = std::env::temp_dir().join(format!(
+                        "tachyon_amz_inner_{}_{}",
+                        std::process::id(),
+                        crate::crypto_gen::generate_hex(4)
+                    ));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let state = AppState::load_or_create(dir.join("store.json")).expect("load");
+                    let core = CoreManager::new(Arc::clone(&state));
+                    let mode = Arc::new(Mutex::new(402u16));
+                    let mode_clone = Arc::clone(&mode);
+                    let (addr, pem, captured, server) =
+                        spawn_encrypted_mock_gateway(move |path, _req| {
+                            if path == "/v1/account_info" {
+                                (
+                                    "200 OK",
+                                    json!({
+                                        "subscription": {"status": "active", "end_date": "2030-01-01T00:00:00Z"},
+                                        "available_countries": [
+                                            {"server_country_code": "DE", "available_protocols": ["awg"]},
+                                            {"server_country_code": "NL", "available_protocols": ["awg"]},
+                                            {"server_country_code": "US", "available_protocols": ["awg"]}
+                                        ]
+                                    }),
+                                )
+                            } else if *mode_clone.lock().unwrap() == 402 {
+                                (
+                                    "200 OK",
+                                    json!({
+                                        "http_status": 402,
+                                        "captcha_id": "cap-1",
+                                        "message": "rate_limit_exceeded"
+                                    }),
+                                )
+                            } else {
+                                (
+                                    "200 OK",
+                                    json!({
+                                        "http_status": 409,
+                                        "message": "config limit"
+                                    }),
+                                )
+                            }
+                        })
+                        .await;
+                    let vpn_key = make_mock_vpn_key(addr, &pem, "inner-secret");
+
+                    let mut src402 = OutboundSource {
+                        id: "amz_402".to_string(),
+                        enabled: true,
+                        name: "402".to_string(),
+                        source_type: "amnezia_premium".to_string(),
+                        amnezia_premium_key: vpn_key.clone(),
+                        amnezia_premium_protocol: "auto".to_string(),
+                        amnezia_premium_countries: vec!["DE".into(), "NL".into(), "US".into()],
+                        ..Default::default()
+                    };
+                    let err402 = sync_amnezia_premium_source(&core, &mut src402, None, None)
+                        .await
+                        .expect_err("embedded 402 captcha must abort");
+                    assert!(
+                        err402.to_string().to_ascii_lowercase().contains("captcha")
+                            || err402.to_string().contains("402"),
+                        "unexpected err402: {err402:#}"
+                    );
+                    assert!(
+                        src402
+                            .amnezia_premium_meta
+                            .as_ref()
+                            .unwrap()
+                            .rate_limited_until_unix
+                            > unix_now_secs()
+                    );
+                    let cfg_402 = captured
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(p, _)| p == "/v1/config")
+                        .count();
+                    assert_eq!(cfg_402, 1, "must stop after 1 config call on embedded 402");
+
+                    captured.lock().unwrap().clear();
+                    *mode.lock().unwrap() = 409;
+                    let mut src409 = OutboundSource {
+                        id: "amz_409".to_string(),
+                        enabled: true,
+                        name: "409".to_string(),
+                        source_type: "amnezia_premium".to_string(),
+                        amnezia_premium_key: vpn_key,
+                        amnezia_premium_protocol: "auto".to_string(),
+                        amnezia_premium_countries: vec!["DE".into(), "NL".into(), "US".into()],
+                        ..Default::default()
+                    };
+                    let err409 = sync_amnezia_premium_source(&core, &mut src409, None, None)
+                        .await
+                        .expect_err("embedded 409 must abort");
+                    assert!(err409.to_string().contains("409"), "unexpected err409: {err409:#}");
+                    let cfg_409 = captured
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(p, _)| p == "/v1/config")
+                        .count();
+                    assert_eq!(cfg_409, 1, "must stop after 1 config call on embedded 409");
+
+                    server.abort();
+                    let _ = std::fs::remove_dir_all(&dir);
+                });
+            })
+            .expect("spawn amz-inner-status")
+            .join()
+            .expect("amz-inner-status panicked");
+    }
+
+    #[test]
+    fn test_live_account_preview_uses_stable_device_uuid() {
+        std::thread::Builder::new()
+            .name("amz-preview-uuid".to_string())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("tokio rt");
+                rt.block_on(async {
+                    let dir = std::env::temp_dir().join(format!(
+                        "tachyon_amz_prev_{}_{}",
+                        std::process::id(),
+                        crate::crypto_gen::generate_hex(4)
+                    ));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let state = AppState::load_or_create(dir.join("store.json")).expect("load");
+                    let core = CoreManager::new(Arc::clone(&state));
+                    let (addr, pem, captured, server) =
+                        spawn_encrypted_mock_gateway(|_path, _req| {
+                            (
+                                "200 OK",
+                                json!({
+                                    "subscription": {"status": "active", "end_date": "2030-01-01T00:00:00Z"},
+                                    "available_countries": [
+                                        {"server_country_code": "DE", "available_protocols": ["awg"]}
+                                    ]
+                                }),
+                            )
+                        })
+                        .await;
+                    let vpn_key = make_mock_vpn_key(addr, &pem, "preview-secret");
+
+                    fetch_live_account_preview(&core, &vpn_key, "", "", None, None, false)
+                        .await
+                        .expect("preview 1");
+                    fetch_live_account_preview(&core, &vpn_key, "", "", None, None, false)
+                        .await
+                        .expect("preview 2");
+                    fetch_live_account_preview_with_device(
+                        &core,
+                        &vpn_key,
+                        "",
+                        "",
+                        Some("dev-123"),
+                        None,
+                        None,
+                        false,
+                    )
+                    .await
+                    .expect("preview explicit");
+
+                    let reqs = captured.lock().unwrap();
+                    assert_eq!(reqs.len(), 3);
+                    let u1 = reqs[0].1["installation_uuid"].as_str().unwrap();
+                    let u2 = reqs[1].1["installation_uuid"].as_str().unwrap();
+                    let u3 = reqs[2].1["installation_uuid"].as_str().unwrap();
+                    assert_eq!(u1, u2, "preview must reuse deterministic device uuid");
+                    assert_eq!(u3, "dev-123");
+
+                    server.abort();
+                    let _ = std::fs::remove_dir_all(&dir);
+                });
+            })
+            .expect("spawn amz-preview-uuid")
+            .join()
+            .expect("amz-preview-uuid panicked");
     }
 }

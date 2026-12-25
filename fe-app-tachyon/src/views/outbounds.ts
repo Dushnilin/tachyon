@@ -4520,6 +4520,7 @@ function createOutboundsContent(section) {
       [
         'amnezia_premium_key',
         'amnezia_premium_protocol',
+        'amnezia_premium_countries',
         'amnezia_premium_endpoint',
         'amnezia_premium_public_key',
         'amnezia_device_uuid',
@@ -6232,8 +6233,8 @@ function createOutboundsContent(section) {
     'amnezia_premium_protocol',
     _tr('Протокол Amnezia Premium', 'Amnezia Premium Protocol'),
     _tr(
-      'Выберите предпочитаемый протокол или «Все доступные», чтобы загрузить узлы AWG и VLESS.',
-      'Select preferred transport protocol or "All available" to import both AWG and VLESS profiles.',
+      'Оставьте «Авто» для одного запроса конфигурации. Режим «Все доступные» применяется только при одной выбранной стране, чтобы не превышать лимиты шлюза.',
+      'Keep "Auto" to issue a single config request. "All available" applies only when a single country is selected to avoid gateway rate limits.',
     ),
   );
   o.modalonly = true;
@@ -6246,9 +6247,156 @@ function createOutboundsContent(section) {
   o.value('vless', 'VLESS / Xray');
   o.value(
     'all',
-    _tr('Все доступные (AWG + VLESS)', 'All available (AWG + VLESS)'),
+    _tr(
+      'Все доступные (только для 1 страны)',
+      'All available (1 country only)',
+    ),
   );
   o.depends('source_type', 'amnezia_premium');
+
+  o = section.taboption(
+    'general',
+    form.Value,
+    'amnezia_premium_countries',
+    _tr(
+      'Страны Amnezia Premium (до 3 кодов)',
+      'Amnezia Premium Countries (up to 3)',
+    ),
+    _tr(
+      'Коды стран через запятую (например, DE или DE, NL). Пусто — загружается только 1 первая доступная страна. Автообновление по таймеру отключено для защиты подписки от лимитов шлюза.',
+      'Comma-separated country codes (for example, DE or DE, NL). Empty selects only the first available country. Scheduled auto-refresh is disabled to avoid gateway rate limits.',
+    ),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.placeholder = 'DE';
+  o.depends('source_type', 'amnezia_premium');
+  o.cfgvalue = function (sectionId: string) {
+    const raw = uci.get(UCI_PACKAGE, sectionId, 'amnezia_premium_countries');
+    if (Array.isArray(raw)) {
+      return raw
+        .map((x) =>
+          String(x || '')
+            .trim()
+            .toUpperCase(),
+        )
+        .filter(Boolean)
+        .join(', ');
+    }
+    return String(raw || '').trim();
+  };
+  o.write = function (sectionId: string, value: string) {
+    const list = Array.from(
+      new Set(
+        String(value || '')
+          .split(/[\s,;]+/)
+          .map((x) => x.trim().toUpperCase())
+          .filter(Boolean),
+      ),
+    ).slice(0, 3);
+    if (list.length === 0) {
+      uci.unset(UCI_PACKAGE, sectionId, 'amnezia_premium_countries');
+    } else {
+      uci.set(UCI_PACKAGE, sectionId, 'amnezia_premium_countries', list);
+    }
+  };
+  o.remove = function (sectionId: string) {
+    uci.unset(UCI_PACKAGE, sectionId, 'amnezia_premium_countries');
+  };
+  o.validate = function (sectionId: string, value: string) {
+    if (getOutboundOptionSourceType(this, sectionId) !== 'amnezia_premium') {
+      return true;
+    }
+    const items = Array.from(
+      new Set(
+        String(value || '')
+          .split(/[\s,;]+/)
+          .map((x) => x.trim().toUpperCase())
+          .filter(Boolean),
+      ),
+    );
+    if (items.length > 3) {
+      return _tr(
+        'Можно выбрать не более 3 стран за одну синхронизацию.',
+        'Select at most 3 countries per sync.',
+      );
+    }
+    return true;
+  };
+  if (typeof o.renderWidget === 'function') {
+    const origCountriesRenderWidget = o.renderWidget.bind(o);
+    o.renderWidget = function (
+      sectionId: string,
+      optionIndex: number,
+      cfgvalue: any,
+    ) {
+      const node = origCountriesRenderWidget(sectionId, optionIndex, cfgvalue);
+      const locs = getAmneziaPremiumLocations(
+        getEffectiveAmneziaPremiumMeta(sectionId),
+      );
+      if (!locs.length) return node;
+      const chipWrap = E(
+        'div',
+        {
+          style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;',
+        },
+        locs.slice(0, 30).map((loc) => {
+          const cc = String(loc.country_code || '')
+            .trim()
+            .toUpperCase();
+          if (!cc) return '';
+          const chip = E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button',
+              style: 'padding:2px 8px;font-size:11px;',
+              title: loc.country_name || cc,
+              click: (ev: Event) => {
+                ev.preventDefault();
+                const input = (node as HTMLElement)?.querySelector?.(
+                  'input[type="text"], input:not([type])',
+                ) as HTMLInputElement | null;
+                if (!input) return;
+                const cur = Array.from(
+                  new Set(
+                    String(input.value || '')
+                      .split(/[\s,;]+/)
+                      .map((x) => x.trim().toUpperCase())
+                      .filter(Boolean),
+                  ),
+                );
+                const idx = cur.indexOf(cc);
+                if (idx >= 0) {
+                  cur.splice(idx, 1);
+                } else if (cur.length < 3) {
+                  cur.push(cc);
+                } else {
+                  showToast(
+                    _tr(
+                      'Лимит: не более 3 стран на источник Amnezia Premium.',
+                      'Limit: at most 3 countries per Amnezia Premium source.',
+                    ),
+                    'warning',
+                  );
+                  return;
+                }
+                input.value = cur.join(', ');
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+              },
+            },
+            loc.country_name ? `${cc} (${loc.country_name})` : cc,
+          );
+          return chip;
+        }),
+      );
+      if (node && typeof node.appendChild === 'function') {
+        node.appendChild(chipWrap);
+        return node;
+      }
+      return E('div', { style: 'width:100%;' }, [node, chipWrap]);
+    };
+  }
 
   o = section.taboption(
     'general',

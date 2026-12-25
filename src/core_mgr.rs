@@ -8681,9 +8681,7 @@ impl CoreManager {
             let active_ids: HashSet<&str> = candidate
                 .outbound_sources
                 .iter()
-                .filter(|src| {
-                    matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
-                })
+                .filter(|src| src.source_type == "subscription")
                 .map(|src| src.id.as_str())
                 .collect();
             // Disabled subscriptions retain their retry timing. Deleted or converted
@@ -12701,6 +12699,7 @@ fn snapshot_subscription_source_for_refresh(
         amnezia_premium_endpoint: src.amnezia_premium_endpoint.clone(),
         amnezia_premium_public_key: src.amnezia_premium_public_key.clone(),
         amnezia_premium_protocol: src.amnezia_premium_protocol.clone(),
+        amnezia_premium_countries: src.amnezia_premium_countries.clone(),
         amnezia_device_uuid: src.amnezia_device_uuid.clone(),
         amnezia_wg_privkey: src.amnezia_wg_privkey.clone(),
         amnezia_xray_uuid: src.amnezia_xray_uuid.clone(),
@@ -12812,6 +12811,7 @@ fn subscription_request_unchanged(
         && original.amnezia_premium_endpoint == current.amnezia_premium_endpoint
         && original.amnezia_premium_public_key == current.amnezia_premium_public_key
         && original.amnezia_premium_protocol == current.amnezia_premium_protocol
+        && original.amnezia_premium_countries == current.amnezia_premium_countries
         && original.amnezia_device_uuid == current.amnezia_device_uuid
         && original.amnezia_wg_privkey == current.amnezia_wg_privkey
         && original.amnezia_xray_uuid == current.amnezia_xray_uuid
@@ -13385,11 +13385,8 @@ fn subscription_source_is_due(
     now: i64,
 ) -> bool {
     if !src.enabled
-        || !matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
-        || (src.source_type == "subscription"
-            && src.subscription_urls.is_empty()
-            && src.merged_subscription_ids.is_empty())
-        || (src.source_type == "amnezia_premium" && src.amnezia_premium_key.trim().is_empty())
+        || src.source_type != "subscription"
+        || (src.subscription_urls.is_empty() && src.merged_subscription_ids.is_empty())
         || !src.subscription_update_enabled
     {
         return false;
@@ -17498,6 +17495,21 @@ mod core_mgr_tests {
         assert!(!subscription_source_is_due(&src, 4_600, 4_601));
 
         src.subscription_update_enabled = false;
+        assert!(!subscription_source_is_due(&src, 0, 100_000));
+    }
+
+    #[test]
+    fn test_subscription_source_is_due_skips_amnezia_premium() {
+        let src = crate::store::OutboundSource {
+            id: "amz_auto".to_string(),
+            enabled: true,
+            source_type: "amnezia_premium".to_string(),
+            amnezia_premium_key: "vpn://example".to_string(),
+            subscription_update_enabled: true,
+            subscription_update_interval: "5m".to_string(),
+            last_updated_unix: 0,
+            ..Default::default()
+        };
         assert!(!subscription_source_is_due(&src, 0, 100_000));
     }
 

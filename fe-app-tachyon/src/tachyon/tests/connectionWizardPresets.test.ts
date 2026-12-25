@@ -99,6 +99,8 @@ describe('connectionWizard Quick Start Presets', () => {
     expect(shouldAutoCreateWizardBalancer('proxy_links', 3)).toBe(true);
     expect(shouldAutoCreateWizardBalancer('subscription', 1)).toBe(true);
     expect(shouldAutoCreateWizardBalancer('subscription', 0)).toBe(true);
-    expect(shouldAutoCreateWizardBalancer('amnezia_premium', 0)).toBe(true);
+    expect(shouldAutoCreateWizardBalancer('amnezia_premium', 0)).toBe(false);
+    expect(shouldAutoCreateWizardBalancer('amnezia_premium', 1)).toBe(false);
+    expect(shouldAutoCreateWizardBalancer('amnezia_premium', 2)).toBe(true);
   });
 });

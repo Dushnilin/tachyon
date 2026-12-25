@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 12:00+0300\n"
-"PO-Revision-Date: 2026-12-24 12:00+0300\n"
+"POT-Creation-Date: 2026-12-25 17:06+0300\n"
+"PO-Revision-Date: 2026-12-25 17:06+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -794,8 +794,8 @@ msgstr "Все источники"
 msgid "All URLs must respond (worst latency)"
 msgstr "Все URL должны отвечать (по худшему пингу)"
 
-msgid "All available (AWG + VLESS)"
-msgstr "Все доступные (AWG + VLESS)"
+msgid "All available (1 country only)"
+msgstr "Все доступные (только для 1 страны)"
 
 msgid "All checks passed — Telegram bot should work correctly"
 msgstr "Все проверки пройдены — бот должен работать корректно"
@@ -970,6 +970,9 @@ msgstr "Конфигурации Amnezia / AmneziaWG"
 
 msgid "Amnezia / AmneziaWG Multi-Config (vpn:// or .conf files)"
 msgstr "Amnezia / AmneziaWG (ссылки vpn:// или файлы .conf)"
+
+msgid "Amnezia Premium Countries (up to 3 codes, empty = first 1)"
+msgstr "Страны Amnezia Premium (до 3 кодов, пусто = 1 первая)"
 
 msgid "Amnezia Premium Protocol"
 msgstr "Протокол Amnezia Premium"
@@ -15691,6 +15694,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "All available (AWG + VLESS)"
+msgstr "Все доступные (AWG + VLESS)"
 
 msgid "Peer Hashes / Keys"
 msgstr "Хэши / ключи пиров"
