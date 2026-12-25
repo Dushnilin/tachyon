@@ -1,0 +1,94 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ty-space-4);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sparkGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--ty-space-3);
+}
+
+.speedVal {
+  font-size: 20px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.spark {
+  width: 100%;
+  height: 48px;
+  display: block;
+}
+
+.filterInput {
+  width: 180px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.periodSelect {
+  width: auto;
+  height: 28px;
+  font-size: 12px;
+}
+
+.tableWrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--ty-border);
+}
+
+.table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--ty-text-2);
+}
+
+.logBox {
+  margin: 0;
+  padding: 10px;
+  border-radius: var(--ty-radius-sm);
+  background: var(--ty-bg);
+  border: 1px solid var(--ty-border);
+  font-family: var(--ty-font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 420px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

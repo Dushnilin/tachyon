@@ -80,7 +80,10 @@ const BASE_ROUTES: RouteDef[] = [
     icon: 'balancers',
     legacyHref: '/tachyon/balancers',
     advancedOnly: true,
-    load: makePlaceholder('nav.balancers', '/tachyon/balancers'),
+    load: async () => {
+      const mod = await import('../pages/balancers/BalancersPage');
+      return mod.BalancersPage;
+    },
   },
   {
     id: 'conditions',
@@ -88,21 +91,30 @@ const BASE_ROUTES: RouteDef[] = [
     icon: 'conditions',
     legacyHref: '/tachyon/conditions',
     advancedOnly: true,
-    load: makePlaceholder('nav.conditions', '/tachyon/conditions'),
+    load: async () => {
+      const mod = await import('../pages/conditions/ConditionsPage');
+      return mod.ConditionsPage;
+    },
   },
   {
     id: 'monitoring',
     labelKey: 'nav.monitoring',
     icon: 'monitoring',
     legacyHref: '/tachyon/monitoring',
-    load: makePlaceholder('nav.monitoring', '/tachyon/monitoring'),
+    load: async () => {
+      const mod = await import('../pages/monitoring/MonitoringPage');
+      return mod.MonitoringPage;
+    },
   },
   {
     id: 'devices',
     labelKey: 'nav.devices',
     icon: 'devices',
     legacyHref: '/tachyon/local_devices',
-    load: makePlaceholder('nav.devices', '/tachyon/local_devices'),
+    load: async () => {
+      const mod = await import('../pages/devices/DevicesPage');
+      return mod.DevicesPage;
+    },
   },
   {
     id: 'dns-speed-test',
@@ -110,7 +122,10 @@ const BASE_ROUTES: RouteDef[] = [
     icon: 'dns',
     legacyHref: '/tachyon/dns_speed_test',
     advancedOnly: true,
-    load: makePlaceholder('nav.dnsSpeedTest', '/tachyon/dns_speed_test'),
+    load: async () => {
+      const mod = await import('../pages/dns/DnsSpeedTestPage');
+      return mod.DnsSpeedTestPage;
+    },
   },
   {
     id: 'wizard',

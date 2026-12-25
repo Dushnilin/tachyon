@@ -59,6 +59,36 @@ export interface BalancerItem {
   name?: string;
   enabled?: boolean;
   balancer_type?: string;
+  mode?: string;
+  testing_url?: string;
+  testing_interval?: string;
+  source_refs?: string[];
+  group_refs?: string[];
+}
+
+export interface TrafficCondition {
+  id: string;
+  enabled?: boolean;
+  name?: string;
+  condition_type?: string;
+  community_lists?: string[];
+  domains?: string[];
+  subnets?: string[];
+  source_ip_cidr?: string[];
+  ports?: string[];
+  protocol?: string[];
+}
+
+export interface DeviceItem {
+  ip?: string;
+  mac?: string;
+  hostname?: string;
+  custom_name?: string;
+  note?: string;
+  online?: boolean;
+  section_id?: string;
+  limit_up_bps?: number;
+  limit_down_bps?: number;
 }
 
 export interface RoutingSection {

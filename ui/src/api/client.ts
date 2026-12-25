@@ -2,11 +2,13 @@ import { signal } from '@preact/signals';
 import type {
   AmneziaInspectResponse,
   AmneziaSyncResponse,
+  BalancerItem,
   CoreActionResponse,
   OutboundSource,
   RoutingSection,
   SourceRefreshResponse,
   StoreData,
+  TrafficCondition,
 } from './types';
 
 export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
@@ -374,4 +376,103 @@ export function getJobs(): Promise<{
   jobs?: Array<Record<string, unknown>>;
 }> {
   return apiFetch('/api/jobs');
+}
+
+export function saveBalancer(
+  balancer: Partial<BalancerItem>,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/balancers/save', { method: 'POST', body: balancer });
+}
+
+export function deleteBalancer(
+  id: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/balancers/delete', { method: 'POST', body: { id } });
+}
+
+export function saveCondition(
+  condition: Partial<TrafficCondition>,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/conditions/save', { method: 'POST', body: condition });
+}
+
+export function deleteCondition(
+  id: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/conditions/delete', { method: 'POST', body: { id } });
+}
+
+export function traceCondition(
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/conditions/trace', { method: 'POST', body: payload });
+}
+
+export function getDiscovery(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/discovery');
+}
+
+export function saveDeviceMeta(
+  payload: Record<string, unknown>,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/devices/meta', { method: 'POST', body: payload });
+}
+
+export function assignDevice(
+  payload: Record<string, unknown>,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/devices/assign', { method: 'POST', body: payload });
+}
+
+export function setDeviceLimit(
+  payload: Record<string, unknown>,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/devices/limit', { method: 'POST', body: payload });
+}
+
+export function wakeDevice(
+  mac: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/devices/wol', { method: 'POST', body: { mac } });
+}
+
+export function runDnsBenchmark(
+  servers?: string[],
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/dns/benchmark', {
+    method: 'POST',
+    body: servers && servers.length > 0 ? { servers } : {},
+    timeoutMs: 45000,
+  });
+}
+
+export function getDnsBlockStats(
+  period: '1h' | '24h' | '7d' | 'all',
+): Promise<Record<string, unknown>> {
+  return apiFetch(`/api/dns/block-stats?period=${encodeURIComponent(period)}`);
+}
+
+export function clearDnsBlockStats(): Promise<{ ok?: boolean }> {
+  return apiFetch('/api/dns/block-stats/clear', { method: 'POST', body: {} });
+}
+
+export function getCoreConnections(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/core/connections');
+}
+
+export function closeConnection(id?: string): Promise<{ ok?: boolean }> {
+  return apiFetch('/api/core/connections/close', {
+    method: 'POST',
+    body: id ? { id } : {},
+  });
+}
+
+export function closeFilteredConnections(
+  filter: string,
+  dry_run: boolean,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/core/connections/close-filtered', {
+    method: 'POST',
+    body: { filter, dry_run },
+  });
 }
