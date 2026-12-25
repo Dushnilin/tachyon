@@ -2112,6 +2112,21 @@ async fn probe_single_domain_inner(
     })
 }
 
+async fn record_removed_domain_cooldown(
+    rt_lock: &RwLock<SmartDetectRuntimeState>,
+    domain: &str,
+    now: i64,
+    cooldown_path: Option<&Path>,
+) {
+    let snap = {
+        let mut rt = rt_lock.write().await;
+        load_cooldowns_once(&mut rt, cooldown_path, now).await;
+        record_probe_feedback(&mut rt, domain, ProbeFeedback::DirectReachable, now);
+        rt.cooldowns.clone()
+    };
+    persist_cooldowns_tmpfs(&snap, cooldown_path);
+}
+
 /// Remove an auto-detected domain from a section (and optionally add it to `smart_detect_exclude`).
 pub async fn remove_detected_domain(
     state: &Arc<AppState>,
@@ -2207,9 +2222,13 @@ pub async fn remove_detected_domain(
     }
 
     if removed && !add_to_exclude {
-        let now = unix_now_secs();
-        let mut rt = runtime_state().write().await;
-        record_probe_feedback(&mut rt, &target_dom, ProbeFeedback::DirectReachable, now);
+        record_removed_domain_cooldown(
+            runtime_state(),
+            &target_dom,
+            unix_now_secs(),
+            Some(Path::new(TMPFS_COOLDOWN_PATH)),
+        )
+        .await;
     }
 
     Ok(json!({
@@ -5914,5 +5933,63 @@ mod tests {
             None,
             "disabled section must not suppress Smart Detect"
         );
+    }
+
+    #[tokio::test]
+    async fn test_remove_domain_cooldown_loads_and_persists_direct_reachable() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let tmp_dir = std::env::temp_dir().join(format!("tachyon_sd_rm_cd_{uniq}"));
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let cd_path = tmp_dir.join("smart_detect_seen.json");
+        let now = 1_800_000_000i64;
+        let seeded = json!({
+            "v": 2,
+            "entries": {
+                "other.example": {
+                    "expires_at": now + 600,
+                    "decay_at": now + 3600,
+                    "neg_step": 1,
+                    "kind": "unreachable_everywhere"
+                },
+                "removed.example": {
+                    "expires_at": now + 300,
+                    "decay_at": now + 300,
+                    "neg_step": 0,
+                    "kind": "positive"
+                }
+            }
+        });
+        std::fs::write(&cd_path, seeded.to_string()).expect("seed cooldown file");
+
+        let rt_lock = RwLock::new(SmartDetectRuntimeState::default());
+        record_removed_domain_cooldown(&rt_lock, "removed.example", now, Some(&cd_path)).await;
+
+        {
+            let rt = rt_lock.read().await;
+            assert!(
+                rt.cooldowns.contains_key("other.example"),
+                "must load existing entries before persisting"
+            );
+            assert_eq!(
+                rt.cooldowns.get("removed.example").map(|e| e.kind),
+                Some(CooldownKind::DirectReachable)
+            );
+        }
+
+        #[cfg(not(windows))]
+        {
+            let raw = std::fs::read_to_string(&cd_path).expect("read persisted cooldowns");
+            let parsed: PersistedCooldownCache = serde_json::from_str(&raw).expect("parse cache");
+            assert!(parsed.entries.contains_key("other.example"));
+            assert_eq!(
+                parsed.entries.get("removed.example").map(|e| e.kind),
+                Some(CooldownKind::DirectReachable)
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
