@@ -5626,6 +5626,7 @@ pub(crate) fn tokio_ip_command() -> Command {
     Command::new(resolve_ip_bin())
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn std_ip_command() -> std::process::Command {
     std::process::Command::new(resolve_ip_bin())
 }
