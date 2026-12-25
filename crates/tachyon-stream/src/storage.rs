@@ -357,8 +357,100 @@ pub enum BlockSubmitOutcome {
 
 #[derive(Debug, Clone)]
 struct CachedPiece {
-    data: Vec<u8>,
+    data: Arc<Vec<u8>>,
     last_touch_seq: usize,
+}
+
+#[derive(Debug)]
+struct PoolInner {
+    free: Vec<Vec<u8>>,
+    max_pooled: usize,
+}
+
+/// Bounded pool of reusable `piece_len`-sized buffers to reduce allocator churn.
+#[derive(Debug)]
+pub struct PieceBufferPool {
+    piece_len: usize,
+    inner: StdMutex<PoolInner>,
+}
+
+impl PieceBufferPool {
+    pub fn new(piece_len: usize, max_pooled: usize) -> Self {
+        Self {
+            piece_len,
+            inner: StdMutex::new(PoolInner {
+                free: Vec::with_capacity(max_pooled.min(8)),
+                max_pooled,
+            }),
+        }
+    }
+
+    pub fn compute_max_pooled(effective_budget: usize, piece_len: usize) -> usize {
+        if effective_budget == 0 {
+            return 0;
+        }
+        ((effective_budget / 4).min(16 * 1024 * 1024) / piece_len.max(1)).clamp(1, 8)
+    }
+
+    pub fn acquire(&self) -> Vec<u8> {
+        let popped = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.free.pop()
+        };
+        if let Some(mut buf) = popped {
+            if buf.len() != self.piece_len {
+                buf.resize(self.piece_len, 0);
+            }
+            buf
+        } else {
+            vec![0u8; self.piece_len]
+        }
+    }
+
+    pub fn release(&self, buf: Vec<u8>) {
+        if self.piece_len == 0 || buf.len() != self.piece_len || buf.capacity() != self.piece_len {
+            return;
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.free.len() < g.max_pooled {
+            g.free.push(buf);
+        }
+    }
+
+    pub fn set_max_pooled(&self, max_pooled: usize) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.max_pooled = max_pooled;
+        if g.free.len() > max_pooled {
+            g.free.truncate(max_pooled);
+            if max_pooled == 0 {
+                g.free.shrink_to_fit();
+            }
+        }
+    }
+
+    pub fn clear(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.free.clear();
+        g.free.shrink_to_fit();
+    }
+
+    pub fn free_len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .free
+            .len()
+    }
+
+    pub fn pooled_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .free
+            .iter()
+            .map(Vec::len)
+            .sum()
+    }
 }
 
 #[derive(Debug)]
@@ -373,10 +465,15 @@ struct SharedPieceState {
 }
 
 impl SharedPieceState {
-    fn new(total_len: usize) -> Self {
+    fn new_with_pool(total_len: usize, pool: &PieceBufferPool) -> Self {
         let num_blocks = total_len.div_ceil(STREAM_BLOCK_SIZE).max(1);
+        let buf = if total_len == pool.piece_len {
+            pool.acquire()
+        } else {
+            vec![0u8; total_len]
+        };
         Self {
-            buf: vec![0u8; total_len],
+            buf,
             received: vec![false; num_blocks],
             assigned_peer: vec![None; num_blocks],
             endgame_raced: vec![None; num_blocks],
@@ -436,6 +533,7 @@ pub struct PieceStorage {
     pub meta: Arc<TorrentMeta>,
     storage_id: usize,
     registry: Arc<GlobalCacheRegistry>,
+    pool: PieceBufferPool,
     inner: StdMutex<StorageInner>,
     piece_ready: Notify,
     pub work_ready: Notify,
@@ -486,10 +584,15 @@ impl PieceStorage {
         }
 
         let storage_id = registry.alloc_storage_id();
+        let clamped_cache = max_cache_bytes.max(64 * 1024);
+        let eff_budget = clamped_cache.min(registry.effective_budget_bytes());
+        let max_pooled = PieceBufferPool::compute_max_pooled(eff_budget, meta.piece_length);
+        let pool = PieceBufferPool::new(meta.piece_length, max_pooled);
         let storage = Arc::new(Self {
             meta,
             storage_id,
             registry: Arc::clone(&registry),
+            pool,
             inner: StdMutex::new(StorageInner {
                 pieces: HashMap::new(),
                 in_flight_pieces: HashMap::new(),
@@ -499,7 +602,7 @@ impl PieceStorage {
                 satisfied_pins: HashSet::new(),
                 cached_bytes: 0,
                 in_flight_bytes: 0,
-                max_cache_bytes: max_cache_bytes.max(64 * 1024),
+                max_cache_bytes: clamped_cache,
                 touch_seq: 0,
                 next_reader_id: 1,
                 readahead_pieces: readahead_pieces.max(2),
@@ -534,7 +637,10 @@ impl PieceStorage {
 
     pub fn clear_ram_cache(&self) -> usize {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let freed = g.cached_bytes.saturating_add(g.in_flight_bytes);
+        let freed = g
+            .cached_bytes
+            .saturating_add(g.in_flight_bytes)
+            .saturating_add(self.pool.pooled_bytes());
         g.pieces.clear();
         g.pieces.shrink_to_fit();
         g.in_flight_pieces.clear();
@@ -542,6 +648,7 @@ impl PieceStorage {
         g.legacy_in_flight.clear();
         g.cached_bytes = 0;
         g.in_flight_bytes = 0;
+        self.pool.clear();
         drop(g);
         self.piece_ready.notify_waiters();
         self.work_ready.notify_waiters();
@@ -565,11 +672,11 @@ impl PieceStorage {
         }
     }
 
-    pub fn try_get_verified_piece_bytes(&self, piece_idx: usize) -> Option<Vec<u8>> {
+    pub fn try_get_verified_piece_bytes(&self, piece_idx: usize) -> Option<Arc<Vec<u8>>> {
         let disk_dir = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cp) = g.pieces.get(&piece_idx) {
-                return Some(cp.data.clone());
+                return Some(Arc::clone(&cp.data));
             }
             g.disk_dir.clone()
         };
@@ -577,7 +684,7 @@ impl PieceStorage {
             && let Ok(raw) = std::fs::read(dir.join(format!("p_{piece_idx}.bin")))
             && raw.len() == self.meta.piece_size(piece_idx)
         {
-            return Some(raw);
+            return Some(Arc::new(raw));
         }
         None
     }
@@ -586,13 +693,23 @@ impl PieceStorage {
         self.closed.load(Ordering::Acquire)
     }
 
+    pub fn max_cache_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .max_cache_bytes
+    }
+
     pub fn set_limits(&self, max_cache_bytes: usize, readahead_pieces: usize) {
         let piece_len = self.meta.piece_length.max(1);
+        let eff_budget = self.registry.effective_budget_bytes();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.max_cache_bytes = max_cache_bytes.max(64 * 1024);
         g.readahead_pieces = readahead_pieces.max(2);
         let target = g.max_cache_bytes;
-        Self::evict_to_target_locked(&mut g, piece_len, target);
+        let max_pooled = PieceBufferPool::compute_max_pooled(target.min(eff_budget), piece_len);
+        self.pool.set_max_pooled(max_pooled);
+        Self::evict_to_target_locked(&mut g, piece_len, target, &self.pool, target);
         drop(g);
         self.work_ready.notify_waiters();
     }
@@ -691,15 +808,23 @@ impl PieceStorage {
 
     pub fn ram_usage_bytes(&self) -> usize {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.cached_bytes.saturating_add(g.in_flight_bytes)
+        g.cached_bytes
+            .saturating_add(g.in_flight_bytes)
+            .saturating_add(self.pool.pooled_bytes())
     }
 
     pub fn evict_to_target(&self, target_bytes: usize) -> usize {
         let piece_len = self.meta.piece_length.max(1);
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let before = g.cached_bytes.saturating_add(g.in_flight_bytes);
-        Self::evict_to_target_locked(&mut g, piece_len, target_bytes);
-        let after = g.cached_bytes.saturating_add(g.in_flight_bytes);
+        let before = g
+            .cached_bytes
+            .saturating_add(g.in_flight_bytes)
+            .saturating_add(self.pool.pooled_bytes());
+        Self::evict_to_target_locked(&mut g, piece_len, target_bytes, &self.pool, target_bytes);
+        let after = g
+            .cached_bytes
+            .saturating_add(g.in_flight_bytes)
+            .saturating_add(self.pool.pooled_bytes());
         before.saturating_sub(after)
     }
 
@@ -742,6 +867,12 @@ impl PieceStorage {
             g.legacy_in_flight.remove(&piece_idx);
             if let Some(st) = g.in_flight_pieces.remove(&piece_idx) {
                 g.in_flight_bytes = g.in_flight_bytes.saturating_sub(st.buf.len());
+                if !self.is_closed() {
+                    self.pool.release(st.buf);
+                }
+            }
+            if !self.is_closed() {
+                self.pool.release(data);
             }
             drop(g);
             self.work_ready.notify_waiters();
@@ -749,6 +880,7 @@ impl PieceStorage {
         }
 
         let len = data.len();
+        let data = Arc::new(data);
         if count_bytes {
             self.bytes_downloaded.fetch_add(len, Ordering::Relaxed);
         }
@@ -759,6 +891,9 @@ impl PieceStorage {
             g.legacy_in_flight.remove(&piece_idx);
             if let Some(st) = g.in_flight_pieces.remove(&piece_idx) {
                 g.in_flight_bytes = g.in_flight_bytes.saturating_sub(st.buf.len());
+                if !self.is_closed() {
+                    self.pool.release(st.buf);
+                }
             }
             if g.pinned_pieces.contains(&piece_idx) {
                 g.satisfied_pins.insert(piece_idx);
@@ -766,11 +901,11 @@ impl PieceStorage {
             g.verified_total_pieces = g.verified_total_pieces.saturating_add(1);
             g.disk_dir
                 .as_ref()
-                .map(|dir| (dir.join(format!("p_{piece_idx}.bin")), data.clone()))
+                .map(|dir| (dir.join(format!("p_{piece_idx}.bin")), Arc::clone(&data)))
         };
 
         if let Some((path, raw)) = disk_target {
-            let _ = std::fs::write(&path, &raw);
+            let _ = std::fs::write(&path, &*raw);
         }
 
         if self.is_closed() {
@@ -788,10 +923,19 @@ impl PieceStorage {
             }
             if let Some(existing) = g.pieces.remove(&piece_idx) {
                 g.cached_bytes = g.cached_bytes.saturating_sub(existing.data.len());
+                if let Ok(vec) = Arc::try_unwrap(existing.data) {
+                    self.pool.release(vec);
+                }
             }
             let effective_cap = g.max_cache_bytes.min(local_ceiling);
             let target_before_insert = effective_cap.saturating_sub(len);
-            Self::evict_to_target_locked(&mut g, piece_len, target_before_insert);
+            Self::evict_to_target_locked(
+                &mut g,
+                piece_len,
+                target_before_insert,
+                &self.pool,
+                target_before_insert,
+            );
 
             let is_urgent_reader = g.active_readers.values().any(|&rp| rp == piece_idx);
             let total_after = g
@@ -1022,6 +1166,7 @@ impl PieceStorage {
                                 if let Some(removed) = g.in_flight_pieces.remove(&v_idx) {
                                     g.in_flight_bytes =
                                         g.in_flight_bytes.saturating_sub(removed.buf.len());
+                                    self.pool.release(removed.buf);
                                 }
                                 need_alloc = Some((piece_idx, true));
                                 break;
@@ -1122,7 +1267,12 @@ impl PieceStorage {
                 break;
             };
             let alloc_len = self.meta.piece_size(alloc_idx);
-            let local_ceiling = self.registry.ensure_headroom(self.storage_id, alloc_len);
+            let incoming = if alloc_len == piece_len && self.pool.free_len() > 0 {
+                0
+            } else {
+                alloc_len
+            };
+            let local_ceiling = self.registry.ensure_headroom(self.storage_id, incoming);
 
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if self.is_closed()
@@ -1139,8 +1289,19 @@ impl PieceStorage {
                 break;
             }
             let target_before = eff_cap.saturating_sub(alloc_len);
-            Self::evict_to_target_locked(&mut g, piece_len, target_before);
-            let state = SharedPieceState::new(alloc_len);
+            let max_with_pool = if alloc_len == piece_len {
+                eff_cap
+            } else {
+                target_before
+            };
+            Self::evict_to_target_locked(
+                &mut g,
+                piece_len,
+                target_before,
+                &self.pool,
+                max_with_pool,
+            );
+            let state = SharedPieceState::new_with_pool(alloc_len, &self.pool);
             g.in_flight_bytes = g.in_flight_bytes.saturating_add(state.buf.len());
             g.in_flight_pieces.insert(alloc_idx, state);
         }
@@ -1232,7 +1393,22 @@ impl PieceStorage {
         })
     }
 
-    fn evict_to_target_locked(g: &mut StorageInner, piece_len: usize, target_bytes: usize) {
+    fn evict_to_target_locked(
+        g: &mut StorageInner,
+        piece_len: usize,
+        target_bytes: usize,
+        pool: &PieceBufferPool,
+        max_total_with_pool: usize,
+    ) {
+        if target_bytes == 0
+            || g.cached_bytes
+                .saturating_add(g.in_flight_bytes)
+                .saturating_add(pool.pooled_bytes())
+                > max_total_with_pool
+        {
+            pool.clear();
+        }
+
         if g.cached_bytes.saturating_add(g.in_flight_bytes) <= target_bytes {
             return;
         }
@@ -1298,6 +1474,11 @@ impl PieceStorage {
             };
             if let Some(removed) = g.pieces.remove(&evict_idx) {
                 g.cached_bytes = g.cached_bytes.saturating_sub(removed.data.len());
+                if target_bytes > 0
+                    && let Ok(vec) = Arc::try_unwrap(removed.data)
+                {
+                    pool.release(vec);
+                }
             } else {
                 break;
             }
@@ -1326,9 +1507,21 @@ impl PieceStorage {
             };
             if let Some(removed) = g.in_flight_pieces.remove(&v_idx) {
                 g.in_flight_bytes = g.in_flight_bytes.saturating_sub(removed.buf.len());
+                if target_bytes > 0 {
+                    pool.release(removed.buf);
+                }
             } else {
                 break;
             }
+        }
+
+        if target_bytes == 0
+            || g.cached_bytes
+                .saturating_add(g.in_flight_bytes)
+                .saturating_add(pool.pooled_bytes())
+                > max_total_with_pool
+        {
+            pool.clear();
         }
     }
 
@@ -1411,31 +1604,88 @@ impl PieceStorage {
         None
     }
 
+    pub fn copy_piece_slice_into(
+        &self,
+        piece_idx: usize,
+        offset: usize,
+        len: usize,
+        out: &mut Vec<u8>,
+    ) -> bool {
+        let disk_dir = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cp) = g.pieces.get(&piece_idx) {
+                let Some(end) = offset.checked_add(len) else {
+                    return false;
+                };
+                let Some(slice) = cp.data.get(offset..end) else {
+                    return false;
+                };
+                out.extend_from_slice(slice);
+                let seq = g.touch_seq.wrapping_add(1);
+                g.touch_seq = seq;
+                if let Some(cp_mut) = g.pieces.get_mut(&piece_idx) {
+                    cp_mut.last_touch_seq = seq;
+                }
+                return true;
+            }
+            g.disk_dir.clone()
+        };
+        if let Some(dir) = disk_dir {
+            let p = dir.join(format!("p_{piece_idx}.bin"));
+            if let Ok(raw) = std::fs::read(p)
+                && let Some(end) = offset.checked_add(len)
+                && let Some(slice) = raw.get(offset..end)
+            {
+                out.extend_from_slice(slice);
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn try_get_piece_slice(
         &self,
         piece_idx: usize,
         offset: usize,
         len: usize,
     ) -> Option<Vec<u8>> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cp) = g.pieces.get(&piece_idx) {
-            let data_slice = cp.data.get(offset..offset.saturating_add(len))?.to_vec();
-            let seq = g.touch_seq.wrapping_add(1);
-            g.touch_seq = seq;
-            if let Some(cp_mut) = g.pieces.get_mut(&piece_idx) {
-                cp_mut.last_touch_seq = seq;
-            }
-            return Some(data_slice);
+        let mut out = Vec::with_capacity(len);
+        if self.copy_piece_slice_into(piece_idx, offset, len, &mut out) {
+            Some(out)
+        } else {
+            None
         }
-        if let Some(ref dir) = g.disk_dir {
-            let p = dir.join(format!("p_{piece_idx}.bin"));
-            if let Ok(raw) = std::fs::read(p)
-                && let Some(slice) = raw.get(offset..offset.saturating_add(len))
-            {
-                return Some(slice.to_vec());
+    }
+
+    /// Wait for a piece to arrive and append its slice directly into `out`.
+    pub async fn read_piece_slice_into_blocking(
+        self: &Arc<Self>,
+        lease: &ReaderLease,
+        piece_idx: usize,
+        offset: usize,
+        len: usize,
+        out: &mut Vec<u8>,
+        timeout: Duration,
+    ) -> anyhow::Result<usize> {
+        lease.set_position(piece_idx);
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let wait_fut = self.piece_ready.notified();
+            tokio::pin!(wait_fut);
+            wait_fut.as_mut().enable();
+            let before = out.len();
+            if self.copy_piece_slice_into(piece_idx, offset, len, out) {
+                return Ok(out.len() - before);
             }
+            if self.is_closed() {
+                anyhow::bail!("torrent stream closed");
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                anyhow::bail!("timed out waiting for piece {piece_idx}");
+            }
+            let _ = tokio::time::timeout(deadline - now, wait_fut).await;
         }
-        None
     }
 
     /// Wait for a piece to arrive (updating active reader cursor so scheduler prioritizes it).
@@ -1447,24 +1697,10 @@ impl PieceStorage {
         len: usize,
         timeout: Duration,
     ) -> anyhow::Result<Vec<u8>> {
-        lease.set_position(piece_idx);
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let wait_fut = self.piece_ready.notified();
-            tokio::pin!(wait_fut);
-            wait_fut.as_mut().enable();
-            if let Some(bytes) = self.try_get_piece_slice(piece_idx, offset, len) {
-                return Ok(bytes);
-            }
-            if self.is_closed() {
-                anyhow::bail!("torrent stream closed");
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                anyhow::bail!("timed out waiting for piece {piece_idx}");
-            }
-            let _ = tokio::time::timeout(deadline - now, wait_fut).await;
-        }
+        let mut out = Vec::with_capacity(len);
+        self.read_piece_slice_into_blocking(lease, piece_idx, offset, len, &mut out, timeout)
+            .await?;
+        Ok(out)
     }
 
     pub fn cache_pieces_snapshot(&self) -> (usize, usize, usize, Vec<CachePieceState>) {
@@ -1786,5 +2022,130 @@ mod tests {
             pieces.contains(&4) && pieces.contains(&15),
             "expected interleaved pieces 4 and 15 for 2 devices, got {pieces:?}"
         );
+    }
+
+    #[test]
+    fn buffer_pool_reuses_and_respects_clear_and_limits() {
+        let piece_len = 64 * 1024;
+        let pool = PieceBufferPool::new(piece_len, 2);
+
+        // Acquire/release reuses the exact same heap allocation (`as_ptr` match).
+        let mut b1 = pool.acquire();
+        assert_eq!(b1.len(), piece_len);
+        b1[0] = 0xAA;
+        let ptr1 = b1.as_ptr();
+        pool.release(b1);
+        assert_eq!(pool.free_len(), 1);
+        assert_eq!(pool.pooled_bytes(), piece_len);
+
+        let b2 = pool.acquire();
+        assert_eq!(b2.len(), piece_len);
+        assert_eq!(b2.as_ptr(), ptr1);
+        assert_eq!(pool.free_len(), 0);
+        pool.release(b2);
+
+        // Shorter last piece must not pollute the main `piece_len` pool.
+        let short = vec![0u8; piece_len / 2];
+        pool.release(short);
+        assert_eq!(pool.free_len(), 1);
+
+        // Respects max_pooled cap and set_max_pooled shrinking.
+        let extra1 = vec![0u8; piece_len];
+        let extra2 = vec![0u8; piece_len];
+        pool.release(extra1);
+        pool.release(extra2);
+        assert_eq!(pool.free_len(), 2);
+        pool.set_max_pooled(1);
+        assert_eq!(pool.free_len(), 1);
+        pool.clear();
+        assert_eq!(pool.free_len(), 0);
+        assert_eq!(pool.pooled_bytes(), 0);
+
+        // PieceStorage integration: set_limits shrinks max_pooled, clear_ram_cache & evict_to_target(0)
+        // empty the pool, and Arc::try_unwrap releases replaced/evicted buffers only when no external Arc lives.
+        let (meta, raw_pieces) = make_test_meta(4, piece_len);
+        let storage = PieceStorage::new(meta, 8 * piece_len, 2, None);
+
+        // Replace piece 0 with no external Arc held -> old buffer returns to pool.
+        storage
+            .store_verified_piece(0, raw_pieces[0].clone())
+            .unwrap();
+        assert_eq!(storage.pool.free_len(), 0);
+        storage
+            .store_verified_piece(0, raw_pieces[0].clone())
+            .unwrap();
+        assert_eq!(storage.pool.free_len(), 1);
+
+        // Hold an external Arc clone -> replacing piece 0 skips returning to pool.
+        let held: Arc<Vec<u8>> = storage.try_get_verified_piece_bytes(0).unwrap();
+        storage
+            .store_verified_piece(0, raw_pieces[0].clone())
+            .unwrap();
+        assert_eq!(
+            storage.pool.free_len(),
+            1,
+            "held Arc clone must prevent returning buffer to pool"
+        );
+        drop(held);
+
+        // clear_ram_cache empties both cached bytes and pooled buffers.
+        assert!(storage.clear_ram_cache() > 0);
+        assert_eq!(storage.pool.free_len(), 0);
+        assert_eq!(storage.ram_usage_bytes(), 0);
+
+        // set_limits shrinks max_pooled (2 * piece_len -> max_pooled = 1).
+        storage.set_limits(8 * piece_len, 2);
+        storage.pool.release(vec![0u8; piece_len]);
+        storage.pool.release(vec![0u8; piece_len]);
+        assert_eq!(storage.pool.free_len(), 2);
+        storage.set_limits(2 * piece_len, 2);
+        assert_eq!(storage.pool.free_len(), 1);
+
+        // evict_to_target(0) empties the pool completely.
+        assert!(storage.evict_to_target(0) > 0);
+        assert_eq!(storage.pool.free_len(), 0);
+        assert_eq!(storage.ram_usage_bytes(), 0);
+    }
+
+    #[test]
+    fn global_cache_eviction_clears_pooled_buffers_under_tight_cap() {
+        let piece_len = 64 * 1024;
+        let budget = 8 * piece_len; // max_pooled = (8 / 4) = 2
+        let registry = GlobalCacheRegistry::new(budget);
+        let (meta_a, pieces_a) = make_test_meta(8, piece_len);
+        let (meta_b, pieces_b) = make_test_meta(8, piece_len);
+        let st_a = PieceStorage::new_with_registry(meta_a, budget, 4, None, Arc::clone(&registry));
+        let st_b = PieceStorage::new_with_registry(meta_b, budget, 4, None, Arc::clone(&registry));
+
+        // Torrent A caches 6 pieces and holds 2 free buffers in its pool (total 8 * piece_len == budget).
+        for (i, piece) in pieces_a.iter().enumerate().take(6) {
+            st_a.store_verified_piece(i, piece.clone()).unwrap();
+        }
+        st_a.pool.release(vec![0u8; piece_len]);
+        st_a.pool.release(vec![0u8; piece_len]);
+        assert_eq!(st_a.pool.free_len(), 2);
+        assert_eq!(st_a.ram_usage_bytes(), budget);
+
+        // Tight evict_to_target on Torrent A drops free pooled buffers first without exceeding target.
+        let _ = st_a.evict_to_target(6 * piece_len);
+        assert_eq!(st_a.pool.free_len(), 0);
+        assert!(st_a.ram_usage_bytes() <= 6 * piece_len);
+
+        // Torrent A re-pools 2 buffers, then active Torrent B needs 5 pieces under GlobalCacheRegistry:
+        // inactive Torrent A's cached + pooled buffers must be evicted so global RAM stays <= budget.
+        st_a.pool.release(vec![0u8; piece_len]);
+        st_a.pool.release(vec![0u8; piece_len]);
+        assert_eq!(st_a.pool.free_len(), 2);
+        let _lease_b = st_b.register_reader(0);
+        for (i, piece) in pieces_b.iter().enumerate().take(5) {
+            st_b.store_verified_piece(i, piece.clone()).unwrap();
+        }
+        assert!(
+            registry.total_ram_usage_bytes() <= budget,
+            "global RAM {} exceeded budget {budget}",
+            registry.total_ram_usage_bytes()
+        );
+        assert_eq!(st_a.pool.free_len(), 0);
+        assert_eq!(st_a.ram_usage_bytes(), 0);
     }
 }

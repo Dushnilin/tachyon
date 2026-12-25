@@ -1192,6 +1192,17 @@ async fn handle_subs_request(
     .await
 }
 
+fn adaptive_stream_chunk_size(max_cache_bytes: usize) -> usize {
+    let raw = if max_cache_bytes <= 16 * 1024 * 1024 {
+        64 * 1024
+    } else if max_cache_bytes <= 48 * 1024 * 1024 {
+        128 * 1024
+    } else {
+        256 * 1024
+    };
+    raw.clamp(64 * 1024, 256 * 1024)
+}
+
 async fn handle_stream_request(
     stream: &mut TcpStream,
     req: &ParsedHttpRequest,
@@ -1446,26 +1457,31 @@ async fn handle_stream_request(
         ((file.offset.saturating_add(start)) / (st.meta.piece_length as u64)) as usize;
     let lease = st.register_reader(start_piece);
 
+    let base_chunk_size = adaptive_stream_chunk_size(st.max_cache_bytes());
+    let initial_cap = ((end - start + 1).min(base_chunk_size as u64)) as usize;
+    let mut stream_buf = Vec::with_capacity(initial_cap);
     let mut pos = start;
     while pos <= end {
-        let to_read = ((end - pos + 1).min(64 * 1024)) as usize;
-        let chunk = StreamEngine::stream_file_chunk(
+        let to_read = ((end - pos + 1).min(base_chunk_size as u64)) as usize;
+        stream_buf.clear();
+        let written = StreamEngine::stream_file_chunk_into(
             &rt,
             &st,
             &lease,
             &file,
             pos,
             to_read,
+            &mut stream_buf,
             Duration::from_secs(20),
         )
         .await?;
-        if chunk.is_empty() {
+        if written == 0 || stream_buf.is_empty() {
             break;
         }
-        if stream.write_all(&chunk).await.is_err() {
+        if stream.write_all(&stream_buf).await.is_err() {
             break;
         }
-        pos = pos.saturating_add(chunk.len() as u64);
+        pos = pos.saturating_add(stream_buf.len() as u64);
     }
     let _ = stream.flush().await;
     Ok(())
@@ -3594,5 +3610,14 @@ mod tests {
 
         let _ = stop_tx.send(true);
         engine.shutdown();
+    }
+
+    #[test]
+    fn adaptive_stream_chunk_size_scales_with_cache_budget() {
+        assert_eq!(adaptive_stream_chunk_size(4 * 1024 * 1024), 64 * 1024);
+        assert_eq!(adaptive_stream_chunk_size(16 * 1024 * 1024), 64 * 1024);
+        assert_eq!(adaptive_stream_chunk_size(32 * 1024 * 1024), 128 * 1024);
+        assert_eq!(adaptive_stream_chunk_size(48 * 1024 * 1024), 128 * 1024);
+        assert_eq!(adaptive_stream_chunk_size(64 * 1024 * 1024), 256 * 1024);
     }
 }

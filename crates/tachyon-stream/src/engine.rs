@@ -1584,6 +1584,7 @@ impl StreamEngine {
             let lease = st.register_reader(first_piece);
             st.pin_file_head_and_tail(Some(file.id));
             let mut offset = 0u64;
+            let mut scratch = Vec::with_capacity(64 * 1024);
             let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
             while offset < target_bytes as u64 {
                 let now = tokio::time::Instant::now();
@@ -1592,10 +1593,21 @@ impl StreamEngine {
                 }
                 let step = (64 * 1024).min((target_bytes as u64 - offset) as usize);
                 let timeout = (deadline - now).min(Duration::from_secs(4));
-                match Self::stream_file_chunk(&rt, &st, &lease, &file, offset, step, timeout).await
+                scratch.clear();
+                match Self::stream_file_chunk_into(
+                    &rt,
+                    &st,
+                    &lease,
+                    &file,
+                    offset,
+                    step,
+                    &mut scratch,
+                    timeout,
+                )
+                .await
                 {
-                    Ok(chunk) if !chunk.is_empty() => {
-                        offset = offset.saturating_add(chunk.len() as u64);
+                    Ok(n) if n > 0 => {
+                        offset = offset.saturating_add(n as u64);
                     }
                     _ => break,
                 }
@@ -1628,22 +1640,24 @@ impl StreamEngine {
         }
     }
 
-    pub async fn stream_file_chunk(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stream_file_chunk_into(
         rt: &Arc<TorrentRuntime>,
         st: &Arc<PieceStorage>,
         lease: &ReaderLease,
         file: &TorrentFileInfo,
         file_offset: u64,
         len: usize,
+        out: &mut Vec<u8>,
         timeout: Duration,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<usize> {
         rt.touch();
         let abs_start = file.offset.saturating_add(file_offset);
         let pl = st.meta.piece_length as u64;
         if pl == 0 || len == 0 {
-            return Ok(Vec::new());
+            return Ok(0);
         }
-        let mut out = Vec::with_capacity(len);
+        let start_len = out.len();
         let mut remaining = len;
         let mut cursor = abs_start;
         while remaining > 0 {
@@ -1654,13 +1668,30 @@ impl StreamEngine {
                 break;
             }
             let take = (piece_sz - within).min(remaining);
-            let part = st
-                .read_piece_slice_blocking(lease, piece_idx, within, take, timeout)
+            let written = st
+                .read_piece_slice_into_blocking(lease, piece_idx, within, take, out, timeout)
                 .await?;
-            out.extend_from_slice(&part);
-            cursor = cursor.saturating_add(take as u64);
-            remaining -= take;
+            cursor = cursor.saturating_add(written as u64);
+            remaining -= written;
+            if written == 0 {
+                break;
+            }
         }
+        Ok(out.len() - start_len)
+    }
+
+    pub async fn stream_file_chunk(
+        rt: &Arc<TorrentRuntime>,
+        st: &Arc<PieceStorage>,
+        lease: &ReaderLease,
+        file: &TorrentFileInfo,
+        file_offset: u64,
+        len: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(len);
+        Self::stream_file_chunk_into(rt, st, lease, file, file_offset, len, &mut out, timeout)
+            .await?;
         Ok(out)
     }
 
@@ -2041,5 +2072,135 @@ mod tests {
             .is_err()
         );
         eng.shutdown();
+    }
+
+    #[tokio::test]
+    async fn stream_file_chunk_into_reuses_caller_buffer_byte_exact() {
+        use crate::bencode::{self, BValue};
+        use crate::sha1::Sha1;
+        use std::collections::BTreeMap;
+
+        let piece_len = 64 * 1024;
+        let num_pieces = 6usize;
+        let total_size = piece_len * num_pieces - 1234; // non-aligned final piece
+        let mut expected = Vec::with_capacity(total_size);
+        for i in 0..total_size {
+            expected.push(((i * 13 + (i >> 7) + 5) & 0xff) as u8);
+        }
+
+        let mut pieces_bytes = Vec::new();
+        let mut raw_pieces = Vec::new();
+        for chunk in expected.chunks(piece_len) {
+            pieces_bytes.extend_from_slice(&Sha1::digest(chunk));
+            raw_pieces.push(chunk.to_vec());
+        }
+
+        let mut info = BTreeMap::new();
+        info.insert(b"length".to_vec(), BValue::Int(total_size as i64));
+        info.insert(b"name".to_vec(), BValue::Bytes(b"stream_test.mkv".to_vec()));
+        info.insert(b"piece length".to_vec(), BValue::Int(piece_len as i64));
+        info.insert(b"pieces".to_vec(), BValue::Bytes(pieces_bytes));
+        let mut root = BTreeMap::new();
+        root.insert(b"info".to_vec(), BValue::Dict(info));
+        let raw_torrent = bencode::encode(&BValue::Dict(root));
+
+        let settings = StreamSettings {
+            cache_size_mb: 1,
+            readahead_pieces: 1,
+            enable_dht: false,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(0, None, true, settings);
+        let st_info = engine
+            .add_torrent("", TorrentExtra::default(), Some(&raw_torrent), false)
+            .await
+            .unwrap();
+        let rt = engine
+            .torrents
+            .read()
+            .await
+            .get(&st_info.hash)
+            .unwrap()
+            .clone();
+        let st = rt.storage.read().await.clone().unwrap();
+        // Tight RAM cap: only 2 pieces fit in RAM simultaneously for a 6-piece file.
+        st.set_limits(2 * piece_len, 1);
+
+        let file = st.meta.select_file(None).unwrap().clone();
+        let lease = st.register_reader(0);
+
+        let st_feeder = Arc::clone(&st);
+        let all_have = vec![true; num_pieces];
+        let feeder = tokio::spawn(async move {
+            let ptok = st_feeder.alloc_peer_token();
+            let mut delivered = 0usize;
+            while delivered < num_pieces {
+                let reqs = st_feeder.claim_blocks_for_peer(ptok, &all_have, 8);
+                if reqs.is_empty() {
+                    if (0..num_pieces).all(|i| st_feeder.has_piece(i)) || st_feeder.is_closed() {
+                        break;
+                    }
+                    tokio::select! {
+                        _ = st_feeder.work_ready.notified() => {}
+                        _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                    continue;
+                }
+                for r in reqs {
+                    let slice = &raw_pieces[r.piece_idx][r.begin..r.begin + r.len];
+                    if matches!(
+                        st_feeder.submit_block(ptok, r.piece_idx, r.begin, slice),
+                        crate::storage::BlockSubmitOutcome::PieceCompleted
+                    ) {
+                        delivered += 1;
+                    }
+                }
+            }
+        });
+
+        let chunk_size = 48 * 1024; // crosses 64 KiB piece boundaries on every chunk
+        let mut buf = Vec::with_capacity(chunk_size);
+        let initial_cap = buf.capacity();
+        let initial_ptr = buf.as_ptr();
+        let mut actual = Vec::with_capacity(total_size);
+        let mut pos = 0u64;
+        while pos < total_size as u64 {
+            let to_read = ((total_size as u64 - pos).min(chunk_size as u64)) as usize;
+            buf.clear();
+            let n = StreamEngine::stream_file_chunk_into(
+                &rt,
+                &st,
+                &lease,
+                &file,
+                pos,
+                to_read,
+                &mut buf,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            assert_eq!(n, buf.len());
+            assert!(n > 0);
+            assert_eq!(
+                buf.capacity(),
+                initial_cap,
+                "caller buffer capacity must not grow past chunk size"
+            );
+            assert_eq!(
+                buf.as_ptr(),
+                initial_ptr,
+                "caller buffer must be reused in place without reallocating"
+            );
+            actual.extend_from_slice(&buf);
+            pos += n as u64;
+        }
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual, expected);
+        assert!(st.ram_usage_bytes() <= 2 * piece_len);
+
+        drop(lease);
+        st.close();
+        let _ = feeder.await;
+        engine.shutdown();
     }
 }
