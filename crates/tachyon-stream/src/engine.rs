@@ -756,6 +756,7 @@ impl StreamEngine {
             if let Some(st) = rt.storage.read().await.as_ref() {
                 st.set_limits(cache_bytes, clean.readahead_pieces);
                 st.set_readahead_pct(clean.reader_readahead_pct);
+                st.set_responsive_mode(clean.responsive_mode);
             }
         }
         let _ = self.cache_registry.ensure_headroom(0, 0);
@@ -811,6 +812,7 @@ impl StreamEngine {
             Arc::clone(&self.cache_registry),
         );
         storage.set_readahead_pct(s.reader_readahead_pct);
+        storage.set_responsive_mode(s.responsive_mode);
         {
             let mut m_lock = rt.meta.write().await;
             *m_lock = Some(Arc::new(meta.clone()));
@@ -1163,6 +1165,7 @@ impl StreamEngine {
                     Arc::clone(&self.cache_registry),
                 );
                 st.set_readahead_pct(s.reader_readahead_pct);
+                st.set_responsive_mode(s.responsive_mode);
                 *storage = Some(st);
             }
         }

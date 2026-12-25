@@ -1,17 +1,20 @@
 //! Bounded global RAM ring-buffer cache, NAND flash guard, and cooperative block-level piece scheduler.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 use crate::metainfo::TorrentMeta;
 use crate::sha1::Sha1;
 
 pub const STREAM_BLOCK_SIZE: usize = 16 * 1024;
+const ASYNC_SHA1_THRESHOLD: usize = 512 * 1024;
+const MAX_BAD_HASH_EVENTS: usize = 64;
+const MAX_DIRTY_DISABLED_PIECES: usize = 4096;
 const BLOCK_STALE_URGENT: Duration = Duration::from_secs(2);
 const BLOCK_STALE_NORMAL: Duration = Duration::from_secs(2);
 const ENDGAME_RACE_DELAY: Duration = Duration::from_millis(500);
@@ -19,6 +22,13 @@ const ENDGAME_RACE_DELAY_READAHEAD: Duration = Duration::from_millis(1500);
 const ENDGAME_REMAINING_THRESHOLD: usize = 8;
 const ENDGAME_READAHEAD_REMAINING_THRESHOLD: usize = 4;
 const MEMINFO_CACHE_TTL: Duration = Duration::from_secs(1);
+
+pub type BadPieceCallback = Arc<dyn Fn(usize, &[usize]) + Send + Sync>;
+
+fn sha1_semaphore() -> Arc<Semaphore> {
+    static SHA1_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    Arc::clone(SHA1_SEM.get_or_init(|| Arc::new(Semaphore::new(2))))
+}
 
 const BLOCKED_FLASH_FS: &[&str] = &["overlay", "squashfs", "jffs2", "ubifs", "yaffs", "yaffs2"];
 const ALLOWED_EXTERNAL_FS: &[&str] = &[
@@ -459,6 +469,7 @@ struct SharedPieceState {
     received: Vec<bool>,
     assigned_peer: Vec<Option<(usize, Instant)>>,
     endgame_raced: Vec<Option<(usize, Instant)>>,
+    contributors: HashSet<usize>,
     num_blocks: usize,
     completed_blocks: usize,
     last_progress: Instant,
@@ -477,6 +488,7 @@ impl SharedPieceState {
             received: vec![false; num_blocks],
             assigned_peer: vec![None; num_blocks],
             endgame_raced: vec![None; num_blocks],
+            contributors: HashSet::new(),
             num_blocks,
             completed_blocks: 0,
             last_progress: Instant::now(),
@@ -491,23 +503,103 @@ impl SharedPieceState {
         self.assigned_peer[b_idx].is_some_and(|(p, _)| p == peer_token)
             || self.endgame_raced[b_idx].is_some_and(|(p, _)| p == peer_token)
     }
+
+    fn has_contiguous_range(&self, offset: usize, len: usize) -> bool {
+        let Some(end) = offset.checked_add(len) else {
+            return false;
+        };
+        if end > self.buf.len() {
+            return false;
+        }
+        if len == 0 {
+            return true;
+        }
+        let first_b = offset / STREAM_BLOCK_SIZE;
+        let last_b = (end - 1) / STREAM_BLOCK_SIZE;
+        if last_b >= self.num_blocks {
+            return false;
+        }
+        self.received[first_b..=last_b].iter().all(|&r| r)
+    }
+}
+
+#[derive(Debug)]
+struct CheckingPieceEntry {
+    token: usize,
+    data: Arc<Vec<u8>>,
+    allow_dirty: bool,
+}
+
+struct CheckingPieceGuard {
+    storage: Arc<PieceStorage>,
+    piece_idx: usize,
+    token: usize,
+    disarmed: bool,
+}
+
+impl CheckingPieceGuard {
+    fn new(storage: Arc<PieceStorage>, piece_idx: usize, token: usize) -> Self {
+        Self {
+            storage,
+            piece_idx,
+            token,
+            disarmed: false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for CheckingPieceGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        let removed = {
+            let mut g = self.storage.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.checking_pieces
+                .get(&self.piece_idx)
+                .is_some_and(|e| e.token == self.token)
+            {
+                g.checking_pieces.remove(&self.piece_idx).inspect(|e| {
+                    g.checking_bytes = g.checking_bytes.saturating_sub(e.data.len());
+                })
+            } else {
+                None
+            }
+        };
+        if removed.is_some() {
+            drop(removed);
+            self.storage.piece_ready.notify_waiters();
+            self.storage.work_ready.notify_waiters();
+        }
+    }
 }
 
 #[derive(Debug)]
 struct StorageInner {
     pieces: HashMap<usize, CachedPiece>,
     in_flight_pieces: HashMap<usize, SharedPieceState>,
+    checking_pieces: HashMap<usize, CheckingPieceEntry>,
     legacy_in_flight: HashSet<usize>,
     active_readers: HashMap<usize, usize>, // reader_id -> current piece_idx
     pinned_pieces: HashSet<usize>,         // file head/tail pieces
     satisfied_pins: HashSet<usize>,        // pinned pieces already fetched at least once
     cached_bytes: usize,
     in_flight_bytes: usize,
+    checking_bytes: usize,
     max_cache_bytes: usize,
     touch_seq: usize,
     next_reader_id: usize,
+    next_check_token: usize,
     readahead_pieces: usize,
     reader_readahead_pct: usize,
+    responsive_mode: bool,
+    dirty_disabled_pieces: HashSet<usize>,
+    bad_hash_counts: HashMap<usize, usize>,
+    bad_hash_events: VecDeque<(usize, Vec<usize>)>,
     verified_total_pieces: usize,
     disk_dir: Option<PathBuf>,
 }
@@ -532,9 +624,11 @@ impl Drop for ReaderLease {
 pub struct PieceStorage {
     pub meta: Arc<TorrentMeta>,
     storage_id: usize,
+    self_weak: Weak<PieceStorage>,
     registry: Arc<GlobalCacheRegistry>,
     pool: PieceBufferPool,
     inner: StdMutex<StorageInner>,
+    on_bad_piece_contributors: StdMutex<Option<BadPieceCallback>>,
     piece_ready: Notify,
     pub work_ready: Notify,
     closed: AtomicBool,
@@ -588,28 +682,37 @@ impl PieceStorage {
         let eff_budget = clamped_cache.min(registry.effective_budget_bytes());
         let max_pooled = PieceBufferPool::compute_max_pooled(eff_budget, meta.piece_length);
         let pool = PieceBufferPool::new(meta.piece_length, max_pooled);
-        let storage = Arc::new(Self {
+        let storage = Arc::new_cyclic(|weak| Self {
             meta,
             storage_id,
+            self_weak: weak.clone(),
             registry: Arc::clone(&registry),
             pool,
             inner: StdMutex::new(StorageInner {
                 pieces: HashMap::new(),
                 in_flight_pieces: HashMap::new(),
+                checking_pieces: HashMap::new(),
                 legacy_in_flight: HashSet::new(),
                 active_readers: HashMap::new(),
                 pinned_pieces: pinned,
                 satisfied_pins: HashSet::new(),
                 cached_bytes: 0,
                 in_flight_bytes: 0,
+                checking_bytes: 0,
                 max_cache_bytes: clamped_cache,
                 touch_seq: 0,
                 next_reader_id: 1,
+                next_check_token: 1,
                 readahead_pieces: readahead_pieces.max(2),
                 reader_readahead_pct: 95,
+                responsive_mode: true,
+                dirty_disabled_pieces: HashSet::new(),
+                bad_hash_counts: HashMap::new(),
+                bad_hash_events: VecDeque::new(),
                 verified_total_pieces: 0,
                 disk_dir: verified_disk_dir,
             }),
+            on_bad_piece_contributors: StdMutex::new(None),
             piece_ready: Notify::new(),
             work_ready: Notify::new(),
             closed: AtomicBool::new(false),
@@ -640,16 +743,21 @@ impl PieceStorage {
         let freed = g
             .cached_bytes
             .saturating_add(g.in_flight_bytes)
+            .saturating_add(g.checking_bytes)
             .saturating_add(self.pool.pooled_bytes());
+        let old_checking = std::mem::take(&mut g.checking_pieces);
         g.pieces.clear();
         g.pieces.shrink_to_fit();
         g.in_flight_pieces.clear();
         g.in_flight_pieces.shrink_to_fit();
+        g.checking_pieces.shrink_to_fit();
         g.legacy_in_flight.clear();
         g.cached_bytes = 0;
         g.in_flight_bytes = 0;
+        g.checking_bytes = 0;
         self.pool.clear();
         drop(g);
+        drop(old_checking);
         self.piece_ready.notify_waiters();
         self.work_ready.notify_waiters();
         freed
@@ -657,6 +765,12 @@ impl PieceStorage {
 
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.dirty_disabled_pieces.clear();
+            g.bad_hash_counts.clear();
+            g.bad_hash_events.clear();
+        }
         let _ = self.clear_ram_cache();
     }
 
@@ -719,6 +833,75 @@ impl PieceStorage {
         g.reader_readahead_pct = pct.clamp(10, 95);
         drop(g);
         self.work_ready.notify_waiters();
+    }
+
+    pub fn set_responsive_mode(&self, enabled: bool) {
+        let prev = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = g.responsive_mode;
+            g.responsive_mode = enabled;
+            prev
+        };
+        if enabled && !prev {
+            self.piece_ready.notify_waiters();
+        }
+    }
+
+    pub fn set_on_bad_piece_contributors(&self, cb: Option<BadPieceCallback>) {
+        *self
+            .on_bad_piece_contributors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = cb;
+    }
+
+    pub fn take_bad_hash_contributors(&self) -> Vec<(usize, Vec<usize>)> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bad_hash_events
+            .drain(..)
+            .collect()
+    }
+
+    pub fn bad_hash_count(&self, piece_idx: usize) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bad_hash_counts
+            .get(&piece_idx)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn record_bad_piece_locked(g: &mut StorageInner, piece_idx: usize, contributors: Vec<usize>) {
+        if g.dirty_disabled_pieces.len() < MAX_DIRTY_DISABLED_PIECES {
+            g.dirty_disabled_pieces.insert(piece_idx);
+        }
+        if g.bad_hash_counts.contains_key(&piece_idx)
+            || g.bad_hash_counts.len() < MAX_DIRTY_DISABLED_PIECES
+        {
+            *g.bad_hash_counts.entry(piece_idx).or_insert(0) += 1;
+        }
+        if !contributors.is_empty() {
+            while g.bad_hash_events.len() >= MAX_BAD_HASH_EVENTS {
+                g.bad_hash_events.pop_front();
+            }
+            g.bad_hash_events.push_back((piece_idx, contributors));
+        }
+    }
+
+    fn notify_bad_piece_callback(&self, piece_idx: usize, contributors: &[usize]) {
+        if contributors.is_empty() {
+            return;
+        }
+        let cb = self
+            .on_bad_piece_contributors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = cb {
+            cb(piece_idx, contributors);
+        }
     }
 
     fn effective_readahead_window(
@@ -806,10 +989,26 @@ impl PieceStorage {
             .in_flight_bytes
     }
 
+    pub fn checking_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .checking_bytes
+    }
+
+    pub fn checking_pieces_len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .checking_pieces
+            .len()
+    }
+
     pub fn ram_usage_bytes(&self) -> usize {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.cached_bytes
             .saturating_add(g.in_flight_bytes)
+            .saturating_add(g.checking_bytes)
             .saturating_add(self.pool.pooled_bytes())
     }
 
@@ -819,11 +1018,13 @@ impl PieceStorage {
         let before = g
             .cached_bytes
             .saturating_add(g.in_flight_bytes)
+            .saturating_add(g.checking_bytes)
             .saturating_add(self.pool.pooled_bytes());
         Self::evict_to_target_locked(&mut g, piece_len, target_bytes, &self.pool, target_bytes);
         let after = g
             .cached_bytes
             .saturating_add(g.in_flight_bytes)
+            .saturating_add(g.checking_bytes)
             .saturating_add(self.pool.pooled_bytes());
         before.saturating_sub(after)
     }
@@ -846,14 +1047,27 @@ impl PieceStorage {
         piece_idx: usize,
         data: Vec<u8>,
     ) -> Result<(), &'static str> {
-        self.store_verified_piece_inner(piece_idx, data, true)
+        self.store_verified_piece_inner_with_contributors(piece_idx, data, true, Vec::new())
     }
 
-    fn store_verified_piece_inner(
+    fn release_buf_if_room_locked(&self, g: &StorageInner, effective_cap: usize, buf: Vec<u8>) {
+        let ram_after_pool = g
+            .cached_bytes
+            .saturating_add(g.in_flight_bytes)
+            .saturating_add(g.checking_bytes)
+            .saturating_add(self.pool.pooled_bytes())
+            .saturating_add(buf.len());
+        if ram_after_pool <= effective_cap {
+            self.pool.release(buf);
+        }
+    }
+
+    fn store_verified_piece_inner_with_contributors(
         &self,
         piece_idx: usize,
         data: Vec<u8>,
         count_bytes: bool,
+        contributors: Vec<usize>,
     ) -> Result<(), &'static str> {
         let Some(&expected_hash) = self.meta.piece_hashes.get(piece_idx) else {
             return Err("invalid piece index");
@@ -863,18 +1077,29 @@ impl PieceStorage {
             return Err("unexpected piece length");
         }
         if Sha1::digest(&data) != expected_hash {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.legacy_in_flight.remove(&piece_idx);
-            if let Some(st) = g.in_flight_pieces.remove(&piece_idx) {
-                g.in_flight_bytes = g.in_flight_bytes.saturating_sub(st.buf.len());
-                if !self.is_closed() {
-                    self.pool.release(st.buf);
+            let local_budget = self.registry.effective_budget_bytes();
+            let closed = {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let closed = self.is_closed();
+                g.legacy_in_flight.remove(&piece_idx);
+                let removed_in_flight = g.in_flight_pieces.remove(&piece_idx).map(|st| {
+                    g.in_flight_bytes = g.in_flight_bytes.saturating_sub(st.buf.len());
+                    st.buf
+                });
+                let eff_cap = g.max_cache_bytes.min(local_budget);
+                if !closed {
+                    Self::record_bad_piece_locked(&mut g, piece_idx, contributors.clone());
+                    if let Some(buf) = removed_in_flight {
+                        self.release_buf_if_room_locked(&g, eff_cap, buf);
+                    }
+                    self.release_buf_if_room_locked(&g, eff_cap, data);
                 }
+                closed
+            };
+            if !closed {
+                self.notify_bad_piece_callback(piece_idx, &contributors);
             }
-            if !self.is_closed() {
-                self.pool.release(data);
-            }
-            drop(g);
+            self.piece_ready.notify_waiters();
             self.work_ready.notify_waiters();
             return Err("piece sha1 mismatch");
         }
@@ -894,6 +1119,9 @@ impl PieceStorage {
                 if !self.is_closed() {
                     self.pool.release(st.buf);
                 }
+            }
+            if let Some(ck) = g.checking_pieces.remove(&piece_idx) {
+                g.checking_bytes = g.checking_bytes.saturating_sub(ck.data.len());
             }
             if g.pinned_pieces.contains(&piece_idx) {
                 g.satisfied_pins.insert(piece_idx);
@@ -941,6 +1169,7 @@ impl PieceStorage {
             let total_after = g
                 .cached_bytes
                 .saturating_add(g.in_flight_bytes)
+                .saturating_add(g.checking_bytes)
                 .saturating_add(len);
             if total_after <= effective_cap || g.pieces.is_empty() || is_urgent_reader {
                 g.touch_seq = g.touch_seq.wrapping_add(1);
@@ -953,12 +1182,146 @@ impl PieceStorage {
                         last_touch_seq: seq,
                     },
                 );
+            } else if let Ok(vec) = Arc::try_unwrap(data) {
+                self.release_buf_if_room_locked(&g, effective_cap, vec);
             }
         }
 
         self.piece_ready.notify_waiters();
         self.work_ready.notify_waiters();
         Ok(())
+    }
+
+    fn finalize_checked_piece(
+        &self,
+        piece_idx: usize,
+        check_token: usize,
+        ok: bool,
+        data: Arc<Vec<u8>>,
+        contributors: Vec<usize>,
+    ) {
+        if !ok {
+            let (closed, removed) = {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let closed = self.is_closed();
+                let removed = if g
+                    .checking_pieces
+                    .get(&piece_idx)
+                    .is_some_and(|e| e.token == check_token)
+                {
+                    g.checking_pieces.remove(&piece_idx).inspect(|e| {
+                        g.checking_bytes = g.checking_bytes.saturating_sub(e.data.len());
+                    })
+                } else {
+                    None
+                };
+                if !closed {
+                    Self::record_bad_piece_locked(&mut g, piece_idx, contributors.clone());
+                }
+                (closed, removed)
+            };
+            drop(removed);
+            if !closed {
+                self.notify_bad_piece_callback(piece_idx, &contributors);
+                if let Ok(vec) = Arc::try_unwrap(data) {
+                    let local_budget = self.registry.effective_budget_bytes();
+                    let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if !self.is_closed() {
+                        let eff_cap = g.max_cache_bytes.min(local_budget);
+                        self.release_buf_if_room_locked(&g, eff_cap, vec);
+                    }
+                }
+            }
+            self.piece_ready.notify_waiters();
+            self.work_ready.notify_waiters();
+            return;
+        }
+
+        let len = data.len();
+        self.touch();
+
+        let disk_target = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if self.is_closed()
+                || g.checking_pieces
+                    .get(&piece_idx)
+                    .is_none_or(|e| e.token != check_token)
+            {
+                return;
+            }
+            g.disk_dir
+                .as_ref()
+                .map(|dir| (dir.join(format!("p_{piece_idx}.bin")), Arc::clone(&data)))
+        };
+
+        if let Some((path, raw)) = disk_target {
+            let _ = std::fs::write(&path, &*raw);
+        }
+
+        if self.is_closed() {
+            return;
+        }
+
+        // `len` is already accounted in `checking_bytes`, so incoming_bytes is 0 here.
+        let local_ceiling = self.registry.ensure_headroom(self.storage_id, 0);
+        let piece_len = self.meta.piece_length.max(1);
+
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if self.is_closed()
+                || g.checking_pieces
+                    .get(&piece_idx)
+                    .is_none_or(|e| e.token != check_token)
+            {
+                return;
+            }
+            if let Some(removed) = g.checking_pieces.remove(&piece_idx) {
+                g.checking_bytes = g.checking_bytes.saturating_sub(removed.data.len());
+            }
+            if g.pinned_pieces.contains(&piece_idx) {
+                g.satisfied_pins.insert(piece_idx);
+            }
+            g.verified_total_pieces = g.verified_total_pieces.saturating_add(1);
+            if let Some(existing) = g.pieces.remove(&piece_idx) {
+                g.cached_bytes = g.cached_bytes.saturating_sub(existing.data.len());
+                if let Ok(vec) = Arc::try_unwrap(existing.data) {
+                    self.pool.release(vec);
+                }
+            }
+            let effective_cap = g.max_cache_bytes.min(local_ceiling);
+            let target_before_insert = effective_cap.saturating_sub(len);
+            Self::evict_to_target_locked(
+                &mut g,
+                piece_len,
+                target_before_insert,
+                &self.pool,
+                target_before_insert,
+            );
+
+            let is_urgent_reader = g.active_readers.values().any(|&rp| rp == piece_idx);
+            let total_after = g
+                .cached_bytes
+                .saturating_add(g.in_flight_bytes)
+                .saturating_add(g.checking_bytes)
+                .saturating_add(len);
+            if total_after <= effective_cap || g.pieces.is_empty() || is_urgent_reader {
+                g.touch_seq = g.touch_seq.wrapping_add(1);
+                let seq = g.touch_seq;
+                g.cached_bytes = g.cached_bytes.saturating_add(len);
+                g.pieces.insert(
+                    piece_idx,
+                    CachedPiece {
+                        data,
+                        last_touch_seq: seq,
+                    },
+                );
+            } else if let Ok(vec) = Arc::try_unwrap(data) {
+                self.release_buf_if_room_locked(&g, effective_cap, vec);
+            }
+        }
+
+        self.piece_ready.notify_waiters();
+        self.work_ready.notify_waiters();
     }
 
     pub fn release_in_flight(&self, piece_idx: usize) {
@@ -1069,7 +1432,10 @@ impl PieceStorage {
 
         // 5. Fallback sequential preload from start when idle and cache < 75% full.
         if reader_pieces.is_empty()
-            && g.cached_bytes.saturating_add(g.in_flight_bytes) < (eff_budget * 3 / 4)
+            && g.cached_bytes
+                .saturating_add(g.in_flight_bytes)
+                .saturating_add(g.checking_bytes)
+                < (eff_budget * 3 / 4)
         {
             for idx in 0..total.min(window.max(4)) {
                 push(idx, false);
@@ -1137,13 +1503,18 @@ impl PieceStorage {
                     let piece_idx = *piece_idx;
                     if !peer_has.get(piece_idx).copied().unwrap_or(false)
                         || g.pieces.contains_key(&piece_idx)
+                        || g.checking_pieces.contains_key(&piece_idx)
                         || g.legacy_in_flight.contains(&piece_idx)
                     {
                         continue;
                     }
 
                     if !g.in_flight_pieces.contains_key(&piece_idx) {
-                        if g.in_flight_pieces.len() < max_inflight {
+                        if g.in_flight_pieces
+                            .len()
+                            .saturating_add(g.checking_pieces.len())
+                            < max_inflight
+                        {
                             need_alloc = Some((piece_idx, *is_urgent));
                             break;
                         }
@@ -1167,6 +1538,26 @@ impl PieceStorage {
                                     g.in_flight_bytes =
                                         g.in_flight_bytes.saturating_sub(removed.buf.len());
                                     self.pool.release(removed.buf);
+                                }
+                                need_alloc = Some((piece_idx, true));
+                                break;
+                            }
+                            let ck_victim = g
+                                .checking_pieces
+                                .keys()
+                                .copied()
+                                .filter(|idx| !reader_heads.contains(idx))
+                                .max_by_key(|&idx| {
+                                    reader_heads
+                                        .iter()
+                                        .map(|&rp| idx.abs_diff(rp))
+                                        .min()
+                                        .unwrap_or(1_000_000)
+                                });
+                            if let Some(v_idx) = ck_victim {
+                                if let Some(removed) = g.checking_pieces.remove(&v_idx) {
+                                    g.checking_bytes =
+                                        g.checking_bytes.saturating_sub(removed.data.len());
                                 }
                                 need_alloc = Some((piece_idx, true));
                                 break;
@@ -1278,6 +1669,7 @@ impl PieceStorage {
             if self.is_closed()
                 || g.pieces.contains_key(&alloc_idx)
                 || g.in_flight_pieces.contains_key(&alloc_idx)
+                || g.checking_pieces.contains_key(&alloc_idx)
                 || g.legacy_in_flight.contains(&alloc_idx)
             {
                 continue;
@@ -1285,7 +1677,12 @@ impl PieceStorage {
             let eff_cap = g.max_cache_bytes.min(local_ceiling);
             let max_inflight =
                 Self::max_concurrent_inflight(piece_len, eff_cap, g.active_readers.len());
-            if g.in_flight_pieces.len() >= max_inflight && !is_urgent {
+            if g.in_flight_pieces
+                .len()
+                .saturating_add(g.checking_pieces.len())
+                >= max_inflight
+                && !is_urgent
+            {
                 break;
             }
             let target_before = eff_cap.saturating_sub(alloc_len);
@@ -1310,7 +1707,7 @@ impl PieceStorage {
     }
 
     /// Submit one downloaded 16 KiB block into the shared piece assembly buffer.
-    /// SHA-1 verification runs outside the storage mutex when the final block completes.
+    /// SHA-1 verification runs outside the storage mutex (and via `spawn_blocking` for pieces >= 512 KiB).
     pub fn submit_block(
         &self,
         peer_token: usize,
@@ -1323,7 +1720,26 @@ impl PieceStorage {
         }
         let b_idx = begin / STREAM_BLOCK_SIZE;
 
-        let completed_buf: Option<Vec<u8>> = {
+        enum CompletedAction {
+            InFlight {
+                notify_dirty: bool,
+            },
+            VerifySync {
+                buf: Vec<u8>,
+                contributors: Vec<usize>,
+            },
+            VerifyAsync {
+                storage: Arc<PieceStorage>,
+                handle: tokio::runtime::Handle,
+                check_token: usize,
+                expected_hash: [u8; 20],
+                data: Arc<Vec<u8>>,
+                contributors: Vec<usize>,
+                notify_dirty: bool,
+            },
+        }
+
+        let action = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let Some(state) = g.in_flight_pieces.get_mut(&piece_idx) else {
                 return BlockSubmitOutcome::DuplicateOrStale;
@@ -1342,30 +1758,111 @@ impl PieceStorage {
             }
             state.buf[begin..begin + block.len()].copy_from_slice(block);
             state.received[b_idx] = true;
+            state.contributors.insert(peer_token);
             state.completed_blocks += 1;
             state.last_progress = Instant::now();
             self.bytes_downloaded
                 .fetch_add(block.len(), Ordering::Relaxed);
 
-            if state.completed_blocks >= state.num_blocks {
-                if let Some(done) = g.in_flight_pieces.remove(&piece_idx) {
-                    g.in_flight_bytes = g.in_flight_bytes.saturating_sub(done.buf.len());
-                    Some(done.buf)
+            let is_complete = state.completed_blocks >= state.num_blocks;
+            let allow_dirty = g.responsive_mode && !g.dirty_disabled_pieces.contains(&piece_idx);
+            let notify_dirty = allow_dirty && g.active_readers.values().any(|&rp| rp == piece_idx);
+
+            if is_complete {
+                let Some(done) = g.in_flight_pieces.remove(&piece_idx) else {
+                    return BlockSubmitOutcome::DuplicateOrStale;
+                };
+                g.in_flight_bytes = g.in_flight_bytes.saturating_sub(done.buf.len());
+                let mut contributors: Vec<usize> = done.contributors.into_iter().collect();
+                contributors.sort_unstable();
+
+                if done.buf.len() >= ASYNC_SHA1_THRESHOLD
+                    && !self.is_closed()
+                    && let Some(&expected_hash) = self.meta.piece_hashes.get(piece_idx)
+                    && let Some(storage) = self.self_weak.upgrade()
+                    && let Ok(handle) = tokio::runtime::Handle::try_current()
+                {
+                    let check_token = g.next_check_token;
+                    g.next_check_token = g.next_check_token.wrapping_add(1).max(1);
+                    let data = Arc::new(done.buf);
+                    g.checking_bytes = g.checking_bytes.saturating_add(data.len());
+                    g.checking_pieces.insert(
+                        piece_idx,
+                        CheckingPieceEntry {
+                            token: check_token,
+                            data: Arc::clone(&data),
+                            allow_dirty,
+                        },
+                    );
+                    CompletedAction::VerifyAsync {
+                        storage,
+                        handle,
+                        check_token,
+                        expected_hash,
+                        data,
+                        contributors,
+                        notify_dirty,
+                    }
                 } else {
-                    None
+                    CompletedAction::VerifySync {
+                        buf: done.buf,
+                        contributors,
+                    }
                 }
             } else {
-                None
+                CompletedAction::InFlight { notify_dirty }
             }
         };
 
-        if let Some(buf) = completed_buf {
-            match self.store_verified_piece_inner(piece_idx, buf, false) {
-                Ok(()) => BlockSubmitOutcome::PieceCompleted,
-                Err(_) => BlockSubmitOutcome::PieceHashMismatch,
+        match action {
+            CompletedAction::InFlight { notify_dirty } => {
+                if notify_dirty {
+                    self.piece_ready.notify_waiters();
+                }
+                BlockSubmitOutcome::Accepted
             }
-        } else {
-            BlockSubmitOutcome::Accepted
+            CompletedAction::VerifySync { buf, contributors } => {
+                match self.store_verified_piece_inner_with_contributors(
+                    piece_idx,
+                    buf,
+                    false,
+                    contributors,
+                ) {
+                    Ok(()) => BlockSubmitOutcome::PieceCompleted,
+                    Err(_) => BlockSubmitOutcome::PieceHashMismatch,
+                }
+            }
+            CompletedAction::VerifyAsync {
+                storage,
+                handle,
+                check_token,
+                expected_hash,
+                data,
+                contributors,
+                notify_dirty,
+            } => {
+                if notify_dirty {
+                    self.piece_ready.notify_waiters();
+                }
+                let mut guard =
+                    CheckingPieceGuard::new(Arc::clone(&storage), piece_idx, check_token);
+                handle.spawn(async move {
+                    let sem = sha1_semaphore();
+                    let Ok(_permit) = sem.acquire().await else {
+                        return;
+                    };
+                    let hash_data = Arc::clone(&data);
+                    let ok =
+                        match tokio::task::spawn_blocking(move || Sha1::digest(&hash_data)).await {
+                            Ok(digest) => digest == expected_hash,
+                            Err(_) => return,
+                        };
+                    drop(_permit);
+                    storage.finalize_checked_piece(piece_idx, check_token, ok, data, contributors);
+                    guard.disarm();
+                });
+                BlockSubmitOutcome::PieceCompleted
+            }
         }
     }
 
@@ -1388,7 +1885,9 @@ impl PieceStorage {
         g.active_readers.values().any(|&rp| {
             let end = rp.saturating_add(window).min(total.saturating_sub(1));
             (rp..=end).any(|idx| {
-                peer_has.get(idx).copied().unwrap_or(false) && !g.pieces.contains_key(&idx)
+                peer_has.get(idx).copied().unwrap_or(false)
+                    && !g.pieces.contains_key(&idx)
+                    && !g.checking_pieces.contains_key(&idx)
             })
         })
     }
@@ -1403,13 +1902,18 @@ impl PieceStorage {
         if target_bytes == 0
             || g.cached_bytes
                 .saturating_add(g.in_flight_bytes)
+                .saturating_add(g.checking_bytes)
                 .saturating_add(pool.pooled_bytes())
                 > max_total_with_pool
         {
             pool.clear();
         }
 
-        if g.cached_bytes.saturating_add(g.in_flight_bytes) <= target_bytes {
+        if g.cached_bytes
+            .saturating_add(g.in_flight_bytes)
+            .saturating_add(g.checking_bytes)
+            <= target_bytes
+        {
             return;
         }
 
@@ -1425,7 +1929,11 @@ impl PieceStorage {
                 .max(1),
         );
 
-        while g.cached_bytes.saturating_add(g.in_flight_bytes) > target_bytes
+        while g
+            .cached_bytes
+            .saturating_add(g.in_flight_bytes)
+            .saturating_add(g.checking_bytes)
+            > target_bytes
             && !g.pieces.is_empty()
         {
             // When there are no active readers and target is 0, flush all cached pieces immediately.
@@ -1486,13 +1994,17 @@ impl PieceStorage {
 
         // If still above target (e.g. tight MemAvailable or inactive torrent dropped to 0),
         // evict non-reader in-flight piece buffers farthest from active readers.
-        while g.cached_bytes.saturating_add(g.in_flight_bytes) > target_bytes
+        while g
+            .cached_bytes
+            .saturating_add(g.in_flight_bytes)
+            .saturating_add(g.checking_bytes)
+            > target_bytes
             && !g.in_flight_pieces.is_empty()
         {
             let victim = g
                 .in_flight_pieces
                 .iter()
-                .filter(|&(&idx, _)| !reader_positions.contains(&idx))
+                .filter(|&(&idx, _)| target_bytes == 0 || !reader_positions.contains(&idx))
                 .max_by_key(|&(&idx, st)| {
                     let dist = reader_positions
                         .iter()
@@ -1515,9 +2027,44 @@ impl PieceStorage {
             }
         }
 
+        // If still above target, cancel non-reader checking pieces farthest from active readers;
+        // their background verification tasks observe the removed token and discard the buffer.
+        while g
+            .cached_bytes
+            .saturating_add(g.in_flight_bytes)
+            .saturating_add(g.checking_bytes)
+            > target_bytes
+            && !g.checking_pieces.is_empty()
+        {
+            let victim = if reader_positions.is_empty() && target_bytes == 0 {
+                g.checking_pieces.keys().next().copied()
+            } else {
+                g.checking_pieces
+                    .keys()
+                    .copied()
+                    .filter(|idx| target_bytes == 0 || !reader_positions.contains(idx))
+                    .max_by_key(|&idx| {
+                        reader_positions
+                            .iter()
+                            .map(|&rp| idx.abs_diff(rp))
+                            .min()
+                            .unwrap_or(1_000_000)
+                    })
+            };
+            let Some(v_idx) = victim else {
+                break;
+            };
+            if let Some(removed) = g.checking_pieces.remove(&v_idx) {
+                g.checking_bytes = g.checking_bytes.saturating_sub(removed.data.len());
+            } else {
+                break;
+            }
+        }
+
         if target_bytes == 0
             || g.cached_bytes
                 .saturating_add(g.in_flight_bytes)
+                .saturating_add(g.checking_bytes)
                 .saturating_add(pool.pooled_bytes())
                 > max_total_with_pool
         {
@@ -1538,6 +2085,7 @@ impl PieceStorage {
             idx < total
                 && peer_has.get(idx).copied().unwrap_or(false)
                 && !g.pieces.contains_key(&idx)
+                && !g.checking_pieces.contains_key(&idx)
                 && !g.legacy_in_flight.contains(&idx)
                 && !g.in_flight_pieces.contains_key(&idx)
         };
@@ -1627,6 +2175,25 @@ impl PieceStorage {
                     cp_mut.last_touch_seq = seq;
                 }
                 return true;
+            }
+            if g.responsive_mode && !g.dirty_disabled_pieces.contains(&piece_idx) {
+                let Some(end) = offset.checked_add(len) else {
+                    return false;
+                };
+                if let Some(entry) = g.checking_pieces.get(&piece_idx)
+                    && entry.allow_dirty
+                    && let Some(slice) = entry.data.get(offset..end)
+                {
+                    out.extend_from_slice(slice);
+                    return true;
+                }
+                if let Some(st) = g.in_flight_pieces.get(&piece_idx)
+                    && st.has_contiguous_range(offset, len)
+                    && let Some(slice) = st.buf.get(offset..end)
+                {
+                    out.extend_from_slice(slice);
+                    return true;
+                }
             }
             g.disk_dir.clone()
         };
@@ -2147,5 +2714,459 @@ mod tests {
         );
         assert_eq!(st_a.pool.free_len(), 0);
         assert_eq!(st_a.ram_usage_bytes(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dirty_prefix_serves_contiguous_blocks_before_piece_completes() {
+        let piece_len = 256 * 1024; // 16 blocks of 16 KiB
+        let (meta, raw_pieces) = make_test_meta(2, piece_len);
+        let storage = PieceStorage::new(Arc::clone(&meta), 4 * piece_len, 2, None);
+        storage.set_responsive_mode(true);
+        let all_have = vec![true; 2];
+
+        let lease = storage.register_reader(0);
+        let p1 = storage.alloc_peer_token();
+        let reqs = storage.claim_blocks_for_peer(p1, &all_have, 16);
+        assert_eq!(reqs.len(), 16);
+
+        // Deliver blocks 0 and 1 (32 KiB) only.
+        for b in [0usize, 1] {
+            let r = reqs[b];
+            assert_eq!(
+                storage.submit_block(
+                    p1,
+                    r.piece_idx,
+                    r.begin,
+                    &raw_pieces[0][r.begin..r.begin + r.len]
+                ),
+                BlockSubmitOutcome::Accepted
+            );
+        }
+        assert!(!storage.has_piece(0));
+
+        // Contiguous prefix 0..32 KiB must return immediately before blocks 2..15 arrive.
+        let mut out = Vec::with_capacity(32 * 1024);
+        let n = storage
+            .read_piece_slice_into_blocking(
+                &lease,
+                0,
+                0,
+                32 * 1024,
+                &mut out,
+                Duration::from_millis(200),
+            )
+            .await
+            .expect("dirty prefix 0..32 KiB should be served immediately");
+        assert_eq!(n, 32 * 1024);
+        assert_eq!(out, raw_pieces[0][..32 * 1024]);
+
+        // Submit block 3 (leaving gap at block 2): 0..64 KiB must NOT be satisfied.
+        let r3 = reqs[3];
+        assert_eq!(
+            storage.submit_block(
+                p1,
+                r3.piece_idx,
+                r3.begin,
+                &raw_pieces[0][r3.begin..r3.begin + r3.len]
+            ),
+            BlockSubmitOutcome::Accepted
+        );
+        assert!(storage.try_get_piece_slice(0, 0, 64 * 1024).is_none());
+        let mut gap_out = Vec::new();
+        assert!(
+            storage
+                .read_piece_slice_into_blocking(
+                    &lease,
+                    0,
+                    0,
+                    64 * 1024,
+                    &mut gap_out,
+                    Duration::from_millis(60)
+                )
+                .await
+                .is_err(),
+            "range with missing block 2 must not return dirty data"
+        );
+
+        // Waking reader when gap block 2 arrives.
+        let st_reader = Arc::clone(&storage);
+        let lease_wait = storage.register_reader(0);
+        let waiter = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let n = st_reader
+                .read_piece_slice_into_blocking(
+                    &lease_wait,
+                    0,
+                    0,
+                    64 * 1024,
+                    &mut buf,
+                    Duration::from_millis(500),
+                )
+                .await?;
+            Ok::<(usize, Vec<u8>), anyhow::Error>((n, buf))
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let r2 = reqs[2];
+        assert_eq!(
+            storage.submit_block(
+                p1,
+                r2.piece_idx,
+                r2.begin,
+                &raw_pieces[0][r2.begin..r2.begin + r2.len]
+            ),
+            BlockSubmitOutcome::Accepted
+        );
+        let (wn, wbuf) = waiter
+            .await
+            .unwrap()
+            .expect("waiter should wake on block 2");
+        assert_eq!(wn, 64 * 1024);
+        assert_eq!(wbuf, raw_pieces[0][..64 * 1024]);
+
+        // With responsive_mode = false, reading 0..32 KiB waits until full piece verification.
+        let storage_off = PieceStorage::new(meta, 4 * piece_len, 2, None);
+        storage_off.set_responsive_mode(false);
+        let lease_off = storage_off.register_reader(0);
+        let p2 = storage_off.alloc_peer_token();
+        let reqs_off = storage_off.claim_blocks_for_peer(p2, &all_have, 16);
+        for b in [0usize, 1] {
+            let r = reqs_off[b];
+            assert_eq!(
+                storage_off.submit_block(
+                    p2,
+                    r.piece_idx,
+                    r.begin,
+                    &raw_pieces[0][r.begin..r.begin + r.len]
+                ),
+                BlockSubmitOutcome::Accepted
+            );
+        }
+        let mut off_buf = Vec::new();
+        assert!(
+            storage_off
+                .read_piece_slice_into_blocking(
+                    &lease_off,
+                    0,
+                    0,
+                    32 * 1024,
+                    &mut off_buf,
+                    Duration::from_millis(80)
+                )
+                .await
+                .is_err(),
+            "responsive_mode=false must not serve partial blocks before SHA-1"
+        );
+        for r in &reqs_off[2..] {
+            let _ = storage_off.submit_block(
+                p2,
+                r.piece_idx,
+                r.begin,
+                &raw_pieces[0][r.begin..r.begin + r.len],
+            );
+        }
+        let n = storage_off
+            .read_piece_slice_into_blocking(
+                &lease_off,
+                0,
+                0,
+                32 * 1024,
+                &mut off_buf,
+                Duration::from_millis(500),
+            )
+            .await
+            .expect("verified piece must serve after completion");
+        assert_eq!(n, 32 * 1024);
+        assert_eq!(off_buf, raw_pieces[0][..32 * 1024]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn async_sha1_offloads_large_piece_and_tracks_checking_state() {
+        let piece_len = 1024 * 1024; // 1 MiB >= 512 KiB
+        let (meta, raw_pieces) = make_test_meta(2, piece_len);
+        let storage = PieceStorage::new(meta, 4 * piece_len, 2, None);
+        let all_have = vec![true; 2];
+        let _lease = storage.register_reader(0);
+
+        let p1 = storage.alloc_peer_token();
+        let reqs = storage.claim_blocks_for_peer(p1, &all_have, 64);
+        assert_eq!(reqs.len(), 64);
+        for (i, r) in reqs.iter().enumerate() {
+            let expected = if i + 1 == reqs.len() {
+                BlockSubmitOutcome::PieceCompleted
+            } else {
+                BlockSubmitOutcome::Accepted
+            };
+            assert_eq!(
+                storage.submit_block(
+                    p1,
+                    r.piece_idx,
+                    r.begin,
+                    &raw_pieces[0][r.begin..r.begin + r.len]
+                ),
+                expected
+            );
+        }
+
+        // Wait for background SHA-1 task to complete.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !storage.has_piece(0) || storage.checking_bytes() != 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for async SHA-1 verification"
+            );
+            tokio::select! {
+                _ = storage.work_ready.notified() => {}
+                _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+        }
+
+        assert_eq!(storage.checking_bytes(), 0);
+        assert_eq!(storage.checking_pieces_len(), 0);
+        assert!(storage.has_piece(0));
+        assert_eq!(storage.cached_bytes(), piece_len);
+        assert_eq!(storage.in_flight_bytes(), 0);
+        assert_eq!(
+            storage.pool.free_len(),
+            0,
+            "verified piece buffer moves into cache without leaking extra pool buffers"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bad_hash_clears_checking_records_contributors_and_disables_dirty_retry() {
+        let piece_len = 1024 * 1024; // 1 MiB >= 512 KiB
+        let (meta, raw_pieces) = make_test_meta(2, piece_len);
+        let storage = PieceStorage::new(meta, 4 * piece_len, 2, None);
+        storage.set_responsive_mode(true);
+        let all_have = vec![true; 2];
+        let lease = storage.register_reader(0);
+
+        let bad_notify = Arc::new(Notify::new());
+        let bad_notify_cb = Arc::clone(&bad_notify);
+        storage.set_on_bad_piece_contributors(Some(Arc::new(move |_idx, _peers| {
+            bad_notify_cb.notify_waiters();
+        })));
+
+        // Claim all 64 blocks: block 0 assigned to peer 7 (corrupted), blocks 1..64 to peer 9 (valid).
+        let reqs_p7 = storage.claim_blocks_for_peer(7, &all_have, 1);
+        let reqs_p9 = storage.claim_blocks_for_peer(9, &all_have, 63);
+        assert_eq!(reqs_p7.len(), 1);
+        assert_eq!(reqs_p9.len(), 63);
+
+        let mut corrupt_b0 =
+            raw_pieces[0][reqs_p7[0].begin..reqs_p7[0].begin + reqs_p7[0].len].to_vec();
+        corrupt_b0[0] ^= 0xFF;
+        assert_eq!(
+            storage.submit_block(7, reqs_p7[0].piece_idx, reqs_p7[0].begin, &corrupt_b0),
+            BlockSubmitOutcome::Accepted
+        );
+        for (i, r) in reqs_p9.iter().enumerate() {
+            let expected = if i + 1 == reqs_p9.len() {
+                BlockSubmitOutcome::PieceCompleted
+            } else {
+                BlockSubmitOutcome::Accepted
+            };
+            assert_eq!(
+                storage.submit_block(
+                    9,
+                    r.piece_idx,
+                    r.begin,
+                    &raw_pieces[0][r.begin..r.begin + r.len]
+                ),
+                expected
+            );
+        }
+
+        // Wait for async SHA-1 failure callback.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let wait_fut = bad_notify.notified();
+            tokio::pin!(wait_fut);
+            wait_fut.as_mut().enable();
+            if storage.checking_bytes() == 0 && storage.bad_hash_count(0) > 0 {
+                break;
+            }
+            let now = tokio::time::Instant::now();
+            assert!(now < deadline, "timed out waiting for bad hash handling");
+            let _ = tokio::time::timeout(deadline - now, wait_fut).await;
+        }
+
+        assert_eq!(storage.checking_pieces_len(), 0);
+        assert_eq!(storage.checking_bytes(), 0);
+        assert!(!storage.has_piece(0));
+        let bad_events = storage.take_bad_hash_contributors();
+        assert_eq!(bad_events, vec![(0, vec![7, 9])]);
+
+        // Retry poisoned piece 0 with responsive_mode = true: partial prefix must NOT be served dirty.
+        let retry_reqs = storage.claim_blocks_for_peer(9, &all_have, 64);
+        assert_eq!(retry_reqs.len(), 64);
+        for r in &retry_reqs[..2] {
+            assert_eq!(
+                storage.submit_block(
+                    9,
+                    r.piece_idx,
+                    r.begin,
+                    &raw_pieces[0][r.begin..r.begin + r.len]
+                ),
+                BlockSubmitOutcome::Accepted
+            );
+        }
+        assert!(
+            storage.try_get_piece_slice(0, 0, 32 * 1024).is_none(),
+            "poisoned piece must not serve dirty prefix on retry"
+        );
+        let mut retry_out = Vec::new();
+        assert!(
+            storage
+                .read_piece_slice_into_blocking(
+                    &lease,
+                    0,
+                    0,
+                    32 * 1024,
+                    &mut retry_out,
+                    Duration::from_millis(80)
+                )
+                .await
+                .is_err(),
+            "poisoned piece reader must wait until full valid SHA-1 passes"
+        );
+
+        // Complete valid retry and verify full read succeeds.
+        for r in &retry_reqs[2..] {
+            let _ = storage.submit_block(
+                9,
+                r.piece_idx,
+                r.begin,
+                &raw_pieces[0][r.begin..r.begin + r.len],
+            );
+        }
+        let n = storage
+            .read_piece_slice_into_blocking(
+                &lease,
+                0,
+                0,
+                32 * 1024,
+                &mut retry_out,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("valid retry should eventually serve after SHA-1 passes");
+        assert_eq!(n, 32 * 1024);
+        assert_eq!(retry_out, raw_pieces[0][..32 * 1024]);
+        assert_eq!(storage.checking_bytes(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rapid_seeks_during_async_sha1_no_deadlock_or_pool_leak() {
+        let piece_len = 1024 * 1024; // 1 MiB >= 512 KiB
+        let num_pieces = 12usize;
+        let cap = 3 * piece_len;
+        let (meta, raw_pieces) = make_test_meta(num_pieces, piece_len);
+        let storage = PieceStorage::new(meta, cap, 2, None);
+        storage.set_responsive_mode(true);
+        let all_have = vec![true; num_pieces];
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let st_feeder = Arc::clone(&storage);
+        let stop_feeder = Arc::clone(&stop);
+        let raw_feeder = raw_pieces.clone();
+        let feeder = tokio::spawn(async move {
+            let p1 = st_feeder.alloc_peer_token();
+            let mut poisoned_once = HashSet::new();
+            while !stop_feeder.load(Ordering::Relaxed) {
+                let reqs = st_feeder.claim_blocks_for_peer(p1, &all_have, 16);
+                if reqs.is_empty() {
+                    tokio::select! {
+                        _ = st_feeder.work_ready.notified() => {}
+                        _ = tokio::time::sleep(Duration::from_millis(2)) => {}
+                    }
+                    continue;
+                }
+                for r in reqs {
+                    let slice = &raw_feeder[r.piece_idx][r.begin..r.begin + r.len];
+                    if r.piece_idx % 4 == 0
+                        && r.begin + r.len == piece_len
+                        && poisoned_once.insert(r.piece_idx)
+                    {
+                        let mut bad = slice.to_vec();
+                        if let Some(last) = bad.last_mut() {
+                            *last ^= 0xAA;
+                        }
+                        let _ = st_feeder.submit_block(p1, r.piece_idx, r.begin, &bad);
+                    } else {
+                        let _ = st_feeder.submit_block(p1, r.piece_idx, r.begin, slice);
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+
+        let seek_order = [
+            0usize, 11, 4, 8, 2, 7, 1, 10, 5, 9, 3, 6, 0, 8, 4, 11, 2, 6, 9, 3,
+        ];
+        let mut seek_tasks = Vec::new();
+        let sem = Arc::new(tokio::sync::Semaphore::new(2));
+        for target_piece in seek_order {
+            let st_c = Arc::clone(&storage);
+            let raw_c = raw_pieces[target_piece].clone();
+            let sem_c = Arc::clone(&sem);
+            seek_tasks.push(tokio::spawn(async move {
+                let _permit = sem_c.acquire().await.unwrap();
+                let lease = st_c.register_reader(target_piece);
+                let mut buf = Vec::with_capacity(64 * 1024);
+                let n = st_c
+                    .read_piece_slice_into_blocking(
+                        &lease,
+                        target_piece,
+                        0,
+                        64 * 1024,
+                        &mut buf,
+                        Duration::from_secs(5),
+                    )
+                    .await
+                    .expect("seek read must complete without deadlock");
+                assert_eq!(n, 64 * 1024);
+                assert_eq!(buf, raw_c[..64 * 1024]);
+            }));
+        }
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            for t in seek_tasks {
+                t.await.unwrap();
+            }
+        })
+        .await
+        .expect("rapid seeks timed out (possible deadlock)");
+
+        stop.store(true, Ordering::Relaxed);
+        storage.work_ready.notify_waiters();
+        feeder.await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while storage.checking_bytes() != 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "checking_bytes did not drain to 0"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let max_pooled = PieceBufferPool::compute_max_pooled(cap, piece_len);
+        assert_eq!(storage.checking_bytes(), 0);
+        assert_eq!(storage.checking_pieces_len(), 0);
+        assert!(
+            storage.ram_usage_bytes() <= cap,
+            "ram_usage_bytes {} exceeded cap {cap}",
+            storage.ram_usage_bytes()
+        );
+        assert!(
+            storage.pool.free_len() <= max_pooled,
+            "pool free_len {} exceeded max_pooled {max_pooled}",
+            storage.pool.free_len()
+        );
+
+        storage.close();
+        assert_eq!(storage.ram_usage_bytes(), 0);
+        assert_eq!(storage.checking_bytes(), 0);
     }
 }
