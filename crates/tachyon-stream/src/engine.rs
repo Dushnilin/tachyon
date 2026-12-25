@@ -3483,7 +3483,31 @@ mod tests {
                         break;
                     }
                     if body[0] == 6 && body.len() == 13 {
-                        tokio::time::sleep(block_delay).await;
+                        let deadline = tokio::time::Instant::now() + block_delay;
+                        let mut peek_buf = [0u8; 1];
+                        let mut closed = false;
+                        while tokio::time::Instant::now() < deadline {
+                            let step = Duration::from_millis(25)
+                                .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+                            if step.is_zero() {
+                                break;
+                            }
+                            tokio::time::sleep(step).await;
+                            tokio::select! {
+                                r = stream.peek(&mut peek_buf) => match r {
+                                    Ok(0) | Err(_) => {
+                                        closed = true;
+                                        break;
+                                    }
+                                    Ok(_) => {}
+                                },
+                                _ = tokio::time::sleep(Duration::from_millis(1)) => {}
+                            }
+                        }
+                        if closed {
+                            disconnected_c.store(true, Ordering::Relaxed);
+                            break;
+                        }
                         let idx = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
                         let begin =
                             u32::from_be_bytes([body[5], body[6], body[7], body[8]]) as usize;
@@ -3600,6 +3624,12 @@ mod tests {
         for (i, chunk) in out.chunks(piece_len).enumerate() {
             assert_eq!(chunk, &raw_pieces[i][..]);
         }
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while !(slow1_disc.load(Ordering::Relaxed) || slow2_disc.load(Ordering::Relaxed)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
         assert!(
             slow1_disc.load(Ordering::Relaxed) || slow2_disc.load(Ordering::Relaxed),
             "at least one slow seed must have been evicted by preemption"

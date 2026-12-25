@@ -1,4 +1,13 @@
 import { signal } from '@preact/signals';
+import type {
+  AmneziaInspectResponse,
+  AmneziaSyncResponse,
+  CoreActionResponse,
+  OutboundSource,
+  RoutingSection,
+  SourceRefreshResponse,
+  StoreData,
+} from './types';
 
 export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
 export type AuthMode = 'password' | 'userpass';
@@ -185,10 +194,184 @@ export function getStatus(): Promise<Record<string, unknown>> {
   return apiFetch<Record<string, unknown>>('/api/status');
 }
 
-export function getStore(): Promise<Record<string, unknown>> {
-  return apiFetch<Record<string, unknown>>('/api/store');
+export function getStore(): Promise<StoreData> {
+  return apiFetch<StoreData>('/api/store');
+}
+
+export function coreAction(
+  action: 'start' | 'stop' | 'restart' | 'reload',
+): Promise<CoreActionResponse> {
+  return apiFetch<CoreActionResponse>(`/api/core/${action}`, {
+    method: 'POST',
+    timeoutMs: 30000,
+  });
+}
+
+export function saveSection(
+  section: Partial<RoutingSection>,
+): Promise<{ ok?: boolean; error?: string; section?: RoutingSection }> {
+  return apiFetch('/api/sections/save', { method: 'POST', body: section });
+}
+
+export function deleteSection(
+  id: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/sections/delete', { method: 'POST', body: { id } });
+}
+
+export function reorderSection(payload: {
+  id: string;
+  dir?: number;
+  to_index?: number;
+}): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/sections/reorder', { method: 'POST', body: payload });
+}
+
+export function selectSectionNode(
+  section_id: string,
+  tag: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/sections/select-node', {
+    method: 'POST',
+    body: { section_id, tag },
+  });
+}
+
+export function saveSource(
+  source: Partial<OutboundSource>,
+): Promise<{ ok?: boolean; error?: string; source?: OutboundSource }> {
+  return apiFetch('/api/sources/save', { method: 'POST', body: source });
+}
+
+export function deleteSource(
+  id: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/sources/delete', { method: 'POST', body: { id } });
+}
+
+export function refreshSource(id: string): Promise<SourceRefreshResponse> {
+  return apiFetch<SourceRefreshResponse>('/api/sources/refresh', {
+    method: 'POST',
+    body: { id },
+    timeoutMs: 60000,
+  });
+}
+
+export function inspectAmneziaPremium(payload: {
+  key: string;
+  source_id?: string;
+  endpoint?: string;
+  public_key?: string;
+  fetch_account?: boolean;
+}): Promise<AmneziaInspectResponse> {
+  return apiFetch<AmneziaInspectResponse>(
+    '/api/outbounds/amnezia-premium/inspect',
+    {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 30000,
+    },
+  );
+}
+
+export function syncAmneziaPremium(payload: {
+  source_id: string;
+  protocol?: string;
+  countries?: string[];
+  rotate_device?: boolean;
+}): Promise<AmneziaSyncResponse> {
+  return apiFetch<AmneziaSyncResponse>(
+    '/api/outbounds/amnezia-premium/sync',
+    {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 60000,
+    },
+  );
 }
 
 export function saveUiPrefs(prefs: Record<string, unknown>): Promise<unknown> {
   return apiFetch('/api/ui/prefs', { method: 'POST', body: prefs });
+}
+
+export function saveSettings(
+  patch: Record<string, unknown>,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/settings/save', { method: 'POST', body: patch });
+}
+
+export function resetSettings(): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/settings/reset', { method: 'POST', body: {} });
+}
+
+export function updateAuthCredentials(payload: {
+  enabled?: boolean;
+  mode?: string;
+  username?: string;
+  password?: string;
+}): Promise<{ ok?: boolean; error?: string }> {
+  return apiFetch('/api/auth/credentials', { method: 'POST', body: payload });
+}
+
+export function previewWizard(
+  input: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/wizard/preview', {
+    method: 'POST',
+    body: { input },
+    timeoutMs: 30000,
+  });
+}
+
+export function checkUpdates(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/updates/check', { timeoutMs: 30000 });
+}
+
+export function getUpdateStatus(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/updates/status');
+}
+
+export function runUpdate(
+  target: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch('/api/updates/run', {
+    method: 'POST',
+    body: { target },
+    timeoutMs: 60000,
+  });
+}
+
+export function updateLists(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/updates/lists', { method: 'POST', timeoutMs: 60000 });
+}
+
+export function componentAction(payload: {
+  component: string;
+  action: string;
+  version?: string;
+}): Promise<Record<string, unknown>> {
+  return apiFetch('/api/components/action', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 60000,
+  });
+}
+
+export function getSafeUpdateStatus(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/updates/safe-update/status');
+}
+
+export function confirmSafeUpdate(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/updates/safe-update/confirm', { method: 'POST' });
+}
+
+export function rollbackSafeUpdate(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/updates/safe-update/rollback', { method: 'POST' });
+}
+
+export function getJobs(): Promise<{
+  ok?: boolean;
+  jobs?: Array<Record<string, unknown>>;
+}> {
+  return apiFetch('/api/jobs');
 }

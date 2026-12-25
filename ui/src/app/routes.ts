@@ -59,14 +59,20 @@ const BASE_ROUTES: RouteDef[] = [
     labelKey: 'nav.sections',
     icon: 'sections',
     legacyHref: '/tachyon/section',
-    load: makePlaceholder('nav.sections', '/tachyon/section'),
+    load: async () => {
+      const mod = await import('../pages/sections/SectionsPage');
+      return mod.SectionsPage;
+    },
   },
   {
     id: 'outbounds',
     labelKey: 'nav.outbounds',
     icon: 'outbounds',
     legacyHref: '/tachyon/outbounds',
-    load: makePlaceholder('nav.outbounds', '/tachyon/outbounds'),
+    load: async () => {
+      const mod = await import('../pages/outbounds/OutboundsPage');
+      return mod.OutboundsPage;
+    },
   },
   {
     id: 'balancers',
@@ -111,21 +117,30 @@ const BASE_ROUTES: RouteDef[] = [
     labelKey: 'nav.wizard',
     icon: 'wizard',
     legacyHref: '/tachyon/dashboard',
-    load: makePlaceholder('nav.wizard', '/tachyon/dashboard'),
+    load: async () => {
+      const mod = await import('../pages/wizard/WizardPage');
+      return mod.WizardPage;
+    },
   },
   {
     id: 'settings',
     labelKey: 'nav.settings',
     icon: 'settings',
     legacyHref: '/tachyon/settings',
-    load: makePlaceholder('nav.settings', '/tachyon/settings'),
+    load: async () => {
+      const mod = await import('../pages/settings/SettingsPage');
+      return mod.SettingsPage;
+    },
   },
   {
     id: 'updates',
     labelKey: 'nav.updates',
     icon: 'updates',
     legacyHref: '/tachyon/updates',
-    load: makePlaceholder('nav.updates', '/tachyon/updates'),
+    load: async () => {
+      const mod = await import('../pages/updates/UpdatesPage');
+      return mod.UpdatesPage;
+    },
   },
 ];
 
