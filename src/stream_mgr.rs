@@ -536,6 +536,18 @@ pub async fn save_stream_settings(
         if let Some(v) = src.get("password").and_then(Value::as_str) {
             next.password = v.to_string();
         }
+        if let Some(v) = src.get("responsive_mode").and_then(parse_bool_field) {
+            next.responsive_mode = v;
+        }
+        if let Some(v) = src.get("disable_utp").and_then(parse_bool_field) {
+            next.disable_utp = v;
+        }
+        if let Some(v) = src.get("read_only_db").and_then(parse_bool_field) {
+            next.read_only_db = v;
+        }
+        if let Some(v) = src.get("proxy_url").and_then(Value::as_str) {
+            next.proxy_url = v.trim().to_string();
+        }
 
         let target_port = if let Some(pv) = body.get("port").or_else(|| src.get("port")) {
             parse_port_field(pv)?

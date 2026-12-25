@@ -629,12 +629,12 @@ impl ReaderLease {
         self.storage.touch_reader(self.reader_id);
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn reader_id(&self) -> usize {
         self.reader_id
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn is_parked(&self) -> bool {
         self.storage
             .is_reader_parked(self.reader_id)
@@ -978,13 +978,13 @@ impl PieceStorage {
         }
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn park_idle_readers_at(&self, now: Instant) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         Self::park_idle_readers_locked(&mut g, now);
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn is_reader_parked(&self, reader_id: usize) -> Option<bool> {
         self.inner
             .lock()
@@ -994,7 +994,7 @@ impl PieceStorage {
             .map(|e| e.parked)
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn set_reader_last_read_for_test(&self, reader_id: usize, when: Instant) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = g.active_readers.get_mut(&reader_id) {

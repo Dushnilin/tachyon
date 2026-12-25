@@ -42,8 +42,9 @@ const RECENT_TOKENS_TTL: Duration = Duration::from_secs(60);
 const RECENT_TOKENS_MAX: usize = 512;
 const EMA_ALPHA: f64 = 0.3;
 
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct PreemptPolicy {
+pub struct PreemptPolicy {
     pub check_interval: Duration,
     pub grace_period: Duration,
     pub median_warmup: Duration,
@@ -67,8 +68,9 @@ impl Default for PreemptPolicy {
     }
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-pub(crate) struct ActivePeerStats {
+pub struct ActivePeerStats {
     pub connected_at: Instant,
     pub last_progress_at: Instant,
     pub last_sample_at: Instant,
@@ -97,7 +99,8 @@ fn evict_oldest_history_entry(history: &mut HashMap<SocketAddr, PeerScoreHistory
     }
 }
 
-pub(crate) fn select_preemption_victim(
+#[doc(hidden)]
+pub fn select_preemption_victim(
     active_peers: &HashMap<SocketAddr, ActivePeerStats>,
     connections_limit: usize,
     has_probe_candidate: bool,
@@ -735,6 +738,32 @@ pub fn compute_preload_budget_bytes(
 }
 
 impl TorrentRuntime {
+    #[doc(hidden)]
+    pub fn add_known_peer(&self, addr: SocketAddr) {
+        self.known_peers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(addr);
+    }
+
+    #[doc(hidden)]
+    pub fn set_preempt_policy(&self, policy: PreemptPolicy) {
+        *self
+            .preempt_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = policy;
+    }
+
+    #[doc(hidden)]
+    pub fn active_peer_count(&self) -> usize {
+        self.active_peers.load(Ordering::Relaxed)
+    }
+
+    #[doc(hidden)]
+    pub async fn storage_arc(&self) -> Option<Arc<PieceStorage>> {
+        self.storage.read().await.clone()
+    }
+
     fn touch(&self) {
         self.last_activity_unix
             .store(unix_secs_now(), Ordering::Relaxed);
@@ -1311,6 +1340,12 @@ impl StreamEngine {
         if let Ok(json) = serde_json::to_vec_pretty(&list) {
             let _ = write_if_changed(&dir.join("viewed.json"), &json);
         }
+    }
+
+    #[doc(hidden)]
+    pub async fn torrent_runtime(&self, hash: &str) -> Option<Arc<TorrentRuntime>> {
+        let key = hash.trim().to_ascii_lowercase();
+        self.torrents.read().await.get(&key).cloned()
     }
 
     pub async fn get_settings(&self) -> StreamSettings {
