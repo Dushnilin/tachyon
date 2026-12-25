@@ -1192,7 +1192,16 @@ impl PieceStorage {
         Ok(())
     }
 
-    fn finalize_checked_piece(
+    fn is_checking_token_active(&self, piece_idx: usize, check_token: usize) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .checking_pieces
+            .get(&piece_idx)
+            .is_some_and(|e| e.token == check_token)
+    }
+
+    async fn finalize_checked_piece(
         &self,
         piece_idx: usize,
         check_token: usize,
@@ -1221,19 +1230,19 @@ impl PieceStorage {
                 (closed, removed)
             };
             drop(removed);
-            if !closed {
-                self.notify_bad_piece_callback(piece_idx, &contributors);
-                if let Ok(vec) = Arc::try_unwrap(data) {
-                    let local_budget = self.registry.effective_budget_bytes();
-                    let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    if !self.is_closed() {
-                        let eff_cap = g.max_cache_bytes.min(local_budget);
-                        self.release_buf_if_room_locked(&g, eff_cap, vec);
-                    }
+            if !closed && let Ok(vec) = Arc::try_unwrap(data) {
+                let local_budget = self.registry.effective_budget_bytes();
+                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if !self.is_closed() {
+                    let eff_cap = g.max_cache_bytes.min(local_budget);
+                    self.release_buf_if_room_locked(&g, eff_cap, vec);
                 }
             }
             self.piece_ready.notify_waiters();
             self.work_ready.notify_waiters();
+            if !closed {
+                self.notify_bad_piece_callback(piece_idx, &contributors);
+            }
             return;
         }
 
@@ -1255,7 +1264,7 @@ impl PieceStorage {
         };
 
         if let Some((path, raw)) = disk_target {
-            let _ = std::fs::write(&path, &*raw);
+            let _ = tokio::task::spawn_blocking(move || std::fs::write(&path, &*raw)).await;
         }
 
         if self.is_closed() {
@@ -1481,6 +1490,7 @@ impl PieceStorage {
         // Up to 4 attempts in case we release the mutex to allocate a new SharedPieceState.
         for _attempt in 0..4 {
             let mut need_alloc: Option<(usize, bool)> = None;
+            let mut evicted_ck: Option<CheckingPieceEntry> = None;
             let now = Instant::now();
             let local_budget = self.registry.effective_budget_bytes();
 
@@ -1558,6 +1568,7 @@ impl PieceStorage {
                                 if let Some(removed) = g.checking_pieces.remove(&v_idx) {
                                     g.checking_bytes =
                                         g.checking_bytes.saturating_sub(removed.data.len());
+                                    evicted_ck = Some(removed);
                                 }
                                 need_alloc = Some((piece_idx, true));
                                 break;
@@ -1652,6 +1663,11 @@ impl PieceStorage {
                         }
                     }
                 }
+            }
+
+            if evicted_ck.is_some() {
+                drop(evicted_ck);
+                self.work_ready.notify_waiters();
             }
 
             let Some((alloc_idx, is_urgent)) = need_alloc else {
@@ -1851,6 +1867,11 @@ impl PieceStorage {
                     let Ok(_permit) = sem.acquire().await else {
                         return;
                     };
+                    if storage.is_closed()
+                        || !storage.is_checking_token_active(piece_idx, check_token)
+                    {
+                        return;
+                    }
                     let hash_data = Arc::clone(&data);
                     let ok =
                         match tokio::task::spawn_blocking(move || Sha1::digest(&hash_data)).await {
@@ -1858,7 +1879,9 @@ impl PieceStorage {
                             Err(_) => return,
                         };
                     drop(_permit);
-                    storage.finalize_checked_piece(piece_idx, check_token, ok, data, contributors);
+                    storage
+                        .finalize_checked_piece(piece_idx, check_token, ok, data, contributors)
+                        .await;
                     guard.disarm();
                 });
                 BlockSubmitOutcome::PieceCompleted
@@ -2879,8 +2902,19 @@ mod tests {
         assert_eq!(off_buf, raw_pieces[0][..32 * 1024]);
     }
 
+    fn sha1_sem_test_lock() -> &'static tokio::sync::RwLock<()> {
+        static LOCK: OnceLock<tokio::sync::RwLock<()>> = OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::RwLock::new(()))
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn async_sha1_offloads_large_piece_and_tracks_checking_state() {
+        let _test_guard = sha1_sem_test_lock().write().await;
+        let permits = sha1_semaphore()
+            .acquire_many_owned(2)
+            .await
+            .expect("should acquire both SHA-1 semaphore permits");
+
         let piece_len = 1024 * 1024; // 1 MiB >= 512 KiB
         let (meta, raw_pieces) = make_test_meta(2, piece_len);
         let storage = PieceStorage::new(meta, 4 * piece_len, 2, None);
@@ -2906,6 +2940,14 @@ mod tests {
                 expected
             );
         }
+
+        // Deterministic mid-flight check while holding both global SHA1_SEM permits.
+        assert_eq!(storage.checking_pieces_len(), 1);
+        assert_eq!(storage.checking_bytes(), piece_len);
+        assert_eq!(storage.ram_usage_bytes(), piece_len);
+        assert!(!storage.has_piece(0));
+
+        drop(permits);
 
         // Wait for background SHA-1 task to complete.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -2934,6 +2976,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bad_hash_clears_checking_records_contributors_and_disables_dirty_retry() {
+        let _test_guard = sha1_sem_test_lock().read().await;
         let piece_len = 1024 * 1024; // 1 MiB >= 512 KiB
         let (meta, raw_pieces) = make_test_meta(2, piece_len);
         let storage = PieceStorage::new(meta, 4 * piece_len, 2, None);
@@ -2943,7 +2986,13 @@ mod tests {
 
         let bad_notify = Arc::new(Notify::new());
         let bad_notify_cb = Arc::clone(&bad_notify);
-        storage.set_on_bad_piece_contributors(Some(Arc::new(move |_idx, _peers| {
+        let cb_events = Arc::new(StdMutex::new(Vec::<(usize, Vec<usize>)>::new()));
+        let cb_events_cb = Arc::clone(&cb_events);
+        storage.set_on_bad_piece_contributors(Some(Arc::new(move |idx, peers| {
+            cb_events_cb
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((idx, peers.to_vec()));
             bad_notify_cb.notify_waiters();
         })));
 
@@ -2996,6 +3045,28 @@ mod tests {
         assert!(!storage.has_piece(0));
         let bad_events = storage.take_bad_hash_contributors();
         assert_eq!(bad_events, vec![(0, vec![7, 9])]);
+        let deadline_cb = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let len = cb_events.lock().unwrap_or_else(|e| e.into_inner()).len();
+            if len > 0 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline_cb,
+                "timed out waiting for bad piece callback payload"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(
+            *cb_events.lock().unwrap_or_else(|e| e.into_inner()),
+            vec![(0, vec![7, 9])]
+        );
+        let max_pooled = PieceBufferPool::compute_max_pooled(4 * piece_len, piece_len);
+        assert!(
+            storage.pool.free_len() <= max_pooled,
+            "pool free_len {} exceeded max_pooled {max_pooled}",
+            storage.pool.free_len()
+        );
 
         // Retry poisoned piece 0 with responsive_mode = true: partial prefix must NOT be served dirty.
         let retry_reqs = storage.claim_blocks_for_peer(9, &all_have, 64);
@@ -3054,10 +3125,12 @@ mod tests {
         assert_eq!(n, 32 * 1024);
         assert_eq!(retry_out, raw_pieces[0][..32 * 1024]);
         assert_eq!(storage.checking_bytes(), 0);
+        assert!(storage.pool.free_len() <= max_pooled);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rapid_seeks_during_async_sha1_no_deadlock_or_pool_leak() {
+        let _test_guard = sha1_sem_test_lock().read().await;
         let piece_len = 1024 * 1024; // 1 MiB >= 512 KiB
         let num_pieces = 12usize;
         let cap = 3 * piece_len;
@@ -3075,6 +3148,11 @@ mod tests {
             let mut poisoned_once = HashSet::new();
             while !stop_feeder.load(Ordering::Relaxed) {
                 let reqs = st_feeder.claim_blocks_for_peer(p1, &all_have, 16);
+                let used = st_feeder.ram_usage_bytes();
+                assert!(
+                    used <= cap,
+                    "ram_usage_bytes {used} exceeded cap {cap} during feeder claim"
+                );
                 if reqs.is_empty() {
                     tokio::select! {
                         _ = st_feeder.work_ready.notified() => {}
@@ -3097,6 +3175,11 @@ mod tests {
                         let _ = st_feeder.submit_block(p1, r.piece_idx, r.begin, slice);
                     }
                 }
+                let used_after = st_feeder.ram_usage_bytes();
+                assert!(
+                    used_after <= cap,
+                    "ram_usage_bytes {used_after} exceeded cap {cap} during feeder submit"
+                );
                 tokio::task::yield_now().await;
             }
         });
@@ -3127,6 +3210,11 @@ mod tests {
                     .expect("seek read must complete without deadlock");
                 assert_eq!(n, 64 * 1024);
                 assert_eq!(buf, raw_c[..64 * 1024]);
+                let used = st_c.ram_usage_bytes();
+                assert!(
+                    used <= cap,
+                    "ram_usage_bytes {used} exceeded cap {cap} during concurrent seek"
+                );
             }));
         }
 
