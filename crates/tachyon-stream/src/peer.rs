@@ -1,7 +1,7 @@
 //! Pure-Rust BitTorrent Peer Wire Protocol (BEP-3, BEP-10, BEP-9 ut_metadata, BEP-11 ut_pex)
 //! with global + per-torrent connection caps for router conntrack protection.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -19,14 +19,18 @@ use crate::storage::{BlockSubmitOutcome, PieceStorage};
 use crate::tracker::{parse_compact_peers_v4, parse_compact_peers_v6};
 
 const BT_HEADER: &[u8; 20] = b"\x13BitTorrent protocol";
-const INITIAL_PIPELINE_BLOCKS: usize = 8;
+const INITIAL_PIPELINE_BLOCKS: usize = 16;
 const MIN_PIPELINE_BLOCKS: usize = 4;
-const MAX_IN_FLIGHT_BLOCKS: usize = 32;
-const BLOCK_STALL_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_IN_FLIGHT_BLOCKS: usize = 128;
+const DEFAULT_REMOTE_REQQ: usize = 128;
+const MIN_REMOTE_REQQ: usize = 4;
+const MAX_REMOTE_REQQ: usize = 256;
+const MAX_ALLOWED_FAST: usize = 64;
+const BLOCK_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 const PEER_STALL_DISCONNECT: Duration = Duration::from_secs(10);
 const CHOKED_NEED_WORK_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(45);
-const MAINT_TICK_INTERVAL: Duration = Duration::from_secs(1);
+const MAINT_TICK_INTERVAL: Duration = Duration::from_millis(250);
 const METADATA_PIECE_SIZE: usize = 16 * 1024;
 const LOCAL_UT_METADATA_ID: u8 = 1;
 const LOCAL_UT_PEX_ID: u8 = 2;
@@ -116,6 +120,8 @@ fn build_handshake(info_hash: &[u8; 20], peer_id: &[u8; 20]) -> [u8; 68] {
     pkt[..20].copy_from_slice(BT_HEADER);
     // BEP-10 Extension Protocol bit (byte 5 bit 4 = 0x10)
     pkt[25] = 0x10;
+    // BEP-6 Fast Extension bit (byte 7 bit 2 = 0x04)
+    pkt[27] |= 0x04;
     pkt[28..48].copy_from_slice(info_hash);
     pkt[48..68].copy_from_slice(peer_id);
     pkt
@@ -148,6 +154,7 @@ async fn send_ext_handshake(
     let mut root = BTreeMap::new();
     root.insert(b"m".to_vec(), BValue::Dict(m));
     root.insert(b"v".to_vec(), BValue::Bytes(b"tachyon-stream 0.1".to_vec()));
+    root.insert(b"reqq".to_vec(), BValue::Int(MAX_IN_FLIGHT_BLOCKS as i64));
     if let Some(sz) = metadata_size {
         root.insert(b"metadata_size".to_vec(), BValue::Int(sz as i64));
     }
@@ -328,6 +335,7 @@ pub async fn serve_inbound_peer(
     tokio::time::timeout(Duration::from_secs(4), stream.write_all(&hs)).await??;
 
     let peer_supports_ext = (peer_hs[25] & 0x10) != 0;
+    let peer_supports_fast = (peer_hs[27] & 0x04) != 0;
     let storage_opt = (cb.get_storage)();
     if peer_supports_ext {
         let meta_sz = storage_opt.as_ref().map(|s| s.meta.raw_info.len());
@@ -348,7 +356,7 @@ pub async fn serve_inbound_peer(
         let _ = send_bt_message(&mut stream, 1, &[]).await; // Unchoke inbound requester
     }
     let _ = send_bt_message(&mut stream, 2, &[]).await;
-    run_peer_session_loop(stream, cb, shutdown_rx).await
+    run_peer_session_loop(stream, cb, shutdown_rx, peer_supports_fast).await
 }
 
 /// Run a single bounded outbound BitTorrent peer session until cancellation, EOF, or error.
@@ -371,6 +379,7 @@ pub async fn run_peer_session(
         bail!("peer handshake mismatch from {addr}");
     }
     let peer_supports_ext = (peer_hs[25] & 0x10) != 0;
+    let peer_supports_fast = (peer_hs[27] & 0x04) != 0;
     if peer_supports_ext {
         let meta_sz = (cb.get_storage)().map(|s| s.meta.raw_info.len());
         let _ = send_ext_handshake(&mut stream, meta_sz, !cb.disable_pex).await;
@@ -382,20 +391,25 @@ pub async fn run_peer_session(
         let _ = send_bt_message(&mut stream, 1, &[]).await;
     }
 
-    run_peer_session_loop(stream, cb, shutdown_rx).await
+    run_peer_session_loop(stream, cb, shutdown_rx, peer_supports_fast).await
 }
 
 async fn run_peer_session_loop(
     mut stream: TcpStream,
     cb: Arc<PeerCallbacks>,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    peer_supports_fast: bool,
 ) -> Result<()> {
     let mut peer_choking = true;
     let mut choked_since = Some(tokio::time::Instant::now());
     let mut last_tx_at = tokio::time::Instant::now();
     let mut last_block_rx = tokio::time::Instant::now();
+    let mut last_reject_backoff: Option<tokio::time::Instant> = None;
     let mut peer_has: Vec<bool> = Vec::new();
+    let mut peer_have_all = false;
+    let mut allowed_fast: HashSet<usize> = HashSet::new();
     let mut pending_blocks: HashMap<(usize, usize), tokio::time::Instant> = HashMap::new();
+    let mut remote_reqq: usize = DEFAULT_REMOTE_REQQ;
     let mut target_pipeline: usize = INITIAL_PIPELINE_BLOCKS;
     let mut blocks_guard = PeerBlocksGuard {
         peer_token: 0,
@@ -422,6 +436,10 @@ async fn run_peer_session_loop(
                 return Ok(());
             }
             blocks_guard.ensure_registered(storage);
+            let total = storage.meta.piece_hashes.len();
+            if peer_has.len() < total {
+                peer_has.resize(total, peer_have_all);
+            }
         }
 
         // Request metadata if needed.
@@ -438,27 +456,60 @@ async fn run_peer_session_loop(
             last_tx_at = tokio::time::Instant::now();
         }
 
-        // Register work_ready waiter BEFORE claiming blocks so no wakeup is lost.
-        let want_more = !peer_choking && pending_blocks.len() < target_pipeline;
-        let work_notify_storage = if want_more { storage_opt.clone() } else { None };
-        let mut work_fut = std::pin::pin!(async {
-            if let Some(ref st) = work_notify_storage {
-                st.work_ready.notified().await;
-            } else {
-                std::future::pending::<()>().await;
-            }
-        });
+        // Register cancel_ready waiter BEFORE draining cancels so no notification is lost.
+        let cancel_notified = storage_opt.as_ref().map(|st| st.cancel_ready.notified());
+        let mut cancel_notified = std::pin::pin!(cancel_notified);
+        if let Some(n) = cancel_notified.as_mut().as_pin_mut() {
+            n.enable();
+        }
 
-        // Cooperatively claim prioritized 16 KiB blocks when unchoked and pipeline has room.
-        if want_more && let Some(ref storage) = storage_opt {
-            let total = storage.meta.piece_hashes.len();
-            if peer_has.len() < total {
-                peer_has.resize(total, false);
+        if let Some(ref storage) = storage_opt {
+            let cancels = storage.take_cancels_for_peer(blocks_guard.peer_token);
+            if !cancels.is_empty() {
+                let now = tokio::time::Instant::now();
+                for c in cancels {
+                    pending_blocks.remove(&(c.piece_idx, c.begin));
+                    let mut payload = [0u8; 12];
+                    payload[0..4].copy_from_slice(&(c.piece_idx as u32).to_be_bytes());
+                    payload[4..8].copy_from_slice(&(c.begin as u32).to_be_bytes());
+                    payload[8..12].copy_from_slice(&(c.len as u32).to_be_bytes());
+                    send_bt_message(&mut stream, 8, &payload).await?;
+                    last_tx_at = now;
+                }
             }
-            let budget = target_pipeline.saturating_sub(pending_blocks.len());
+        }
+
+        let effective_max = remote_reqq.min(MAX_IN_FLIGHT_BLOCKS);
+        let effective_target = target_pipeline.min(effective_max);
+        let can_request_allowed_fast =
+            peer_choking && peer_supports_fast && !allowed_fast.is_empty();
+        // Register work_ready waiter BEFORE claiming blocks so no wakeup is lost.
+        let want_more =
+            (!peer_choking || can_request_allowed_fast) && pending_blocks.len() < effective_target;
+        let work_notified = if want_more {
+            storage_opt.as_ref().map(|st| st.work_ready.notified())
+        } else {
+            None
+        };
+        let mut work_notified = std::pin::pin!(work_notified);
+        if let Some(n) = work_notified.as_mut().as_pin_mut() {
+            n.enable();
+        }
+
+        // Cooperatively claim prioritized 16 KiB blocks when unchoked (or AllowedFast) and pipeline has room.
+        if want_more && let Some(ref storage) = storage_opt {
+            let budget = effective_target.saturating_sub(pending_blocks.len());
             if budget > 0 {
-                let reqs =
-                    storage.claim_blocks_for_peer(blocks_guard.peer_token, &peer_has, budget);
+                let reqs = if !peer_choking {
+                    storage.claim_blocks_for_peer(blocks_guard.peer_token, &peer_has, budget)
+                } else {
+                    let allowed_mask: Vec<bool> = peer_has
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &has)| has && allowed_fast.contains(&i))
+                        .collect();
+                    storage.claim_blocks_for_peer(blocks_guard.peer_token, &allowed_mask, budget)
+                };
                 if !reqs.is_empty() {
                     let was_idle = pending_blocks.is_empty();
                     let now = tokio::time::Instant::now();
@@ -481,20 +532,46 @@ async fn run_peer_session_loop(
             }
         }
 
-        let listen_work_ready = !peer_choking && pending_blocks.len() < target_pipeline;
+        let listen_work_ready =
+            (!peer_choking || can_request_allowed_fast) && pending_blocks.len() < effective_target;
         let (id, payload) = tokio::select! {
             _ = shutdown_rx.changed() => return Ok(()),
-            () = &mut work_fut, if listen_work_ready => {
+            () = async {
+                if let Some(n) = cancel_notified.as_mut().as_pin_mut() {
+                    n.await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if storage_opt.is_some() => {
+                continue;
+            }
+            () = async {
+                if let Some(n) = work_notified.as_mut().as_pin_mut() {
+                    n.await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if listen_work_ready => {
                 continue;
             }
             _ = maint_tick.tick() => {
                 let now = tokio::time::Instant::now();
-                let before_len = pending_blocks.len();
-                pending_blocks.retain(|_, sent_at| now.duration_since(*sent_at) < BLOCK_STALL_TIMEOUT);
-                if pending_blocks.len() < before_len {
-                    target_pipeline = MIN_PIPELINE_BLOCKS;
+                let timed_out: Vec<(usize, usize)> = pending_blocks
+                    .iter()
+                    .filter(|(_, sent_at)| now.duration_since(**sent_at) >= BLOCK_STALL_TIMEOUT)
+                    .map(|(&key, _)| key)
+                    .collect();
+                let had_pending = !pending_blocks.is_empty();
+                if !timed_out.is_empty() {
+                    for &(idx, begin) in &timed_out {
+                        pending_blocks.remove(&(idx, begin));
+                        if let Some(ref storage) = storage_opt {
+                            storage.release_peer_block(blocks_guard.peer_token, idx, begin);
+                        }
+                    }
+                    target_pipeline = (target_pipeline / 2).max(MIN_PIPELINE_BLOCKS);
                 }
-                if (!pending_blocks.is_empty() || before_len > 0)
+                if (!pending_blocks.is_empty() || had_pending)
                     && last_block_rx.elapsed() >= PEER_STALL_DISCONNECT
                 {
                     bail!("peer block transfer stalled");
@@ -527,7 +604,8 @@ async fn run_peer_session_loop(
                 // BEP-3: Choke discards all pending block requests on the remote peer;
                 // release only this peer's unreceived blocks while preserving completed blocks.
                 pending_blocks.clear();
-                target_pipeline = INITIAL_PIPELINE_BLOCKS;
+                target_pipeline =
+                    INITIAL_PIPELINE_BLOCKS.min(remote_reqq.min(MAX_IN_FLIGHT_BLOCKS));
                 blocks_guard.release_all();
             }
             1 => {
@@ -539,13 +617,14 @@ async fn run_peer_session_loop(
                 let idx =
                     u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
                 if idx >= peer_has.len() && idx < 2_000_000 {
-                    peer_has.resize(idx + 1, false);
+                    peer_has.resize(idx + 1, peer_have_all);
                 }
                 if let Some(slot) = peer_has.get_mut(idx) {
                     *slot = true;
                 }
             }
             5 => {
+                peer_have_all = false;
                 peer_has.clear();
                 for byte in &payload {
                     for bit in (0..8).rev() {
@@ -595,10 +674,52 @@ async fn run_peer_session_loop(
                         BlockSubmitOutcome::Accepted | BlockSubmitOutcome::PieceCompleted
                     ) {
                         last_block_rx = tokio::time::Instant::now();
-                        if sent_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
-                            target_pipeline = (target_pipeline + 2).min(MAX_IN_FLIGHT_BLOCKS);
+                        if let Some(t) = sent_at {
+                            let rtt = t.elapsed();
+                            let effective_max = remote_reqq.min(MAX_IN_FLIGHT_BLOCKS);
+                            if rtt < Duration::from_millis(600) {
+                                target_pipeline = (target_pipeline + 4).min(effective_max);
+                            } else if rtt < Duration::from_millis(1500) {
+                                target_pipeline = (target_pipeline + 2).min(effective_max);
+                            }
                         }
                     }
+                }
+            }
+            13 if payload.len() == 4 => {
+                // BEP-6 SuggestPiece: accept cleanly.
+            }
+            14 if payload.is_empty() => {
+                peer_have_all = true;
+                peer_has.clear();
+                if let Some(ref storage) = storage_opt {
+                    let total = storage.meta.piece_hashes.len();
+                    peer_has.resize(total, true);
+                }
+            }
+            15 if payload.is_empty() => {
+                peer_have_all = false;
+                peer_has.clear();
+            }
+            16 if payload.len() == 12 => {
+                let idx =
+                    u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+                let begin =
+                    u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+                pending_blocks.remove(&(idx, begin));
+                if let Some(ref storage) = storage_opt {
+                    storage.release_peer_block(blocks_guard.peer_token, idx, begin);
+                }
+                if last_reject_backoff.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
+                    target_pipeline = (target_pipeline / 2).max(MIN_PIPELINE_BLOCKS);
+                    last_reject_backoff = Some(tokio::time::Instant::now());
+                }
+            }
+            17 if payload.len() == 4 => {
+                let idx =
+                    u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+                if idx < 2_000_000 && allowed_fast.len() < MAX_ALLOWED_FAST {
+                    allowed_fast.insert(idx);
                 }
             }
             20 if !payload.is_empty() => {
@@ -617,6 +738,15 @@ async fn run_peer_session_loop(
                             && sz <= 16 * 1024 * 1024
                         {
                             peer_metadata_size = sz as usize;
+                        }
+                        if let Some(reqq) = dict.get("reqq").and_then(BValue::as_int) {
+                            remote_reqq = usize::try_from(
+                                reqq.clamp(MIN_REMOTE_REQQ as i64, MAX_REMOTE_REQQ as i64),
+                            )
+                            .unwrap_or(DEFAULT_REMOTE_REQQ);
+                            let effective_max = remote_reqq.min(MAX_IN_FLIGHT_BLOCKS);
+                            target_pipeline =
+                                target_pipeline.min(effective_max).max(MIN_PIPELINE_BLOCKS);
                         }
                     }
                 } else if ext_id == LOCAL_UT_METADATA_ID {
@@ -1117,5 +1247,351 @@ mod tests {
 
         let _ = sh_tx.send(true);
         let _ = tokio::time::timeout(Duration::from_secs(1), srv).await;
+    }
+
+    #[tokio::test]
+    async fn bep6_fast_have_all_before_metadata_and_reject_request_recovery() {
+        let piece_len = 64 * 1024; // 4 blocks of 16 KiB
+        let (meta, pieces) = build_large_test_torrent(1, piece_len);
+
+        let storage_slot: Arc<StdMutex<Option<Arc<PieceStorage>>>> = Arc::new(StdMutex::new(None));
+        let meta_ready = Arc::new(tokio::sync::Notify::new());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let meta_srv = Arc::clone(&meta);
+        let pieces_srv = Arc::new(pieces.clone());
+
+        let srv = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut peer_hs = [0u8; 68];
+            stream.read_exact(&mut peer_hs).await.unwrap();
+            assert_ne!(
+                peer_hs[27] & 0x04,
+                0,
+                "client handshake must advertise BEP-6 Fast Extension bit (0x04)"
+            );
+            let mut my_hs = build_handshake(&meta_srv.info_hash, b"-TS0001-FASTSEED0000");
+            my_hs[27] |= 0x04;
+            stream.write_all(&my_hs).await.unwrap();
+
+            let _ = send_ext_handshake(&mut stream, Some(meta_srv.raw_info.len()), true).await;
+            // Send HaveAll (14) BEFORE metadata/storage exists on client!
+            send_bt_message(&mut stream, 14, &[]).await.unwrap();
+            send_bt_message(&mut stream, 1, &[]).await.unwrap(); // Unchoke
+
+            let mut rejected_once = false;
+            while let Ok(Some((id, payload))) =
+                read_bt_message(&mut stream, Duration::from_secs(5)).await
+            {
+                if id == 20
+                    && !payload.is_empty()
+                    && payload[0] == LOCAL_UT_METADATA_ID
+                    && let Ok(dict) = bencode::decode(&payload[1..])
+                    && dict.get("msg_type").and_then(BValue::as_int) == Some(0)
+                    && let Some(p_i64) = dict.get("piece").and_then(BValue::as_int)
+                    && let Ok(p_idx) = usize::try_from(p_i64)
+                {
+                    let start = p_idx * METADATA_PIECE_SIZE;
+                    let end = (start + METADATA_PIECE_SIZE).min(meta_srv.raw_info.len());
+                    if start < meta_srv.raw_info.len() {
+                        let mut hdr = BTreeMap::new();
+                        hdr.insert(b"msg_type".to_vec(), BValue::Int(1));
+                        hdr.insert(b"piece".to_vec(), BValue::Int(p_i64));
+                        hdr.insert(
+                            b"total_size".to_vec(),
+                            BValue::Int(meta_srv.raw_info.len() as i64),
+                        );
+                        let mut resp = Vec::new();
+                        resp.push(LOCAL_UT_METADATA_ID);
+                        resp.extend_from_slice(&bencode::encode(&BValue::Dict(hdr)));
+                        resp.extend_from_slice(&meta_srv.raw_info[start..end]);
+                        let _ = send_bt_message(&mut stream, 20, &resp).await;
+                    }
+                } else if id == 6 && payload.len() == 12 {
+                    let idx = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])
+                        as usize;
+                    let begin = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]])
+                        as usize;
+                    let len = u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]])
+                        as usize;
+                    if idx == 0 && begin == 0 && !rejected_once {
+                        rejected_once = true;
+                        send_bt_message(&mut stream, 16, &payload).await.unwrap();
+                        continue;
+                    }
+                    if let Some(p) = pieces_srv.get(idx)
+                        && let Some(slice) = p.get(begin..begin + len)
+                    {
+                        let mut resp = Vec::with_capacity(8 + slice.len());
+                        resp.extend_from_slice(&(idx as u32).to_be_bytes());
+                        resp.extend_from_slice(&(begin as u32).to_be_bytes());
+                        resp.extend_from_slice(slice);
+                        if send_bt_message(&mut stream, 7, &resp).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let slot_get = Arc::clone(&storage_slot);
+        let slot_meta = Arc::clone(&storage_slot);
+        let meta_ready_cb = Arc::clone(&meta_ready);
+        let cb = Arc::new(PeerCallbacks {
+            info_hash: meta.info_hash,
+            peer_id: *b"-TS0001-FASTCLNT0000",
+            trackers: Vec::new(),
+            direct_bypass: false,
+            disable_pex: false,
+            enable_ipv6: false,
+            disable_upload: true,
+            download_limiter: None,
+            upload_limiter: None,
+            get_storage: Arc::new(move || slot_get.lock().unwrap().clone()),
+            on_metadata: Arc::new(move |m| {
+                let st = PieceStorage::new(Arc::new(m), 2 * piece_len, 2, None);
+                *slot_meta.lock().unwrap() = Some(st);
+                meta_ready_cb.notify_waiters();
+            }),
+            on_discovered_peers: Arc::new(|_| {}),
+        });
+        let g_sem = Arc::new(Semaphore::new(4));
+        let t_sem = Arc::new(Semaphore::new(4));
+        let (sh_tx, sh_rx) = tokio::sync::watch::channel(false);
+        let peer_task = tokio::spawn(run_peer_session(
+            addr,
+            cb,
+            g_sem.acquire_owned().await.unwrap(),
+            t_sem.acquire_owned().await.unwrap(),
+            sh_rx,
+        ));
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let notified = meta_ready.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if storage_slot.lock().unwrap().is_some() {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("metadata must arrive via ut_metadata");
+
+        let storage = storage_slot.lock().unwrap().clone().unwrap();
+        let lease = storage.register_reader(0);
+        // Must recover from RejectRequest on (0, 0) well below the 2s stall timeout!
+        let got = storage
+            .read_piece_slice_blocking(&lease, 0, 0, piece_len, Duration::from_millis(1200))
+            .await
+            .expect("HaveAll + RejectRequest recovery must complete promptly");
+        assert_eq!(&got[..], &pieces[0][..]);
+
+        let _ = sh_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(1), peer_task).await;
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn peer_pipeline_respects_remote_reqq_cap_and_sends_cancel() {
+        // 30 blocks = 480 KiB (> reqq=24, < 512 KiB so SHA-1 stays synchronous without sha1_sem contention).
+        let piece_len = 30 * 16 * 1024;
+        let (meta, pieces) = build_large_test_torrent(1, piece_len);
+        let storage = PieceStorage::new(Arc::clone(&meta), 2 * piece_len, 2, None);
+        let _lease = storage.register_reader(0);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let meta_srv = Arc::clone(&meta);
+        let pieces_srv = Arc::new(pieces.clone());
+        let storage_srv = Arc::clone(&storage);
+        let held_begin = 29 * 16 * 1024;
+
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<(usize, usize, usize)>();
+        let (max_inflight_tx, max_inflight_rx) = tokio::sync::oneshot::channel::<usize>();
+
+        let srv = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut peer_hs = [0u8; 68];
+            stream.read_exact(&mut peer_hs).await.unwrap();
+            let my_hs = build_handshake(&meta_srv.info_hash, b"-TS0001-CAP24SEED000");
+            stream.write_all(&my_hs).await.unwrap();
+
+            // Advertise reqq: 24 in BEP-10 extended handshake.
+            let mut m = BTreeMap::new();
+            m.insert(
+                b"ut_metadata".to_vec(),
+                BValue::Int(i64::from(LOCAL_UT_METADATA_ID)),
+            );
+            let mut root = BTreeMap::new();
+            root.insert(b"m".to_vec(), BValue::Dict(m));
+            root.insert(b"reqq".to_vec(), BValue::Int(24));
+            let enc = bencode::encode(&BValue::Dict(root));
+            let mut ext_payload = Vec::with_capacity(1 + enc.len());
+            ext_payload.push(0);
+            ext_payload.extend_from_slice(&enc);
+            send_bt_message(&mut stream, 20, &ext_payload)
+                .await
+                .unwrap();
+            send_bt_message(&mut stream, 5, &[0b1000_0000])
+                .await
+                .unwrap();
+            send_bt_message(&mut stream, 1, &[]).await.unwrap(); // Unchoke
+
+            let mut in_flight: std::collections::HashSet<(usize, usize)> =
+                std::collections::HashSet::new();
+            let mut max_seen = 0usize;
+            let mut initial_flushed = false;
+            let mut hedge_triggered = false;
+            let mut cancel_tx = Some(cancel_tx);
+
+            loop {
+                let Ok(Some((id, payload))) =
+                    read_bt_message(&mut stream, Duration::from_secs(5)).await
+                else {
+                    break;
+                };
+                match id {
+                    6 if payload.len() == 12 => {
+                        let idx =
+                            u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])
+                                as usize;
+                        let begin =
+                            u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]])
+                                as usize;
+                        let _len =
+                            u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]])
+                                as usize;
+                        in_flight.insert((idx, begin));
+                        max_seen = max_seen.max(in_flight.len());
+                        assert!(
+                            in_flight.len() <= 24,
+                            "client exceeded remote reqq=24 limit: {} in flight",
+                            in_flight.len()
+                        );
+
+                        if begin != held_begin {
+                            let should_flush_initial = !initial_flushed && in_flight.len() == 16;
+                            if should_flush_initial || max_seen >= 24 {
+                                if should_flush_initial {
+                                    initial_flushed = true;
+                                }
+                                let keys: Vec<(usize, usize)> = in_flight
+                                    .iter()
+                                    .copied()
+                                    .filter(|&(_, b)| b != held_begin)
+                                    .collect();
+                                let limit = if should_flush_initial { 3 } else { keys.len() };
+                                for (f_idx, f_begin) in keys.into_iter().take(limit) {
+                                    in_flight.remove(&(f_idx, f_begin));
+                                    let mut resp = Vec::with_capacity(8 + 16384);
+                                    resp.extend_from_slice(&(f_idx as u32).to_be_bytes());
+                                    resp.extend_from_slice(&(f_begin as u32).to_be_bytes());
+                                    resp.extend_from_slice(
+                                        &pieces_srv[f_idx][f_begin..f_begin + 16384],
+                                    );
+                                    send_bt_message(&mut stream, 7, &resp).await.unwrap();
+                                }
+                            }
+                        } else if !hedge_triggered {
+                            hedge_triggered = true;
+                            // Flush any queued non-held requests first so only held_begin remains.
+                            let to_flush: Vec<(usize, usize)> = in_flight
+                                .iter()
+                                .copied()
+                                .filter(|&(_, b)| b != held_begin)
+                                .collect();
+                            for (f_idx, f_begin) in to_flush {
+                                in_flight.remove(&(f_idx, f_begin));
+                                let mut resp = Vec::with_capacity(8 + 16384);
+                                resp.extend_from_slice(&(f_idx as u32).to_be_bytes());
+                                resp.extend_from_slice(&(f_begin as u32).to_be_bytes());
+                                resp.extend_from_slice(
+                                    &pieces_srv[f_idx][f_begin..f_begin + 16384],
+                                );
+                                send_bt_message(&mut stream, 7, &resp).await.unwrap();
+                            }
+                            // Another peer wins the hedge for held_begin!
+                            let hedge_peer = storage_srv.alloc_peer_token();
+                            let outcome = storage_srv.submit_block(
+                                hedge_peer,
+                                0,
+                                held_begin,
+                                &pieces_srv[0][held_begin..held_begin + 16384],
+                            );
+                            assert!(matches!(
+                                outcome,
+                                BlockSubmitOutcome::Accepted | BlockSubmitOutcome::PieceCompleted
+                            ));
+                        }
+                    }
+                    8 if payload.len() == 12 => {
+                        let idx =
+                            u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])
+                                as usize;
+                        let begin =
+                            u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]])
+                                as usize;
+                        let len =
+                            u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]])
+                                as usize;
+                        if let Some(tx) = cancel_tx.take() {
+                            let _ = tx.send((idx, begin, len));
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let _ = max_inflight_tx.send(max_seen);
+        });
+
+        let storage_cb = Arc::clone(&storage);
+        let cb = Arc::new(PeerCallbacks {
+            info_hash: meta.info_hash,
+            peer_id: *b"-TS0001-CAP24CLNT000",
+            trackers: Vec::new(),
+            direct_bypass: false,
+            disable_pex: false,
+            enable_ipv6: false,
+            disable_upload: true,
+            download_limiter: None,
+            upload_limiter: None,
+            get_storage: Arc::new(move || Some(Arc::clone(&storage_cb))),
+            on_metadata: Arc::new(|_| {}),
+            on_discovered_peers: Arc::new(|_| {}),
+        });
+        let g_sem = Arc::new(Semaphore::new(4));
+        let t_sem = Arc::new(Semaphore::new(4));
+        let (sh_tx, sh_rx) = tokio::sync::watch::channel(false);
+        let peer_task = tokio::spawn(run_peer_session(
+            addr,
+            cb,
+            g_sem.acquire_owned().await.unwrap(),
+            t_sem.acquire_owned().await.unwrap(),
+            sh_rx,
+        ));
+
+        let cancelled = tokio::time::timeout(Duration::from_secs(3), cancel_rx)
+            .await
+            .expect("client must send BEP-3 Cancel (8) when hedge wins")
+            .expect("cancel channel dropped");
+        assert_eq!(cancelled, (0, held_begin, 16384));
+
+        let max_seen = tokio::time::timeout(Duration::from_secs(1), max_inflight_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            max_seen, 24,
+            "pipeline should ramp up to remote reqq=24 and never exceed it"
+        );
+
+        let _ = sh_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(1), peer_task).await;
+        srv.abort();
     }
 }

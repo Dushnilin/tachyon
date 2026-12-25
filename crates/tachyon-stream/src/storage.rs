@@ -15,12 +15,14 @@ pub const STREAM_BLOCK_SIZE: usize = 16 * 1024;
 const ASYNC_SHA1_THRESHOLD: usize = 512 * 1024;
 const MAX_BAD_HASH_EVENTS: usize = 64;
 const MAX_DIRTY_DISABLED_PIECES: usize = 4096;
-const BLOCK_STALE_URGENT: Duration = Duration::from_secs(2);
+const BLOCK_STALE_URGENT: Duration = Duration::from_secs(1);
 const BLOCK_STALE_NORMAL: Duration = Duration::from_secs(2);
-const ENDGAME_RACE_DELAY: Duration = Duration::from_millis(500);
-const ENDGAME_RACE_DELAY_READAHEAD: Duration = Duration::from_millis(1500);
+const ENDGAME_RACE_DELAY: Duration = Duration::from_millis(250);
+const ENDGAME_RACE_DELAY_READAHEAD: Duration = Duration::from_millis(1200);
 const ENDGAME_REMAINING_THRESHOLD: usize = 8;
 const ENDGAME_READAHEAD_REMAINING_THRESHOLD: usize = 4;
+const MAX_PENDING_CANCELS_PER_PEER: usize = 64;
+const MAX_PENDING_CANCEL_PEERS: usize = 128;
 const MEMINFO_CACHE_TTL: Duration = Duration::from_secs(1);
 
 pub type BadPieceCallback = Arc<dyn Fn(usize, &[usize]) + Send + Sync>;
@@ -584,6 +586,7 @@ struct StorageInner {
     in_flight_pieces: HashMap<usize, SharedPieceState>,
     checking_pieces: HashMap<usize, CheckingPieceEntry>,
     legacy_in_flight: HashSet<usize>,
+    pending_cancels: HashMap<usize, VecDeque<BlockRequest>>,
     active_readers: HashMap<usize, usize>, // reader_id -> current piece_idx
     pinned_pieces: HashSet<usize>,         // file head/tail pieces
     satisfied_pins: HashSet<usize>,        // pinned pieces already fetched at least once
@@ -631,6 +634,7 @@ pub struct PieceStorage {
     on_bad_piece_contributors: StdMutex<Option<BadPieceCallback>>,
     piece_ready: Notify,
     pub work_ready: Notify,
+    pub cancel_ready: Notify,
     closed: AtomicBool,
     bytes_downloaded: AtomicUsize,
     last_touch_unix: AtomicUsize,
@@ -693,6 +697,7 @@ impl PieceStorage {
                 in_flight_pieces: HashMap::new(),
                 checking_pieces: HashMap::new(),
                 legacy_in_flight: HashSet::new(),
+                pending_cancels: HashMap::new(),
                 active_readers: HashMap::new(),
                 pinned_pieces: pinned,
                 satisfied_pins: HashSet::new(),
@@ -715,6 +720,7 @@ impl PieceStorage {
             on_bad_piece_contributors: StdMutex::new(None),
             piece_ready: Notify::new(),
             work_ready: Notify::new(),
+            cancel_ready: Notify::new(),
             closed: AtomicBool::new(false),
             bytes_downloaded: AtomicUsize::new(0),
             last_touch_unix: AtomicUsize::new(unix_secs_now()),
@@ -752,6 +758,7 @@ impl PieceStorage {
         g.in_flight_pieces.shrink_to_fit();
         g.checking_pieces.shrink_to_fit();
         g.legacy_in_flight.clear();
+        g.pending_cancels.clear();
         g.cached_bytes = 0;
         g.in_flight_bytes = 0;
         g.checking_bytes = 0;
@@ -1342,9 +1349,68 @@ impl PieceStorage {
         }
     }
 
+    fn enqueue_cancel_locked(g: &mut StorageInner, peer_token: usize, req: BlockRequest) -> bool {
+        if peer_token == 0 {
+            return false;
+        }
+        if !g.pending_cancels.contains_key(&peer_token)
+            && g.pending_cancels.len() >= MAX_PENDING_CANCEL_PEERS
+            && let Some(&evict_key) = g.pending_cancels.keys().next()
+        {
+            g.pending_cancels.remove(&evict_key);
+        }
+        let q = g.pending_cancels.entry(peer_token).or_default();
+        if q.iter()
+            .any(|existing| existing.piece_idx == req.piece_idx && existing.begin == req.begin)
+        {
+            return false;
+        }
+        if q.len() >= MAX_PENDING_CANCELS_PER_PEER {
+            q.pop_front();
+        }
+        q.push_back(req);
+        true
+    }
+
+    pub fn take_cancels_for_peer(&self, peer_token: usize) -> Vec<BlockRequest> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.pending_cancels
+            .remove(&peer_token)
+            .map(|q| q.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn release_peer_block(&self, peer_token: usize, piece_idx: usize, begin: usize) -> bool {
+        if !begin.is_multiple_of(STREAM_BLOCK_SIZE) {
+            return false;
+        }
+        let b_idx = begin / STREAM_BLOCK_SIZE;
+        let mut released = false;
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(state) = g.in_flight_pieces.get_mut(&piece_idx)
+                && b_idx < state.num_blocks
+            {
+                if state.assigned_peer[b_idx].is_some_and(|(p, _)| p == peer_token) {
+                    state.assigned_peer[b_idx] = None;
+                    released = true;
+                }
+                if state.endgame_raced[b_idx].is_some_and(|(p, _)| p == peer_token) {
+                    state.endgame_raced[b_idx] = None;
+                    released = true;
+                }
+            }
+        }
+        if released {
+            self.work_ready.notify_waiters();
+        }
+        released
+    }
+
     pub fn release_peer_blocks(&self, peer_token: usize) {
         let mut released_any = false;
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.pending_cancels.remove(&peer_token);
         for state in g.in_flight_pieces.values_mut() {
             for slot in &mut state.assigned_peer {
                 if slot.is_some_and(|(p, _)| p == peer_token) {
@@ -1491,6 +1557,7 @@ impl PieceStorage {
         for _attempt in 0..4 {
             let mut need_alloc: Option<(usize, bool)> = None;
             let mut evicted_ck: Option<CheckingPieceEntry> = None;
+            let mut queued_cancel = false;
             let now = Instant::now();
             let local_budget = self.registry.effective_budget_bytes();
 
@@ -1505,6 +1572,7 @@ impl PieceStorage {
                 let priorities =
                     Self::build_priority_pieces_locked(&g, total, piece_len, eff_budget);
                 let reader_heads: HashSet<usize> = g.active_readers.values().copied().collect();
+                let mut stolen_cancels: Vec<(usize, BlockRequest)> = Vec::new();
 
                 for (piece_idx, is_urgent) in &priorities {
                     if claimed.len() >= max_blocks {
@@ -1612,17 +1680,21 @@ impl PieceStorage {
                             }
                             if !state.received[b_idx]
                                 && !state.is_assigned_to(b_idx, peer_token)
-                                && state.assigned_peer[b_idx]
-                                    .is_some_and(|(_, ts)| now.duration_since(ts) >= stale_after)
+                                && let Some((old_peer, ts)) = state.assigned_peer[b_idx]
+                                && now.duration_since(ts) >= stale_after
                             {
                                 state.assigned_peer[b_idx] = Some((peer_token, now));
                                 let begin = b_idx * STREAM_BLOCK_SIZE;
                                 let len = (total_len - begin).min(STREAM_BLOCK_SIZE);
-                                claimed.push(BlockRequest {
+                                let req = BlockRequest {
                                     piece_idx,
                                     begin,
                                     len,
-                                });
+                                };
+                                claimed.push(req);
+                                if old_peer != peer_token {
+                                    stolen_cancels.push((old_peer, req));
+                                }
                             }
                         }
                     }
@@ -1663,11 +1735,17 @@ impl PieceStorage {
                         }
                     }
                 }
+                for (old_peer, req) in stolen_cancels {
+                    queued_cancel |= Self::enqueue_cancel_locked(&mut g, old_peer, req);
+                }
             }
 
             if evicted_ck.is_some() {
                 drop(evicted_ck);
                 self.work_ready.notify_waiters();
+            }
+            if queued_cancel {
+                self.cancel_ready.notify_waiters();
             }
 
             let Some((alloc_idx, is_urgent)) = need_alloc else {
@@ -1739,6 +1817,7 @@ impl PieceStorage {
         enum CompletedAction {
             InFlight {
                 notify_dirty: bool,
+                notify_work: bool,
             },
             VerifySync {
                 buf: Vec<u8>,
@@ -1755,6 +1834,7 @@ impl PieceStorage {
             },
         }
 
+        let mut queued_cancel = false;
         let action = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let Some(state) = g.in_flight_pieces.get_mut(&piece_idx) else {
@@ -1763,15 +1843,30 @@ impl PieceStorage {
             if b_idx >= state.num_blocks || begin.saturating_add(block.len()) > state.buf.len() {
                 return BlockSubmitOutcome::Invalid;
             }
-            if state.assigned_peer[b_idx].is_some_and(|(p, _)| p == peer_token) {
-                state.assigned_peer[b_idx] = None;
-            }
-            if state.endgame_raced[b_idx].is_some_and(|(p, _)| p == peer_token) {
-                state.endgame_raced[b_idx] = None;
-            }
             if state.received[b_idx] {
+                if state.assigned_peer[b_idx].is_some_and(|(p, _)| p == peer_token) {
+                    state.assigned_peer[b_idx] = None;
+                }
+                if state.endgame_raced[b_idx].is_some_and(|(p, _)| p == peer_token) {
+                    state.endgame_raced[b_idx] = None;
+                }
                 return BlockSubmitOutcome::DuplicateOrStale;
             }
+
+            let cancel_req = BlockRequest {
+                piece_idx,
+                begin,
+                len: state.buf.len().saturating_sub(begin).min(STREAM_BLOCK_SIZE),
+            };
+            let primary_loser = state.assigned_peer[b_idx]
+                .take()
+                .map(|(p, _)| p)
+                .filter(|&p| p != peer_token);
+            let hedge_loser = state.endgame_raced[b_idx]
+                .take()
+                .map(|(p, _)| p)
+                .filter(|&p| p != peer_token && Some(p) != primary_loser);
+
             state.buf[begin..begin + block.len()].copy_from_slice(block);
             state.received[b_idx] = true;
             state.contributors.insert(peer_token);
@@ -1781,10 +1876,16 @@ impl PieceStorage {
                 .fetch_add(block.len(), Ordering::Relaxed);
 
             let is_complete = state.completed_blocks >= state.num_blocks;
+            let remaining = state.remaining_blocks();
             let allow_dirty = g.responsive_mode && !g.dirty_disabled_pieces.contains(&piece_idx);
-            let notify_dirty = allow_dirty && g.active_readers.values().any(|&rp| rp == piece_idx);
+            let is_urgent_reader = g.active_readers.values().any(|&rp| rp == piece_idx);
+            let notify_dirty = allow_dirty && is_urgent_reader;
+            let notify_work = !is_complete
+                && is_urgent_reader
+                && remaining > 0
+                && remaining <= ENDGAME_REMAINING_THRESHOLD;
 
-            if is_complete {
+            let action = if is_complete {
                 let Some(done) = g.in_flight_pieces.remove(&piece_idx) else {
                     return BlockSubmitOutcome::DuplicateOrStale;
                 };
@@ -1826,14 +1927,35 @@ impl PieceStorage {
                     }
                 }
             } else {
-                CompletedAction::InFlight { notify_dirty }
+                CompletedAction::InFlight {
+                    notify_dirty,
+                    notify_work,
+                }
+            };
+
+            if let Some(loser) = primary_loser {
+                queued_cancel |= Self::enqueue_cancel_locked(&mut g, loser, cancel_req);
             }
+            if let Some(loser) = hedge_loser {
+                queued_cancel |= Self::enqueue_cancel_locked(&mut g, loser, cancel_req);
+            }
+            action
         };
 
+        if queued_cancel {
+            self.cancel_ready.notify_waiters();
+        }
+
         match action {
-            CompletedAction::InFlight { notify_dirty } => {
+            CompletedAction::InFlight {
+                notify_dirty,
+                notify_work,
+            } => {
                 if notify_dirty {
                     self.piece_ready.notify_waiters();
+                }
+                if notify_work {
+                    self.work_ready.notify_waiters();
                 }
                 BlockSubmitOutcome::Accepted
             }
@@ -3256,5 +3378,122 @@ mod tests {
         storage.close();
         assert_eq!(storage.ram_usage_bytes(), 0);
         assert_eq!(storage.checking_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn urgent_block_steal_and_micro_hedge_queue_cancel_for_loser() {
+        let piece_len = 64 * 1024; // 4 blocks of 16 KiB (<= ENDGAME_REMAINING_THRESHOLD)
+        let (meta, raw_pieces) = make_test_meta(2, piece_len);
+        let storage = PieceStorage::new(meta, 4 * piece_len, 2, None);
+        let _lease = storage.register_reader(0);
+        let all_have = vec![true; 2];
+
+        let peer_a = storage.alloc_peer_token();
+        let peer_b = storage.alloc_peer_token();
+
+        // Peer A is primary owner for all 4 blocks of urgent piece 0.
+        let reqs_a = storage.claim_blocks_for_peer(peer_a, &all_have, 4);
+        assert_eq!(reqs_a.len(), 4);
+        assert!(storage.take_cancels_for_peer(peer_a).is_empty());
+        assert!(storage.take_cancels_for_peer(peer_b).is_empty());
+
+        // Peer B (hedge winner) delivers block 0 while Peer A is still primary owner.
+        let r0 = reqs_a[0];
+        assert_eq!(
+            storage.submit_block(
+                peer_b,
+                r0.piece_idx,
+                r0.begin,
+                &raw_pieces[0][r0.begin..r0.begin + r0.len]
+            ),
+            BlockSubmitOutcome::Accepted
+        );
+        assert_eq!(storage.take_cancels_for_peer(peer_a), vec![r0]);
+        assert!(storage.take_cancels_for_peer(peer_a).is_empty());
+        assert!(storage.take_cancels_for_peer(peer_b).is_empty());
+
+        // Peer B delivers block 1, queueing a cancel for Peer A; release_peer_blocks purges it.
+        let r1 = reqs_a[1];
+        assert_eq!(
+            storage.submit_block(
+                peer_b,
+                r1.piece_idx,
+                r1.begin,
+                &raw_pieces[0][r1.begin..r1.begin + r1.len]
+            ),
+            BlockSubmitOutcome::Accepted
+        );
+        storage.release_peer_blocks(peer_a);
+        assert!(
+            storage.take_cancels_for_peer(peer_a).is_empty(),
+            "release_peer_blocks must purge pending cancels for disconnected peer"
+        );
+
+        // Re-claim remaining blocks (r2, r3) as Peer A, wait past ENDGAME_RACE_DELAY (250ms),
+        // let Peer B micro-hedge them, then let Peer A win r2 -> Peer B gets Cancel!
+        let reqs_a2 = storage.claim_blocks_for_peer(peer_a, &all_have, 2);
+        assert_eq!(reqs_a2.len(), 2);
+        tokio::time::sleep(Duration::from_millis(280)).await;
+        let hedged_b = storage.claim_blocks_for_peer(peer_b, &all_have, 2);
+        assert_eq!(hedged_b.len(), 2);
+
+        let r2 = reqs_a2[0];
+        assert_eq!(
+            storage.submit_block(
+                peer_a,
+                r2.piece_idx,
+                r2.begin,
+                &raw_pieces[0][r2.begin..r2.begin + r2.len]
+            ),
+            BlockSubmitOutcome::Accepted
+        );
+        assert_eq!(storage.take_cancels_for_peer(peer_b), vec![r2]);
+        assert!(storage.take_cancels_for_peer(peer_a).is_empty());
+    }
+
+    #[test]
+    fn release_single_peer_block_frees_only_targeted_block() {
+        let piece_len = 64 * 1024; // 4 blocks of 16 KiB
+        let (meta, raw_pieces) = make_test_meta(1, piece_len);
+        let storage = PieceStorage::new(meta, 4 * piece_len, 2, None);
+        let _lease = storage.register_reader(0);
+        let all_have = vec![true; 1];
+
+        let peer_a = storage.alloc_peer_token();
+        let peer_b = storage.alloc_peer_token();
+
+        let reqs_a = storage.claim_blocks_for_peer(peer_a, &all_have, 2);
+        let reqs_b = storage.claim_blocks_for_peer(peer_b, &all_have, 2);
+        assert_eq!(reqs_a.len(), 2);
+        assert_eq!(reqs_b.len(), 2);
+
+        // RejectRequest for reqs_a[0] frees ONLY reqs_a[0]; reqs_a[1] and peer_b's blocks remain intact.
+        assert!(storage.release_peer_block(peer_a, reqs_a[0].piece_idx, reqs_a[0].begin));
+        assert!(!storage.release_peer_block(peer_a, reqs_b[0].piece_idx, reqs_b[0].begin));
+
+        let reclaimed_b = storage.claim_blocks_for_peer(peer_b, &all_have, 4);
+        assert_eq!(reclaimed_b, vec![reqs_a[0]]);
+
+        for r in reqs_b.iter().chain(reclaimed_b.iter()) {
+            assert_eq!(
+                storage.submit_block(
+                    peer_b,
+                    r.piece_idx,
+                    r.begin,
+                    &raw_pieces[0][r.begin..r.begin + r.len]
+                ),
+                BlockSubmitOutcome::Accepted
+            );
+        }
+        assert_eq!(
+            storage.submit_block(
+                peer_a,
+                reqs_a[1].piece_idx,
+                reqs_a[1].begin,
+                &raw_pieces[0][reqs_a[1].begin..reqs_a[1].begin + reqs_a[1].len]
+            ),
+            BlockSubmitOutcome::PieceCompleted
+        );
+        assert!(storage.has_piece(0));
     }
 }
