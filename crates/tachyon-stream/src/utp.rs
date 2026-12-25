@@ -363,6 +363,16 @@ fn build_sack_mask(ack_nr: u16, reorder: &HashMap<u16, Vec<u8>>) -> Option<[u8; 
     any.then_some(mask)
 }
 
+fn remove_stale_reorder_entry(
+    reorder: &mut HashMap<u16, Vec<u8>>,
+    reorder_bytes: &mut usize,
+    seq: u16,
+) {
+    if let Some(old) = reorder.remove(&seq) {
+        *reorder_bytes = reorder_bytes.saturating_sub(old.len());
+    }
+}
+
 async fn send_packet(
     sock: &UdpSocket,
     hdr: UtpHeader,
@@ -616,70 +626,73 @@ async fn run_driver(
                 }
 
                 // Process cumulative ACK and optional SACK bitmask (Karn's rule).
-                let mut acked_bytes = 0usize;
-                let mut progressed = false;
-                let mut had_rtx_in_batch = false;
-                let mut clean_rtt_sample: Option<Duration> = None;
-                while let Some(front) = inflight.front() {
-                    if seq_le(front.seq, hdr.ack_nr) {
-                        let pkt = inflight.pop_front().unwrap();
-                        bytes_in_flight = bytes_in_flight.saturating_sub(pkt.payload.len());
-                        acked_bytes += pkt.payload.len();
-                        if pkt.retransmits > 0 {
-                            had_rtx_in_batch = true;
+                // Ignore malformed/spoofed future ACKs at or past next_seq.
+                if seq_lt(hdr.ack_nr, next_seq) {
+                    let mut acked_bytes = 0usize;
+                    let mut progressed = false;
+                    let mut had_rtx_in_batch = false;
+                    let mut clean_rtt_sample: Option<Duration> = None;
+                    while let Some(front) = inflight.front() {
+                        if seq_le(front.seq, hdr.ack_nr) {
+                            let pkt = inflight.pop_front().unwrap();
+                            bytes_in_flight = bytes_in_flight.saturating_sub(pkt.payload.len());
+                            acked_bytes += pkt.payload.len();
+                            if pkt.retransmits > 0 {
+                                had_rtx_in_batch = true;
+                            } else {
+                                clean_rtt_sample = Some(now.duration_since(pkt.sent_at));
+                            }
+                            progressed = true;
                         } else {
-                            clean_rtt_sample = Some(now.duration_since(pkt.sent_at));
+                            break;
                         }
-                        progressed = true;
-                    } else {
-                        break;
                     }
-                }
-                if progressed {
-                    if !had_rtx_in_batch
-                        && let Some(sample) = clean_rtt_sample
-                    {
-                        rtt.sample(sample);
-                    }
-                    last_ack_nr = hdr.ack_nr;
-                    dup_acks = 0;
-                    consecutive_timeouts = 0;
-                    ledbat.update_on_ack(now, hdr.ts_diff_us, acked_bytes);
-                } else if !inflight.is_empty() && hdr.ack_nr == last_ack_nr {
-                    let mut newly_sacked = false;
-                    for s_seq in &sack_seqs {
-                        if let Some(p) = inflight.iter_mut().find(|p| p.seq == *s_seq)
-                            && !p.sacked
+                    if progressed {
+                        if !had_rtx_in_batch
+                            && let Some(sample) = clean_rtt_sample
                         {
-                            p.sacked = true;
-                            newly_sacked = true;
+                            rtt.sample(sample);
                         }
-                    }
-                    if hdr.pkt_type == ST_STATE && payload.is_empty() {
-                        dup_acks = dup_acks.saturating_add(1);
-                    }
-                    let sacked_count = inflight.iter().filter(|p| p.sacked).count();
-                    let trigger_fast_rtx = dup_acks >= 3 || (newly_sacked && sacked_count >= 2);
-                    if trigger_fast_rtx
-                        && let Some(pkt) = inflight.iter_mut().find(|p| !p.sacked)
-                        && now.duration_since(pkt.last_sent_at) >= FAST_RTX_COOLDOWN
-                    {
-                        ledbat.on_fast_retransmit();
-                        pkt.last_sent_at = now;
-                        pkt.retransmits += 1;
-                        let wnd = shared.lock().unwrap_or_else(|e| e.into_inner()).rx_window();
-                        let rtx_hdr = UtpHeader {
-                            pkt_type: pkt.pkt_type,
-                            extension: EXT_NONE,
-                            conn_id: params.conn_id_send,
-                            ts_us: timestamp_us(origin),
-                            ts_diff_us: last_remote_ts_diff,
-                            wnd_size: wnd,
-                            seq_nr: pkt.seq,
-                            ack_nr,
-                        };
-                        last_tx_wnd = wnd;
-                        let _ = send_packet(&sock, rtx_hdr, None, &pkt.payload).await;
+                        last_ack_nr = hdr.ack_nr;
+                        dup_acks = 0;
+                        consecutive_timeouts = 0;
+                        ledbat.update_on_ack(now, hdr.ts_diff_us, acked_bytes);
+                    } else if !inflight.is_empty() && hdr.ack_nr == last_ack_nr {
+                        let mut newly_sacked = false;
+                        for s_seq in &sack_seqs {
+                            if let Some(p) = inflight.iter_mut().find(|p| p.seq == *s_seq)
+                                && !p.sacked
+                            {
+                                p.sacked = true;
+                                newly_sacked = true;
+                            }
+                        }
+                        if hdr.pkt_type == ST_STATE && payload.is_empty() {
+                            dup_acks = dup_acks.saturating_add(1);
+                        }
+                        let sacked_count = inflight.iter().filter(|p| p.sacked).count();
+                        let trigger_fast_rtx = dup_acks >= 3 || (newly_sacked && sacked_count >= 2);
+                        if trigger_fast_rtx
+                            && let Some(pkt) = inflight.iter_mut().find(|p| !p.sacked)
+                            && now.duration_since(pkt.last_sent_at) >= FAST_RTX_COOLDOWN
+                        {
+                            ledbat.on_fast_retransmit();
+                            pkt.last_sent_at = now;
+                            pkt.retransmits += 1;
+                            let wnd = shared.lock().unwrap_or_else(|e| e.into_inner()).rx_window();
+                            let rtx_hdr = UtpHeader {
+                                pkt_type: pkt.pkt_type,
+                                extension: EXT_NONE,
+                                conn_id: params.conn_id_send,
+                                ts_us: timestamp_us(origin),
+                                ts_diff_us: last_remote_ts_diff,
+                                wnd_size: wnd,
+                                seq_nr: pkt.seq,
+                                ack_nr,
+                            };
+                            last_tx_wnd = wnd;
+                            let _ = send_packet(&sock, rtx_hdr, None, &pkt.payload).await;
+                        }
                     }
                 }
 
@@ -693,6 +706,11 @@ async fn run_driver(
                         if hdr.pkt_type == ST_DATA {
                             let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
                             if st.rx_buf.len() + payload.len() <= MAX_RECV_BUF_BYTES {
+                                remove_stale_reorder_entry(
+                                    &mut reorder,
+                                    &mut reorder_bytes,
+                                    hdr.seq_nr,
+                                );
                                 st.rx_buf.extend(payload);
                                 ack_nr = hdr.seq_nr;
                                 // Drain consecutive buffered out-of-order packets.
@@ -1195,5 +1213,119 @@ mod tests {
         proxy_task.abort();
         assert_eq!(received.len(), payload.len());
         assert_eq!(received, payload);
+    }
+
+    #[tokio::test]
+    async fn utp_ignores_future_ack_and_clears_stale_reorder_entry() {
+        // (a) Verify future ack_nr >= next_seq cannot falsely acknowledge inflight data/FIN.
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer.local_addr().unwrap();
+
+        let connect_task = tokio::spawn(async move {
+            UtpStream::connect(peer_addr, false, Duration::from_secs(3))
+                .await
+                .unwrap()
+        });
+
+        let mut buf = [0u8; 2048];
+        let (n, client_addr) =
+            tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+        let (syn, _, _) = decode_packet(&buf[..n]).unwrap();
+        assert_eq!(syn.pkt_type, ST_SYN);
+
+        let syn_ack = UtpHeader {
+            pkt_type: ST_STATE,
+            extension: EXT_NONE,
+            conn_id: syn.conn_id,
+            ts_us: 1,
+            ts_diff_us: 0,
+            wnd_size: MAX_RECV_BUF_BYTES as u32,
+            seq_nr: 100,
+            ack_nr: syn.seq_nr,
+        };
+        let mut out = Vec::new();
+        syn_ack.encode_into(&mut out);
+        peer.send_to(&out, client_addr).await.unwrap();
+
+        let mut client = connect_task.await.unwrap();
+        client.write_all(b"hello").await.unwrap();
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let shutdown_task = tokio::spawn(async move {
+            let res = client.shutdown().await;
+            let _ = shutdown_tx.send(res);
+        });
+
+        // Wait for both ST_DATA and ST_FIN so next_seq = fin_seq + 1.
+        let mut fin_seq = None;
+        for _ in 0..2 {
+            let (n, _) = tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            let (hdr, _, _) = decode_packet(&buf[..n]).unwrap();
+            if hdr.pkt_type == ST_FIN {
+                fin_seq = Some(hdr.seq_nr);
+            }
+        }
+        let fin_seq = fin_seq.expect("client must emit ST_FIN");
+
+        // Spoofed future ACK past next_seq must be ignored.
+        let spoof = UtpHeader {
+            pkt_type: ST_STATE,
+            extension: EXT_NONE,
+            conn_id: syn.conn_id,
+            ts_us: 2,
+            ts_diff_us: 0,
+            wnd_size: MAX_RECV_BUF_BYTES as u32,
+            seq_nr: 100,
+            ack_nr: fin_seq.wrapping_add(5),
+        };
+        out.clear();
+        spoof.encode_into(&mut out);
+        peer.send_to(&out, client_addr).await.unwrap();
+
+        let mut shutdown_rx = shutdown_rx;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), &mut shutdown_rx)
+                .await
+                .is_err(),
+            "future ack_nr must not complete shutdown"
+        );
+
+        // Valid cumulative ACK matching fin_seq must complete shutdown cleanly.
+        let real_ack = UtpHeader {
+            pkt_type: ST_STATE,
+            extension: EXT_NONE,
+            conn_id: syn.conn_id,
+            ts_us: 3,
+            ts_diff_us: 0,
+            wnd_size: MAX_RECV_BUF_BYTES as u32,
+            seq_nr: 100,
+            ack_nr: fin_seq,
+        };
+        out.clear();
+        real_ack.encode_into(&mut out);
+        peer.send_to(&out, client_addr).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), shutdown_rx)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        shutdown_task.await.unwrap();
+
+        // (b) Verify stale reorder entry removal subtracts its length cleanly.
+        let mut reorder = HashMap::new();
+        reorder.insert(42u16, vec![7u8; 100]);
+        reorder.insert(43u16, vec![9u8; 50]);
+        let mut reorder_bytes = 150usize;
+        remove_stale_reorder_entry(&mut reorder, &mut reorder_bytes, 42);
+        assert!(!reorder.contains_key(&42));
+        assert_eq!(reorder_bytes, 50);
+        assert!(reorder.contains_key(&43));
     }
 }

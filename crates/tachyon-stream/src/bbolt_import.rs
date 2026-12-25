@@ -132,7 +132,7 @@ fn select_meta(data: &[u8]) -> Result<MetaPage> {
     }
     let m0 = parse_meta_at(data, 0);
     let m1 = if let Some(first) = m0 {
-        parse_meta_at(data, first.page_size)
+        parse_meta_at(data, first.page_size).filter(|m| m.page_size == first.page_size)
     } else {
         CANDIDATE_PAGE_SIZES
             .iter()
@@ -245,10 +245,13 @@ fn collect_leaf_entries<'a>(page: &'a [u8], out: &mut Vec<BucketEntry<'a>>) -> R
             let sub_root = read_u64_le(val, 0)?;
             let inline_page = if sub_root == 0 {
                 let embedded = &val[BUCKET_HEADER_LEN..];
-                if embedded.len() < PAGE_HEADER_LEN {
+                if embedded.is_empty() {
+                    None
+                } else if embedded.len() < PAGE_HEADER_LEN {
                     bail!("bbolt inline sub-bucket page truncated");
+                } else {
+                    Some(embedded)
                 }
-                Some(embedded)
             } else {
                 None
             };
@@ -524,12 +527,14 @@ fn parse_viewed_value_for_hash(hash: &str, val: &[u8], out: &mut ImportedConfig)
     };
     match v {
         Value::Object(_) => {
-            if let Some(fi) = json_u64(&v, &["file_index", "FileIndex", "index", "file"]) {
+            if let Some(fi) = json_u64(&v, &["file_index", "FileIndex", "index", "file"])
+                && let Ok(file_index) = usize::try_from(fi)
+            {
                 let pos = json_u64(&v, &["position_secs", "position", "Position"]).unwrap_or(0);
                 let dur = json_u64(&v, &["duration_secs", "duration", "Duration"]).unwrap_or(0);
                 out.viewed.push(ViewedEntry {
                     hash: hash.to_string(),
-                    file_index: fi as usize,
+                    file_index,
                     position_secs: pos,
                     duration_secs: dur,
                 });
@@ -537,15 +542,18 @@ fn parse_viewed_value_for_hash(hash: &str, val: &[u8], out: &mut ImportedConfig)
         }
         Value::Array(items) => {
             for item in items {
-                if let Some(fi) = item.as_u64() {
+                if let Some(fi) = item.as_u64()
+                    && let Ok(file_index) = usize::try_from(fi)
+                {
                     out.viewed.push(ViewedEntry {
                         hash: hash.to_string(),
-                        file_index: fi as usize,
+                        file_index,
                         position_secs: 0,
                         duration_secs: 0,
                     });
                 } else if item.is_object()
                     && let Some(fi) = json_u64(&item, &["file_index", "FileIndex", "index", "file"])
+                    && let Ok(file_index) = usize::try_from(fi)
                 {
                     let pos =
                         json_u64(&item, &["position_secs", "position", "Position"]).unwrap_or(0);
@@ -553,7 +561,7 @@ fn parse_viewed_value_for_hash(hash: &str, val: &[u8], out: &mut ImportedConfig)
                         json_u64(&item, &["duration_secs", "duration", "Duration"]).unwrap_or(0);
                     out.viewed.push(ViewedEntry {
                         hash: hash.to_string(),
-                        file_index: fi as usize,
+                        file_index,
                         position_secs: pos,
                         duration_secs: dur,
                     });
@@ -864,5 +872,64 @@ mod tests {
             cycle_err.contains("cycle"),
             "unexpected cycle error: {cycle_err}"
         );
+    }
+
+    #[test]
+    fn bbolt_import_accepts_empty_subbucket_and_rejects_mismatched_meta_page_size() {
+        const PAGE_SIZE: usize = 4096;
+        let mut db = vec![0u8; PAGE_SIZE * 3];
+
+        // Meta page 0: valid pageSize=4096, txid=1, root=2.
+        {
+            let p0 = &mut db[0..PAGE_SIZE];
+            p0[8..10].copy_from_slice(&META_PAGE_FLAG.to_le_bytes());
+            p0[16..20].copy_from_slice(&BBOLT_MAGIC.to_le_bytes());
+            p0[20..24].copy_from_slice(&BBOLT_VERSION.to_le_bytes());
+            p0[24..28].copy_from_slice(&(PAGE_SIZE as u32).to_le_bytes());
+            p0[32..40].copy_from_slice(&2u64.to_le_bytes());
+            p0[56..64].copy_from_slice(&3u64.to_le_bytes());
+            p0[64..72].copy_from_slice(&1u64.to_le_bytes());
+            let sum = fnv1a_64(&p0[16..72]);
+            p0[72..80].copy_from_slice(&sum.to_le_bytes());
+        }
+        // Meta page 1: higher txid=99 pointing to invalid root=99, but mismatched pageSize=8192.
+        {
+            let p1 = &mut db[PAGE_SIZE..PAGE_SIZE * 2];
+            p1[0..8].copy_from_slice(&1u64.to_le_bytes());
+            p1[8..10].copy_from_slice(&META_PAGE_FLAG.to_le_bytes());
+            p1[16..20].copy_from_slice(&BBOLT_MAGIC.to_le_bytes());
+            p1[20..24].copy_from_slice(&BBOLT_VERSION.to_le_bytes());
+            p1[24..28].copy_from_slice(&8192u32.to_le_bytes());
+            p1[32..40].copy_from_slice(&99u64.to_le_bytes());
+            p1[56..64].copy_from_slice(&3u64.to_le_bytes());
+            p1[64..72].copy_from_slice(&99u64.to_le_bytes());
+            let sum = fnv1a_64(&p1[16..72]);
+            p1[72..80].copy_from_slice(&sum.to_le_bytes());
+        }
+        // Root leaf page 2 with one empty 16-byte sub-bucket ("Torrents", root=0, no embedded page).
+        {
+            let p2 = &mut db[PAGE_SIZE * 2..PAGE_SIZE * 3];
+            p2[0..8].copy_from_slice(&2u64.to_le_bytes());
+            p2[8..10].copy_from_slice(&LEAF_PAGE_FLAG.to_le_bytes());
+            p2[10..12].copy_from_slice(&1u16.to_le_bytes());
+            let key = b"Torrents";
+            let elem_off = PAGE_HEADER_LEN;
+            let write_pos = PAGE_HEADER_LEN + LEAF_ELEM_LEN;
+            let rel_pos = (write_pos - elem_off) as u32;
+            p2[elem_off..elem_off + 4].copy_from_slice(&BUCKET_LEAF_FLAG.to_le_bytes());
+            p2[elem_off + 4..elem_off + 8].copy_from_slice(&rel_pos.to_le_bytes());
+            p2[elem_off + 8..elem_off + 12].copy_from_slice(&(key.len() as u32).to_le_bytes());
+            p2[elem_off + 12..elem_off + 16]
+                .copy_from_slice(&(BUCKET_HEADER_LEN as u32).to_le_bytes());
+            p2[write_pos..write_pos + key.len()].copy_from_slice(key);
+            // 16 zero bytes follow as an empty bucket header (root=0, sequence=0).
+        }
+
+        let parsed = parse_bbolt_bytes(&db)
+            .expect("mismatched m1 must fall back to m0 and accept empty sub-bucket");
+        assert!(parsed.torrents.is_empty());
+        assert!(parsed.viewed.is_empty());
+        assert!(parsed.settings_json.is_none());
+        assert!(parsed.warnings.is_empty());
     }
 }
