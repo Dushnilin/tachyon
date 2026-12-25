@@ -2,6 +2,7 @@
 
 #![recursion_limit = "256"]
 
+pub mod bbolt_import;
 pub mod bencode;
 pub mod dht;
 pub mod dlna;
@@ -12,6 +13,7 @@ pub mod peer;
 pub mod sha1;
 pub mod storage;
 pub mod tracker;
+pub mod utp;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

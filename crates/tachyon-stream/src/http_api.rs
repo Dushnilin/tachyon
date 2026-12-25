@@ -1988,6 +1988,70 @@ async fn handle_single_request(
                 }
             }
         }
+        ("POST", "/db/import") => {
+            if read_only_db || engine.is_read_only().await {
+                return write_json_response(
+                    stream,
+                    &cors_headers,
+                    "403 Forbidden",
+                    &json!({"error": "database is read-only"}),
+                    true,
+                    keep_alive,
+                )
+                .await;
+            }
+            let ct = req.header("content-type").unwrap_or("");
+            let parsed = if ct.to_ascii_lowercase().contains("multipart/") {
+                parse_multipart_form_data(ct, &req.body)
+            } else {
+                None
+            };
+            let db_bytes = parsed
+                .as_ref()
+                .and_then(|u| u.torrent_bytes.as_deref())
+                .or_else(|| {
+                    if !req.body.is_empty() && !ct.to_ascii_lowercase().contains("multipart/") {
+                        Some(&req.body[..])
+                    } else {
+                        None
+                    }
+                });
+            let Some(raw) = db_bytes else {
+                return write_json_response(
+                    stream,
+                    &cors_headers,
+                    "400 Bad Request",
+                    &json!({"error": "missing database payload"}),
+                    true,
+                    keep_alive,
+                )
+                .await;
+            };
+            match engine.import_bbolt_bytes(raw).await {
+                Ok(summary) => {
+                    write_json_response(
+                        stream,
+                        &cors_headers,
+                        "200 OK",
+                        &serde_json::to_value(summary)?,
+                        true,
+                        keep_alive,
+                    )
+                    .await
+                }
+                Err(e) => {
+                    write_json_response(
+                        stream,
+                        &cors_headers,
+                        "400 Bad Request",
+                        &json!({"error": e.to_string()}),
+                        true,
+                        keep_alive,
+                    )
+                    .await
+                }
+            }
+        }
         ("POST", "/torrent/upload") => {
             if read_only_db {
                 return write_json_response(
@@ -2826,7 +2890,7 @@ fn stream_settings_to_compat_json(s: &StreamSettings) -> Value {
         json!(s.upload_rate_limit_kib),
     );
     obj.insert("DisableTCP".to_string(), json!(false));
-    obj.insert("DisableUTP".to_string(), json!(false));
+    obj.insert("DisableUTP".to_string(), json!(s.disable_utp));
     obj.insert("DisablePEX".to_string(), json!(s.disable_pex));
     obj.insert("DisableUpload".to_string(), json!(s.disable_upload));
     obj.insert("DisableDHT".to_string(), json!(!s.enable_dht));
@@ -2840,178 +2904,8 @@ fn stream_settings_to_compat_json(s: &StreamSettings) -> Value {
     Value::Object(obj)
 }
 
-fn merge_stream_settings_patch(mut cur: StreamSettings, patch: &Value) -> StreamSettings {
-    if let Some(mb) = patch.get("cache_size_mb").and_then(Value::as_u64) {
-        cur.cache_size_mb = mb as usize;
-    } else if let Some(bytes) = patch.get("CacheSize").and_then(Value::as_u64) {
-        cur.cache_size_mb = bytes.div_ceil(1024 * 1024).max(1) as usize;
-    }
-    if let Some(v) = patch.get("readahead_pieces").and_then(Value::as_u64) {
-        cur.readahead_pieces = v as usize;
-    }
-    if let Some(v) = patch
-        .get("preload_cache_pct")
-        .or_else(|| patch.get("PreloadCache"))
-        .and_then(Value::as_u64)
-    {
-        cur.preload_cache_pct = v as usize;
-    }
-    if let Some(v) = patch
-        .get("reader_readahead_pct")
-        .or_else(|| patch.get("ReaderReadAHead"))
-        .and_then(Value::as_u64)
-    {
-        cur.reader_readahead_pct = v as usize;
-    }
-    if let Some(v) = patch
-        .get("connections_limit")
-        .or_else(|| patch.get("ConnectionsLimit"))
-        .and_then(Value::as_u64)
-    {
-        cur.connections_limit = v as usize;
-    }
-    if let Some(v) = patch.get("max_total_peers").and_then(Value::as_u64) {
-        cur.max_total_peers = v as usize;
-    }
-    if let Some(v) = patch.get("enable_dht").and_then(Value::as_bool) {
-        cur.enable_dht = v;
-    } else if let Some(v) = patch.get("DisableDHT").and_then(Value::as_bool) {
-        cur.enable_dht = !v;
-    }
-    if let Some(v) = patch
-        .get("enable_dlna")
-        .or_else(|| patch.get("EnableDLNA"))
-        .and_then(Value::as_bool)
-    {
-        cur.enable_dlna = v;
-    }
-    if let Some(v) = patch
-        .get("disk_cache_path")
-        .or_else(|| patch.get("TorrentsSavePath"))
-        .and_then(Value::as_str)
-    {
-        cur.disk_cache_path = v.trim().to_string();
-    } else if patch.get("UseDisk").and_then(Value::as_bool) == Some(false) {
-        cur.disk_cache_path.clear();
-    }
-    if let Some(v) = patch.get("disconnect_timeout_secs").and_then(Value::as_u64) {
-        cur.disconnect_timeout_secs = v as usize;
-    }
-    if let Some(v) = patch.get("direct_bypass").and_then(Value::as_bool) {
-        cur.direct_bypass = v;
-    }
-    if let Some(v) = patch.get("username").and_then(Value::as_str) {
-        cur.username = v.to_string();
-    }
-    if let Some(v) = patch.get("password").and_then(Value::as_str) {
-        cur.password = v.to_string();
-    }
-    if let Some(v) = patch
-        .get("remove_cache_on_drop")
-        .or_else(|| patch.get("RemoveCacheOnDrop"))
-        .and_then(Value::as_bool)
-    {
-        cur.remove_cache_on_drop = v;
-    }
-    if let Some(v) = patch
-        .get("friendly_name")
-        .or_else(|| patch.get("FriendlyName"))
-        .and_then(Value::as_str)
-    {
-        cur.friendly_name = v.trim().to_string();
-    }
-    if let Some(v) = patch
-        .get("enable_ipv6")
-        .or_else(|| patch.get("EnableIPv6"))
-        .and_then(Value::as_bool)
-    {
-        cur.enable_ipv6 = v;
-    }
-    if let Some(v) = patch
-        .get("enable_lpd")
-        .or_else(|| patch.get("EnableLPD"))
-        .and_then(Value::as_bool)
-    {
-        cur.enable_lpd = v;
-    }
-    if let Some(v) = patch
-        .get("disable_pex")
-        .or_else(|| patch.get("DisablePEX"))
-        .and_then(Value::as_bool)
-    {
-        cur.disable_pex = v;
-    }
-    if let Some(v) = patch
-        .get("disable_upload")
-        .or_else(|| patch.get("DisableUpload"))
-        .and_then(Value::as_bool)
-    {
-        cur.disable_upload = v;
-    }
-    if let Some(v) = patch
-        .get("download_rate_limit_kib")
-        .or_else(|| patch.get("DownloadRateLimit"))
-        .and_then(Value::as_u64)
-    {
-        cur.download_rate_limit_kib = v.min(1_000_000) as u32;
-    }
-    if let Some(v) = patch
-        .get("upload_rate_limit_kib")
-        .or_else(|| patch.get("UploadRateLimit"))
-        .and_then(Value::as_u64)
-    {
-        cur.upload_rate_limit_kib = v.min(1_000_000) as u32;
-    }
-    if let Some(v) = patch
-        .get("peers_listen_port")
-        .or_else(|| patch.get("PeersListenPort"))
-        .and_then(Value::as_u64)
-    {
-        cur.peers_listen_port = v.min(u16::MAX as u64) as u16;
-    }
-    if let Some(v) = patch
-        .get("retrackers_mode")
-        .or_else(|| patch.get("RetrackersMode"))
-        .and_then(Value::as_u64)
-    {
-        cur.retrackers_mode = v.min(3) as u8;
-    }
-    if let Some(v) = patch
-        .get("trackers_list_url")
-        .or_else(|| patch.get("TrackersListUrl"))
-        .and_then(Value::as_str)
-    {
-        cur.trackers_list_url = v.trim().to_string();
-    }
-    if let Some(v) = patch
-        .get("show_fs_active_torr")
-        .or_else(|| patch.get("ShowFSActiveTorr"))
-        .and_then(Value::as_bool)
-    {
-        cur.show_fs_active_torr = v;
-    }
-    if let Some(v) = patch
-        .get("responsive_mode")
-        .or_else(|| patch.get("ResponsiveMode"))
-        .and_then(Value::as_bool)
-    {
-        cur.responsive_mode = v;
-    }
-    if let Some(v) = patch
-        .get("read_only_db")
-        .or_else(|| patch.get("ReadOnlyDB"))
-        .and_then(Value::as_bool)
-    {
-        cur.read_only_db = v;
-    }
-    if let Some(v) = patch
-        .get("proxy_url")
-        .or_else(|| patch.get("ProxyURL"))
-        .and_then(Value::as_str)
-    {
-        cur.proxy_url = v.trim().to_string();
-    }
-    cur.normalized()
+fn merge_stream_settings_patch(cur: StreamSettings, patch: &Value) -> StreamSettings {
+    crate::engine::merge_stream_settings_patch(cur, patch)
 }
 
 #[cfg(test)]
@@ -4234,5 +4128,94 @@ mod tests {
 
         let _ = stop_tx.send(true);
         engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn post_db_import_imports_synthetic_bbolt_and_respects_read_only() {
+        let db = crate::bbolt_import::build_synthetic_bbolt_for_tests();
+
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a1 = l1.local_addr().unwrap();
+        let eng1 = StreamEngine::new(a1.port(), None, false, StreamSettings::default());
+        let (st1_tx, st1_rx) = tokio::sync::watch::channel(false);
+        let eng1_srv = Arc::clone(&eng1);
+        tokio::spawn(async move {
+            let _ = serve_http(l1, eng1_srv, st1_rx).await;
+        });
+
+        let mut raw_req = format!(
+            "POST /db/import HTTP/1.1\r\nHost: {a1}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+            db.len()
+        )
+        .into_bytes();
+        raw_req.extend_from_slice(&db);
+
+        let mut conn = TcpStream::connect(a1).await.unwrap();
+        conn.write_all(&raw_req).await.unwrap();
+        conn.write_all(
+            format!("GET /settings HTTP/1.1\r\nHost: {a1}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut resp = Vec::new();
+        conn.read_to_end(&mut resp).await.unwrap();
+        let text = String::from_utf8_lossy(&resp);
+        assert!(
+            text.contains("HTTP/1.1 200 OK"),
+            "unexpected response: {text}"
+        );
+        assert!(
+            text.contains("\"imported_torrents\":1"),
+            "missing imported_torrents in {text}"
+        );
+        assert!(
+            text.contains("\"imported_viewed\":1"),
+            "missing imported_viewed in {text}"
+        );
+        assert!(
+            text.contains("\"settings_updated\":true"),
+            "missing settings_updated in {text}"
+        );
+        assert!(
+            text.contains("\"DisableUTP\":true"),
+            "missing DisableUTP after keep-alive GET /settings: {text}"
+        );
+        let _ = st1_tx.send(true);
+        eng1.shutdown();
+
+        let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a2 = l2.local_addr().unwrap();
+        let eng2 = StreamEngine::new(
+            a2.port(),
+            None,
+            false,
+            StreamSettings {
+                read_only_db: true,
+                ..StreamSettings::default()
+            },
+        );
+        let (st2_tx, st2_rx) = tokio::sync::watch::channel(false);
+        let eng2_srv = Arc::clone(&eng2);
+        tokio::spawn(async move {
+            let _ = serve_http(l2, eng2_srv, st2_rx).await;
+        });
+
+        let mut ro_req = format!(
+            "POST /db/import HTTP/1.1\r\nHost: {a2}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            db.len()
+        )
+        .into_bytes();
+        ro_req.extend_from_slice(&db);
+        let mut ro_conn = TcpStream::connect(a2).await.unwrap();
+        ro_conn.write_all(&ro_req).await.unwrap();
+        let mut ro_resp = Vec::new();
+        ro_conn.read_to_end(&mut ro_resp).await.unwrap();
+        let ro_text = String::from_utf8_lossy(&ro_resp);
+        assert!(
+            ro_text.contains("403 Forbidden"),
+            "expected 403, got: {ro_text}"
+        );
+        let _ = st2_tx.send(true);
+        eng2.shutdown();
     }
 }

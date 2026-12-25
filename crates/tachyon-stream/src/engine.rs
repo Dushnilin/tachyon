@@ -376,6 +376,7 @@ pub struct StreamSettings {
     pub enable_ipv6: bool,
     pub enable_lpd: bool,
     pub disable_pex: bool,
+    pub disable_utp: bool,
     pub disable_upload: bool,
     pub download_rate_limit_kib: u32,
     pub upload_rate_limit_kib: u32,
@@ -409,6 +410,7 @@ impl Default for StreamSettings {
             enable_ipv6: false,
             enable_lpd: false,
             disable_pex: false,
+            disable_utp: false,
             disable_upload: true,
             download_rate_limit_kib: 0,
             upload_rate_limit_kib: 0,
@@ -437,6 +439,199 @@ impl StreamSettings {
         self.proxy_url = self.proxy_url.trim().to_string();
         self
     }
+}
+
+pub(crate) fn merge_stream_settings_patch(
+    mut cur: StreamSettings,
+    patch: &serde_json::Value,
+) -> StreamSettings {
+    use serde_json::Value;
+    if let Some(mb) = patch.get("cache_size_mb").and_then(Value::as_u64) {
+        cur.cache_size_mb = mb as usize;
+    } else if let Some(bytes) = patch.get("CacheSize").and_then(Value::as_u64) {
+        cur.cache_size_mb = bytes.div_ceil(1024 * 1024).max(1) as usize;
+    }
+    if let Some(v) = patch.get("readahead_pieces").and_then(Value::as_u64) {
+        cur.readahead_pieces = v as usize;
+    }
+    if let Some(v) = patch
+        .get("preload_cache_pct")
+        .or_else(|| patch.get("PreloadCache"))
+        .and_then(Value::as_u64)
+    {
+        cur.preload_cache_pct = v as usize;
+    }
+    if let Some(v) = patch
+        .get("reader_readahead_pct")
+        .or_else(|| patch.get("ReaderReadAHead"))
+        .and_then(Value::as_u64)
+    {
+        cur.reader_readahead_pct = v as usize;
+    }
+    if let Some(v) = patch
+        .get("connections_limit")
+        .or_else(|| patch.get("ConnectionsLimit"))
+        .and_then(Value::as_u64)
+    {
+        cur.connections_limit = v as usize;
+    }
+    if let Some(v) = patch.get("max_total_peers").and_then(Value::as_u64) {
+        cur.max_total_peers = v as usize;
+    }
+    if let Some(v) = patch.get("enable_dht").and_then(Value::as_bool) {
+        cur.enable_dht = v;
+    } else if let Some(v) = patch.get("DisableDHT").and_then(Value::as_bool) {
+        cur.enable_dht = !v;
+    }
+    if let Some(v) = patch
+        .get("enable_dlna")
+        .or_else(|| patch.get("EnableDLNA"))
+        .and_then(Value::as_bool)
+    {
+        cur.enable_dlna = v;
+    }
+    if let Some(v) = patch
+        .get("disk_cache_path")
+        .or_else(|| patch.get("TorrentsSavePath"))
+        .and_then(Value::as_str)
+    {
+        cur.disk_cache_path = v.trim().to_string();
+    } else if patch.get("UseDisk").and_then(Value::as_bool) == Some(false) {
+        cur.disk_cache_path.clear();
+    }
+    if let Some(v) = patch.get("disconnect_timeout_secs").and_then(Value::as_u64) {
+        cur.disconnect_timeout_secs = v as usize;
+    }
+    if let Some(v) = patch.get("direct_bypass").and_then(Value::as_bool) {
+        cur.direct_bypass = v;
+    }
+    if let Some(v) = patch.get("username").and_then(Value::as_str) {
+        cur.username = v.to_string();
+    }
+    if let Some(v) = patch.get("password").and_then(Value::as_str) {
+        cur.password = v.to_string();
+    }
+    if let Some(v) = patch
+        .get("remove_cache_on_drop")
+        .or_else(|| patch.get("RemoveCacheOnDrop"))
+        .and_then(Value::as_bool)
+    {
+        cur.remove_cache_on_drop = v;
+    }
+    if let Some(v) = patch
+        .get("friendly_name")
+        .or_else(|| patch.get("FriendlyName"))
+        .and_then(Value::as_str)
+    {
+        cur.friendly_name = v.trim().to_string();
+    }
+    if let Some(v) = patch
+        .get("enable_ipv6")
+        .or_else(|| patch.get("EnableIPv6"))
+        .and_then(Value::as_bool)
+    {
+        cur.enable_ipv6 = v;
+    }
+    if let Some(v) = patch
+        .get("enable_lpd")
+        .or_else(|| patch.get("EnableLPD"))
+        .and_then(Value::as_bool)
+    {
+        cur.enable_lpd = v;
+    }
+    if let Some(v) = patch
+        .get("disable_pex")
+        .or_else(|| patch.get("DisablePEX"))
+        .and_then(Value::as_bool)
+    {
+        cur.disable_pex = v;
+    }
+    if let Some(v) = patch
+        .get("disable_utp")
+        .or_else(|| patch.get("DisableUTP"))
+        .and_then(Value::as_bool)
+    {
+        cur.disable_utp = v;
+    }
+    if let Some(v) = patch
+        .get("disable_upload")
+        .or_else(|| patch.get("DisableUpload"))
+        .and_then(Value::as_bool)
+    {
+        cur.disable_upload = v;
+    }
+    if let Some(v) = patch
+        .get("download_rate_limit_kib")
+        .or_else(|| patch.get("DownloadRateLimit"))
+        .and_then(Value::as_u64)
+    {
+        cur.download_rate_limit_kib = v.min(1_000_000) as u32;
+    }
+    if let Some(v) = patch
+        .get("upload_rate_limit_kib")
+        .or_else(|| patch.get("UploadRateLimit"))
+        .and_then(Value::as_u64)
+    {
+        cur.upload_rate_limit_kib = v.min(1_000_000) as u32;
+    }
+    if let Some(v) = patch
+        .get("peers_listen_port")
+        .or_else(|| patch.get("PeersListenPort"))
+        .and_then(Value::as_u64)
+    {
+        cur.peers_listen_port = v.min(u16::MAX as u64) as u16;
+    }
+    if let Some(v) = patch
+        .get("retrackers_mode")
+        .or_else(|| patch.get("RetrackersMode"))
+        .and_then(Value::as_u64)
+    {
+        cur.retrackers_mode = v.min(3) as u8;
+    }
+    if let Some(v) = patch
+        .get("trackers_list_url")
+        .or_else(|| patch.get("TrackersListUrl"))
+        .and_then(Value::as_str)
+    {
+        cur.trackers_list_url = v.trim().to_string();
+    }
+    if let Some(v) = patch
+        .get("show_fs_active_torr")
+        .or_else(|| patch.get("ShowFSActiveTorr"))
+        .and_then(Value::as_bool)
+    {
+        cur.show_fs_active_torr = v;
+    }
+    if let Some(v) = patch
+        .get("responsive_mode")
+        .or_else(|| patch.get("ResponsiveMode"))
+        .and_then(Value::as_bool)
+    {
+        cur.responsive_mode = v;
+    }
+    if let Some(v) = patch
+        .get("read_only_db")
+        .or_else(|| patch.get("ReadOnlyDB"))
+        .and_then(Value::as_bool)
+    {
+        cur.read_only_db = v;
+    }
+    if let Some(v) = patch
+        .get("proxy_url")
+        .or_else(|| patch.get("ProxyURL"))
+        .and_then(Value::as_str)
+    {
+        cur.proxy_url = v.trim().to_string();
+    }
+    cur.normalized()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImportSummary {
+    pub imported_torrents: usize,
+    pub imported_viewed: usize,
+    pub settings_updated: bool,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -974,6 +1169,7 @@ impl StreamEngine {
                                 direct_bypass: s.direct_bypass,
                                 proxy_url: None,
                                 disable_pex: s.disable_pex,
+                                disable_utp: s.disable_utp,
                                 enable_ipv6: s.enable_ipv6,
                                 disable_upload: s.disable_upload,
                                 download_limiter: Some(Arc::clone(&eng_c.download_limiter)),
@@ -1646,6 +1842,7 @@ impl StreamEngine {
             direct_bypass: settings_init.direct_bypass,
             proxy_url: proxy_init,
             disable_pex: settings_init.disable_pex,
+            disable_utp: settings_init.disable_utp,
             enable_ipv6: settings_init.enable_ipv6,
             disable_upload: settings_init.disable_upload,
             download_limiter: Some(Arc::clone(&self.download_limiter)),
@@ -2418,6 +2615,99 @@ impl StreamEngine {
             }
             None => g.clone(),
         }
+    }
+
+    pub async fn import_bbolt_bytes(self: &Arc<Self>, data: &[u8]) -> Result<ImportSummary> {
+        if self.is_read_only().await {
+            bail!("database is read-only");
+        }
+        let imported = crate::bbolt_import::parse_bbolt_bytes(data)?;
+        let mut warnings = imported.warnings;
+
+        let mut imported_torrents = 0usize;
+        for t in imported.torrents {
+            let extra = TorrentExtra {
+                title: (!t.title.is_empty()).then_some(t.title.as_str()),
+                poster: (!t.poster.is_empty()).then_some(t.poster.as_str()),
+                category: (!t.category.is_empty()).then_some(t.category.as_str()),
+                data: (!t.data.is_empty()).then_some(t.data.as_str()),
+            };
+            match self.add_torrent(&t.link, extra, None, false).await {
+                Ok(_) => imported_torrents += 1,
+                Err(e) => warnings.push(format!("failed to import torrent '{}': {e}", t.hash)),
+            }
+        }
+        if imported_torrents > 0 {
+            self.persist_torrents().await;
+        }
+
+        let mut imported_viewed = 0usize;
+        if !imported.viewed.is_empty() {
+            {
+                let mut g = self.viewed.write().await;
+                for v in imported.viewed {
+                    let key = v.hash.trim().to_ascii_lowercase();
+                    if key.is_empty() {
+                        continue;
+                    }
+                    if let Some(existing) = g
+                        .iter_mut()
+                        .find(|e| e.hash == key && e.file_index == v.file_index)
+                    {
+                        existing.position_secs = v.position_secs;
+                        existing.duration_secs = v.duration_secs;
+                    } else {
+                        g.push(ViewedEntry {
+                            hash: key,
+                            file_index: v.file_index,
+                            position_secs: v.position_secs,
+                            duration_secs: v.duration_secs,
+                        });
+                    }
+                    imported_viewed += 1;
+                }
+            }
+            if imported_viewed > 0 {
+                self.persist_viewed().await;
+            }
+        }
+
+        let mut settings_updated = false;
+        if let Some(ref patch) = imported.settings_json {
+            let cur = self.get_settings().await;
+            let prev_disk = cur.disk_cache_path.clone();
+            let merged = merge_stream_settings_patch(cur, patch);
+            match self.update_settings(merged.clone()).await {
+                Ok(_) => settings_updated = true,
+                Err(e) => {
+                    warnings.push(format!("rejected imported settings disk path: {e}"));
+                    let mut fallback = merged;
+                    fallback.disk_cache_path = prev_disk;
+                    if self.update_settings(fallback).await.is_ok() {
+                        settings_updated = true;
+                    }
+                }
+            }
+        }
+
+        Ok(ImportSummary {
+            imported_torrents,
+            imported_viewed,
+            settings_updated,
+            warnings,
+        })
+    }
+
+    pub async fn import_bbolt_file(self: &Arc<Self>, path: &Path) -> Result<ImportSummary> {
+        let meta = std::fs::metadata(path)?;
+        if meta.len() > crate::bbolt_import::MAX_BBOLT_FILE_BYTES as u64 {
+            bail!(
+                "bbolt database exceeds maximum size of {} MiB",
+                crate::bbolt_import::MAX_BBOLT_FILE_BYTES / (1024 * 1024)
+            );
+        }
+        let bytes = std::fs::read(path)?;
+        self.import_bbolt_bytes(&bytes).await
     }
 }
 

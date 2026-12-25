@@ -2,12 +2,15 @@
 //! with global + per-torrent connection caps for router conntrack protection.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -17,6 +20,53 @@ use crate::net_mark::{connect_tcp_marked, connect_tcp_via_proxy};
 use crate::sha1::Sha1;
 use crate::storage::{BlockSubmitOutcome, PieceStorage};
 use crate::tracker::{parse_compact_peers_v4, parse_compact_peers_v6};
+use crate::utp::UtpStream;
+
+/// Unified peer transport stream over TCP or pure-Rust uTP (BEP-29).
+pub enum PeerStream {
+    Tcp(TcpStream),
+    Utp(UtpStream),
+}
+
+impl AsyncRead for PeerStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Utp(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for PeerStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Utp(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_flush(cx),
+            Self::Utp(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Utp(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
 
 const BT_HEADER: &[u8; 20] = b"\x13BitTorrent protocol";
 const INITIAL_PIPELINE_BLOCKS: usize = 16;
@@ -112,6 +162,7 @@ pub struct PeerCallbacks {
     pub direct_bypass: bool,
     pub proxy_url: Option<String>,
     pub disable_pex: bool,
+    pub disable_utp: bool,
     pub enable_ipv6: bool,
     pub disable_upload: bool,
     pub download_limiter: Option<Arc<RateLimiter>>,
@@ -136,7 +187,11 @@ fn build_handshake(info_hash: &[u8; 20], peer_id: &[u8; 20]) -> [u8; 68] {
     pkt
 }
 
-async fn send_bt_message(stream: &mut TcpStream, msg_id: u8, payload: &[u8]) -> Result<()> {
+async fn send_bt_message<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    msg_id: u8,
+    payload: &[u8],
+) -> Result<()> {
     let len = (1 + payload.len()) as u32;
     let mut frame = Vec::with_capacity(4 + 1 + payload.len());
     frame.extend_from_slice(&len.to_be_bytes());
@@ -146,8 +201,8 @@ async fn send_bt_message(stream: &mut TcpStream, msg_id: u8, payload: &[u8]) -> 
     Ok(())
 }
 
-async fn send_ext_handshake(
-    stream: &mut TcpStream,
+async fn send_ext_handshake<S: AsyncWrite + Unpin>(
+    stream: &mut S,
     metadata_size: Option<usize>,
     enable_pex: bool,
 ) -> Result<()> {
@@ -175,8 +230,8 @@ async fn send_ext_handshake(
     send_bt_message(stream, 20, &payload).await
 }
 
-async fn send_ut_metadata_request(
-    stream: &mut TcpStream,
+async fn send_ut_metadata_request<S: AsyncWrite + Unpin>(
+    stream: &mut S,
     peer_ext_id: u8,
     piece: usize,
 ) -> Result<()> {
@@ -190,7 +245,7 @@ async fn send_ut_metadata_request(
     send_bt_message(stream, 20, &payload).await
 }
 
-async fn send_keepalive(stream: &mut TcpStream) -> Result<()> {
+async fn send_keepalive<S: AsyncWrite + Unpin>(stream: &mut S) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(5), stream.write_all(&[0, 0, 0, 0])).await??;
     Ok(())
 }
@@ -247,7 +302,10 @@ impl PeerFrameReader {
         }
     }
 
-    async fn read_next_frame(&mut self, stream: &mut TcpStream) -> Result<(u8, Vec<u8>)> {
+    async fn read_next_frame<S: AsyncRead + Unpin>(
+        &mut self,
+        stream: &mut S,
+    ) -> Result<(u8, Vec<u8>)> {
         loop {
             if let Some(frame) = self.try_decode_frame()? {
                 return Ok(frame);
@@ -263,8 +321,8 @@ impl PeerFrameReader {
 }
 
 #[cfg(test)]
-async fn read_bt_message(
-    stream: &mut TcpStream,
+async fn read_bt_message<S: AsyncRead + Unpin>(
+    stream: &mut S,
     timeout: Duration,
 ) -> Result<Option<(u8, Vec<u8>)>> {
     loop {
@@ -399,17 +457,30 @@ pub async fn run_peer_session_with_evict(
     let mut stream = if let Some(ref proxy) = cb.proxy_url
         && !proxy.trim().is_empty()
     {
-        connect_tcp_via_proxy(
+        let tcp = connect_tcp_via_proxy(
             &addr.to_string(),
             proxy,
             cb.direct_bypass,
             Duration::from_secs(4),
         )
-        .await?
+        .await?;
+        let _ = tcp.set_nodelay(true);
+        PeerStream::Tcp(tcp)
     } else {
-        connect_tcp_marked(addr, cb.direct_bypass, Duration::from_secs(4)).await?
+        match connect_tcp_marked(addr, cb.direct_bypass, Duration::from_millis(3500)).await {
+            Ok(tcp) => {
+                let _ = tcp.set_nodelay(true);
+                PeerStream::Tcp(tcp)
+            }
+            Err(tcp_err) if !cb.disable_utp => {
+                match UtpStream::connect(addr, cb.direct_bypass, Duration::from_secs(3)).await {
+                    Ok(utp) => PeerStream::Utp(utp),
+                    Err(utp_err) => bail!("tcp connect failed ({tcp_err}); utp failed ({utp_err})"),
+                }
+            }
+            Err(tcp_err) => return Err(tcp_err),
+        }
     };
-    let _ = stream.set_nodelay(true);
 
     let hs = build_handshake(&cb.info_hash, &cb.peer_id);
     tokio::time::timeout(Duration::from_secs(4), stream.write_all(&hs)).await??;
@@ -469,8 +540,8 @@ fn flush_peer_sample(
     *sample_rtt_count = 0;
 }
 
-async fn run_peer_session_loop(
-    mut stream: TcpStream,
+async fn run_peer_session_loop<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
     peer_addr: Option<SocketAddr>,
     cb: Arc<PeerCallbacks>,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
@@ -1209,6 +1280,7 @@ mod tests {
             direct_bypass: false,
             proxy_url: None,
             disable_pex: false,
+            disable_utp: false,
             enable_ipv6: false,
             disable_upload: true,
             download_limiter: None,
@@ -1298,6 +1370,7 @@ mod tests {
             direct_bypass: false,
             proxy_url: None,
             disable_pex: false,
+            disable_utp: false,
             enable_ipv6: false,
             disable_upload: true,
             download_limiter: None,
@@ -1375,6 +1448,7 @@ mod tests {
             direct_bypass: false,
             proxy_url: None,
             disable_pex: false,
+            disable_utp: false,
             enable_ipv6: false,
             disable_upload: false,
             download_limiter: None,
@@ -1528,6 +1602,7 @@ mod tests {
             direct_bypass: false,
             proxy_url: None,
             disable_pex: false,
+            disable_utp: false,
             enable_ipv6: false,
             disable_upload: true,
             download_limiter: None,
@@ -1744,6 +1819,7 @@ mod tests {
             direct_bypass: false,
             proxy_url: None,
             disable_pex: false,
+            disable_utp: false,
             enable_ipv6: false,
             disable_upload: true,
             download_limiter: None,
