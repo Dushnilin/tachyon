@@ -12159,16 +12159,24 @@ pub(crate) fn build_ebpf_policy_json_with_tables(
             .eq_ignore_ascii_case("plus")
     {
         for web_port in [80u16, 443u16] {
-            let covered = dscp_rules.iter().any(|r| {
-                r.port == Some(web_port) && {
-                    let p = r.protocol.trim().to_ascii_lowercase();
-                    p.is_empty()
-                        || p.contains("tcp")
-                        || p.contains("both")
-                        || p.contains("all")
-                        || p.contains("any")
+            let mut covered = false;
+            for r in dscp_rules.iter_mut() {
+                if r.port != Some(web_port) || !r.cidr.as_deref().unwrap_or("").trim().is_empty() {
+                    continue;
                 }
-            });
+                let p = r.protocol.trim().to_ascii_lowercase();
+                if p.is_empty()
+                    || p.contains("tcp")
+                    || p.contains("both")
+                    || p.contains("all")
+                    || p.contains("any")
+                {
+                    if r.action.as_deref().unwrap_or("").trim().is_empty() {
+                        r.action = Some("proxy".to_string());
+                    }
+                    covered = true;
+                }
+            }
             if !covered {
                 dscp_rules.push(crate::store::EbpfDscpRule {
                     protocol: "tcp".to_string(),
@@ -15459,6 +15467,83 @@ table inet TachyonTable {
                 "ebpf plus mode must proxy tcp port {p}: {rules:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_ebpf_selective_plus_dscp_rules_action_and_cidr() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "ebpf".to_string();
+        store.settings.routing_strategy = "split".to_string();
+        store.settings.fakeip_enabled = true;
+        store.settings.selective_tproxy = true;
+        store.settings.smart_detect = true;
+        store.settings.smart_detect_mode = "plus".to_string();
+        store.settings.ebpf_dscp_rules = vec![
+            // Global DSCP-only rule on 80 must gain action="proxy" while preserving dscp.
+            crate::store::EbpfDscpRule {
+                protocol: "tcp".to_string(),
+                port: Some(80),
+                port_range: None,
+                cidr: None,
+                action: None,
+                dscp: Some("af21".to_string()),
+            },
+            // CIDR-scoped rule on 443 must not suppress global proxy rule on 443.
+            crate::store::EbpfDscpRule {
+                protocol: "tcp".to_string(),
+                port: Some(443),
+                port_range: None,
+                cidr: Some("203.0.113.0/24".to_string()),
+                action: Some("direct".to_string()),
+                dscp: None,
+            },
+        ];
+
+        let pol = build_ebpf_policy_json(&store, false);
+        let rules = pol["dscp_rules"].as_array().expect("dscp_rules");
+        let port80: Vec<_> = rules
+            .iter()
+            .filter(|r| r["port"] == 80 && r["cidr"].is_null())
+            .collect();
+        assert_eq!(
+            port80.len(),
+            1,
+            "expected single global tcp/80 rule: {rules:?}"
+        );
+        assert_eq!(port80[0]["action"], "proxy");
+        assert_eq!(port80[0]["dscp"], "af21");
+        assert!(
+            rules.iter().any(|r| r["protocol"] == "tcp"
+                && r["port"] == 443
+                && r["cidr"].is_null()
+                && r["action"] == "proxy"),
+            "cidr-scoped 443 rule must not suppress global proxy rule: {rules:?}"
+        );
+
+        // Explicit global action="direct" on 443 must be preserved without overwriting.
+        store
+            .settings
+            .ebpf_dscp_rules
+            .push(crate::store::EbpfDscpRule {
+                protocol: "tcp".to_string(),
+                port: Some(443),
+                port_range: None,
+                cidr: None,
+                action: Some("direct".to_string()),
+                dscp: None,
+            });
+        let pol_direct = build_ebpf_policy_json(&store, false);
+        let rules_direct = pol_direct["dscp_rules"].as_array().expect("dscp_rules");
+        let global443: Vec<_> = rules_direct
+            .iter()
+            .filter(|r| r["port"] == 443 && r["cidr"].is_null())
+            .collect();
+        assert_eq!(
+            global443.len(),
+            1,
+            "must not duplicate explicit global 443 rule: {rules_direct:?}"
+        );
+        assert_eq!(global443[0]["action"], "direct");
     }
 
     #[test]
