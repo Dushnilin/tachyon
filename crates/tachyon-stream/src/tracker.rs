@@ -221,6 +221,24 @@ pub(crate) fn extract_http_header_value<'a>(head: &'a str, name: &str) -> Option
     })
 }
 
+pub(crate) fn validate_curl_proxy_url(raw: &str) -> Result<String> {
+    if raw.bytes().any(|b| b.is_ascii_control()) {
+        bail!("proxy_url contains control characters");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("proxy_url is empty");
+    }
+    let supported = trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("socks5://")
+        || trimmed.starts_with("socks5h://");
+    if !supported {
+        bail!("unsupported proxy_url scheme: {trimmed}");
+    }
+    Ok(trimmed.to_string())
+}
+
 pub(crate) async fn fetch_url_via_curl_with_proxy(
     url: &str,
     timeout_secs: u64,
@@ -228,17 +246,10 @@ pub(crate) async fn fetch_url_via_curl_with_proxy(
 ) -> Result<Vec<u8>> {
     let url_owned = url.to_string();
     let max_time = timeout_secs.clamp(3, 20).to_string();
-    let proxy_owned = proxy_url
-        .map(str::trim)
-        .filter(|p| {
-            !p.is_empty()
-                && !p.bytes().any(|b| b.is_ascii_control())
-                && (p.starts_with("http://")
-                    || p.starts_with("https://")
-                    || p.starts_with("socks5://")
-                    || p.starts_with("socks5h://"))
-        })
-        .map(str::to_string);
+    let proxy_owned = match proxy_url {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_curl_proxy_url(raw)?),
+        _ => None,
+    };
     tokio::task::spawn_blocking(move || {
         let mut cmd = std::process::Command::new("curl");
         cmd.args([
@@ -533,7 +544,11 @@ pub async fn announce_tracker_with_proxy(
     proxy_url: Option<&str>,
 ) -> Result<Vec<SocketAddr>> {
     let trimmed = url.trim();
+    let proxy_active = proxy_url.is_some_and(|p| !p.trim().is_empty());
     let mut peers = if trimmed.starts_with("udp://") {
+        if proxy_active {
+            bail!("UDP tracker disabled while proxy_url is configured");
+        }
         announce_udp(
             trimmed,
             info_hash,
@@ -809,5 +824,74 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn announce_tracker_with_proxy_rejects_udp_when_proxy_configured() {
+        let hash = [0x11; 20];
+        let pid = [0x22; 20];
+        let err = announce_tracker_with_proxy(
+            "udp://127.0.0.1:9/announce",
+            &hash,
+            &pid,
+            6881,
+            0,
+            1000,
+            false,
+            false,
+            Some("socks5h://127.0.0.1:1080"),
+        )
+        .await
+        .expect_err("UDP tracker must be rejected when proxy_url is configured");
+        assert!(
+            err.to_string().contains("UDP tracker disabled"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn curl_proxy_validation_fails_closed_on_bad_scheme_or_control_chars() {
+        assert_eq!(
+            validate_curl_proxy_url("  socks5h://127.0.0.1:1080  ").unwrap(),
+            "socks5h://127.0.0.1:1080"
+        );
+        assert!(validate_curl_proxy_url("socks5://127.0.0.1:1080").is_ok());
+        assert!(validate_curl_proxy_url("http://127.0.0.1:8080").is_ok());
+        assert!(validate_curl_proxy_url("https://proxy.example:443").is_ok());
+
+        for bad in [
+            "",
+            "   ",
+            "socks4://127.0.0.1:1080",
+            "ftp://127.0.0.1:21",
+            "127.0.0.1:1080",
+            "http://127.0.0.1:8080\n--output",
+            "http://127.0.0.1:8080\r\n",
+            "socks5h://127.0.0.1:1080\0",
+        ] {
+            assert!(
+                validate_curl_proxy_url(bad).is_err(),
+                "expected error for proxy_url {bad:?}"
+            );
+        }
+
+        // fetch_url_via_curl_with_proxy must fail closed instead of falling back to direct dial.
+        let err = fetch_url_via_curl_with_proxy(
+            "http://127.0.0.1:9/announce",
+            3,
+            Some("socks4://127.0.0.1:1080"),
+        )
+        .await
+        .expect_err("invalid scheme must fail closed");
+        assert!(err.to_string().contains("unsupported proxy_url scheme"));
+
+        let err_ctrl = fetch_url_via_curl_with_proxy(
+            "http://127.0.0.1:9/announce",
+            3,
+            Some("http://127.0.0.1:8080\nX"),
+        )
+        .await
+        .expect_err("control chars must fail closed");
+        assert!(err_ctrl.to_string().contains("control characters"));
     }
 }

@@ -334,7 +334,9 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<(
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_else(|| std::borrow::Cow::Borrowed("file"));
-    let tmp = path.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
+    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
     let write_res = (|| -> std::io::Result<()> {
         use std::io::Write;
         let mut f = std::fs::File::create(&tmp)?;
@@ -2021,13 +2023,18 @@ impl StreamEngine {
                     self.listen_port
                 };
 
+                let proxy_owned = Some(s.proxy_url.trim().to_string()).filter(|p| !p.is_empty());
+                let proxy_active = proxy_owned.is_some();
+
                 for tr in trackers {
+                    if proxy_active && tr.trim().starts_with("udp://") {
+                        continue;
+                    }
                     let ih = rt.info_hash;
                     let pid = self.peer_id;
                     let bypass = s.direct_bypass;
                     let enable_ipv6 = s.enable_ipv6;
-                    let proxy_owned =
-                        Some(s.proxy_url.trim().to_string()).filter(|p| !p.is_empty());
+                    let proxy_owned = proxy_owned.clone();
                     let rt_tr = Arc::clone(&rt);
                     tokio::spawn(async move {
                         if let Ok(found) = announce_tracker_with_proxy(
@@ -2061,7 +2068,7 @@ impl StreamEngine {
                     });
                 }
 
-                if s.enable_lpd {
+                if s.enable_lpd && !proxy_active {
                     let ih = rt.info_hash;
                     let rt_lpd = Arc::clone(&rt);
                     let enable_ipv6 = s.enable_ipv6;
@@ -2083,7 +2090,7 @@ impl StreamEngine {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .len();
-                if s.enable_dht && (need_meta || known_len < 16) {
+                if s.enable_dht && !proxy_active && (need_meta || known_len < 16) {
                     let ih = rt.info_hash;
                     let bypass = s.direct_bypass;
                     let enable_ipv6 = s.enable_ipv6;

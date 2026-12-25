@@ -1985,7 +1985,11 @@ impl PieceStorage {
             let Some(state) = g.in_flight_pieces.get_mut(&piece_idx) else {
                 return BlockSubmitOutcome::DuplicateOrStale;
             };
-            if b_idx >= state.num_blocks || begin.saturating_add(block.len()) > state.buf.len() {
+            if b_idx >= state.num_blocks {
+                return BlockSubmitOutcome::Invalid;
+            }
+            let expected_len = state.buf.len().saturating_sub(begin).min(STREAM_BLOCK_SIZE);
+            if block.len() != expected_len {
                 return BlockSubmitOutcome::Invalid;
             }
             if state.received[b_idx] {
@@ -2562,7 +2566,9 @@ impl PieceStorage {
             if now >= deadline {
                 anyhow::bail!("timed out waiting for piece {piece_idx}");
             }
-            let _ = tokio::time::timeout(deadline - now, wait_fut).await;
+            let wait_for = reader_wait_slice(deadline - now);
+            let _ = tokio::time::timeout(wait_for, wait_fut).await;
+            lease.touch();
         }
     }
 
@@ -2603,6 +2609,10 @@ impl PieceStorage {
         }
         (g.cached_bytes, g.max_cache_bytes, total, list)
     }
+}
+
+fn reader_wait_slice(remaining: Duration) -> Duration {
+    remaining.min(READER_IDLE_PARK_AFTER / 2)
 }
 
 #[cfg(test)]
@@ -3724,5 +3734,125 @@ mod tests {
         assert_eq!(storage.active_reader_count(), 1);
         assert!(storage.has_pending_reader_work(&all_have));
         assert_eq!(storage.pick_next_piece(&all_have), Some(0));
+    }
+
+    #[tokio::test]
+    async fn waiting_reader_is_not_parked_during_slow_piece_wait() {
+        let piece_len = 64 * 1024;
+        let (meta, raw_pieces) = make_test_meta(2, piece_len);
+        let storage = PieceStorage::new(meta, 2 * piece_len, 1, None);
+        let lease = Arc::new(storage.register_reader(0));
+
+        assert_eq!(
+            reader_wait_slice(Duration::from_secs(20)),
+            READER_IDLE_PARK_AFTER / 2
+        );
+        assert_eq!(
+            reader_wait_slice(Duration::from_secs(3)),
+            Duration::from_secs(3)
+        );
+
+        let base = Instant::now();
+        let st_wait = Arc::clone(&storage);
+        let lease_wait = Arc::clone(&lease);
+        let reader_task = tokio::spawn(async move {
+            let mut out = Vec::new();
+            st_wait
+                .read_piece_slice_into_blocking(
+                    &lease_wait,
+                    0,
+                    0,
+                    piece_len,
+                    &mut out,
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+
+        // Give the waiter task time to park on piece_ready.notified().
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        storage.set_reader_last_read_for_test(lease.reader_id(), base);
+        // Simulate a wakeup while piece 0 is still unavailable.
+        storage.piece_ready.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Wakeup must have refreshed last_read_at to >= base + 100ms via lease.touch(),
+        // so checking at base + READER_IDLE_PARK_AFTER + 20ms must keep parked == false.
+        storage.park_idle_readers_at(base + READER_IDLE_PARK_AFTER + Duration::from_millis(20));
+        assert_eq!(storage.is_reader_parked(lease.reader_id()), Some(false));
+        assert!(!lease.is_parked());
+
+        storage
+            .store_verified_piece(0, raw_pieces[0].clone())
+            .unwrap();
+        let n = reader_task.await.unwrap().unwrap();
+        assert_eq!(n, piece_len);
+        assert!(!lease.is_parked());
+    }
+
+    #[test]
+    fn submit_block_rejects_truncated_block() {
+        let tail_len = 5000usize;
+        let piece_len = 2 * STREAM_BLOCK_SIZE + tail_len;
+        let (meta, raw_pieces) = make_test_meta(2, piece_len);
+        let storage = PieceStorage::new(meta, 2 * piece_len, 1, None);
+        storage.set_responsive_mode(true);
+        let all_have = vec![true; 2];
+        let p1 = storage.alloc_peer_token();
+        let reqs = storage.claim_blocks_for_peer(p1, &all_have, 3);
+        assert_eq!(reqs.len(), 3);
+
+        // Truncated and oversized non-final blocks must be rejected without exposing zeros.
+        let short_b0 = &raw_pieces[0][..STREAM_BLOCK_SIZE - 1];
+        assert_eq!(
+            storage.submit_block(p1, 0, 0, short_b0),
+            BlockSubmitOutcome::Invalid
+        );
+        assert!(
+            storage
+                .try_get_piece_slice(0, 0, STREAM_BLOCK_SIZE)
+                .is_none()
+        );
+
+        let long_b0 = vec![1u8; STREAM_BLOCK_SIZE + 1];
+        assert_eq!(
+            storage.submit_block(p1, 0, 0, &long_b0),
+            BlockSubmitOutcome::Invalid
+        );
+
+        // Exact non-final blocks are accepted.
+        assert_eq!(
+            storage.submit_block(p1, 0, 0, &raw_pieces[0][..STREAM_BLOCK_SIZE]),
+            BlockSubmitOutcome::Accepted
+        );
+        assert_eq!(
+            storage.submit_block(
+                p1,
+                0,
+                STREAM_BLOCK_SIZE,
+                &raw_pieces[0][STREAM_BLOCK_SIZE..2 * STREAM_BLOCK_SIZE]
+            ),
+            BlockSubmitOutcome::Accepted
+        );
+
+        // Truncated final block must also be rejected.
+        let short_tail = &raw_pieces[0][2 * STREAM_BLOCK_SIZE..piece_len - 1];
+        assert_eq!(
+            storage.submit_block(p1, 0, 2 * STREAM_BLOCK_SIZE, short_tail),
+            BlockSubmitOutcome::Invalid
+        );
+        assert!(!storage.has_piece(0));
+
+        // Exact final block completes and verifies the piece.
+        assert_eq!(
+            storage.submit_block(
+                p1,
+                0,
+                2 * STREAM_BLOCK_SIZE,
+                &raw_pieces[0][2 * STREAM_BLOCK_SIZE..piece_len]
+            ),
+            BlockSubmitOutcome::PieceCompleted
+        );
+        assert!(storage.has_piece(0));
     }
 }
