@@ -1,0 +1,92 @@
+.input,
+.select {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--ty-radius-sm);
+  border: 1px solid var(--ty-border-strong);
+  background: var(--ty-bg);
+  color: var(--ty-text);
+  font-size: 13px;
+  outline: none;
+}
+
+.input:focus,
+.select:focus {
+  border-color: var(--ty-accent);
+}
+
+.toggleWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13px;
+}
+
+.toggleInput {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.toggleTrack {
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--ty-elevated);
+  border: 1px solid var(--ty-border-strong);
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  transition: background 140ms ease;
+}
+
+.toggleThumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ty-text-2);
+  transition: transform 140ms ease, background 140ms ease;
+}
+
+.toggleInput:checked + .toggleTrack {
+  background: var(--ty-accent);
+  border-color: var(--ty-accent);
+}
+
+.toggleInput:checked + .toggleTrack .toggleThumb {
+  transform: translateX(14px);
+  background: #fff;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--ty-border);
+  padding-bottom: 4px;
+}
+
+.tab {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--ty-radius-sm);
+  background: transparent;
+  color: var(--ty-text-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tab:hover {
+  background: var(--ty-hover);
+  color: var(--ty-text);
+}
+
+.tabActive {
+  background: var(--ty-elevated);
+  color: var(--ty-text);
+}

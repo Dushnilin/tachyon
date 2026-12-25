@@ -1,0 +1,183 @@
+import type { ComponentType } from 'preact';
+import type { BootstrapResponse } from '../api/client';
+import type { IconName } from '../components/Icon';
+import type { TranslationKey } from '../i18n';
+
+export type RouteId =
+  | 'dashboard'
+  | 'sections'
+  | 'outbounds'
+  | 'balancers'
+  | 'conditions'
+  | 'monitoring'
+  | 'devices'
+  | 'dns-speed-test'
+  | 'settings'
+  | 'wizard'
+  | 'updates'
+  | 'servers'
+  | 'parental'
+  | 'diagnostic'
+  | 'studio';
+
+export interface RouteDef {
+  id: RouteId;
+  labelKey: TranslationKey;
+  icon: IconName;
+  legacyHref: string;
+  advancedOnly?: boolean;
+  fullOnly?: boolean;
+  load: (props: {
+    bootstrap: BootstrapResponse | null;
+    onRefresh: () => void;
+  }) => Promise<ComponentType>;
+}
+
+const makePlaceholder =
+  (titleKey: TranslationKey, legacyHref: string) => async () => {
+    const mod = await import('../pages/PlaceholderPage');
+    return () => mod.PlaceholderPage({ titleKey, legacyHref });
+  };
+
+const BASE_ROUTES: RouteDef[] = [
+  {
+    id: 'dashboard',
+    labelKey: 'nav.dashboard',
+    icon: 'dashboard',
+    legacyHref: '/tachyon/dashboard',
+    load: async (props) => {
+      const mod = await import('../pages/DashboardPage');
+      return () =>
+        mod.DashboardPage({
+          bootstrap: props.bootstrap,
+          onRefresh: props.onRefresh,
+        });
+    },
+  },
+  {
+    id: 'sections',
+    labelKey: 'nav.sections',
+    icon: 'sections',
+    legacyHref: '/tachyon/section',
+    load: makePlaceholder('nav.sections', '/tachyon/section'),
+  },
+  {
+    id: 'outbounds',
+    labelKey: 'nav.outbounds',
+    icon: 'outbounds',
+    legacyHref: '/tachyon/outbounds',
+    load: makePlaceholder('nav.outbounds', '/tachyon/outbounds'),
+  },
+  {
+    id: 'balancers',
+    labelKey: 'nav.balancers',
+    icon: 'balancers',
+    legacyHref: '/tachyon/balancers',
+    advancedOnly: true,
+    load: makePlaceholder('nav.balancers', '/tachyon/balancers'),
+  },
+  {
+    id: 'conditions',
+    labelKey: 'nav.conditions',
+    icon: 'conditions',
+    legacyHref: '/tachyon/conditions',
+    advancedOnly: true,
+    load: makePlaceholder('nav.conditions', '/tachyon/conditions'),
+  },
+  {
+    id: 'monitoring',
+    labelKey: 'nav.monitoring',
+    icon: 'monitoring',
+    legacyHref: '/tachyon/monitoring',
+    load: makePlaceholder('nav.monitoring', '/tachyon/monitoring'),
+  },
+  {
+    id: 'devices',
+    labelKey: 'nav.devices',
+    icon: 'devices',
+    legacyHref: '/tachyon/local_devices',
+    load: makePlaceholder('nav.devices', '/tachyon/local_devices'),
+  },
+  {
+    id: 'dns-speed-test',
+    labelKey: 'nav.dnsSpeedTest',
+    icon: 'dns',
+    legacyHref: '/tachyon/dns_speed_test',
+    advancedOnly: true,
+    load: makePlaceholder('nav.dnsSpeedTest', '/tachyon/dns_speed_test'),
+  },
+  {
+    id: 'wizard',
+    labelKey: 'nav.wizard',
+    icon: 'wizard',
+    legacyHref: '/tachyon/dashboard',
+    load: makePlaceholder('nav.wizard', '/tachyon/dashboard'),
+  },
+  {
+    id: 'settings',
+    labelKey: 'nav.settings',
+    icon: 'settings',
+    legacyHref: '/tachyon/settings',
+    load: makePlaceholder('nav.settings', '/tachyon/settings'),
+  },
+  {
+    id: 'updates',
+    labelKey: 'nav.updates',
+    icon: 'updates',
+    legacyHref: '/tachyon/updates',
+    load: makePlaceholder('nav.updates', '/tachyon/updates'),
+  },
+];
+
+const FULL_ONLY_ROUTES: RouteDef[] =
+  __TACHYON_EDITION__ === 'full'
+    ? [
+        {
+          id: 'servers',
+          labelKey: 'nav.servers',
+          icon: 'servers',
+          legacyHref: '/tachyon/server',
+          fullOnly: true,
+          load: makePlaceholder('nav.servers', '/tachyon/server'),
+        },
+        {
+          id: 'parental',
+          labelKey: 'nav.parental',
+          icon: 'parental',
+          legacyHref: '/tachyon/parental',
+          fullOnly: true,
+          load: makePlaceholder('nav.parental', '/tachyon/parental'),
+        },
+        {
+          id: 'diagnostic',
+          labelKey: 'nav.diagnostic',
+          icon: 'diagnostic',
+          legacyHref: '/tachyon/diagnostic',
+          fullOnly: true,
+          load: makePlaceholder('nav.diagnostic', '/tachyon/diagnostic'),
+        },
+        {
+          id: 'studio',
+          labelKey: 'nav.studio',
+          icon: 'studio',
+          legacyHref: '/tachyon/dashboard',
+          fullOnly: true,
+          advancedOnly: true,
+          load: makePlaceholder('nav.studio', '/tachyon/dashboard'),
+        },
+      ]
+    : [];
+
+export const APP_ROUTES: readonly RouteDef[] = [
+  ...BASE_ROUTES,
+  ...FULL_ONLY_ROUTES,
+];
+
+export function resolveRouteFromPath(pathname: string): RouteDef {
+  const clean = pathname
+    .replace(/^\/v2\/?/, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+  const matched = APP_ROUTES.find((r) => r.id === clean);
+  return matched || APP_ROUTES[0];
+}

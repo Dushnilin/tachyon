@@ -1,0 +1,38 @@
+:root {
+  --ty-bg: #0b0b0c;
+  --ty-surface: #141416;
+  --ty-hover: #1c1c1f;
+  --ty-elevated: #26262b;
+  --ty-accent: #0a84ff;
+  --ty-accent-hover: #409cff;
+  --ty-text: #f5f5f7;
+  --ty-text-2: #a1a1a6;
+  --ty-text-3: #7f7f84;
+  --ty-ok: #30d158;
+  --ty-warn: #ff9f0a;
+  --ty-err: #ff453a;
+  --ty-border: rgba(255, 255, 255, 0.09);
+  --ty-border-strong: rgba(255, 255, 255, 0.16);
+
+  --ty-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI',
+    'Inter', system-ui, sans-serif;
+  --ty-font-mono: 'SF Mono', ui-monospace, 'Cascadia Code', 'JetBrains Mono',
+    Consolas, monospace;
+  --ty-font-size: 14px;
+
+  --ty-space-1: 4px;
+  --ty-space-2: 8px;
+  --ty-space-3: 12px;
+  --ty-space-4: 16px;
+  --ty-space-5: 20px;
+  --ty-space-6: 24px;
+  --ty-space-8: 32px;
+
+  --ty-radius-sm: 6px;
+  --ty-radius-md: 8px;
+  --ty-radius-lg: 12px;
+
+  --ty-sidebar-w: 232px;
+  --ty-sidebar-collapsed-w: 64px;
+  --ty-topbar-h: 52px;
+}

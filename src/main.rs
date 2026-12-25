@@ -61,6 +61,7 @@ mod transaction;
 #[cfg(feature = "tv-skip")]
 mod tv_skip;
 mod ubus_bridge;
+mod ui_static;
 mod updater;
 mod uplink_route_cache;
 #[cfg(feature = "warp-auto")]

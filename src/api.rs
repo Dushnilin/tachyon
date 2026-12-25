@@ -38,6 +38,7 @@ use crate::sys_info;
 use crate::tg_bot;
 use crate::transaction;
 use crate::ubus_bridge;
+use crate::ui_static;
 use crate::watchdog;
 
 #[allow(dead_code)]
@@ -525,6 +526,46 @@ async fn handle_conn(
         token = qt.as_str();
     }
     let local_ipc_hdr = parse_header(&head_str, "x-tachyon-local-token").unwrap_or_default();
+
+    // Serve standalone Preact UI (`/v2` and `/v2/*`) before legacy LuCI shell routes.
+    if method == "GET" {
+        if path == "/v2" {
+            let resp = "HTTP/1.1 302 Found\r\nLocation: /v2/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(resp.as_bytes()).await?;
+            return Ok(());
+        }
+        if let Some(rel) = path.strip_prefix("/v2/") {
+            let accept_gzip = parse_header(&head_str, "accept-encoding")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
+            if let Some(asset) = ui_static::resolve_ui_asset(rel, accept_gzip) {
+                let inm = parse_header(&head_str, "if-none-match");
+                if inm == Some(asset.etag.as_str()) {
+                    return send_not_modified(&mut stream, &asset.etag).await;
+                }
+                let cache_ctrl = if asset.is_immutable {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-cache"
+                };
+                return stream_static_file_encoded(
+                    &mut stream,
+                    &asset.path,
+                    asset.content_type,
+                    asset.size,
+                    &asset.etag,
+                    cache_ctrl,
+                    asset.is_gzip,
+                )
+                .await;
+            }
+            return send_json(
+                &mut stream,
+                404,
+                &json!({"error": "standalone UI assets not installed"}),
+            )
+            .await;
+        }
+    }
 
     // Serve 1:1 TypeScript LuCI SPA (`fe-app-tachyon`) or login page at `/`, `/tachyon*`, and `/cgi-bin/luci/admin/services/tachyon*`
     if method == "GET" {
@@ -7859,17 +7900,23 @@ async fn send_cached_bytes(
     Ok(())
 }
 
-async fn stream_static_file(
+async fn stream_static_file_encoded(
     stream: &mut TcpStream,
     path: &std::path::Path,
     content_type: &str,
     size: u64,
     etag: &str,
     cache_control: &str,
+    is_gzip: bool,
 ) -> anyhow::Result<()> {
     let mut file = tokio::fs::File::open(path).await?;
+    let enc_hdr = if is_gzip {
+        "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n"
+    } else {
+        "Vary: Accept-Encoding\r\n"
+    };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {size}\r\nETag: {etag}\r\nCache-Control: {cache_control}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n{enc_hdr}Content-Length: {size}\r\nETag: {etag}\r\nCache-Control: {cache_control}\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).await?;
     let mut chunk = [0u8; 8192];
@@ -7881,6 +7928,17 @@ async fn stream_static_file(
         stream.write_all(&chunk[..n]).await?;
     }
     Ok(())
+}
+
+async fn stream_static_file(
+    stream: &mut TcpStream,
+    path: &std::path::Path,
+    content_type: &str,
+    size: u64,
+    etag: &str,
+    cache_control: &str,
+) -> anyhow::Result<()> {
+    stream_static_file_encoded(stream, path, content_type, size, etag, cache_control, false).await
 }
 
 #[cfg(feature = "server-inbounds")]

@@ -1,0 +1,32 @@
+{
+  "name": "tachyon-ui",
+  "private": true,
+  "version": "2.0.5",
+  "type": "module",
+  "license": "GPL-2.0-or-later",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && node scripts/gzip-dist.mjs dist",
+    "build:light": "tsc --noEmit && vite build --mode light --outDir dist-light && node scripts/gzip-dist.mjs dist-light",
+    "lint": "eslint src --max-warnings=0",
+    "format": "prettier --write src",
+    "test": "vitest",
+    "ci": "npm run lint && npm run test -- --run && npm run build && npm run build:light"
+  },
+  "dependencies": {
+    "@preact/signals": "^2.0.1",
+    "preact": "^10.26.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "@preact/preset-vite": "^2.10.1",
+    "eslint": "^9.22.0",
+    "eslint-config-prettier": "^10.1.1",
+    "jsdom": "^26.0.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1",
+    "vite": "^6.2.2",
+    "vitest": "^3.0.9"
+  }
+}

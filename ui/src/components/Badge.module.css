@@ -1,0 +1,38 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--ty-border);
+  background: var(--ty-elevated);
+  color: var(--ty-text-2);
+}
+
+.ok {
+  color: var(--ty-ok);
+  border-color: color-mix(in srgb, var(--ty-ok) 35%, transparent);
+  background: color-mix(in srgb, var(--ty-ok) 12%, transparent);
+}
+
+.warn {
+  color: var(--ty-warn);
+  border-color: color-mix(in srgb, var(--ty-warn) 35%, transparent);
+  background: color-mix(in srgb, var(--ty-warn) 12%, transparent);
+}
+
+.err {
+  color: var(--ty-err);
+  border-color: color-mix(in srgb, var(--ty-err) 35%, transparent);
+  background: color-mix(in srgb, var(--ty-err) 12%, transparent);
+}
+
+.accent {
+  color: var(--ty-accent);
+  border-color: color-mix(in srgb, var(--ty-accent) 35%, transparent);
+  background: color-mix(in srgb, var(--ty-accent) 12%, transparent);
+}

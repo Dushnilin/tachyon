@@ -6,6 +6,10 @@
 fe-app-tachyon/node_modules
 fe-app-tachyon/.vitest
 fe-app-tachyon/locales/calls.json
+ui/node_modules
+ui/dist
+ui/dist-light
+ui/.vitest
 .wsl-build
 *.log
 AGENTS.md
