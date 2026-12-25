@@ -89,10 +89,10 @@ jobs:
         run: |
           set -euo pipefail
           bad="$(grep -rnE --include='*.rs' '(^|[^A-Za-z0-9_])Atomic[UI]64([^A-Za-z0-9_]|$)' src/ crates/tachyon-stream/src/ \
-            | grep -v -E '^src/store\.rs:.*std::sync::atomic::AtomicU64' \
+            | grep -v -E '^src/store/mod\.rs:.*std::sync::atomic::AtomicU64' \
             || true)"
           if [[ -n "$bad" ]]; then
-            echo "Direct 64-bit atomics forbidden outside PortableAtomicU64 in src/store.rs (breaks MIPS32):" >&2
+            echo "Direct 64-bit atomics forbidden outside PortableAtomicU64 in src/store/mod.rs (breaks MIPS32):" >&2
             printf '%s\n' "$bad" >&2
             exit 1
           fi
