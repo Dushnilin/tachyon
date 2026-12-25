@@ -24,6 +24,7 @@ const ENDGAME_READAHEAD_REMAINING_THRESHOLD: usize = 4;
 const MAX_PENDING_CANCELS_PER_PEER: usize = 64;
 const MAX_PENDING_CANCEL_PEERS: usize = 128;
 const MEMINFO_CACHE_TTL: Duration = Duration::from_secs(1);
+pub const READER_IDLE_PARK_AFTER: Duration = Duration::from_secs(15);
 
 pub type BadPieceCallback = Arc<dyn Fn(usize, &[usize]) + Send + Sync>;
 
@@ -580,6 +581,13 @@ impl Drop for CheckingPieceGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ReaderEntry {
+    piece_idx: usize,
+    last_read_at: Instant,
+    parked: bool,
+}
+
 #[derive(Debug)]
 struct StorageInner {
     pieces: HashMap<usize, CachedPiece>,
@@ -587,9 +595,9 @@ struct StorageInner {
     checking_pieces: HashMap<usize, CheckingPieceEntry>,
     legacy_in_flight: HashSet<usize>,
     pending_cancels: HashMap<usize, VecDeque<BlockRequest>>,
-    active_readers: HashMap<usize, usize>, // reader_id -> current piece_idx
-    pinned_pieces: HashSet<usize>,         // file head/tail pieces
-    satisfied_pins: HashSet<usize>,        // pinned pieces already fetched at least once
+    active_readers: HashMap<usize, ReaderEntry>, // reader_id -> entry
+    pinned_pieces: HashSet<usize>,               // file head/tail pieces
+    satisfied_pins: HashSet<usize>,              // pinned pieces already fetched at least once
     cached_bytes: usize,
     in_flight_bytes: usize,
     checking_bytes: usize,
@@ -615,6 +623,22 @@ pub struct ReaderLease {
 impl ReaderLease {
     pub fn set_position(&self, piece_idx: usize) {
         self.storage.update_reader(self.reader_id, piece_idx);
+    }
+
+    pub fn touch(&self) {
+        self.storage.touch_reader(self.reader_id);
+    }
+
+    #[cfg(test)]
+    pub fn reader_id(&self) -> usize {
+        self.reader_id
+    }
+
+    #[cfg(test)]
+    pub fn is_parked(&self) -> bool {
+        self.storage
+            .is_reader_parked(self.reader_id)
+            .unwrap_or(false)
     }
 }
 
@@ -940,12 +964,57 @@ impl PieceStorage {
         }
     }
 
+    fn is_reader_active(entry: &ReaderEntry, now: Instant) -> bool {
+        !entry.parked && now.saturating_duration_since(entry.last_read_at) < READER_IDLE_PARK_AFTER
+    }
+
+    fn park_idle_readers_locked(g: &mut StorageInner, now: Instant) {
+        for entry in g.active_readers.values_mut() {
+            if !entry.parked
+                && now.saturating_duration_since(entry.last_read_at) >= READER_IDLE_PARK_AFTER
+            {
+                entry.parked = true;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn park_idle_readers_at(&self, now: Instant) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self::park_idle_readers_locked(&mut g, now);
+    }
+
+    #[cfg(test)]
+    pub fn is_reader_parked(&self, reader_id: usize) -> Option<bool> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_readers
+            .get(&reader_id)
+            .map(|e| e.parked)
+    }
+
+    #[cfg(test)]
+    pub fn set_reader_last_read_for_test(&self, reader_id: usize, when: Instant) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = g.active_readers.get_mut(&reader_id) {
+            entry.last_read_at = when;
+        }
+    }
+
     pub fn register_reader(self: &Arc<Self>, initial_piece: usize) -> ReaderLease {
         self.touch();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let id = g.next_reader_id;
         g.next_reader_id = g.next_reader_id.wrapping_add(1).max(1);
-        g.active_readers.insert(id, initial_piece);
+        g.active_readers.insert(
+            id,
+            ReaderEntry {
+                piece_idx: initial_piece,
+                last_read_at: Instant::now(),
+                parked: false,
+            },
+        );
         drop(g);
         self.piece_ready.notify_waiters();
         self.work_ready.notify_waiters();
@@ -957,10 +1026,49 @@ impl PieceStorage {
 
     fn update_reader(&self, reader_id: usize, piece_idx: usize) {
         self.touch();
+        let now = Instant::now();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = g.active_readers.insert(reader_id, piece_idx);
+        let should_notify = match g.active_readers.get_mut(&reader_id) {
+            Some(entry) => {
+                let changed = entry.piece_idx != piece_idx;
+                let was_parked = entry.parked;
+                entry.piece_idx = piece_idx;
+                entry.last_read_at = now;
+                entry.parked = false;
+                changed || was_parked
+            }
+            None => {
+                g.active_readers.insert(
+                    reader_id,
+                    ReaderEntry {
+                        piece_idx,
+                        last_read_at: now,
+                        parked: false,
+                    },
+                );
+                true
+            }
+        };
         drop(g);
-        if prev != Some(piece_idx) {
+        if should_notify {
+            self.work_ready.notify_waiters();
+        }
+    }
+
+    fn touch_reader(&self, reader_id: usize) {
+        self.touch();
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let was_parked = if let Some(entry) = g.active_readers.get_mut(&reader_id) {
+            let was_parked = entry.parked;
+            entry.last_read_at = now;
+            entry.parked = false;
+            was_parked
+        } else {
+            false
+        };
+        drop(g);
+        if was_parked {
             self.work_ready.notify_waiters();
         }
     }
@@ -970,12 +1078,18 @@ impl PieceStorage {
         g.active_readers.remove(&reader_id);
     }
 
+    pub fn active_unparked_reader_count(&self) -> usize {
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self::park_idle_readers_locked(&mut g, now);
+        g.active_readers
+            .values()
+            .filter(|e| Self::is_reader_active(e, now))
+            .count()
+    }
+
     pub fn active_reader_count(&self) -> usize {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active_readers
-            .len()
+        self.active_unparked_reader_count()
     }
 
     pub fn downloaded_bytes(&self) -> usize {
@@ -1172,7 +1286,11 @@ impl PieceStorage {
                 target_before_insert,
             );
 
-            let is_urgent_reader = g.active_readers.values().any(|&rp| rp == piece_idx);
+            let now = Instant::now();
+            let is_urgent_reader = g
+                .active_readers
+                .values()
+                .any(|e| Self::is_reader_active(e, now) && e.piece_idx == piece_idx);
             let total_after = g
                 .cached_bytes
                 .saturating_add(g.in_flight_bytes)
@@ -1314,7 +1432,11 @@ impl PieceStorage {
                 target_before_insert,
             );
 
-            let is_urgent_reader = g.active_readers.values().any(|&rp| rp == piece_idx);
+            let now = Instant::now();
+            let is_urgent_reader = g
+                .active_readers
+                .values()
+                .any(|e| Self::is_reader_active(e, now) && e.piece_idx == piece_idx);
             let total_after = g
                 .cached_bytes
                 .saturating_add(g.in_flight_bytes)
@@ -1432,11 +1554,13 @@ impl PieceStorage {
     }
 
     fn build_priority_pieces_locked(
-        g: &StorageInner,
+        g: &mut StorageInner,
         total: usize,
         piece_len: usize,
         local_budget: usize,
+        now: Instant,
     ) -> Vec<(usize, bool /* is_urgent_reader_head */)> {
+        Self::park_idle_readers_locked(g, now);
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         let mut push = |idx: usize, urgent: bool| {
@@ -1445,7 +1569,12 @@ impl PieceStorage {
             }
         };
 
-        let mut reader_pieces: Vec<usize> = g.active_readers.values().copied().collect();
+        let mut reader_pieces: Vec<usize> = g
+            .active_readers
+            .values()
+            .filter(|e| Self::is_reader_active(e, now))
+            .map(|e| e.piece_idx)
+            .collect();
         reader_pieces.sort_unstable();
         reader_pieces.dedup();
 
@@ -1566,12 +1695,23 @@ impl PieceStorage {
                 if self.is_closed() {
                     return claimed;
                 }
+                Self::park_idle_readers_locked(&mut g, now);
                 let eff_budget = g.max_cache_bytes.min(local_budget);
+                let active_count = g
+                    .active_readers
+                    .values()
+                    .filter(|e| Self::is_reader_active(e, now))
+                    .count();
                 let max_inflight =
-                    Self::max_concurrent_inflight(piece_len, eff_budget, g.active_readers.len());
+                    Self::max_concurrent_inflight(piece_len, eff_budget, active_count);
                 let priorities =
-                    Self::build_priority_pieces_locked(&g, total, piece_len, eff_budget);
-                let reader_heads: HashSet<usize> = g.active_readers.values().copied().collect();
+                    Self::build_priority_pieces_locked(&mut g, total, piece_len, eff_budget, now);
+                let reader_heads: HashSet<usize> = g
+                    .active_readers
+                    .values()
+                    .filter(|e| Self::is_reader_active(e, now))
+                    .map(|e| e.piece_idx)
+                    .collect();
                 let mut stolen_cancels: Vec<(usize, BlockRequest)> = Vec::new();
 
                 for (piece_idx, is_urgent) in &priorities {
@@ -1769,8 +1909,13 @@ impl PieceStorage {
                 continue;
             }
             let eff_cap = g.max_cache_bytes.min(local_ceiling);
-            let max_inflight =
-                Self::max_concurrent_inflight(piece_len, eff_cap, g.active_readers.len());
+            Self::park_idle_readers_locked(&mut g, now);
+            let active_count = g
+                .active_readers
+                .values()
+                .filter(|e| Self::is_reader_active(e, now))
+                .count();
+            let max_inflight = Self::max_concurrent_inflight(piece_len, eff_cap, active_count);
             if g.in_flight_pieces
                 .len()
                 .saturating_add(g.checking_pieces.len())
@@ -1878,7 +2023,11 @@ impl PieceStorage {
             let is_complete = state.completed_blocks >= state.num_blocks;
             let remaining = state.remaining_blocks();
             let allow_dirty = g.responsive_mode && !g.dirty_disabled_pieces.contains(&piece_idx);
-            let is_urgent_reader = g.active_readers.values().any(|&rp| rp == piece_idx);
+            let now = Instant::now();
+            let is_urgent_reader = g
+                .active_readers
+                .values()
+                .any(|e| Self::is_reader_active(e, now) && e.piece_idx == piece_idx);
             let notify_dirty = allow_dirty && is_urgent_reader;
             let notify_work = !is_complete
                 && is_urgent_reader
@@ -2016,10 +2165,9 @@ impl PieceStorage {
         if total == 0 || self.is_closed() {
             return false;
         }
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if g.active_readers.is_empty() {
-            return false;
-        }
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self::park_idle_readers_locked(&mut g, now);
         let window = Self::effective_readahead_window(
             g.readahead_pieces,
             g.reader_readahead_pct,
@@ -2027,14 +2175,18 @@ impl PieceStorage {
             self.meta.piece_length,
             (g.max_cache_bytes / self.meta.piece_length.max(1)).max(1),
         );
-        g.active_readers.values().any(|&rp| {
-            let end = rp.saturating_add(window).min(total.saturating_sub(1));
-            (rp..=end).any(|idx| {
-                peer_has.get(idx).copied().unwrap_or(false)
-                    && !g.pieces.contains_key(&idx)
-                    && !g.checking_pieces.contains_key(&idx)
+        g.active_readers
+            .values()
+            .filter(|e| Self::is_reader_active(e, now))
+            .any(|e| {
+                let rp = e.piece_idx;
+                let end = rp.saturating_add(window).min(total.saturating_sub(1));
+                (rp..=end).any(|idx| {
+                    peer_has.get(idx).copied().unwrap_or(false)
+                        && !g.pieces.contains_key(&idx)
+                        && !g.checking_pieces.contains_key(&idx)
+                })
             })
-        })
     }
 
     fn evict_to_target_locked(
@@ -2044,6 +2196,8 @@ impl PieceStorage {
         pool: &PieceBufferPool,
         max_total_with_pool: usize,
     ) {
+        let now = Instant::now();
+        Self::park_idle_readers_locked(g, now);
         if target_bytes == 0
             || g.cached_bytes
                 .saturating_add(g.in_flight_bytes)
@@ -2062,7 +2216,12 @@ impl PieceStorage {
             return;
         }
 
-        let reader_positions: Vec<usize> = g.active_readers.values().copied().collect();
+        let reader_positions: Vec<usize> = g
+            .active_readers
+            .values()
+            .filter(|e| Self::is_reader_active(e, now))
+            .map(|e| e.piece_idx)
+            .collect();
         let approx_cap = (g.max_cache_bytes / piece_len.max(1)).max(1);
         let eff_window = Self::effective_readahead_window(
             g.readahead_pieces,
@@ -2224,7 +2383,9 @@ impl PieceStorage {
             return None;
         }
         let piece_len = self.meta.piece_length.max(1);
+        let now = Instant::now();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self::park_idle_readers_locked(&mut g, now);
 
         let is_eligible = |idx: usize, g: &StorageInner| -> bool {
             idx < total
@@ -2236,7 +2397,12 @@ impl PieceStorage {
         };
 
         // 1. Exact pieces currently waited on by active HTTP Range readers.
-        let mut reader_pieces: Vec<usize> = g.active_readers.values().copied().collect();
+        let mut reader_pieces: Vec<usize> = g
+            .active_readers
+            .values()
+            .filter(|e| Self::is_reader_active(e, now))
+            .map(|e| e.piece_idx)
+            .collect();
         reader_pieces.sort_unstable();
         reader_pieces.dedup();
         for &rp in &reader_pieces {
@@ -3495,5 +3661,68 @@ mod tests {
             BlockSubmitOutcome::PieceCompleted
         );
         assert!(storage.has_piece(0));
+    }
+
+    #[tokio::test]
+    async fn idle_reader_parks_after_15s_and_unparks_on_read() {
+        let piece_len = 64 * 1024;
+        let (meta, raw_pieces) = make_test_meta(6, piece_len);
+        let storage = PieceStorage::new(meta, 4 * piece_len, 2, None);
+        let all_have = vec![true; 6];
+
+        let lease = storage.register_reader(0);
+        assert_eq!(storage.active_reader_count(), 1);
+        assert_eq!(storage.active_unparked_reader_count(), 1);
+        assert_eq!(storage.is_reader_parked(lease.reader_id()), Some(false));
+
+        // Fill cache with all 4 pinned pieces (0, 4, 5, 1 -> 100% full; piece 0 is oldest).
+        for idx in [0usize, 4, 5, 1] {
+            storage
+                .store_verified_piece(idx, raw_pieces[idx].clone())
+                .unwrap();
+        }
+        // While reader at 0 is active, evicting down to 3 pieces preserves piece 0.
+        let _ = storage.evict_to_target(3 * piece_len);
+        assert!(storage.has_piece(0));
+
+        // Advance last_read_at by 16s past READER_IDLE_PARK_AFTER and park idle readers.
+        let base = Instant::now();
+        storage.set_reader_last_read_for_test(lease.reader_id(), base);
+        storage.park_idle_readers_at(base + READER_IDLE_PARK_AFTER + Duration::from_secs(1));
+
+        assert_eq!(storage.is_reader_parked(lease.reader_id()), Some(true));
+        assert!(lease.is_parked());
+        assert_eq!(storage.active_unparked_reader_count(), 0);
+        assert_eq!(storage.active_reader_count(), 0);
+
+        // Refill piece 5 so cache is 4/4, then evict down to 3/4 (75%, no fallback preload).
+        storage
+            .store_verified_piece(5, raw_pieces[5].clone())
+            .unwrap();
+        let _ = storage.evict_to_target(3 * piece_len);
+        assert!(
+            !storage.has_piece(0),
+            "parked reader must not block eviction of piece 0"
+        );
+
+        // Scheduler stops prioritizing piece 0 while reader is parked.
+        assert!(!storage.has_pending_reader_work(&all_have));
+        assert_eq!(storage.pick_next_piece(&all_have), None);
+        let p1 = storage.alloc_peer_token();
+        assert!(storage.claim_blocks_for_peer(p1, &all_have, 4).is_empty());
+
+        // Calling lease.set_position(0) unparks the reader and wakes work_ready.
+        let work_fut = storage.work_ready.notified();
+        tokio::pin!(work_fut);
+        work_fut.as_mut().enable();
+        lease.set_position(0);
+
+        tokio::time::timeout(Duration::from_millis(50), work_fut)
+            .await
+            .expect("unparking reader must wake work_ready");
+        assert!(!lease.is_parked());
+        assert_eq!(storage.active_reader_count(), 1);
+        assert!(storage.has_pending_reader_work(&all_have));
+        assert_eq!(storage.pick_next_piece(&all_have), Some(0));
     }
 }

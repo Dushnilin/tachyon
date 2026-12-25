@@ -495,12 +495,39 @@ pub struct TorrentRuntime {
     last_activity_unix: AtomicUsize,
     speed_sample: StdMutex<(Instant, usize, usize)>, // (last_instant, last_bytes, bytes_per_sec)
     swarm_stop_tx: StdMutex<Option<watch::Sender<bool>>>,
+    preload_stop_tx: StdMutex<Option<watch::Sender<bool>>>,
+    preload_gen: AtomicUsize,
+}
+
+pub fn compute_preload_budget_bytes(
+    cache_bytes: usize,
+    preload_pct: usize,
+    file_len: u64,
+) -> usize {
+    if preload_pct == 0 || cache_bytes == 0 || file_len == 0 {
+        return 0;
+    }
+    let pct_cap = cache_bytes.saturating_mul(preload_pct.min(100)) / 100;
+    let quarter_cap = cache_bytes / 4;
+    let cap = pct_cap.min(quarter_cap);
+    (cap as u64).min(file_len) as usize
 }
 
 impl TorrentRuntime {
     fn touch(&self) {
         self.last_activity_unix
             .store(unix_secs_now(), Ordering::Relaxed);
+    }
+
+    fn cancel_preload(&self) {
+        if let Some(tx) = self
+            .preload_stop_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = tx.send(true);
+        }
     }
 
     pub(crate) fn process_bad_hash_contributors(
@@ -643,20 +670,32 @@ impl TorrentRuntime {
         };
         let speed = self.current_speed_bps(bytes_downloaded);
 
+        let preloading = self
+            .preload_stop_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
         let (stat, stat_string) = if !working {
             (4, "Closed".to_string())
         } else if files.is_empty() {
             (1, "Getting metadata".to_string())
+        } else if preloading {
+            (2, "Preloading".to_string())
         } else if cached_bytes > 0 {
             (3, "Working".to_string())
         } else {
             (2, "Preloading".to_string())
         };
 
-        let mut preload_size = cache_bytes.saturating_mul(preload_pct) / 100;
-        if torrent_size > 0 {
-            preload_size = preload_size.min(torrent_size.min(usize::MAX as u64) as usize);
-        }
+        let preload_size = compute_preload_budget_bytes(
+            cache_bytes,
+            preload_pct,
+            if torrent_size > 0 {
+                torrent_size
+            } else {
+                u64::MAX
+            },
+        );
 
         TorrentPublicStatus {
             hash: self.hash.clone(),
@@ -776,6 +815,8 @@ impl StreamEngine {
                             last_activity_unix: AtomicUsize::new(unix_secs_now()),
                             speed_sample: StdMutex::new((Instant::now(), 0, 0)),
                             swarm_stop_tx: StdMutex::new(None),
+                            preload_stop_tx: StdMutex::new(None),
+                            preload_gen: AtomicUsize::new(0),
                         });
                         initial_torrents.insert(rt.hash.clone(), rt);
                     }
@@ -828,6 +869,11 @@ impl StreamEngine {
 
     pub fn shutdown(&self) {
         let _ = self.shutdown.send(true);
+        if let Ok(map) = self.torrents.try_read() {
+            for rt in map.values() {
+                rt.cancel_preload();
+            }
+        }
         if let Some((_, tx)) = self
             .inbound_bt_stop
             .lock()
@@ -1281,6 +1327,8 @@ impl StreamEngine {
                 last_activity_unix: AtomicUsize::new(unix_secs_now()),
                 speed_sample: StdMutex::new((Instant::now(), 0, 0)),
                 swarm_stop_tx: StdMutex::new(None),
+                preload_stop_tx: StdMutex::new(None),
+                preload_gen: AtomicUsize::new(0),
             });
             self.torrents
                 .write()
@@ -1377,10 +1425,18 @@ impl StreamEngine {
         out
     }
 
+    pub async fn cancel_preload(&self, hash: &str) {
+        let key = hash.trim().to_ascii_lowercase();
+        if let Some(rt) = self.torrents.read().await.get(&key).cloned() {
+            rt.cancel_preload();
+        }
+    }
+
     pub async fn remove_torrent(&self, hash: &str) -> bool {
         let key = hash.trim().to_ascii_lowercase();
         let removed = self.torrents.write().await.remove(&key);
         if let Some(rt) = removed {
+            rt.cancel_preload();
             self.stop_swarm(&rt).await;
             if let Some(st) = rt.storage.read().await.as_ref() {
                 st.clear_disk_cache();
@@ -1400,6 +1456,7 @@ impl StreamEngine {
             return false;
         };
         let s = self.get_settings().await;
+        rt.cancel_preload();
         self.stop_swarm(&rt).await;
         if s.remove_cache_on_drop {
             if let Some(st) = rt.storage.read().await.as_ref() {
@@ -1454,6 +1511,7 @@ impl StreamEngine {
     }
 
     async fn stop_swarm(&self, rt: &Arc<TorrentRuntime>) {
+        rt.cancel_preload();
         rt.swarm_active.store(false, Ordering::Release);
         if let Some(tx) = rt
             .swarm_stop_tx
@@ -2032,57 +2090,160 @@ impl StreamEngine {
         out
     }
 
-    /// Preload the initial portion of a torrent file up to `preload_cache_pct`% of cache budget.
+    /// Start an asynchronous cancellable background preload warming file head and tail.
     pub async fn preload_torrent(
         self: &Arc<Self>,
         hash: &str,
         file_id: Option<usize>,
     ) -> Result<TorrentPublicStatus> {
-        let (rt, st) = self.wait_for_storage(hash, Duration::from_secs(12)).await?;
+        let rt = self.ensure_swarm_started(hash).await?;
         let s = self.get_settings().await;
-        let file = st
-            .meta
-            .select_file(file_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("file not found in torrent"))?;
         let cache_bytes = s.cache_size_mb * 1024 * 1024;
-        if s.preload_cache_pct > 0 && file.length > 0 {
-            let max_preload = (cache_bytes * s.preload_cache_pct) / 100;
-            let target_bytes = (max_preload as u64).min(file.length) as usize;
-            let (first_piece, _) = st.meta.file_piece_range(&file);
-            let lease = st.register_reader(first_piece);
-            st.pin_file_head_and_tail(Some(file.id));
-            let mut offset = 0u64;
-            let mut scratch = Vec::with_capacity(64 * 1024);
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-            while offset < target_bytes as u64 {
-                let now = tokio::time::Instant::now();
-                if now >= deadline {
-                    break;
+        let preload_pct = s.preload_cache_pct;
+
+        rt.cancel_preload();
+
+        if preload_pct > 0 && cache_bytes > 0 {
+            let preload_seq = rt
+                .preload_gen
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1);
+            let (stop_tx, mut stop_rx) = watch::channel(false);
+            *rt.preload_stop_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop_tx);
+
+            let engine = Arc::clone(self);
+            let rt_bg = Arc::clone(&rt);
+            let hash_owned = rt.hash.clone();
+            let mut shutdown_rx = self.shutdown.subscribe();
+
+            tokio::spawn(async move {
+                struct PreloadCleanupGuard {
+                    rt: Arc<TorrentRuntime>,
+                    preload_seq: usize,
                 }
-                let step = (64 * 1024).min((target_bytes as u64 - offset) as usize);
-                let timeout = (deadline - now).min(Duration::from_secs(4));
-                scratch.clear();
-                match Self::stream_file_chunk_into(
-                    &rt,
-                    &st,
-                    &lease,
-                    &file,
-                    offset,
-                    step,
-                    &mut scratch,
-                    timeout,
-                )
-                .await
-                {
-                    Ok(n) if n > 0 => {
-                        offset = offset.saturating_add(n as u64);
+                impl Drop for PreloadCleanupGuard {
+                    fn drop(&mut self) {
+                        if self.rt.preload_gen.load(Ordering::Acquire) == self.preload_seq {
+                            let _ = self
+                                .rt
+                                .preload_stop_tx
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .take();
+                        }
                     }
-                    _ => break,
                 }
-            }
+
+                let _guard = PreloadCleanupGuard {
+                    rt: Arc::clone(&rt_bg),
+                    preload_seq,
+                };
+
+                if *stop_rx.borrow() || *shutdown_rx.borrow() {
+                    return;
+                }
+
+                let (rt_loaded, st) = tokio::select! {
+                    biased;
+                    _ = stop_rx.changed() => return,
+                    _ = shutdown_rx.changed() => return,
+                    res = engine.wait_for_storage(&hash_owned, Duration::from_secs(20)) => {
+                        match res {
+                            Ok(pair) => pair,
+                            Err(_) => return,
+                        }
+                    }
+                };
+
+                let Some(file) = st.meta.select_file(file_id).cloned() else {
+                    return;
+                };
+                let max_preload =
+                    compute_preload_budget_bytes(cache_bytes, preload_pct, file.length);
+                if max_preload == 0 {
+                    return;
+                }
+
+                let (first_piece, _) = st.meta.file_piece_range(&file);
+                let lease = st.register_reader(first_piece);
+                st.pin_file_head_and_tail(Some(file.id));
+
+                let head_target = ((max_preload * 3) / 4).max(1).min(max_preload);
+                let tail_target = max_preload.saturating_sub(head_target);
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+                let mut scratch = Vec::with_capacity(64 * 1024);
+
+                let mut offset = 0u64;
+                while offset < head_target as u64 {
+                    if *stop_rx.borrow() || *shutdown_rx.borrow() {
+                        return;
+                    }
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline {
+                        return;
+                    }
+                    let step = (64 * 1024).min((head_target as u64 - offset) as usize);
+                    let timeout = (deadline - now).min(Duration::from_secs(4));
+                    scratch.clear();
+                    let res = tokio::select! {
+                        biased;
+                        _ = stop_rx.changed() => return,
+                        _ = shutdown_rx.changed() => return,
+                        r = Self::stream_file_chunk_into(
+                            &rt_loaded,
+                            &st,
+                            &lease,
+                            &file,
+                            offset,
+                            step,
+                            &mut scratch,
+                            timeout,
+                        ) => r,
+                    };
+                    match res {
+                        Ok(n) if n > 0 => offset = offset.saturating_add(n as u64),
+                        _ => break,
+                    }
+                }
+
+                if tail_target > 0 {
+                    let mut tail_offset = file.length.saturating_sub(tail_target as u64);
+                    while tail_offset < file.length {
+                        if *stop_rx.borrow() || *shutdown_rx.borrow() {
+                            return;
+                        }
+                        let now = tokio::time::Instant::now();
+                        if now >= deadline {
+                            return;
+                        }
+                        let step = (64 * 1024).min((file.length - tail_offset) as usize);
+                        let timeout = (deadline - now).min(Duration::from_secs(4));
+                        scratch.clear();
+                        let res = tokio::select! {
+                            biased;
+                            _ = stop_rx.changed() => return,
+                            _ = shutdown_rx.changed() => return,
+                            r = Self::stream_file_chunk_into(
+                                &rt_loaded,
+                                &st,
+                                &lease,
+                                &file,
+                                tail_offset,
+                                step,
+                                &mut scratch,
+                                timeout,
+                            ) => r,
+                        };
+                        match res {
+                            Ok(n) if n > 0 => tail_offset = tail_offset.saturating_add(n as u64),
+                            _ => break,
+                        }
+                    }
+                }
+            });
         }
-        Ok(rt.public_status(cache_bytes, s.preload_cache_pct).await)
+
+        Ok(rt.public_status(cache_bytes, preload_pct).await)
     }
 
     pub async fn cache_snapshot(
@@ -3057,5 +3218,28 @@ mod tests {
 
         drop(lease);
         engine.shutdown();
+    }
+
+    #[test]
+    fn preload_budget_caps_at_quarter_of_cache() {
+        let cache = 32 * 1024 * 1024;
+        // 50% of 32 MiB = 16 MiB, capped at 25% = 8 MiB.
+        assert_eq!(
+            compute_preload_budget_bytes(cache, 50, 100 * 1024 * 1024),
+            8 * 1024 * 1024
+        );
+        // 10% < 25%, so 10% wins.
+        assert_eq!(
+            compute_preload_budget_bytes(cache, 10, 100 * 1024 * 1024),
+            (cache * 10) / 100
+        );
+        // File smaller than budget clamps to file_len.
+        assert_eq!(
+            compute_preload_budget_bytes(cache, 50, 2 * 1024 * 1024),
+            2 * 1024 * 1024
+        );
+        // Zero pct or zero file_len yields 0.
+        assert_eq!(compute_preload_budget_bytes(cache, 0, 100 * 1024 * 1024), 0);
+        assert_eq!(compute_preload_budget_bytes(cache, 50, 0), 0);
     }
 }

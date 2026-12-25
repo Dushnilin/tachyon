@@ -1342,6 +1342,8 @@ async fn handle_stream_request(
         }
     }
 
+    engine.cancel_preload(&hash).await;
+
     let (rt, st) = match engine
         .wait_for_storage(&hash, Duration::from_secs(30))
         .await
@@ -3619,5 +3621,103 @@ mod tests {
         assert_eq!(adaptive_stream_chunk_size(32 * 1024 * 1024), 128 * 1024);
         assert_eq!(adaptive_stream_chunk_size(48 * 1024 * 1024), 128 * 1024);
         assert_eq!(adaptive_stream_chunk_size(64 * 1024 * 1024), 256 * 1024);
+    }
+
+    #[tokio::test]
+    async fn async_preload_returns_immediately_and_cancels_on_playback() {
+        let piece_len = 64 * 1024;
+        let num_pieces = 6usize;
+        let mut pieces_bytes = Vec::new();
+        for i in 0..num_pieces {
+            let chunk = vec![(i as u8).wrapping_add(1); piece_len];
+            pieces_bytes.extend_from_slice(&Sha1::digest(&chunk));
+        }
+        let total_size = (num_pieces * piece_len) as i64;
+        let mut info = BTreeMap::new();
+        info.insert(b"length".to_vec(), BValue::Int(total_size));
+        info.insert(
+            b"name".to_vec(),
+            BValue::Bytes(b"preload_test.mkv".to_vec()),
+        );
+        info.insert(b"piece length".to_vec(), BValue::Int(piece_len as i64));
+        info.insert(b"pieces".to_vec(), BValue::Bytes(pieces_bytes));
+        let mut root = BTreeMap::new();
+        root.insert(b"info".to_vec(), BValue::Dict(info));
+        let raw_torrent = bencode::encode(&BValue::Dict(root));
+        let meta = parse_torrent_bytes(&raw_torrent).unwrap();
+        let hash_hex = meta.hash_hex.clone();
+
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        let settings = StreamSettings {
+            cache_size_mb: 4,
+            preload_cache_pct: 50,
+            enable_dht: false,
+            enable_lpd: false,
+            disable_pex: true,
+            retrackers_mode: 2,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(http_addr.port(), None, true, settings);
+        engine
+            .add_torrent("", TorrentExtra::default(), Some(&raw_torrent), false)
+            .await
+            .unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let eng_srv = Arc::clone(&engine);
+        tokio::spawn(async move {
+            let _ = serve_http(http_listener, eng_srv, stop_rx).await;
+        });
+
+        let start = Instant::now();
+        let (pre_h, pre_b) = http_req(
+            http_addr,
+            &format!(
+                "GET /stream?link={hash_hex}&preload HTTP/1.1\r\nHost: {http_addr}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "?preload must return immediately without blocking"
+        );
+        assert!(pre_h.contains("200 OK"), "header was:\n{pre_h}");
+        let pre_v: Value = serde_json::from_slice(&pre_b).unwrap();
+        assert_eq!(pre_v["stat"], 2);
+        assert_eq!(pre_v["stat_string"], "Preloading");
+
+        // Background preload task should register a ReaderLease while waiting for pieces.
+        let (_, st) = engine
+            .wait_for_storage(&hash_hex, Duration::from_secs(1))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while st.active_reader_count() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("background preload must register a ReaderLease");
+
+        // Real playback request (HEAD /play/<hash>/1) must cancel background preload cleanly.
+        let (play_h, _) = http_req(
+            http_addr,
+            &format!(
+                "HEAD /play/{hash_hex}/1 HTTP/1.1\r\nHost: {http_addr}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(play_h.contains("200 OK"), "header was:\n{play_h}");
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while st.active_reader_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("cancelled preload must drop its ReaderLease without leaking");
+
+        let _ = stop_tx.send(true);
+        engine.shutdown();
     }
 }
