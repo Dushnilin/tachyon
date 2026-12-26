@@ -1,25 +1,21 @@
 {
   "name": "tachyon-ui",
   "private": true,
-  "version": "2.0.5",
+  "version": "2.0.5-beta.9",
   "type": "module",
   "license": "GPL-2.0-or-later",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && node scripts/gzip-dist.mjs dist",
-    "build:light": "tsc --noEmit && vite build --mode light --outDir dist-light && node scripts/gzip-dist.mjs dist-light",
+    "i18n:compile": "node scripts/compile-i18n.mjs",
+    "build": "node scripts/compile-i18n.mjs && tsc --noEmit && vite build && node scripts/gzip-dist.mjs dist",
+    "build:light": "node scripts/compile-i18n.mjs && tsc --noEmit && vite build --mode light --outDir dist-light && node scripts/gzip-dist.mjs dist-light",
     "lint": "eslint src --max-warnings=0",
-    "format": "prettier --write src",
+    "format": "prettier --write src/main.ts src/runtime",
     "test": "vitest",
-    "ci": "npm run lint && npm run test -- --run && npm run build && npm run build:light"
-  },
-  "dependencies": {
-    "@preact/signals": "^2.0.1",
-    "preact": "^10.26.4"
+    "ci": "npm run i18n:compile && npm run lint && npm run test -- --run && npm run build && npm run build:light"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",
-    "@preact/preset-vite": "^2.10.1",
     "eslint": "^9.22.0",
     "eslint-config-prettier": "^10.1.1",
     "jsdom": "^26.0.0",

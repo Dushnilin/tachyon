@@ -9,6 +9,7 @@ fe-app-tachyon/locales/calls.json
 ui/node_modules
 ui/dist
 ui/dist-light
+ui/public/i18n/
 ui/.vitest
 .wsl-build
 *.log

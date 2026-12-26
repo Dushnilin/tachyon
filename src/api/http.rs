@@ -302,25 +302,27 @@ pub(super) async fn send_not_modified(stream: &mut TcpStream, etag: &str) -> any
     Ok(())
 }
 
-pub(super) async fn send_cached_bytes(
+pub(super) async fn send_cached_bytes_opt(
     stream: &mut TcpStream,
     content_type: &str,
     bytes: &[u8],
     etag: &str,
     cache_control: &str,
+    head_only: bool,
 ) -> anyhow::Result<()> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nETag: {etag}\r\nCache-Control: {cache_control}\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     stream.write_all(head.as_bytes()).await?;
-    if !bytes.is_empty() {
+    if !head_only && !bytes.is_empty() {
         stream.write_all(bytes).await?;
     }
     Ok(())
 }
 
-pub(super) async fn stream_static_file_encoded(
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn stream_static_file_encoded_opt(
     stream: &mut TcpStream,
     path: &std::path::Path,
     content_type: &str,
@@ -328,8 +330,8 @@ pub(super) async fn stream_static_file_encoded(
     etag: &str,
     cache_control: &str,
     is_gzip: bool,
+    head_only: bool,
 ) -> anyhow::Result<()> {
-    let mut file = tokio::fs::File::open(path).await?;
     let enc_hdr = if is_gzip {
         "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n"
     } else {
@@ -339,6 +341,10 @@ pub(super) async fn stream_static_file_encoded(
         "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n{enc_hdr}Content-Length: {size}\r\nETag: {etag}\r\nCache-Control: {cache_control}\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).await?;
+    if head_only {
+        return Ok(());
+    }
+    let mut file = tokio::fs::File::open(path).await?;
     let mut chunk = [0u8; 8192];
     loop {
         let n = file.read(&mut chunk).await?;
@@ -348,6 +354,29 @@ pub(super) async fn stream_static_file_encoded(
         stream.write_all(&chunk[..n]).await?;
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn stream_static_file_encoded(
+    stream: &mut TcpStream,
+    path: &std::path::Path,
+    content_type: &str,
+    size: u64,
+    etag: &str,
+    cache_control: &str,
+    is_gzip: bool,
+) -> anyhow::Result<()> {
+    stream_static_file_encoded_opt(
+        stream,
+        path,
+        content_type,
+        size,
+        etag,
+        cache_control,
+        is_gzip,
+        false,
+    )
+    .await
 }
 
 pub(super) async fn stream_static_file(

@@ -899,3 +899,144 @@ pub(super) fn derp_cache_status_json(
         }),
     }
 }
+
+pub(super) fn build_network_interfaces_payload(store: &RouterStoreData) -> Value {
+    let mut host_hints = serde_json::Map::new();
+    let mut devices_list = sys_info::discover_lan_devices();
+    let raw_leases: Vec<Value> = devices_list
+        .iter()
+        .map(|c| {
+            json!({
+                "ipaddr": c.ip,
+                "macaddr": c.mac,
+                "hostname": c.hostname,
+                "expires": 3600
+            })
+        })
+        .collect();
+    sys_info::merge_configured_offline_devices(&mut devices_list, store);
+    for c in devices_list {
+        let key = if c.mac.is_empty() {
+            c.ip.clone()
+        } else {
+            c.mac.to_uppercase()
+        };
+        let name = if !c.custom_name.is_empty() {
+            c.custom_name.clone()
+        } else {
+            c.hostname.clone()
+        };
+        let ipaddrs: Vec<String> = if c.ip.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![c.ip]
+        };
+        let mut entry = serde_json::Map::new();
+        entry.insert("name".to_string(), json!(name));
+        entry.insert("ipaddrs".to_string(), json!(ipaddrs));
+        entry.insert("ip6addrs".to_string(), json!([]));
+        if c.offline_rule {
+            entry.insert("offline".to_string(), json!(true));
+        }
+        host_hints.insert(key, Value::Object(entry));
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut interfaces: Vec<Value> = Vec::new();
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut devices = serde_json::Map::new();
+    #[cfg(target_os = "linux")]
+    if let Ok(rd) = std::fs::read_dir("/sys/class/net") {
+        let mut netdevs: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(String::from))
+            .collect();
+        netdevs.sort();
+        for ifname in netdevs {
+            let mac = std::fs::read_to_string(format!("/sys/class/net/{ifname}/address"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let oper = std::fs::read_to_string(format!("/sys/class/net/{ifname}/operstate"))
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let up = oper == "up" || oper == "unknown";
+            let mut v4_cidrs: Vec<String> = Vec::new();
+            let mut v4_arr: Vec<Value> = Vec::new();
+            if let Ok(out) = crate::net_stack::std_ip_command()
+                .args(["-o", "-4", "addr", "show", "dev", &ifname])
+                .output()
+                && out.status.success()
+            {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    if let Some(inet_pos) = line.find(" inet ")
+                        && let Some(cidr) = line[inet_pos + 6..].split_whitespace().next()
+                    {
+                        v4_cidrs.push(cidr.to_string());
+                        if let Some((ip, mask)) = cidr.split_once('/') {
+                            v4_arr.push(json!({
+                                "address": ip,
+                                "mask": mask.parse::<u8>().unwrap_or(24)
+                            }));
+                        }
+                    }
+                }
+            }
+            let mut v6_arr: Vec<Value> = Vec::new();
+            if let Ok(out) = crate::net_stack::std_ip_command()
+                .args(["-o", "-6", "addr", "show", "dev", &ifname])
+                .output()
+                && out.status.success()
+            {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    if let Some(inet_pos) = line.find(" inet6 ")
+                        && let Some(cidr) = line[inet_pos + 7..].split_whitespace().next()
+                        && let Some((ip, mask)) = cidr.split_once('/')
+                    {
+                        v6_arr.push(json!({
+                            "address": ip,
+                            "mask": mask.parse::<u8>().unwrap_or(64)
+                        }));
+                    }
+                }
+            }
+            devices.insert(
+                ifname.clone(),
+                json!({
+                    "name": ifname,
+                    "up": up,
+                    "mac": mac,
+                    "ipaddrs": v4_cidrs,
+                }),
+            );
+            if ifname != "lo" {
+                let logic_name = if ifname == "br0" || ifname == "br-lan" {
+                    "lan"
+                } else {
+                    ifname.as_str()
+                };
+                interfaces.push(json!({
+                    "interface": logic_name,
+                    "l3_device": ifname,
+                    "device": ifname,
+                    "up": up,
+                    "proto": "static",
+                    "ipv4-address": v4_arr,
+                    "ipv6-address": v6_arr,
+                }));
+            }
+        }
+    }
+
+    json!({
+        "ok": true,
+        "host_hints": Value::Object(host_hints),
+        "dhcp_leases": {
+            "dhcp_leases": raw_leases,
+            "dhcp6_leases": []
+        },
+        "interfaces": interfaces,
+        "devices": Value::Object(devices),
+    })
+}

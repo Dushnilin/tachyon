@@ -281,7 +281,7 @@ pub async fn run_server_on_listener(
             let _permit = permit;
             let _ = tokio::time::timeout(
                 Duration::from_secs(120),
-                handle_conn(stream, &state, &core, &peer_ip, local_ip),
+                Box::pin(handle_conn(stream, &state, &core, &peer_ip, local_ip)),
             )
             .await;
         });
@@ -511,7 +511,8 @@ pub(super) async fn handle_conn(
     let local_ipc_hdr = parse_header(&head_str, "x-tachyon-local-token").unwrap_or_default();
 
     // Public static assets and standalone Preact UI served at `/`.
-    if method == "GET" {
+    if method == "GET" || method == "HEAD" {
+        let head_only = method == "HEAD";
         if let Some(loc) = resolve_v2_redirect_location(path, query) {
             let resp = format!(
                 "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -530,12 +531,13 @@ pub(super) async fn handle_conn(
             } else {
                 "public, max-age=86400"
             };
-            return send_cached_bytes(
+            return send_cached_bytes_opt(
                 &mut stream,
                 "image/svg+xml; charset=utf-8",
                 ubus_bridge::TACHYON_FAVICON_SVG.as_bytes(),
                 etag,
                 cache_ctrl,
+                head_only,
             )
             .await;
         }
@@ -651,7 +653,7 @@ pub(super) async fn handle_conn(
                 } else {
                     "no-cache"
                 };
-                return stream_static_file_encoded(
+                return stream_static_file_encoded_opt(
                     &mut stream,
                     &asset.path,
                     asset.content_type,
@@ -659,10 +661,11 @@ pub(super) async fn handle_conn(
                     &asset.etag,
                     cache_ctrl,
                     asset.is_gzip,
+                    head_only,
                 )
                 .await;
             }
-            if rel.starts_with("assets/") {
+            if rel.starts_with("assets/") || rel.starts_with("fonts/") || rel.starts_with("i18n/") {
                 return send_json(&mut stream, 404, &json!({"error": "asset not found"})).await;
             }
             return send_bytes(
@@ -768,6 +771,37 @@ pub(super) async fn handle_conn(
                 "lan_ip": lan_ip,
                 "listen_port": listen_port,
                 "ticket_endpoint": "/api/ticket/export",
+            }),
+        )
+        .await;
+    }
+    if method == "GET" && path == "/api/panel/meta" {
+        let (lang, router_name, auth_enabled, auth_mode_raw, platform_json) = {
+            let d = state.data.read().await;
+            (
+                d.settings.lang.clone(),
+                discovery_router_name(&d),
+                d.settings.panel_auth_enabled,
+                d.settings.panel_auth_mode.clone(),
+                ubus_bridge::build_platform_info_json(&d),
+            )
+        };
+        let router_name = router_name.unwrap_or_else(crate::sys_info::read_router_model);
+        let auth_mode = crate::store::effective_panel_auth_mode(&auth_mode_raw);
+        return send_json(
+            &mut stream,
+            200,
+            &json!({
+                "ok": true,
+                "version": crate::store::TACHYON_VERSION,
+                "commit": crate::store::TACHYON_COMMIT_SHA,
+                "edition": crate::store::TACHYON_EDITION,
+                "edition_capabilities": crate::store::edition_capabilities_json(),
+                "platform": platform_json,
+                "lang": lang,
+                "router_name": router_name,
+                "auth_enabled": auth_enabled,
+                "auth_mode": auth_mode,
             }),
         )
         .await;
@@ -1032,6 +1066,7 @@ mod http;
 mod payloads;
 #[cfg(feature = "server-inbounds")]
 mod server_batch;
+mod ui_bridge;
 
 #[cfg(test)]
 mod tests;

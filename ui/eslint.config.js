@@ -7,7 +7,13 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   prettier,
   {
-    ignores: ['dist/**', 'dist-light/**', 'node_modules/**', 'scripts/**'],
+    ignores: [
+      'dist/**',
+      'dist-light/**',
+      'node_modules/**',
+      'scripts/**',
+      'src/v2/**',
+    ],
   },
   {
     rules: {

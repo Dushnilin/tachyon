@@ -21,9 +21,12 @@ pub(super) async fn dispatch_api(
     match (method, path) {
         ("GET", "/api/bootstrap") => {
             state.touch_telemetry_access();
-            let redacted_store = {
+            let (redacted_store, platform_json) = {
                 let store = state.data.read().await;
-                redact_store_for_bootstrap(&store)
+                (
+                    redact_store_for_bootstrap(&store),
+                    ubus_bridge::build_platform_info_json(&store),
+                )
             };
             let live = {
                 let live = state.live.read().await;
@@ -39,6 +42,10 @@ pub(super) async fn dispatch_api(
                 stream,
                 200,
                 &json!({
+                    "version": crate::store::TACHYON_VERSION,
+                    "edition": crate::store::TACHYON_EDITION,
+                    "edition_capabilities": crate::store::edition_capabilities_json(),
+                    "platform": platform_json,
                     "system": sys,
                     "store": redacted_store,
                     "live": live,
@@ -47,6 +54,44 @@ pub(super) async fn dispatch_api(
                 }),
             )
             .await
+        }
+        ("GET", "/api/store") => {
+            let redacted = {
+                let store = state.data.read().await;
+                redact_store_for_bootstrap(&store)
+            };
+            send_json(stream, 200, &redacted).await
+        }
+        ("GET", "/api/ui/sections") => {
+            Box::pin(super::ui_bridge::handle_ui_sections_get(stream, state)).await
+        }
+        ("POST", "/api/ui/sections/apply") => {
+            Box::pin(super::ui_bridge::handle_ui_sections_apply(
+                stream, state, core, body,
+            ))
+            .await
+        }
+        ("POST", "/api/ui/exec") => {
+            Box::pin(super::ui_bridge::handle_ui_exec(stream, state, core, body)).await
+        }
+        ("POST", "/api/ui/fs") => {
+            Box::pin(super::ui_bridge::handle_ui_fs(stream, state, body)).await
+        }
+        ("GET", "/api/network/interfaces") => {
+            let store_snap = state.data.read().await.clone();
+            let payload =
+                tokio::task::spawn_blocking(move || build_network_interfaces_payload(&store_snap))
+                    .await
+                    .unwrap_or_else(|_| {
+                        json!({
+                            "ok": true,
+                            "host_hints": {},
+                            "dhcp_leases": { "dhcp_leases": [], "dhcp6_leases": [] },
+                            "interfaces": [],
+                            "devices": {}
+                        })
+                    });
+            send_json(stream, 200, &payload).await
         }
         ("GET", "/api/telemetry") => {
             state.touch_telemetry_access();

@@ -2618,4 +2618,176 @@ mod p5_api_contract_tests {
             .join()
             .unwrap();
     }
+
+    #[test]
+    fn test_network_interfaces_payload_shape() {
+        let store = RouterStoreData::default();
+        let payload = build_network_interfaces_payload(&store);
+        assert_eq!(payload["ok"], json!(true));
+        assert!(payload["host_hints"].is_object());
+        assert!(payload["dhcp_leases"]["dhcp_leases"].is_array());
+        assert!(payload["interfaces"].is_array());
+        assert!(payload["devices"].is_object());
+    }
+
+    #[test]
+    fn test_head_static_and_panel_meta_routes() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
+                    let tmp_dir = std::env::temp_dir().join(format!(
+                        "tachyon_api_meta_test_{}_{}",
+                        std::process::id(),
+                        crate::store::unix_now_secs()
+                    ));
+                    let ui_dir = tmp_dir.join("ui");
+                    std::fs::create_dir_all(&ui_dir).unwrap();
+                    std::fs::write(
+                        ui_dir.join("index.html"),
+                        b"<!doctype html><title>T</title>",
+                    )
+                    .unwrap();
+
+                    let state = AppState::load_or_create(tmp_dir.join("tachyon.json")).unwrap();
+                    *state.ui_dir_override.write().unwrap() = Some(ui_dir);
+                    let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+                    let srv = tokio::spawn(run_server_on_listener(
+                        listener,
+                        addr.to_string(),
+                        String::new(),
+                        Arc::clone(&state),
+                        Arc::clone(&core),
+                    ));
+
+                    async fn send_raw(addr: std::net::SocketAddr, req: &str) -> String {
+                        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+                        sock.write_all(req.as_bytes()).await.unwrap();
+                        let mut buf = Vec::new();
+                        sock.read_to_end(&mut buf).await.unwrap();
+                        String::from_utf8_lossy(&buf).into_owned()
+                    }
+
+                    let head_root = send_raw(
+                        addr,
+                        "HEAD / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    assert!(head_root.starts_with("HTTP/1.1 200 OK"), "{head_root}");
+                    assert!(head_root.ends_with("\r\n\r\n"), "{head_root}");
+
+                    let head_v2 = send_raw(
+                        addr,
+                        "HEAD /v2/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    assert!(head_v2.starts_with("HTTP/1.1 302 Found"), "{head_v2}");
+                    assert!(head_v2.contains("Location: /"), "{head_v2}");
+
+                    let meta = send_raw(
+                        addr,
+                        "GET /api/panel/meta HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    assert!(meta.starts_with("HTTP/1.1 200 OK"), "{meta}");
+                    assert!(meta.contains("\"edition\":"), "{meta}");
+                    assert!(meta.contains("\"version\":"), "{meta}");
+
+                    let net_unauth = send_raw(
+                        addr,
+                        "GET /api/network/interfaces HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    // Loopback may be trusted depending on auth_mode; ensure JSON is returned with valid status.
+                    assert!(
+                        net_unauth.starts_with("HTTP/1.1 200 OK")
+                            || net_unauth.starts_with("HTTP/1.1 401 Unauthorized"),
+                        "{net_unauth}"
+                    );
+
+                    srv.abort();
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn test_get_store_returns_redacted_store() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
+                    let tmp_dir = std::env::temp_dir().join(format!(
+                        "tachyon_api_store_test_{}_{}",
+                        std::process::id(),
+                        crate::store::unix_now_secs()
+                    ));
+                    let state = AppState::load_or_create(tmp_dir.join("tachyon.json")).unwrap();
+                    {
+                        let mut d = state.data.write().await;
+                        d.settings.panel_auth_enabled = false;
+                        #[cfg(feature = "tg-bot")]
+                        {
+                            d.telegram.bot_token = "123456:SECRET_TOKEN".to_string();
+                        }
+                        #[cfg(not(feature = "tg-bot"))]
+                        {
+                            d.telegram = serde_json::json!({ "bot_token": "123456:SECRET_TOKEN" });
+                        }
+                    }
+                    let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+                    let srv = tokio::spawn(run_server_on_listener(
+                        listener,
+                        addr.to_string(),
+                        String::new(),
+                        Arc::clone(&state),
+                        Arc::clone(&core),
+                    ));
+
+                    let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+                    sock.write_all(
+                        b"GET /api/store HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                    let mut buf = Vec::new();
+                    sock.read_to_end(&mut buf).await.unwrap();
+                    let resp = String::from_utf8_lossy(&buf);
+
+                    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+                    let body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let json: serde_json::Value = serde_json::from_str(body).expect("valid JSON");
+                    assert!(json["settings"].is_object());
+                    assert!(json["sections"].is_array());
+                    assert!(
+                        json["outbound_sources"].is_array() || json["outbounds"].is_array(),
+                        "expected outbound_sources array in store response"
+                    );
+                    assert!(!body.contains("SECRET_TOKEN"), "secret must be redacted");
+
+                    srv.abort();
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }
