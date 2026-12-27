@@ -132,7 +132,31 @@ export function TrafficChart({ enabled, viewMode = 'area', onSample }: TrafficCh
         </div>
       </div>
 
-      {viewMode === 'gauges' ? (
+      {viewMode === 'dual_telemetry' ? (
+        <div class="tachyon-traffic-dual">
+          {(
+            [
+              ['↓', tr('Входящий', 'Downlink'), currentDown, peakDown, '#0a84ff', (p: TrafficHistoryPoint) => p.down],
+              ['↑', tr('Исходящий', 'Uplink'), currentUp, peakUp, '#64d2ff', (p: TrafficHistoryPoint) => p.up],
+            ] as const
+          ).map(([arrow, label, cur, peak, color, pick]) => (
+            <div key={label} class="tachyon-traffic-dual__cell">
+              <span class="tachyon-kpi-card__label">{arrow} {label}</span>
+              <strong class="tachyon-traffic-dual__val tabnum" style={{ color }}>{prettyBytes(cur)}/s</strong>
+              <span class="ty-muted tabnum" style={{ fontSize: '11px' }}>{tr('Пик', 'Peak')}: {prettyBytes(peak)}/s</span>
+              <svg viewBox="0 0 120 30" class="tachyon-traffic-dual__spark" preserveAspectRatio="none" aria-hidden="true">
+                <path
+                  d={`M ${pts.slice(-16).map((p, i, arr) => `${((i / Math.max(arr.length - 1, 1)) * 120).toFixed(1)},${(27 - Math.min(1, pick(p) / maxSpeed) * 24).toFixed(1)}`).join(' L ')}`}
+                  fill="none"
+                  stroke={color}
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </div>
+          ))}
+        </div>
+      ) : viewMode === 'gauges' ? (
         <div class="tachyon-traffic-gauges">
           <div class="tachyon-traffic-gauge-box">
             <div class="tachyon-traffic-gauge-box__top">

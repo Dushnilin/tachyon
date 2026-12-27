@@ -450,9 +450,26 @@ export function mergeLanDevices(
   const upsert = (partial: Partial<MergedLanDevice> & { ip?: string; mac?: string }) => {
     const ip = asString(partial.ip, '').trim();
     const mac = asString(partial.mac, '').trim().toUpperCase();
-    const key = ip || mac;
+    let key = ip || mac;
     if (!key) return;
-    const prev = byKey.get(key);
+    let prev = byKey.get(key);
+    if (!prev && mac) {
+      if (!ip) {
+        for (const [k, existing] of byKey.entries()) {
+          if (existing.mac && existing.mac === mac) {
+            key = k;
+            prev = existing;
+            break;
+          }
+        }
+      } else {
+        const macEntry = byKey.get(mac);
+        if (macEntry) {
+          prev = macEntry;
+          byKey.delete(mac);
+        }
+      }
+    }
     const meta = ip ? deviceRegistry[ip] : undefined;
     const hostname = asString(partial.hostname, prev?.hostname ?? '');
     const customName = asString(

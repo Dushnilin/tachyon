@@ -58,6 +58,13 @@ export function RuleTracerCard({ draftCondition, compact = false }: RuleTracerCa
     const cleanMac = sourceMac.trim();
     const cleanPort = port.trim();
     if (!cleanSearch && !cleanIp && !cleanMac && !cleanPort && !draftCondition) return;
+    if (cleanPort) {
+      const parsedPort = Number(cleanPort);
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        setError(tr('Порт должен быть целым числом от 1 до 65535.', 'Port must be an integer between 1 and 65535.'));
+        return;
+      }
+    }
 
     setLoading(true);
     setError('');

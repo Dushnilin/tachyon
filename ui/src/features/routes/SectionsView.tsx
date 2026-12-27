@@ -128,7 +128,7 @@ export default function SectionsView(_props: ScreenProps) {
 
   const openEditor = (sec: JsonRecord | null) => {
     const modalId = openModal({
-      title: sec
+      title: sec && entityId(sec)
         ? `${tr('Редактировать секцию:', 'Edit section:')} ${entityLabel(sec)}`
         : tr('Новая секция маршрутизации', 'New routing section'),
       size: 'xl',
@@ -144,6 +144,14 @@ export default function SectionsView(_props: ScreenProps) {
           onSaved={() => void refreshStoreSnapshot()}
         />
       ),
+    });
+  };
+
+  const openQuickCreate = () => {
+    void import('./QuickCreateModal').then((mod) => {
+      mod.openQuickCreateSectionModal((draft) => {
+        openEditor(draft);
+      });
     });
   };
 
@@ -227,7 +235,7 @@ export default function SectionsView(_props: ScreenProps) {
           { value: 'dns', label: 'DNS' },
         ]}
         addLabel={tr('Добавить секцию', 'Add section')}
-        onAdd={() => openEditor(null)}
+        onAdd={openQuickCreate}
       />
 
       {filtered.length === 0 ? (
@@ -254,28 +262,118 @@ export default function SectionsView(_props: ScreenProps) {
             const canMoveUp = globalIdx > 0;
             const canMoveDown = globalIdx >= 0 && globalIdx < entities.sections.length - 1;
 
+            const condText =
+              condRefs.length > 0
+                ? condRefs.map((id) => condMap.get(id) ?? id).slice(0, 2).join(', ') +
+                  (condRefs.length > 2 ? ` +${condRefs.length - 2}` : '')
+                : tr('Весь трафик', 'All traffic');
+            const targetText =
+              action === 'desync'
+                ? `Desync · ${asString(sec.desync_preset, 'auto')}`
+                : balRefs.length > 0
+                  ? balRefs.map((id) => balMap.get(id) ?? id).join(', ')
+                  : srcRefs.length > 0
+                    ? srcRefs.map((id) => srcMap.get(id) ?? id).slice(0, 2).join(', ') +
+                      (srcRefs.length > 2 ? ` +${srcRefs.length - 2}` : '')
+                    : badge.label;
+
+            const dragProps = {
+              draggable: true,
+              onDragStart: () => setDragId(sid),
+              onDragOver: (e: DragEvent) => {
+                e.preventDefault();
+                setDragOverId(sid);
+              },
+              onDragLeave: () => {
+                if (dragOverId === sid) setDragOverId(null);
+              },
+              onDrop: (e: DragEvent) => {
+                e.preventDefault();
+                setDragOverId(null);
+                if (dragId && dragId !== sid && globalIdx >= 0) {
+                  void handleMove(dragId, 0, globalIdx);
+                }
+                setDragId(null);
+              },
+            };
+
+            if (viewMode === 'pipeline') {
+              return (
+                <article
+                  key={sid}
+                  {...dragProps}
+                  class={`tachyon-studio-pipeline-row${enabled ? '' : ' is-disabled'}${dragOverId === sid ? ' is-drag-over' : ''}`}
+                  data-section-card={sid}
+                  data-pipeline-row={sid}
+                >
+                  <div class="ty-row" style={{ gap: '8px', minWidth: '170px' }}>
+                    <span class="tachyon-studio-card__order">#{globalIdx >= 0 ? globalIdx + 1 : idx + 1}</span>
+                    <strong style={{ fontSize: '13px', whiteSpace: 'nowrap' }}>{entityLabel(sec)}</strong>
+                  </div>
+                  <div class="ty-row" style={{ gap: '6px', flex: '1 1 auto', minWidth: 0 }}>
+                    <span class="tachyon-studio-chip">{condText}</span>
+                    <IconChevronRight size={12} />
+                    <span class={`tachyon-studio-badge tachyon-studio-badge--${badge.variant}`}>
+                      {targetText}
+                    </span>
+                  </div>
+                  <div class="ty-row" style={{ gap: '8px', flexShrink: 0 }}>
+                    {(rt.down > 0 || rt.up > 0) && (
+                      <span class="ty-muted tabnum" style={{ fontSize: '11.5px', whiteSpace: 'nowrap' }}>
+                        {`${prettyBytes(rt.down)} / ${prettyBytes(rt.up)}`}
+                      </span>
+                    )}
+                    {rt.latencyMs > 0 && (
+                      <span class="tachyon-studio-chip tabnum">{rt.latencyMs} ms</span>
+                    )}
+                    <Switch checked={enabled} onChange={(next) => void handleToggle(sec, next)} />
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      aria-label={tr('Поднять выше', 'Move up')}
+                      data-move-up={sid}
+                      disabled={!canMoveUp}
+                      onClick={() => void handleMove(sid, -1)}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      aria-label={tr('Опустить ниже', 'Move down')}
+                      data-move-down={sid}
+                      disabled={!canMoveDown}
+                      onClick={() => void handleMove(sid, 1)}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      data-edit-section={sid}
+                      onClick={() => openEditor(sec)}
+                    >
+                      <IconEdit size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      aria-label={tr('Удалить секцию', 'Delete section')}
+                      onClick={() => void handleDelete(sec)}
+                    >
+                      <IconTrash size={13} />
+                    </button>
+                  </div>
+                </article>
+              );
+            }
+
             return (
               <article
                 key={sid}
-                draggable
+                {...dragProps}
                 class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${dragOverId === sid ? ' is-drag-over' : ''}`}
                 data-section-card={sid}
-                onDragStart={() => setDragId(sid)}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragOverId(sid);
-                }}
-                onDragLeave={() => {
-                  if (dragOverId === sid) setDragOverId(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragOverId(null);
-                  if (dragId && dragId !== sid && globalIdx >= 0) {
-                    void handleMove(dragId, 0, globalIdx);
-                  }
-                  setDragId(null);
-                }}
               >
                 <div class="tachyon-studio-card__head">
                   <div class="tachyon-studio-card__identity">
@@ -298,25 +396,11 @@ export default function SectionsView(_props: ScreenProps) {
                 </div>
 
                 <div class="tachyon-studio-card__pipeline">
-                  <span class="tachyon-studio-chip">
-                    {condRefs.length > 0
-                      ? condRefs.map((id) => condMap.get(id) ?? id).slice(0, 2).join(', ') +
-                        (condRefs.length > 2 ? ` +${condRefs.length - 2}` : '')
-                      : tr('Весь трафик', 'All traffic')}
-                  </span>
+                  <span class="tachyon-studio-chip">{condText}</span>
                   <span class="tachyon-studio-card__pipe-arrow">
                     <IconChevronRight size={12} />
                   </span>
-                  <span class="tachyon-studio-chip">
-                    {action === 'desync'
-                      ? `Desync · ${asString(sec.desync_preset, 'auto')}`
-                      : balRefs.length > 0
-                        ? balRefs.map((id) => balMap.get(id) ?? id).join(', ')
-                        : srcRefs.length > 0
-                          ? srcRefs.map((id) => srcMap.get(id) ?? id).slice(0, 2).join(', ') +
-                            (srcRefs.length > 2 ? ` +${srcRefs.length - 2}` : '')
-                          : badge.label}
-                  </span>
+                  <span class="tachyon-studio-chip">{targetText}</span>
                 </div>
 
                 <div

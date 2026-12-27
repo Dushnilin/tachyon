@@ -18,6 +18,7 @@ export interface InboundServersStripProps {
   onOpenServers: () => void;
   onShowServerQr: (server: ServerInboundItem) => void;
   onOpenServerSettings: (server: ServerInboundItem) => void;
+  onOpenServerClients?: (server: ServerInboundItem) => void;
 }
 
 function readCollapsed(): boolean {
@@ -49,9 +50,16 @@ export function InboundServersStrip({
   onOpenServers,
   onShowServerQr,
   onOpenServerSettings,
+  onOpenServerClients,
 }: InboundServersStripProps) {
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
-  const effectiveCollapsed = viewMode === 'expanded' ? false : collapsed;
+  const effectiveCollapsed =
+    viewMode === 'expanded_cards' ||
+    viewMode === 'expanded' ||
+    viewMode === 'compact_chips' ||
+    viewMode === 'port_matrix'
+      ? false
+      : collapsed;
   const errored = summary.servers.filter((s) => Boolean(s.error));
 
   const toggle = () => {
@@ -59,6 +67,15 @@ export function InboundServersStrip({
     setCollapsed(next);
     writeCollapsed(next);
   };
+
+  const renderPortLabel = (server: ServerInboundItem) =>
+    server.port === 'Mesh'
+      ? 'Mesh'
+      : server.publicPort && server.publicPort !== server.port
+        ? `:${server.port} → :${server.publicPort}`
+        : server.behindReverseProxy
+          ? `:${server.port} (RP)`
+          : `:${server.port}`;
 
   return (
     <div
@@ -128,26 +145,105 @@ export function InboundServersStrip({
       )}
 
       {!effectiveCollapsed && (
-        <div class="tachyon-inbounds-grid">
-          {summary.servers.length === 0 ? (
-            <div class="ty-muted" style={{ fontSize: '12.5px' }}>
-              {tr('Входящие серверы не настроены', 'No inbound servers configured')}
-            </div>
-          ) : (
-            summary.servers.map((server) => {
+        summary.servers.length === 0 ? (
+          <div class="ty-muted" style={{ fontSize: '12.5px' }}>
+            {tr('Входящие серверы не настроены', 'No inbound servers configured')}
+          </div>
+        ) : viewMode === 'compact_chips' ? (
+          <div class="tachyon-inbound-chips">
+            {summary.servers.map((server) => {
+              const online = server.enabled && isRunning && !server.error;
+              return (
+                <button
+                  key={server.id}
+                  type="button"
+                  class="tachyon-inbound-chip"
+                  title={`${server.label} • ${server.protocolShort} ${renderPortLabel(server)}`}
+                  onClick={() => (onOpenServerClients ?? onOpenServerSettings)(server)}
+                >
+                  <span
+                    class={`tachyon-status-dot ${
+                      server.error ? 'is-danger' : online ? 'is-ok' : ''
+                    }`}
+                  />
+                  <span>{server.label}</span>
+                  <span class="badge badge-proto tabnum">{renderPortLabel(server)}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : viewMode === 'port_matrix' ? (
+          <div class="table-wrap">
+            <table class="ty-table tachyon-port-matrix">
+              <thead>
+                <tr>
+                  <th>{tr('Сервер', 'Server')}</th>
+                  <th>{tr('Протокол', 'Protocol')}</th>
+                  <th>{tr('Порт', 'Port')}</th>
+                  <th style={{ textAlign: 'right' }}>{tr('Соед.', 'Conns')}</th>
+                  <th style={{ textAlign: 'right' }}>{tr('Трафик', 'Traffic')}</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {summary.servers.map((server) => {
+                  const online = server.enabled && isRunning && !server.error;
+                  return (
+                    <tr
+                      key={server.id}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => (onOpenServerClients ?? onOpenServerSettings)(server)}
+                    >
+                      <td>
+                        <div class="ty-row" style={{ gap: '6px' }}>
+                          <span
+                            class={`tachyon-status-dot ${
+                              server.error ? 'is-danger' : online ? 'is-ok' : ''
+                            }`}
+                          />
+                          <strong>{server.label}</strong>
+                        </div>
+                      </td>
+                      <td>
+                        <span class="badge badge-proto">{server.protocolShort}</span>
+                      </td>
+                      <td class="mono tabnum">{renderPortLabel(server)}</td>
+                      <td class="tabnum" style={{ textAlign: 'right' }}>
+                        {server.stats.activeConns}
+                      </td>
+                      <td class="tabnum" style={{ textAlign: 'right' }}>
+                        ↓ {prettyBytes(server.stats.download)} / ↑ {prettyBytes(server.stats.upload)}
+                      </td>
+                      <td style={{ textAlign: 'right' }} onClick={(ev) => ev.stopPropagation()}>
+                        <button
+                          type="button"
+                          class="btn btn-icon"
+                          title={tr('Поделиться / QR', 'Share / QR')}
+                          onClick={() => onShowServerQr(server)}
+                        >
+                          <IconQrCode size={13} />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div class="tachyon-inbounds-grid">
+            {summary.servers.map((server) => {
               const online = server.enabled && isRunning && !server.error;
               const flag = server.country ? countryCodeToFlag(server.country) : '';
-              const portLabel =
-                server.port === 'Mesh'
-                  ? 'Mesh'
-                  : server.publicPort && server.publicPort !== server.port
-                    ? `:${server.port} → :${server.publicPort}`
-                    : server.behindReverseProxy
-                      ? `:${server.port} (RP)`
-                      : `:${server.port}`;
+              const portLabel = renderPortLabel(server);
 
               return (
-                <div key={server.id} class="tachyon-inbound-card">
+                <div
+                  key={server.id}
+                  class="tachyon-inbound-card"
+                  style={{ cursor: onOpenServerClients ? 'pointer' : undefined }}
+                  onClick={() => onOpenServerClients?.(server)}
+                >
                   <div class="tachyon-inbound-card__top">
                     <div class="tachyon-inbound-card__title">
                       <span
@@ -160,7 +256,11 @@ export function InboundServersStrip({
                         {server.label}
                       </span>
                     </div>
-                    <div class="ty-row" style={{ gap: '4px' }}>
+                    <div
+                      class="ty-row"
+                      style={{ gap: '4px' }}
+                      onClick={(ev) => ev.stopPropagation()}
+                    >
                       <button
                         type="button"
                         class="btn btn-icon"
@@ -179,6 +279,19 @@ export function InboundServersStrip({
                       >
                         <IconSettings size={13} />
                       </button>
+                      {onOpenServerClients && (
+                        <button
+                          type="button"
+                          class="btn btn-icon"
+                          title={tr('Клиенты и параметры', 'Clients & info')}
+                          aria-label={`${tr('Клиенты', 'Clients')} ${server.label}`}
+                          onClick={() => onOpenServerClients(server)}
+                        >
+                          <span aria-hidden="true" style={{ fontSize: '12px', fontWeight: 700 }}>
+                            ⓘ
+                          </span>
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div class="tachyon-inbound-card__meta">
@@ -197,9 +310,9 @@ export function InboundServersStrip({
                   </div>
                 </div>
               );
-            })
-          )}
-        </div>
+            })}
+          </div>
+        )
       )}
     </div>
   );

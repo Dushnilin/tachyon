@@ -158,10 +158,7 @@ export function sectionActionBadge(action: string): {
 } {
   switch (action) {
     case 'desync':
-    case 'zapret':
-    case 'zapret2':
-    case 'byedpi':
-      return { label: action === 'desync' ? 'Desync' : action.toUpperCase(), variant: 'dpi' };
+      return { label: 'Desync', variant: 'dpi' };
     case 'direct':
     case 'bypass':
       return { label: tr('Напрямую', 'Direct'), variant: 'bypass' };

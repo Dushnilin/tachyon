@@ -18,6 +18,14 @@ export type DashboardWidgetId =
   | 'active_clients'
   | 'routing_sections';
 
+export type DashboardPresetId =
+  | 'standard'
+  | 'command_center'
+  | 'noc_analytics'
+  | 'bento_cards'
+  | 'minimal_zen'
+  | 'custom';
+
 export interface DashboardWidgetPlacement {
   id: DashboardWidgetId;
   enabled: boolean;
@@ -26,7 +34,7 @@ export interface DashboardWidgetPlacement {
 }
 
 export interface DashboardLayoutConfig {
-  preset: string;
+  preset: DashboardPresetId;
   widgets: DashboardWidgetPlacement[];
 }
 
@@ -60,6 +68,43 @@ export const DEFAULT_WIDGET_PLACEMENTS: DashboardWidgetPlacement[] = [
   { id: 'active_clients', enabled: true, width: 'full', view: 'collapsible' },
   { id: 'routing_sections', enabled: true, width: 'full', view: 'rows' },
 ];
+
+export const DASHBOARD_PRESET_ALIASES: Record<string, Exclude<DashboardPresetId, 'custom'>> = {
+  classic: 'standard',
+  compact: 'command_center',
+  ops: 'noc_analytics',
+  wide: 'bento_cards',
+  minimal: 'minimal_zen',
+};
+
+export function normalizeDashboardPresetId(raw: unknown): DashboardPresetId {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (s === 'standard' || s === 'command_center' || s === 'noc_analytics' || s === 'bento_cards' || s === 'minimal_zen' || s === 'custom') {
+    return s;
+  }
+  return DASHBOARD_PRESET_ALIASES[s] ?? 'standard';
+}
+
+export function computeAutoFullWidgetIds(
+  widgets: readonly DashboardWidgetPlacement[],
+): Set<DashboardWidgetId> {
+  const autoFull = new Set<DashboardWidgetId>();
+  const enabledList = widgets.filter((w) => w.enabled);
+  let i = 0;
+  while (i < enabledList.length) {
+    const cur = enabledList[i];
+    if (cur.width === 'half') {
+      const next = enabledList[i + 1];
+      if (next && next.width === 'half') {
+        i += 2;
+        continue;
+      }
+      autoFull.add(cur.id);
+    }
+    i += 1;
+  }
+  return autoFull;
+}
 
 export interface TrafficHistoryPoint {
   ts: number;
@@ -462,7 +507,7 @@ export function saveSectionTypeFilter(filter: DashboardSectionTypeFilter): void 
 
 export function parseDashboardLayout(prefs?: UiPrefs): DashboardLayoutConfig {
   const rawLayout = prefs?.dashboard_layout;
-  const preset = asString(rawLayout?.preset, 'classic');
+  const preset = normalizeDashboardPresetId(rawLayout?.preset);
   const rawWidgets = Array.isArray(rawLayout?.widgets) ? rawLayout.widgets : [];
   const seen = new Set<DashboardWidgetId>();
   const validIds = new Set<DashboardWidgetId>(DEFAULT_WIDGET_PLACEMENTS.map((w) => w.id));
@@ -474,11 +519,12 @@ export function parseDashboardLayout(prefs?: UiPrefs): DashboardLayoutConfig {
     if (!validIds.has(id) || seen.has(id)) continue;
     seen.add(id);
     const def = DEFAULT_WIDGET_PLACEMENTS.find((w) => w.id === id);
+    const rawView = asString(rec.view, def?.view ?? 'default');
     widgets.push({
       id,
       enabled: rec.enabled === undefined ? (def?.enabled ?? true) : asBool(rec.enabled, true),
       width: rec.width === 'half' ? 'half' : rec.width === 'full' ? 'full' : (def?.width ?? 'full'),
-      view: asString(rec.view, def?.view ?? 'default'),
+      view: id === 'inbounds' && rawView === 'expanded' ? 'expanded_cards' : rawView,
     });
   }
 
@@ -902,9 +948,6 @@ function classifySection(raw: JsonRecord): keyof DashboardSectionTypeFilter {
   if (
     connType.includes('desync') ||
     connType === 'dpi' ||
-    connType === 'zapret' ||
-    connType === 'zapret2' ||
-    connType === 'byedpi' ||
     Boolean(raw.desync_preset)
   ) {
     return 'dpi';

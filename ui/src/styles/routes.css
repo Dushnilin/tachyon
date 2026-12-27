@@ -247,11 +247,59 @@
   padding: 14px 16px;
 }
 
+.ty-quick-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.ty-quick-template-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ty-quick-template-card:hover {
+  border-color: var(--accent-ring);
+  background: var(--hover);
+}
+
+.tachyon-studio-pipeline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--border);
+  background: var(--surface-glass);
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+
+.tachyon-studio-pipeline-row.is-disabled {
+  opacity: 0.6;
+}
+
+.tachyon-studio-pipeline-row.is-drag-over {
+  border-color: var(--accent-ring);
+}
+
 @media (max-width: 640px) {
   .tachyon-studio-grid {
     grid-template-columns: 1fr;
   }
   .tachyon-studio-card__pipe-arrow {
     display: none;
+  }
+  .tachyon-studio-pipeline-row {
+    flex-wrap: wrap;
   }
 }

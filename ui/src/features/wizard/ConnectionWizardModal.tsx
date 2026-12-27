@@ -18,6 +18,7 @@ import './wizard.css';
 import {
   CUSTOM_PROTO_LIST,
   DIRECT_BYPASS_PRESETS,
+  TRAFFIC_PRESETS,
   WIZARD_GLOBAL_DNS_PRESETS,
   WIZARD_QUICK_PRESETS,
   applyGeneratedWarpToDraft,
@@ -102,6 +103,45 @@ function openFuzzerLazily(): void {
 }
 /* @tachyon-full-only:end */
 
+/* @tachyon-full-only:start */
+type InboundWizardComp = typeof import('./InboundWizardSteps').InboundWizardSteps;
+
+function LazyInboundWizardSteps(props: {
+  onBackToOutbound: () => void;
+  onClose: () => void;
+  onApplied: () => void;
+}) {
+  const [Comp, setComp] = useState<InboundWizardComp | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    import('./InboundWizardSteps')
+      .then((mod) => {
+        if (active) setComp(() => mod.InboundWizardSteps);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (failed) {
+    return (
+      <div class="badge badge-danger" style={{ padding: '10px' }}>
+        {tr('Не удалось загрузить мастер входящих серверов', 'Failed to load inbound server wizard')}
+      </div>
+    );
+  }
+  if (!Comp) {
+    return <div class="ty-skeleton" style={{ height: '140px' }} />;
+  }
+  return <Comp {...props} />;
+}
+/* @tachyon-full-only:end */
+
 export interface ConnectionWizardContentProps {
   modalId: string;
   onApplied?: () => void;
@@ -128,17 +168,23 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
   let warpAutoEnabled = false;
   let fuzzerEnabled = false;
+  let inboundWizardEnabled = false;
   /* @tachyon-full-only:start */
   warpAutoEnabled =
     edition === 'full' && capabilities.warp_auto !== false && isFullFeatureAvailable('warp_auto');
   fuzzerEnabled =
     edition === 'full' && capabilities.fuzzer !== false && isFullFeatureAvailable('fuzzer');
+  inboundWizardEnabled =
+    edition === 'full' &&
+    capabilities.server_inbounds !== false &&
+    isFullFeatureAvailable('server_inbounds');
   /* @tachyon-full-only:end */
   void edition;
   void capabilities;
   void isFullFeatureAvailable;
 
   const methods = useMemo(() => getOutboundMethods(warpAutoEnabled), [warpAutoEnabled]);
+  const [direction, setDirection] = useState<'outbound' | 'inbound'>('outbound');
 
   const [draft, setDraft] = useState<WizardDraft>(() =>
     createInitialWizardDraft(existingSections),
@@ -516,8 +562,54 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
   }
   /* @tachyon-full-only:end */
 
+  let inboundWizardSlot: ComponentChildren = null;
+  /* @tachyon-full-only:start */
+  if (inboundWizardEnabled && direction === 'inbound') {
+    inboundWizardSlot = (
+      <div class="ty-wizard" data-connection-wizard data-wizard-direction="inbound">
+        <LazyInboundWizardSteps
+          onBackToOutbound={() => setDirection('outbound')}
+          onClose={() => closeModal(modalId)}
+          onApplied={() => onApplied?.()}
+        />
+      </div>
+    );
+  }
+  /* @tachyon-full-only:end */
+
+  if (inboundWizardSlot) {
+    return inboundWizardSlot;
+  }
+
+  let directionToggle: ComponentChildren = null;
+  /* @tachyon-full-only:start */
+  if (inboundWizardEnabled) {
+    directionToggle = (
+      <div class="ty-wizard__pills" data-wizard-direction-switch>
+        <button
+          type="button"
+          class={`btn btn-sm${direction === 'outbound' ? ' btn-primary' : ''}`}
+          data-direction-btn="outbound"
+          onClick={() => setDirection('outbound')}
+        >
+          {tr('Подключение к серверу (Outbound)', 'Connect to server (Outbound)')}
+        </button>
+        <button
+          type="button"
+          class={`btn btn-sm${direction === 'inbound' ? ' btn-primary' : ''}`}
+          data-direction-btn="inbound"
+          onClick={() => setDirection('inbound')}
+        >
+          {tr('Собственный VPN-сервер на роутере (Inbound)', 'Host VPN server on router (Inbound)')}
+        </button>
+      </div>
+    );
+  }
+  /* @tachyon-full-only:end */
+
   return (
-    <div class="ty-wizard" data-connection-wizard>
+    <div class="ty-wizard" data-connection-wizard data-wizard-direction="outbound">
+      {directionToggle}
       <div class="ty-wizard__steps" role="tablist">
         {stepsMeta.map((s) => (
           <button
@@ -1056,6 +1148,38 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                       }
                     />
                   </label>
+                ) : draft.customProto === 'masque' ? (
+                  <label class="ty-wizard__field">
+                    <span class="ty-wizard__label">MASQUE URI</span>
+                    <input
+                      type="text"
+                      class="ty-input mono"
+                      data-custom-masque-uri
+                      value={draft.customMasqueUri}
+                      placeholder="masque://host:443/..."
+                      onInput={(e) =>
+                        patchDraft({
+                          customMasqueUri: (e.currentTarget as HTMLInputElement).value,
+                        })
+                      }
+                    />
+                  </label>
+                ) : draft.customProto === 'openvpn' ? (
+                  <label class="ty-wizard__field">
+                    <span class="ty-wizard__label">{tr('Конфигурация OpenVPN (.ovpn)', 'OpenVPN config (.ovpn)')}</span>
+                    <textarea
+                      class="ty-textarea"
+                      rows={6}
+                      data-custom-openvpn-config
+                      value={draft.customOpenvpnConfig}
+                      placeholder="client\ndev tun\nremote ..."
+                      onInput={(e) =>
+                        patchDraft({
+                          customOpenvpnConfig: (e.currentTarget as HTMLTextAreaElement).value,
+                        })
+                      }
+                    />
+                  </label>
                 ) : draft.customProto === 'outbound_json' ? (
                   <label class="ty-wizard__field">
                     <span class="ty-wizard__label">JSON Outbound</span>
@@ -1130,6 +1254,21 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                         }
                       />
                     </label>
+                    {draft.customProto === 'openconnect' && (
+                      <label class="ty-wizard__field">
+                        <span class="ty-wizard__label">{tr('Протокол', 'Protocol')}</span>
+                        <Select
+                          value={draft.customOpenconnectProtocol}
+                          options={[
+                            { value: 'anyconnect', label: 'AnyConnect' },
+                            { value: 'gp', label: 'GlobalProtect' },
+                            { value: 'nc', label: 'Juniper / Ivanti' },
+                            { value: 'pulse', label: 'Pulse Secure' },
+                          ]}
+                          onChange={(val) => patchDraft({ customOpenconnectProtocol: val })}
+                        />
+                      </label>
+                    )}
                   </div>
                 )}
               </div>
@@ -1239,6 +1378,39 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     </div>
                   </div>
 
+                  <div class="ty-wizard__field">
+                    <span class="ty-wizard__label">
+                      {tr('Быстрые категории сервисов (.trs)', 'Service category toggles (.trs)')}
+                    </span>
+                    <div class="ty-wizard__chip-grid" data-wizard-traffic-presets>
+                      {TRAFFIC_PRESETS.map((tp) => {
+                        const allSelected = tp.lists.every((k) => draft.selectedLists.includes(k));
+                        return (
+                          <button
+                            key={tp.id}
+                            type="button"
+                            data-traffic-preset={tp.id}
+                            class={`btn btn-sm${allSelected ? ' btn-primary' : ''}`}
+                            aria-pressed={allSelected}
+                            onClick={() => {
+                              setDraft((prev) => {
+                                const hasAll = tp.lists.every((k) =>
+                                  prev.selectedLists.includes(k),
+                                );
+                                const next = hasAll
+                                  ? prev.selectedLists.filter((k) => !tp.lists.includes(k))
+                                  : Array.from(new Set([...prev.selectedLists, ...tp.lists]));
+                                return { ...prev, selectedLists: next };
+                              });
+                            }}
+                          >
+                            {tr(tp.labelRu, tp.labelEn)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <CommunityListPicker
                     values={draft.selectedLists}
                     onChange={(next) => patchDraft({ selectedLists: next })}
@@ -1298,6 +1470,15 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 )}
               />
             )}
+
+            <Switch
+              checked={draft.enableAdBlockSection}
+              onChange={(next) => patchDraft({ enableAdBlockSection: next })}
+              label={tr(
+                'Добавить секцию блокировки рекламы (HaGeZi Pro)',
+                'Add ad-blocking section (HaGeZi Pro)',
+              )}
+            />
 
             <div class="ty-wizard__preview-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>

@@ -3,9 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import '../../styles/dashboard.css';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
+import { IconSliders } from '../../components/Icons';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { appStore, useAppSelector } from '../../store/appStore';
+import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { ActiveClientsDrawer } from './ActiveClientsDrawer';
 import { AdguardCard } from './AdguardCard';
@@ -26,6 +28,7 @@ import {
   asString,
   buildDashboardSections,
   buildInboundSummary,
+  computeAutoFullWidgetIds,
   isAdguardEnabled,
   isServerInboundsEnabled,
   loadSectionTypeFilter,
@@ -41,6 +44,7 @@ import {
   type DashboardSectionTypeFilter,
   type ExitCountryData,
   type RoutingProfilesOverview,
+  type ServerInboundItem,
 } from './helpers';
 import { KpiStrip } from './KpiStrip';
 import { RoutingSectionsCard } from './RoutingSectionsCard';
@@ -83,6 +87,7 @@ export default function DashboardView(_props: ScreenProps) {
 
   const [typeFilter, setTypeFilter] = useState<DashboardSectionTypeFilter>(loadSectionTypeFilter);
   const [showHidden, setShowHidden] = useState<boolean>(Boolean(uiPrefs.dashboard_show_hidden));
+  const [tailscaleStatus, setTailscaleStatus] = useState<JsonRecord | null>(null);
   const [testingAll, setTestingAll] = useState(false);
   const [latencyOverrides, setLatencyOverrides] = useState<Map<string, number>>(() => new Map());
   const [selectedOverrides, setSelectedOverrides] = useState<Map<string, string>>(() => new Map());
@@ -262,6 +267,26 @@ export default function DashboardView(_props: ScreenProps) {
     [statusData, globalStatus, telemetry, bootstrap?.live, bootstrap?.system],
   );
 
+  const tailscaleEnabled = asBool(asRecord(store?.settings).tailscale_enabled, false);
+  useEffect(() => {
+    if (!tailscaleEnabled || !servicesInfo.tachyonRunning) {
+      setTailscaleStatus(null);
+      return;
+    }
+    let active = true;
+    endpoints.tailscale
+      .status()
+      .then((res) => {
+        if (active) setTailscaleStatus(res);
+      })
+      .catch(() => {
+        if (active) setTailscaleStatus(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tailscaleEnabled, servicesInfo.tachyonRunning]);
+
   const parsedConns = useMemo(
     () => parseConnectionsSnapshot(connectionsRaw, store, liveObj),
     [connectionsRaw, store, liveObj],
@@ -439,7 +464,20 @@ export default function DashboardView(_props: ScreenProps) {
   }, []);
 
   const layout = useMemo(() => parseDashboardLayout(uiPrefs), [uiPrefs]);
+  const autoFullIds = useMemo(() => computeAutoFullWidgetIds(layout.widgets), [layout.widgets]);
   const placementOf = (id: string) => layout.widgets.find((w) => w.id === id);
+
+  const openCustomize = useCallback(() => {
+    void import('./DashboardCustomizeModal').then((mod) => {
+      mod.openDashboardCustomizeModal(layout);
+    });
+  }, [layout]);
+
+  const openIconPicker = useCallback((section: DashboardSectionItem) => {
+    void import('./DashboardCustomizeModal').then((mod) => {
+      mod.openSectionIconPickerModal(section);
+    });
+  }, []);
 
   const settings = asRecord(store?.settings);
   const system = asRecord(telemetry?.system ?? bootstrap?.system);
@@ -447,6 +485,23 @@ export default function DashboardView(_props: ScreenProps) {
 
   let inboundsNode: ComponentChildren = null;
   /* @tachyon-full-only:start */
+  const openInboundClients = (srv: ServerInboundItem) => {
+    void import('../clients/ServerClientsModal').then((mod) => {
+      openModal({
+        id: 'dashboard-inbound-clients',
+        title: `${tr('Клиенты сервера', 'Server Clients')}: ${srv.label}`,
+        size: 'lg',
+        content: (
+          <mod.ServerClientsModal
+            serverId={srv.id}
+            serverLabel={srv.label}
+            protocol={srv.protocol}
+            onClose={() => closeModal('dashboard-inbound-clients')}
+          />
+        ),
+      });
+    });
+  };
   if (showInbounds) {
     inboundsNode = (
       <InboundServersStrip
@@ -457,6 +512,7 @@ export default function DashboardView(_props: ScreenProps) {
         onOpenServers={() => navigateTo('server')}
         onShowServerQr={(srv) => openServerShareQrModal(srv)}
         onOpenServerSettings={() => navigateTo('server')}
+        onOpenServerClients={openInboundClients}
       />
     );
   }
@@ -543,15 +599,21 @@ export default function DashboardView(_props: ScreenProps) {
             typeFilter={typeFilter}
             showHidden={showHidden}
             testingAll={testingAll}
+            viewMode={view}
             onOpenSectionTypes={() => openSectionTypesModal(typeFilter, setTypeFilter)}
             onToggleShowHidden={() => {
               const next = !showHidden;
               setShowHidden(next);
+              const curPrefs = appStore.getState().uiPrefs;
+              appStore.setState({
+                uiPrefs: { ...curPrefs, dashboard_show_hidden: next },
+              });
               void endpoints.prefs.save({ dashboard_show_hidden: next }).catch(() => {});
             }}
             onTestAll={() => void handleTestAllSections()}
             onOpenStrategyModal={handleOpenStrategyModal}
             onOpenRoutes={() => navigateTo('section:sections')}
+            onEditSectionIcon={openIconPicker}
           />
         );
       case 'adblock':
@@ -560,6 +622,7 @@ export default function DashboardView(_props: ScreenProps) {
             stats={adblockStats}
             period={adblockPeriod}
             loading={adblockLoading}
+            viewMode={view}
             onSelectPeriod={(p) => setAdblockPeriod(p)}
             onRefresh={() => void loadAdblock(adblockPeriod)}
             onOpenJournal={() =>
@@ -580,33 +643,94 @@ export default function DashboardView(_props: ScreenProps) {
     return true;
   });
 
+  const tsPeers = Array.isArray(tailscaleStatus?.peers)
+    ? (tailscaleStatus?.peers as JsonRecord[])
+    : [];
+  const showTailscaleSlot =
+    servicesInfo.tachyonRunning && (tailscaleEnabled || Boolean(tailscaleStatus?.running) || tsPeers.length > 0);
+
   return (
-    <div id="dashboard-status" class="tachyon-dashboard" data-dashboard-preset={layout.preset}>
+    <div
+      id="dashboard-status"
+      class={`tachyon-dashboard tachyon_dashboard-page${
+        !servicesInfo.tachyonRunning ? ' tachyon_dashboard-page--service-stopped' : ''
+      }`}
+      data-dashboard-preset={layout.preset}
+    >
+      <div class="tachyon-dashboard-toolbar">
+        <button
+          type="button"
+          id="dashboard-customize-button"
+          class="btn btn-sm"
+          onClick={openCustomize}
+        >
+          <IconSliders size={13} />
+          <span>{tr('Настроить виджеты', 'Customize layout')}</span>
+        </button>
+      </div>
+
       {!servicesInfo.tachyonRunning && (
-        <div class="tachyon-service-stopped-banner" role="status">
+        <div
+          class="tachyon-service-stopped-banner tachyon_dashboard-page__service-stopped"
+          role="status"
+        >
           {tr(
-            'Служба Tachyon остановлена. Запустите службу для отображения дашборда.',
+            'Служба Tachyon остановлена. Запустите сервис для отображения дашборда.',
             'Tachyon service is stopped. Start the service to display the dashboard.',
           )}
         </div>
       )}
 
-      <div class="tachyon-dashboard-layout">
-        {visibleWidgets.map((w, idx) => (
-          <div
-            key={w.id}
-            data-widget-id={w.id}
-            data-widget-width={w.width}
-            data-widget-view={w.view ?? 'default'}
-            class={`tachyon-widget-slot ${
-              w.width === 'half' ? 'tachyon-widget-slot--half' : 'tachyon-widget-slot--full'
-            }`}
-            style={{ order: idx + 1 }}
-          >
-            {renderWidget(w.id, w.view)}
-          </div>
-        ))}
-      </div>
+      {servicesInfo.tachyonRunning && (
+        <div class="tachyon-dashboard-layout">
+          {visibleWidgets.map((w, idx) => {
+            const isAutoFull = autoFullIds.has(w.id);
+            const spanFull = w.width !== 'half' || isAutoFull;
+            return (
+              <div
+                key={w.id}
+                data-widget-id={w.id}
+                data-widget-width={w.width}
+                data-widget-view={w.view ?? 'default'}
+                data-auto-full={isAutoFull ? '1' : undefined}
+                class={`tachyon-widget-slot ${
+                  spanFull ? 'tachyon-widget-slot--full' : 'tachyon-widget-slot--half'
+                }`}
+                style={{ order: idx + 1 }}
+              >
+                {renderWidget(w.id, w.view)}
+              </div>
+            );
+          })}
+
+          {showTailscaleSlot && (
+            <div
+              id="dashboard-widget-tailscale"
+              class="tachyon-widget-slot tachyon-widget-slot--full"
+              style={{ order: 99 }}
+            >
+              <div class="tachyon-traffic-chart-card">
+                <div class="tachyon-dual-card__header">
+                  <span class="tachyon-dual-card__title-text">Tailscale Mesh</span>
+                  <span class={`badge ${asBool(tailscaleStatus?.running, tailscaleEnabled) ? 'badge-ok' : 'badge-off'}`}>
+                    {asBool(tailscaleStatus?.running, tailscaleEnabled)
+                      ? tr('Подключён', 'Connected')
+                      : tr('Ожидание', 'Pending')}
+                  </span>
+                </div>
+                <div class="ty-row" style={{ flexWrap: 'wrap', gap: '8px', fontSize: '12.5px' }}>
+                  <span class="tachyon-stat-pill tabnum">
+                    {tsPeers.length} {tr('пиров', 'peers')}
+                  </span>
+                  {asString(tailscaleStatus?.ip) && (
+                    <span class="badge badge-proto mono">{asString(tailscaleStatus?.ip)}</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -950,4 +950,69 @@ describe('GuestModeView allowed_ports validation', () => {
     // Neither invalid port should have been added to draftStore
     expect(draftStore.getField('guest_mode', 'allowed_ports')).toEqual([80, 443]);
   });
+
+  it('renders ServersView telemetry, pipeline toggle, quick templates, and ServerClientsModal expiry/edit', async () => {
+    vi.spyOn(endpoints.servers, 'subWanStatus').mockResolvedValue({ ok: true, sub_wan: {} });
+    vi.spyOn(endpoints.core, 'connections').mockResolvedValue({ connections: [], clash: { connections: [] } });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({ ok: true, errors: {} });
+    vi.spyOn(endpoints.servers, 'clients').mockResolvedValue({
+      ok: true,
+      clients: [
+        {
+          id: 'c_edit',
+          name: 'Laptop',
+          enabled: true,
+          status: 'active',
+          up: 10,
+          down: 20,
+          total_limit_bytes: 0,
+          expiry_time: 0,
+          ip_limit: 1,
+        },
+      ],
+    });
+    const saveClientSpy = vi.spyOn(endpoints.servers, 'saveClient').mockResolvedValue({ ok: true });
+
+    const root = mount(
+      <>
+        <ServersView navKey="server" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // Live telemetry badge & status dot present
+    expect(root.querySelector('[data-server-status-dot]')).not.toBeNull();
+    expect(root.querySelector('[data-server-telemetry]')).not.toBeNull();
+
+    // Switch to Pipeline mode & open Quick Templates
+    act(() => (root.querySelector('[data-servers-view-btn="pipeline"]') as HTMLButtonElement).click());
+    expect(root.querySelector('[data-screen="servers"]')?.getAttribute('data-view-mode')).toBe(
+      'pipeline',
+    );
+    act(() => (root.querySelector('[data-quick-server-toggle]') as HTMLButtonElement).click());
+    expect(root.querySelector('[data-server-quick-templates]')).not.toBeNull();
+
+    // Open Clients modal -> verify expiry picker & inline edit save
+    const cliBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Клиенты'),
+    ) as HTMLButtonElement;
+    act(() => cliBtn.click());
+    await flushPromises();
+
+    expect(document.querySelector('[data-new-client-expiry]')).not.toBeNull();
+    act(() => (document.querySelector('[data-edit-client="c_edit"]') as HTMLButtonElement).click());
+    const editForm = document.querySelector('[data-client-edit-form="c_edit"]') as HTMLElement;
+    expect(editForm).not.toBeNull();
+    const editName = editForm.querySelector('input[type="text"]') as HTMLInputElement;
+    setInputValue(editName, 'Workstation');
+    act(() => (document.querySelector('[data-save-client-edit="c_edit"]') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(saveClientSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        client: expect.objectContaining({ id: 'c_edit', name: 'Workstation' }),
+      }),
+    );
+  });
 });

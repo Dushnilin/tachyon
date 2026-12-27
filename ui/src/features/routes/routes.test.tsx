@@ -13,6 +13,7 @@ import OutboundsView from './OutboundsView';
 import ConditionsView from './ConditionsView';
 import BalancersView from './BalancersView';
 import { ClientHelloPreview } from './ClientHelloPreview';
+import { RuleTracerCard } from './RuleTracerCard';
 
 const mountedRoots: HTMLElement[] = [];
 
@@ -32,6 +33,17 @@ async function flushPromises(times = 6): Promise<void> {
       await Promise.resolve();
     });
   }
+}
+
+async function waitForSelector(root: ParentNode, selector: string): Promise<Element | null> {
+  for (let i = 0; i < 30; i++) {
+    const el = root.querySelector(selector);
+    if (el) return el;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+  return root.querySelector(selector);
 }
 
 function seedStore() {
@@ -597,11 +609,17 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     );
     await flushPromises();
 
-    // Open NEW source modal and switch to amnezia_premium -> Sync must be disabled
+    // Open NEW source modal via QuickCreate -> choose amnezia_premium -> Sync must be disabled
     const addBtn = Array.from(root.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Добавить источник'),
     );
     act(() => addBtn?.click());
+    const quickPick = (await waitForSelector(
+      root,
+      '[data-quick-source-type="amnezia_premium"]',
+    )) as HTMLButtonElement | null;
+    expect(quickPick).not.toBeNull();
+    act(() => quickPick!.click());
     await flushPromises();
 
     const newModal = root.querySelector('[role="dialog"]')!;
@@ -646,6 +664,12 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       b.textContent?.includes('Добавить источник'),
     );
     act(() => addBtn?.click());
+    const quickPick = (await waitForSelector(
+      root,
+      '[data-quick-source-type="subscription"]',
+    )) as HTMLButtonElement | null;
+    expect(quickPick).not.toBeNull();
+    act(() => quickPick!.click());
     await flushPromises();
 
     const modal = root.querySelector('[role="dialog"]')!;
@@ -729,6 +753,12 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       b.textContent?.includes('Добавить секцию'),
     );
     act(() => addBtn?.click());
+    const quickPick = (await waitForSelector(
+      root,
+      '[data-quick-template="proxy"]',
+    )) as HTMLButtonElement | null;
+    expect(quickPick).not.toBeNull();
+    act(() => quickPick!.click());
     await flushPromises();
 
     const modal = root.querySelector('[role="dialog"]')!;
@@ -817,5 +847,78 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(panel?.textContent).toContain('47 ms');
     expect(panel?.textContent).toContain('de-2');
     expect(panel?.textContent).toContain('63 ms');
+  });
+
+  it('supports OutboundGroups CRUD, data.entries/delay_ms benchmark, pipeline rows, and RuleTracer port validation', async () => {
+    const saveGroupSpy = vi.spyOn(endpoints.groups, 'save').mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.sources, 'benchmark').mockResolvedValue({
+      ok: true,
+      data: {
+        entries: [{ tag: 'fi-fast', delay_ms: 31, ok: true }],
+      },
+    });
+    const root = mount(
+      <>
+        <OutboundsView navKey="section:outbounds" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // Benchmark data.entries + delay_ms parsing
+    const benchBtn = root.querySelector('[data-benchmark-source="src_sub_1"]') as HTMLButtonElement;
+    act(() => benchBtn.click());
+    await flushPromises();
+    expect(root.querySelector('[data-benchmark-results="src_sub_1"]')?.textContent).toContain(
+      '31 ms',
+    );
+
+    // OutboundGroupsPanel create group
+    const addGrpBtn = root.querySelector('[data-add-group]') as HTMLButtonElement;
+    expect(addGrpBtn).not.toBeNull();
+    act(() => addGrpBtn.click());
+    const grpInput = (await waitForSelector(
+      root,
+      '[data-group-name-input]',
+    )) as HTMLInputElement;
+    act(() => {
+      grpInput.value = 'EU Pool';
+      grpInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => (root.querySelector('[data-group-save]') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(saveGroupSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'EU Pool', fail_policy: 'last_alive' }),
+    );
+  });
+
+  it('validates port 1..65535 in RuleTracerCard and renders distinct pipeline rows in SectionsView', async () => {
+    const traceSpy = vi.spyOn(endpoints.conditions, 'trace').mockResolvedValue({ ok: true });
+    const root = mount(
+      <>
+        <RuleTracerCard />
+        <SectionsView navKey="section:sections" />
+      </>,
+    );
+    await flushPromises();
+
+    // Invalid port blocked locally
+    const portInput = root.querySelector('input[placeholder*="443"]') as HTMLInputElement;
+    act(() => {
+      portInput.value = '99999';
+      portInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => (root.querySelector('[data-tracer-submit]') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(traceSpy).not.toHaveBeenCalled();
+    expect(root.textContent).toContain('65535');
+
+    // Switch SectionsView to pipeline mode -> renders distinct pipeline row
+    const pipeBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Конвейер'),
+    ) as HTMLButtonElement;
+    act(() => pipeBtn.click());
+    expect(root.querySelector('[data-pipeline-row]')).not.toBeNull();
   });
 });

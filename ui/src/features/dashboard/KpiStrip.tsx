@@ -7,26 +7,16 @@ export interface KpiStripProps {
   viewMode?: string;
 }
 
-function MiniSparkline({
-  samples,
-  color,
-  id,
-}: {
-  samples: number[];
-  color: string;
-  id: string;
-}) {
+function MiniSparkline({ samples, color, id }: { samples: number[]; color: string; id: string }) {
   const pts = samples.length >= 2 ? samples.slice(-16) : [0, ...samples, 0];
   const max = Math.max(...pts, 1);
   const w = 52;
   const h = 20;
-  const coords = pts.map((v, idx) => {
-    const x = (idx / Math.max(pts.length - 1, 1)) * w;
-    const y = h - 2 - (Math.max(0, v) / max) * (h - 4);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
+  const coords = pts.map(
+    (v, idx) =>
+      `${((idx / Math.max(pts.length - 1, 1)) * w).toFixed(1)},${(h - 2 - (Math.max(0, v) / max) * (h - 4)).toFixed(1)}`,
+  );
   const linePath = `M ${coords.join(' L ')}`;
-  const areaPath = `${linePath} L ${w},${h} L 0,${h} Z`;
   const gradId = `ty-spark-${id}`;
 
   return (
@@ -37,32 +27,21 @@ function MiniSparkline({
           <stop offset="100%" stop-color={color} stop-opacity="0.02" />
         </linearGradient>
       </defs>
-      <path d={areaPath} fill={`url(#${gradId})`} />
-      <path
-        d={linePath}
-        fill="none"
-        stroke={color}
-        stroke-width="1.6"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
+      <path d={`${linePath} L ${w},${h} L 0,${h} Z`} fill={`url(#${gradId})`} />
+      <path d={linePath} fill="none" stroke={color} stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   );
 }
 
-function formatProxyModeShort(mode: string): string {
-  const norm = mode.trim().toLowerCase();
-  if (norm === 'tun') return 'TUN';
-  if (norm === 'socks') return 'SOCKS';
-  if (norm === 'ebpf') return 'eBPF';
-  if (norm === 'redirect') return 'Redirect';
-  return 'TProxy';
-}
+const MODE_LABELS: Record<string, string> = {
+  tun: 'TUN',
+  socks: 'SOCKS',
+  ebpf: 'eBPF',
+  redirect: 'Redirect',
+};
 
 export function KpiStrip({ metrics, viewMode = 'cards' }: KpiStripProps) {
-  const totalTraffic = metrics.downloadTotal + metrics.uploadTotal;
   const totalSpeed = metrics.downSpeed + metrics.upSpeed;
-
   const latencyColor = metrics.avgLatencyMs > 250 ? '#ff9f0a' : '#30d158';
   const latencySub =
     metrics.avgLatencyMs > 0
@@ -72,6 +51,7 @@ export function KpiStrip({ metrics, viewMode = 'cards' }: KpiStripProps) {
           ? tr('● Нормальный отклик', '● Good response')
           : tr('● Высокий пинг', '● High latency')
       : tr('Ожидание замера', 'Awaiting measurement');
+  const modeShort = MODE_LABELS[metrics.proxyMode.trim().toLowerCase()] ?? 'TProxy';
 
   const cards = [
     {
@@ -89,10 +69,7 @@ export function KpiStrip({ metrics, viewMode = 'cards' }: KpiStripProps) {
       value: String(metrics.activeSections),
       sub: metrics.isLiteMode
         ? tr('Эко-режим Lite', 'Lite Eco Mode')
-        : tr(
-            `— стабильно (${formatProxyModeShort(metrics.proxyMode)})`,
-            `— stable (${formatProxyModeShort(metrics.proxyMode)})`,
-          ),
+        : tr(`— стабильно (${modeShort})`, `— stable (${modeShort})`),
       color: '#0a84ff',
       history: metrics.sectionsHistory,
       icon: <IconRoute size={14} />,
@@ -100,7 +77,7 @@ export function KpiStrip({ metrics, viewMode = 'cards' }: KpiStripProps) {
     {
       id: 'traffic',
       title: tr('Трафик сессии', 'Session Traffic'),
-      value: prettyBytes(totalTraffic),
+      value: prettyBytes(metrics.downloadTotal + metrics.uploadTotal),
       sub:
         totalSpeed > 0
           ? `↓ ${prettyBytes(metrics.downSpeed)}/s • ↑ ${prettyBytes(metrics.upSpeed)}/s`
@@ -120,56 +97,106 @@ export function KpiStrip({ metrics, viewMode = 'cards' }: KpiStripProps) {
     },
   ];
 
-  if (viewMode === 'compact_strip') {
-    return (
-      <div class="tachyon-kpi-strip" data-kpi-view="compact_strip">
-        {cards.map((c) => (
-          <div key={c.id} class="tachyon-kpi-strip__item" data-kpi={c.id}>
-            <span class="tachyon-kpi-card__icon-ring" style={{ color: c.color }}>
-              {c.icon}
-            </span>
-            <div class="tachyon-kpi-card__info">
-              <div class="ty-row" style={{ justifyContent: 'space-between' }}>
-                <span class="tachyon-kpi-card__label">{c.title}</span>
-                <strong class="tachyon-kpi-card__value" style={{ fontSize: '15px' }}>
-                  {c.value}
-                </strong>
-              </div>
-              <div class="tachyon-kpi-card__sub" title={c.sub}>
-                {c.sub}
-              </div>
-            </div>
-          </div>
-        ))}
-      </div>
-    );
-  }
+  const clsMap: Record<string, [string, string]> = {
+    compact_strip: ['tachyon-kpi-strip', 'tachyon-kpi-strip__item'],
+    stat_pills: ['tachyon-kpi-pills', 'tachyon-kpi-pill'],
+    glass_telemetry: ['tachyon-kpi-telemetry', 'tachyon-kpi-capsule'],
+    minimal_counters: ['tachyon-kpi-minimal', 'tachyon-kpi-minimal__item'],
+  };
+  const [wrapCls, itemCls] = clsMap[viewMode] ?? ['tachyon-kpi-grid', 'tachyon-kpi-card'];
 
   return (
-    <div class="tachyon-kpi-grid" data-kpi-view={viewMode}>
-      {cards.map((c) => (
-        <div key={c.id} class="tachyon-kpi-card" data-kpi={c.id}>
-          <div class="tachyon-kpi-card__top">
-            <span class="tachyon-kpi-card__icon-ring" style={{ color: c.color }}>
-              {c.icon}
-            </span>
-            <span class="tachyon-kpi-card__label">{c.title}</span>
+    <div class={wrapCls} data-kpi-view={viewMode}>
+      {cards.map((c) => {
+        const val = (
+          <div class="tachyon-kpi-card__value tabnum" data-kpi-val={c.id}>
+            {c.value}
           </div>
-          <div class="tachyon-kpi-card__mid">
-            <div class="tachyon-kpi-card__info">
-              <div class="tachyon-kpi-card__value" data-kpi-val={c.id}>
+        );
+        const sub = (
+          <div class="tachyon-kpi-card__sub" data-kpi-sub={c.id} title={c.sub}>
+            {c.sub}
+          </div>
+        );
+        const iconRing = (
+          <span class="tachyon-kpi-card__icon-ring" style={{ color: c.color }}>
+            {c.icon}
+          </span>
+        );
+        if (viewMode === 'minimal_counters') {
+          return (
+            <div key={c.id} class={itemCls} data-kpi={c.id}>
+              <span class="tachyon-kpi-card__label">{c.title}</span>
+              <strong class="tachyon-kpi-minimal__val tabnum" data-kpi-val={c.id}>
                 {c.value}
-              </div>
-              <div class="tachyon-kpi-card__sub" data-kpi-sub={c.id} title={c.sub}>
-                {c.sub}
+              </strong>
+            </div>
+          );
+        }
+        if (viewMode === 'compact_strip') {
+          return (
+            <div key={c.id} class={itemCls} data-kpi={c.id}>
+              {iconRing}
+              <div class="tachyon-kpi-card__info">
+                <div class="ty-row" style={{ justifyContent: 'space-between' }}>
+                  <span class="tachyon-kpi-card__label">{c.title}</span>
+                  <strong class="tachyon-kpi-card__value" style={{ fontSize: '15px' }}>
+                    {c.value}
+                  </strong>
+                </div>
+                {sub}
               </div>
             </div>
-            <div class="tachyon-kpi-card__spark">
-              <MiniSparkline samples={c.history} color={c.color} id={c.id} />
+          );
+        }
+        if (viewMode === 'stat_pills') {
+          return (
+            <div key={c.id} class={itemCls} data-kpi={c.id}>
+              <div class="tachyon-kpi-pill__head">
+                {iconRing}
+                <span class="tachyon-kpi-card__label">{c.title}</span>
+              </div>
+              {val}
+              {sub}
+            </div>
+          );
+        }
+        if (viewMode === 'glass_telemetry') {
+          return (
+            <div key={c.id} class={itemCls} data-kpi={c.id}>
+              <span class="tachyon-kpi-capsule__bar" style={{ background: c.color }} aria-hidden="true" />
+              <div class="tachyon-kpi-capsule__body">
+                <div class="ty-row" style={{ justifyContent: 'space-between' }}>
+                  <span class="tachyon-kpi-card__label">{c.title}</span>
+                  <span style={{ color: c.color }}>{c.icon}</span>
+                </div>
+                <div class="ty-row" style={{ justifyContent: 'space-between', alignItems: 'flex-end' }}>
+                  {val}
+                  <MiniSparkline samples={c.history} color={c.color} id={`${c.id}-t`} />
+                </div>
+                {sub}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div key={c.id} class={itemCls} data-kpi={c.id}>
+            <div class="tachyon-kpi-card__top">
+              {iconRing}
+              <span class="tachyon-kpi-card__label">{c.title}</span>
+            </div>
+            <div class="tachyon-kpi-card__mid">
+              <div class="tachyon-kpi-card__info">
+                {val}
+                {sub}
+              </div>
+              <div class="tachyon-kpi-card__spark">
+                <MiniSparkline samples={c.history} color={c.color} id={c.id} />
+              </div>
             </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

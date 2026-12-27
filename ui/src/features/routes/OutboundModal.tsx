@@ -73,6 +73,9 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       node_prefix: asString(base.node_prefix, ''),
       proxy_links: parseStringList(base.proxy_links),
       amnezia_conf_text: asString(base.amnezia_conf_text, ''),
+      amnezia_configs: Array.isArray(base.amnezia_configs)
+        ? base.amnezia_configs.map((v) => String(v ?? '').trim()).filter(Boolean)
+        : parseLineList(asString(base.amnezia_configs, '')),
       amnezia_premium_key: asString(base.amnezia_premium_key, ''),
       amnezia_premium_endpoint: asString(base.amnezia_premium_endpoint, ''),
       amnezia_premium_public_key: asString(base.amnezia_premium_public_key, ''),
@@ -103,6 +106,13 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       /* @tachyon-full-only:start */
       warp_auto_protocol: asString(base.warp_auto_protocol, 'auto'),
       warp_auto_count: asNumber(base.warp_auto_count, 3),
+      warp_auto_interval_mins: asNumber(base.warp_auto_interval_mins, 60),
+      warp_auto_services: parseStringList(base.warp_auto_services),
+      warp_auto_match_mode: asString(base.warp_auto_match_mode, 'all'),
+      warp_auto_check_youtube: asBool(base.warp_auto_check_youtube, false),
+      warp_auto_check_discord: asBool(base.warp_auto_check_discord, false),
+      warp_auto_check_telegram: asBool(base.warp_auto_check_telegram, false),
+      warp_auto_replace_degraded: asBool(base.warp_auto_replace_degraded, false),
       warp_auto_check_custom_url: asString(base.warp_auto_check_custom_url, ''),
       /* @tachyon-full-only:end */
       fptn_access_token: asString(base.fptn_access_token, ''),
@@ -131,6 +141,9 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       masque_uri: asString(base.masque_uri, ''),
       masque_sni: asString(base.masque_sni, ''),
       masque_mtu: asNumber(base.masque_mtu, 0),
+      masque_configs: Array.isArray(base.masque_configs)
+        ? base.masque_configs.map((v) => String(v ?? '').trim()).filter(Boolean)
+        : parseLineList(asString(base.masque_configs, '')),
       csqtt_server: asString(base.csqtt_server, ''),
       csqtt_server_port: asNumber(base.csqtt_server_port, 0),
       csqtt_password: asString(base.csqtt_password, ''),
@@ -433,18 +446,30 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       )}
 
       {sourceType === 'amnezia_config' && (
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>
-            {tr('Конфигурация AmneziaWG / WireGuard (.conf или vpn://)', 'AmneziaWG / WireGuard config (.conf or vpn://)')}
-          </span>
-          <textarea
-            class="ty-input"
-            rows={6}
-            style={{ fontFamily: 'var(--mono)' }}
-            value={asString(draft.amnezia_conf_text)}
-            onInput={(e) => patch({ amnezia_conf_text: (e.currentTarget as HTMLTextAreaElement).value })}
-          />
-        </label>
+        <div class="ty-stack">
+          <label class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 500 }}>
+              {tr('Конфигурация AmneziaWG / WireGuard (.conf или vpn://)', 'AmneziaWG / WireGuard config (.conf or vpn://)')}
+            </span>
+            <textarea
+              class="ty-input"
+              rows={6}
+              style={{ fontFamily: 'var(--mono)' }}
+              value={asString(draft.amnezia_conf_text)}
+              onInput={(e) => patch({ amnezia_conf_text: (e.currentTarget as HTMLTextAreaElement).value })}
+            />
+          </label>
+          <div class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 500 }}>
+              {tr('Дополнительные конфиги (amnezia_configs)', 'Additional configs (amnezia_configs)')}
+            </span>
+            <DynamicList
+              values={Array.isArray(draft.amnezia_configs) ? (draft.amnezia_configs as string[]) : []}
+              placeholder="vpn://... или текст .conf"
+              onChange={(items) => patch({ amnezia_configs: items })}
+            />
+          </div>
+        </div>
       )}
 
       {(sourceType === 'awg' || sourceType === 'wireguard') && (
@@ -582,40 +607,102 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
 
       {/* @tachyon-full-only:start */}
       {sourceType === 'warp_auto' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: '8px' }}>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>{tr('Протокол WARP Auto', 'WARP Auto protocol')}</span>
-            <Select
-              value={asString(draft.warp_auto_protocol, 'auto')}
-              onChange={(val) => patch({ warp_auto_protocol: val })}
-              options={[
-                { value: 'auto', label: 'Auto' },
-                { value: 'awg', label: 'AmneziaWG' },
-                { value: 'masque', label: 'MASQUE' },
-              ]}
+        <div class="ty-stack">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Протокол WARP Auto', 'WARP Auto protocol')}</span>
+              <Select
+                value={asString(draft.warp_auto_protocol, 'auto')}
+                onChange={(val) => patch({ warp_auto_protocol: val })}
+                options={[
+                  { value: 'auto', label: 'Auto' },
+                  { value: 'awg', label: 'AmneziaWG' },
+                  { value: 'masque', label: 'MASQUE' },
+                ]}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Количество слотов', 'Slot count')}</span>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                class="ty-input"
+                value={asNumber(draft.warp_auto_count, 3)}
+                onInput={(e) => patch({ warp_auto_count: Number((e.currentTarget as HTMLInputElement).value) || 1 })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Интервал (мин)', 'Interval (min)')}</span>
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                class="ty-input"
+                value={asNumber(draft.warp_auto_interval_mins, 60)}
+                onInput={(e) =>
+                  patch({ warp_auto_interval_mins: Number((e.currentTarget as HTMLInputElement).value) || 60 })
+                }
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Режим совпадения', 'Match mode')}</span>
+              <Select
+                value={asString(draft.warp_auto_match_mode, 'all')}
+                onChange={(val) => patch({ warp_auto_match_mode: val })}
+                options={[
+                  { value: 'all', label: tr('Все сервисы', 'All services') },
+                  { value: 'any', label: tr('Любой сервис', 'Any service') },
+                ]}
+              />
+            </label>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Сервисы (через запятую)', 'Services (comma-separated)')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                placeholder="youtube, discord, telegram"
+                value={Array.isArray(draft.warp_auto_services) ? (draft.warp_auto_services as string[]).join(', ') : ''}
+                onInput={(e) =>
+                  patch({ warp_auto_services: parseStringList((e.currentTarget as HTMLInputElement).value) })
+                }
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('URL проверки', 'Custom probe URL')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.warp_auto_check_custom_url)}
+                placeholder="https://www.gstatic.com/generate_204"
+                onInput={(e) => patch({ warp_auto_check_custom_url: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+          </div>
+          <div class="ty-row" style={{ flexWrap: 'wrap', gap: '12px' }}>
+            <Switch
+              checked={asBool(draft.warp_auto_check_youtube, false)}
+              label="YouTube"
+              onChange={(next) => patch({ warp_auto_check_youtube: next })}
             />
-          </label>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>{tr('Количество слотов', 'Slot count')}</span>
-            <input
-              type="number"
-              min={1}
-              max={10}
-              class="ty-input"
-              value={asNumber(draft.warp_auto_count, 3)}
-              onInput={(e) => patch({ warp_auto_count: Number((e.currentTarget as HTMLInputElement).value) || 1 })}
+            <Switch
+              checked={asBool(draft.warp_auto_check_discord, false)}
+              label="Discord"
+              onChange={(next) => patch({ warp_auto_check_discord: next })}
             />
-          </label>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>{tr('URL проверки', 'Custom probe URL')}</span>
-            <input
-              type="text"
-              class="ty-input"
-              value={asString(draft.warp_auto_check_custom_url)}
-              placeholder="https://www.gstatic.com/generate_204"
-              onInput={(e) => patch({ warp_auto_check_custom_url: (e.currentTarget as HTMLInputElement).value })}
+            <Switch
+              checked={asBool(draft.warp_auto_check_telegram, false)}
+              label="Telegram"
+              onChange={(next) => patch({ warp_auto_check_telegram: next })}
             />
-          </label>
+            <Switch
+              checked={asBool(draft.warp_auto_replace_degraded, false)}
+              label={tr('Заменять деградировавшие слоты', 'Replace degraded slots')}
+              onChange={(next) => patch({ warp_auto_replace_degraded: next })}
+            />
+          </div>
         </div>
       )}
       {/* @tachyon-full-only:end */}
@@ -1077,34 +1164,44 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       )}
 
       {sourceType === 'masque' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>MASQUE URI</span>
-            <input
-              type="text"
-              class="ty-input"
-              value={asString(draft.masque_uri)}
-              onInput={(e) => patch({ masque_uri: (e.currentTarget as HTMLInputElement).value })}
+        <div class="ty-stack">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>MASQUE URI</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.masque_uri)}
+                onInput={(e) => patch({ masque_uri: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>SNI</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.masque_sni)}
+                onInput={(e) => patch({ masque_sni: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>MTU</span>
+              <input
+                type="number"
+                class="ty-input"
+                value={asNumber(draft.masque_mtu, 0) || ''}
+                onInput={(e) => patch({ masque_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+              />
+            </label>
+          </div>
+          <div class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px' }}>{tr('Дополнительные конфиги (masque_configs)', 'Additional configs (masque_configs)')}</span>
+            <DynamicList
+              values={Array.isArray(draft.masque_configs) ? (draft.masque_configs as string[]) : []}
+              placeholder="masque://..."
+              onChange={(items) => patch({ masque_configs: items })}
             />
-          </label>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>SNI</span>
-            <input
-              type="text"
-              class="ty-input"
-              value={asString(draft.masque_sni)}
-              onInput={(e) => patch({ masque_sni: (e.currentTarget as HTMLInputElement).value })}
-            />
-          </label>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>MTU</span>
-            <input
-              type="number"
-              class="ty-input"
-              value={asNumber(draft.masque_mtu, 0) || ''}
-              onInput={(e) => patch({ masque_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
-            />
-          </label>
+          </div>
         </div>
       )}
 

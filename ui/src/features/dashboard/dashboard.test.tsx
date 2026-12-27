@@ -699,7 +699,7 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     const selectBtns = Array.from(
       document.querySelectorAll('[data-modal-id="urltest-details"] tbody button'),
     ) as HTMLButtonElement[];
-    const selectable = selectBtns.find((b) => !b.disabled);
+    const selectable = selectBtns.find((b) => !b.disabled && b.textContent?.includes('Выбрать'));
     expect(selectable).toBeDefined();
     await act(async () => {
       selectable!.click();
@@ -749,5 +749,108 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(text).toContain('Активные клиенты');
     expect(text).toContain('Секции маршрутизации');
     expect(text).toContain('Блокировка рекламы');
+  });
+
+  it('renders beta.8 stopped dashed card and hides live widget grid when service is stopped', async () => {
+    setupRealBackendMocks();
+    vi.spyOn(endpoints.core, 'status').mockResolvedValue({
+      ok: true,
+      running: 0,
+      enabled: 1,
+      status: 'stopped',
+    } as unknown as Record<string, unknown>);
+    setRealStoreState('full');
+
+    const root = mount(
+      <>
+        <DashboardView navKey="dashboard" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    const page = root.querySelector('#dashboard-status');
+    expect(page?.classList.contains('tachyon_dashboard-page--service-stopped')).toBe(true);
+    expect(root.querySelector('.tachyon_dashboard-page__service-stopped')?.textContent).toContain(
+      'остановлена',
+    );
+    expect(root.querySelector('.tachyon-dashboard-layout')).toBeNull();
+  });
+
+  it('supports beta.8 preset aliases, auto-full orphan span, all viewModes, and customize modal', async () => {
+    setupRealBackendMocks();
+    setRealStoreState('full');
+    const prefsSpy = vi.spyOn(endpoints.prefs, 'save').mockResolvedValue({ ok: true });
+    appStore.setState({
+      uiPrefs: {
+        dashboard_layout: {
+          preset: 'ops',
+          widgets: [
+            { id: 'kpi', enabled: true, width: 'full', view: 'glass_telemetry' },
+            { id: 'traffic_chart', enabled: true, width: 'half', view: 'dual_telemetry' },
+            { id: 'system_status', enabled: true, width: 'full', view: 'cockpit_hud' },
+            { id: 'router_services', enabled: true, width: 'full', view: 'resource_bars' },
+            { id: 'inbounds', enabled: true, width: 'full', view: 'port_matrix' },
+            { id: 'adblock', enabled: true, width: 'full', view: 'top_domains' },
+            { id: 'active_clients', enabled: true, width: 'full', view: 'client_cards' },
+            { id: 'routing_sections', enabled: true, width: 'full', view: 'protocol_matrix' },
+          ],
+        },
+      },
+    });
+
+    const root = mount(
+      <>
+        <DashboardView navKey="dashboard" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    expect(root.querySelector('#dashboard-status')?.getAttribute('data-dashboard-preset')).toBe(
+      'noc_analytics',
+    );
+    // traffic_chart is an orphan half widget followed by full -> auto-full span
+    expect(root.querySelector('[data-widget-id="traffic_chart"]')?.getAttribute('data-auto-full')).toBe(
+      '1',
+    );
+    expect(root.querySelector('[data-kpi-view="glass_telemetry"]')).not.toBeNull();
+    expect(root.querySelector('[data-chart-view="dual_telemetry"]')).not.toBeNull();
+    expect(root.querySelector('[data-system-view="cockpit_hud"]')).not.toBeNull();
+    expect(root.querySelector('[data-services-view="resource_bars"]')).not.toBeNull();
+    expect(root.querySelector('.tachyon-port-matrix')).not.toBeNull();
+    expect(root.querySelector('[data-clients-view="client_cards"]')).not.toBeNull();
+    expect(root.querySelector('[data-sections-view="protocol_matrix"]')).not.toBeNull();
+    expect(root.querySelector('[data-adblock-view="top_domains"]')).not.toBeNull();
+
+    // Open lazy DashboardCustomizeModal and save a preset
+    act(() => {
+      (root.querySelector('#dashboard-customize-button') as HTMLButtonElement).click();
+    });
+    for (let i = 0; i < 20; i++) {
+      if (document.querySelector('[data-dashboard-customize-modal]')) break;
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+    }
+    const custModal = document.querySelector('[data-dashboard-customize-modal]');
+    expect(custModal).not.toBeNull();
+    act(() => {
+      (custModal!.querySelector('[data-customize-preset="minimal_zen"]') as HTMLButtonElement).click();
+    });
+    const saveBtn = Array.from(document.querySelectorAll('[data-modal-id="dashboard-customize"] button')).find(
+      (b) => b.textContent?.includes('Сохранить'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      saveBtn.click();
+    });
+    await flushPromises();
+    expect(prefsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dashboard_layout: expect.objectContaining({ preset: 'minimal_zen' }),
+      }),
+    );
   });
 });

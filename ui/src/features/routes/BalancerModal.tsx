@@ -60,6 +60,7 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
   const isNew = !initial || !entityId(initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [countryInputs, setCountryInputs] = useState<Record<number, string>>({});
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
     const base: JsonRecord = initial ? { ...initial } : {};
@@ -423,13 +424,22 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
                     type="text"
                     class="ty-input"
                     style={{ flex: '1 1 120px' }}
-                    value={tier.include_countries.join(', ')}
+                    value={countryInputs[idx] ?? tier.include_countries.join(', ')}
                     placeholder="NL, DE"
-                    onInput={(e) =>
+                    onInput={(e) => {
+                      const rawVal = (e.currentTarget as HTMLInputElement).value;
+                      setCountryInputs((prev) => ({ ...prev, [idx]: rawVal }));
                       updateTier({
-                        include_countries: parseStringList((e.currentTarget as HTMLInputElement).value),
-                      })
-                    }
+                        include_countries: parseStringList(rawVal),
+                      });
+                    }}
+                    onBlur={() => {
+                      setCountryInputs((prev) => {
+                        const next = { ...prev };
+                        delete next[idx];
+                        return next;
+                      });
+                    }}
                   />
                   <Switch
                     checked={tier.direct}

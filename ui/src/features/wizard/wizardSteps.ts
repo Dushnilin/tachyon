@@ -179,6 +179,9 @@ export interface WizardDraft {
   customSni: string;
   customInterfaceName: string;
   customJson: string;
+  customMasqueUri: string;
+  customOpenconnectProtocol: string;
+  customOpenvpnConfig: string;
 
   targetMode: WizardTargetMode;
   targetExistingSection: string;
@@ -833,6 +836,9 @@ export function createInitialWizardDraft(existingSections: WizardSectionRef[]): 
     customSni: '',
     customInterfaceName: '',
     customJson: '',
+    customMasqueUri: '',
+    customOpenconnectProtocol: 'anyconnect',
+    customOpenvpnConfig: '',
 
     targetMode: existingSections.length > 0 ? 'existing' : 'new',
     targetExistingSection: existingSections[0]?.id ?? '',
@@ -1232,11 +1238,19 @@ function parseOptionalU16(raw: string | undefined): number {
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
 }
 
-export function buildWizardSourceId(draft: WizardDraft): string {
-  if (draft.method === 'warp' && draft.warpDeviceId) {
-    return 'warp_cf';
-  }
-  return sanitizeId(resolveWizardSourceName(draft), 'src');
+export function buildWizardSourceId(
+  draft: WizardDraft,
+  existingIds?: Iterable<string>,
+): string {
+  const taken = new Set(existingIds ? Array.from(existingIds, (x) => x.trim()).filter(Boolean) : []);
+  const base =
+    draft.method === 'warp' && draft.warpDeviceId
+      ? 'warp_cf'
+      : sanitizeId(resolveWizardSourceName(draft), 'src');
+  if (!taken.has(base)) return base;
+  let i = 2;
+  while (taken.has(`${base}_${i}`)) i++;
+  return `${base}_${i}`;
 }
 
 export function buildWizardStorePayload(
@@ -1258,7 +1272,8 @@ export function buildWizardStorePayload(
 
   const sourceType = resolveWizardSourceType(draft);
   const sourceName = resolveWizardSourceName(draft);
-  const sourceId = buildWizardSourceId(draft);
+  const existingSourceIds = sources.map((s) => String(s.id ?? ''));
+  const sourceId = buildWizardSourceId(draft, existingSourceIds);
 
   const source: JsonRecord = {
     id: sourceId,
@@ -1360,6 +1375,12 @@ export function buildWizardStorePayload(
       source.interface_name = draft.customInterfaceName.trim();
     } else if (draft.customProto === 'outbound_json') {
       source.custom_json = draft.customJson.trim();
+    } else if (draft.customProto === 'masque') {
+      source.masque_uri = draft.customMasqueUri.trim();
+    } else if (draft.customProto === 'openconnect') {
+      source.openconnect_protocol = draft.customOpenconnectProtocol || 'anyconnect';
+    } else if (draft.customProto === 'openvpn') {
+      source.openvpn_config = draft.customOpenvpnConfig.trim();
     }
   }
 

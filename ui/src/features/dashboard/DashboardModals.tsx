@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
+import type { JsonRecord } from '../../api/types';
 import {
   IconCopy,
   IconGlobe,
@@ -11,6 +12,7 @@ import {
 import { ModalActions } from '../../components/Modal';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
+import { appStore } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import {
@@ -176,6 +178,83 @@ function NodeDetailsModal({
   const [selectedTag, setSelectedTag] = useState(section.activeTag);
   const [busyTag, setBusyTag] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
+  const [refreshingSubs, setRefreshingSubs] = useState(false);
+  const [pinDomain, setPinDomain] = useState('');
+  const [pinTag, setPinTag] = useState(section.activeTag || section.members[0]?.tag || '');
+  const [tempTtlMins, setTempTtlMins] = useState('30');
+  const [prefixBg, setPrefixBg] = useState(() => {
+    const rawList = Array.isArray(appStore.getState().store?.sections)
+      ? (appStore.getState().store?.sections as JsonRecord[])
+      : [];
+    const found = rawList.find((s) => asString(s.id) === section.id);
+    return asString(found?.prefix_bg, '#2563eb');
+  });
+  const [prefixColor, setPrefixColor] = useState(() => {
+    const rawList = Array.isArray(appStore.getState().store?.sections)
+      ? (appStore.getState().store?.sections as JsonRecord[])
+      : [];
+    const found = rawList.find((s) => asString(s.id) === section.id);
+    return asString(found?.prefix_color, '#ffffff');
+  });
+
+  const getRawSection = (): JsonRecord | null => {
+    const rawList = appStore.getState().store?.sections;
+    return (Array.isArray(rawList) ? (rawList as JsonRecord[]) : []).find((s) => asString(s.id) === section.id) ?? null;
+  };
+
+  const runAction = async (fn: () => Promise<void>, okMsg: string) => {
+    try {
+      await fn();
+      showToast(okMsg, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка', 'Error'), 'error');
+    }
+  };
+
+  const handleRefreshSubs = async () => {
+    setRefreshingSubs(true);
+    await runAction(async () => {
+      await endpoints.sources.refresh({});
+      appStore.setState({ store: await endpoints.store.get() });
+    }, tr('Подписки обновлены', 'Subscriptions refreshed'));
+    setRefreshingSubs(false);
+  };
+
+  const handlePinDomain = () => {
+    const dom = pinDomain.trim();
+    const target = pinTag || selectedTag || members[0]?.tag || '';
+    const raw = getRawSection();
+    if (!dom || !target || !raw) return;
+    const prev = Array.isArray(raw.server_domain_rules) ? raw.server_domain_rules.map((x) => asString(x)).filter(Boolean) : [];
+    void runAction(async () => {
+      await endpoints.sections.save({ ...raw, server_domain_rules: [...prev.filter((r) => !r.startsWith(`${dom}=`)), `${dom}=${target}`] });
+      appStore.setState({ store: await endpoints.store.get() });
+      setPinDomain('');
+    }, `${dom} → ${target}`);
+  };
+
+  const handleTempOverride = (tag: string) => {
+    const mins = Math.max(1, Math.min(1440, Number(tempTtlMins) || 30));
+    void runAction(
+      () =>
+        endpoints.sections.setTempOverride({
+          section_id: section.id,
+          target_tag: tag,
+          ttl_secs: mins * 60,
+          reason: 'dashboard_inspector',
+        }).then(() => undefined),
+      `Override: ${mins}m`,
+    );
+  };
+
+  const handleSaveBadgeColors = () => {
+    const raw = getRawSection();
+    if (!raw) return;
+    void runAction(async () => {
+      await endpoints.sections.save({ ...raw, prefix_bg: prefixBg, prefix_color: prefixColor });
+      appStore.setState({ store: await endpoints.store.get() });
+    }, tr('Цвет обновлён', 'Color updated'));
+  };
 
   const sorted = isPriority
     ? [...members].sort((a, b) => (a.level ?? 0) - (b.level ?? 0))
@@ -226,10 +305,16 @@ function NodeDetailsModal({
                 'Automatic node selection by lowest latency.',
               )}
         </span>
-        <button type="button" class="btn btn-sm" disabled={probing} onClick={handleProbeAll}>
-          <IconRefresh size={13} className={probing ? 'ty-spin' : undefined} />
-          <span>{probing ? tr('Проверка...', 'Testing...') : tr('Проверить задержку', 'Test latency')}</span>
-        </button>
+        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+          <button type="button" class="btn btn-sm" disabled={refreshingSubs} onClick={() => void handleRefreshSubs()}>
+            <IconRefresh size={13} className={refreshingSubs ? 'ty-spin' : undefined} />
+            <span>{tr('Обновить подписки', 'Refresh subs')}</span>
+          </button>
+          <button type="button" class="btn btn-sm" disabled={probing} onClick={handleProbeAll}>
+            <IconRefresh size={13} className={probing ? 'ty-spin' : undefined} />
+            <span>{probing ? tr('Проверка...', 'Testing...') : tr('Проверить задержку', 'Test latency')}</span>
+          </button>
+        </div>
       </div>
 
       {sorted.length === 0 ? (
@@ -286,18 +371,28 @@ function NodeDetailsModal({
                       </span>
                     </td>
                     <td style={{ textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        class={`btn btn-sm${isActive ? ' btn-primary' : ''}`}
-                        disabled={isActive || busyTag === member.tag}
-                        onClick={() => void handleSelect(member.tag)}
-                      >
-                        {isActive
-                          ? tr('Активен', 'Active')
-                          : busyTag === member.tag
-                            ? '...'
-                            : tr('Выбрать', 'Select')}
-                      </button>
+                      <div class="ty-row" style={{ justifyContent: 'flex-end', gap: '4px' }}>
+                        <button
+                          type="button"
+                          class={`btn btn-sm${isActive ? ' btn-primary' : ''}`}
+                          disabled={isActive || busyTag === member.tag}
+                          onClick={() => void handleSelect(member.tag)}
+                        >
+                          {isActive
+                            ? tr('Активен', 'Active')
+                            : busyTag === member.tag
+                              ? '...'
+                              : tr('Выбрать', 'Select')}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          title={tr('Временное переопределение', 'Temporary override')}
+                          onClick={() => void handleTempOverride(member.tag)}
+                        >
+                          {tempTtlMins}m
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -306,6 +401,35 @@ function NodeDetailsModal({
           </table>
         </div>
       )}
+
+      <div class="tachyon-inspector-tools">
+        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+          <input
+            class="ty-input mono"
+            style={{ flex: '1 1 160px', minHeight: '30px' }}
+            placeholder="example.com"
+            value={pinDomain}
+            onInput={(ev) => setPinDomain((ev.currentTarget as HTMLInputElement).value)}
+          />
+          <select class="ty-select" style={{ width: 'auto', minHeight: '30px' }} value={pinTag} onChange={(ev) => setPinTag((ev.currentTarget as HTMLSelectElement).value)}>
+            {sorted.map((m) => <option key={m.tag} value={m.tag}>{m.label}</option>)}
+          </select>
+          <button type="button" class="btn btn-sm" disabled={!pinDomain.trim() || !pinTag} onClick={() => void handlePinDomain()}>
+            {tr('Закрепить', 'Pin')}
+          </button>
+        </div>
+        <div class="ty-row" style={{ justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+          <label class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
+            <span class="ty-muted">TTL (m):</span>
+            <input type="number" class="ty-input tabnum" style={{ width: '64px', minHeight: '28px' }} min={1} max={1440} value={tempTtlMins} onInput={(ev) => setTempTtlMins((ev.currentTarget as HTMLInputElement).value)} />
+          </label>
+          <div class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
+            <input type="color" value={prefixBg} onInput={(ev) => setPrefixBg((ev.currentTarget as HTMLInputElement).value)} />
+            <input type="color" value={prefixColor} onInput={(ev) => setPrefixColor((ev.currentTarget as HTMLInputElement).value)} />
+            <button type="button" class="btn btn-sm" onClick={() => void handleSaveBadgeColors()}>{tr('Цвет', 'Color')}</button>
+          </div>
+        </div>
+      </div>
 
       <ModalActions>
         <button type="button" class="btn" onClick={() => closeModal(modalId)}>

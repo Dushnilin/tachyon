@@ -503,187 +503,12 @@ export function PanelAuthWidget() {
   );
 }
 
-interface WidgetCatalogMeta {
-  id: DashboardWidgetId;
-  ru: string;
-  en: string;
-  views: ReadonlyArray<{ id: string; ru: string; en: string }>;
-}
-
-const DASHBOARD_WIDGET_META: readonly WidgetCatalogMeta[] = [
-  {
-    id: 'kpi',
-    ru: 'Сводные метрики (KPI)',
-    en: 'Summary Metrics (KPI)',
-    views: [
-      { id: 'cards', ru: 'Карточки со спарклайнами', en: 'Sparkline Cards' },
-      { id: 'compact_strip', ru: 'Компактная лента', en: 'Compact Strip' },
-      { id: 'stat_pills', ru: 'Крупные плитки', en: 'Stat Tiles' },
-      { id: 'glass_telemetry', ru: 'Телеметрические капсулы', en: 'Telemetry Capsules' },
-      { id: 'minimal_counters', ru: 'Строгие счётчики', en: 'Minimal Counters' },
-    ],
-  },
-  {
-    id: 'routing_sections',
-    ru: 'Секции маршрутизации',
-    en: 'Routing Sections',
-    views: [
-      { id: 'rows', ru: 'Строки (Таблица)', en: 'Rows (Table)' },
-      { id: 'cards_grid', ru: 'Сетка карточек (Bento)', en: 'Bento Cards Grid' },
-      { id: 'compact_tiles', ru: 'Мини-плитки', en: 'Compact Tiles' },
-      { id: 'protocol_matrix', ru: 'Матрица протоколов', en: 'Protocol Matrix' },
-    ],
-  },
-  {
-    id: 'traffic_chart',
-    ru: 'Монитор трафика',
-    en: 'Traffic Monitor',
-    views: [
-      { id: 'area', ru: 'Волновой график (Area)', en: 'Wave Chart (Area)' },
-      { id: 'bars', ru: 'Гистограмма', en: 'Histogram Bars' },
-      { id: 'gauges', ru: 'Спидометры', en: 'Speed Gauges' },
-      { id: 'dual_telemetry', ru: 'Цифровое табло', en: 'Dual Telemetry' },
-    ],
-  },
-  {
-    id: 'system_status',
-    ru: 'Сводка и статус системы',
-    en: 'System Status & Summary',
-    views: [
-      { id: 'card', ru: 'Карточка', en: 'Card' },
-      { id: 'tiles', ru: 'Плитки 2×2', en: '2×2 Tiles' },
-      { id: 'banner', ru: 'Горизонтальный баннер', en: 'Horizontal Banner' },
-      { id: 'cockpit_hud', ru: 'Панель (HUD)', en: 'Cockpit HUD' },
-    ],
-  },
-  {
-    id: 'router_services',
-    ru: 'Службы роутера',
-    en: 'Router Services',
-    views: [
-      { id: 'strip', ru: 'Горизонтальная лента', en: 'Horizontal Strip' },
-      { id: 'cards', ru: 'Карточки служб', en: 'Service Cards' },
-      { id: 'minimal', ru: 'Мини-пилюли', en: 'Minimal Pills' },
-      { id: 'resource_bars', ru: 'Шкалы памяти (RAM)', en: 'RAM Resource Bars' },
-    ],
-  },
-  {
-    id: 'active_clients',
-    ru: 'Активные клиенты и домены',
-    en: 'Active Clients & Domains',
-    views: [
-      { id: 'collapsible', ru: 'Сворачиваемый список', en: 'Collapsible List' },
-      { id: 'expanded', ru: 'Развёрнутая таблица', en: 'Expanded Table' },
-      { id: 'domains_focus', ru: 'Топ доменов + чипы', en: 'Top Domains + Chips' },
-      { id: 'client_cards', ru: 'Карточки устройств', en: 'Device Cards' },
-    ],
-  },
-  {
-    id: 'inbounds',
-    ru: 'Входящие серверы (Inbounds)',
-    en: 'Inbound Servers',
-    views: [
-      { id: 'collapsible', ru: 'Сворачиваемая панель', en: 'Collapsible Panel' },
-      { id: 'expanded_cards', ru: 'Карточки серверов', en: 'Expanded Cards' },
-      { id: 'compact_chips', ru: 'Чипы портов', en: 'Port Chips' },
-      { id: 'port_matrix', ru: 'Матрица портов', en: 'Port Matrix' },
-    ],
-  },
-  {
-    id: 'adblock',
-    ru: 'Блокировка рекламы (Adblock)',
-    en: 'Adblock & DNS Filter',
-    views: [
-      { id: 'compact_bar', ru: 'Лаконичная сводка', en: 'Compact Summary' },
-      { id: 'top_domains', ru: 'Топ доменов', en: 'Top Domains' },
-      { id: 'clients_focus', ru: 'По устройствам', en: 'By Devices' },
-      { id: 'minimal_pill', ru: 'Минимальная плашка', en: 'Minimal Strip' },
-    ],
-  },
-];
-
-export const DASHBOARD_PRESETS: ReadonlyArray<{
-  id: 'standard' | 'command_center' | 'noc_analytics' | 'bento_cards' | 'minimal_zen';
-  ru: string;
-  en: string;
-  widgets: DashboardWidgetPlacement[];
-}> = [
-  {
-    id: 'standard',
-    ru: 'Классический',
-    en: 'Standard',
-    widgets: [
-      { id: 'kpi', enabled: true, view: 'cards', width: 'full' },
-      { id: 'traffic_chart', enabled: true, view: 'area', width: 'half' },
-      { id: 'system_status', enabled: true, view: 'card', width: 'half' },
-      { id: 'router_services', enabled: true, view: 'strip', width: 'full' },
-      { id: 'inbounds', enabled: true, view: 'collapsible', width: 'full' },
-      { id: 'adblock', enabled: true, view: 'compact_bar', width: 'full' },
-      { id: 'active_clients', enabled: true, view: 'collapsible', width: 'full' },
-      { id: 'routing_sections', enabled: true, view: 'rows', width: 'full' },
-    ],
-  },
-  {
-    id: 'command_center',
-    ru: 'Центр управления',
-    en: 'Command Center',
-    widgets: [
-      { id: 'routing_sections', enabled: true, view: 'rows', width: 'full' },
-      { id: 'kpi', enabled: true, view: 'compact_strip', width: 'full' },
-      { id: 'traffic_chart', enabled: true, view: 'gauges', width: 'half' },
-      { id: 'system_status', enabled: true, view: 'tiles', width: 'half' },
-      { id: 'router_services', enabled: true, view: 'minimal', width: 'full' },
-      { id: 'adblock', enabled: true, view: 'compact_bar', width: 'half' },
-      { id: 'inbounds', enabled: true, view: 'compact_chips', width: 'half' },
-      { id: 'active_clients', enabled: true, view: 'collapsible', width: 'full' },
-    ],
-  },
-  {
-    id: 'noc_analytics',
-    ru: 'Аналитика и Трафик',
-    en: 'NOC Analytics',
-    widgets: [
-      { id: 'kpi', enabled: true, view: 'glass_telemetry', width: 'full' },
-      { id: 'traffic_chart', enabled: true, view: 'bars', width: 'full' },
-      { id: 'active_clients', enabled: true, view: 'client_cards', width: 'half' },
-      { id: 'router_services', enabled: true, view: 'resource_bars', width: 'half' },
-      { id: 'routing_sections', enabled: true, view: 'protocol_matrix', width: 'full' },
-      { id: 'system_status', enabled: true, view: 'cockpit_hud', width: 'half' },
-      { id: 'adblock', enabled: true, view: 'top_domains', width: 'half' },
-      { id: 'inbounds', enabled: true, view: 'port_matrix', width: 'full' },
-    ],
-  },
-  {
-    id: 'bento_cards',
-    ru: 'Плиточный Bento',
-    en: 'Bento Cards',
-    widgets: [
-      { id: 'routing_sections', enabled: true, view: 'cards_grid', width: 'full' },
-      { id: 'kpi', enabled: true, view: 'stat_pills', width: 'full' },
-      { id: 'traffic_chart', enabled: true, view: 'dual_telemetry', width: 'half' },
-      { id: 'system_status', enabled: true, view: 'tiles', width: 'half' },
-      { id: 'router_services', enabled: true, view: 'cards', width: 'half' },
-      { id: 'adblock', enabled: true, view: 'top_domains', width: 'half' },
-      { id: 'active_clients', enabled: true, view: 'domains_focus', width: 'half' },
-      { id: 'inbounds', enabled: true, view: 'expanded_cards', width: 'half' },
-    ],
-  },
-  {
-    id: 'minimal_zen',
-    ru: 'Минимализм',
-    en: 'Minimal Zen',
-    widgets: [
-      { id: 'kpi', enabled: true, view: 'minimal_counters', width: 'full' },
-      { id: 'routing_sections', enabled: true, view: 'compact_tiles', width: 'full' },
-      { id: 'system_status', enabled: true, view: 'banner', width: 'half' },
-      { id: 'router_services', enabled: true, view: 'minimal', width: 'half' },
-      { id: 'adblock', enabled: true, view: 'minimal_pill', width: 'full' },
-      { id: 'traffic_chart', enabled: false, view: 'gauges', width: 'half' },
-      { id: 'active_clients', enabled: false, view: 'collapsible', width: 'full' },
-      { id: 'inbounds', enabled: false, view: 'compact_chips', width: 'full' },
-    ],
-  },
-];
+import { DashboardLayoutEditor } from '../../../components/DashboardLayoutEditor';
+import {
+  DASHBOARD_PRESETS,
+  DASHBOARD_WIDGET_META,
+} from '../../../helpers/dashboardCatalog';
+export { DASHBOARD_PRESETS };
 
 function resolveCurrentLayout(
   uiPrefsLayout: Record<string, unknown> | null | undefined,
@@ -714,7 +539,18 @@ function resolveCurrentLayout(
     for (const def of basePreset.widgets) {
       if (!parsed.some((x) => x.id === def.id)) parsed.push({ ...def });
     }
-    return { preset: presetId, widgets: parsed };
+    return {
+      preset:
+        presetId === 'standard' ||
+        presetId === 'command_center' ||
+        presetId === 'noc_analytics' ||
+        presetId === 'bento_cards' ||
+        presetId === 'minimal_zen' ||
+        presetId === 'custom'
+          ? presetId
+          : 'custom',
+      widgets: parsed,
+    };
   }
   return {
     preset: basePreset.id,
@@ -778,94 +614,14 @@ export function DashboardLayoutWidget() {
 
   return (
     <div class="tachyon-settings-list-card" data-dashboard-layout-widget>
-      <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-        {DASHBOARD_PRESETS.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            data-dashboard-preset-btn={p.id}
-            class={`btn btn-sm ${selectedPreset === p.id ? 'btn-primary' : ''}`}
-            onClick={() => pickPreset(p.id)}
-          >
-            {tr(p.ru, p.en)}
-          </button>
-        ))}
-      </div>
-
-      <div class="ty-stack" style={{ gap: '6px' }} data-dashboard-widget-editor>
-        {layout.widgets.map((w, idx) => {
-          const meta = DASHBOARD_WIDGET_META.find((m) => m.id === w.id);
-          return (
-            <div key={w.id} class="tachyon-layout-widget-row" data-layout-widget-row={w.id}>
-              <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px', minWidth: '170px', flex: '1 1 180px' }}>
-                <input
-                  type="checkbox"
-                  checked={w.enabled}
-                  onChange={(ev) =>
-                    updateWidget(idx, {
-                      enabled: (ev.currentTarget as HTMLInputElement).checked,
-                    })
-                  }
-                />
-                <span>{meta ? tr(meta.ru, meta.en) : w.id}</span>
-              </label>
-
-              <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                {meta && (
-                  <select
-                    class="ty-select"
-                    style={{ width: 'auto', minHeight: '28px', fontSize: '11.5px', padding: '2px 24px 2px 8px' }}
-                    aria-label={tr('Вид виджета', 'Widget view')}
-                    value={w.view ?? meta.views[0].id}
-                    onChange={(ev) =>
-                      updateWidget(idx, {
-                        view: (ev.currentTarget as HTMLSelectElement).value,
-                      })
-                    }
-                  >
-                    {meta.views.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {tr(v.ru, v.en)}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  aria-label={tr('Переключить ширину', 'Toggle width')}
-                  onClick={() =>
-                    updateWidget(idx, {
-                      width: w.width === 'half' ? 'full' : 'half',
-                    })
-                  }
-                >
-                  {w.width === 'half' ? '50%' : '100%'}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  disabled={idx === 0}
-                  aria-label={tr('Выше', 'Move up')}
-                  onClick={() => moveWidget(idx, -1)}
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  disabled={idx === layout.widgets.length - 1}
-                  aria-label={tr('Ниже', 'Move down')}
-                  onClick={() => moveWidget(idx, 1)}
-                >
-                  ↓
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      <DashboardLayoutEditor
+        preset={selectedPreset}
+        widgets={layout.widgets}
+        presetAttr="settings"
+        onPickPreset={pickPreset}
+        onUpdateWidget={updateWidget}
+        onMoveWidget={moveWidget}
+      />
     </div>
   );
 }

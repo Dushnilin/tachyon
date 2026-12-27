@@ -125,8 +125,8 @@ export default function GuestModeView(_props: ScreenProps) {
         dynlistChoices: deviceChoicesRecord,
         depends: (v) => String(v.mode || 'selected') === 'selected',
         validate: (val) => {
-          if (!Array.isArray(val)) return true;
-          const bad = val.find((x) => String(x).trim() && !isValidIpOrMac(String(x)));
+          const list = Array.isArray(val) ? val : typeof val === 'string' && val.trim() ? [val] : [];
+          const bad = list.find((x) => String(x).trim() && !isValidIpOrMac(String(x)));
           return bad
             ? tr(`Некорректный IP или MAC: ${String(bad)}`, `Invalid IP or MAC: ${String(bad)}`)
             : true;
@@ -140,8 +140,8 @@ export default function GuestModeView(_props: ScreenProps) {
         dynlistChoices: deviceChoicesRecord,
         depends: (v) => String(v.mode) === 'inverted',
         validate: (val) => {
-          if (!Array.isArray(val)) return true;
-          const bad = val.find((x) => String(x).trim() && !isValidIpOrMac(String(x)));
+          const list = Array.isArray(val) ? val : typeof val === 'string' && val.trim() ? [val] : [];
+          const bad = list.find((x) => String(x).trim() && !isValidIpOrMac(String(x)));
           return bad
             ? tr(`Некорректный IP или MAC: ${String(bad)}`, `Invalid IP or MAC: ${String(bad)}`)
             : true;

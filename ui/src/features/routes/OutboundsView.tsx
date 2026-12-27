@@ -9,8 +9,9 @@ import type { ScreenProps } from '../../shell/screenRegistry';
 import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
-import { asBool, asNumber, asString } from '../dashboard/helpers';
+import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
+import { OutboundGroupsPanel } from './OutboundGroupsPanel';
 import { OutboundModal } from './OutboundModal';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import {
@@ -82,6 +83,45 @@ export default function OutboundsView(_props: ScreenProps) {
     });
   };
 
+  const openQuickCreate = () => {
+    void import('./QuickCreateModal').then((mod) => {
+      mod.openQuickCreateOutboundModal((sourceType) => {
+        openEditor({ source_type: sourceType });
+      });
+    });
+  };
+
+  const handleAmneziaQuickSync = async (src: JsonRecord) => {
+    const sid = entityId(src);
+    const key = asString(src.amnezia_premium_key).trim();
+    const countries = Array.isArray(src.amnezia_premium_countries)
+      ? src.amnezia_premium_countries.map((c) => asString(c).trim()).filter(Boolean).slice(0, 3)
+      : [];
+    if (!key || countries.length === 0) {
+      openEditor(src);
+      return;
+    }
+    setBusyId(sid);
+    try {
+      const resp = await endpoints.sources.amneziaSync({
+        id: sid,
+        key,
+        protocol: asString(src.amnezia_premium_protocol, 'auto'),
+        countries,
+      });
+      if (resp.ok === false) {
+        showToast(asString(resp.error, tr('Ошибка синхронизации Amnezia', 'Amnezia sync failed')), 'error');
+        return;
+      }
+      showToast(tr('Конфиги Amnezia Premium обновлены', 'Amnezia Premium synced'), 'success');
+      await refreshStoreSnapshot();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleToggle = async (src: JsonRecord, next: boolean) => {
     try {
       const resp = await endpoints.sources.save({ ...src, enabled: next });
@@ -120,22 +160,20 @@ export default function OutboundsView(_props: ScreenProps) {
         showToast(asString(resp.error, tr('Ошибка бенчмарка', 'Benchmark failed')), 'error');
         return;
       }
-      const rawItems = Array.isArray(resp.results)
-        ? resp.results
-        : Array.isArray(resp.nodes)
-          ? resp.nodes
-          : Array.isArray(resp.top)
-            ? resp.top
-            : [];
+      const dataRec = asRecord(resp.data);
+      const rawItems = [dataRec.entries, resp.entries, resp.results, resp.nodes, resp.top].find(Array.isArray) ?? [];
       const rows: Array<{ label: string; latencyMs: number; ok: boolean; error?: string }> = rawItems
         .filter((item): item is JsonRecord => Boolean(item) && typeof item === 'object')
         .slice(0, 5)
-        .map((item, idx) => ({
-          label: asString(item.tag || item.name || item.server, `#${idx + 1}`),
-          latencyMs: asNumber(item.latency_ms ?? item.avg_ms ?? item.delay ?? item.rtt_ms, 0),
-          ok: asBool(item.ok ?? item.success, asNumber(item.latency_ms ?? item.avg_ms ?? item.delay ?? item.rtt_ms, 0) > 0),
-          error: asString(item.error) || undefined,
-        }));
+        .map((item, idx) => {
+          const ms = asNumber(item.delay_ms ?? item.latency_ms ?? item.avg_ms ?? item.delay ?? item.rtt_ms, 0);
+          return {
+            label: asString(item.tag || item.name || item.server, `#${idx + 1}`),
+            latencyMs: ms,
+            ok: asBool(item.ok ?? item.success, ms > 0),
+            error: asString(item.error) || undefined,
+          };
+        });
       if (rows.length === 0) {
         const bestMs = asNumber(resp.best_latency_ms ?? resp.latency_ms, 0);
         if (bestMs > 0) {
@@ -234,7 +272,7 @@ export default function OutboundsView(_props: ScreenProps) {
           { value: 'vless', label: 'VLESS' },
         ]}
         addLabel={tr('Добавить источник', 'Add source')}
-        onAdd={() => openEditor(null)}
+        onAdd={openQuickCreate}
       />
 
       <div class="tachyon-studio-panel" style={{ gap: '8px' }}>
@@ -339,6 +377,18 @@ export default function OutboundsView(_props: ScreenProps) {
                         <span>{tr('Обновить', 'Refresh')}</span>
                       </button>
                     )}
+                    {st === 'amnezia_premium' && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        data-amnezia-sync={sid}
+                        disabled={busyId === sid}
+                        onClick={() => void handleAmneziaQuickSync(src)}
+                      >
+                        <IconRefresh size={13} />
+                        <span>{tr('Синк', 'Sync')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       class="btn btn-sm"
@@ -435,6 +485,12 @@ export default function OutboundsView(_props: ScreenProps) {
           })}
         </div>
       )}
+
+      <OutboundGroupsPanel
+        groups={entities.groups}
+        sources={entities.sources}
+        onChanged={() => void refreshStoreSnapshot()}
+      />
     </section>
   );
 }

@@ -456,7 +456,14 @@ export function ServerModal({
             id="ty-srv-proto"
             value={proto}
             options={[...SERVER_PROTOCOL_OPTIONS]}
-            onChange={(next) => patch({ protocol: next })}
+            onChange={(next) => {
+              const norm = next.toLowerCase();
+              if (!initial && (norm === 'http' || norm === 'mixed' || norm === 'socks')) {
+                patch({ protocol: next, security: 'none' });
+              } else {
+                patch({ protocol: next });
+              }
+            }}
           />
         </div>
         <div class="ty-form-row" style={{ flex: 1, minWidth: '100px' }}>

@@ -1,6 +1,7 @@
 import { IconRefresh } from '../../components/Icons';
 import { tr } from '../../i18n';
 import {
+  asString,
   countryCodeToFlag,
   formatIpv6Badge,
   formatTrafficModeLabel,
@@ -114,39 +115,227 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
     !cpuHot &&
     ((cpuTempC !== null && cpuTempC >= 70) || (cpuLoadPercent !== null && cpuLoadPercent >= 75));
 
+  const modeSelect = (
+    <select
+      class="ty-select tachyon-clash-mode-select"
+      aria-label={tr('Режим ядра', 'Core Mode')}
+      disabled={!isRunning || modeSwitching}
+      value={currentSelectValue}
+      onChange={(ev) => {
+        const next = (ev.currentTarget as HTMLSelectElement).value.trim();
+        if (!next) return;
+        if (next === 'auto' || customProfileIds.has(next)) {
+          onActivateProfile(next);
+        } else {
+          onChangeMode(next);
+        }
+      }}
+    >
+      {hasProfiles && <option value="auto">{autoOptionLabel}</option>}
+      {knownModes.map((m) => (
+        <option key={m} value={m}>
+          {m}
+        </option>
+      ))}
+      {hasProfiles &&
+        customProfiles.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+    </select>
+  );
+
+  const exitPill = (
+    <button
+      type="button"
+      class={`tachyon-stat-pill tachyon-exit-country-pill${exitCountryLoading ? ' is-loading' : ''}`}
+      data-exit-country-indicator="1"
+      data-country-code={code}
+      data-privacy-masked={privacyMode ? 'true' : 'false'}
+      title={exitTooltipParts.join('\n')}
+      aria-label={tr('Обновить страну выхода', 'Refresh exit country')}
+      onClick={onRefreshExitCountry}
+    >
+      <span>
+        {exitCountryLoading && !code
+          ? tr('Проверка...', 'Checking...')
+          : code
+            ? `${flag ? `${flag} ` : ''}${code}`
+            : '—'}
+      </span>
+      <IconRefresh size={12} className={exitCountryLoading ? 'ty-spin' : undefined} />
+    </button>
+  );
+
+  const litePill = (
+    <button
+      type="button"
+      class={`tachyon-stat-pill tachyon-lite-pill${isLiteMode ? ' is-active' : ''}`}
+      disabled={liteBusy}
+      onClick={onToggleLiteMode}
+    >
+      {liteBusy
+        ? tr('Применение...', 'Applying...')
+        : isLiteMode
+          ? tr('Включён (MIPS Eco)', 'Enabled (MIPS Eco)')
+          : tr('Выключен', 'Off')}
+    </button>
+  );
+
+  const platformBadge = asString(system?.platform || system?.arch || system?.board).trim();
+  const cpuText = [
+    cpuLoadPercent !== null ? `${cpuLoadPercent}%` : '',
+    cpuTempC !== null ? `${cpuTempC} °C` : '',
+  ]
+    .filter(Boolean)
+    .join(' • ');
+  const statusBadge = (
+    <span class={`badge ${isRunning ? 'badge-ok' : 'badge-off'}`}>
+      {isRunning ? tr('Активна', 'Active') : tr('Остановлена', 'Stopped')}
+    </span>
+  );
+  const ipv6Badge = (
+    <span
+      class={`badge tabnum ${
+        ipv6.tone === 'ok' ? 'badge-ok' : ipv6.tone === 'warn' ? 'badge-warn' : 'badge-off'
+      }`}
+      title={ipv6.tooltip}
+      data-ipv6-telemetry="1"
+    >
+      IPv6 {ipv6.label}
+    </span>
+  );
+
+  if (viewMode === 'tiles') {
+    return (
+      <div class="tachyon-traffic-chart-card tachyon-dual-card" data-system-view="tiles">
+        <div class="tachyon-dual-card__header">
+          <span class="tachyon-dual-card__title-text">
+            {tr('Маршрутизация и правила', 'Routing & Rules')}
+          </span>
+          {statusBadge}
+        </div>
+        <div class="tachyon-summary-tiles">
+          <div class="tachyon-summary-tile">
+            <span class="tachyon-summary-row__key">{tr('Страна выхода', 'Exit Country')}</span>
+            {exitPill}
+          </div>
+          <div class="tachyon-summary-tile">
+            <span class="tachyon-summary-row__key">{tr('Режим работы', 'Mode')}</span>
+            <span class="badge badge-on tabnum">{trafficMode}</span>
+          </div>
+          <div class="tachyon-summary-tile">
+            <span class="tachyon-summary-row__key">{tr('Режим ядра', 'Core Mode')}</span>
+            {modeSelect}
+          </div>
+          <div class="tachyon-summary-tile">
+            <span class="tachyon-summary-row__key">{tr('Эко-режим (Lite)', 'Lite Mode')}</span>
+            {litePill}
+          </div>
+        </div>
+        <div class="ty-row" style={{ flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
+          <span class="tachyon-stat-pill tabnum">
+            {isRunning ? connectionsCount : 0} {tr('соед.', 'conns')}
+          </span>
+          <span class="tachyon-stat-pill tabnum">
+            {isRunning ? activeSectionsCount : 0} {tr('секций', 'sections')}
+          </span>
+          {ipv6Badge}
+          {platformBadge && <span class="badge badge-proto">{platformBadge}</span>}
+        </div>
+      </div>
+    );
+  }
+
+  if (viewMode === 'banner') {
+    return (
+      <div class="tachyon-traffic-chart-card tachyon-summary-banner" data-system-view="banner">
+        <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+          {statusBadge}
+          <span class="badge badge-on tabnum">{trafficMode}</span>
+          {exitPill}
+          {platformBadge && <span class="badge badge-proto">{platformBadge}</span>}
+          {ipv6Badge}
+        </div>
+        <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+          {modeSelect}
+          {litePill}
+        </div>
+      </div>
+    );
+  }
+
+  if (viewMode === 'cockpit_hud') {
+    return (
+      <div class="tachyon-traffic-chart-card tachyon-dual-card tachyon-summary-hud" data-system-view="cockpit_hud">
+        <div class="tachyon-dual-card__header">
+          <div class="ty-row" style={{ gap: '6px' }}>
+            <span class="tachyon-dual-card__title-text">
+              {tr('Телеметрия системы (HUD)', 'System Telemetry (HUD)')}
+            </span>
+            {platformBadge && <span class="badge badge-proto">{platformBadge}</span>}
+          </div>
+          {statusBadge}
+        </div>
+        <div class="tachyon-hud-grid">
+          <div class="tachyon-hud-cell">
+            <span class="tachyon-summary-row__key">{tr('Выход', 'Exit')}</span>
+            {exitPill}
+          </div>
+          <div class="tachyon-hud-cell">
+            <span class="tachyon-summary-row__key">{tr('Сессии', 'Conns')}</span>
+            <strong class="tabnum">{isRunning ? connectionsCount : 0}</strong>
+          </div>
+          <div class="tachyon-hud-cell">
+            <span class="tachyon-summary-row__key">{tr('Секции', 'Sections')}</span>
+            <strong class="tabnum">{isRunning ? activeSectionsCount : 0}</strong>
+          </div>
+          <div class="tachyon-hud-cell">
+            <span class="tachyon-summary-row__key">{tr('Клиенты', 'Clients')}</span>
+            <strong class="tabnum">{isRunning ? activeClientsCount : 0}</strong>
+          </div>
+          <div class="tachyon-hud-cell">
+            <span class="tachyon-summary-row__key">{tr('Режим', 'Mode')}</span>
+            <span class="badge badge-on tabnum">{trafficMode}</span>
+          </div>
+          <div class="tachyon-hud-cell">
+            <span class="tachyon-summary-row__key">CPU</span>
+            <span
+              class={`badge tabnum ${cpuHot ? 'badge-danger' : cpuWarm ? 'badge-warn' : 'badge-proto'}`}
+              data-cpu-telemetry="1"
+            >
+              {cpuText || '—'}
+            </span>
+          </div>
+        </div>
+        <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginTop: '6px' }}>
+          {modeSelect}
+          <div class="ty-row" style={{ gap: '6px' }}>
+            {litePill}
+            {ipv6Badge}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div class="tachyon-traffic-chart-card tachyon-dual-card" data-system-view={viewMode}>
       <div class="tachyon-dual-card__header">
-        <span class="tachyon-dual-card__title-text">
-          {tr('Маршрутизация и правила', 'Routing & Rules')}
-        </span>
-        <span class={`badge ${isRunning ? 'badge-ok' : 'badge-off'}`}>
-          {isRunning ? tr('Активна', 'Active') : tr('Остановлена', 'Stopped')}
-        </span>
+        <div class="ty-row" style={{ gap: '6px' }}>
+          <span class="tachyon-dual-card__title-text">
+            {tr('Маршрутизация и правила', 'Routing & Rules')}
+          </span>
+          {platformBadge && <span class="badge badge-proto">{platformBadge}</span>}
+        </div>
+        {statusBadge}
       </div>
 
       <div class="tachyon-summary-rows">
         <div class="tachyon-summary-row">
           <span class="tachyon-summary-row__key">{tr('Страна выхода', 'Exit Country')}</span>
-          <button
-            type="button"
-            class={`tachyon-stat-pill tachyon-exit-country-pill${exitCountryLoading ? ' is-loading' : ''}`}
-            data-exit-country-indicator="1"
-            data-country-code={code}
-            data-privacy-masked={privacyMode ? 'true' : 'false'}
-            title={exitTooltipParts.join('\n')}
-            aria-label={tr('Обновить страну выхода', 'Refresh exit country')}
-            onClick={onRefreshExitCountry}
-          >
-            <span>
-              {exitCountryLoading && !code
-                ? tr('Проверка...', 'Checking...')
-                : code
-                  ? `${flag ? `${flag} ` : ''}${code}`
-                  : '—'}
-            </span>
-            <IconRefresh size={12} className={exitCountryLoading ? 'ty-spin' : undefined} />
-          </button>
+          {exitPill}
         </div>
 
         <div class="tachyon-summary-row">
@@ -156,50 +345,12 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
 
         <div class="tachyon-summary-row">
           <span class="tachyon-summary-row__key">{tr('Режим ядра', 'Core Mode')}</span>
-          <select
-            class="ty-select tachyon-clash-mode-select"
-            aria-label={tr('Режим ядра', 'Core Mode')}
-            disabled={!isRunning || modeSwitching}
-            value={currentSelectValue}
-            onChange={(ev) => {
-              const next = (ev.currentTarget as HTMLSelectElement).value.trim();
-              if (!next) return;
-              if (next === 'auto' || customProfileIds.has(next)) {
-                onActivateProfile(next);
-              } else {
-                onChangeMode(next);
-              }
-            }}
-          >
-            {hasProfiles && <option value="auto">{autoOptionLabel}</option>}
-            {knownModes.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-            {hasProfiles &&
-              customProfiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-          </select>
+          {modeSelect}
         </div>
 
         <div class="tachyon-summary-row">
           <span class="tachyon-summary-row__key">{tr('Эко-режим (Lite)', 'Lite Mode')}</span>
-          <button
-            type="button"
-            class={`tachyon-stat-pill tachyon-lite-pill${isLiteMode ? ' is-active' : ''}`}
-            disabled={liteBusy}
-            onClick={onToggleLiteMode}
-          >
-            {liteBusy
-              ? tr('Применение...', 'Applying...')
-              : isLiteMode
-                ? tr('Включён (MIPS Eco)', 'Enabled (MIPS Eco)')
-                : tr('Выключен', 'Off')}
-          </button>
+          {litePill}
         </div>
 
         <div class="tachyon-summary-row">
@@ -227,7 +378,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
           </span>
         </div>
 
-        {(cpuLoadPercent !== null || cpuTempC !== null) && (
+        {cpuText && (
           <div class="tachyon-summary-row">
             <span class="tachyon-summary-row__key">
               {tr('Процессор (CPU)', 'CPU Load & Temp')}
@@ -236,12 +387,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
               class={`badge tabnum ${cpuHot ? 'badge-danger' : cpuWarm ? 'badge-warn' : 'badge-proto'}`}
               data-cpu-telemetry="1"
             >
-              {[
-                cpuLoadPercent !== null ? `${cpuLoadPercent}%` : '',
-                cpuTempC !== null ? `${cpuTempC} °C` : '',
-              ]
-                .filter(Boolean)
-                .join(' • ')}
+              {cpuText}
             </span>
           </div>
         )}

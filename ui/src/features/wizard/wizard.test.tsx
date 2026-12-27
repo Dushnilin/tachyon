@@ -673,4 +673,67 @@ describe('ConnectionWizard (native 4-step)', () => {
     expect(sources[0].subscription_urls).toEqual(['https://fast.example.com/sub']);
     expect(bootstrapSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('supports Inbound direction flow, Step 3 TRAFFIC_PRESETS + AdBlock toggle, and avoids WARP ID collision', async () => {
+    const base = makeBaseStore();
+    base.outbound_sources = [{ id: 'warp_cf', name: 'WARP 1', source_type: 'warp' }];
+    appStore.setState({ edition: 'full', capabilities: { server_inbounds: true }, store: base });
+
+    const root = mount(
+      <>
+        <ConnectionWizardContent modalId="wiz-p4" />
+        <ToastHost />
+      </>,
+    );
+
+    // Step 1 shows Outbound / Inbound direction toggle in full edition
+    expect(root.querySelector('[data-direction-btn="inbound"]')).not.toBeNull();
+
+    // Switch to Step 3 -> 12 TRAFFIC_PRESETS toggles + AdBlock switch visible
+    act(() => {
+      (root.querySelector('[data-wizard-step="3"]') as HTMLButtonElement).click();
+    });
+    expect(root.querySelectorAll('[data-traffic-preset]').length).toBe(12);
+    expect(root.textContent).toContain('HaGeZi Pro');
+
+    // Switch to Step 2 custom_proto=masque -> shows MASQUE URI input
+    act(() => {
+      (root.querySelector('[data-wizard-step="2"]') as HTMLButtonElement).click();
+    });
+    act(() => {
+      (root.querySelector('[data-wizard-step="1"]') as HTMLButtonElement).click();
+    });
+    act(() => {
+      (root.querySelector('[data-wizard-method="custom_proto"]') as HTMLButtonElement).click();
+    });
+    act(() => {
+      (root.querySelector('[data-wizard-step="2"]') as HTMLButtonElement).click();
+    });
+    const protoSel = root.querySelector('select') as HTMLSelectElement;
+    act(() => {
+      protoSel.value = 'masque';
+      protoSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(root.querySelector('[data-custom-masque-uri]')).not.toBeNull();
+
+    // Switch to Inbound Wizard flow and wait for lazy chunk
+    act(() => {
+      (root.querySelector('[data-wizard-step="1"]') as HTMLButtonElement).click();
+    });
+    act(() => {
+      (root.querySelector('[data-direction-btn="inbound"]') as HTMLButtonElement).click();
+    });
+    for (let i = 0; i < 30; i++) {
+      if (root.querySelector('[data-inbound-proto="vless"]')) break;
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+    }
+    expect(root.querySelector('[data-inbound-proto="vless"]')).not.toBeNull();
+
+    // Check second WARP source ID avoids collision with existing warp_cf
+    const { buildWizardSourceId, createInitialWizardDraft } = await import('./wizardSteps');
+    const warpDraft = { ...createInitialWizardDraft([]), method: 'warp' as const, warpDeviceId: 'dev2' };
+    expect(buildWizardSourceId(warpDraft, ['warp_cf'])).toBe('warp_cf_2');
+  });
 });

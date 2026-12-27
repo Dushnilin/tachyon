@@ -132,7 +132,15 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
     try {
       const [netRes, qosRes] = await Promise.all([
         endpoints.devices.networkInterfaces().catch(() => null),
-        endpoints.devices.qos().catch(() => null),
+        endpoints.devices.qos().catch((err) => {
+          showToast(
+            err instanceof Error
+              ? err.message
+              : tr('Не удалось загрузить настройки QoS', 'Failed to load QoS settings'),
+            'error',
+          );
+          return null;
+        }),
       ]);
       setNetPayload(netRes);
       setQosPayload(qosRes);

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { confirmDialog } from '../../components/ConfirmDialog';
-import { IconCopy, IconDownload, IconPlus, IconQrCode, IconRefresh, IconTrash } from '../../components/Icons';
+import { IconCopy, IconDownload, IconEdit, IconPlus, IconQrCode, IconRefresh, IconTrash } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
 import { qrSvgDataUri } from '../../helpers/qr';
 import { tr } from '../../i18n';
@@ -35,9 +35,32 @@ export function ServerClientsModal({
   const [newName, setNewName] = useState('');
   const [newLimitMb, setNewLimitMb] = useState('0');
   const [newIpLimit, setNewIpLimit] = useState('0');
+  const [newExpiry, setNewExpiry] = useState('');
   const [newWgIp, setNewWgIp] = useState('');
   const [batchCount, setBatchCount] = useState('');
   const [batchPrefix, setBatchPrefix] = useState('client');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{ name: string; limitMb: string; ipLimit: string; expiry: string; wgIp: string }>({
+    name: '',
+    limitMb: '0',
+    ipLimit: '0',
+    expiry: '',
+    wgIp: '',
+  });
+
+  const toExpiryUnix = (localDt: string): number => {
+    const trimmed = localDt.trim();
+    if (!trimmed) return 0;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+  };
+
+  const toExpiryInput = (raw: unknown): string => {
+    const n = asNumber(raw, 0);
+    if (n <= 0) return '';
+    const ms = n > 100_000_000_000 ? n : n * 1000;
+    return new Date(ms).toISOString().slice(0, 16);
+  };
 
   const loadClients = async () => {
     setLoading(true);
@@ -82,6 +105,7 @@ export function ServerClientsModal({
         enabled: true,
         total_limit_bytes: limitBytes,
         ip_limit: Math.max(0, Math.floor(Number(newIpLimit) || 0)),
+        expiry_time: toExpiryUnix(newExpiry),
       };
       if (isWgProto && newWgIp.trim()) {
         client.wg_client_ip = newWgIp.trim();
@@ -89,6 +113,7 @@ export function ServerClientsModal({
       await endpoints.servers.saveClient({ server_id: serverId, client });
       setNewName('');
       setNewWgIp('');
+      setNewExpiry('');
       showToast(
         isWgProto ? tr('Пир добавлен', 'Peer added') : tr('Клиент добавлен', 'Client added'),
         'success',
@@ -137,6 +162,46 @@ export function ServerClientsModal({
       setError(
         err instanceof Error ? err.message : tr('Ошибка пакетного создания', 'Batch add failed'),
       );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startEdit = (cli: JsonRecord) => {
+    setEditingId(asString(cli.id));
+    setEditDraft({
+      name: asString(cli.name),
+      limitMb: String(Math.round(asNumber(cli.total_limit_bytes, 0) / (1024 * 1024))),
+      ipLimit: String(asNumber(cli.ip_limit, 0)),
+      expiry: toExpiryInput(cli.expiry_time),
+      wgIp: asString(cli.wg_client_ip),
+    });
+  };
+
+  const handleSaveEdit = async (cli: JsonRecord) => {
+    const cleanName = editDraft.name.trim();
+    if (!cleanName) return;
+    setBusy(true);
+    setError('');
+    try {
+      const client: JsonRecord = {
+        ...cli,
+        id: asString(cli.id),
+        name: cleanName,
+        total_limit_bytes: Math.max(0, Math.floor(Number(editDraft.limitMb) || 0)) * 1024 * 1024,
+        ip_limit: Math.max(0, Math.floor(Number(editDraft.ipLimit) || 0)),
+        expiry_time: toExpiryUnix(editDraft.expiry),
+      };
+      if (isWgProto && editDraft.wgIp.trim()) {
+        client.wg_client_ip = editDraft.wgIp.trim();
+      }
+      await endpoints.servers.saveClient({ server_id: serverId, client });
+      setEditingId(null);
+      showToast(tr('Клиент обновлён', 'Client updated'), 'success');
+      onChanged?.();
+      await loadClients();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : tr('Ошибка обновления клиента', 'Failed to update client'));
     } finally {
       setBusy(false);
     }
@@ -378,6 +443,16 @@ export function ServerClientsModal({
                     type="button"
                     class="btn btn-sm"
                     disabled={busy}
+                    data-edit-client={cliId}
+                    onClick={() => (editingId === cliId ? setEditingId(null) : startEdit(cli))}
+                  >
+                    <IconEdit size={13} />
+                    <span>{editingId === cliId ? tr('Отмена', 'Cancel') : tr('Изменить', 'Edit')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={busy}
                     onClick={() => void handleToggle(cli)}
                   >
                     {enabled ? tr('Отключить', 'Disable') : tr('Включить', 'Enable')}
@@ -402,6 +477,63 @@ export function ServerClientsModal({
                     <span>{tr('Удалить', 'Delete')}</span>
                   </button>
                 </div>
+
+                {editingId === cliId && (
+                  <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', marginTop: '6px' }} data-client-edit-form={cliId}>
+                    <input
+                      type="text"
+                      class="ty-input"
+                      style={{ flex: '1 1 130px' }}
+                      value={editDraft.name}
+                      onInput={(ev) => setEditDraft((prev) => ({ ...prev, name: (ev.currentTarget as HTMLInputElement).value }))}
+                    />
+                    {isWgProto ? (
+                      <input
+                        type="text"
+                        class="ty-input mono"
+                        style={{ flex: '1 1 110px' }}
+                        value={editDraft.wgIp}
+                        onInput={(ev) => setEditDraft((prev) => ({ ...prev, wgIp: (ev.currentTarget as HTMLInputElement).value }))}
+                      />
+                    ) : (
+                      <>
+                        <input
+                          type="number"
+                          min={0}
+                          class="ty-input ty-tabnum"
+                          style={{ width: '86px' }}
+                          value={editDraft.limitMb}
+                          onInput={(ev) => setEditDraft((prev) => ({ ...prev, limitMb: (ev.currentTarget as HTMLInputElement).value }))}
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          class="ty-input ty-tabnum"
+                          style={{ width: '70px' }}
+                          value={editDraft.ipLimit}
+                          onInput={(ev) => setEditDraft((prev) => ({ ...prev, ipLimit: (ev.currentTarget as HTMLInputElement).value }))}
+                        />
+                      </>
+                    )}
+                    <input
+                      type="datetime-local"
+                      class="ty-input"
+                      style={{ width: 'auto' }}
+                      aria-label={tr('Срок действия', 'Expiry')}
+                      value={editDraft.expiry}
+                      onInput={(ev) => setEditDraft((prev) => ({ ...prev, expiry: (ev.currentTarget as HTMLInputElement).value }))}
+                    />
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      disabled={busy}
+                      data-save-client-edit={cliId}
+                      onClick={() => void handleSaveEdit(cli)}
+                    >
+                      {tr('Сохранить', 'Save')}
+                    </button>
+                  </div>
+                )}
 
                 {isQrOpen && qrPayload && (
                   <div class="ty-row" style={{ justifyContent: 'center', marginTop: '6px' }}>
@@ -462,6 +594,16 @@ export function ServerClientsModal({
               />
             </>
           )}
+          <input
+            type="datetime-local"
+            class="ty-input"
+            style={{ width: 'auto' }}
+            data-new-client-expiry
+            title={tr('Срок действия (пусто — бессрочно)', 'Expiry date (empty = unlimited)')}
+            aria-label={tr('Срок действия', 'Expiry')}
+            value={newExpiry}
+            onInput={(ev) => setNewExpiry((ev.currentTarget as HTMLInputElement).value)}
+          />
           <button
             type="button"
             class="btn btn-primary btn-sm"
