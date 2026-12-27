@@ -453,6 +453,15 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
                       const next = normalizePriorityTiers(draft.priority_levels).filter(
                         (_, i) => i !== idx,
                       );
+                      setCountryInputs((prev) => {
+                        const reindexed: Record<number, string> = {};
+                        for (const [rawKey, val] of Object.entries(prev)) {
+                          const k = Number(rawKey);
+                          if (k < idx) reindexed[k] = val;
+                          else if (k > idx) reindexed[k - 1] = val;
+                        }
+                        return reindexed;
+                      });
                       patch({ priority_levels: next });
                     }}
                   >

@@ -357,16 +357,33 @@ pub(super) async fn stream_static_file_encoded_opt(
 }
 
 const MAX_GZIP_DECOMPRESS_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CONCURRENT_GZIP_DECOMPRESS: usize = 4;
 
-async fn read_gzip_decompressed_capped(path: &std::path::Path) -> Option<Vec<u8>> {
+enum GzipDecompressError {
+    Busy,
+    Failed,
+}
+
+fn gzip_decompress_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_GZIP_DECOMPRESS))
+}
+
+async fn read_gzip_decompressed_capped(
+    path: &std::path::Path,
+) -> Result<Vec<u8>, GzipDecompressError> {
+    let _permit = gzip_decompress_semaphore()
+        .try_acquire()
+        .map_err(|_| GzipDecompressError::Busy)?;
     let mut cmd = tokio::process::Command::new("gzip");
     cmd.arg("-dc")
+        .arg("--")
         .arg(path)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    let mut child = cmd.spawn().ok()?;
-    let stdout = child.stdout.take()?;
+    let mut child = cmd.spawn().map_err(|_| GzipDecompressError::Failed)?;
+    let stdout = child.stdout.take().ok_or(GzipDecompressError::Failed)?;
     let read_fut = async {
         let mut limited = stdout.take((MAX_GZIP_DECOMPRESS_BYTES + 1) as u64);
         let mut buf = Vec::new();
@@ -384,6 +401,7 @@ async fn read_gzip_decompressed_capped(path: &std::path::Path) -> Option<Vec<u8>
         .await
         .ok()
         .flatten()
+        .ok_or(GzipDecompressError::Failed)
 }
 
 pub(super) async fn stream_decompressed_gzip_asset(
@@ -394,17 +412,32 @@ pub(super) async fn stream_decompressed_gzip_asset(
     cache_control: &str,
     head_only: bool,
 ) -> anyhow::Result<()> {
-    let Some(body) = read_gzip_decompressed_capped(path).await else {
-        let err_body = br#"{"error":"gzip encoding required for this asset"}"#;
-        let head = format!(
-            "HTTP/1.1 406 Not Acceptable\r\nContent-Type: application/json; charset=utf-8\r\nVary: Accept-Encoding\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-            err_body.len()
-        );
-        stream.write_all(head.as_bytes()).await?;
-        if !head_only {
-            stream.write_all(err_body).await?;
+    let body = match read_gzip_decompressed_capped(path).await {
+        Ok(b) => b,
+        Err(GzipDecompressError::Busy) => {
+            let err_body = br#"{"error":"decompression busy, retry shortly"}"#;
+            let head = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\nVary: Accept-Encoding\r\nRetry-After: 1\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                err_body.len()
+            );
+            stream.write_all(head.as_bytes()).await?;
+            if !head_only {
+                stream.write_all(err_body).await?;
+            }
+            return Ok(());
         }
-        return Ok(());
+        Err(GzipDecompressError::Failed) => {
+            let err_body = br#"{"error":"gzip encoding required for this asset"}"#;
+            let head = format!(
+                "HTTP/1.1 406 Not Acceptable\r\nContent-Type: application/json; charset=utf-8\r\nVary: Accept-Encoding\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                err_body.len()
+            );
+            stream.write_all(head.as_bytes()).await?;
+            if !head_only {
+                stream.write_all(err_body).await?;
+            }
+            return Ok(());
+        }
     };
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nVary: Accept-Encoding\r\nContent-Length: {}\r\nETag: {etag}\r\nCache-Control: {cache_control}\r\nConnection: close\r\n\r\n",

@@ -1319,7 +1319,6 @@ pub(super) async fn dispatch_api(
                 }
                 if src.source_type == "amnezia_premium" {
                     let prev_opt = prev_sources.get(&src.id);
-                    preserve_redacted_amnezia_fields(src, prev_opt);
                     src.amnezia_premium_countries =
                         crate::amnezia_premium::normalize_selected_countries(
                             &src.amnezia_premium_countries,
@@ -5616,8 +5615,42 @@ pub(super) async fn dispatch_api(
                 if updated.is_empty() {
                     return send_json(stream, 200, &json!({"ok": true, "updated": []})).await;
                 }
+                let needs_reload = updated
+                    .iter()
+                    .any(|f| *f == "clash_api_secret" || *f == "yacd_secret_key");
                 match commit_and_sync(state, candidate).await {
-                    Ok(_) => send_json(stream, 200, &json!({"ok": true, "updated": updated})).await,
+                    Ok(_) => {
+                        if needs_reload {
+                            match core.apply_or_reload().await {
+                                Ok(_) => {
+                                    send_json(
+                                        stream,
+                                        200,
+                                        &json!({"ok": true, "updated": updated, "applied": true}),
+                                    )
+                                    .await
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "[tachyon] core reload failed after updating settings secrets: {e:#}"
+                                    );
+                                    send_json(
+                                        stream,
+                                        200,
+                                        &json!({
+                                            "ok": true,
+                                            "updated": updated,
+                                            "applied": false,
+                                            "reload_error": e.to_string(),
+                                        }),
+                                    )
+                                    .await
+                                }
+                            }
+                        } else {
+                            send_json(stream, 200, &json!({"ok": true, "updated": updated})).await
+                        }
+                    }
                     Err(e) => {
                         send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
                     }

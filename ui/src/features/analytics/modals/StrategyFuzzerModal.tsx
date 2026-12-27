@@ -647,33 +647,44 @@ export function StrategyFuzzerModalContent({
             )}
           </div>
 
-          {lanClients.length > 0 && (
-            <div class="ty-fuzzer-field">
-              <span class="ty-fuzzer-label">
-                {tr('Привязать стратегию к устройствам LAN', 'Bind Strategy to LAN Devices')}
-              </span>
+          <div class="ty-fuzzer-field">
+            <span class="ty-fuzzer-label">
+              {tr('Привязать стратегию к устройствам LAN', 'Bind Strategy to LAN Devices')}
+            </span>
+            {lanClients.filter((c) => Boolean(c.ip.trim() || c.mac.trim())).length > 0 ? (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                {lanClients.map((client) => {
-                  const key = (client.mac || client.ip).toLowerCase();
-                  const active = selectedDevices.some((d) => (d.mac || d.ip).toLowerCase() === key);
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      class={`ty-fuzzer-chip${active ? ' is-active' : ''}`}
-                      onClick={() => toggleDeviceChip(client)}
-                    >
-                      {active && <IconCheck size={11} />}
-                      <span>{client.hostname}</span>
-                      <span class="ty-muted mono" style={{ fontSize: '10px' }}>
-                        {client.ip}
-                      </span>
-                    </button>
-                  );
-                })}
+                {lanClients
+                  .filter((c) => Boolean(c.ip.trim() || c.mac.trim()))
+                  .map((client) => {
+                    const key = (client.mac || client.ip).toLowerCase();
+                    const active = selectedDevices.some((d) => (d.mac || d.ip).toLowerCase() === key);
+                    const rawHost = client.hostname.trim();
+                    const displayName = rawHost && rawHost !== '—' && rawHost !== '-' ? rawHost : client.ip || client.mac;
+                    const showIp = Boolean(client.ip.trim()) && displayName !== client.ip;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        class={`ty-fuzzer-chip${active ? ' is-active' : ''}`}
+                        onClick={() => toggleDeviceChip(client)}
+                      >
+                        {active && <IconCheck size={11} />}
+                        <span>{displayName}</span>
+                        {showIp && (
+                          <span class="ty-muted mono" style={{ fontSize: '10px' }}>
+                            {client.ip}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
               </div>
-            </div>
-          )}
+            ) : (
+              <div class="ty-muted" style={{ fontSize: '11.5px' }}>
+                {tr('Активные устройства LAN не обнаружены', 'No active LAN devices found')}
+              </div>
+            )}
+          </div>
 
           <div class="ty-fuzzer-field">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>

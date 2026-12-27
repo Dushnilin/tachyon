@@ -103,7 +103,10 @@ class ApiClient {
     try {
       const response = await fetch(path, init);
       if (response.status === 401) {
-        if (!opts?.skipUnauthorizedNotify && !this.isAuthExempt(path)) {
+        if (this.isAuthExempt(path)) {
+          return response;
+        }
+        if (!opts?.skipUnauthorizedNotify) {
           this.notifyUnauthorized();
         }
         throw new AuthRequiredError();

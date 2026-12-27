@@ -63,6 +63,7 @@ let appRaw = 0;
 let appGzip = 0;
 let assetRaw = 0;
 let assetGzip = 0;
+let extraFlashBytes = 0;
 let startupGzip = 0;
 const startupFiles = [];
 
@@ -90,6 +91,9 @@ for (const file of files.sort()) {
   } else {
     appRaw += raw.length;
     appGzip += gzLen;
+    if (rel === 'index.html') {
+      extraFlashBytes += raw.length;
+    }
   }
 
   if (!isLight && rel.startsWith('assets/') && (ext === '.js' || ext === '.css')) {
@@ -118,7 +122,7 @@ for (const file of files.sort()) {
   }
 }
 
-const flashTotalBytes = appGzip + assetGzip;
+const flashTotalBytes = appGzip + assetGzip + extraFlashBytes;
 console.log(
   `App (${targetDir}): ${(appRaw / 1024).toFixed(1)} KB raw / ${(appGzip / 1024).toFixed(1)} KB gz (budget ${(appBudgetBytes / 1024).toFixed(0)} KB gz)`,
 );
@@ -126,7 +130,7 @@ console.log(
   `Static assets (${targetDir}): ${(assetRaw / 1024).toFixed(1)} KB raw / ${(assetGzip / 1024).toFixed(1)} KB gz`,
 );
 console.log(
-  `Flash total (${targetDir}): ${(flashTotalBytes / 1024).toFixed(1)} KB (budget ${(flashBudgetBytes / 1024).toFixed(0)} KB)`,
+  `Flash total (${targetDir}): ${(flashTotalBytes / 1024).toFixed(1)} KB (incl. ${extraFlashBytes} B raw index.html, budget ${(flashBudgetBytes / 1024).toFixed(0)} KB)`,
 );
 if (!isLight) {
   console.log(

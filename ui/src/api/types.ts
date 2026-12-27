@@ -120,6 +120,7 @@ export interface ApplyBatchPayload {
 export interface ApplyBatchResponse extends ApiOkResponse {
   revision_id?: string | null;
   applied?: boolean;
+  reload_error?: string;
   plan?: unknown;
 }
 
@@ -132,6 +133,8 @@ export interface SecretsPayload {
 
 export interface SecretsResponse extends ApiOkResponse {
   updated?: string[];
+  applied?: boolean;
+  reload_error?: string;
 }
 
 export interface RulesetPreviewRequest {

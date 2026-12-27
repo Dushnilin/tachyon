@@ -114,6 +114,8 @@ function renderSafeDescription(
             {text}
           </a>,
         );
+      } else if (text) {
+        nodes.push(text);
       }
       cursor = match.index + match[0].length;
     }
@@ -352,6 +354,7 @@ export function SchemaForm({
               <button
                 type="button"
                 class="btn btn-sm ty-secret-toggle"
+                disabled={field.disabled}
                 aria-label={
                   revealed
                     ? tr('Скрыть значение', 'Hide value')

@@ -649,12 +649,25 @@ pub(super) async fn dispatch_parity_api(
                 .await?;
                 return Ok(true);
             }
+            let Ok(parsed_ip) = ip.trim().parse::<std::net::IpAddr>() else {
+                send_json(
+                    stream,
+                    400,
+                    &json!({"ok": false, "success": false, "error": "invalid ip address"}),
+                )
+                .await?;
+                return Ok(true);
+            };
             let mode = match val.get("bypass").and_then(Value::as_bool) {
                 Some(true) => "enable",
                 Some(false) => "disable",
                 None => "toggle",
             };
-            let args = vec!["toggle_client_bypass".to_string(), ip, mode.to_string()];
+            let args = vec![
+                "toggle_client_bypass".to_string(),
+                parsed_ip.to_string(),
+                mode.to_string(),
+            ];
             Box::pin(dispatch_ubus_cli_json(stream, state, core, &args)).await?;
         }
         ("GET", "/api/updates/edition/preflight") | ("POST", "/api/updates/edition/preflight") => {

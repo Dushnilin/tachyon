@@ -108,7 +108,8 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       warp_auto_count: asNumber(base.warp_auto_count, 3),
       warp_auto_interval_mins: asNumber(base.warp_auto_interval_mins, 60),
       warp_auto_services: parseStringList(base.warp_auto_services),
-      warp_auto_match_mode: asString(base.warp_auto_match_mode, 'all'),
+      warp_auto_match_mode:
+        asString(base.warp_auto_match_mode, 'and').toLowerCase() === 'any' ? 'any' : 'and',
       warp_auto_check_youtube: asBool(base.warp_auto_check_youtube, false),
       warp_auto_check_discord: asBool(base.warp_auto_check_discord, false),
       warp_auto_check_telegram: asBool(base.warp_auto_check_telegram, false),
@@ -636,22 +637,33 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               <span style={{ fontSize: '12px' }}>{tr('Интервал (мин)', 'Interval (min)')}</span>
               <input
                 type="number"
-                min={5}
-                max={1440}
+                min={0}
+                max={10080}
                 class="ty-input"
                 value={asNumber(draft.warp_auto_interval_mins, 60)}
-                onInput={(e) =>
-                  patch({ warp_auto_interval_mins: Number((e.currentTarget as HTMLInputElement).value) || 60 })
-                }
+                onInput={(e) => {
+                  const raw = (e.currentTarget as HTMLInputElement).value.trim();
+                  if (raw === '') {
+                    patch({ warp_auto_interval_mins: 0 });
+                    return;
+                  }
+                  const n = Math.trunc(Number(raw));
+                  if (Number.isFinite(n)) {
+                    patch({ warp_auto_interval_mins: Math.max(0, Math.min(10080, n)) });
+                  }
+                }}
               />
+              <span class="ty-muted" style={{ fontSize: '11px' }}>
+                {tr('0 — вручную, либо 15–10080 мин', '0 = manual, or 15–10080 min')}
+              </span>
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px' }}>{tr('Режим совпадения', 'Match mode')}</span>
               <Select
-                value={asString(draft.warp_auto_match_mode, 'all')}
+                value={asString(draft.warp_auto_match_mode, 'and').toLowerCase() === 'any' ? 'any' : 'and'}
                 onChange={(val) => patch({ warp_auto_match_mode: val })}
                 options={[
-                  { value: 'all', label: tr('Все сервисы', 'All services') },
+                  { value: 'and', label: tr('Все сервисы', 'All services') },
                   { value: 'any', label: tr('Любой сервис', 'Any service') },
                 ]}
               />

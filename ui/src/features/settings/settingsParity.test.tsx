@@ -1424,6 +1424,10 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       current_core_edition: 'full',
       preserved_full_config: { has_preserved: true, servers: 2, telegram_enabled: true },
     });
+    vi.spyOn(endpoints.core, 'status').mockResolvedValue({
+      ok: true,
+      core_edition: '',
+    });
     const updRoot = mount(<UpdatesView navKey="updates" />);
     await flushPromises(10);
     expect(updRoot.querySelector('[data-safe-update-errors]')?.textContent).toContain('Insufficient disk space');

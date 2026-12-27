@@ -358,6 +358,12 @@
   transition: border-color var(--transition), box-shadow var(--transition);
 }
 
+select {
+  padding-right: 32px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
 .ty-select {
   min-height: 36px;
   padding: 6px 32px 6px 10px;

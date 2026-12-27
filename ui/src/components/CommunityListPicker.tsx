@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../api/endpoints';
 import { tr } from '../i18n';
 import { closeModal, openModal } from '../store/modalStore';
@@ -497,6 +497,15 @@ export function CommunityListPicker({
   const [category, setCategory] = useState<string>('popular');
   const [search, setSearch] = useState('');
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const previewReqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const selectedSet = useMemo(() => new Set(values), [values]);
 
@@ -552,9 +561,14 @@ export function CommunityListPicker({
 
   const openPreview = async (item: ListMeta) => {
     const url = `${TRS_BASE_URL}/${item.key}.trs`;
+    const reqId = ++previewReqRef.current;
+    let closed = false;
     const modalId = openModal({
       title: `${item.label} (.trs)`,
       size: 'md',
+      onClose: () => {
+        closed = true;
+      },
       content: (
         <div class="ty-muted" style={{ fontSize: '12.5px' }}>
           {tr('Загрузка предпросмотра...', 'Loading preview...')}
@@ -569,6 +583,9 @@ export function CommunityListPicker({
         format: 'trs',
         limit: 100,
       });
+      if (!mountedRef.current || closed || previewReqRef.current !== reqId) {
+        return;
+      }
       const rawItems = Array.isArray(resp.items)
         ? resp.items
         : Array.isArray(resp.entries)
@@ -583,6 +600,9 @@ export function CommunityListPicker({
         id: modalId,
         title: `${item.label} (.trs)`,
         size: 'md',
+        onClose: () => {
+          closed = true;
+        },
         content: (
           <div class="ty-stack">
             <div class="mono ty-muted" style={{ overflowWrap: 'anywhere' }}>
@@ -607,6 +627,9 @@ export function CommunityListPicker({
         ),
       });
     } catch (err) {
+      if (!mountedRef.current || closed || previewReqRef.current !== reqId) {
+        return;
+      }
       const message =
         err instanceof Error
           ? err.message
@@ -615,6 +638,9 @@ export function CommunityListPicker({
         id: modalId,
         title: `${item.label} (.trs)`,
         size: 'md',
+        onClose: () => {
+          closed = true;
+        },
         content: (
           <div class="ty-stack">
             <div class="tachyon-auth-error">{message}</div>

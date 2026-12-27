@@ -7,7 +7,37 @@
 
 .ty-device-card,
 .ty-profile-card,
-.ty-schedule-card,
+.ty-schedule-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--border);
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+}
+
+.ty-device-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ty-device-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* @tachyon-full-only:start */
 .ty-server-card {
   display: flex;
   flex-direction: column;
@@ -20,7 +50,6 @@
   min-width: 0;
 }
 
-.ty-device-card__head,
 .ty-server-card__head {
   display: flex;
   align-items: center;
@@ -30,7 +59,6 @@
   min-width: 0;
 }
 
-.ty-device-card__meta,
 .ty-server-card__meta {
   display: flex;
   flex-wrap: wrap;
@@ -67,6 +95,7 @@
   max-width: 220px;
   height: auto;
 }
+/* @tachyon-full-only:end */
 
 @media (max-width: 640px) {
   .ty-clients-grid {

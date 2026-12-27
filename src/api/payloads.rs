@@ -719,10 +719,14 @@ pub(super) fn preserve_redacted_store_secrets(
     candidate: &mut RouterStoreData,
     existing: &RouterStoreData,
 ) {
-    // Auth hashes and session secret are never accepted from store PUT / wizard apply payloads.
+    // Auth hashes, session secret, and blocked runtime/auth flags are never accepted from store PUT / wizard apply payloads.
     candidate.settings.admin_pass_hash = existing.settings.admin_pass_hash.clone();
     candidate.settings.admin_pass_salt = existing.settings.admin_pass_salt.clone();
     candidate.settings.session_secret = existing.settings.session_secret.clone();
+    candidate.settings.panel_auth_enabled = existing.settings.panel_auth_enabled;
+    candidate.settings.panel_auth_mode = existing.settings.panel_auth_mode.clone();
+    candidate.settings.core_bin_path = existing.settings.core_bin_path.clone();
+    candidate.settings.core_config_path = existing.settings.core_config_path.clone();
 
     restore_if_redacted_or_empty(
         &mut candidate.settings.clash_api_secret,
@@ -1926,23 +1930,28 @@ pub(super) fn apply_config_batch_boxed<'a>(
             tg_bot::set_runtime_override(None);
             tg_bot::notify_bot_wakeup();
         }
-        if apply {
-            let _ = core.apply_or_reload().await;
+        let mut applied = apply;
+        let mut reload_error: Option<String> = None;
+        if apply && let Err(e) = core.apply_or_reload().await {
+            eprintln!("[tachyon] core reload failed after apply-batch: {e:#}");
+            applied = false;
+            reload_error = Some(e.to_string());
         }
         let revision_id = {
             let live = state.live.read().await;
             let id = live.active_revision_id.trim();
             (!id.is_empty()).then(|| id.to_string())
         };
-        (
-            200,
-            json!({
-                "ok": true,
-                "revision_id": revision_id,
-                "applied": apply,
-                "plan": plan,
-            }),
-        )
+        let mut resp = json!({
+            "ok": true,
+            "revision_id": revision_id,
+            "applied": applied,
+            "plan": plan,
+        });
+        if let Some(err) = reload_error {
+            resp["reload_error"] = json!(err);
+        }
+        (200, resp)
     })
 }
 

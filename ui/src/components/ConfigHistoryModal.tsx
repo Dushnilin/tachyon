@@ -162,7 +162,14 @@ export function ConfigHistoryModalContent({
     if (busy) return;
     setBusy(true);
     try {
-      await apiClient.post('/api/lkg/confirm', {});
+      const res = await apiClient.post<{ ok?: boolean; error?: string }>('/api/lkg/confirm', {});
+      if (res?.ok === false) {
+        showToast(
+          res.error || tr('Не удалось подтвердить конфиг', 'Failed to confirm working config'),
+          'error',
+        );
+        return;
+      }
       showToast(
         tr(
           'Текущий конфиг подтверждён как рабочий',
@@ -196,7 +203,14 @@ export function ConfigHistoryModalContent({
     if (!ok) return;
     setBusy(true);
     try {
-      await apiClient.post('/api/lkg/rollback', {});
+      const res = await apiClient.post<{ ok?: boolean; error?: string }>('/api/lkg/rollback', {});
+      if (res?.ok === false) {
+        showToast(
+          res.error || tr('Не удалось выполнить откат', 'Failed to rollback config'),
+          'error',
+        );
+        return;
+      }
       await appStore.refreshBootstrap();
       draftStore.initBaseline(appStore.getState().store);
       showToast(
@@ -230,7 +244,14 @@ export function ConfigHistoryModalContent({
     if (!ok) return;
     setBusy(true);
     try {
-      await endpoints.history.rollback(revId);
+      const res = await endpoints.history.rollback(revId);
+      if (res?.ok === false) {
+        showToast(
+          res.error || tr('Не удалось откатить конфигурацию', 'Failed to rollback config'),
+          'error',
+        );
+        return;
+      }
       await appStore.refreshBootstrap();
       draftStore.initBaseline(appStore.getState().store);
       showToast(

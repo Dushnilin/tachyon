@@ -657,17 +657,19 @@ export default function DashboardView(_props: ScreenProps) {
       }`}
       data-dashboard-preset={layout.preset}
     >
-      <div class="tachyon-dashboard-toolbar">
-        <button
-          type="button"
-          id="dashboard-customize-button"
-          class="btn btn-sm"
-          onClick={openCustomize}
-        >
-          <IconSliders size={13} />
-          <span>{tr('Настроить виджеты', 'Customize layout')}</span>
-        </button>
-      </div>
+      {servicesInfo.tachyonRunning && (
+        <div class="tachyon-dashboard-toolbar">
+          <button
+            type="button"
+            id="dashboard-customize-button"
+            class="btn btn-sm"
+            onClick={openCustomize}
+          >
+            <IconSliders size={13} />
+            <span>{tr('Настроить виджеты', 'Customize layout')}</span>
+          </button>
+        </div>
+      )}
 
       {!servicesInfo.tachyonRunning && (
         <div

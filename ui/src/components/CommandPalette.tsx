@@ -57,6 +57,7 @@ export function CommandPalette({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
+  const executedActionRef = useRef(false);
 
   const items = useMemo<CommandPaletteItem[]>(() => {
     const out: CommandPaletteItem[] = [];
@@ -326,6 +327,7 @@ export function CommandPalette({
 
   useEffect(() => {
     if (!open) return;
+    executedActionRef.current = false;
     prevFocusRef.current =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
@@ -336,7 +338,9 @@ export function CommandPalette({
       inputRef.current?.focus();
     });
     return () => {
-      prevFocusRef.current?.focus?.();
+      if (!executedActionRef.current) {
+        prevFocusRef.current?.focus?.();
+      }
       prevFocusRef.current = null;
     };
   }, [open]);
@@ -370,6 +374,7 @@ export function CommandPalette({
       if (ev.key === 'Enter' && items[selectedIdx]) {
         ev.preventDefault();
         const chosen = items[selectedIdx];
+        executedActionRef.current = true;
         onClose();
         chosen.run();
       }
@@ -443,6 +448,7 @@ export function CommandPalette({
                     class={`tachyon-cmdk-item${idx === selectedIdx ? ' is-selected' : ''}`}
                     onMouseEnter={() => setSelectedIdx(idx)}
                     onClick={() => {
+                      executedActionRef.current = true;
                       onClose();
                       item.run();
                     }}

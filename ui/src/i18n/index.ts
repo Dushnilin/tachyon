@@ -58,6 +58,10 @@ function formatPrintf(template: string, args: unknown[]): string {
 
 async function ensureRuDictionary(): Promise<void> {
   if (ruLoaded) return;
+  if (typeof __TACHYON_RU_DICT_EMPTY__ !== 'undefined' && __TACHYON_RU_DICT_EMPTY__) {
+    ruLoaded = true;
+    return;
+  }
   if (loadPromise) return loadPromise;
   if (typeof fetch !== 'function') return;
 

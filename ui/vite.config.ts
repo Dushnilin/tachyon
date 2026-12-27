@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
@@ -7,7 +8,13 @@ function tachyonEditionStripPlugin(edition: 'full' | 'light'): Plugin {
     enforce: 'pre',
     transform(code, id) {
       if (edition !== 'light') return null;
-      if (!id.endsWith('.ts') && !id.endsWith('.tsx') && !id.endsWith('.js')) {
+      const cleanId = id.split('?')[0];
+      if (
+        !cleanId.endsWith('.ts') &&
+        !cleanId.endsWith('.tsx') &&
+        !cleanId.endsWith('.js') &&
+        !cleanId.endsWith('.css')
+      ) {
         return null;
       }
       if (!code.includes('@tachyon-full-only:start')) {
@@ -37,6 +44,11 @@ export default defineConfig(({ mode }) => {
     (process.env.TACHYON_EDITION || 'full').toLowerCase() === 'light'
       ? 'light'
       : 'full';
+  const ruDictPath = path.resolve(process.cwd(), 'public/i18n/ru.json');
+  const ruDictEmpty =
+    !process.env.VITEST && fs.existsSync(ruDictPath)
+      ? fs.readFileSync(ruDictPath, 'utf8').trim() === '{}'
+      : false;
 
   return {
     base: '/',
@@ -47,6 +59,7 @@ export default defineConfig(({ mode }) => {
     define: {
       __TACHYON_EDITION__: JSON.stringify(edition),
       __TACHYON_BUILD_ID__: JSON.stringify(String(Date.now())),
+      __TACHYON_RU_DICT_EMPTY__: JSON.stringify(ruDictEmpty),
     },
     build: {
       target: 'es2020',
@@ -81,6 +94,16 @@ export default defineConfig(({ mode }) => {
               !norm.includes('/src/features/analytics/modals/')
             ) {
               return 'analytics';
+            }
+            if (norm.includes('/src/features/analytics/modals/')) {
+              const base = path.basename(norm);
+              if (
+                !/^(StrategyFuzzer|FuzzerExtraTabs|FuzzerPathInspectorTab|AiDoctor|AiChat|fuzzerTypes|lanClientsHelper)/.test(
+                  base,
+                )
+              ) {
+                return 'analytics-modals';
+              }
             }
             if (
               norm.includes('/src/features/settings/') &&

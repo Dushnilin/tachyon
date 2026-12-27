@@ -479,14 +479,11 @@ export default function UpdatesView(_props: ScreenProps) {
   });
 
   const outdatedCount = visibleComponents.filter((c) => isOutdatedStatus(c.status)).length;
-  const coreEdition = String(
-    (statusInfo as Record<string, unknown>).core_edition ??
-      editionMeta?.current_core_edition ??
-      sysInfo.core_edition ??
-      '',
-  )
-    .trim()
-    .toLowerCase();
+  const coreEdition = (
+    String((statusInfo as Record<string, unknown>).core_edition ?? '').trim() ||
+    String(editionMeta?.current_core_edition ?? '').trim() ||
+    String(sysInfo.core_edition ?? '').trim()
+  ).toLowerCase();
   const normalizedPanelEdition = edition === 'light' ? 'light' : 'full';
   const coreMismatch = Boolean(
     sysInfo.core_edition_mismatch ||

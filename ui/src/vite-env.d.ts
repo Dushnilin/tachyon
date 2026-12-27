@@ -2,6 +2,7 @@
 
 declare const __TACHYON_EDITION__: 'full' | 'light';
 declare const __TACHYON_BUILD_ID__: string;
+declare const __TACHYON_RU_DICT_EMPTY__: boolean;
 declare function E(
   tag: unknown,
   attrs?: unknown,

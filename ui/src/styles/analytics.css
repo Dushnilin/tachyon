@@ -201,6 +201,7 @@
   font-size: 12px;
 }
 
+/* @tachyon-full-only:start */
 .ty-fuzzer-tabs {
   display: flex;
   gap: 6px;
@@ -218,14 +219,16 @@
   flex-direction: column;
   gap: 10px;
 }
+/* @tachyon-full-only:end */
 
 .ty-fuzzer-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   gap: 10px 12px;
-  align-items: end;
+  align-items: start;
 }
 
+/* @tachyon-full-only:start */
 .ty-fuzzer-suites {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
@@ -236,6 +239,7 @@
   border: 1px solid var(--border);
   font-size: 12px;
 }
+/* @tachyon-full-only:end */
 
 .ty-fuzzer-chip {
   display: inline-flex;
@@ -256,6 +260,7 @@
   background: var(--hover);
 }
 
+/* @tachyon-full-only:start */
 .ty-fuzzer-subprobe {
   font-size: 10px;
   padding: 1px 5px;
@@ -401,6 +406,7 @@
   margin-top: 4px;
   font-variant-numeric: tabular-nums;
 }
+/* @tachyon-full-only:end */
 
 .ty-fuzzer-field {
   display: flex;

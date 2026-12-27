@@ -2810,6 +2810,9 @@ mod p5_api_contract_tests {
                     {
                         let mut d = state.data.write().await;
                         d.settings.panel_auth_enabled = false;
+                        d.settings.panel_auth_mode = "luci".to_string();
+                        d.settings.core_bin_path = "/usr/bin/tachyon-core".to_string();
+                        d.settings.core_config_path = "/etc/tachyon-core/config.json".to_string();
                         d.settings.admin_pass_hash = "HASH_KEEP_ME".to_string();
                         d.settings.admin_pass_salt = "SALT_KEEP_ME".to_string();
                         d.settings.session_secret = "SESSION_KEEP_ME".to_string();
@@ -2881,6 +2884,11 @@ mod p5_api_contract_tests {
 
                     let mut payload: serde_json::Value =
                         serde_json::from_str(raw_body).expect("valid JSON");
+                    // Attempt to tamper with blocked non-secret settings keys too.
+                    payload["settings"]["panel_auth_enabled"] = serde_json::json!(true);
+                    payload["settings"]["panel_auth_mode"] = serde_json::json!("custom");
+                    payload["settings"]["core_bin_path"] = serde_json::json!("/tmp/evil-core");
+                    payload["settings"]["core_config_path"] = serde_json::json!("/tmp/evil.json");
                     // Simulate clearing one secret field to verify empty-string preservation too.
                     payload["settings"]["ai_doctor_api_key"] = serde_json::json!("");
                     payload["settings"]["dns_type"] = serde_json::json!("doh");
@@ -2924,46 +2932,72 @@ mod p5_api_contract_tests {
                     let resp2 = String::from_utf8_lossy(&buf2);
                     assert!(resp2.starts_with("HTTP/1.1 200 OK"), "{resp2}");
 
-                    // 3. Assert mutations saved AND all secrets/hashes intact
-                    let stored = state.data.read().await;
-                    assert_eq!(stored.settings.admin_pass_hash, "HASH_KEEP_ME");
-                    assert_eq!(stored.settings.admin_pass_salt, "SALT_KEEP_ME");
-                    assert_eq!(stored.settings.session_secret, "SESSION_KEEP_ME");
-                    assert_eq!(stored.settings.clash_api_secret, "CLASH_SECRET_KEEP");
-                    assert_eq!(stored.settings.yacd_secret_key, "YACD_SECRET_KEEP");
-                    assert_eq!(stored.settings.agent_api_token, "AGENT_TOKEN_KEEP");
-                    assert_eq!(stored.settings.ai_doctor_api_key, "AI_KEY_KEEP");
-                    assert_eq!(stored.settings.server_subscription_token, "SUB_TOKEN_KEEP");
-                    assert_eq!(stored.settings.dns_type, "doh");
-                    assert_eq!(
-                        stored.settings.dns_servers,
-                        vec!["https://cloudflare-dns.com/dns-query".to_string()]
-                    );
-                    assert!(stored.outbound_sources.iter().any(|s| s.id == "src_wiz_test"));
-                    assert!(stored.sections.iter().any(|s| s.id == "sec_wiz_test"));
-                    #[cfg(feature = "tg-bot")]
+                    // 3. Assert mutations saved AND all secrets/hashes/blocked fields intact
                     {
-                        assert_eq!(stored.telegram.bot_token, "123456:BOT_SECRET_KEEP");
-                        assert_eq!(stored.telegram.webhook_secret, "WH_SECRET_KEEP");
+                        let stored = state.data.read().await;
+                        assert!(!stored.settings.panel_auth_enabled);
+                        assert_eq!(stored.settings.panel_auth_mode, "luci");
+                        assert_eq!(stored.settings.core_bin_path, "/usr/bin/tachyon-core");
+                        assert_eq!(stored.settings.core_config_path, "/etc/tachyon-core/config.json");
+                        assert_eq!(stored.settings.admin_pass_hash, "HASH_KEEP_ME");
+                        assert_eq!(stored.settings.admin_pass_salt, "SALT_KEEP_ME");
+                        assert_eq!(stored.settings.session_secret, "SESSION_KEEP_ME");
+                        assert_eq!(stored.settings.clash_api_secret, "CLASH_SECRET_KEEP");
+                        assert_eq!(stored.settings.yacd_secret_key, "YACD_SECRET_KEEP");
+                        assert_eq!(stored.settings.agent_api_token, "AGENT_TOKEN_KEEP");
+                        assert_eq!(stored.settings.ai_doctor_api_key, "AI_KEY_KEEP");
+                        assert_eq!(stored.settings.server_subscription_token, "SUB_TOKEN_KEEP");
+                        assert_eq!(stored.settings.dns_type, "doh");
                         assert_eq!(
-                            stored.telegram.managed_routers[0].api_token,
-                            "ROUTER_TOKEN_KEEP"
+                            stored.settings.dns_servers,
+                            vec!["https://cloudflare-dns.com/dns-query".to_string()]
                         );
+                        assert!(stored.outbound_sources.iter().any(|s| s.id == "src_wiz_test"));
+                        assert!(stored.sections.iter().any(|s| s.id == "sec_wiz_test"));
+                        #[cfg(feature = "tg-bot")]
+                        {
+                            assert_eq!(stored.telegram.bot_token, "123456:BOT_SECRET_KEEP");
+                            assert_eq!(stored.telegram.webhook_secret, "WH_SECRET_KEEP");
+                            assert_eq!(
+                                stored.telegram.managed_routers[0].api_token,
+                                "ROUTER_TOKEN_KEEP"
+                            );
+                        }
+                        #[cfg(not(feature = "tg-bot"))]
+                        {
+                            assert_eq!(
+                                stored.telegram["bot_token"].as_str(),
+                                Some("123456:BOT_SECRET_KEEP")
+                            );
+                            assert_eq!(
+                                stored.telegram["webhook_secret"].as_str(),
+                                Some("WH_SECRET_KEEP")
+                            );
+                            assert_eq!(
+                                stored.telegram["managed_routers"][0]["api_token"].as_str(),
+                                Some("ROUTER_TOKEN_KEEP")
+                            );
+                        }
                     }
-                    #[cfg(not(feature = "tg-bot"))]
+
+                    // 4. PUT /api/store must also preserve blocked non-secret settings keys
+                    let put_req = format!(
+                        "PUT /api/store HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        post_body.len()
+                    );
+                    let mut sock3 = tokio::net::TcpStream::connect(addr).await.unwrap();
+                    sock3.write_all(put_req.as_bytes()).await.unwrap();
+                    sock3.write_all(&post_body).await.unwrap();
+                    let mut buf3 = Vec::new();
+                    sock3.read_to_end(&mut buf3).await.unwrap();
+                    let resp3 = String::from_utf8_lossy(&buf3);
+                    assert!(resp3.starts_with("HTTP/1.1 200 OK"), "{resp3}");
                     {
-                        assert_eq!(
-                            stored.telegram["bot_token"].as_str(),
-                            Some("123456:BOT_SECRET_KEEP")
-                        );
-                        assert_eq!(
-                            stored.telegram["webhook_secret"].as_str(),
-                            Some("WH_SECRET_KEEP")
-                        );
-                        assert_eq!(
-                            stored.telegram["managed_routers"][0]["api_token"].as_str(),
-                            Some("ROUTER_TOKEN_KEEP")
-                        );
+                        let stored = state.data.read().await;
+                        assert!(!stored.settings.panel_auth_enabled);
+                        assert_eq!(stored.settings.panel_auth_mode, "luci");
+                        assert_eq!(stored.settings.core_bin_path, "/usr/bin/tachyon-core");
+                        assert_eq!(stored.settings.core_config_path, "/etc/tachyon-core/config.json");
                     }
 
                     srv.abort();
@@ -3000,6 +3034,8 @@ mod p5_api_contract_tests {
                     std::fs::write(ui_dir.join("index.html"), index_html).unwrap();
                     std::fs::write(ui_dir.join("index.html.gz"), gz_js).unwrap();
                     std::fs::write(ui_dir.join("assets/app-1234.js.gz"), gz_js).unwrap();
+                    std::fs::write(ui_dir.join("assets/corrupt-1234.js.gz"), b"not-valid-gzip")
+                        .unwrap();
 
                     let state = AppState::load_or_create(tmp_dir.join("tachyon.json")).unwrap();
                     *state.ui_dir_override.write().unwrap() = Some(ui_dir);
@@ -3103,6 +3139,18 @@ mod p5_api_contract_tests {
                     assert!(!index_text.contains("Content-Encoding: gzip"), "{index_text}");
                     assert!(index_text.contains("Vary: Accept-Encoding\r\n"), "{index_text}");
                     assert!(index_text.ends_with("<!doctype html><title>T</title>"), "{index_text}");
+
+                    let corrupt_resp = send_raw_bytes(
+                        addr,
+                        "GET /assets/corrupt-1234.js HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    let corrupt_text = String::from_utf8_lossy(&corrupt_resp);
+                    assert!(
+                        corrupt_text.starts_with("HTTP/1.1 406 Not Acceptable"),
+                        "{corrupt_text}"
+                    );
+                    assert!(corrupt_text.contains("Vary: Accept-Encoding\r\n"), "{corrupt_text}");
 
                     srv.abort();
                     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -3291,7 +3339,6 @@ fn test_apply_batch_atomic_preserves_secrets_and_single_revision() {
         .join()
         .unwrap();
 }
-
 #[test]
 fn test_settings_secrets_endpoint_updates_and_preserves_redacted() {
     std::thread::Builder::new()
@@ -3346,6 +3393,16 @@ fn test_settings_secrets_endpoint_updates_and_preserves_redacted() {
                 .await;
                 assert_eq!(status, 200, "{resp}");
                 assert_eq!(resp["ok"], true);
+                assert!(
+                    resp["applied"].is_boolean(),
+                    "clash secret update must report applied: {resp}"
+                );
+                if resp["applied"] == false {
+                    assert!(
+                        resp["reload_error"].is_string(),
+                        "failed reload must report reload_error: {resp}"
+                    );
+                }
                 let body_str = resp.to_string();
                 assert!(!body_str.contains("new-agent"), "secret must not echo back");
                 assert!(!body_str.contains("new-clash"), "secret must not echo back");
@@ -3370,6 +3427,16 @@ fn test_settings_secrets_endpoint_updates_and_preserves_redacted() {
                 )
                 .await;
                 assert_eq!(status2, 200, "{resp2}");
+                assert!(
+                    resp2["applied"].is_boolean(),
+                    "yacd secret update must report applied: {resp2}"
+                );
+                if resp2["applied"] == false {
+                    assert!(
+                        resp2["reload_error"].is_string(),
+                        "failed reload must report reload_error: {resp2}"
+                    );
+                }
                 {
                     let d = state.data.read().await;
                     assert_eq!(d.settings.yacd_secret_key, "new-yacd");
@@ -3402,7 +3469,6 @@ fn test_settings_secrets_endpoint_updates_and_preserves_redacted() {
         .join()
         .unwrap();
 }
-
 #[test]
 fn test_ui_prefs_persists_full_layout_fields() {
     std::thread::Builder::new()
@@ -3497,7 +3563,6 @@ fn test_ui_prefs_persists_full_layout_fields() {
         .join()
         .unwrap();
 }
-
 #[test]
 fn test_dns_speed_test_and_runtime_section_state_routes() {
     std::thread::Builder::new()
@@ -3720,7 +3785,6 @@ fn test_dns_speed_test_and_runtime_section_state_routes() {
         .join()
         .unwrap();
 }
-
 #[test]
 fn test_wave_p1_parity_rest_routes_full_and_light() {
     std::thread::Builder::new()
@@ -3920,6 +3984,77 @@ fn test_wave_p1_parity_rest_routes_full_and_light() {
                     assert_eq!(ai_val["requires_full"], true, "{ai_val}");
                 }
 
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn test_devices_bypass_validates_ip() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let dir = std::env::temp_dir().join(format!(
+                    "tachyon_api_bypass_ip_test_{}_{}",
+                    std::process::id(),
+                    crate::store::unix_now_secs()
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                state.data.write().await.settings.panel_auth_enabled = false;
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let srv = tokio::spawn(run_server_on_listener(
+                    listener,
+                    addr.to_string(),
+                    String::new(),
+                    Arc::clone(&state),
+                    Arc::clone(&core),
+                ));
+
+                for bad_ip in ["not-an-ip", "; rm -rf /", "999.999.999.999"] {
+                    let (st, val) = send_http_request(
+                        addr,
+                        "POST",
+                        "/api/devices/bypass",
+                        Some(&json!({ "ip": bad_ip, "bypass": true })),
+                    )
+                    .await;
+                    assert_eq!(st, 400, "bad ip {bad_ip:?}: {val}");
+                    assert_eq!(val["error"], "invalid ip address", "{val}");
+                }
+
+                for valid_ip in ["192.168.1.42", "fd00::1"] {
+                    let (_, val) = send_http_request(
+                        addr,
+                        "POST",
+                        "/api/devices/bypass",
+                        Some(&json!({ "ip": valid_ip, "bypass": true })),
+                    )
+                    .await;
+                    assert_ne!(
+                        val["error"].as_str(),
+                        Some("invalid ip address"),
+                        "valid ip {valid_ip:?} must pass validation: {val}"
+                    );
+                    assert_ne!(
+                        val["error"].as_str(),
+                        Some("ip or resolvable mac is required"),
+                        "valid ip {valid_ip:?} must pass validation: {val}"
+                    );
+                }
+
+                srv.abort();
                 let _ = std::fs::remove_dir_all(&dir);
             });
         })

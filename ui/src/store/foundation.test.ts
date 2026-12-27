@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, AuthRequiredError, apiClient } from '../api/client';
+import { endpoints } from '../api/endpoints';
 import { createWsStream, type WsStreamState } from '../api/ws';
 import { getLang, initI18n, setLang, t, tr } from '../i18n';
 import {
@@ -71,6 +72,24 @@ describe('apiClient', () => {
     await expect(apiClient.post('/api/settings/save', {})).rejects.toBeInstanceOf(
       ApiError,
     );
+  });
+
+  it('preserves JSON error message on 401 for auth-exempt /api/login', async () => {
+    const listener = vi.fn();
+    const unsub = apiClient.onUnauthorized(listener);
+    globalThis.fetch = vi.fn(async () =>
+      mockJsonResponse({ error: 'Invalid credentials' }, 401),
+    ) as typeof fetch;
+
+    await expect(
+      apiClient.post('/api/login', { username: 'root', password: 'bad' }),
+    ).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 401,
+      message: 'Invalid credentials',
+    });
+    expect(listener).not.toHaveBeenCalled();
+    unsub();
   });
 });
 
@@ -390,5 +409,53 @@ describe('appStore, modalStore, toastStore', () => {
     expect(toastStore.getToasts()).toHaveLength(1);
     toastStore.dismissToast(toastId);
     expect(toastStore.getToasts()).toHaveLength(0);
+  });
+});
+
+describe('draftStore.applyAll', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('saves secrets before applyBatch and promotes committed secrets if applyBatch fails', async () => {
+    draftStore.initBaseline({
+      settings: { dns_type: 'udp', clash_api_secret: '[REDACTED]' },
+    });
+    draftStore.setField('settings', 'dns_type', 'doh');
+    draftStore.setField('settings', 'clash_api_secret', 'new-secret');
+
+    const callOrder: string[] = [];
+    vi.spyOn(endpoints.secrets, 'save').mockImplementation(async () => {
+      callOrder.push('secrets');
+      return { ok: true, updated: ['clash_api_secret'], applied: true };
+    });
+    vi.spyOn(endpoints.config, 'applyBatch').mockImplementation(async () => {
+      callOrder.push('batch');
+      return { ok: false, error: 'batch failed' };
+    });
+
+    await expect(draftStore.applyAll()).rejects.toThrow('batch failed');
+    expect(callOrder).toEqual(['secrets', 'batch']);
+    expect(draftStore.getField('settings', 'clash_api_secret')).toBe('[REDACTED]');
+    expect(
+      draftStore.getDiffItems().some((d) => d.key === 'clash_api_secret'),
+    ).toBe(false);
+    expect(draftStore.getDiffItems().some((d) => d.key === 'dns_type')).toBe(true);
+  });
+
+  it('throws reload error when applyBatch saves revision with applied=false', async () => {
+    draftStore.initBaseline({ settings: { dns_type: 'udp' } });
+    draftStore.setField('settings', 'dns_type', 'doh');
+
+    vi.spyOn(endpoints.config, 'applyBatch').mockResolvedValue({
+      ok: true,
+      revision_id: 'rev-42',
+      applied: false,
+      reload_error: 'core check failed',
+    });
+
+    await expect(draftStore.applyAll()).rejects.toThrow('core check failed');
+    expect(draftStore.getDiffItems()).toHaveLength(0);
+    expect(draftStore.getField('settings', 'dns_type')).toBe('doh');
   });
 });

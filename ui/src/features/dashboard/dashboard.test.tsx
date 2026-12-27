@@ -775,6 +775,7 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(root.querySelector('.tachyon_dashboard-page__service-stopped')?.textContent).toContain(
       'остановлена',
     );
+    expect(root.querySelector('#dashboard-customize-button')).toBeNull();
     expect(root.querySelector('.tachyon-dashboard-layout')).toBeNull();
   });
 

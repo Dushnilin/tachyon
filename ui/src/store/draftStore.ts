@@ -303,6 +303,28 @@ export async function applyAll(): Promise<{ ok: boolean; revision_id?: string }>
   }
 
   let revisionId: string | undefined;
+  let reloadError: string | undefined;
+
+  // Save secrets before applyBatch so core reload sees updated secrets.
+  if (hasSecrets) {
+    const secretsResp = await endpoints.secrets.save(secretsPayload);
+    if (secretsResp.ok === false) {
+      throw new Error(secretsResp.error || 'Failed to save secrets');
+    }
+    if (secretsResp.reload_error || secretsResp.applied === false) {
+      reloadError = secretsResp.reload_error || 'Core reload failed after saving secrets';
+    }
+    // Immediately promote committed secret keys so a subsequent applyBatch failure
+    // does not leave already-persisted secrets marked dirty.
+    for (const item of diff) {
+      if (item.scope === 'settings' && SECRET_SETTINGS_SET.has(item.key)) {
+        const hasVal = String(item.after ?? '').trim().length > 0;
+        baseline.settings[item.key] = hasVal ? REDACTED_SENTINEL : '';
+        delete overrides.settings[item.key];
+      }
+    }
+    emit();
+  }
 
   if (hasBatch) {
     const batchResp = await endpoints.config.applyBatch(batchPayload);
@@ -312,12 +334,8 @@ export async function applyAll(): Promise<{ ok: boolean; revision_id?: string }>
     if (typeof batchResp.revision_id === 'string' && batchResp.revision_id) {
       revisionId = batchResp.revision_id;
     }
-  }
-
-  if (hasSecrets) {
-    const secretsResp = await endpoints.secrets.save(secretsPayload);
-    if (secretsResp.ok === false) {
-      throw new Error(secretsResp.error || 'Failed to save secrets');
+    if (batchResp.reload_error || batchResp.applied === false) {
+      reloadError = batchResp.reload_error || 'Core reload failed after saving configuration';
     }
   }
 
@@ -336,6 +354,10 @@ export async function applyAll(): Promise<{ ok: boolean; revision_id?: string }>
   }
   overrides = createEmptyScopes();
   emit();
+
+  if (reloadError) {
+    throw new Error(`Configuration saved, but reload failed: ${reloadError}`);
+  }
 
   return revisionId ? { ok: true, revision_id: revisionId } : { ok: true };
 }
