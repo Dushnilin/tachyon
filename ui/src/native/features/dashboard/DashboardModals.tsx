@@ -1,0 +1,602 @@
+import { useEffect, useState } from 'preact/hooks';
+import { endpoints } from '../../api/endpoints';
+import {
+  IconCopy,
+  IconGlobe,
+  IconRefresh,
+  IconShield,
+  IconTrash,
+  IconZap,
+} from '../../components/Icons';
+import { ModalActions } from '../../components/Modal';
+import { Switch } from '../../components/Switch';
+import { tr } from '../../i18n';
+import { closeModal, openModal } from '../../store/modalStore';
+import { showToast } from '../../store/toastStore';
+import {
+  asString,
+  DEFAULT_SECTION_TYPE_FILTER,
+  formatCompactCount,
+  latencyTone,
+  saveSectionTypeFilter,
+  type AdblockPeriod,
+  type AdblockStats,
+  type DashboardSectionItem,
+  type DashboardSectionTypeFilter,
+  type ServerInboundItem,
+} from './helpers';
+/* @tachyon-full-only:start */
+import { qrSvgDataUri } from '../../../v2/helpers/qr';
+/* @tachyon-full-only:end */
+
+interface SectionTypeDef {
+  id: keyof DashboardSectionTypeFilter;
+  titleRu: string;
+  titleEn: string;
+  descRu: string;
+  descEn: string;
+}
+
+const SECTION_TYPE_DEFS: SectionTypeDef[] = [
+  {
+    id: 'proxy',
+    titleRu: 'Прокси и туннели',
+    titleEn: 'Proxy & Tunnels',
+    descRu:
+      'Маршруты через внешние прокси-серверы: VLESS, Trojan, Shadowsocks, WireGuard, Hysteria2 и др.',
+    descEn: 'Outbound proxy routes: VLESS, Trojan, Shadowsocks, WireGuard, Hysteria2, etc.',
+  },
+  {
+    id: 'dpi',
+    titleRu: 'Десинхронизация пакетов (Desync)',
+    titleEn: 'Packet Desync (Desync)',
+    descRu: 'Секции десинхронизации пакетов в ядре Tachyon Core (Desync).',
+    descEn: 'Native packet desync sections in Tachyon Core (Desync).',
+  },
+  {
+    id: 'dns',
+    titleRu: 'Маршрутизация DNS',
+    titleEn: 'DNS Routing',
+    descRu: 'Направленные DNS-серверы и DoH/DoT резолверы.',
+    descEn: 'Targeted upstream DNS servers and DoH/DoT resolvers.',
+  },
+  {
+    id: 'direct',
+    titleRu: 'Прямой выход мимо прокси (WAN / Bypass)',
+    titleEn: 'Direct WAN Bypass',
+    descRu: 'Секции прямого выхода в интернет без проксирования.',
+    descEn: 'Sections routed directly via WAN without proxy.',
+  },
+  {
+    id: 'block',
+    titleRu: 'Блокировка трафика (Reject)',
+    titleEn: 'Traffic Block (Reject)',
+    descRu: 'Секции отклонения нежелательного трафика и правил блокировки.',
+    descEn: 'Sections that reject matching traffic and filter rules.',
+  },
+];
+
+function SectionTypesModal({
+  initialFilter,
+  onChange,
+}: {
+  initialFilter: DashboardSectionTypeFilter;
+  onChange: (next: DashboardSectionTypeFilter) => void;
+}) {
+  const [filter, setFilter] = useState<DashboardSectionTypeFilter>(initialFilter);
+
+  const toggle = (id: keyof DashboardSectionTypeFilter) => {
+    const next = { ...filter, [id]: !filter[id] };
+    setFilter(next);
+    saveSectionTypeFilter(next);
+    onChange(next);
+  };
+
+  return (
+    <div class="ty-stack">
+      <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
+        {tr(
+          'Выберите, какие категории правил маршрутизации отображать в блоке «Секции маршрутизации» на Дашборде.',
+          'Choose which routing categories should be displayed in the Dashboard Routing Sections block.',
+        )}
+      </p>
+
+      <div class="tachyon-modal-list">
+        {SECTION_TYPE_DEFS.map((def) => {
+          const active = Boolean(filter[def.id]);
+          return (
+            <div key={def.id} class={`tachyon-section-type-card${active ? ' is-active' : ''}`}>
+              <div class="tachyon-section-type-card__info">
+                <span class="tachyon-section-icon is-proxy">
+                  {def.id === 'dpi' ? (
+                    <IconZap size={14} />
+                  ) : def.id === 'dns' || def.id === 'direct' ? (
+                    <IconGlobe size={14} />
+                  ) : (
+                    <IconShield size={14} />
+                  )}
+                </span>
+                <div class="tachyon-section-type-card__text">
+                  <div class="ty-row">
+                    <strong>{tr(def.titleRu, def.titleEn)}</strong>
+                    <span class={`badge ${active ? 'badge-ok' : 'badge-off'}`}>
+                      {active ? tr('Включено', 'Enabled') : tr('Скрыто', 'Hidden')}
+                    </span>
+                  </div>
+                  <div class="ty-muted" style={{ fontSize: '12px' }}>
+                    {tr(def.descRu, def.descEn)}
+                  </div>
+                </div>
+              </div>
+              <Switch checked={active} onChange={() => toggle(def.id)} />
+            </div>
+          );
+        })}
+      </div>
+
+      <ModalActions>
+        <button
+          type="button"
+          class="btn"
+          onClick={() => {
+            const def = { ...DEFAULT_SECTION_TYPE_FILTER };
+            setFilter(def);
+            saveSectionTypeFilter(def);
+            onChange(def);
+          }}
+        >
+          {tr('По умолчанию', 'Reset to Default')}
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          onClick={() => closeModal('section-types')}
+        >
+          {tr('Готово', 'Done')}
+        </button>
+      </ModalActions>
+    </div>
+  );
+}
+
+function NodeDetailsModal({
+  modalId,
+  section,
+  isPriority,
+  onSelectNode,
+  onTestLatency,
+}: {
+  modalId: string;
+  section: DashboardSectionItem;
+  isPriority: boolean;
+  onSelectNode: (sectionId: string, tag: string) => Promise<void>;
+  onTestLatency: (tag: string) => Promise<number>;
+}) {
+  const [members, setMembers] = useState(section.members);
+  const [selectedTag, setSelectedTag] = useState(section.activeTag);
+  const [busyTag, setBusyTag] = useState<string | null>(null);
+  const [probing, setProbing] = useState(false);
+
+  const sorted = isPriority
+    ? [...members].sort((a, b) => (a.level ?? 0) - (b.level ?? 0))
+    : [...members].sort((a, b) => {
+        if (a.latencyMs > 0 && b.latencyMs > 0) return a.latencyMs - b.latencyMs;
+        if (a.latencyMs > 0) return -1;
+        if (b.latencyMs > 0) return 1;
+        return a.label.localeCompare(b.label);
+      });
+
+  const handleSelect = async (tag: string) => {
+    setBusyTag(tag);
+    try {
+      await onSelectNode(section.id, tag);
+      setSelectedTag(tag);
+      setMembers((prev) => prev.map((m) => ({ ...m, active: m.tag === tag })));
+    } finally {
+      setBusyTag(null);
+    }
+  };
+
+  const handleProbeAll = async () => {
+    setProbing(true);
+    try {
+      const next = await Promise.all(
+        members.map(async (m) => {
+          const delay = await onTestLatency(m.tag);
+          return delay > 0 ? { ...m, latencyMs: delay } : m;
+        }),
+      );
+      setMembers(next);
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  return (
+    <div class="ty-stack">
+      <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+        <span class="ty-muted" style={{ fontSize: '12.5px' }}>
+          {isPriority
+            ? tr(
+                'Приоритетный выбор узлов по уровням отказоустойчивости.',
+                'Priority node selection ordered by failover levels.',
+              )
+            : tr(
+                'Автоматический выбор узла по минимальной задержке.',
+                'Automatic node selection by lowest latency.',
+              )}
+        </span>
+        <button type="button" class="btn btn-sm" disabled={probing} onClick={handleProbeAll}>
+          <IconRefresh size={13} className={probing ? 'ty-spin' : undefined} />
+          <span>{probing ? tr('Проверка...', 'Testing...') : tr('Проверить задержку', 'Test latency')}</span>
+        </button>
+      </div>
+
+      {sorted.length === 0 ? (
+        <div class="ty-muted" style={{ fontSize: '12.5px' }}>
+          {tr('В этой секции нет доступных узлов.', 'No nodes configured in this section.')}
+        </div>
+      ) : (
+        <div class="table-wrap">
+          <table class="ty-table">
+            <thead>
+              <tr>
+                {isPriority && <th>{tr('Уровень', 'Level')}</th>}
+                <th>{tr('Узел', 'Node')}</th>
+                <th>{tr('Протокол', 'Protocol')}</th>
+                <th>{tr('Задержка', 'Latency')}</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((member) => {
+                const isActive = member.tag === selectedTag;
+                const tone = latencyTone(member.latencyMs);
+                return (
+                  <tr key={member.tag}>
+                    {isPriority && (
+                      <td>
+                        <span class="badge badge-proto tabnum">L{member.level ?? 1}</span>
+                      </td>
+                    )}
+                    <td>
+                      <div class="ty-row">
+                        <span class={`tachyon-status-dot ${isActive ? 'is-ok' : ''}`} />
+                        <strong>{member.label}</strong>
+                      </div>
+                    </td>
+                    <td>
+                      <span class="badge badge-proto">
+                        {[member.protocol, member.transport].filter(Boolean).join(' ')}
+                      </span>
+                    </td>
+                    <td>
+                      <span
+                        class={`badge tabnum ${
+                          tone === 'ok'
+                            ? 'badge-ok'
+                            : tone === 'warn'
+                              ? 'badge-warn'
+                              : tone === 'danger'
+                                ? 'badge-danger'
+                                : 'badge-off'
+                        }`}
+                      >
+                        {member.latencyMs > 0 ? `${member.latencyMs} ms` : '—'}
+                      </span>
+                    </td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button
+                        type="button"
+                        class={`btn btn-sm${isActive ? ' btn-primary' : ''}`}
+                        disabled={isActive || busyTag === member.tag}
+                        onClick={() => void handleSelect(member.tag)}
+                      >
+                        {isActive
+                          ? tr('Активен', 'Active')
+                          : busyTag === member.tag
+                            ? '...'
+                            : tr('Выбрать', 'Select')}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <ModalActions>
+        <button type="button" class="btn" onClick={() => closeModal(modalId)}>
+          {tr('Закрыть', 'Close')}
+        </button>
+      </ModalActions>
+    </div>
+  );
+}
+
+function AdguardJournalModal({
+  stats,
+  period,
+  onCleared,
+}: {
+  stats: AdblockStats;
+  period: AdblockPeriod;
+  onCleared: () => void;
+}) {
+  const [clearing, setClearing] = useState(false);
+
+  const handleClear = async () => {
+    setClearing(true);
+    try {
+      await endpoints.dns.clearBlockStats();
+      showToast(tr('Журнал блокировок очищен', 'Block log cleared'), 'success');
+      onCleared();
+      closeModal('adguard-journal');
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : tr('Не удалось очистить журнал', 'Failed to clear log'),
+        'error',
+      );
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  return (
+    <div class="ty-stack">
+      <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+        <span class="badge badge-proto tabnum">
+          {tr('Период', 'Period')}: {period} • {formatCompactCount(stats.total_blocked)}{' '}
+          {tr('событий', 'events')}
+        </span>
+        <button
+          type="button"
+          class="btn btn-sm btn-danger"
+          disabled={clearing || stats.disabled}
+          onClick={() => void handleClear()}
+        >
+          <IconTrash size={13} />
+          <span>{clearing ? tr('Очистка...', 'Clearing...') : tr('Очистить журнал', 'Clear log')}</span>
+        </button>
+      </div>
+
+      {stats.top_domains.length > 0 && (
+        <div class="ty-stack" style={{ gap: '6px' }}>
+          <div class="card-title" style={{ marginBottom: 0 }}>
+            {tr('Топ заблокированных доменов', 'Top blocked domains')}
+          </div>
+          <div class="table-wrap">
+            <table class="ty-table">
+              <thead>
+                <tr>
+                  <th>{tr('Домен', 'Domain')}</th>
+                  <th>{tr('Источник', 'Source')}</th>
+                  <th style={{ textAlign: 'right' }}>{tr('Кол-во', 'Count')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stats.top_domains.slice(0, 10).map((d) => (
+                  <tr key={d.domain}>
+                    <td class="mono">{d.domain}</td>
+                    <td>{d.list_source || '—'}</td>
+                    <td class="tabnum" style={{ textAlign: 'right' }}>
+                      {formatCompactCount(d.count)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <div class="ty-stack" style={{ gap: '6px' }}>
+        <div class="card-title" style={{ marginBottom: 0 }}>
+          {tr('Последние события', 'Recent events')}
+        </div>
+        {stats.recent_events.length === 0 ? (
+          <div class="ty-muted" style={{ fontSize: '12.5px' }}>
+            {tr('Нет записей за выбранный период.', 'No log entries for this period.')}
+          </div>
+        ) : (
+          <div class="table-wrap">
+            <table class="ty-table">
+              <thead>
+                <tr>
+                  <th>{tr('Клиент', 'Client')}</th>
+                  <th>{tr('Домен', 'Domain')}</th>
+                  <th>{tr('Правило', 'Rule')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stats.recent_events.slice(0, 20).map((ev, idx) => (
+                  <tr key={`${ev.domain}-${idx}`}>
+                    <td>{ev.client_name || ev.client_ip}</td>
+                    <td class="mono">{ev.domain}</td>
+                    <td class="mono ty-muted">{ev.matched_rule || ev.list_source || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <ModalActions>
+        <button type="button" class="btn" onClick={() => closeModal('adguard-journal')}>
+          {tr('Закрыть', 'Close')}
+        </button>
+      </ModalActions>
+    </div>
+  );
+}
+
+function ServerShareQrModal({ server }: { server: ServerInboundItem }) {
+  const [loading, setLoading] = useState(true);
+  const [uri, setUri] = useState('');
+  const [subUrl, setSubUrl] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    endpoints.servers
+      .share({ id: server.id })
+      .then((res) => {
+        if (!active) return;
+        setUri(asString(res.uri || res.wg_conf));
+        setSubUrl(asString(res.sub_url));
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : tr('Ошибка загрузки', 'Load failed'));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [server.id]);
+
+  let qrSrc = '';
+  /* @tachyon-full-only:start */
+  qrSrc = uri ? qrSvgDataUri(uri) : '';
+  /* @tachyon-full-only:end */
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(tr('Скопировано в буфер обмена', 'Copied to clipboard'), 'success');
+    } catch {
+      showToast(tr('Не удалось скопировать', 'Failed to copy'), 'error');
+    }
+  };
+
+  return (
+    <div class="ty-stack">
+      {loading ? (
+        <div class="ty-skeleton" style={{ height: '160px' }} />
+      ) : error ? (
+        <div class="badge badge-danger">{error}</div>
+      ) : (
+        <>
+          {qrSrc && (
+            <div class="tachyon-qr-wrap">
+              <img src={qrSrc} alt={`QR ${server.label}`} width={196} height={196} />
+            </div>
+          )}
+          {uri && (
+            <div class="ty-stack" style={{ gap: '6px' }}>
+              <span class="ty-muted" style={{ fontSize: '12px' }}>
+                {tr('Ссылка подключения', 'Connection URI')}
+              </span>
+              <div class="ty-row">
+                <input class="ty-input mono" readOnly value={uri} />
+                <button type="button" class="btn" onClick={() => void copyText(uri)}>
+                  <IconCopy size={13} />
+                  <span>{tr('Копировать', 'Copy')}</span>
+                </button>
+              </div>
+            </div>
+          )}
+          {subUrl && (
+            <div class="ty-row">
+              <span class="ty-muted" style={{ fontSize: '12px' }}>
+                {tr('Подписка', 'Subscription')}:
+              </span>
+              <code class="mono">{subUrl}</code>
+            </div>
+          )}
+        </>
+      )}
+
+      <ModalActions>
+        <button type="button" class="btn" onClick={() => closeModal('server-share-qr')}>
+          {tr('Закрыть', 'Close')}
+        </button>
+      </ModalActions>
+    </div>
+  );
+}
+
+export function openSectionTypesModal(
+  currentFilter: DashboardSectionTypeFilter,
+  onChange: (next: DashboardSectionTypeFilter) => void,
+): void {
+  openModal({
+    id: 'section-types',
+    title: tr('Настройка типов секций на дашборде', 'Dashboard Section Types Filter'),
+    size: 'md',
+    content: <SectionTypesModal initialFilter={currentFilter} onChange={onChange} />,
+  });
+}
+
+export function openUrlTestDetailsModal(
+  section: DashboardSectionItem,
+  onSelectNode: (sectionId: string, tag: string) => Promise<void>,
+  onTestLatency: (tag: string) => Promise<number>,
+): void {
+  openModal({
+    id: 'urltest-details',
+    title: `${tr('Детали URLTest', 'URLTest details')}: ${section.label}`,
+    size: 'lg',
+    content: (
+      <NodeDetailsModal
+        modalId="urltest-details"
+        section={section}
+        isPriority={false}
+        onSelectNode={onSelectNode}
+        onTestLatency={onTestLatency}
+      />
+    ),
+  });
+}
+
+export function openPriorityDetailsModal(
+  section: DashboardSectionItem,
+  onSelectNode: (sectionId: string, tag: string) => Promise<void>,
+  onTestLatency: (tag: string) => Promise<number>,
+): void {
+  openModal({
+    id: 'priority-details',
+    title: `${tr('Детали Priority', 'Priority details')}: ${section.label}`,
+    size: 'lg',
+    content: (
+      <NodeDetailsModal
+        modalId="priority-details"
+        section={section}
+        isPriority={true}
+        onSelectNode={onSelectNode}
+        onTestLatency={onTestLatency}
+      />
+    ),
+  });
+}
+
+export function openAdguardJournalModal(
+  stats: AdblockStats,
+  period: AdblockPeriod,
+  onCleared: () => void,
+): void {
+  openModal({
+    id: 'adguard-journal',
+    title: tr('Журнал блокировок рекламы', 'Adblock Log'),
+    size: 'lg',
+    content: <AdguardJournalModal stats={stats} period={period} onCleared={onCleared} />,
+  });
+}
+
+export function openServerShareQrModal(server: ServerInboundItem): void {
+  openModal({
+    id: 'server-share-qr',
+    title: `${tr('Подключение / QR', 'Share / QR')}: ${server.label}`,
+    size: 'md',
+    content: <ServerShareQrModal server={server} />,
+  });
+}

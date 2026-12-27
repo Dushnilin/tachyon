@@ -96,7 +96,7 @@ export function lazyScreen(loader: ScreenLoader): ScreenComponent {
 }
 
 export const ScreenRegistry: Partial<Record<NavKey, ScreenLoader>> = {
-  dashboard: createPlaceholderLoader('dashboard'),
+  dashboard: () => import('../features/dashboard/DashboardView'),
   'section:sections': createPlaceholderLoader('section:sections'),
   'section:outbounds': createPlaceholderLoader('section:outbounds'),
   'section:conditions': createPlaceholderLoader('section:conditions'),

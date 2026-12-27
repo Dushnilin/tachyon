@@ -210,7 +210,8 @@ export const endpoints = {
     speedTestStart: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/dns/speed-test/start', payload),
     speedTestStatus: () => apiClient.get<JsonRecord>('/api/dns/speed-test/status'),
-    blockStats: () => apiClient.get<JsonRecord>('/api/dns/block-stats'),
+    blockStats: (period?: string) =>
+      apiClient.get<JsonRecord>(`/api/dns/block-stats${qs(period ? { period } : undefined)}`),
     clearBlockStats: () => apiClient.post<ApiOkResponse>('/api/dns/block-stats/clear'),
     updateHosts: () => apiClient.post<ApiOkResponse>('/api/dns/hosts/update'),
     fakeipCheck: () => apiClient.get<JsonRecord>('/api/diagnostics/fakeip-check'),
