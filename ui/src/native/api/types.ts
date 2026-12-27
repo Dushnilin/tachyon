@@ -69,7 +69,9 @@ export interface StoreSnapshot {
   guest_mode?: JsonRecord;
   sections?: unknown[];
   sources?: unknown[];
+  outbound_sources?: unknown[];
   groups?: unknown[];
+  outbound_groups?: unknown[];
   conditions?: unknown[];
   balancers?: unknown[];
   servers?: unknown[];
@@ -133,6 +135,7 @@ export interface SecretsResponse extends ApiOkResponse {
 }
 
 export interface RulesetPreviewRequest {
+  name?: string;
   source?: string;
   url?: string;
   path?: string;

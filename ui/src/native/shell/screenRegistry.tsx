@@ -97,10 +97,10 @@ export function lazyScreen(loader: ScreenLoader): ScreenComponent {
 
 export const ScreenRegistry: Partial<Record<NavKey, ScreenLoader>> = {
   dashboard: () => import('../features/dashboard/DashboardView'),
-  'section:sections': createPlaceholderLoader('section:sections'),
-  'section:outbounds': createPlaceholderLoader('section:outbounds'),
-  'section:conditions': createPlaceholderLoader('section:conditions'),
-  'section:balancers': createPlaceholderLoader('section:balancers'),
+  'section:sections': () => import('../features/routes/SectionsView'),
+  'section:outbounds': () => import('../features/routes/OutboundsView'),
+  'section:conditions': () => import('../features/routes/ConditionsView'),
+  'section:balancers': () => import('../features/routes/BalancersView'),
   /* @tachyon-full-only:start */
   profile: createPlaceholderLoader('profile'),
   schedule: createPlaceholderLoader('schedule'),

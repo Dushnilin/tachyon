@@ -94,8 +94,8 @@ export const endpoints = {
     delete: (id: string) => apiClient.post<ApiOkResponse>('/api/sections/delete', { id }),
     selectNode: (payload: JsonRecord) =>
       apiClient.post<ApiOkResponse>('/api/sections/select-node', payload),
-    reorder: (order: string[]) =>
-      apiClient.post<ApiOkResponse>('/api/sections/reorder', { order }),
+    reorder: (payload: { id: string; dir?: number; to_index?: number }) =>
+      apiClient.post<ApiOkResponse>('/api/sections/reorder', payload),
     tempOverrides: () => apiClient.get<JsonRecord>('/api/routing/temp-overrides'),
     setTempOverride: (payload: JsonRecord) =>
       apiClient.post<ApiOkResponse>('/api/routing/temp-overrides', payload),
