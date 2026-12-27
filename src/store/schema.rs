@@ -11,8 +11,11 @@ pub struct GlobalSettings {
     #[serde(default)]
     pub luci_launcher_auto_open: bool,
     pub admin_user: String,
+    #[serde(default)]
     pub admin_pass_hash: String,
+    #[serde(default)]
     pub admin_pass_salt: String,
+    #[serde(default)]
     pub session_secret: String,
     #[serde(default = "default_true")]
     pub panel_auth_enabled: bool,

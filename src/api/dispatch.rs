@@ -1307,13 +1307,16 @@ pub(super) async fn dispatch_api(
             let Ok(mut candidate) = serde_json::from_slice::<RouterStoreData>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid store schema"})).await;
             };
-            let prev_sources: std::collections::HashMap<String, OutboundSource> = {
+            let (existing, prev_sources) = {
                 let cur = state.data.read().await;
-                cur.outbound_sources
+                let map: std::collections::HashMap<String, OutboundSource> = cur
+                    .outbound_sources
                     .iter()
                     .map(|s| (s.id.clone(), s.clone()))
-                    .collect()
+                    .collect();
+                (cur.clone(), map)
             };
+            preserve_redacted_store_secrets(&mut candidate, &existing);
             let mut subs_to_refresh = Vec::new();
             let mut inline_links_to_parse: Vec<(usize, Vec<String>)> = Vec::new();
             for (src_idx, src) in candidate.outbound_sources.iter_mut().enumerate() {

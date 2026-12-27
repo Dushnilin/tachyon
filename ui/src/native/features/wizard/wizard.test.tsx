@@ -15,6 +15,7 @@ import {
   ConnectionWizardContent,
   openConnectionWizardModal,
 } from './ConnectionWizardModal';
+import { WarpAutoWizardPanel } from './WarpAutoWizardPanel';
 import {
   buildTrsUrls,
   buildWizardStorePayload,
@@ -486,5 +487,190 @@ describe('ConnectionWizard (native 4-step)', () => {
 
     expect(getModals().some((m) => m.id === 'connection-wizard')).toBe(true);
     expect(document.querySelector('[data-wizard-step="1"]')).not.toBeNull();
+  });
+
+  it('persists warp_auto source before scan/reset/export and passes id to every warp-auto endpoint', async () => {
+    const saveSpy = vi.spyOn(endpoints.sources, 'save').mockResolvedValue({ ok: true });
+    const statusSpy = vi.spyOn(endpoints.warpAuto, 'status').mockResolvedValue({
+      ok: true,
+      native_scanner_available: true,
+      sources: [],
+    });
+    const servicesSpy = vi.spyOn(endpoints.warpAuto, 'services').mockResolvedValue({
+      ok: true,
+      services: [{ id: 'youtube', name: 'YouTube' }],
+    });
+    const scanSpy = vi.spyOn(endpoints.warpAuto, 'scan').mockResolvedValue({ ok: true });
+    const cancelSpy = vi.spyOn(endpoints.warpAuto, 'cancel').mockResolvedValue({ ok: true });
+    const resetSpy = vi.spyOn(endpoints.warpAuto, 'reset').mockResolvedValue({ ok: true });
+    const exportSpy = vi
+      .spyOn(endpoints.warpAuto, 'exportConfig')
+      .mockResolvedValue({ ok: true, slots: [] });
+    vi.spyOn(endpoints.bootstrap, 'get').mockResolvedValue({
+      edition: 'full',
+      store: {
+        ...makeBaseStore(),
+        outbound_sources: [
+          { id: 'src_warp_auto_test', source_type: 'warp_auto', name: 'WARP Auto Test' },
+        ],
+      },
+    });
+
+    const draft = createInitialWizardDraft([]);
+    draft.method = 'warp_auto';
+    draft.connName = 'WARP Auto Test';
+
+    const root = mount(
+      <>
+        <WarpAutoWizardPanel
+          sourceId="src_warp_auto_test"
+          draft={draft}
+          onPatch={vi.fn()}
+        />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    expect(statusSpy).toHaveBeenCalledWith('src_warp_auto_test');
+    expect(servicesSpy).toHaveBeenCalledTimes(1);
+
+    clickButtonByText(root, 'Сканировать');
+    await flushPromises();
+    expect(saveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'src_warp_auto_test',
+        source_type: 'warp_auto',
+      }),
+    );
+    expect(scanSpy).toHaveBeenCalledWith({ id: 'src_warp_auto_test', async: true });
+    expect(saveSpy.mock.invocationCallOrder[0]).toBeLessThan(scanSpy.mock.invocationCallOrder[0]);
+
+    clickButtonByText(root, 'Отменить');
+    await flushPromises();
+    expect(cancelSpy).toHaveBeenCalledWith('src_warp_auto_test');
+
+    clickButtonByText(root, 'Сбросить');
+    await flushPromises();
+    expect(resetSpy).toHaveBeenCalledWith('src_warp_auto_test');
+
+    clickButtonByText(root, 'Экспорт');
+    await flushPromises();
+    expect(exportSpy).toHaveBeenCalledWith('src_warp_auto_test');
+  });
+
+  it('Step 4 runs real DNS benchmark for autotune and applies custom DNS, detour, and IPv6 mode', async () => {
+    const benchSpy = vi.spyOn(endpoints.dns, 'benchmark').mockResolvedValue({
+      recommended: '1.1.1.1',
+      results: [
+        { server: '1.1.1.1', protocol: 'Cloudflare DoH (1.1.1.1)', latency_ms: 14, reachable: true },
+        { server: '77.88.8.8', protocol: 'Yandex DNS (77.88.8.8)', latency_ms: 28, reachable: true },
+      ],
+    });
+    vi.spyOn(endpoints.store, 'get').mockResolvedValue(makeBaseStore());
+    const applySpy = vi.spyOn(endpoints.wizard, 'apply').mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.bootstrap, 'get').mockResolvedValue({
+      edition: 'full',
+      store: makeBaseStore(),
+    });
+
+    const root = mount(
+      <>
+        <ConnectionWizardContent modalId="wiz-dns" />
+        <ToastHost />
+      </>,
+    );
+
+    act(() => {
+      (root.querySelector('[data-wizard-method="desync"]') as HTMLButtonElement).click();
+    });
+    act(() => {
+      (root.querySelector('[data-wizard-step="4"]') as HTMLButtonElement).click();
+    });
+
+    // Click Auto-Tune DNS -> must call POST /api/dns/benchmark and NOT hardcode Yandex
+    act(() => {
+      (root.querySelector('[data-wizard-dns="autotune"]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+
+    expect(benchSpy).toHaveBeenCalledTimes(1);
+    expect(root.textContent).toContain('cloudflare-dns.com');
+    expect(root.textContent).toContain('14 мс');
+
+    // Toggle DNS detour & select dual_stack IPv6
+    const detourCheckbox = Array.from(root.querySelectorAll('label')).find((el) =>
+      el.textContent?.includes('DNS Detour'),
+    )?.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(detourCheckbox).toBeDefined();
+    act(() => {
+      detourCheckbox.checked = true;
+      detourCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const ipv6Select = Array.from(root.querySelectorAll('select')).find((sel) =>
+      Array.from(sel.options).some((opt) => opt.value === 'dual_stack'),
+    ) as HTMLSelectElement;
+    expect(ipv6Select).toBeDefined();
+    act(() => {
+      ipv6Select.value = 'dual_stack';
+      ipv6Select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    clickButtonByText(root, 'Применить и запустить');
+    await flushPromises();
+
+    const applied = applySpy.mock.calls[0][0] as JsonRecord;
+    const settings = applied.settings as JsonRecord;
+    expect(settings.dns_type).toBe('doh');
+    expect(settings.dns_servers).toEqual(['https://cloudflare-dns.com/dns-query']);
+    expect(settings.dns_detour_enabled).toBe(true);
+    expect(settings.dns_detour_section).toBeTruthy();
+    expect(settings.ipv6_mode).toBe('dual_stack');
+    expect(settings.enable_ipv6).toBe(true);
+
+    // Also test custom DNS server serialization
+    const customDraft = createInitialWizardDraft([]);
+    customDraft.globalDnsPreset = 'custom';
+    customDraft.customGlobalDnsType = 'dot';
+    customDraft.customGlobalDnsServer = '9.9.9.9, 149.112.112.112';
+    const customPayload = buildWizardStorePayload(makeBaseStore(), customDraft, null);
+    const customSettings = customPayload.settings as JsonRecord;
+    expect(customSettings.dns_type).toBe('dot');
+    expect(customSettings.dns_servers).toEqual(['9.9.9.9', '149.112.112.112']);
+  });
+
+  it('Step 1 1-click quick launch applies preset + pasted subscription URL immediately', async () => {
+    vi.spyOn(endpoints.store, 'get').mockResolvedValue(makeBaseStore());
+    const applySpy = vi.spyOn(endpoints.wizard, 'apply').mockResolvedValue({ ok: true });
+    const bootstrapSpy = vi.spyOn(endpoints.bootstrap, 'get').mockResolvedValue({
+      edition: 'full',
+      store: makeBaseStore(),
+    });
+
+    const root = mount(
+      <>
+        <ConnectionWizardContent modalId="wiz-quick" />
+        <ToastHost />
+      </>,
+    );
+
+    const quickInput = root.querySelector('[data-wizard-quick-input]') as HTMLTextAreaElement;
+    setInputValue(quickInput, 'https://fast.example.com/sub');
+
+    const launchBtn = root.querySelector('[data-wizard-quick-launch]') as HTMLButtonElement;
+    expect(launchBtn).not.toBeNull();
+    expect(launchBtn.textContent).toContain('Подключить и запустить в 1 клик');
+
+    act(() => {
+      launchBtn.click();
+    });
+    await flushPromises();
+
+    expect(applySpy).toHaveBeenCalledTimes(1);
+    const body = applySpy.mock.calls[0][0] as JsonRecord;
+    const sources = body.outbound_sources as JsonRecord[];
+    expect(sources[0].source_type).toBe('subscription');
+    expect(sources[0].subscription_urls).toEqual(['https://fast.example.com/sub']);
+    expect(bootstrapSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -2792,6 +2792,190 @@ mod p5_api_contract_tests {
     }
 
     #[test]
+    fn test_wizard_apply_roundtrips_redacted_get_store_preserves_secrets() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
+                    let tmp_dir = std::env::temp_dir().join(format!(
+                        "tachyon_api_wizard_roundtrip_{}_{}",
+                        std::process::id(),
+                        crate::store::unix_now_secs()
+                    ));
+                    let state = AppState::load_or_create(tmp_dir.join("tachyon.json")).unwrap();
+                    {
+                        let mut d = state.data.write().await;
+                        d.settings.panel_auth_enabled = false;
+                        d.settings.admin_pass_hash = "HASH_KEEP_ME".to_string();
+                        d.settings.admin_pass_salt = "SALT_KEEP_ME".to_string();
+                        d.settings.session_secret = "SESSION_KEEP_ME".to_string();
+                        d.settings.clash_api_secret = "CLASH_SECRET_KEEP".to_string();
+                        d.settings.yacd_secret_key = "YACD_SECRET_KEEP".to_string();
+                        d.settings.agent_api_token = "AGENT_TOKEN_KEEP".to_string();
+                        d.settings.ai_doctor_api_key = "AI_KEY_KEEP".to_string();
+                        d.settings.server_subscription_token = "SUB_TOKEN_KEEP".to_string();
+                        #[cfg(feature = "tg-bot")]
+                        {
+                            d.telegram.bot_token = "123456:BOT_SECRET_KEEP".to_string();
+                            d.telegram.webhook_secret = "WH_SECRET_KEEP".to_string();
+                            d.telegram.managed_routers = vec![crate::store::ManagedRouter {
+                                id: "r1".to_string(),
+                                name: "Edge".to_string(),
+                                url: "http://10.0.0.2:8080".to_string(),
+                                api_token: "ROUTER_TOKEN_KEEP".to_string(),
+                                enabled: true,
+                            }];
+                        }
+                        #[cfg(not(feature = "tg-bot"))]
+                        {
+                            d.telegram = serde_json::json!({
+                                "bot_token": "123456:BOT_SECRET_KEEP",
+                                "webhook_secret": "WH_SECRET_KEEP",
+                                "managed_routers": [
+                                    {
+                                        "id": "r1",
+                                        "name": "Edge",
+                                        "url": "http://10.0.0.2:8080",
+                                        "api_token": "ROUTER_TOKEN_KEEP",
+                                        "enabled": true
+                                    }
+                                ]
+                            });
+                        }
+                    }
+                    let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+                    let srv = tokio::spawn(run_server_on_listener(
+                        listener,
+                        addr.to_string(),
+                        String::new(),
+                        Arc::clone(&state),
+                        Arc::clone(&core),
+                    ));
+
+                    // 1. GET /api/store
+                    let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+                    sock.write_all(
+                        b"GET /api/store HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                    let mut buf = Vec::new();
+                    sock.read_to_end(&mut buf).await.unwrap();
+                    let resp = String::from_utf8_lossy(&buf);
+                    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+                    let raw_body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+                    assert!(
+                        !raw_body.contains("HASH_KEEP_ME")
+                            && !raw_body.contains("SESSION_KEEP_ME")
+                            && !raw_body.contains("BOT_SECRET_KEEP")
+                            && !raw_body.contains("ROUTER_TOKEN_KEEP"),
+                        "GET /api/store leaked secrets"
+                    );
+
+                    let mut payload: serde_json::Value =
+                        serde_json::from_str(raw_body).expect("valid JSON");
+                    // Simulate clearing one secret field to verify empty-string preservation too.
+                    payload["settings"]["ai_doctor_api_key"] = serde_json::json!("");
+                    payload["settings"]["dns_type"] = serde_json::json!("doh");
+                    payload["settings"]["dns_servers"] =
+                        serde_json::json!(["https://cloudflare-dns.com/dns-query"]);
+                    payload["outbound_sources"] = serde_json::json!([
+                        {
+                            "id": "src_wiz_test",
+                            "enabled": true,
+                            "name": "Wizard Test Sub",
+                            "source_type": "subscription",
+                            "subscription_urls": ["https://sub.example.com/list"]
+                        }
+                    ]);
+                    payload["sections"] = serde_json::json!([
+                        {
+                            "id": "sec_wiz_test",
+                            "enabled": true,
+                            "label": "Main",
+                            "connection_type": "proxy",
+                            "action": "proxy",
+                            "outbound_source_refs": ["src_wiz_test"],
+                            "community_lists": ["youtube"],
+                            "rule_set_urls": [
+                                "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon/youtube.trs"
+                            ]
+                        }
+                    ]);
+
+                    // 2. POST /api/wizard/apply with mutated redacted store
+                    let post_body = serde_json::to_vec(&payload).unwrap();
+                    let req = format!(
+                        "POST /api/wizard/apply HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        post_body.len()
+                    );
+                    let mut sock2 = tokio::net::TcpStream::connect(addr).await.unwrap();
+                    sock2.write_all(req.as_bytes()).await.unwrap();
+                    sock2.write_all(&post_body).await.unwrap();
+                    let mut buf2 = Vec::new();
+                    sock2.read_to_end(&mut buf2).await.unwrap();
+                    let resp2 = String::from_utf8_lossy(&buf2);
+                    assert!(resp2.starts_with("HTTP/1.1 200 OK"), "{resp2}");
+
+                    // 3. Assert mutations saved AND all secrets/hashes intact
+                    let stored = state.data.read().await;
+                    assert_eq!(stored.settings.admin_pass_hash, "HASH_KEEP_ME");
+                    assert_eq!(stored.settings.admin_pass_salt, "SALT_KEEP_ME");
+                    assert_eq!(stored.settings.session_secret, "SESSION_KEEP_ME");
+                    assert_eq!(stored.settings.clash_api_secret, "CLASH_SECRET_KEEP");
+                    assert_eq!(stored.settings.yacd_secret_key, "YACD_SECRET_KEEP");
+                    assert_eq!(stored.settings.agent_api_token, "AGENT_TOKEN_KEEP");
+                    assert_eq!(stored.settings.ai_doctor_api_key, "AI_KEY_KEEP");
+                    assert_eq!(stored.settings.server_subscription_token, "SUB_TOKEN_KEEP");
+                    assert_eq!(stored.settings.dns_type, "doh");
+                    assert_eq!(
+                        stored.settings.dns_servers,
+                        vec!["https://cloudflare-dns.com/dns-query".to_string()]
+                    );
+                    assert!(stored.outbound_sources.iter().any(|s| s.id == "src_wiz_test"));
+                    assert!(stored.sections.iter().any(|s| s.id == "sec_wiz_test"));
+                    #[cfg(feature = "tg-bot")]
+                    {
+                        assert_eq!(stored.telegram.bot_token, "123456:BOT_SECRET_KEEP");
+                        assert_eq!(stored.telegram.webhook_secret, "WH_SECRET_KEEP");
+                        assert_eq!(
+                            stored.telegram.managed_routers[0].api_token,
+                            "ROUTER_TOKEN_KEEP"
+                        );
+                    }
+                    #[cfg(not(feature = "tg-bot"))]
+                    {
+                        assert_eq!(
+                            stored.telegram["bot_token"].as_str(),
+                            Some("123456:BOT_SECRET_KEEP")
+                        );
+                        assert_eq!(
+                            stored.telegram["webhook_secret"].as_str(),
+                            Some("WH_SECRET_KEEP")
+                        );
+                        assert_eq!(
+                            stored.telegram["managed_routers"][0]["api_token"].as_str(),
+                            Some("ROUTER_TOKEN_KEEP")
+                        );
+                    }
+
+                    srv.abort();
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn test_static_ui_gz_only_fallback_and_vary_header() {
         std::thread::Builder::new()
             .stack_size(8 * 1024 * 1024)

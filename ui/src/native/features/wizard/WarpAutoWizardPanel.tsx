@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { Select } from '../../components/Select';
 import { tr } from '../../i18n';
+import { appStore } from '../../store/appStore';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
-import type { WizardDraft } from './wizardSteps';
+import { resolveWizardSourceName, type WizardDraft } from './wizardSteps';
 
 export interface WarpAutoWizardPanelProps {
   sourceId: string;
@@ -34,11 +35,45 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
   const [services, setServices] = useState<WarpAutoServiceOption[]>([]);
   const [exportText, setExportText] = useState('');
   const [statusError, setStatusError] = useState('');
+  const persistedKeyRef = useRef('');
+
+  const ensureSourcePersisted = async (): Promise<boolean> => {
+    const payload: JsonRecord = {
+      id: sourceId,
+      enabled: true,
+      name: resolveWizardSourceName(draft),
+      source_type: 'warp_auto',
+      warp_auto_protocol: draft.warpAutoProtocol || 'auto',
+      warp_auto_count: Math.max(1, Math.min(8, draft.warpAutoCount || 3)),
+      warp_auto_services: draft.warpAutoServices,
+      warp_auto_match_mode: draft.warpAutoMatchMode || 'all',
+    };
+    const key = JSON.stringify(payload);
+    const existingSources = Array.isArray(appStore.getState().store?.outbound_sources)
+      ? (appStore.getState().store?.outbound_sources as JsonRecord[])
+      : [];
+    const existsInStore = existingSources.some(
+      (s) => asString(s.id) === sourceId && asString(s.source_type) === 'warp_auto',
+    );
+    if (existsInStore && persistedKeyRef.current === key) {
+      return true;
+    }
+    const res = await endpoints.sources.save(payload);
+    if (res && res.ok === false) {
+      setStatusError(
+        asString(res.error, tr('Не удалось сохранить источник WARP Auto', 'Failed to save WARP Auto source')),
+      );
+      return false;
+    }
+    persistedKeyRef.current = key;
+    await appStore.refreshBootstrap();
+    return true;
+  };
 
   const loadStatusAndServices = async () => {
     setStatusError('');
     const [statusRes, servicesRes] = await Promise.allSettled([
-      endpoints.warpAuto.status(),
+      endpoints.warpAuto.status(sourceId),
       endpoints.warpAuto.services(),
     ]);
     if (statusRes.status === 'fulfilled') {
@@ -46,7 +81,9 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
       setScannerReady(asBool(data.native_scanner_available, true));
       const srcList = (Array.isArray(data.sources) ? data.sources : []).map(asRecord);
       const target =
-        srcList.find((s) => asString(s.source_id) === sourceId) ?? srcList[0] ?? null;
+        srcList.find((s) => asString(s.source_id) === sourceId) ??
+        (data.source && typeof data.source === 'object' ? asRecord(data.source) : null) ??
+        null;
       if (target) {
         setScanning(asBool(target.scanning, false));
         const rawSlots = (Array.isArray(target.slots) ? target.slots : []).map((item) => {
@@ -84,6 +121,7 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
   };
 
   useEffect(() => {
+    persistedKeyRef.current = '';
     void loadStatusAndServices();
   }, [sourceId]);
 
@@ -99,6 +137,7 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
     setBusy(true);
     setStatusError('');
     try {
+      if (!(await ensureSourcePersisted())) return;
       const res = await endpoints.warpAuto.scan({ id: sourceId, async: true });
       if (res && asBool(res.ok, true)) {
         setScanning(true);
@@ -116,7 +155,7 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
   const handleCancel = async () => {
     setBusy(true);
     try {
-      await endpoints.warpAuto.cancel();
+      await endpoints.warpAuto.cancel(sourceId);
       setScanning(false);
       showToast(tr('Сканирование остановлено', 'Scan cancelled'), 'info');
     } catch (err) {
@@ -128,8 +167,10 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
 
   const handleReset = async () => {
     setBusy(true);
+    setStatusError('');
     try {
-      await endpoints.warpAuto.reset();
+      if (!(await ensureSourcePersisted())) return;
+      await endpoints.warpAuto.reset(sourceId);
       setSlots([]);
       showToast(tr('Результаты WARP Auto сброшены', 'WARP Auto results reset'), 'info');
     } catch (err) {
@@ -140,7 +181,9 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
   };
 
   const handleTogglePin = async (row: WarpAutoSlotRow) => {
+    setStatusError('');
     try {
+      if (!(await ensureSourcePersisted())) return;
       await endpoints.warpAuto.pin({ id: sourceId, slot: row.slot, pinned: !row.pinned });
       setSlots((prev) =>
         prev.map((item) =>
@@ -154,7 +197,9 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
 
   const handleDeploy = async () => {
     setBusy(true);
+    setStatusError('');
     try {
+      if (!(await ensureSourcePersisted())) return;
       await endpoints.warpAuto.deploy({ source_id: sourceId, mode: 'balancer' });
       showToast(tr('Слоты WARP Auto развёрнуты в балансировщик', 'WARP Auto slots deployed'), 'success');
     } catch (err) {
@@ -166,8 +211,10 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
 
   const handleExport = async () => {
     setBusy(true);
+    setStatusError('');
     try {
-      const data: JsonRecord = await endpoints.warpAuto.exportConfig();
+      if (!(await ensureSourcePersisted())) return;
+      const data: JsonRecord = await endpoints.warpAuto.exportConfig(sourceId);
       setExportText(JSON.stringify(data, null, 2));
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : String(err));

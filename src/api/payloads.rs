@@ -702,6 +702,153 @@ pub(super) fn preserve_redacted_amnezia_fields(
     }
 }
 
+fn restore_if_redacted_or_empty(target: &mut String, existing: &str) {
+    let trimmed = target.trim();
+    if (trimmed == "[REDACTED]" || trimmed.is_empty()) && !existing.trim().is_empty() {
+        *target = existing.to_string();
+    }
+}
+
+fn restore_if_redacted(target: &mut String, existing: &str) {
+    if target.trim() == "[REDACTED]" {
+        *target = existing.to_string();
+    }
+}
+
+pub(super) fn preserve_redacted_store_secrets(
+    candidate: &mut RouterStoreData,
+    existing: &RouterStoreData,
+) {
+    // Auth hashes and session secret are never accepted from store PUT / wizard apply payloads.
+    candidate.settings.admin_pass_hash = existing.settings.admin_pass_hash.clone();
+    candidate.settings.admin_pass_salt = existing.settings.admin_pass_salt.clone();
+    candidate.settings.session_secret = existing.settings.session_secret.clone();
+
+    restore_if_redacted_or_empty(
+        &mut candidate.settings.clash_api_secret,
+        &existing.settings.clash_api_secret,
+    );
+    restore_if_redacted_or_empty(
+        &mut candidate.settings.yacd_secret_key,
+        &existing.settings.yacd_secret_key,
+    );
+    restore_if_redacted_or_empty(
+        &mut candidate.settings.agent_api_token,
+        &existing.settings.agent_api_token,
+    );
+    restore_if_redacted_or_empty(
+        &mut candidate.settings.ai_doctor_api_key,
+        &existing.settings.ai_doctor_api_key,
+    );
+    restore_if_redacted_or_empty(
+        &mut candidate.settings.server_subscription_token,
+        &existing.settings.server_subscription_token,
+    );
+
+    #[cfg(feature = "tg-bot")]
+    {
+        restore_if_redacted_or_empty(
+            &mut candidate.telegram.bot_token,
+            &existing.telegram.bot_token,
+        );
+        restore_if_redacted_or_empty(
+            &mut candidate.telegram.webhook_secret,
+            &existing.telegram.webhook_secret,
+        );
+        for mr in &mut candidate.telegram.managed_routers {
+            let trimmed = mr.api_token.trim();
+            if (trimmed == "[REDACTED]" || trimmed.is_empty())
+                && let Some(old) = existing.telegram.managed_routers.iter().find(|old| {
+                    (!mr.id.trim().is_empty() && old.id == mr.id)
+                        || (!mr.url.trim().is_empty()
+                            && old.url.trim().eq_ignore_ascii_case(mr.url.trim()))
+                })
+                && !old.api_token.trim().is_empty()
+            {
+                mr.api_token = old.api_token.clone();
+            }
+        }
+    }
+    #[cfg(not(feature = "tg-bot"))]
+    {
+        if let (Some(cand_tg), Some(prev_tg)) = (
+            candidate.telegram.as_object_mut(),
+            existing.telegram.as_object(),
+        ) {
+            for key in ["bot_token", "webhook_secret"] {
+                if let Some(prev_val) = prev_tg.get(key).and_then(Value::as_str)
+                    && !prev_val.trim().is_empty()
+                {
+                    let should_restore = cand_tg
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s.trim().is_empty() || s.trim() == "[REDACTED]");
+                    if should_restore {
+                        cand_tg.insert(key.to_string(), json!(prev_val));
+                    }
+                }
+            }
+            if let (Some(cand_routers), Some(prev_routers)) = (
+                cand_tg
+                    .get_mut("managed_routers")
+                    .and_then(Value::as_array_mut),
+                prev_tg.get("managed_routers").and_then(Value::as_array),
+            ) {
+                for router in cand_routers {
+                    let Some(r_obj) = router.as_object_mut() else {
+                        continue;
+                    };
+                    let cur_tok = r_obj
+                        .get("api_token")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if cur_tok != "[REDACTED]" && !cur_tok.is_empty() {
+                        continue;
+                    }
+                    let rid = r_obj.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                    let rurl = r_obj
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if let Some(prev_tok) = prev_routers.iter().find_map(|old| {
+                        let o_obj = old.as_object()?;
+                        let oid = o_obj.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                        let ourl = o_obj
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let matches = (!rid.is_empty() && oid == rid)
+                            || (!rurl.is_empty() && ourl.eq_ignore_ascii_case(rurl));
+                        matches
+                            .then(|| o_obj.get("api_token").and_then(Value::as_str))
+                            .flatten()
+                            .filter(|s| !s.trim().is_empty())
+                    }) {
+                        r_obj.insert("api_token".to_string(), json!(prev_tok));
+                    }
+                }
+            }
+        }
+    }
+
+    for src in &mut candidate.outbound_sources {
+        let prev_opt = existing.outbound_sources.iter().find(|s| s.id == src.id);
+        preserve_redacted_amnezia_fields(src, prev_opt);
+        if let Some(old) = prev_opt {
+            restore_if_redacted(&mut src.wg_private_key, &old.wg_private_key);
+            restore_if_redacted(&mut src.wg_preshared_key, &old.wg_preshared_key);
+            restore_if_redacted(&mut src.warp_private_key, &old.warp_private_key);
+            restore_if_redacted(&mut src.warp_access_token, &old.warp_access_token);
+            restore_if_redacted(&mut src.fptn_access_token, &old.fptn_access_token);
+            restore_if_redacted(&mut src.password, &old.password);
+            restore_if_redacted(&mut src.psk, &old.psk);
+        }
+    }
+}
+
 #[inline(never)]
 pub(super) fn sync_uci_snapshot_after_rollback(committed: &RouterStoreData) {
     let prev_sections = Value::Object(ubus_bridge::get_json_sections_snapshot());

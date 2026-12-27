@@ -191,6 +191,21 @@ export interface WizardDraft {
   directBypassLists: string[];
   enableAdBlockSection: boolean;
   globalDnsPreset: string;
+  autotuneDnsType: 'udp' | 'doh' | 'dot' | '';
+  autotuneDnsServers: string[];
+  autotuneDnsBootstrap: string[];
+  customGlobalDnsType: 'udp' | 'doh' | 'dot';
+  customGlobalDnsServer: string;
+  enableDnsDetour: boolean;
+  ipv6Mode: 'off' | 'auto' | 'dual_stack' | 'tunnel_over_v4';
+}
+
+export interface DnsBenchmarkMeasurement {
+  dnsType: 'udp' | 'doh' | 'dot';
+  servers: string[];
+  bootstrap: string[];
+  label: string;
+  latencyMs: number;
 }
 
 const AI_PRESET_KEYS = [
@@ -295,11 +310,11 @@ export const WIZARD_GLOBAL_DNS_PRESETS: DnsPreset[] = [
     shortRu: 'Автоподбор DNS',
     shortEn: 'Auto-Tune DNS',
     badge: 'AUTO',
-    descRu: 'Замер отклика и выбор быстрого шифрованного DNS',
-    descEn: 'Measure latency and pick fastest encrypted DNS',
+    descRu: 'Замер отклика и выбор самого быстрого доступного DNS',
+    descEn: 'Measure latency and pick the fastest reachable DNS',
     dnsType: 'doh',
-    servers: ['https://common.dot.dns.yandex.net/dns-query'],
-    bootstrap: ['77.88.8.8', '1.1.1.1'],
+    servers: [],
+    bootstrap: [],
   },
   {
     id: 'yandex_udp',
@@ -367,7 +382,101 @@ export const WIZARD_GLOBAL_DNS_PRESETS: DnsPreset[] = [
     servers: ['https://dns.quad9.net/dns-query'],
     bootstrap: ['9.9.9.9', '149.112.112.112'],
   },
+  {
+    id: 'custom',
+    shortRu: 'Свой DNS',
+    shortEn: 'Custom DNS',
+    badge: 'CUSTOM',
+    descRu: 'Указать собственный адрес UDP / DoH / DoT',
+    descEn: 'Enter a custom UDP / DoH / DoT server address',
+    dnsType: 'doh',
+    servers: [],
+    bootstrap: [],
+  },
 ];
+
+const KNOWN_DNS_MAP: Record<
+  string,
+  { dnsType: 'udp' | 'doh' | 'dot'; servers: string[]; bootstrap: string[] }
+> = {
+  '1.1.1.1': {
+    dnsType: 'doh',
+    servers: ['https://cloudflare-dns.com/dns-query'],
+    bootstrap: ['1.1.1.1', '1.0.0.1'],
+  },
+  '1.0.0.1': {
+    dnsType: 'doh',
+    servers: ['https://cloudflare-dns.com/dns-query'],
+    bootstrap: ['1.1.1.1', '1.0.0.1'],
+  },
+  '8.8.8.8': {
+    dnsType: 'doh',
+    servers: ['https://dns.google/dns-query'],
+    bootstrap: ['8.8.8.8', '8.8.4.4'],
+  },
+  '9.9.9.9': {
+    dnsType: 'doh',
+    servers: ['https://dns.quad9.net/dns-query'],
+    bootstrap: ['9.9.9.9', '149.112.112.112'],
+  },
+  '94.140.14.14': {
+    dnsType: 'doh',
+    servers: ['https://dns.adguard-dns.com/dns-query'],
+    bootstrap: ['94.140.14.14', '94.140.15.15'],
+  },
+  '77.88.8.8': {
+    dnsType: 'udp',
+    servers: ['77.88.8.8', '77.88.8.1'],
+    bootstrap: [],
+  },
+  '77.88.8.1': {
+    dnsType: 'udp',
+    servers: ['77.88.8.8', '77.88.8.1'],
+    bootstrap: [],
+  },
+};
+
+export function resolveMeasuredDnsPreset(raw: JsonRecord): DnsBenchmarkMeasurement | null {
+  const resultsRaw = Array.isArray(raw.results) ? raw.results : [];
+  const reachable = resultsRaw
+    .filter((item): item is JsonRecord => Boolean(item && typeof item === 'object'))
+    .map((rec) => ({
+      server: String(rec.server ?? '').trim(),
+      protocol: String(rec.protocol ?? '').trim(),
+      latencyMs: typeof rec.latency_ms === 'number' ? rec.latency_ms : Number(rec.latency_ms) || 9999,
+      reachable: Boolean(rec.reachable),
+    }))
+    .filter((item) => item.server && item.reachable)
+    .sort((a, b) => a.latencyMs - b.latencyMs);
+
+  const best = reachable[0];
+  if (best) {
+    const mapped = KNOWN_DNS_MAP[best.server];
+    if (mapped) {
+      return {
+        ...mapped,
+        label: best.protocol || best.server,
+        latencyMs: best.latencyMs,
+      };
+    }
+    return {
+      dnsType: best.protocol.toLowerCase().includes('doh') ? 'doh' : 'udp',
+      servers: [best.server],
+      bootstrap: [],
+      label: best.protocol || best.server,
+      latencyMs: best.latencyMs,
+    };
+  }
+
+  const recommended = typeof raw.recommended === 'string' ? raw.recommended.trim() : '';
+  if (recommended) {
+    const mapped = KNOWN_DNS_MAP[recommended];
+    if (mapped) {
+      return { ...mapped, label: recommended, latencyMs: 0 };
+    }
+  }
+  return null;
+}
 
 export const WIZARD_QUICK_PRESETS: WizardQuickPreset[] = [
   {
@@ -736,6 +845,13 @@ export function createInitialWizardDraft(existingSections: WizardSectionRef[]): 
     directBypassLists: [...firstPreset.directBypassLists],
     enableAdBlockSection: firstPreset.enableAdBlockSection,
     globalDnsPreset: firstPreset.globalDnsPreset,
+    autotuneDnsType: '',
+    autotuneDnsServers: [],
+    autotuneDnsBootstrap: [],
+    customGlobalDnsType: 'doh',
+    customGlobalDnsServer: '',
+    enableDnsDetour: false,
+    ipv6Mode: 'auto',
   };
 }
 
@@ -1284,9 +1400,11 @@ export function buildWizardStorePayload(
   const customDomains = parseLineList(draft.customDomainsText);
   const connType = resolveSectionConnectionType(sourceType);
 
+  let resolvedTargetSectionId = '';
   if (draft.targetMode === 'existing' && draft.targetExistingSection) {
     const idx = sections.findIndex((s) => String(s.id ?? '') === draft.targetExistingSection);
     if (idx >= 0) {
+      resolvedTargetSectionId = draft.targetExistingSection;
       const target = { ...sections[idx] };
       target.outbound_source_refs = mergeUniqueStrings(target.outbound_source_refs, [sourceId]);
       if (balancerId) {
@@ -1304,6 +1422,7 @@ export function buildWizardStorePayload(
   } else if (draft.targetMode === 'new') {
     const secLabel = draft.newSectionName.trim() || sourceName;
     const secId = sanitizeId(secLabel, 'sec');
+    resolvedTargetSectionId = secId;
     const newSection: JsonRecord = {
       id: secId,
       enabled: true,
@@ -1374,13 +1493,44 @@ export function buildWizardStorePayload(
     }
   }
 
-  const dnsPreset = WIZARD_GLOBAL_DNS_PRESETS.find((p) => p.id === draft.globalDnsPreset);
-  if (dnsPreset && dnsPreset.id !== 'keep' && dnsPreset.servers.length > 0) {
-    settings.dns_type = dnsPreset.dnsType;
-    settings.dns_servers = [...dnsPreset.servers];
-    if (dnsPreset.bootstrap.length > 0) {
-      settings.bootstrap_dns_servers = [...dnsPreset.bootstrap];
+  if (draft.globalDnsPreset === 'autotune') {
+    if (draft.autotuneDnsServers.length > 0 && draft.autotuneDnsType) {
+      settings.dns_type = draft.autotuneDnsType;
+      settings.dns_servers = [...draft.autotuneDnsServers];
+      if (draft.autotuneDnsBootstrap.length > 0) {
+        settings.bootstrap_dns_servers = [...draft.autotuneDnsBootstrap];
+      }
     }
+  } else if (draft.globalDnsPreset === 'custom') {
+    const customServers = draft.customGlobalDnsServer
+      .split(/[\r\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (customServers.length > 0) {
+      settings.dns_type = draft.customGlobalDnsType;
+      settings.dns_servers = customServers;
+    }
+  } else {
+    const dnsPreset = WIZARD_GLOBAL_DNS_PRESETS.find((p) => p.id === draft.globalDnsPreset);
+    if (dnsPreset && dnsPreset.id !== 'keep' && dnsPreset.servers.length > 0) {
+      settings.dns_type = dnsPreset.dnsType;
+      settings.dns_servers = [...dnsPreset.servers];
+      if (dnsPreset.bootstrap.length > 0) {
+        settings.bootstrap_dns_servers = [...dnsPreset.bootstrap];
+      }
+    }
+  }
+
+  if (draft.targetMode !== 'pool_only') {
+    settings.dns_detour_enabled = draft.enableDnsDetour;
+    if (draft.enableDnsDetour && resolvedTargetSectionId) {
+      settings.dns_detour_section = resolvedTargetSectionId;
+    }
+  }
+
+  if (draft.ipv6Mode) {
+    settings.ipv6_mode = draft.ipv6Mode;
+    settings.enable_ipv6 = draft.ipv6Mode === 'dual_stack';
   }
 
   cloned.settings = settings;

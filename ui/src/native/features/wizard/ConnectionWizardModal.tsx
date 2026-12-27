@@ -34,8 +34,10 @@ import {
   getOutboundMethods,
   getPreviewInputText,
   parsePreviewResponse,
+  resolveMeasuredDnsPreset,
   resolveWizardSourceName,
   resolveWizardSourceType,
+  type DnsBenchmarkMeasurement,
   type FptnServerOption,
   type WizardDraft,
   type WizardMethodId,
@@ -149,6 +151,9 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
   const [previewError, setPreviewError] = useState('');
   const [applyBusy, setApplyBusy] = useState(false);
   const [stepError, setStepError] = useState('');
+  const [dnsBenchBusy, setDnsBenchBusy] = useState(false);
+  const [dnsBenchError, setDnsBenchError] = useState('');
+  const [dnsBenchResult, setDnsBenchResult] = useState<DnsBenchmarkMeasurement | null>(null);
 
   const patchDraft = (patch: Partial<WizardDraft>) => {
     setStepError('');
@@ -348,11 +353,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
     }
   };
 
-  const handleApply = async () => {
-    if (!validateStep2()) {
-      setStep(2);
-      return;
-    }
+  const applyWizardDraft = async (nextDraft: WizardDraft) => {
     setApplyBusy(true);
     setStepError('');
     try {
@@ -369,7 +370,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
         baseStore = { settings: {} };
       }
 
-      const payload = buildWizardStorePayload(baseStore, draft, previewResult);
+      const payload = buildWizardStorePayload(baseStore, nextDraft, previewResult);
       const res = await endpoints.wizard.apply(payload);
       if (res && res.ok === false) {
         setStepError(
@@ -392,6 +393,59 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
     } finally {
       setApplyBusy(false);
     }
+  };
+
+  const handleQuickLaunch = async () => {
+    const withPreset = applyQuickPresetToDraft(draft, quickPreset.id, existingSections);
+    const applied = applyQuickInputToDraft(withPreset, quickPreset, draft.quickInputText);
+    if (!applied.ok) {
+      setStepError(tr(applied.detection.summaryRu, applied.detection.summaryEn));
+      return;
+    }
+    setDraft(applied.next);
+    await applyWizardDraft(applied.next);
+  };
+
+  const handleRunDnsBenchmark = async () => {
+    setDnsBenchBusy(true);
+    setDnsBenchError('');
+    patchDraft({ globalDnsPreset: 'autotune' });
+    try {
+      const resp = await endpoints.dns.benchmark();
+      const measured = resolveMeasuredDnsPreset(resp);
+      if (!measured) {
+        setDnsBenchError(
+          tr('Не удалось подобрать доступный DNS-сервер', 'No reachable DNS server detected'),
+        );
+        return;
+      }
+      setDnsBenchResult(measured);
+      patchDraft({
+        globalDnsPreset: 'autotune',
+        autotuneDnsType: measured.dnsType,
+        autotuneDnsServers: measured.servers,
+        autotuneDnsBootstrap: measured.bootstrap,
+      });
+      showToast(
+        tr(
+          `Выбран быстрый DNS: ${measured.label}${measured.latencyMs > 0 ? ` (${measured.latencyMs} мс)` : ''}`,
+          `Selected fastest DNS: ${measured.label}${measured.latencyMs > 0 ? ` (${measured.latencyMs} ms)` : ''}`,
+        ),
+        'success',
+      );
+    } catch (err) {
+      setDnsBenchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDnsBenchBusy(false);
+    }
+  };
+
+  const handleApply = async () => {
+    if (!validateStep2()) {
+      setStep(2);
+      return;
+    }
+    await applyWizardDraft(draft);
   };
 
   const toggleTrafficPreset = (lists: string[]) => {
@@ -594,7 +648,18 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             </div>
 
             <div class="ty-wizard__pills">
-              <button type="button" class="btn btn-primary" onClick={handleQuickStepThrough}>
+              <button
+                type="button"
+                class="btn btn-primary"
+                data-wizard-quick-launch
+                disabled={applyBusy}
+                onClick={() => void handleQuickLaunch()}
+              >
+                {applyBusy
+                  ? tr('Запуск...', 'Launching...')
+                  : tr('Подключить и запустить в 1 клик', 'Connect & Launch in 1 Click')}
+              </button>
+              <button type="button" class="btn" disabled={applyBusy} onClick={handleQuickStepThrough}>
                 {tr('Настроить по шагам →', 'Continue step by step →')}
               </button>
             </div>
@@ -1332,23 +1397,113 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
               {tr('1. Основной DNS роутера', '1. Primary router DNS')}
             </div>
             <div class="ty-wizard__dns-grid">
-              {WIZARD_GLOBAL_DNS_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  data-wizard-dns={preset.id}
-                  class={`ty-wizard__dns-card${draft.globalDnsPreset === preset.id ? ' is-active' : ''}`}
-                  onClick={() => patchDraft({ globalDnsPreset: preset.id })}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                    <strong style={{ fontSize: '12px' }}>{tr(preset.shortRu, preset.shortEn)}</strong>
-                    <span class="badge badge-proto">{preset.badge}</span>
-                  </div>
-                  <span class="ty-muted" style={{ fontSize: '11px' }}>
-                    {tr(preset.descRu, preset.descEn)}
-                  </span>
-                </button>
-              ))}
+              {WIZARD_GLOBAL_DNS_PRESETS.map((preset) => {
+                const isAuto = preset.id === 'autotune';
+                let desc = tr(preset.descRu, preset.descEn);
+                let badge = preset.badge;
+                if (isAuto) {
+                  if (dnsBenchBusy) {
+                    desc = tr('Замер задержки DNS-серверов...', 'Benchmarking DNS servers...');
+                    badge = '...';
+                  } else if (dnsBenchError) {
+                    desc = dnsBenchError;
+                    badge = tr('Ошибка', 'Error');
+                  } else if (dnsBenchResult) {
+                    desc = `${dnsBenchResult.dnsType.toUpperCase()}: ${dnsBenchResult.servers.join(', ')}${dnsBenchResult.latencyMs > 0 ? ` (${dnsBenchResult.latencyMs} мс)` : ''}`;
+                    badge = tr('Замерить', 'Re-test');
+                  }
+                }
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-wizard-dns={preset.id}
+                    class={`ty-wizard__dns-card${draft.globalDnsPreset === preset.id ? ' is-active' : ''}`}
+                    onClick={() => {
+                      if (isAuto && !dnsBenchBusy) {
+                        void handleRunDnsBenchmark();
+                        return;
+                      }
+                      patchDraft({ globalDnsPreset: preset.id });
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                      <strong style={{ fontSize: '12px' }}>{tr(preset.shortRu, preset.shortEn)}</strong>
+                      <span class="badge badge-proto">{badge}</span>
+                    </div>
+                    <span class="ty-muted" style={{ fontSize: '11px' }}>
+                      {desc}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {draft.globalDnsPreset === 'custom' && (
+              <div class="ty-wizard__row-2" style={{ marginTop: '8px' }}>
+                <label class="ty-wizard__field">
+                  <span class="ty-wizard__label">{tr('Протокол DNS', 'DNS Protocol')}</span>
+                  <Select
+                    value={draft.customGlobalDnsType}
+                    options={[
+                      { value: 'udp', label: 'UDP (порт 53)' },
+                      { value: 'doh', label: 'DNS over HTTPS (DoH)' },
+                      { value: 'dot', label: 'DNS over TLS (DoT)' },
+                    ]}
+                    onChange={(val) =>
+                      patchDraft({
+                        customGlobalDnsType: (val as 'udp' | 'doh' | 'dot') || 'doh',
+                      })
+                    }
+                  />
+                </label>
+                <label class="ty-wizard__field">
+                  <span class="ty-wizard__label">{tr('Адрес DNS-сервера', 'DNS Server Address')}</span>
+                  <input
+                    type="text"
+                    class="ty-input"
+                    data-wizard-custom-dns
+                    placeholder="77.88.8.8, 1.1.1.1 или https://..."
+                    value={draft.customGlobalDnsServer}
+                    onInput={(e) =>
+                      patchDraft({
+                        customGlobalDnsServer: (e.currentTarget as HTMLInputElement).value,
+                      })
+                    }
+                  />
+                </label>
+              </div>
+            )}
+
+            {draft.targetMode !== 'pool_only' && (
+              <div style={{ marginTop: '8px' }}>
+                <Switch
+                  checked={draft.enableDnsDetour}
+                  onChange={(next) => patchDraft({ enableDnsDetour: next })}
+                  label={tr(
+                    'Направлять DNS-запросы через этот туннель (DNS Detour)',
+                    'Route DNS queries through this tunnel (DNS Detour)',
+                  )}
+                />
+              </div>
+            )}
+
+            <div class="ty-wizard__field" style={{ marginTop: '8px' }}>
+              <span class="ty-wizard__label">{tr('Режим работы IPv6', 'IPv6 Mode')}</span>
+              <Select
+                value={draft.ipv6Mode}
+                options={[
+                  { value: 'auto', label: tr('Авто (по наличию WAN6)', 'Auto (follow WAN6)') },
+                  { value: 'off', label: tr('Выключен (только IPv4)', 'Disabled (IPv4 only)') },
+                  { value: 'dual_stack', label: tr('Dual-Stack (IPv4 + IPv6)', 'Dual-Stack (IPv4 + IPv6)') },
+                  { value: 'tunnel_over_v4', label: tr('Туннель IPv6 поверх IPv4', 'IPv6 tunnel over IPv4') },
+                ]}
+                onChange={(val) =>
+                  patchDraft({
+                    ipv6Mode: val as 'off' | 'auto' | 'dual_stack' | 'tunnel_over_v4',
+                  })
+                }
+              />
             </div>
           </div>
 

@@ -380,16 +380,23 @@ export const endpoints = {
   },
 
   warpAuto: {
-    status: () => apiClient.get<JsonRecord>('/api/warp-auto/status'),
+    status: (id?: string) =>
+      apiClient.get<JsonRecord>(`/api/warp-auto/status${qs(id ? { id } : undefined)}`),
     scan: (payload?: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/warp-auto/scan', payload ?? {}),
-    cancel: () => apiClient.post<ApiOkResponse>('/api/warp-auto/cancel'),
-    reset: () => apiClient.post<ApiOkResponse>('/api/warp-auto/reset'),
+    cancel: (id?: string) =>
+      apiClient.post<ApiOkResponse>('/api/warp-auto/cancel', id ? { id } : {}),
+    reset: (id?: string) =>
+      apiClient.post<ApiOkResponse>('/api/warp-auto/reset', id ? { id } : {}),
     pin: (payload: JsonRecord) => apiClient.post<ApiOkResponse>('/api/warp-auto/pin', payload),
-    services: () => apiClient.get<JsonRecord>('/api/warp-auto/services'),
+    services: (refresh?: boolean) =>
+      apiClient.get<JsonRecord>(
+        `/api/warp-auto/services${qs(refresh ? { refresh: true } : undefined)}`,
+      ),
     deploy: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/warp-auto/deploy', payload),
-    exportConfig: () => apiClient.get<JsonRecord>('/api/warp-auto/export'),
+    exportConfig: (id?: string) =>
+      apiClient.get<JsonRecord>(`/api/warp-auto/export${qs(id ? { id } : undefined)}`),
   },
 
   wizard: {
