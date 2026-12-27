@@ -5,7 +5,12 @@ import { endpoints } from '../api/endpoints';
 import { setLang } from '../i18n';
 import { closeAllModals, openModal } from '../store/modalStore';
 import { dismissToast, getToasts, showToast } from '../store/toastStore';
-import { CommunityListPicker } from './CommunityListPicker';
+import { DOMAIN_LIST_OPTIONS } from '../../v2/constants';
+import {
+  COMMUNITY_LIST_SUPERSETS,
+  CommunityListPicker,
+  LIST_CATALOG,
+} from './CommunityListPicker';
 import { confirmDialog } from './ConfirmDialog';
 import { DynamicList } from './DynamicList';
 import { ModalActions, ModalHost } from './Modal';
@@ -521,6 +526,35 @@ describe('native UI primitives', () => {
       });
       await Promise.resolve();
       expect(previewSpy).toHaveBeenCalled();
+    });
+
+    it('covers every DOMAIN_LIST_OPTIONS key from v2 constants and full supersets', () => {
+      const catalogKeys = new Set(LIST_CATALOG.map((item) => item.key));
+      const v2Keys = Object.keys(DOMAIN_LIST_OPTIONS);
+      const missing = v2Keys.filter((key) => !catalogKeys.has(key));
+      expect(missing).toEqual([]);
+      expect(COMMUNITY_LIST_SUPERSETS.ru_domains).toContain('geosite_ru');
+      expect(COMMUNITY_LIST_SUPERSETS.games_all).toEqual(
+        expect.arrayContaining([
+          'steam',
+          'ubisoft',
+          'warthunder',
+          'blizzard',
+          'riot',
+          'gog',
+          'wargaming',
+          'japanese_publishers',
+          'minecraft',
+          'rockstar',
+          'survival_coop',
+          'mmorpg',
+          'fighting_racing',
+          'chess_boardgames',
+          'supercell',
+          'escapefromtarkov',
+          'faceit',
+        ]),
+      );
     });
   });
 });
