@@ -102,15 +102,27 @@ export function HealthChecksPanel() {
 
     if (fakeipRes.status === 'fulfilled') {
       const rec = asRecord(fakeipRes.value);
-      const ok = asBool(rec.ok, true) && (asBool(rec.v4_ok, true) || !asBool(rec.fakeip_enabled, true));
-      nextChecks.push({
-        id: 'fakeip',
-        label: 'FakeIP',
-        status: ok ? 'ok' : 'warn',
-        detail: asBool(rec.fakeip_enabled, false)
-          ? tr('FakeIP активен', 'FakeIP active')
-          : tr('Режим RealIP', 'RealIP mode'),
-      });
+      const fakeipEnabled = asBool(rec.fakeip_enabled, false);
+      const fakeipV4Ok = asBool(rec.fakeip_v4, asBool(rec.fakeip, false));
+      const exitIp = asString(rec.IP ?? rec.IPv4);
+      if (fakeipEnabled) {
+        const aaaaNote = asBool(rec.aaaa_suppressed, false) ? ' · AAAA suppressed' : '';
+        nextChecks.push({
+          id: 'fakeip',
+          label: 'FakeIP',
+          status: fakeipV4Ok ? 'ok' : 'error',
+          detail: fakeipV4Ok
+            ? `${tr('FakeIP активен', 'FakeIP active')}${exitIp ? ` · ${exitIp}` : ''}${aaaaNote}`
+            : tr('FakeIP недоступен (ошибка v4-пробы)', 'FakeIP probe failed (v4=false)'),
+        });
+      } else {
+        nextChecks.push({
+          id: 'fakeip',
+          label: 'FakeIP',
+          status: 'ok',
+          detail: `${tr('Режим RealIP', 'RealIP mode')}${exitIp ? ` · ${exitIp}` : ''}`,
+        });
+      }
     } else {
       nextChecks.push({
         id: 'fakeip',

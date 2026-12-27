@@ -152,11 +152,112 @@ function RouteExplainModalContent({ modalId }: { modalId: string }) {
         </div>
       )}
 
-      {mode === 'device' && deviceResult && (
-        <pre class="config-pre" style={{ maxHeight: '260px', fontSize: '11.5px', margin: 0 }}>
-          {JSON.stringify(deviceResult, null, 2)}
-        </pre>
-      )}
+      {mode === 'device' && deviceResult && (() => {
+        const dev = asRecord(deviceResult.device);
+        const qos = asRecord(deviceResult.qos);
+        const conns = asRecord(deviceResult.connections);
+        const matchedSections = asArray(deviceResult.matched_sections).map(asRecord);
+        const byOutbound = Object.entries(asRecord(conns.by_outbound));
+        const byOutboundLabels = asRecord(conns.by_outbound_labels);
+        const sample = asArray(conns.sample).map(asRecord);
+        const events = asArray(deviceResult.events).map(asRecord);
+        return (
+          <div class="ty-stack" style={{ gap: '10px', fontSize: '12.5px' }}>
+            <div class="card" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
+              <div>
+                <div class="ty-muted">{tr('Устройство', 'Device')}</div>
+                <strong>
+                  {asString(dev.custom_name || dev.hostname || deviceResult.ip, '—')}
+                </strong>
+                {asString(dev.mac) && (
+                  <div class="ty-muted" style={{ fontSize: '11.5px', fontFamily: 'var(--mono)' }}>
+                    {asString(dev.mac)}
+                  </div>
+                )}
+              </div>
+              <div>
+                <div class="ty-muted">IP</div>
+                <div style={{ fontFamily: 'var(--mono)' }}>{asString(deviceResult.ip, '—')}</div>
+              </div>
+              <div>
+                <div class="ty-muted">QoS</div>
+                <span class={`badge ${asBool(qos.active ?? qos.enabled, false) ? 'badge-ok' : 'badge-off'}`}>
+                  {asString(qos.profile || qos.tier || qos.status, asBool(qos.active ?? qos.enabled, false) ? 'ON' : 'OFF')}
+                </span>
+              </div>
+              <div>
+                <div class="ty-muted">{tr('Соединения', 'Connections')}</div>
+                <div style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  <strong>{asNumber(conns.total, 0)}</strong>{' '}
+                  <span class="ty-muted">
+                    (TCP {asNumber(conns.tcp_count, 0)} · UDP {asNumber(conns.udp_count, 0)})
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {matchedSections.length > 0 && (
+              <div class="ty-stack" style={{ gap: '4px' }}>
+                <b style={{ fontSize: '12px' }}>{tr('Подходящие секции', 'Matched sections')}</b>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {matchedSections.map((sec, idx) => (
+                    <span key={asString(sec.id, String(idx))} class="badge badge-proto">
+                      {asString(sec.label || sec.name || sec.id)}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {byOutbound.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                {byOutbound.map(([tag, count]) => (
+                  <span key={tag} class="badge badge-ok">
+                    {asString(byOutboundLabels[tag], tag)}: {asNumber(count, 0)}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {sample.length > 0 && (
+              <div class="tbl-wrap" style={{ maxHeight: '200px', overflowY: 'auto' }}>
+                <table class="ty-table" style={{ fontSize: '12px', fontVariantNumeric: 'tabular-nums' }}>
+                  <thead>
+                    <tr>
+                      <th>{tr('Хост', 'Host')}</th>
+                      <th>{tr('Протокол', 'Proto')}</th>
+                      <th>{tr('Маршрут', 'Outbound')}</th>
+                      <th>{tr('Правило', 'Rule')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sample.map((row, idx) => (
+                      <tr key={asString(row.id, String(idx))}>
+                        <td>{asString(row.host || row.dst_ip, '—')}</td>
+                        <td>{asString(row.network, 'tcp').toUpperCase()}</td>
+                        <td>{asString(row.outbound_label || row.outbound, '—')}</td>
+                        <td class="ty-muted">{asString(row.rule, '—')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {events.length > 0 && (
+              <div class="ty-stack" style={{ gap: '4px' }}>
+                <b style={{ fontSize: '12px' }}>{tr('Последние события', 'Recent events')}</b>
+                <div class="logs-box" style={{ maxHeight: '110px', fontSize: '11.5px' }}>
+                  {events
+                    .slice(0, 8)
+                    .map((ev) => `[${asString(ev.level, 'info')}] ${asString(ev.message, '—')}`)
+                    .join('\n')}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       <ModalActions>
         <button type="button" class="btn" onClick={() => closeModal(modalId)}>
@@ -183,7 +284,8 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
   const [addrInput, setAddrInput] = useState('example.com');
   const [error, setError] = useState<string | null>(null);
   const [services, setServices] = useState<JsonRecord[]>([]);
-  const [addrResult, setAddrResult] = useState<JsonRecord | null>(null);
+  const [addrRows, setAddrRows] = useState<JsonRecord[]>([]);
+  const [addrMeta, setAddrMeta] = useState<string>('');
 
   const runServiceProbe = async () => {
     setLoading(true);
@@ -199,13 +301,28 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
   };
 
   const runAddressCheck = async () => {
+    const cleanHost = addrInput.trim();
+    if (!cleanHost) {
+      setError(tr('Укажите домен или IP для проверки', 'Enter a host or IP to check'));
+      return;
+    }
     setLoading(true);
     setError(null);
+    setAddrMeta('');
     try {
       const res = asRecord(
-        await endpoints.diagnostics.addressCheck({ target: addrInput.trim() || 'example.com' }),
+        await endpoints.diagnostics.addressCheck({ host: cleanHost }),
       );
-      setAddrResult(res);
+      if (res.ok === false) {
+        setAddrRows([]);
+        setError(asString(res.error, tr('Проверка адреса не удалась', 'Address check failed')));
+      } else {
+        const list = asArray(res.results).map(asRecord);
+        setAddrRows(list);
+        if (list.length === 0) {
+          setAddrMeta(tr('Адреса не найдены', 'No addresses returned'));
+        }
+      }
     } catch (err) {
       setError(extractErrorMessage(err, tr('Ошибка проверки адреса', 'Address check failed')));
     } finally {
@@ -254,10 +371,59 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
         </div>
       )}
 
-      {addrResult && (
-        <pre class="config-pre" style={{ maxHeight: '140px', fontSize: '11.5px', margin: 0 }}>
-          {JSON.stringify(addrResult, null, 2)}
-        </pre>
+      {addrMeta && (
+        <div class="ty-muted" style={{ fontSize: '12px' }}>
+          {addrMeta}
+        </div>
+      )}
+
+      {addrRows.length > 0 && (
+        <div class="tbl-wrap" style={{ maxHeight: '220px', overflowY: 'auto' }}>
+          <table class="ty-table" style={{ fontSize: '12px', fontVariantNumeric: 'tabular-nums' }}>
+            <thead>
+              <tr>
+                <th>{tr('Хост / IP', 'Host / IP')}</th>
+                <th>TCP / TLS</th>
+                <th style={{ textAlign: 'right' }}>TTFB / {tr('Скорость', 'Rate')}</th>
+                <th>{tr('Вердикт', 'Verdict')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {addrRows.map((row, idx) => {
+                const tcpOk = asBool(row.tcp, false);
+                const tlsOk = asBool(row.tls, false);
+                const ttfb = asNumber(row.ttfb_ms, 0);
+                const rate = asNumber(row.rate_kbps, 0);
+                return (
+                  <tr key={`${asString(row.ip)}-${idx}`}>
+                    <td>
+                      <div style={{ fontWeight: 500 }}>{asString(row.host || addrInput, '—')}</div>
+                      <div class="ty-muted" style={{ fontSize: '11.5px', fontFamily: 'var(--mono)' }}>
+                        {asString(row.ip, '—')}
+                        {asNumber(row.port, 0) > 0 ? `:${asNumber(row.port, 0)}` : ''}
+                      </div>
+                    </td>
+                    <td>
+                      <span class={`badge ${tcpOk ? 'badge-ok' : 'badge-danger'}`} style={{ marginRight: '4px' }}>
+                        TCP
+                      </span>
+                      <span class={`badge ${tlsOk ? 'badge-ok' : 'badge-danger'}`}>
+                        TLS
+                      </span>
+                    </td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {ttfb > 0 ? `${ttfb} ms` : '—'}
+                      {rate > 0 ? ` · ${rate} kbps` : ''}
+                    </td>
+                    <td>
+                      {asString(row.verdict || row.cause || row.error, tcpOk && tlsOk ? 'OK' : 'FAIL')}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {services.length > 0 && (

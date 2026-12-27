@@ -11,15 +11,32 @@ import {
   asString,
   copyText,
   extractErrorMessage,
+  formatTimestamp,
   parseConnectionsPayload,
   prettyBytes,
+  routeToneClass,
   type NormalizedConnection,
 } from '../helpers';
 import { ConnectionsTable } from './ConnectionsTable';
 import { DnsJournalTable } from './DnsJournalTable';
 import { DomainsTable } from './DomainsTable';
 
-type MonitoringTab = 'connections' | 'domains' | 'dns' | 'logs';
+type MonitoringTab = 'connections' | 'closed' | 'domains' | 'dns' | 'logs';
+
+interface ClosedConnection extends NormalizedConnection {
+  closedAt: number;
+}
+
+function isIpv4OrIpv6(val: string): boolean {
+  return (
+    /^(?:\d{1,3}\.){3}\d{1,3}$/.test(val) ||
+    /^[0-9a-fA-F:]+$/.test(val) && val.includes(':')
+  );
+}
+
+function isCidr(val: string): boolean {
+  return val.includes('/') && /^[\da-fA-F:.]+\/\d{1,3}$/.test(val);
+}
 
 function streamStateLabel(state: WsStreamState, paused: boolean): string {
   if (paused) return tr('Пауза', 'Paused');
@@ -39,6 +56,7 @@ function streamStateBadge(state: WsStreamState, paused: boolean): string {
 export default function MonitoringView(_props: ScreenProps) {
   const [activeTab, setActiveTab] = useState<MonitoringTab>('connections');
   const [connections, setConnections] = useState<NormalizedConnection[]>([]);
+  const [closedConnections, setClosedConnections] = useState<ClosedConnection[]>([]);
   const [totals, setTotals] = useState({ download: 0, upload: 0 });
   const [connStreamState, setConnStreamState] = useState<WsStreamState>('connecting');
   const [logsStreamState, setLogsStreamState] = useState<WsStreamState>('closed');
@@ -50,9 +68,28 @@ export default function MonitoringView(_props: ScreenProps) {
   const [deviceFilter, setDeviceFilter] = useState('');
   const [closingId, setClosingId] = useState<string | null>(null);
   const [closingFiltered, setClosingFiltered] = useState(false);
+  const [closingAll, setClosingAll] = useState(false);
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const prevConnsRef = useRef<NormalizedConnection[]>([]);
+
+  const recordClosed = (removed: NormalizedConnection[]) => {
+    if (removed.length === 0) return;
+    const now = Date.now();
+    setClosedConnections((prev) => {
+      const seen = new Set(prev.map((c) => c.id));
+      const added: ClosedConnection[] = [];
+      for (const item of removed) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          added.push({ ...item, closedAt: now });
+        }
+      }
+      if (added.length === 0) return prev;
+      return [...added, ...prev].slice(0, 200);
+    });
+  };
 
   useEffect(() => {
     const stream = createWsStream<unknown>('/api/core/ws/connections', {
@@ -60,6 +97,12 @@ export default function MonitoringView(_props: ScreenProps) {
       onMessage: (payload) => {
         if (pausedRef.current) return;
         const parsed = parseConnectionsPayload(payload);
+        const nextIds = new Set(parsed.items.map((c) => c.id));
+        const disappeared = prevConnsRef.current.filter((c) => !nextIds.has(c.id));
+        if (disappeared.length > 0) {
+          recordClosed(disappeared);
+        }
+        prevConnsRef.current = parsed.items;
         setConnections(parsed.items);
         setTotals({ download: parsed.downloadTotal, upload: parsed.uploadTotal });
       },
@@ -136,6 +179,23 @@ export default function MonitoringView(_props: ScreenProps) {
     });
   }, [connections, search, protoFilter, routeFilter, deviceFilter]);
 
+  const filteredClosed = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return closedConnections.filter((conn) => {
+      if (protoFilter !== 'all' && conn.network !== protoFilter) return false;
+      if (routeFilter && conn.outbound !== routeFilter) return false;
+      if (deviceFilter && conn.srcIp !== deviceFilter) return false;
+      if (!q) return true;
+      return (
+        conn.host.toLowerCase().includes(q) ||
+        conn.dstIp.toLowerCase().includes(q) ||
+        conn.srcIp.toLowerCase().includes(q) ||
+        conn.outbound.toLowerCase().includes(q) ||
+        conn.rule.toLowerCase().includes(q)
+      );
+    });
+  }, [closedConnections, search, protoFilter, routeFilter, deviceFilter]);
+
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return logLines;
@@ -146,7 +206,11 @@ export default function MonitoringView(_props: ScreenProps) {
     setClosingId(id);
     try {
       await endpoints.core.closeConnection(id);
-      setConnections((prev) => prev.filter((c) => c.id !== id));
+      const removed = connections.filter((c) => c.id === id);
+      recordClosed(removed);
+      const remaining = connections.filter((c) => c.id !== id);
+      prevConnsRef.current = remaining;
+      setConnections(remaining);
       showToast(tr('Соединение закрыто', 'Connection closed'), 'success');
     } catch (err) {
       showToast(
@@ -158,31 +222,126 @@ export default function MonitoringView(_props: ScreenProps) {
     }
   };
 
-  const hasServerFilter = Boolean(search.trim() || routeFilter || deviceFilter);
+  const handleCloseAll = async () => {
+    setClosingAll(true);
+    try {
+      await endpoints.core.closeConnection('');
+      const coreConns = connections.filter((c) => c.source === 'core');
+      const remaining = connections.filter((c) => c.source !== 'core');
+      recordClosed(coreConns);
+      prevConnsRef.current = remaining;
+      setConnections(remaining);
+      showToast(tr('Все соединения ядра закрыты', 'All core connections closed'), 'success');
+    } catch (err) {
+      showToast(
+        extractErrorMessage(err, tr('Не удалось закрыть все соединения', 'Failed to close all connections')),
+        'error',
+      );
+    } finally {
+      setClosingAll(false);
+    }
+  };
+
+  const hasAnyFilter = Boolean(
+    search.trim() || routeFilter || deviceFilter || protoFilter !== 'all',
+  );
 
   const handleCloseFiltered = async () => {
-    if (!hasServerFilter) {
+    if (!hasAnyFilter) {
       showToast(
-        tr('Задайте поиск, маршрут или устройство перед массовым закрытием', 'Specify search, route, or device filter first'),
+        tr(
+          'Задайте поиск, протокол, маршрут или устройство перед закрытием',
+          'Specify search, protocol, route, or device filter first',
+        ),
         'warn',
       );
       return;
     }
+
+    const q = search.trim();
+    const qLower = q.toLowerCase();
+    const needsPerIdClose =
+      protoFilter !== 'all' || (q.length > 0 && isCidr(q));
+
     setClosingFiltered(true);
     try {
+      if (needsPerIdClose) {
+        const targets = filteredConnections.filter((c) => c.source === 'core');
+        let closedCount = 0;
+        const closedIds = new Set<string>();
+        for (const conn of targets) {
+          try {
+            await endpoints.core.closeConnection(conn.id);
+            closedIds.add(conn.id);
+            closedCount += 1;
+          } catch {
+            // Continue closing remaining matched connections.
+          }
+        }
+        const removed = connections.filter((c) => closedIds.has(c.id));
+        const remaining = connections.filter((c) => !closedIds.has(c.id));
+        recordClosed(removed);
+        prevConnsRef.current = remaining;
+        setConnections(remaining);
+        showToast(
+          tr(`Закрыто соединений: ${closedCount}`, `Closed connections: ${closedCount}`),
+          'success',
+        );
+        return;
+      }
+
       const payload: Record<string, string> = {};
-      if (search.trim()) payload.host = search.trim();
       if (routeFilter) payload.outbound = routeFilter;
       if (deviceFilter) payload.client_ip = deviceFilter;
+
+      if (q) {
+        if (qLower.startsWith('rule:') || qLower.startsWith('section:')) {
+          payload.section = q.slice(q.indexOf(':') + 1).trim();
+        } else {
+          const matchesRuleOnly =
+            filteredConnections.length > 0 &&
+            filteredConnections.every(
+              (c) =>
+                c.rule.toLowerCase().includes(qLower) &&
+                !c.host.toLowerCase().includes(qLower) &&
+                !c.dstIp.toLowerCase().includes(qLower) &&
+                !c.srcIp.toLowerCase().includes(qLower),
+            );
+          const matchesSrcIpOnly =
+            isIpv4OrIpv6(q) &&
+            filteredConnections.length > 0 &&
+            filteredConnections.every(
+              (c) => c.srcIp.toLowerCase() === qLower && !c.dstIp.toLowerCase().includes(qLower),
+            );
+          if (matchesRuleOnly) {
+            payload.section = q;
+          } else if (matchesSrcIpOnly && !payload.client_ip) {
+            payload.client_ip = q;
+          } else {
+            payload.host = q;
+          }
+        }
+      }
+
       const res = asRecord(await endpoints.core.closeFilteredConnections(payload));
-      const closedCount = asArray(res.closed_ids).length || Number(res.closed ?? 0);
+      const matchedIds = new Set(filteredConnections.filter((c) => c.source === 'core').map((c) => c.id));
+      const removed = connections.filter((c) => matchedIds.has(c.id));
+      const remaining = connections.filter((c) => !matchedIds.has(c.id));
+      recordClosed(removed);
+      prevConnsRef.current = remaining;
+      setConnections(remaining);
+
+      const closedCount = asArray(res.closed_ids).length || Number(res.closed ?? removed.length);
       showToast(
         tr(`Закрыто соединений: ${closedCount}`, `Closed connections: ${closedCount}`),
         'success',
       );
     } catch (err) {
       showToast(
-        extractErrorMessage(err, tr('Не удалось закрыть соединения', 'Failed to close filtered connections')),
+        extractErrorMessage(
+          err,
+          tr('Не удалось закрыть соединения', 'Failed to close filtered connections'),
+        ),
         'error',
       );
     } finally {
@@ -213,6 +372,15 @@ export default function MonitoringView(_props: ScreenProps) {
               onClick={() => setActiveTab('connections')}
             >
               {tr(`Соединения (${filteredConnections.length})`, `Connections (${filteredConnections.length})`)}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'closed'}
+              class={`modal-tab${activeTab === 'closed' ? ' active' : ''}`}
+              onClick={() => setActiveTab('closed')}
+            >
+              {tr(`Закрытые (${filteredClosed.length})`, `Closed (${filteredClosed.length})`)}
             </button>
             <button
               type="button"
@@ -300,7 +468,7 @@ export default function MonitoringView(_props: ScreenProps) {
             />
           </div>
 
-          {(activeTab === 'connections' || activeTab === 'domains') && (
+          {(activeTab === 'connections' || activeTab === 'closed' || activeTab === 'domains') && (
             <>
               <select
                 class="ty-select"
@@ -345,17 +513,30 @@ export default function MonitoringView(_props: ScreenProps) {
                 ))}
               </select>
 
-              <button
-                type="button"
-                class="btn btn-danger btn-sm"
-                disabled={closingFiltered || !hasServerFilter}
-                onClick={() => void handleCloseFiltered()}
-              >
-                <IconTrash size={12} />
-                {closingFiltered
-                  ? tr('Закрытие...', 'Closing...')
-                  : tr('Закрыть отфильтрованные', 'Close filtered')}
-              </button>
+              {activeTab !== 'closed' && (
+                <>
+                  <button
+                    type="button"
+                    class="btn btn-danger btn-sm"
+                    disabled={closingFiltered || !hasAnyFilter}
+                    onClick={() => void handleCloseFiltered()}
+                  >
+                    <IconTrash size={12} />
+                    {closingFiltered
+                      ? tr('Закрытие...', 'Closing...')
+                      : tr('Закрыть отфильтрованные', 'Close filtered')}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger btn-sm"
+                    disabled={closingAll || connections.length === 0}
+                    onClick={() => void handleCloseAll()}
+                  >
+                    <IconTrash size={12} />
+                    {closingAll ? tr('Закрытие...', 'Closing...') : tr('Закрыть все', 'Close all')}
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -366,17 +547,16 @@ export default function MonitoringView(_props: ScreenProps) {
                 class="btn btn-sm"
                 onClick={async () => {
                   const ok = await copyText(filteredLogs.join('\n'));
-                  showToast(ok ? tr('Логи скопированы', 'Logs copied') : tr('Не удалось скопировать', 'Copy failed'), ok ? 'success' : 'warn');
+                  showToast(
+                    ok ? tr('Логи скопированы', 'Logs copied') : tr('Не удалось скопировать', 'Copy failed'),
+                    ok ? 'success' : 'warn',
+                  );
                 }}
               >
                 <IconCopy size={12} />
                 {tr('Копировать', 'Copy')}
               </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() => setLogLines([])}
-              >
+              <button type="button" class="btn btn-sm" onClick={() => setLogLines([])}>
                 <IconTrash size={12} />
                 {tr('Очистить', 'Clear')}
               </button>
@@ -390,6 +570,51 @@ export default function MonitoringView(_props: ScreenProps) {
             closingId={closingId}
             onCloseConnection={(id) => void handleCloseConnection(id)}
           />
+        )}
+
+        {activeTab === 'closed' && (
+          <div class="ty-stack" style={{ gap: '8px' }}>
+            {filteredClosed.length === 0 ? (
+              <div class="ty-muted" style={{ padding: '20px', textAlign: 'center', fontSize: '13px' }}>
+                {tr('Закрытых соединений пока нет', 'No closed connections yet')}
+              </div>
+            ) : (
+              <div class="tbl-wrap">
+                <table class="ty-table" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  <thead>
+                    <tr>
+                      <th>{tr('Хост / назначение', 'Host / Destination')}</th>
+                      <th>{tr('Протокол', 'Proto')}</th>
+                      <th>{tr('Маршрут', 'Route')}</th>
+                      <th style={{ textAlign: 'right' }}>RX / TX</th>
+                      <th style={{ textAlign: 'right' }}>{tr('Закрыто', 'Closed at')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredClosed.map((conn) => (
+                      <tr key={`closed-${conn.id}-${conn.closedAt}`}>
+                        <td>{conn.host || conn.dstIp || '—'}</td>
+                        <td>
+                          <span class="badge badge-proto">{conn.network.toUpperCase()}</span>
+                        </td>
+                        <td>
+                          <span class={routeToneClass(conn.outbound)} style={{ fontSize: '12.5px' }}>
+                            {conn.outbound}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'right', fontSize: '12px' }}>
+                          {prettyBytes(conn.download)} / {prettyBytes(conn.upload)}
+                        </td>
+                        <td style={{ textAlign: 'right', fontSize: '12px' }} class="ty-muted">
+                          {formatTimestamp(conn.closedAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         )}
 
         {activeTab === 'domains' && (

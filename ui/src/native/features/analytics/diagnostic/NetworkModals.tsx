@@ -3,6 +3,7 @@ import { endpoints } from '../../../api/endpoints';
 import type { JsonRecord } from '../../../api/types';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
+import { appStore } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import {
@@ -21,6 +22,7 @@ function DnsBenchmarkModalContent({ modalId }: { modalId: string }) {
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recommended, setRecommended] = useState('');
+  const [engineCheck, setEngineCheck] = useState<JsonRecord | null>(null);
   const [rows, setRows] = useState<
     Array<{ server: string; protocol: string; latencyMs: number; reachable: boolean }>
   >([]);
@@ -31,6 +33,11 @@ function DnsBenchmarkModalContent({ modalId }: { modalId: string }) {
     try {
       const res = asRecord(await endpoints.dns.benchmark());
       setRecommended(asString(res.recommended));
+      setEngineCheck(
+        res.engine_dns_check && typeof res.engine_dns_check === 'object'
+          ? asRecord(res.engine_dns_check)
+          : null,
+      );
       setRows(
         asArray(res.results).map((entry) => {
           const rec = asRecord(entry);
@@ -53,9 +60,41 @@ function DnsBenchmarkModalContent({ modalId }: { modalId: string }) {
     if (!recommended) return;
     setApplying(true);
     try {
-      await endpoints.config.saveSettings({ dns_servers: [recommended] });
+      const currentStore = appStore.getState().store;
+      const currentSettings = asRecord(currentStore?.settings);
+      const rawExisting = currentSettings.dns_servers;
+      const existingList = Array.isArray(rawExisting)
+        ? rawExisting.map((v) => asString(v).trim()).filter(Boolean)
+        : typeof rawExisting === 'string'
+          ? rawExisting
+              .split(/[\s,;]+/)
+              .map((v) => v.trim())
+              .filter(Boolean)
+          : [];
+      const seen = new Set<string>([recommended.toLowerCase()]);
+      const merged = [recommended];
+      for (const item of existingList) {
+        const key = item.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(item);
+        }
+      }
+      await endpoints.config.saveSettings({ dns_servers: merged });
+      appStore.setState({
+        store: {
+          ...(currentStore ?? {}),
+          settings: {
+            ...currentSettings,
+            dns_servers: merged,
+          },
+        },
+      });
       showToast(
-        tr(`DNS сервер ${recommended} применён`, `DNS server ${recommended} applied`),
+        tr(
+          `DNS ${recommended} установлен основным (список: ${merged.join(', ')})`,
+          `DNS ${recommended} promoted to primary (${merged.join(', ')})`,
+        ),
         'success',
       );
     } catch (err) {
@@ -103,6 +142,20 @@ function DnsBenchmarkModalContent({ modalId }: { modalId: string }) {
           >
             {applying ? tr('Сохранение...', 'Applying...') : tr('Применить лучший', 'Apply best')}
           </button>
+        </div>
+      )}
+
+      {engineCheck && (
+        <div class={`tachyon-health-card ${asBool(engineCheck.ok, true) ? 'is-ok' : 'is-warn'}`}>
+          <div style={{ fontSize: '12px' }}>
+            <strong>{tr('Проверка DNS ядра', 'Engine DNS Check')}:</strong>{' '}
+            {asString(engineCheck.domain, 'www.youtube.com')}
+            {asNumber(engineCheck.latency_ms, 0) > 0 ? ` · ${asNumber(engineCheck.latency_ms, 0)} ms` : ''}
+            {asString(engineCheck.error) ? ` · ${asString(engineCheck.error)}` : ''}
+          </div>
+          <span class={`badge ${asBool(engineCheck.ok, true) ? 'badge-ok' : 'badge-warn'}`}>
+            {asBool(engineCheck.ok, true) ? 'OK' : 'WARN'}
+          </span>
         </div>
       )}
 
@@ -161,14 +214,16 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [leak, setLeak] = useState<JsonRecord | null>(null);
-  const [ipInfo, setIpInfo] = useState<JsonRecord | null>(null);
+  const [directInfo, setDirectInfo] = useState<JsonRecord | null>(null);
+  const [proxyInfo, setProxyInfo] = useState<JsonRecord | null>(null);
 
   const runCheck = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [leakRes, ipRes] = await Promise.allSettled([
+    const [leakRes, ipRes, fakeipRes] = await Promise.allSettled([
       endpoints.diagnostics.leakCheck(),
       endpoints.diagnostics.ipCheck(),
+      endpoints.dns.fakeipCheck(),
     ]);
     if (leakRes.status === 'fulfilled') {
       setLeak(asRecord(leakRes.value));
@@ -176,7 +231,10 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
       setError(extractErrorMessage(leakRes.reason, tr('Не удалось выполнить проверку утечек', 'Leak check failed')));
     }
     if (ipRes.status === 'fulfilled') {
-      setIpInfo(asRecord(ipRes.value));
+      setDirectInfo(asRecord(ipRes.value));
+    }
+    if (fakeipRes.status === 'fulfilled') {
+      setProxyInfo(asRecord(fakeipRes.value));
     }
     setLoading(false);
   }, []);
@@ -186,6 +244,12 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
   }, [runCheck]);
 
   const ipv6Leaked = asBool(leak?.ipv6_leaked, false);
+  const directIp = asString(directInfo?.IP ?? directInfo?.IPv4 ?? directInfo?.direct_ip);
+  const directIpv6 = asString(directInfo?.IPv6 ?? leak?.direct_ipv6);
+  const proxyIp = asString(
+    proxyInfo?.IP ?? proxyInfo?.IPv4 ?? directInfo?.proxy_ip ?? proxyInfo?.exit_ip,
+  );
+  const proxyIpv6 = asString(proxyInfo?.IPv6 ?? leak?.proxy_ipv6);
 
   return (
     <div class="ty-stack" style={{ gap: '12px' }}>
@@ -245,18 +309,20 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
               <div class="ty-muted">Block DoH</div>
               <div>{asBool(leak.block_doh, false) ? 'ON' : 'OFF'}</div>
             </div>
-            {ipInfo && (
+            {(directInfo || proxyInfo || directIp || proxyIp) && (
               <>
                 <div>
                   <div class="ty-muted">{tr('Прямой IP', 'Direct IP')}</div>
                   <div style={{ fontFamily: 'var(--mono)' }}>
-                    {asString(ipInfo.direct_ip ?? ipInfo.v4_ip, '—')}
+                    {directIp || '—'}
+                    {directIpv6 ? ` (${directIpv6})` : ''}
                   </div>
                 </div>
                 <div>
                   <div class="ty-muted">{tr('IP через прокси', 'Proxy IP')}</div>
                   <div style={{ fontFamily: 'var(--mono)' }}>
-                    {asString(ipInfo.proxy_ip ?? ipInfo.exit_ip, '—')}
+                    {proxyIp || '—'}
+                    {proxyIpv6 ? ` (${proxyIpv6})` : ''}
                   </div>
                 </div>
               </>

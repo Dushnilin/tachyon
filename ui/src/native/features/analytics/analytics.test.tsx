@@ -74,13 +74,18 @@ function textResponse(body: string, contentType = 'text/plain', status = 200): R
   });
 }
 
-function seedAppStore() {
+function seedAppStore(overrides?: {
+  edition?: 'full' | 'light';
+  capabilities?: Record<string, unknown>;
+  dnsServers?: string[];
+}) {
+  const edition = overrides?.edition ?? 'full';
   appStore.setState({
-    edition: 'full',
-    capabilities: {
-      edition: 'full',
-      ai_doctor: true,
-      fuzzer: true,
+    edition,
+    capabilities: overrides?.capabilities ?? {
+      edition,
+      ai_doctor: edition === 'full',
+      fuzzer: edition === 'full',
       adguard_hosts: true,
       monitoring_full: true,
     },
@@ -91,9 +96,16 @@ function seedAppStore() {
       version: '2.0.5-beta.8',
       uptime: 7265,
     },
+    store: {
+      sections: [{ id: 'sec_proxy', label: 'Основной прокси', enabled: true }],
+      settings: {
+        dns_servers: overrides?.dnsServers ?? ['1.1.1.1', '8.8.8.8'],
+        tun_mtu: 1400,
+      },
+    },
     bootstrap: {
       version: '2.0.5-beta.8',
-      edition: 'full',
+      edition,
       platform: {
         os: 'openwrt',
         arch: 'aarch64',
@@ -108,11 +120,9 @@ function seedAppStore() {
         mem_total_bytes: 1024 * 1024 * 1024,
       },
       store: {
-        sections: [
-          { id: 'sec_proxy', label: 'Основной прокси', enabled: true },
-        ],
+        sections: [{ id: 'sec_proxy', label: 'Основной прокси', enabled: true }],
         settings: {
-          dns_servers: ['1.1.1.1'],
+          dns_servers: overrides?.dnsServers ?? ['1.1.1.1', '8.8.8.8'],
           tun_mtu: 1400,
         },
       },
@@ -124,7 +134,10 @@ function seedAppStore() {
   });
 }
 
-function buildDiagnosticsFetchMock() {
+function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning?: boolean }) {
+  const fakeipOk = opts?.fakeipOk ?? true;
+  let speedtestPolls = 0;
+
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method || 'GET').toUpperCase();
@@ -134,25 +147,54 @@ function buildDiagnosticsFetchMock() {
     }
     if (url.startsWith('/api/core/memory')) {
       return jsonResponse({
-        inuse: 32 * 1024 * 1024,
-        oslimit: 128 * 1024 * 1024,
-        rss_bytes: 40 * 1024 * 1024,
-        goroutines: 42,
-        pressure_level: 'normal',
+        rss_bytes: 42 * 1024 * 1024,
+        vm_bytes: 128 * 1024 * 1024,
+        system_available_bytes: 512 * 1024 * 1024,
+        total_ram_mb: 1024,
+        pressure_level: 'elevated',
+        under_pressure: true,
+      });
+    }
+    if (url.startsWith('/api/core/connections')) {
+      return jsonResponse({
+        connections: [],
+        clash: {
+          downloadTotal: 1048576,
+          uploadTotal: 524288,
+          connections: [
+            {
+              id: 'core-c-1',
+              metadata: {
+                network: 'tcp',
+                sourceIP: '192.168.1.50',
+                destinationIP: '1.1.1.1',
+                destinationPort: '443',
+                host: 'cloudflare.com',
+              },
+              chains: ['proxy-nl'],
+              rule: 'final=proxy',
+              download: 1048576,
+              upload: 524288,
+              start: new Date(Date.now() - 5000).toISOString(),
+            },
+          ],
+        },
+        conntrack: [],
+        honeypot_hits: [],
       });
     }
     if (url.startsWith('/api/core/metrics')) {
       return textResponse(
-        '# HELP tachyon_connections_active Active connections\ntachyon_connections_active 17\ntachyon_traffic_rx_bytes_total 1048576\ntachyon_traffic_tx_bytes_total 524288\n',
+        '# HELP tachyon_connections_active Active connections\ntachyon_connections_active 17\ntachyon_traffic_rx_bytes_total 1048576\n',
         'text/plain; version=0.0.4; charset=utf-8',
       );
     }
     if (url.startsWith('/api/core/stats')) {
       return jsonResponse({
-        ok: true,
-        active_connections: 17,
-        upload_total: 524288,
-        download_total: 1048576,
+        inbounds: { 'tproxy-in': { uplink: 100, downlink: 200 } },
+        outbounds: { 'proxy-nl': { uplink: 100, downlink: 200 }, direct: { uplink: 50, downlink: 60 } },
+        users: { alice: { uplink: 10, downlink: 20 } },
+        inbound_users: { 'srv-1:alice': { uplink: 10, downlink: 20 } },
       });
     }
     if (url.startsWith('/api/ebpf/stats')) {
@@ -169,9 +211,8 @@ function buildDiagnosticsFetchMock() {
     }
     if (url.startsWith('/api/diagnostics/flight')) {
       return jsonResponse({
-        ok: true,
-        count: 1,
-        entries: [{ ts: 1700000000, host: 'example.com', outbound: 'proxy-de', error: 'timeout' }],
+        records: [{ ts: 1700000000, host: 'flight-fail.example', outbound: 'proxy-de', status: 'tls_timeout' }],
+        total: 3,
       });
     }
     if (url.startsWith('/api/diagnostics/blackbox/capture') && method === 'POST') {
@@ -190,27 +231,42 @@ function buildDiagnosticsFetchMock() {
       return jsonResponse({
         ok: true,
         domain: 'www.youtube.com',
-        ips: ['10.20.0.12'],
+        ips: ['198.18.0.12'],
         fakeip: true,
         latency_ms: 14,
       });
     }
     if (url.startsWith('/api/diagnostics/fakeip-check')) {
       return jsonResponse({
-        ok: true,
+        fakeip: fakeipOk,
         fakeip_enabled: true,
-        v4_ok: true,
-        exit_ip: '198.51.100.10',
+        selective_tproxy: false,
+        fakeip_inet4_range: '198.18.0.0/15',
+        fakeip_inet6_range: 'fc00::/18',
+        fakeip_v4: fakeipOk,
+        fakeip_v6: false,
         aaaa_suppressed: true,
+        ipv6_effective_state: 'suppressed',
+        IP: '198.51.100.10',
+        IPv4: '198.51.100.10',
+        IPv6: '',
+      });
+    }
+    if (url.startsWith('/api/diagnostics/ip-check')) {
+      return jsonResponse({
+        fakeip: false,
+        fakeip_enabled: true,
+        selective_tproxy: false,
+        fakeip_inet4_range: '198.18.0.0/15',
+        fakeip_inet6_range: 'fc00::/18',
+        ipv6_effective_state: 'suppressed',
+        IP: '203.0.113.5',
+        IPv4: '203.0.113.5',
+        IPv6: '',
       });
     }
     if (url.startsWith('/api/diagnostics/core-health')) {
-      return jsonResponse({
-        ok: true,
-        healthy: true,
-        uptime_secs: 7265,
-        status: 'ok',
-      });
+      return jsonResponse({ ok: true, healthy: true, uptime_secs: 7265, status: 'ok' });
     }
     if (url.startsWith('/api/diagnostics/service-health')) {
       return jsonResponse({
@@ -277,12 +333,12 @@ function buildDiagnosticsFetchMock() {
     }
     if (url.startsWith('/api/dns/benchmark') && method === 'POST') {
       return jsonResponse({
-        recommended: '1.1.1.1',
+        recommended: '77.88.8.8',
         results: [
+          { server: '77.88.8.8', protocol: 'Yandex DNS (77.88.8.8)', latency_ms: 11, reachable: true },
           { server: '1.1.1.1', protocol: 'Cloudflare DoH (1.1.1.1)', latency_ms: 18, reachable: true },
-          { server: '8.8.8.8', protocol: 'Google DoH (8.8.8.8)', latency_ms: 34, reachable: true },
         ],
-        engine_dns_check: { ok: true },
+        engine_dns_check: { ok: true, domain: 'www.youtube.com', latency_ms: 9 },
       });
     }
     if (url.startsWith('/api/diagnostics/leak-check')) {
@@ -306,13 +362,6 @@ function buildDiagnosticsFetchMock() {
         verdict: 'Защита FakeIP и WebRTC-фильтр активны',
       });
     }
-    if (url.startsWith('/api/diagnostics/ip-check')) {
-      return jsonResponse({
-        ok: true,
-        direct_ip: '203.0.113.5',
-        proxy_ip: '198.51.100.10',
-      });
-    }
     if (url.startsWith('/api/diagnostics/mtu-scan') && method === 'POST') {
       return jsonResponse({
         ok: true,
@@ -325,6 +374,164 @@ function buildDiagnosticsFetchMock() {
           { mtu: 1460, payload_bytes: 1432, ok: false, latency_ms: 0 },
           { mtu: 1420, payload_bytes: 1392, ok: true, latency_ms: 19 },
         ],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/speedtest/start') && method === 'POST') {
+      return jsonResponse({
+        running: opts?.speedtestRunning ?? true,
+        done: false,
+        cancelled: false,
+        size_mb: 25,
+        total_bytes: 25 * 1024 * 1024,
+        downloaded_bytes: 5 * 1024 * 1024,
+        elapsed_ms: 500,
+        mbps: 80.5,
+        mode: 'direct',
+        section: 'direct',
+        mirror: 'cloudflare',
+        error: '',
+      });
+    }
+    if (url.startsWith('/api/diagnostics/speedtest/status')) {
+      speedtestPolls += 1;
+      return jsonResponse({
+        running: speedtestPolls < 2,
+        done: speedtestPolls >= 2,
+        cancelled: false,
+        size_mb: 25,
+        total_bytes: 25 * 1024 * 1024,
+        downloaded_bytes: speedtestPolls >= 2 ? 25 * 1024 * 1024 : 15 * 1024 * 1024,
+        elapsed_ms: 1400,
+        mbps: 142.3,
+        mode: 'direct',
+        section: 'direct',
+        mirror: 'cloudflare',
+        error: '',
+      });
+    }
+    if (url.startsWith('/api/diagnostics/speedtest/cancel') && method === 'POST') {
+      return jsonResponse({ ok: true });
+    }
+    if (url.startsWith('/api/diagnostics/urltest') && method === 'POST') {
+      return jsonResponse({
+        latencies: { 'proxy-nl': 44, 'proxy-de': 62 },
+      });
+    }
+    if (url.startsWith('/api/diagnostics/probe-tls') && method === 'POST') {
+      return jsonResponse({
+        ok: true,
+        engine: 'tachyon-core',
+        target: 'www.cloudflare.com',
+        tcp_ms: 12,
+        tls_ms: 28,
+        total_ms: 40,
+        tls_version: 'TLSv1.3',
+        error: null,
+      });
+    }
+    if (url.startsWith('/api/diagnostics/sni-scan') && method === 'POST') {
+      return jsonResponse({
+        ok: true,
+        best_sni: 'www.microsoft.com',
+        candidates: [
+          { domain: 'www.microsoft.com', reachable: true, latency_ms: 19, tls13: true, recommended: true },
+        ],
+        results: [
+          { domain: 'www.microsoft.com', reachable: true, latency_ms: 19, tls13: true, recommended: true },
+        ],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/route-explain') && method === 'POST') {
+      return jsonResponse({
+        client_ip: '192.168.1.100',
+        target: 'youtube.com',
+        port: 443,
+        protocol: 'tcp',
+        matched_section_id: 'sec_proxy',
+        matched_section_label: 'Основной прокси',
+        matched_section: 'sec_proxy',
+        matched_condition_id: '',
+        matched_reason: 'rule_set:youtube',
+        resolved_outbound: 'proxy-nl',
+        selected_outbound: 'proxy-nl',
+        dns_strategy: 'fakeip',
+        connection_type: 'proxy',
+        steps: ['Matched rule_set:youtube', 'Outbound proxy-nl'],
+        trace_steps: ['Matched rule_set:youtube', 'Outbound proxy-nl'],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/device-trace')) {
+      return jsonResponse({
+        ok: true,
+        ip: '192.168.1.50',
+        device: { custom_name: 'Office-PC', mac: 'aa:bb:cc:dd:ee:01' },
+        qos: { active: true, profile: 'priority' },
+        matched_sections: [{ id: 'sec_proxy', label: 'Основной прокси' }],
+        connections: {
+          total: 2,
+          tcp_count: 1,
+          udp_count: 1,
+          by_outbound: { 'proxy-nl': 2 },
+          by_outbound_labels: { 'proxy-nl': 'NL Proxy' },
+          sample: [
+            {
+              id: 'dt-1',
+              network: 'tcp',
+              host: 'docs.example.com',
+              outbound: 'proxy-nl',
+              outbound_label: 'NL Proxy',
+              rule: 'rule_set=docs',
+            },
+          ],
+          error: null,
+        },
+        events: [{ level: 'info', message: 'Policy synced for 192.168.1.50' }],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/unlock-probe') && method === 'POST') {
+      return jsonResponse({
+        ok: true,
+        services: [
+          { service: 'YouTube', category: 'Media', host: 'www.youtube.com', reachable: true, latency_ms: 48 },
+        ],
+        results: [
+          { service: 'YouTube', category: 'Media', host: 'www.youtube.com', reachable: true, latency_ms: 48 },
+        ],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/address-check') && method === 'POST') {
+      return jsonResponse({
+        ok: true,
+        results: [
+          {
+            host: 'example.com',
+            ip: '93.184.216.34',
+            port: 443,
+            tcp: true,
+            tls: true,
+            ttfb_ms: 52,
+            rate_kbps: 4200,
+            verdict: 'healthy',
+          },
+        ],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/support-bundle')) {
+      return jsonResponse({
+        bundle_version: '2.0.5-beta.8',
+        generated_at: 1700000100,
+        system: { router_model: 'GL-MT6000' },
+      });
+    }
+    if (url.startsWith('/api/diagnostics/fuzzer') && method === 'POST') {
+      return jsonResponse({
+        recommended_preset: 'tls_split',
+        best_latency_ms: 27,
+        strategies: [
+          { preset: 'tls_split', label: 'TLS Record Split', success: true, latency_ms: 27 },
+          { preset: 'multisplit', label: 'TCP Multi-Split', success: false, latency_ms: 9999 },
+        ],
+        results: [],
       });
     }
     if (url.startsWith('/api/diagnostics/ai-doctor') && method === 'POST') {
@@ -426,8 +633,8 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders DiagnosticView telemetry strip, 3-pane workbench, health checks, modals and downloads YAML bugreport', async () => {
-    const fetchMock = buildDiagnosticsFetchMock();
+  it('renders DiagnosticView with real Rust schemas, fails FakeIP properly, merges DNS backups, and downloads YAML bugreport', async () => {
+    const fetchMock = buildDiagnosticsFetchMock({ fakeipOk: false });
     vi.stubGlobal('fetch', fetchMock);
 
     const origCreateObjectURL = URL.createObjectURL;
@@ -449,90 +656,105 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       .mockImplementation(() => {});
 
     try {
+      const host = mount(
+        <div>
+          <DiagnosticView navKey="diagnostic" />
+          <ModalHost />
+          <ToastHost />
+        </div>,
+      );
+      await flushPromises(14);
 
-    const host = mount(
-      <div>
-        <DiagnosticView navKey="diagnostic" />
-        <ModalHost />
-        <ToastHost />
-      </div>,
-    );
-    await flushPromises(12);
+      // System telemetry strip & real memory/stats/flight/connections fields
+      expect(host.querySelector('.tachyon_diagnostic-system-strip')).not.toBeNull();
+      expect(host.textContent).toContain('GL-MT6000');
+      expect(host.textContent).toContain('42.0 MB'); // rss_bytes
+      expect(host.textContent).toContain('128 MB'); // vm_bytes
+      expect(host.textContent).toContain('512 MB'); // system_available_bytes
+      expect(host.textContent).toContain('elevated'); // pressure_level
+      expect(host.textContent).toContain('in:1 · out:2 · u:1 · iu:1'); // /api/core/stats
+      expect(host.textContent).toContain('flight-fail.example (tls_timeout)'); // records + status
+      expect(host.textContent).toContain('tachyon_connections_active');
+      expect(host.textContent).toContain('12500');
 
-    // System telemetry strip & 3-pane workbench
-    expect(host.querySelector('.tachyon_diagnostic-system-strip')).not.toBeNull();
-    expect(host.textContent).toContain('GL-MT6000');
-    expect(host.querySelector('.tachyon_diagnostic-workbench')).not.toBeNull();
-    expect(host.textContent).toContain('tachyon_connections_active');
-    expect(host.textContent).toContain('12500');
+      // FakeIP check must report ERROR when fakeip: false, fakeip_v4: false
+      const fakeipCard = Array.from(host.querySelectorAll('.tachyon-health-card')).find((el) =>
+        el.textContent?.includes('FakeIP'),
+      );
+      expect(fakeipCard).toBeDefined();
+      expect(fakeipCard?.className).toContain('is-error');
+      expect(fakeipCard?.textContent).toContain('Ошибка');
 
-    // Health checks ran automatically and show Doctor finding with quick fix
-    expect(host.textContent).toContain('Задержка DNS выше нормы');
-    expect(host.textContent).toContain('Сбросить кэш DNS');
+      // Doctor finding with quick fix
+      expect(host.textContent).toContain('Задержка DNS выше нормы');
+      expect(host.textContent).toContain('Сбросить кэш DNS');
 
-    // Re-run health checks explicitly
-    clickButton(host, /Запустить проверку/i);
-    await flushPromises(8);
-    expect(
-      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/dns-check')),
-    ).toBe(true);
-    expect(
-      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/fakeip-check')),
-    ).toBe(true);
-    expect(
-      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/core-health')),
-    ).toBe(true);
+      // DNS Benchmark: preserves backup DNS servers and shows engine_dns_check
+      clickButton(host, /Бенчмарк DNS/i);
+      await flushPromises(6);
+      clickButton(host.querySelector('[role="dialog"]')!, /Запустить/i);
+      await flushPromises(8);
+      const dnsDialog = host.querySelector('[role="dialog"]')!;
+      expect(dnsDialog.textContent).toContain('Yandex DNS');
+      expect(dnsDialog.textContent).toContain('Проверка DNS ядра');
+      expect(dnsDialog.textContent).toContain('9 ms');
+      clickButton(dnsDialog, /Применить лучший/i);
+      await flushPromises(6);
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/settings/save',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ dns_servers: ['77.88.8.8', '1.1.1.1', '8.8.8.8'] }),
+        }),
+      );
+      expect(appStore.getState().store?.settings?.dns_servers).toEqual([
+        '77.88.8.8',
+        '1.1.1.1',
+        '8.8.8.8',
+      ]);
+      closeAllModals();
+      await flushPromises(4);
 
-    // Open DNS Benchmark modal and run benchmark
-    clickButton(host, /Бенчмарк DNS/i);
-    await flushPromises(6);
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('DNS');
-    clickButton(host.querySelector('[role="dialog"]')!, /Запустить/i);
-    await flushPromises(8);
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Cloudflare DoH');
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('18');
-    closeAllModals();
-    await flushPromises(4);
+      // Leak Check fetches ipCheck + fakeipCheck and displays both real IP fields
+      clickButton(host, /Проверка утечек/i);
+      await flushPromises(10);
+      const leakDialog = host.querySelector('[role="dialog"]')!;
+      expect(leakDialog.textContent).toContain('203.0.113.5');
+      expect(leakDialog.textContent).toContain('198.51.100.10');
+      expect(leakDialog.textContent).toContain('198.18.0.0/15');
+      closeAllModals();
+      await flushPromises(4);
 
-    // Open Leak Check modal
-    clickButton(host, /Проверка утечек/i);
-    await flushPromises(8);
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('198.18.0.0/15');
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Защита FakeIP');
-    closeAllModals();
-    await flushPromises(4);
+      // MTU Scan modal
+      clickButton(host, /MTU/i);
+      await flushPromises(6);
+      clickButton(host.querySelector('[role="dialog"]')!, /Сканировать MTU/i);
+      await flushPromises(8);
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('1420');
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('1360');
+      closeAllModals();
+      await flushPromises(4);
 
-    // Open MTU Scan modal
-    clickButton(host, /MTU/i);
-    await flushPromises(6);
-    clickButton(host.querySelector('[role="dialog"]')!, /Сканировать MTU/i);
-    await flushPromises(8);
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('1420');
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('1360');
-    closeAllModals();
-    await flushPromises(4);
+      // AI Doctor modal
+      clickButton(host, /AI Doctor/i);
+      await flushPromises(6);
+      clickButton(host.querySelector('[role="dialog"]')!, /Запустить AI Doctor/i);
+      await flushPromises(8);
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Задержка DNS-резолвера');
+      expect(localStorage.getItem('tachyon_ai_doctor_history')).toContain('Задержка DNS-резолвера');
+      closeAllModals();
+      await flushPromises(4);
 
-    // Open AI Doctor modal and run analysis
-    clickButton(host, /AI Doctor/i);
-    await flushPromises(6);
-    clickButton(host.querySelector('[role="dialog"]')!, /Запустить AI Doctor/i);
-    await flushPromises(8);
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Задержка DNS-резолвера');
-    expect(localStorage.getItem('tachyon_ai_doctor_history')).toContain('Задержка DNS-резолвера');
-    closeAllModals();
-    await flushPromises(4);
-
-    // Download YAML bugreport via Blob
-    clickButton(host, /баг-репорт/i);
-    await flushPromises(8);
-    expect(
-      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/bugreport')),
-    ).toBe(true);
-    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
-    const blobArg = createObjectUrlSpy.mock.calls[0]?.[0] as Blob;
-    expect(blobArg).toBeInstanceOf(Blob);
-    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
-    expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1);
+      // YAML bugreport download via Blob
+      clickButton(host, /баг-репорт/i);
+      await flushPromises(8);
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/bugreport')),
+      ).toBe(true);
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(createObjectUrlSpy.mock.calls[0]?.[0]).toBeInstanceOf(Blob);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1);
     } finally {
       Object.defineProperty(URL, 'createObjectURL', {
         configurable: true,
@@ -547,14 +769,155 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     }
   });
 
-  it('renders MonitoringView over WS, filters, switches tabs, closes single & filtered connections, and cleans up', async () => {
+  it('covers Stability, RouteExplain/DeviceTrace, ServiceCheck ({ host }), Support, StrategyFuzzer, and Speedtest polling cleanup', async () => {
+    vi.useFakeTimers();
+    const fetchMock = buildDiagnosticsFetchMock({ fakeipOk: true, speedtestRunning: true });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const host = mount(
+      <div>
+        <DiagnosticView navKey="diagnostic" />
+        <ModalHost />
+        <ToastHost />
+      </div>,
+    );
+    await flushPromises(10);
+
+    // Strategy Fuzzer
+    clickButton(host, /Подбор стратегии/i);
+    await flushPromises(4);
+    clickButton(host.querySelector('[role="dialog"]')!, /Запустить подбор/i);
+    await flushPromises(6);
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('tls_split');
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('27 ms');
+    closeAllModals();
+    await flushPromises(2);
+
+    // Stability modal (URL Test + TLS Probe + SNI Scan)
+    clickButton(host, /Стабильность/i);
+    await flushPromises(4);
+    const stabDialog = host.querySelector('[role="dialog"]')!;
+    clickButton(stabDialog, /Проверить узлы/i);
+    await flushPromises(6);
+    expect(stabDialog.textContent).toContain('proxy-nl');
+    expect(stabDialog.textContent).toContain('44 ms');
+    clickButton(stabDialog, /TLS Probe/i);
+    clickButton(stabDialog, /Проверить TLS/i);
+    await flushPromises(6);
+    expect(stabDialog.textContent).toContain('TLSv1.3');
+    clickButton(stabDialog, /SNI Scan/i);
+    clickButton(stabDialog, /Сканировать SNI/i);
+    await flushPromises(6);
+    expect(stabDialog.textContent).toContain('www.microsoft.com');
+    closeAllModals();
+    await flushPromises(2);
+
+    // Route Explain + structured Device Trace (no <pre>)
+    clickButton(host, /Трассировка маршрута/i);
+    await flushPromises(4);
+    const routeDialog = host.querySelector('[role="dialog"]')!;
+    clickButton(routeDialog, /Проверить маршрут/i);
+    await flushPromises(6);
+    expect(routeDialog.textContent).toContain('rule_set:youtube');
+    clickButton(routeDialog, /Трассировка устройства/i);
+    clickButton(routeDialog, /Проверить маршрут/i);
+    await flushPromises(6);
+    expect(routeDialog.querySelector('pre')).toBeNull();
+    expect(routeDialog.textContent).toContain('Office-PC');
+    expect(routeDialog.textContent).toContain('NL Proxy');
+    expect(routeDialog.textContent).toContain('docs.example.com');
+    closeAllModals();
+    await flushPromises(2);
+
+    // Service Check (unlock-probe + address-check with { host } payload & structured table)
+    clickButton(host, /Проверка сервисов/i);
+    await flushPromises(4);
+    const svcDialog = host.querySelector('[role="dialog"]')!;
+    clickButton(svcDialog, /Проверить сервисы/i);
+    await flushPromises(6);
+    expect(svcDialog.textContent).toContain('YouTube');
+    clickButton(svcDialog, /Проверить адрес/i);
+    await flushPromises(6);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/diagnostics/address-check',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ host: 'example.com' }),
+      }),
+    );
+    expect(svcDialog.querySelector('pre')).toBeNull();
+    expect(svcDialog.textContent).toContain('93.184.216.34');
+    expect(svcDialog.textContent).toContain('healthy');
+    closeAllModals();
+    await flushPromises(2);
+
+    // Support modal (Support Bundle + Blackbox capture)
+    clickButton(host, /Пакет поддержки/i);
+    await flushPromises(4);
+    const supDialog = host.querySelector('[role="dialog"]')!;
+    clickButton(supDialog, /Собрать Support Bundle/i);
+    await flushPromises(6);
+    expect(supDialog.textContent).toContain('2.0.5-beta.8');
+    clickButton(supDialog, /Снять Blackbox/i);
+    await flushPromises(6);
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/blackbox/capture')),
+    ).toBe(true);
+    closeAllModals();
+    await flushPromises(2);
+
+    // Speedtest modal polling & cleanup on close
+    clickButton(host, /Замер скорости/i);
+    await flushPromises(4);
+    clickButton(host.querySelector('[role="dialog"]')!, /Запустить замер/i);
+    await flushPromises(6);
+    await act(async () => {
+      vi.advanceTimersByTime(750);
+    });
+    await flushPromises(6);
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('142.3 Mbps');
+    const pollsBeforeClose = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes('/api/diagnostics/speedtest/status'),
+    ).length;
+    closeAllModals();
+    await flushPromises(2);
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    const pollsAfterClose = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes('/api/diagnostics/speedtest/status'),
+    ).length;
+    expect(pollsAfterClose).toBe(pollsBeforeClose);
+  });
+
+  it('hides AI Doctor and Strategy Fuzzer in light edition / disabled capabilities', async () => {
+    seedAppStore({
+      edition: 'light',
+      capabilities: { ai_doctor: false, fuzzer: false, adguard_hosts: false },
+    });
+    vi.stubGlobal('fetch', buildDiagnosticsFetchMock({ fakeipOk: true }));
+
+    const host = mount(
+      <div>
+        <DiagnosticView navKey="diagnostic" />
+        <ModalHost />
+      </div>,
+    );
+    await flushPromises(10);
+
+    expect(host.textContent).not.toContain('AI Doctor');
+    expect(host.textContent).not.toContain('Подбор стратегии');
+    expect(host.textContent).toContain('Бенчмарк DNS');
+  });
+
+  it('renders MonitoringView over WS with Closed tab, Close all, accurate close-filtered, Core Logs REST fallback, and cleanup', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method || 'GET').toUpperCase();
       if (url.startsWith('/api/core/connections/close-filtered') && method === 'POST') {
-        return jsonResponse({ ok: true, closed: 1 });
+        return jsonResponse({ ok: true, matched: 1, closed: 1 });
       }
       if (url.startsWith('/api/core/connections/close') && method === 'POST') {
         return jsonResponse({ ok: true });
@@ -573,7 +936,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
           period: '24h',
           generated_at: 1700000100,
           total_blocked: 42,
-          unique_clients: 2,
+          unique_clients: 1,
           unique_domains: 1,
           clients: [
             {
@@ -601,7 +964,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       }
       if (url.startsWith('/api/agent/v1/logs')) {
         return jsonResponse({
-          logs: ['INFO core started'],
+          logs: ['INFO core started', 'WARN retry dns'],
           events: [],
         });
       }
@@ -636,7 +999,6 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
               destinationIP: '142.250.74.14',
               destinationPort: '443',
               host: 'www.youtube.com',
-              inbound: 'tproxy-in',
             },
             chains: ['proxy-nl', 'sec_proxy'],
             rule: 'rule_set=youtube',
@@ -652,7 +1014,6 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
               destinationIP: '140.82.121.4',
               destinationPort: '443',
               host: 'github.com',
-              inbound: 'tproxy-in',
             },
             chains: ['direct-out'],
             rule: 'final=direct',
@@ -665,60 +1026,60 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     });
     await flushPromises(4);
 
-    expect(host.textContent).toContain('www.youtube.com');
-    expect(host.textContent).toContain('github.com');
-
-    // Filter by search string
+    // Filter by rule string -> close-filtered sends `section`, NOT `host`, and prunes matched conn
     const searchInput = host.querySelector('input[type="search"]') as HTMLInputElement;
-    expect(searchInput).not.toBeNull();
-    setInputValue(searchInput, 'youtube');
+    setInputValue(searchInput, 'rule_set=youtube');
     await flushPromises(4);
-    expect(host.textContent).toContain('www.youtube.com');
-    expect(host.textContent).not.toContain('github.com');
-
-    // Close single connection
-    const closeRowBtn = host.querySelector(
-      'button[data-close-conn="conn-yt-1"]',
-    ) as HTMLButtonElement;
-    expect(closeRowBtn).not.toBeNull();
-    act(() => {
-      closeRowBtn.click();
-    });
-    await flushPromises(6);
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/core/connections/close',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({ id: 'conn-yt-1' }),
-      }),
-    );
-
-    // Close filtered connections (search='youtube' => host filter)
     clickButton(host, /Закрыть отфильтрованные/i);
     await flushPromises(6);
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/core/connections/close-filtered',
       expect.objectContaining({
         method: 'POST',
-        body: expect.stringContaining('"host":"youtube"'),
+        body: JSON.stringify({ section: 'rule_set=youtube' }),
       }),
     );
 
-    // Clear search and switch tabs: Домены (only github.com remains after closing conn-yt-1) -> Журнал DNS
+    // Clear search -> github.com remains active, www.youtube.com moved to Closed
     setInputValue(searchInput, '');
-    await flushPromises(4);
-    clickButton(host, /Домены/i);
     await flushPromises(4);
     expect(host.textContent).not.toContain('www.youtube.com');
     expect(host.textContent).toContain('github.com');
 
+    // Close all sends POST /api/core/connections/close with { id: '' }
+    clickButton(host, /Закрыть все/i);
+    await flushPromises(6);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/core/connections/close',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ id: '' }),
+      }),
+    );
+
+    // Closed tab shows both closed connections
+    clickButton(host, /Закрытые/i);
+    await flushPromises(4);
+    expect(host.textContent).toContain('www.youtube.com');
+    expect(host.textContent).toContain('github.com');
+
+    // DNS Journal tab
     clickButton(host, /Журнал DNS/i);
     await flushPromises(8);
-    expect(
-      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/dns/block-stats')),
-    ).toBe(true);
     expect(host.textContent).toContain('tracker.example.net');
     expect(host.textContent).toContain('42');
+
+    // Core Logs tab falls back to REST when WS fails
+    FakeWebSocket.shouldFail = true;
+    clickButton(host, /Логи ядра/i);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushPromises(8);
+    expect(host.textContent).toContain('INFO core started');
+    expect(host.textContent).toContain('WARN retry dns');
 
     // Unmount cleans up WebSocket
     const root = mountedRoots.pop()!;

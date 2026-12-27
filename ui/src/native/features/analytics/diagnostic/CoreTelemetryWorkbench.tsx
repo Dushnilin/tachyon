@@ -7,10 +7,12 @@ import { tr } from '../../../i18n';
 import { showToast } from '../../../store/toastStore';
 import {
   asArray,
+  asBool,
   asNumber,
   asRecord,
   asString,
   extractErrorMessage,
+  parseConnectionsPayload,
   parsePrometheusMetrics,
   prettyBytes,
   type PrometheusMetricRow,
@@ -20,6 +22,9 @@ interface TelemetryState {
   memory: JsonRecord | null;
   memoryError: string | null;
   stats: JsonRecord | null;
+  activeConns: number;
+  downloadTotal: number;
+  uploadTotal: number;
   metricsRaw: string;
   metricsRows: PrometheusMetricRow[];
   metricsError: string | null;
@@ -39,6 +44,9 @@ export function CoreTelemetryWorkbench({
     memory: null,
     memoryError: null,
     stats: null,
+    activeConns: 0,
+    downloadTotal: 0,
+    uploadTotal: 0,
     metricsRaw: '',
     metricsRows: [],
     metricsError: null,
@@ -55,26 +63,41 @@ export function CoreTelemetryWorkbench({
 
   const loadTelemetry = useCallback(async () => {
     setLoading(true);
-    const [memRes, statsRes, metricsRes, ebpfRes, flightRes, bbRes] = await Promise.allSettled([
-      endpoints.core.memory(),
-      endpoints.core.stats(),
-      apiClient.getText('/api/core/metrics'),
-      endpoints.core.ebpfStats(),
-      endpoints.diagnostics.flight(),
-      endpoints.diagnostics.blackbox(),
-    ]);
+    const [memRes, statsRes, connsRes, metricsRes, ebpfRes, flightRes, bbRes] =
+      await Promise.allSettled([
+        endpoints.core.memory(),
+        endpoints.core.stats(),
+        endpoints.core.connections(),
+        apiClient.getText('/api/core/metrics'),
+        endpoints.core.ebpfStats(),
+        endpoints.diagnostics.flight(),
+        endpoints.diagnostics.blackbox(),
+      ]);
 
     const memory = memRes.status === 'fulfilled' ? asRecord(memRes.value) : null;
     if (memory && onMemoryUpdated) {
-      const rss = asNumber(memory.rss_bytes ?? memory.inuse, 0);
+      const rss = asNumber(memory.rss_bytes ?? memory.vm_bytes, 0);
       onMemoryUpdated(rss);
+    }
+
+    let activeConns = 0;
+    let downloadTotal = 0;
+    let uploadTotal = 0;
+    if (connsRes.status === 'fulfilled') {
+      const parsed = parseConnectionsPayload(connsRes.value);
+      const clash = asRecord(asRecord(connsRes.value).clash);
+      const clashArr = asArray(clash.connections);
+      activeConns = clashArr.length > 0 ? clashArr.length : parsed.items.length;
+      downloadTotal = parsed.downloadTotal;
+      uploadTotal = parsed.uploadTotal;
     }
 
     const metricsRaw = metricsRes.status === 'fulfilled' ? metricsRes.value : '';
     const metricsRows = metricsRaw ? parsePrometheusMetrics(metricsRaw) : [];
 
     const flightObj = flightRes.status === 'fulfilled' ? asRecord(flightRes.value) : {};
-    const flightEntries = asArray(flightObj.entries).map(asRecord);
+    const flightEntries = asArray(flightObj.entries ?? flightObj.records).map(asRecord);
+    const flightCount = asNumber(flightObj.count ?? flightObj.total, flightEntries.length);
     const bbObj = bbRes.status === 'fulfilled' ? asRecord(bbRes.value) : {};
 
     setData({
@@ -84,6 +107,9 @@ export function CoreTelemetryWorkbench({
           ? extractErrorMessage(memRes.reason, tr('Нет данных памяти', 'Memory unavailable'))
           : null,
       stats: statsRes.status === 'fulfilled' ? asRecord(statsRes.value) : null,
+      activeConns,
+      downloadTotal,
+      uploadTotal,
       metricsRaw,
       metricsRows,
       metricsError:
@@ -95,7 +121,7 @@ export function CoreTelemetryWorkbench({
         ebpfRes.status === 'rejected'
           ? extractErrorMessage(ebpfRes.reason, tr('eBPF недоступен', 'eBPF unavailable'))
           : null,
-      flightCount: asNumber(flightObj.count, flightEntries.length),
+      flightCount,
       flightEntries,
       blackboxCount: asArray(bbObj.items).length,
     });
@@ -164,14 +190,27 @@ export function CoreTelemetryWorkbench({
     }
   };
 
-  const memUsed = asNumber(data.memory?.inuse ?? data.memory?.rss_bytes, 0);
-  const memLimit = asNumber(data.memory?.oslimit, 0);
-  const memPct = memLimit > 0 ? Math.min(100, Math.round((memUsed / memLimit) * 100)) : 0;
-  const pressure = asString(data.memory?.pressure_level, 'normal');
-  const goroutines = asNumber(data.memory?.goroutines, 0);
-  const rxTotal = asNumber(data.stats?.download_total, 0);
-  const txTotal = asNumber(data.stats?.upload_total, 0);
-  const activeConns = asNumber(data.stats?.active_connections, 0);
+  const rssBytes = asNumber(data.memory?.rss_bytes, 0);
+  const vmBytes = asNumber(data.memory?.vm_bytes, 0);
+  const sysAvailBytes = asNumber(data.memory?.system_available_bytes, 0);
+  const totalRamBytes = asNumber(data.memory?.total_ram_mb, 0) * 1024 * 1024;
+  const hasSysRam = totalRamBytes > 0 && sysAvailBytes > 0;
+  const sysUsedBytes = hasSysRam ? Math.max(0, totalRamBytes - sysAvailBytes) : 0;
+  const sysRamPct = hasSysRam ? Math.min(100, Math.round((sysUsedBytes / totalRamBytes) * 100)) : 0;
+  const pressureLevel = asString(data.memory?.pressure_level, 'normal');
+  const underPressure =
+    asBool(data.memory?.under_pressure, false) ||
+    (pressureLevel !== '' && pressureLevel !== 'normal');
+
+  const inboundsCount = Object.keys(asRecord(data.stats?.inbounds)).length;
+  const outboundsCount = Object.keys(asRecord(data.stats?.outbounds)).length;
+  const usersCount = Object.keys(asRecord(data.stats?.users)).length;
+  const inboundUsersCount = Object.keys(asRecord(data.stats?.inbound_users)).length;
+
+  const firstFlight = data.flightEntries[0];
+  const firstFlightDetail = firstFlight
+    ? asString(firstFlight.error || firstFlight.status, '—')
+    : '';
 
   return (
     <div class="tachyon_diagnostic-workbench" aria-label={tr('Телеметрия ядра', 'Core telemetry')}>
@@ -214,43 +253,55 @@ export function CoreTelemetryWorkbench({
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12.5px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums' }}>
-              <span class="ty-muted">{tr('Занято / RSS', 'In use / RSS')}</span>
-              <strong>{prettyBytes(memUsed)}</strong>
+              <span class="ty-muted">{tr('RSS ядра', 'Core RSS')}</span>
+              <strong>{prettyBytes(rssBytes)}</strong>
             </div>
-            {memLimit > 0 && (
+            {vmBytes > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', fontVariantNumeric: 'tabular-nums' }}>
+                <span class="ty-muted">{tr('Виртуальная (VM)', 'Virtual (VM)')}</span>
+                <span>{prettyBytes(vmBytes)}</span>
+              </div>
+            )}
+            {hasSysRam && (
               <>
                 <div class="progress">
                   <div
-                    class={`progress-fill${memPct > 85 ? ' danger' : memPct > 65 ? ' warn' : ''}`}
-                    style={{ width: `${Math.max(2, memPct)}%` }}
+                    class={`progress-fill${sysRamPct > 85 ? ' danger' : sysRamPct > 65 ? ' warn' : ''}`}
+                    style={{ width: `${Math.max(2, sysRamPct)}%` }}
                   />
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', fontVariantNumeric: 'tabular-nums' }}>
-                  <span class="ty-muted">{tr('Лимит', 'Limit')}</span>
-                  <span>{prettyBytes(memLimit)} ({memPct}%)</span>
+                  <span class="ty-muted">{tr('ОЗУ системы (свободно)', 'System RAM (free)')}</span>
+                  <span>
+                    {prettyBytes(sysAvailBytes)} / {prettyBytes(totalRamBytes)} ({sysRamPct}%)
+                  </span>
                 </div>
               </>
             )}
             <div style={{ display: 'flex', justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums' }}>
               <span class="ty-muted">{tr('Давление', 'Pressure')}</span>
-              <span class={`badge ${pressure === 'high' || pressure === 'critical' ? 'badge-danger' : 'badge-ok'}`}>
-                {pressure}
+              <span class={`badge ${underPressure ? 'badge-danger' : 'badge-ok'}`}>
+                {pressureLevel}
               </span>
             </div>
-            {goroutines > 0 && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums' }}>
-                <span class="ty-muted">{tr('Потоки / задачи', 'Workers')}</span>
-                <span>{goroutines}</span>
-              </div>
-            )}
             <div style={{ display: 'flex', justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums' }}>
               <span class="ty-muted">{tr('Соединения', 'Connections')}</span>
-              <span>{activeConns}</span>
+              <span>{data.activeConns}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', fontVariantNumeric: 'tabular-nums' }}>
               <span class="ty-muted">RX / TX</span>
-              <span>{prettyBytes(rxTotal)} / {prettyBytes(txTotal)}</span>
+              <span>
+                {prettyBytes(data.downloadTotal)} / {prettyBytes(data.uploadTotal)}
+              </span>
             </div>
+            {(inboundsCount > 0 || outboundsCount > 0 || usersCount > 0 || inboundUsersCount > 0) && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', fontVariantNumeric: 'tabular-nums', borderTop: '1px solid var(--border)', paddingTop: '6px' }}>
+                <span class="ty-muted">{tr('Статистика', 'Stats')}</span>
+                <span>
+                  in:{inboundsCount} · out:{outboundsCount} · u:{usersCount} · iu:{inboundUsersCount}
+                </span>
+              </div>
+            )}
           </div>
         )}
 
@@ -373,9 +424,9 @@ export function CoreTelemetryWorkbench({
             <span>{data.flightCount}</span>
           </div>
 
-          {data.flightEntries.length > 0 && (
+          {firstFlight && (
             <div style={{ fontSize: '11.5px', color: 'var(--text2)', fontFamily: 'var(--mono)' }}>
-              {asString(data.flightEntries[0].host, '—')} ({asString(data.flightEntries[0].error, 'err')})
+              {asString(firstFlight.host, '—')} ({firstFlightDetail})
             </div>
           )}
 
