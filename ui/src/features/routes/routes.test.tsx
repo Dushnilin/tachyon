@@ -921,4 +921,37 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     act(() => pipeBtn.click());
     expect(root.querySelector('[data-pipeline-row]')).not.toBeNull();
   });
+
+  it('uses valid multi_disorder preset in discord_desync and shows dns_use_wan, domains, and ports in SectionModal', async () => {
+    const { SECTION_QUICK_TEMPLATES } = await import('./QuickCreateModal');
+    const discordTpl = SECTION_QUICK_TEMPLATES.find((t) => t.id === 'discord_desync');
+    expect(discordTpl?.draft.desync_preset).toBe('multi_disorder');
+
+    const root = mount(
+      <>
+        <SectionsView navKey="section:sections" />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises();
+
+    // Open dns WAN ISP template -> dns_use_wan switch is present & checked
+    const addBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Добавить секцию'),
+    ) as HTMLButtonElement;
+    act(() => addBtn.click());
+    const dnsPick = (await waitForSelector(root, '[data-quick-template="dns"]')) as HTMLButtonElement;
+    act(() => dnsPick.click());
+    await flushPromises();
+    const modal = root.querySelector('[role="dialog"]') as HTMLElement;
+    expect(modal.textContent).toContain('DNS провайдера (WAN)');
+
+    // Conditions tab exposes domains and ports lists
+    const condTab = Array.from(modal.querySelectorAll('[role="tab"]')).find((b) =>
+      b.textContent?.includes('Условия'),
+    ) as HTMLButtonElement;
+    act(() => condTab.click());
+    expect(modal.textContent).toContain('domains');
+    expect(modal.textContent).toContain('ports');
+  });
 });

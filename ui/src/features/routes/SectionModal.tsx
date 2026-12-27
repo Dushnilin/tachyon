@@ -86,6 +86,9 @@ export function SectionModal({
       routed_dns_use_global: asBool(base.routed_dns_use_global, false),
       routed_dns_servers: parseStringList(base.routed_dns_servers),
       dns_servers: parseStringList(base.dns_servers),
+      dns_use_wan: asBool(base.dns_use_wan, false),
+      domains: parseStringList(base.domains),
+      ports: parseStringList(base.ports),
       disable_fakeip: asBool(base.disable_fakeip, false),
       ipv6_support: asString(base.ipv6_support, ''),
       bind_interface: asString(base.bind_interface, ''),
@@ -327,7 +330,12 @@ export function SectionModal({
           </div>
 
           {action === 'dns' && (
-            <div class="ty-stack" style={{ gap: '4px' }}>
+            <div class="ty-stack" style={{ gap: '6px' }}>
+              <Switch
+                checked={asBool(draft.dns_use_wan, false)}
+                label={tr('DNS провайдера (WAN)', 'ISP DNS (WAN)')}
+                onChange={(next) => patch({ dns_use_wan: next })}
+              />
               <span style={{ fontSize: '12px', fontWeight: 500 }}>
                 {tr('DNS-серверы секции (dns_servers)', 'Section DNS servers (dns_servers)')}
               </span>
@@ -405,7 +413,7 @@ export function SectionModal({
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Пресет Desync', 'Desync preset')}</span>
+                  <span style={{ fontSize: '12px' }}>{tr('Пресет Desync', 'Desync preset')}</span>
                   <Select
                     value={desyncPreset}
                     onChange={(val) => patch({ desync_preset: val })}
@@ -414,7 +422,7 @@ export function SectionModal({
                 </label>
 
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Режим Desync', 'Desync mode')}</span>
+                  <span style={{ fontSize: '12px' }}>{tr('Режим Desync', 'Desync mode')}</span>
                   <Select
                     value={asString(draft.desync_mode, 'fake_split')}
                     onChange={(val) => patch({ desync_mode: val })}
@@ -423,7 +431,7 @@ export function SectionModal({
                 </label>
 
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Метод fooling', 'Fooling method')}</span>
+                  <span style={{ fontSize: '12px' }}>{tr('Метод fooling', 'Fooling method')}</span>
                   <Select
                     value={asString(draft.desync_fooling)}
                     onChange={(val) => patch({ desync_fooling: val })}
@@ -432,7 +440,7 @@ export function SectionModal({
                 </label>
 
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Позиция разреза (split_pos)', 'Split position (split_pos)')}</span>
+                  <span style={{ fontSize: '12px' }}>split_pos</span>
                   <input
                     type="text"
                     class="ty-input"
@@ -444,7 +452,7 @@ export function SectionModal({
                 </label>
 
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Fake TTL', 'Fake TTL')}</span>
+                  <span style={{ fontSize: '12px' }}>Fake TTL</span>
                   <input
                     type="number"
                     min={0}
@@ -457,7 +465,7 @@ export function SectionModal({
                 </label>
 
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Fake SNI', 'Fake SNI')}</span>
+                  <span style={{ fontSize: '12px' }}>Fake SNI</span>
                   <input
                     type="text"
                     class="ty-input"
@@ -474,7 +482,7 @@ export function SectionModal({
                 </label>
 
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Повторы fake', 'Fake repeats')}</span>
+                  <span style={{ fontSize: '12px' }}>{tr('Повторы fake', 'Fake repeats')}</span>
                   <input
                     type="number"
                     min={0}
@@ -686,6 +694,17 @@ export function SectionModal({
               onChange={(next) => patch({ routed_dns_servers: next })}
             />
           </div>
+
+          {(['domains', 'ports'] as const).map((k) => (
+            <div key={k} class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px', fontWeight: 500 }}>{k}</span>
+              <DynamicList
+                values={parseStringList(draft[k])}
+                placeholder={k === 'domains' ? 'example.com' : '27015-27050'}
+                onChange={(next) => patch({ [k]: next })}
+              />
+            </div>
+          ))}
         </div>
       )}
 

@@ -157,6 +157,8 @@ export interface DashboardSectionItem {
   id: string;
   name: string;
   label: string;
+  icon?: string;
+  iconDomain?: string;
   category: keyof DashboardSectionTypeFilter;
   engineLabel: string;
   engineBadges: string[];
@@ -1267,6 +1269,8 @@ export function buildDashboardSections(
         id,
         name,
         label,
+        icon: asString(raw.icon).trim() || undefined,
+        iconDomain: asString(raw.icon_domain).trim() || undefined,
         category,
         engineLabel,
         engineBadges,

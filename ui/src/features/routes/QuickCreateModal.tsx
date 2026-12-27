@@ -13,15 +13,25 @@ export interface SectionQuickTemplate {
   draft: JsonRecord;
 }
 
-export const SECTION_QUICK_TEMPLATES: readonly SectionQuickTemplate[] = [
-  { id: 'proxy', ru: 'Прокси-секция', en: 'Proxy section', badge: 'Proxy', draft: { label: '', connection_type: 'proxy', action: 'proxy' } },
-  { id: 'desync', ru: 'Desync (фрагментация)', en: 'Desync', badge: 'Desync', draft: { label: 'Desync', connection_type: 'desync', action: 'desync', desync_preset: 'auto', desync_auto_tune: true } },
-  { id: 'cs2_faceit', ru: 'CS2 / FACEIT (WAN)', en: 'CS2 / FACEIT', badge: 'Game', draft: { label: 'CS2 / FACEIT', connection_type: 'direct', action: 'direct', domains: ['faceit.com', 'steampowered.com', 'steamserver.net'], ports: ['27015-27050', '3478', '4379-4380'] } },
-  { id: 'discord_desync', ru: 'Discord (Desync + голос)', en: 'Discord Desync', badge: 'Voice', draft: { label: 'Discord Desync', connection_type: 'desync', action: 'desync', desync_preset: 'multisplit', desync_auto_tune: true, community_lists: ['discord', 'discord_voice'] } },
-  { id: 'bypass', ru: 'Прямой выход (Bypass)', en: 'Direct Bypass', badge: 'Direct', draft: { label: 'Bypass', connection_type: 'direct', action: 'direct' } },
-  { id: 'block', ru: 'Блокировка трафика', en: 'Block traffic', badge: 'Block', draft: { label: 'Block', connection_type: 'block', action: 'block' } },
-  { id: 'dns', ru: 'DNS провайдера (WAN ISP)', en: 'ISP DNS (WAN)', badge: 'DNS', draft: { label: 'WAN ISP DNS', connection_type: 'dns', action: 'dns', routed_dns_enabled: true, dns_use_wan: true } },
+const RAW_SECTION_TPLS: readonly (readonly [string, string, string, string, string, JsonRecord])[] = [
+  ['proxy', 'Прокси-секция', 'Proxy section', 'Proxy', 'proxy', { label: '' }],
+  ['desync', 'Desync (фрагментация)', 'Desync', 'Desync', 'desync', { label: 'Desync', desync_preset: 'auto', desync_auto_tune: true }],
+  ['cs2_faceit', 'CS2 / FACEIT (WAN)', 'CS2 / FACEIT', 'Game', 'direct', { label: 'CS2 / FACEIT', domains: ['faceit.com', 'steampowered.com', 'steamserver.net'], ports: ['27015-27050', '3478', '4379-4380'] }],
+  ['discord_desync', 'Discord (Desync + голос)', 'Discord Desync', 'Voice', 'desync', { label: 'Discord Desync', desync_preset: 'multi_disorder', desync_auto_tune: true, community_lists: ['discord', 'discord_voice'] }],
+  ['bypass', 'Прямой выход (Bypass)', 'Direct Bypass', 'Direct', 'direct', { label: 'Bypass' }],
+  ['block', 'Блокировка трафика', 'Block traffic', 'Block', 'block', { label: 'Block' }],
+  ['dns', 'DNS провайдера (WAN ISP)', 'ISP DNS (WAN)', 'DNS', 'dns', { label: 'WAN ISP DNS', routed_dns_enabled: true, dns_use_wan: true }],
 ];
+
+export const SECTION_QUICK_TEMPLATES: readonly SectionQuickTemplate[] = RAW_SECTION_TPLS.map(
+  ([id, ru, en, badge, act, extra]) => ({
+    id,
+    ru,
+    en,
+    badge,
+    draft: { connection_type: act, action: act, ...extra },
+  }),
+);
 
 function QuickCreateSectionBody({ modalId, onPick }: { modalId: string; onPick: (d: JsonRecord) => void }) {
   return (

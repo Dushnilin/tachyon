@@ -62,16 +62,29 @@ export function RoutingSectionsCard({
   );
   const hasTestableSections = sections.some((s) => s.category === 'proxy' || s.members.length > 0);
 
+  const renderIconGlyph = (s: DashboardSectionItem) => {
+    const ic = (s.icon ?? '').toLowerCase();
+    if (ic === 'zap') return <IconZap size={15} />;
+    if (ic === 'globe') return <IconGlobe size={15} />;
+    if (ic === 'shield') return <IconShield size={15} />;
+    if (s.iconDomain || ic) {
+      return <strong style={{ fontSize: '11px' }} aria-hidden="true">{(s.iconDomain || ic).slice(0, s.iconDomain ? 1 : 2).toUpperCase()}</strong>;
+    }
+    return <SectionCategoryIcon category={s.category} />;
+  };
+
   const renderIconButton = (section: DashboardSectionItem) => (
     <button
       type="button"
       class={`tachyon-section-icon is-${section.category}`}
+      data-section-icon={section.icon || undefined}
+      data-section-icon-domain={section.iconDomain || undefined}
       style={{ border: 0, cursor: onEditSectionIcon ? 'pointer' : 'default' }}
-      title={onEditSectionIcon ? tr('Изменить иконку секции', 'Change section icon') : undefined}
+      title={section.iconDomain || (onEditSectionIcon ? tr('Изменить иконку секции', 'Change section icon') : undefined)}
       aria-label={onEditSectionIcon ? `${tr('Иконка', 'Icon')} ${section.label}` : undefined}
       onClick={() => onEditSectionIcon?.(section)}
     >
-      <SectionCategoryIcon category={section.category} />
+      {renderIconGlyph(section)}
     </button>
   );
 

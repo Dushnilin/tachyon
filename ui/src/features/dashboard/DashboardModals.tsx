@@ -17,9 +17,11 @@ import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import {
   asString,
+  buildDashboardSections,
   DEFAULT_SECTION_TYPE_FILTER,
   formatCompactCount,
   latencyTone,
+  parseConnectionsSnapshot,
   saveSectionTypeFilter,
   type AdblockPeriod,
   type AdblockStats,
@@ -40,42 +42,11 @@ interface SectionTypeDef {
 }
 
 const SECTION_TYPE_DEFS: SectionTypeDef[] = [
-  {
-    id: 'proxy',
-    titleRu: 'Прокси и туннели',
-    titleEn: 'Proxy & Tunnels',
-    descRu:
-      'Маршруты через внешние прокси-серверы: VLESS, Trojan, Shadowsocks, WireGuard, Hysteria2 и др.',
-    descEn: 'Outbound proxy routes: VLESS, Trojan, Shadowsocks, WireGuard, Hysteria2, etc.',
-  },
-  {
-    id: 'dpi',
-    titleRu: 'Десинхронизация пакетов (Desync)',
-    titleEn: 'Packet Desync (Desync)',
-    descRu: 'Секции десинхронизации пакетов в ядре Tachyon Core (Desync).',
-    descEn: 'Native packet desync sections in Tachyon Core (Desync).',
-  },
-  {
-    id: 'dns',
-    titleRu: 'Маршрутизация DNS',
-    titleEn: 'DNS Routing',
-    descRu: 'Направленные DNS-серверы и DoH/DoT резолверы.',
-    descEn: 'Targeted upstream DNS servers and DoH/DoT resolvers.',
-  },
-  {
-    id: 'direct',
-    titleRu: 'Прямой выход мимо прокси (WAN / Bypass)',
-    titleEn: 'Direct WAN Bypass',
-    descRu: 'Секции прямого выхода в интернет без проксирования.',
-    descEn: 'Sections routed directly via WAN without proxy.',
-  },
-  {
-    id: 'block',
-    titleRu: 'Блокировка трафика (Reject)',
-    titleEn: 'Traffic Block (Reject)',
-    descRu: 'Секции отклонения нежелательного трафика и правил блокировки.',
-    descEn: 'Sections that reject matching traffic and filter rules.',
-  },
+  { id: 'proxy', titleRu: 'Прокси и туннели', titleEn: 'Proxy & Tunnels', descRu: 'Внешние серверы (VLESS, Trojan, SS, WG, Hysteria2).', descEn: 'External outbound proxies.' },
+  { id: 'dpi', titleRu: 'Десинхронизация (Desync)', titleEn: 'Desync', descRu: 'Локальная фрагментация пакетов в Tachyon Core.', descEn: 'Native packet desync.' },
+  { id: 'dns', titleRu: 'DNS-маршрутизация', titleEn: 'DNS Routing', descRu: 'Отдельные DoH/DoT/UDP резолверы.', descEn: 'Targeted DNS resolvers.' },
+  { id: 'direct', titleRu: 'Прямой выход (WAN)', titleEn: 'Direct WAN', descRu: 'Трафик напрямую мимо прокси.', descEn: 'Direct traffic bypassing proxy.' },
+  { id: 'block', titleRu: 'Блокировка (Reject)', titleEn: 'Block (Reject)', descRu: 'Отклонение совпадающего трафика.', descEn: 'Reject matching traffic.' },
 ];
 
 function SectionTypesModal({
@@ -97,10 +68,7 @@ function SectionTypesModal({
   return (
     <div class="ty-stack">
       <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
-        {tr(
-          'Выберите, какие категории правил маршрутизации отображать в блоке «Секции маршрутизации» на Дашборде.',
-          'Choose which routing categories should be displayed in the Dashboard Routing Sections block.',
-        )}
+        {tr('Категории секций для отображения на дашборде.', 'Visible section categories.')}
       </p>
 
       <div class="tachyon-modal-list">
@@ -181,7 +149,9 @@ function NodeDetailsModal({
   const [refreshingSubs, setRefreshingSubs] = useState(false);
   const [pinDomain, setPinDomain] = useState('');
   const [pinTag, setPinTag] = useState(section.activeTag || section.members[0]?.tag || '');
+  /* @tachyon-full-only:start */
   const [tempTtlMins, setTempTtlMins] = useState('30');
+  /* @tachyon-full-only:end */
   const [prefixBg, setPrefixBg] = useState(() => {
     const rawList = Array.isArray(appStore.getState().store?.sections)
       ? (appStore.getState().store?.sections as JsonRecord[])
@@ -215,24 +185,44 @@ function NodeDetailsModal({
     setRefreshingSubs(true);
     await runAction(async () => {
       await endpoints.sources.refresh({});
-      appStore.setState({ store: await endpoints.store.get() });
+      const freshStore = await endpoints.store.get();
+      appStore.setState({ store: freshStore });
+      const rebuilt = buildDashboardSections(freshStore, null, parseConnectionsSnapshot(null, freshStore, {}), new Map(), new Map(), {}).find((s) => s.id === section.id);
+      if (rebuilt) setMembers(rebuilt.members);
     }, tr('Подписки обновлены', 'Subscriptions refreshed'));
     setRefreshingSubs(false);
   };
 
   const handlePinDomain = () => {
-    const dom = pinDomain.trim();
-    const target = pinTag || selectedTag || members[0]?.tag || '';
+    const dom = pinDomain.trim().toLowerCase();
+    const target = (pinTag || selectedTag || members[0]?.tag || '').trim();
     const raw = getRawSection();
     if (!dom || !target || !raw) return;
-    const prev = Array.isArray(raw.server_domain_rules) ? raw.server_domain_rules.map((x) => asString(x)).filter(Boolean) : [];
+    const rules = (Array.isArray(raw.server_domain_rules) ? raw.server_domain_rules : [])
+      .map((x) => asString(x).trim())
+      .filter(Boolean);
+    const out: string[] = [];
+    let found = false;
+    for (const r of rules) {
+      const i = r.indexOf('=');
+      if (i < 0) continue;
+      const t = r.slice(0, i).trim();
+      const ds = r.slice(i + 1).split(/[,\s]+/).map((d) => d.trim()).filter((d) => d && d.toLowerCase() !== dom);
+      if (t === target) {
+        ds.push(dom);
+        found = true;
+      }
+      if (ds.length > 0) out.push(`${t}=${ds.join(', ')}`);
+    }
+    if (!found) out.push(`${target}=${dom}`);
     void runAction(async () => {
-      await endpoints.sections.save({ ...raw, server_domain_rules: [...prev.filter((r) => !r.startsWith(`${dom}=`)), `${dom}=${target}`] });
+      await endpoints.sections.save({ ...raw, server_domain_rules: out });
       appStore.setState({ store: await endpoints.store.get() });
       setPinDomain('');
-    }, `${dom} → ${target}`);
+    }, `${target}=${dom}`);
   };
 
+  /* @tachyon-full-only:start */
   const handleTempOverride = (tag: string) => {
     const mins = Math.max(1, Math.min(1440, Number(tempTtlMins) || 30));
     void runAction(
@@ -246,6 +236,7 @@ function NodeDetailsModal({
       `Override: ${mins}m`,
     );
   };
+  /* @tachyon-full-only:end */
 
   const handleSaveBadgeColors = () => {
     const raw = getRawSection();
@@ -296,14 +287,8 @@ function NodeDetailsModal({
       <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <span class="ty-muted" style={{ fontSize: '12.5px' }}>
           {isPriority
-            ? tr(
-                'Приоритетный выбор узлов по уровням отказоустойчивости.',
-                'Priority node selection ordered by failover levels.',
-              )
-            : tr(
-                'Автоматический выбор узла по минимальной задержке.',
-                'Automatic node selection by lowest latency.',
-              )}
+            ? tr('Выбор по уровням приоритета.', 'Priority failover levels.')
+            : tr('Автовыбор по задержке.', 'Lowest latency selection.')}
         </span>
         <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
           <button type="button" class="btn btn-sm" disabled={refreshingSubs} onClick={() => void handleRefreshSubs()}>
@@ -384,14 +369,17 @@ function NodeDetailsModal({
                               ? '...'
                               : tr('Выбрать', 'Select')}
                         </button>
+                        {/* @tachyon-full-only:start */}
                         <button
                           type="button"
                           class="btn btn-sm"
+                          data-temp-override-btn={member.tag}
                           title={tr('Временное переопределение', 'Temporary override')}
                           onClick={() => void handleTempOverride(member.tag)}
                         >
                           {tempTtlMins}m
                         </button>
+                        {/* @tachyon-full-only:end */}
                       </div>
                     </td>
                   </tr>
@@ -419,10 +407,12 @@ function NodeDetailsModal({
           </button>
         </div>
         <div class="ty-row" style={{ justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+          {/* @tachyon-full-only:start */}
           <label class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
             <span class="ty-muted">TTL (m):</span>
             <input type="number" class="ty-input tabnum" style={{ width: '64px', minHeight: '28px' }} min={1} max={1440} value={tempTtlMins} onInput={(ev) => setTempTtlMins((ev.currentTarget as HTMLInputElement).value)} />
           </label>
+          {/* @tachyon-full-only:end */}
           <div class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
             <input type="color" value={prefixBg} onInput={(ev) => setPrefixBg((ev.currentTarget as HTMLInputElement).value)} />
             <input type="color" value={prefixColor} onInput={(ev) => setPrefixColor((ev.currentTarget as HTMLInputElement).value)} />

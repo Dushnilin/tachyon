@@ -1498,4 +1498,22 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     await flushPromises();
     expect(sdRoot.textContent).toContain('Стриминг');
   });
+
+  it('DashboardLayoutWidget normalizes legacy preset alias (ops -> noc_analytics)', async () => {
+    draftStore.resetDraft();
+    appStore.setState({
+      uiPrefs: {
+        dashboard_layout: {
+          preset: 'ops',
+          widgets: [{ id: 'kpi', enabled: true, width: 'full', view: 'glass_telemetry' }],
+        },
+      },
+    });
+    const root = mount(<DashboardLayoutWidget />);
+    await flushPromises();
+
+    const nocBtn = root.querySelector('[data-dashboard-preset-btn="noc_analytics"]') as HTMLButtonElement;
+    expect(nocBtn).not.toBeNull();
+    expect(nocBtn.classList.contains('btn-primary')).toBe(true);
+  });
 });

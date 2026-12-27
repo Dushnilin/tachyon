@@ -853,4 +853,94 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
       }),
     );
   });
+
+  it('pins server_domain_rules as tag=domain, renders custom section icon/domain, and refreshes NodeDetailsModal members', async () => {
+    setupRealBackendMocks();
+    setRealStoreState('full');
+    const curStore = appStore.getState().store!;
+    const baseSections = Array.isArray(curStore.sections) ? (curStore.sections as Record<string, unknown>[]) : [];
+    appStore.setState({
+      store: {
+        ...curStore,
+        sections: baseSections.map((s) =>
+          s.id === 'sec_media'
+            ? { ...s, icon: 'zap', icon_domain: 'youtube.com', server_domain_rules: ['node-de-1=old.example', 'node-nl-1=stay.example'] }
+            : s,
+        ),
+      },
+    });
+    const saveSecSpy = vi.spyOn(endpoints.sections, 'save').mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.sources, 'refresh').mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.store, 'get').mockImplementation(async () => ({
+      ...appStore.getState().store!,
+      outbound_sources: [
+        {
+          id: 'src_eu',
+          name: 'EU Sub',
+          source_type: 'subscription',
+          cached_nodes: [
+            { tag: 'node-de-1', name: 'DE-1', protocol: 'vless' },
+            { tag: 'node-nl-1', name: 'NL-1', protocol: 'vless' },
+            { tag: 'node-fi-new', name: 'FI-NEW', protocol: 'vless' },
+          ],
+        },
+      ],
+    }));
+
+    const root = mount(
+      <>
+        <DashboardView navKey="dashboard" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // Custom section icon & icon_domain rendered on RoutingSectionsCard
+    const iconBtn = root.querySelector('[data-section-id="sec_media"] [data-section-icon="zap"]');
+    expect(iconBtn).not.toBeNull();
+    expect(iconBtn?.getAttribute('data-section-icon-domain')).toBe('youtube.com');
+
+    // Open NodeDetailsModal
+    act(() => {
+      (root.querySelector('.tachyon-strategy-btn') as HTMLButtonElement).click();
+    });
+    const modal = document.querySelector('[data-modal-id="urltest-details"]') as HTMLElement;
+    expect(modal).not.toBeNull();
+
+    // Pin domain -> must write `<tag>=<domain1, domain2>` and remove duplicate from other rule
+    const pinInput = modal.querySelector('input[placeholder="example.com"]') as HTMLInputElement;
+    act(() => {
+      pinInput.value = 'old.example';
+      pinInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const pinSelect = modal.querySelector('.tachyon-inspector-tools select') as HTMLSelectElement;
+    act(() => {
+      pinSelect.value = 'node-nl-1';
+      pinSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const pinBtn = Array.from(modal.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Закрепить'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      pinBtn.click();
+    });
+    await flushPromises();
+    expect(saveSecSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'sec_media',
+        server_domain_rules: ['node-nl-1=stay.example, old.example'],
+      }),
+    );
+
+    // Refresh subscriptions updates members list inside open modal
+    const refBtn = Array.from(modal.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Обновить подписки'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      refBtn.click();
+    });
+    await flushPromises();
+    expect(modal.textContent).toContain('FI-NEW');
+  });
 });

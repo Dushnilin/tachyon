@@ -1015,4 +1015,42 @@ describe('GuestModeView allowed_ports validation', () => {
       }),
     );
   });
+
+  it('round-trips client expiry_time in local time without UTC timezone shift', async () => {
+    const localDt = new Date(2027, 5, 15, 14, 30, 0, 0);
+    const expectedUnix = Math.floor(localDt.getTime() / 1000);
+    const pad = (v: number) => String(v).padStart(2, '0');
+    const expectedInput = `${localDt.getFullYear()}-${pad(localDt.getMonth() + 1)}-${pad(localDt.getDate())}T${pad(localDt.getHours())}:${pad(localDt.getMinutes())}`;
+
+    vi.spyOn(endpoints.servers, 'clients').mockResolvedValue({
+      ok: true,
+      clients: [
+        { id: 'c_exp', name: 'Phone', enabled: true, status: 'active', up: 0, down: 0, total_limit_bytes: 0, expiry_time: expectedUnix, ip_limit: 0 },
+      ],
+    });
+    const saveClientSpy = vi.spyOn(endpoints.servers, 'saveClient').mockResolvedValue({ ok: true });
+    const { ServerClientsModal } = await import('./ServerClientsModal');
+    const root = mount(
+      <>
+        <ServerClientsModal serverId="srv_1" serverLabel="VLESS" protocol="vless" onClose={() => {}} />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    act(() => (root.querySelector('[data-edit-client="c_exp"]') as HTMLButtonElement).click());
+    const editForm = root.querySelector('[data-client-edit-form="c_exp"]') as HTMLElement;
+    const expiryInput = editForm.querySelector('input[type="datetime-local"]') as HTMLInputElement;
+    expect(expiryInput.value).toBe(expectedInput);
+
+    await act(async () => {
+      (root.querySelector('[data-save-client-edit="c_exp"]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(saveClientSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        client: expect.objectContaining({ id: 'c_exp', expiry_time: expectedUnix }),
+      }),
+    );
+  });
 });

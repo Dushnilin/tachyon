@@ -94,13 +94,11 @@ export default function OutboundsView(_props: ScreenProps) {
   const handleAmneziaQuickSync = async (src: JsonRecord) => {
     const sid = entityId(src);
     const key = asString(src.amnezia_premium_key).trim();
-    const countries = Array.isArray(src.amnezia_premium_countries)
-      ? src.amnezia_premium_countries.map((c) => asString(c).trim()).filter(Boolean).slice(0, 3)
-      : [];
-    if (!key || countries.length === 0) {
-      openEditor(src);
-      return;
-    }
+    const countries = (Array.isArray(src.amnezia_premium_countries) ? src.amnezia_premium_countries : [])
+      .map((c) => asString(c).trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    if (!key || countries.length === 0) return openEditor(src);
     setBusyId(sid);
     try {
       const resp = await endpoints.sources.amneziaSync({
@@ -109,11 +107,8 @@ export default function OutboundsView(_props: ScreenProps) {
         protocol: asString(src.amnezia_premium_protocol, 'auto'),
         countries,
       });
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка синхронизации Amnezia', 'Amnezia sync failed')), 'error');
-        return;
-      }
-      showToast(tr('Конфиги Amnezia Premium обновлены', 'Amnezia Premium synced'), 'success');
+      if (resp.ok === false) return showToast(asString(resp.error, tr('Ошибка', 'Error')), 'error');
+      showToast(tr('Синхронизировано', 'Synced'), 'success');
       await refreshStoreSnapshot();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');

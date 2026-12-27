@@ -122,16 +122,26 @@ export function InboundWizardSteps({
     setSaving(true);
     setError('');
     try {
+      let autoDefaults: JsonRecord = {};
+      try {
+        const autoRes = await endpoints.servers.autoConfigure({ protocol: selectedProto.id });
+        if (autoRes && typeof autoRes === 'object') {
+          autoDefaults = autoRes;
+        }
+      } catch {
+        // Fallback to manual fields if auto-configure is unavailable
+      }
       const payload: JsonRecord = {
+        ...autoDefaults,
         id: makeId('srv'),
         enabled: true,
         label: label.trim() || `Home ${selectedProto.title}`,
         protocol: selectedProto.id,
-        listen: '0.0.0.0',
+        listen: asString(autoDefaults.listen, '0.0.0.0'),
         listen_port: portNum,
-        public_host: publicHost.trim(),
+        public_host: publicHost.trim() || asString(autoDefaults.public_host),
         public_port: portNum,
-        security: selectedProto.security,
+        security: selectedProto.security || asString(autoDefaults.security, 'none'),
         open_firewall_port: true,
         routing_mode: 'rules',
       };
@@ -143,12 +153,14 @@ export function InboundWizardSteps({
           if (asString(keys.private_key)) payload.reality_private_key = asString(keys.private_key);
           if (asString(keys.public_key)) payload.reality_public_key = asString(keys.public_key);
           if (asString(keys.short_id)) payload.reality_short_id = asString(keys.short_id);
+          if (asString(keys.uuid)) payload.server_uuid = asString(keys.uuid);
         } catch {
-          // server auto-generates missing keys on save
+          // autoDefaults already carries generated credentials if present
         }
       } else if (selectedProto.security === 'tls') {
         payload.tls_server_name = sni.trim();
       }
+      delete payload.ok;
       const resp = await endpoints.servers.save(payload);
       if (resp.ok === false) {
         setError(asString(resp.error, tr('Не удалось создать сервер', 'Failed to create server')));

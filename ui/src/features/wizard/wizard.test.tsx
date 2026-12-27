@@ -736,4 +736,59 @@ describe('ConnectionWizard (native 4-step)', () => {
     const warpDraft = { ...createInitialWizardDraft([]), method: 'warp' as const, warpDeviceId: 'dev2' };
     expect(buildWizardSourceId(warpDraft, ['warp_cf'])).toBe('warp_cf_2');
   });
+
+  it('InboundWizardSteps calls autoConfigure + cryptoKeygen and includes server_uuid for VLESS Reality and defaults for AWG', async () => {
+    const autoSpy = vi.spyOn(endpoints.servers, 'autoConfigure').mockImplementation(async (payload) => {
+      if ((payload as JsonRecord)?.protocol === 'awg') {
+        return { ok: true, awg_local_address: '10.66.66.1/24', wg_private_key: 'wg-priv-1', wg_public_key: 'wg-pub-1' };
+      }
+      return { ok: true, server_uuid: 'auto-uuid' };
+    });
+    const keygenSpy = vi.spyOn(endpoints.servers, 'cryptoKeygen').mockResolvedValue({
+      private_key: 'priv-1',
+      public_key: 'pub-1',
+      short_id: 'abcd1234',
+      uuid: '11111111-2222-4333-8444-555555555555',
+    });
+    const saveSrvSpy = vi.spyOn(endpoints.servers, 'save').mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.store, 'get').mockResolvedValue(makeBaseStore());
+
+    const { InboundWizardSteps } = await import('./InboundWizardSteps');
+    const root = mount(<InboundWizardSteps onBackToOutbound={() => {}} onClose={() => {}} onApplied={() => {}} />);
+
+    // 1. VLESS Reality creates server with server_uuid + reality_* keys
+    act(() => (root.querySelector('[data-inbound-next]') as HTMLButtonElement).click());
+    await act(async () => {
+      (root.querySelector('[data-inbound-create]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(autoSpy).toHaveBeenCalledWith({ protocol: 'vless' });
+    expect(keygenSpy).toHaveBeenCalledWith({ type: 'reality' });
+    expect(saveSrvSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        protocol: 'vless',
+        server_uuid: '11111111-2222-4333-8444-555555555555',
+        reality_private_key: 'priv-1',
+        reality_public_key: 'pub-1',
+        reality_short_id: 'abcd1234',
+      }),
+    );
+
+    // 2. AWG merges autoConfigure defaults into saved payload
+    act(() => (root.querySelector('[data-inbound-step="2"]') as HTMLButtonElement).click());
+    act(() => (root.querySelector('[data-inbound-proto="awg"]') as HTMLButtonElement).click());
+    act(() => (root.querySelector('[data-inbound-next]') as HTMLButtonElement).click());
+    await act(async () => {
+      (root.querySelector('[data-inbound-create]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(autoSpy).toHaveBeenCalledWith({ protocol: 'awg' });
+    expect(saveSrvSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        protocol: 'awg',
+        awg_local_address: '10.66.66.1/24',
+        wg_private_key: 'wg-priv-1',
+      }),
+    );
+  });
 });

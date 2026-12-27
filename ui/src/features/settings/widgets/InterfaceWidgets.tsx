@@ -14,10 +14,11 @@ import { appStore, isFullFeatureAvailable, useAppSelector } from '../../../store
 import { draftStore, useDraft } from '../../../store/draftStore';
 import { showToast } from '../../../store/toastStore';
 import { loadThemeConfig } from '../../../theme/engine';
-import type {
-  DashboardLayoutConfig,
-  DashboardWidgetId,
-  DashboardWidgetPlacement,
+import {
+  normalizeDashboardPresetId,
+  type DashboardLayoutConfig,
+  type DashboardWidgetId,
+  type DashboardWidgetPlacement,
 } from '../../dashboard/helpers';
 
 export function UiQuickControlsWidget() {
@@ -561,7 +562,7 @@ function resolveCurrentLayout(
 export function DashboardLayoutWidget() {
   useDraft();
   const uiPrefs = useAppSelector((s) => s.uiPrefs);
-  const selectedPreset = String(
+  const selectedPreset = normalizeDashboardPresetId(
     draftStore.getField('settings', 'dashboard_preset') ??
       (uiPrefs.dashboard_layout as { preset?: string } | null)?.preset ??
       'standard',

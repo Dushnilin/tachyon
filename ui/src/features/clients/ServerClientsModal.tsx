@@ -58,8 +58,9 @@ export function ServerClientsModal({
   const toExpiryInput = (raw: unknown): string => {
     const n = asNumber(raw, 0);
     if (n <= 0) return '';
-    const ms = n > 100_000_000_000 ? n : n * 1000;
-    return new Date(ms).toISOString().slice(0, 16);
+    const d = new Date(n > 100_000_000_000 ? n : n * 1000);
+    const pad = (v: number) => String(v).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
 
   const loadClients = async () => {
