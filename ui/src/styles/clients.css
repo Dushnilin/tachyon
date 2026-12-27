@@ -77,6 +77,7 @@
   border: 1px solid var(--border);
   background: var(--surface-glass);
 }
+/* @tachyon-full-only:end */
 
 .ty-qr-frame {
   display: inline-flex;
@@ -95,7 +96,6 @@
   max-width: 220px;
   height: auto;
 }
-/* @tachyon-full-only:end */
 
 @media (max-width: 640px) {
   .ty-clients-grid {
