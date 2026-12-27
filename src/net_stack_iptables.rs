@@ -1602,8 +1602,8 @@ fn compile_tproxy_family_ruleset(
     let selected = store.settings.selected_policies();
     let use_multi_src_chain =
         selected || (!source_ifaces.is_empty() && allowed_src_ifaces.len() > 1);
-    let has_scoped_excl = selected
-        && crate::net_stack::collect_selective_tproxy_targets_with_ipv6(store, ipv6_active)
+    let has_scoped_excl = crate::net_stack::selective_tproxy_active(store)
+        && crate::net_stack::collect_selective_tproxy_targets(store)
             .scoped_rules
             .iter()
             .any(|r| scoped_rule_has_exclusions(r, ipv6));
