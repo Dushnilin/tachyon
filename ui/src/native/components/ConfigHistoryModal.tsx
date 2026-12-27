@@ -1,0 +1,518 @@
+import { useCallback, useEffect, useState } from 'preact/hooks';
+import { apiClient } from '../api/client';
+import { endpoints } from '../api/endpoints';
+import { tr } from '../i18n';
+import { appStore } from '../store/appStore';
+import { draftStore, useDraft } from '../store/draftStore';
+import { openModal } from '../store/modalStore';
+import { showToast } from '../store/toastStore';
+import { confirmDialog } from './ConfirmDialog';
+
+interface ConfigDiffEntry {
+  scope: string;
+  target: string;
+  field: string;
+  kind: string;
+  before: string;
+  after: string;
+}
+
+interface ConfigRevisionSummary {
+  id: string;
+  timestamp: number;
+  source: string;
+  status?: string;
+  status_reason?: string;
+  added: number;
+  changed: number;
+  removed: number;
+  total_changes: number;
+  truncated: number;
+  changes?: ConfigDiffEntry[];
+}
+
+interface HistoryPayload {
+  ok?: boolean;
+  revisions?: ConfigRevisionSummary[];
+  lkg_available?: boolean;
+  lkg_observing?: boolean;
+  lkg_remaining_secs?: number;
+  active_revision_id?: string;
+  last_auto_rollback_reason?: string;
+  last_auto_rollback_ts?: number;
+  error?: string;
+}
+
+function formatScopeLabel(scope: string): string {
+  switch (scope) {
+    case 'settings':
+      return tr('Настройки', 'Settings');
+    case 'guest_mode':
+      return tr('Гостевой режим', 'Guest mode');
+    case 'telegram':
+      return 'Telegram';
+    case 'device':
+      return tr('Устройство', 'Device');
+    default:
+      return scope || tr('Конфиг', 'Config');
+  }
+}
+
+function formatSourceTag(source: string): string {
+  if (source === 'auto_rollback') return tr('Автооткат', 'Auto-rollback');
+  if (source === 'rollback') return tr('Откат', 'Rollback');
+  if (source === 'smart_detect') return 'Smart Detect';
+  if (source === 'subscription') return tr('Подписки', 'Subscriptions');
+  if (source === 'snapshot') return tr('Снапшот', 'Snapshot');
+  if (source === 'import') return tr('Импорт', 'Import');
+  if (source === 'reset') return tr('Сброс', 'Reset');
+  return tr('Сохранение', 'Save');
+}
+
+function formatTimestamp(ts: number): string {
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString();
+}
+
+export interface ConfigHistoryModalContentProps {
+  initialTab?: 'unsaved' | 'revisions';
+  onApplied?: () => void;
+}
+
+export function ConfigHistoryModalContent({
+  initialTab = 'unsaved',
+  onApplied,
+}: ConfigHistoryModalContentProps) {
+  const { diffItems, dirtyCount, resetDraft, applyAll } = useDraft();
+  const [tab, setTab] = useState<'unsaved' | 'revisions'>(initialTab);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [history, setHistory] = useState<HistoryPayload | null>(null);
+  const [remainingSecs, setRemainingSecs] = useState(0);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  const loadHistory = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const raw = (await endpoints.history.list()) as HistoryPayload;
+      if (raw.ok === false) {
+        throw new Error(raw.error || tr('Не удалось загрузить историю', 'Failed to load history'));
+      }
+      setHistory(raw);
+      setRemainingSecs(
+        typeof raw.lkg_remaining_secs === 'number' && raw.lkg_remaining_secs > 0
+          ? raw.lkg_remaining_secs
+          : 0,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : tr('Не удалось загрузить историю', 'Failed to load history'),
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'revisions') {
+      void loadHistory();
+    }
+  }, [tab, loadHistory]);
+
+  useEffect(() => {
+    if (!history?.lkg_observing || remainingSecs <= 0) return;
+    const timer = window.setInterval(() => {
+      setRemainingSecs((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [history?.lkg_observing, remainingSecs > 0]);
+
+  const handleApplyUnsaved = async () => {
+    if (busy || dirtyCount === 0) return;
+    setBusy(true);
+    try {
+      await applyAll();
+      await appStore.refreshBootstrap();
+      showToast(
+        tr('Изменения сохранены и применены', 'Changes saved and applied'),
+        'success',
+      );
+      onApplied?.();
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : tr('Не удалось применить изменения', 'Failed to apply changes'),
+        'error',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmLkg = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await apiClient.post('/api/lkg/confirm', {});
+      showToast(
+        tr(
+          'Текущий конфиг подтверждён как рабочий',
+          'Current config confirmed as working',
+        ),
+        'success',
+      );
+      await loadHistory();
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : tr('Не удалось подтвердить конфиг', 'Failed to confirm working config'),
+        'error',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollbackLkg = async () => {
+    const ok = await confirmDialog({
+      title: tr('Откатить к рабочему конфигу', 'Rollback to known-good config'),
+      message: tr(
+        'Текущая конфигурация будет заменена последней подтверждённой рабочей версией.',
+        'Current configuration will be replaced with the last confirmed working revision.',
+      ),
+      confirmLabel: tr('Откатить', 'Rollback'),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await apiClient.post('/api/lkg/rollback', {});
+      await appStore.refreshBootstrap();
+      draftStore.initBaseline(appStore.getState().store);
+      showToast(
+        tr('Конфигурация откачена к рабочей версии', 'Rolled back to known-good config'),
+        'success',
+      );
+      await loadHistory();
+      onApplied?.();
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : tr('Не удалось выполнить откат', 'Failed to rollback config'),
+        'error',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollbackRevision = async (revId: string) => {
+    const ok = await confirmDialog({
+      title: tr('Откат к ревизии', 'Rollback to revision'),
+      message: tr(
+        `Восстановить конфигурацию из ревизии ${revId}?`,
+        `Restore configuration from revision ${revId}?`,
+      ),
+      confirmLabel: tr('Откатить', 'Rollback'),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await endpoints.history.rollback(revId);
+      await appStore.refreshBootstrap();
+      draftStore.initBaseline(appStore.getState().store);
+      showToast(
+        tr(`Откат к ревизии ${revId} выполнен`, `Rolled back to ${revId}`),
+        'success',
+      );
+      await loadHistory();
+      onApplied?.();
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : tr('Не удалось откатить конфигурацию', 'Failed to rollback config'),
+        'error',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revisions = Array.isArray(history?.revisions) ? history.revisions : [];
+
+  return (
+    <div class="tachyon-history-modal ty-stack">
+      <div class="modal-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'unsaved'}
+          data-history-tab="unsaved"
+          class={`modal-tab${tab === 'unsaved' ? ' active' : ''}`}
+          onClick={() => setTab('unsaved')}
+        >
+          {tr('Несохранённые', 'Unsaved')}
+          {dirtyCount > 0 && (
+            <span class="badge badge-warn" style={{ marginLeft: '6px' }}>
+              {dirtyCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'revisions'}
+          data-history-tab="revisions"
+          class={`modal-tab${tab === 'revisions' ? ' active' : ''}`}
+          onClick={() => setTab('revisions')}
+        >
+          {tr('История ревизий', 'Revision History')}
+        </button>
+      </div>
+
+      {tab === 'unsaved' ? (
+        <div class="ty-stack">
+          {diffItems.length === 0 ? (
+            <div class="tachyon-history-empty">
+              {tr('Нет несохранённых изменений', 'No unsaved changes')}
+            </div>
+          ) : (
+            <div class="table-wrap">
+              <table class="ty-table">
+                <thead>
+                  <tr>
+                    <th>{tr('Раздел', 'Scope')}</th>
+                    <th>{tr('Параметр', 'Field')}</th>
+                    <th>{tr('Было', 'Before')}</th>
+                    <th>{tr('Стало', 'After')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {diffItems.map((item) => (
+                    <tr key={`${item.scope}:${item.key}`}>
+                      <td>{formatScopeLabel(item.scope)}</td>
+                      <td class="mono">{item.key}</td>
+                      <td class="mono ty-muted">{item.beforeDisplay || '—'}</td>
+                      <td class="mono">{item.afterDisplay || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div class="ty-row ty-row--wrap" style={{ justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              class="btn"
+              disabled={busy || dirtyCount === 0}
+              onClick={resetDraft}
+            >
+              {tr('Сбросить', 'Discard')}
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={busy || dirtyCount === 0}
+              onClick={() => void handleApplyUnsaved()}
+            >
+              {busy
+                ? tr('Применение...', 'Applying...')
+                : tr('Сохранить и применить', 'Save & Apply')}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div class="ty-stack">
+          {history?.last_auto_rollback_reason && (
+            <div class="tachyon-auth-warn" role="status">
+              {tr('Выполнен автооткат:', 'Auto-rollback triggered:')}{' '}
+              {history.last_auto_rollback_reason}
+            </div>
+          )}
+
+          {history?.lkg_observing && (
+            <div class="tachyon-history-lkg" role="status">
+              <div>
+                <strong>
+                  {tr('Проверка конфигурации', 'Verifying configuration')}
+                </strong>
+                {remainingSecs > 0 && (
+                  <span class="ty-tabnum" style={{ marginLeft: '6px' }}>
+                    ({remainingSecs}
+                    {tr('с', 's')})
+                  </span>
+                )}
+              </div>
+              <div class="ty-row">
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => void handleConfirmLkg()}
+                >
+                  {tr('Подтвердить', 'Confirm')}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-danger"
+                  disabled={busy}
+                  onClick={() => void handleRollbackLkg()}
+                >
+                  {tr('Откатить', 'Rollback')}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!history?.lkg_observing && history?.lkg_available && (
+            <div class="ty-row" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                class="btn"
+                disabled={busy}
+                onClick={() => void handleRollbackLkg()}
+              >
+                {tr('Откатить к рабочей (LKG)', 'Rollback to LKG')}
+              </button>
+            </div>
+          )}
+
+          {loading ? (
+            <div class="tachyon-history-empty">
+              {tr('Загрузка истории изменений...', 'Loading change history...')}
+            </div>
+          ) : error ? (
+            <div class="tachyon-auth-error" role="alert">
+              {error}
+            </div>
+          ) : revisions.length === 0 ? (
+            <div class="tachyon-history-empty">
+              {tr('Сохранённых ревизий пока нет', 'No saved revisions yet')}
+            </div>
+          ) : (
+            <div class="tachyon-history-list">
+              {revisions.map((rev) => {
+                const isActive =
+                  Boolean(history?.active_revision_id) &&
+                  rev.id === history?.active_revision_id;
+                const isExpanded = Boolean(expandedIds[rev.id]);
+                const changes = Array.isArray(rev.changes) ? rev.changes : [];
+                const statusBadge =
+                  rev.status === 'working'
+                    ? { cls: 'badge-ok', label: tr('Рабочий', 'Working') }
+                    : rev.status === 'failed'
+                      ? { cls: 'badge-danger', label: tr('Нерабочий', 'Failed') }
+                      : isActive
+                        ? { cls: 'badge-warn', label: tr('Текущий', 'Active') }
+                        : null;
+
+                return (
+                  <div key={rev.id} class="tachyon-history-rev">
+                    <div class="tachyon-history-rev__head">
+                      <div class="tachyon-history-rev__meta">
+                        <span class="mono" style={{ fontWeight: 600 }}>
+                          {rev.id}
+                        </span>
+                        <span class="badge badge-proto">
+                          {formatSourceTag(rev.source)}
+                        </span>
+                        {statusBadge && (
+                          <span class={`badge ${statusBadge.cls}`}>
+                            {statusBadge.label}
+                          </span>
+                        )}
+                        <span class="ty-subtle ty-tabnum" style={{ fontSize: '11.5px' }}>
+                          {formatTimestamp(rev.timestamp)}
+                        </span>
+                      </div>
+                      <div class="ty-row">
+                        <span class="ty-tabnum ty-muted" style={{ fontSize: '11.5px' }}>
+                          +{rev.added} ~{rev.changed} -{rev.removed}
+                        </span>
+                        {changes.length > 0 && (
+                          <button
+                            type="button"
+                            class="btn"
+                            onClick={() =>
+                              setExpandedIds((prev) => ({
+                                ...prev,
+                                [rev.id]: !prev[rev.id],
+                              }))
+                            }
+                          >
+                            {isExpanded
+                              ? tr('Скрыть', 'Hide')
+                              : tr('Diff', 'Diff')}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          class="btn"
+                          data-rollback-id={rev.id}
+                          disabled={busy}
+                          onClick={() => void handleRollbackRevision(rev.id)}
+                        >
+                          {tr('Откатить', 'Rollback')}
+                        </button>
+                      </div>
+                    </div>
+
+                    {isExpanded && changes.length > 0 && (
+                      <div class="table-wrap" style={{ marginTop: '8px' }}>
+                        <table class="ty-table">
+                          <thead>
+                            <tr>
+                              <th>{tr('Раздел', 'Scope')}</th>
+                              <th>{tr('Поле', 'Field')}</th>
+                              <th>{tr('Было', 'Before')}</th>
+                              <th>{tr('Стало', 'After')}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {changes.map((ch, idx) => (
+                              <tr key={`${rev.id}-${idx}`}>
+                                <td>{formatScopeLabel(ch.scope)}</td>
+                                <td class="mono">
+                                  {ch.target ? `${ch.target}.${ch.field}` : ch.field}
+                                </td>
+                                <td class="mono ty-muted">{ch.before || '—'}</td>
+                                <td class="mono">{ch.after || '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function openConfigHistoryModal(
+  opts?: ConfigHistoryModalContentProps,
+): string {
+  return openModal({
+    id: 'tachyon-history-modal',
+    title: tr('История изменений и откат', 'Change history and rollback'),
+    size: 'lg',
+    content: <ConfigHistoryModalContent {...opts} />,
+  });
+}
