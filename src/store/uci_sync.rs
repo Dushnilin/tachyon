@@ -898,6 +898,9 @@ impl RouterStoreData {
                     }
                     self.settings.smart_detect_exclude = b.list("smart_detect_exclude");
                     self.settings.smart_detect_exclude_lists = b.list("smart_detect_exclude_lists");
+                    self.settings.smart_detect_exclude_clients =
+                        b.list("smart_detect_exclude_clients");
+                    self.settings.smart_detect_exclude_ips = b.list("smart_detect_exclude_ips");
                     if let Some(v) = b.opt("ai_persistent_smart_detect") {
                         self.settings.ai_persistent_smart_detect = parse_bool(v);
                     }

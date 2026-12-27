@@ -1723,6 +1723,8 @@ fn compute_smart_detect_config_fingerprint(data: &RouterStoreData) -> u64 {
     data.settings.smart_detect_sections.hash(&mut h);
     data.settings.smart_detect_exclude.hash(&mut h);
     data.settings.smart_detect_exclude_lists.hash(&mut h);
+    data.settings.smart_detect_exclude_clients.hash(&mut h);
+    data.settings.smart_detect_exclude_ips.hash(&mut h);
     data.settings.rulesets_dir.hash(&mut h);
     for sec in &data.sections {
         sec.id.hash(&mut h);

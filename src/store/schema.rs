@@ -342,6 +342,10 @@ pub struct GlobalSettings {
     pub smart_detect_exclude: Vec<String>,
     #[serde(default)]
     pub smart_detect_exclude_lists: Vec<String>,
+    #[serde(default)]
+    pub smart_detect_exclude_clients: Vec<String>,
+    #[serde(default)]
+    pub smart_detect_exclude_ips: Vec<String>,
 
     #[serde(default = "default_sub_engine")]
     pub subscription_engine: String,
@@ -799,6 +803,8 @@ impl Default for GlobalSettings {
             smart_detect_section: String::new(),
             smart_detect_exclude: Vec::new(),
             smart_detect_exclude_lists: Vec::new(),
+            smart_detect_exclude_clients: Vec::new(),
+            smart_detect_exclude_ips: Vec::new(),
             subscription_engine: "core".to_string(),
             list_update_enabled: true,
             update_interval: "3h".to_string(),

@@ -477,7 +477,9 @@ fn effective_entware_dns_port(store: &RouterStoreData) -> u16 {
     }
 }
 
-fn split_excluded_client_entries(items: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
+pub(crate) fn split_excluded_client_entries(
+    items: &[String],
+) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut v4 = Vec::new();
     let mut v6 = Vec::new();
     let mut macs = Vec::new();
@@ -1423,6 +1425,18 @@ fn format_iptables_port_match_clauses(ports: &[String], caps: &EntwareNetCaps) -
     clauses
 }
 
+fn scoped_rule_has_exclusions(rule: &crate::net_stack::SelectiveScopedRule, ipv6: bool) -> bool {
+    if ipv6 {
+        !rule.exclude_src_v6.is_empty()
+            || !rule.exclude_src_macs.is_empty()
+            || !rule.exclude_dst_v6.is_empty()
+    } else {
+        !rule.exclude_src_v4.is_empty()
+            || !rule.exclude_src_macs.is_empty()
+            || !rule.exclude_dst_v4.is_empty()
+    }
+}
+
 fn append_selective_scoped_iptables_rules(
     out: &mut String,
     chain: &str,
@@ -1431,6 +1445,37 @@ fn append_selective_scoped_iptables_rules(
     tproxy_on_ip: &str,
     caps: &EntwareNetCaps,
 ) {
+    let target_chain = if scoped_rule_has_exclusions(rule, ipv6) {
+        let excl_srcs = if ipv6 {
+            &rule.exclude_src_v6
+        } else {
+            &rule.exclude_src_v4
+        };
+        let excl_dsts = if ipv6 {
+            &rule.exclude_dst_v6
+        } else {
+            &rule.exclude_dst_v4
+        };
+        for src in expand_iptables_ip_spec_list(excl_srcs, ipv6) {
+            let _ = writeln!(out, "-A TACHYON_SMART_DETECT -s {src} -j RETURN");
+        }
+        if caps.has_mac {
+            for mac in &rule.exclude_src_macs {
+                let _ = writeln!(
+                    out,
+                    "-A TACHYON_SMART_DETECT -m mac --mac-source {mac} -j RETURN"
+                );
+            }
+        }
+        for dst in expand_iptables_ip_spec_list(excl_dsts, ipv6) {
+            let _ = writeln!(out, "-A TACHYON_SMART_DETECT -d {dst} -j RETURN");
+        }
+        let _ = writeln!(out, "-A {chain} -j TACHYON_SMART_DETECT");
+        "TACHYON_SMART_DETECT"
+    } else {
+        chain
+    };
+    let chain = target_chain;
     let has_any_src =
         !rule.src_v4.is_empty() || !rule.src_v6.is_empty() || !rule.src_macs.is_empty();
     let has_any_dst = !rule.dst_v4.is_empty() || !rule.dst_v6.is_empty();
@@ -1557,14 +1602,25 @@ fn compile_tproxy_family_ruleset(
     let selected = store.settings.selected_policies();
     let use_multi_src_chain =
         selected || (!source_ifaces.is_empty() && allowed_src_ifaces.len() > 1);
+    let has_scoped_excl = selected
+        && crate::net_stack::collect_selective_tproxy_targets_with_ipv6(store, ipv6_active)
+            .scoped_rules
+            .iter()
+            .any(|r| scoped_rule_has_exclusions(r, ipv6));
     if use_multi_src_chain {
         let _ = writeln!(out, ":TACHYON_TPROXY - [0:0]");
+    }
+    if has_scoped_excl {
+        let _ = writeln!(out, ":TACHYON_SMART_DETECT - [0:0]");
     }
     let _ = writeln!(out, "-F TACHYON_DIVERT");
     let _ = writeln!(out, "-F TACHYON_PREROUTING");
     let _ = writeln!(out, "-F TACHYON_OUTPUT");
     if use_multi_src_chain {
         let _ = writeln!(out, "-F TACHYON_TPROXY");
+    }
+    if has_scoped_excl {
+        let _ = writeln!(out, "-F TACHYON_SMART_DETECT");
     }
 
     // TACHYON_DIVERT for already-established local transparent sockets (`-m socket`)
@@ -7161,6 +7217,29 @@ Chain TACHYON_OUTPUT (1 references)
             "-A TACHYON_TPROXY -p tcp -m multiport --dports 80,443 -j TPROXY --on-port 1602"
         ));
         assert!(!v4_plus.contains("\n-A TACHYON_TPROXY -p udp -j TPROXY"));
+
+        store.settings.smart_detect_exclude_clients =
+            vec!["10.100.100.185".into(), "aa:bb:cc:dd:ee:ff".into()];
+        store.settings.smart_detect_exclude_ips = vec!["194.221.250.50".into()];
+        let (v4_plus_excl, _) =
+            compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &full_caps);
+        assert!(v4_plus_excl.contains(":TACHYON_SMART_DETECT - [0:0]"));
+        assert!(
+            v4_plus_excl.contains("-A TACHYON_SMART_DETECT -s 10.100.100.185/32 -j RETURN")
+                || v4_plus_excl.contains("-A TACHYON_SMART_DETECT -s 10.100.100.185 -j RETURN")
+        );
+        assert!(
+            v4_plus_excl.contains(
+                "-A TACHYON_SMART_DETECT -m mac --mac-source aa:bb:cc:dd:ee:ff -j RETURN"
+            )
+        );
+        assert!(
+            v4_plus_excl.contains("-A TACHYON_SMART_DETECT -d 194.221.250.50/32 -j RETURN")
+                || v4_plus_excl.contains("-A TACHYON_SMART_DETECT -d 194.221.250.50 -j RETURN")
+        );
+        assert!(v4_plus_excl.contains(
+            "-A TACHYON_SMART_DETECT -p tcp -m multiport --dports 80,443 -j TPROXY --on-port 1602"
+        ));
 
         // Legacy Keenetic kernel with xt_conntrack but WITHOUT xt_connmark must never emit connmark/CONNMARK
         let mut no_connmark_caps = full_caps.clone();
