@@ -16,16 +16,12 @@
     "noEmit": true
   },
   "include": [
-    "src/main.ts",
-    "src/vite-env.d.ts",
-    "src/runtime/**/*.ts",
-    "src/native/**/*.ts",
-    "src/native/**/*.tsx"
+    "src/**/*.ts",
+    "src/**/*.tsx"
   ],
   "exclude": [
-    "src/runtime/**/*.test.ts",
-    "src/runtime/testSetup.ts",
-    "src/native/**/*.test.ts",
-    "src/native/**/*.test.tsx"
+    "src/testSetup.ts",
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx"
   ]
 }

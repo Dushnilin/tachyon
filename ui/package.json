@@ -8,9 +8,9 @@
     "dev": "vite",
     "i18n:compile": "node scripts/compile-i18n.mjs",
     "build": "node scripts/compile-i18n.mjs && tsc --noEmit && vite build && node scripts/gzip-dist.mjs dist",
-    "build:light": "node scripts/compile-i18n.mjs && tsc --noEmit && vite build --mode light --outDir dist-light && node scripts/gzip-dist.mjs dist-light",
+    "build:light": "tsc --noEmit && vite build --mode light --outDir dist-light && node scripts/compile-i18n.mjs --mode light --out dist-light/i18n/ru.json && node scripts/gzip-dist.mjs dist-light",
     "lint": "eslint src --max-warnings=0",
-    "format": "prettier --write src/main.ts src/runtime",
+    "format": "prettier --write src",
     "test": "vitest",
     "ci": "npm run i18n:compile && npm run lint && npm run test -- --run && npm run build && npm run build:light"
   },

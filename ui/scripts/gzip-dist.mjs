@@ -5,10 +5,36 @@ import zlib from 'node:zlib';
 const targetDir = process.argv[2] || 'dist';
 const absRoot = path.resolve(targetDir);
 const isLight = targetDir.includes('light');
-// Separate budget for app bundle (JS + CSS + HTML) vs lazy static assets (fonts + i18n)
-const appBudgetBytes = (isLight ? 960 : 1100) * 1024;
+const appBudgetBytes = (isLight ? 200 : 280) * 1024;
+const flashBudgetBytes = (isLight ? 360 : 480) * 1024;
+const startupBudgetBytes = 110 * 1024;
 const compressibleExts = new Set(['.js', '.css', '.html', '.svg', '.json']);
-const forbiddenLightChunks = ['servers', 'parental', 'studio'];
+const forbiddenLightChunks = [
+  'servers',
+  'profiles',
+  'schedules',
+  'guestmode',
+  'telegram',
+  'warpautowizardpanel',
+  'strategyfuzzermodal',
+  'aidoctormodal',
+  'servicewidgets',
+  'parental',
+  'ai-doctor',
+];
+const forbiddenLightApiMarkers = [
+  '/api/servers/',
+  '/api/profiles/',
+  '/api/schedules/',
+  '/api/guest-mode/',
+  '/api/telegram/',
+  '/api/stream/',
+  '/api/tv-skip/',
+  '/api/smart-detect/',
+  '/api/warp-auto/',
+  '/api/diagnostics/ai-doctor',
+  '/api/diagnostics/fuzzer',
+];
 
 if (!fs.existsSync(absRoot)) {
   console.error(`Build output directory not found: ${absRoot}`);
@@ -32,6 +58,8 @@ let appRaw = 0;
 let appGzip = 0;
 let assetRaw = 0;
 let assetGzip = 0;
+let startupGzip = 0;
+const startupFiles = [];
 
 for (const file of files.sort()) {
   const ext = path.extname(file).toLowerCase();
@@ -59,6 +87,14 @@ for (const file of files.sort()) {
     appGzip += gzLen;
   }
 
+  if (!isLight && rel.startsWith('assets/') && (ext === '.js' || ext === '.css')) {
+    const base = path.basename(rel);
+    if (base.startsWith('index-') || base.startsWith('DashboardView-')) {
+      startupGzip += gzLen;
+      startupFiles.push(`${rel} (${(gzLen / 1024).toFixed(1)} KB gz)`);
+    }
+  }
+
   if (isLight && rel.startsWith('assets/') && ext === '.js') {
     const base = path.basename(rel).toLowerCase();
     for (const marker of forbiddenLightChunks) {
@@ -67,9 +103,17 @@ for (const file of files.sort()) {
         process.exit(1);
       }
     }
+    const text = raw.toString('utf8');
+    for (const apiMarker of forbiddenLightApiMarkers) {
+      if (text.includes(apiMarker)) {
+        console.error(`ERROR: full-only API marker "${apiMarker}" leaked into light build: ${rel}`);
+        process.exit(1);
+      }
+    }
   }
 }
 
+const flashTotalBytes = appGzip + assetGzip;
 console.log(
   `App (${targetDir}): ${(appRaw / 1024).toFixed(1)} KB raw / ${(appGzip / 1024).toFixed(1)} KB gz (budget ${(appBudgetBytes / 1024).toFixed(0)} KB gz)`,
 );
@@ -77,12 +121,31 @@ console.log(
   `Static assets (${targetDir}): ${(assetRaw / 1024).toFixed(1)} KB raw / ${(assetGzip / 1024).toFixed(1)} KB gz`,
 );
 console.log(
-  `Grand total (${targetDir}): ${((appRaw + assetRaw) / 1024).toFixed(1)} KB raw / ${((appGzip + assetGzip) / 1024).toFixed(1)} KB gz`,
+  `Flash total (${targetDir}): ${(flashTotalBytes / 1024).toFixed(1)} KB (budget ${(flashBudgetBytes / 1024).toFixed(0)} KB)`,
 );
+if (!isLight) {
+  console.log(
+    `Startup (${targetDir}): ${(startupGzip / 1024).toFixed(1)} KB gz (budget ${(startupBudgetBytes / 1024).toFixed(0)} KB gz) [${startupFiles.join(', ')}]`,
+  );
+}
 
 if (appGzip > appBudgetBytes) {
   console.error(
     `ERROR: app gzip budget exceeded for ${targetDir}: ${appGzip} > ${appBudgetBytes} bytes`,
+  );
+  process.exit(1);
+}
+
+if (flashTotalBytes > flashBudgetBytes) {
+  console.error(
+    `ERROR: flash budget exceeded for ${targetDir}: ${flashTotalBytes} > ${flashBudgetBytes} bytes`,
+  );
+  process.exit(1);
+}
+
+if (!isLight && startupGzip > startupBudgetBytes) {
+  console.error(
+    `ERROR: startup chunk gzip budget exceeded for ${targetDir}: ${startupGzip} > ${startupBudgetBytes} bytes`,
   );
   process.exit(1);
 }

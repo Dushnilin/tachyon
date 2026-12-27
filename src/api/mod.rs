@@ -1082,7 +1082,6 @@ mod http;
 mod payloads;
 #[cfg(feature = "server-inbounds")]
 mod server_batch;
-mod ui_bridge;
 
 #[cfg(test)]
 mod tests;

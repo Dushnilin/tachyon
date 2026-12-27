@@ -12,7 +12,6 @@ export default tseslint.config(
       'dist-light/**',
       'node_modules/**',
       'scripts/**',
-      'src/v2/**',
     ],
   },
   {

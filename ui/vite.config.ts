@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
@@ -15,6 +14,10 @@ function tachyonEditionStripPlugin(edition: 'full' | 'light'): Plugin {
         return null;
       }
       const stripped = code
+        .replace(
+          /\{\s*\/\*\s*@tachyon-full-only:start\s*\*\/\s*\}[\s\S]*?\{\s*\/\*\s*@tachyon-full-only:end\s*\*\/\s*\}/g,
+          '',
+        )
         .replace(
           /\/\*\s*@tachyon-full-only:start\s*\*\/[\s\S]*?\/\*\s*@tachyon-full-only:end\s*\*\//g,
           '',
@@ -35,17 +38,6 @@ export default defineConfig(({ mode }) => {
       ? 'light'
       : 'full';
 
-  const isNativeUi = process.env.TACHYON_NATIVE_UI === '1';
-  const nativeHtmlPath = path.resolve(process.cwd(), 'index-native.html');
-  const nativeEntryPath = path.resolve(process.cwd(), 'src/native/main.tsx');
-  const nativeInput = isNativeUi
-    ? fs.existsSync(nativeHtmlPath)
-      ? nativeHtmlPath
-      : fs.existsSync(nativeEntryPath)
-        ? nativeEntryPath
-        : undefined
-    : undefined;
-
   return {
     base: '/',
     plugins: [tachyonEditionStripPlugin(edition)],
@@ -63,19 +55,51 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       chunkSizeWarningLimit: 4500,
       rollupOptions: {
-        ...(nativeInput ? { input: nativeInput } : {}),
         output: {
           entryFileNames: 'assets/[name]-[hash].js',
           chunkFileNames: 'assets/[name]-[hash].js',
           assetFileNames: 'assets/[name]-[hash][extname]',
+          manualChunks(id) {
+            const norm = id.replace(/\\/g, '/');
+            if (
+              norm.includes('/node_modules/preact/') ||
+              norm.includes('/src/api/') ||
+              norm.includes('/src/components/') ||
+              norm.includes('/src/helpers/') ||
+              norm.includes('/src/i18n/') ||
+              norm.includes('/src/shell/') ||
+              norm.includes('/src/store/') ||
+              norm.includes('/src/theme/')
+            ) {
+              return 'index';
+            }
+            if (norm.includes('/src/features/routes/')) {
+              return 'routes';
+            }
+            if (
+              norm.includes('/src/features/analytics/') &&
+              !norm.includes('AiDoctorModal') &&
+              !norm.includes('StrategyFuzzerModal')
+            ) {
+              return 'analytics';
+            }
+            if (
+              norm.includes('/src/features/settings/') &&
+              !norm.includes('TelegramView') &&
+              !norm.includes('ServiceWidgets')
+            ) {
+              return 'settings';
+            }
+            return undefined;
+          },
         },
       },
     },
     test: {
       environment: 'jsdom',
       globals: true,
-      include: ['src/runtime/**/*.test.ts', 'src/native/**/*.test.{ts,tsx}'],
-      setupFiles: [path.resolve(process.cwd(), 'src/runtime/testSetup.ts')],
+      include: ['src/**/*.test.{ts,tsx}'],
+      setupFiles: [path.resolve(process.cwd(), 'src/testSetup.ts')],
     },
   };
 });

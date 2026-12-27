@@ -63,21 +63,6 @@ pub(super) async fn dispatch_api(
             };
             send_json(stream, 200, &redacted).await
         }
-        ("GET", "/api/ui/sections") => {
-            Box::pin(super::ui_bridge::handle_ui_sections_get(stream, state)).await
-        }
-        ("POST", "/api/ui/sections/apply") => {
-            Box::pin(super::ui_bridge::handle_ui_sections_apply(
-                stream, state, core, body,
-            ))
-            .await
-        }
-        ("POST", "/api/ui/exec") => {
-            Box::pin(super::ui_bridge::handle_ui_exec(stream, state, core, body)).await
-        }
-        ("POST", "/api/ui/fs") => {
-            Box::pin(super::ui_bridge::handle_ui_fs(stream, state, body)).await
-        }
         ("GET", "/api/network/interfaces") => {
             let store_snap = state.data.read().await.clone();
             let payload =
