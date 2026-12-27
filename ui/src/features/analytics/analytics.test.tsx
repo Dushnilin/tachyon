@@ -305,6 +305,30 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         incidents: [],
       });
     }
+    if (url.startsWith('/api/diagnostics/doctor/fix') && method === 'POST') {
+      return jsonResponse({
+        fixed: [],
+        failed: [
+          {
+            ok: false,
+            fix_id: 'switch_dns_doh',
+            risk_tier: 'config_change',
+            dry_run: false,
+            message: 'Откат DNS из-за сбоя проверки',
+            before_healthy: false,
+            after_healthy: false,
+            before_findings: 1,
+            after_findings: 1,
+            rolled_back: true,
+            cooldown_blocked: false,
+            duration_ms: 210,
+          },
+        ],
+        skipped_needs_confirmation: [],
+        advisory_only: [],
+        final_report: {},
+      });
+    }
     if (url.startsWith('/api/diagnostics/doctor')) {
       return jsonResponse({
         healthy: false,
@@ -693,7 +717,14 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         job_id: 'fz-1',
         running: false,
         progress_pct: 100,
-        status: 'Завершено',
+        phase: 'completed',
+        current_strategy: {
+          id: 's1',
+          name: 'TLS Record Split',
+          engine: 'desync',
+          args: '--mode=tlsrec --split-pos=midsld',
+          description: 'Split TLS record at midsld',
+        },
         dpi_detection: { type: 'sni_filter', confidence: 92 },
         best_strategy: {
           id: 's1',
@@ -748,7 +779,10 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
       return jsonResponse({
         success: true,
         running: false,
-        progress_pct: 100,
+        completed: 3,
+        total: 4,
+        current_line: 'checking target 3/4',
+        progress_lines: ['probe 1/4 ok', 'probe 2/4 ok'],
         summary: {
           desync_verdict: 'confirmed_100',
           verdict_summary: 'Route stabilized across 2 consecutive runs',
@@ -764,8 +798,7 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
           quic_action: 'keep',
           primary_strategy: 'fake_split_midsld',
           primary_apply_args: '--mode=fake_split --split-pos=midsld',
-          fallback_strategy: 'tlsrec_sni',
-          fallback_apply_args: '--mode=tlsrec --split-pos=sni',
+          secondary_apply_args: '--mode=tlsrec --split-pos=sni',
         },
         recommended_protocols: [
           {
@@ -796,7 +829,11 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
           {
             timestamp: 1700000000,
             target: 'youtube_suite',
-            dpi_detection: { type: 'sni_filter', confidence: 90 },
+            filter_diagnosis: {
+              class_label: 'Селективная фильтрация TLS 1.3 по SNI',
+              filter_class: 'sni',
+              transport_class: 'sni',
+            },
             best_strategy: { name: 'TLS Record Split', score: 98 },
             working_count: 3,
             total_tested: 5,
@@ -852,6 +889,13 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
             label: 'Сбросить кэш DNS',
             reason: 'Снижает задержку',
             risk_tier: 'safe',
+            advisory_only: false,
+          },
+          {
+            fix_id: 'switch_dns_doh',
+            label: 'Переключить DNS на DoH',
+            reason: 'Обновляет конфигурацию DNS',
+            risk_tier: 'config_change',
             advisory_only: false,
           },
         ],
@@ -1043,6 +1087,16 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       expect(aiDialog.querySelector('.ty-ai-md code')?.textContent).toBe('dns');
       expect(aiDialog.querySelector('.ty-ai-md pre')?.textContent).toContain('echo ok');
       expect(localStorage.getItem('tachyon_ai_doctor_history')).toContain('Задержка DNS-резолвера');
+      // Config-change fix uses inline confirm -> /api/diagnostics/doctor/fix -> unwraps DoctorPlanResult.failed[0]
+      clickButton(aiDialog, /Переключить DNS на DoH/i);
+      await flushPromises(4);
+      expect(aiDialog.textContent).toContain('Подтвердить?');
+      clickButton(aiDialog, /Переключить DNS на DoH/i);
+      await flushPromises(8);
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/doctor/fix')),
+      ).toBe(true);
+      expect(aiDialog.textContent).toContain('(Rollback)');
       clickButton(aiDialog, /Устройства LAN/i);
       await flushPromises(10);
       expect(aiDialog.textContent).toContain('LivingRoom-TV');
@@ -1113,8 +1167,12 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     const fzDialog = await waitForDialog(host);
     await flushPromises(12);
     expect(fzDialog.querySelectorAll('[role="tab"]').length).toBe(7);
+    const modeSelect = fzDialog.querySelector('#fz-mode') as HTMLSelectElement;
+    expect(Array.from(modeSelect.options).some((o) => o.value === 'custom_only')).toBe(true);
+    expect(Array.from(modeSelect.options).some((o) => o.value === 'custom')).toBe(false);
     clickButton(fzDialog, /Запустить бенчмарк/i);
     await flushPromises(10);
+    expect(fzDialog.textContent).toContain('completed — TLS Record Split (--mode=tlsrec --split-pos=midsld)');
     expect(fzDialog.textContent).toContain('TLS Record Split');
     expect(fzDialog.textContent).toContain('27ms');
     expect(fzDialog.textContent).toContain('sni_filter');
@@ -1124,9 +1182,13 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       fetchMock.mock.calls.some(([url]) => String(url).includes('/api/fuzzer/apply')),
     ).toBe(true);
 
-    // Tab 2: Path Inspector
+    // Tab 2: Path Inspector (completed/total -> 75%, progress_lines, current_line, secondary_apply_args)
     clickButton(fzDialog, /Инспектор пути/i);
     await flushPromises(8);
+    expect(fzDialog.textContent).toContain('75%');
+    expect(fzDialog.textContent).toContain('checking target 3/4');
+    expect(fzDialog.textContent).toContain('probe 1/4 ok');
+    expect(fzDialog.textContent).toContain('Применить резервную');
     expect(fzDialog.textContent).toContain('VLESS Reality');
     expect(fzDialog.textContent).toContain('95%');
 
@@ -1153,10 +1215,11 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       fetchMock.mock.calls.some(([url]) => String(url).includes('/api/fuzzer/ai-synthesize')),
     ).toBe(true);
 
-    // Tab 6: History
+    // Tab 6: History (reads filter_diagnosis.class_label)
     clickButton(fzDialog, /История/i);
     await flushPromises(8);
     expect(fzDialog.textContent).toContain('youtube_suite');
+    expect(fzDialog.textContent).toContain('Селективная фильтрация TLS 1.3 по SNI');
     clickButton(fzDialog, /Очистить историю/i);
     await flushPromises(6);
     expect(

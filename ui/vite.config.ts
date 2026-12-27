@@ -78,8 +78,7 @@ export default defineConfig(({ mode }) => {
             }
             if (
               norm.includes('/src/features/analytics/') &&
-              !norm.includes('AiDoctorModal') &&
-              !norm.includes('StrategyFuzzerModal')
+              !norm.includes('/src/features/analytics/modals/')
             ) {
               return 'analytics';
             }

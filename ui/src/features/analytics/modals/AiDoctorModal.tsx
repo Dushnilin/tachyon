@@ -239,23 +239,46 @@ export function AiDoctorModalContent({ modalId }: { modalId: string }) {
     setConfirmFixId(null);
     setFixStates((prev) => ({ ...prev, [step.fixId]: 'applying' }));
     try {
-      const res = asRecord(
-        step.riskTier === 'config_change'
-          ? await endpoints.diagnostics.doctorFix({ fix_ids: [step.fixId], allow_config: true })
-          : await endpoints.diagnostics.quickFix({ fix_id: step.fixId }),
-      );
-      if (asBool(res.cooldown_blocked, false)) {
+      let isOk = false;
+      let outcome: Record<string, unknown>;
+      if (step.riskTier === 'config_change') {
+        const planRes = asRecord(
+          await endpoints.diagnostics.doctorFix({ fix_ids: [step.fixId], allow_config: true }),
+        );
+        const failedFirst = asArray(planRes.failed)[0];
+        const fixedFirst = asArray(planRes.fixed)[0];
+        const skippedFirst = asArray(planRes.skipped_needs_confirmation)[0];
+        if (failedFirst) {
+          outcome = asRecord(failedFirst);
+          isOk = false;
+        } else if (fixedFirst) {
+          outcome = asRecord(fixedFirst);
+          isOk = asBool(outcome.ok, true);
+        } else if (skippedFirst) {
+          const skipRec = asRecord(skippedFirst);
+          setFixStates((prev) => ({ ...prev, [step.fixId]: 'error' }));
+          showToast(asString(skipRec.reason, tr('Требуется подтверждение', 'Confirmation required')), 'warn');
+          return;
+        } else {
+          outcome = planRes;
+          isOk = asBool(planRes.ok, false);
+        }
+      } else {
+        outcome = asRecord(await endpoints.diagnostics.quickFix({ fix_id: step.fixId }));
+        isOk = asBool(outcome.ok, true);
+      }
+      if (asBool(outcome.cooldown_blocked, false)) {
         setFixStates((prev) => ({ ...prev, [step.fixId]: 'cooldown' }));
-        showToast(asString(res.message, tr('Ограничение частоты (cooldown)', 'Cooldown active')), 'warn');
-      } else if (asBool(res.rolled_back, false)) {
+        showToast(asString(outcome.message, tr('Ограничение частоты (cooldown)', 'Cooldown active')), 'warn');
+      } else if (asBool(outcome.rolled_back, false)) {
         setFixStates((prev) => ({ ...prev, [step.fixId]: 'rollback' }));
-        showToast(asString(res.message, tr('Изменение откачено', 'Rolled back')), 'warn');
-      } else if (asBool(res.ok, true)) {
+        showToast(asString(outcome.message, tr('Изменение откачено', 'Rolled back')), 'warn');
+      } else if (isOk) {
         setFixStates((prev) => ({ ...prev, [step.fixId]: 'fixed' }));
-        showToast(asString(res.message, tr('Исправление выполнено', 'Fix applied')), 'success');
+        showToast(asString(outcome.message, tr('Исправление выполнено', 'Fix applied')), 'success');
       } else {
         setFixStates((prev) => ({ ...prev, [step.fixId]: 'error' }));
-        showToast(asString(res.message, tr('Не удалось применить исправление', 'Fix failed')), 'error');
+        showToast(asString(outcome.message, tr('Не удалось применить исправление', 'Fix failed')), 'error');
       }
     } catch (err) {
       setFixStates((prev) => ({ ...prev, [step.fixId]: 'error' }));

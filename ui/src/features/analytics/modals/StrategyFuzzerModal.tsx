@@ -244,8 +244,22 @@ export function StrategyFuzzerModalContent({
       setRunning(isRun);
       const pct = Math.max(0, Math.min(100, asNumber(data.progress_pct, asNumber(data.progress, 0))));
       setProgressPct(pct);
-      setCurrentStrategy(asString(data.current_strategy));
-      setStatusText(asString(data.status, isRun ? tr('Выполняется...', 'Running...') : ''));
+      let currentLabel = '';
+      if (data.current_strategy && typeof data.current_strategy === 'object') {
+        const cs = asRecord(data.current_strategy);
+        const csName = asString(cs.name, asString(cs.id));
+        const csArgs = asString(cs.args);
+        currentLabel = csName && csArgs ? `${csName} (${csArgs})` : csName || csArgs;
+      } else {
+        currentLabel = asString(data.current_strategy);
+      }
+      setCurrentStrategy(currentLabel);
+      setStatusText(
+        asString(
+          data.phase,
+          asString(data.status, isRun ? tr('Выполняется...', 'Running...') : ''),
+        ),
+      );
       const errStr = asString(data.error);
       if (errStr) setError(errStr);
 
@@ -565,7 +579,7 @@ export function StrategyFuzzerModalContent({
                 <option value="presets">{tr('Быстрый бенчмарк (пресеты ~30+)', 'Quick Benchmark (Presets ~30+)')}</option>
                 <option value="adaptive">{tr('Адаптивный подбор', 'Adaptive Smart Fuzzing')}</option>
                 <option value="combinatorial">{tr('Глубокая матрица (~150-300+)', 'Combinatorial Deep Fuzzing (~150-300+)')}</option>
-                <option value="custom">{tr('Только мои стратегии', 'My Custom Strategies Only')}</option>
+                <option value="custom_only">{tr('Только мои стратегии', 'My Custom Strategies Only')}</option>
               </select>
             </div>
 

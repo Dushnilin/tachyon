@@ -71,8 +71,8 @@ function parseReport(raw: unknown): InspectorReport | null {
       quic_action: asString(rec.quic_action, 'auto'),
       primary_strategy: asString(rec.primary_strategy),
       primary_apply_args: asString(rec.primary_apply_args),
-      fallback_strategy: asString(rec.fallback_strategy),
-      fallback_apply_args: asString(rec.fallback_apply_args),
+      fallback_strategy: asString(rec.secondary_strategy, asString(rec.fallback_strategy)),
+      fallback_apply_args: asString(rec.secondary_apply_args, asString(rec.fallback_apply_args)),
     },
     recommended_protocols: protosRaw.map((item) => {
       const p = asRecord(item);
@@ -136,6 +136,7 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
   const [probeProtocols, setProbeProtocols] = useState(true);
   const [running, setRunning] = useState(false);
   const [progressLog, setProgressLog] = useState<string[]>([]);
+  const [currentLine, setCurrentLine] = useState('');
   const [progressPct, setProgressPct] = useState(0);
   const [error, setError] = useState('');
   const [report, setReport] = useState<InspectorReport | null>(null);
@@ -159,13 +160,23 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
       if (!mountedRef.current) return;
       const isRun = asBool(data.running, false);
       setRunning(isRun);
-      setProgressPct(Math.max(0, Math.min(100, asNumber(data.progress_pct, asNumber(data.progress, 0)))));
-      const logs = asArray(data.log ?? data.logs ?? data.events)
+      const completed = asNumber(data.completed, 0);
+      const total = asNumber(data.total, 0);
+      const rawPct = data.progress_pct ?? data.progress;
+      const pct =
+        rawPct !== undefined && rawPct !== null
+          ? asNumber(rawPct, 0)
+          : total > 0
+            ? Math.round((completed / total) * 100)
+            : 0;
+      setProgressPct(Math.max(0, Math.min(100, pct)));
+      const logs = asArray(data.progress_lines ?? data.log ?? data.logs ?? data.events)
         .map((line) => (typeof line === 'string' ? line : asString(asRecord(line).message)))
         .filter(Boolean);
+      const lineText = asString(data.current_line, asString(data.stage_message, asString(data.current_step)));
+      setCurrentLine(lineText);
       if (logs.length > 0) setProgressLog(logs);
-      const stageMsg = asString(data.stage_message, asString(data.current_step));
-      if (stageMsg && logs.length === 0) setProgressLog([stageMsg]);
+      else if (lineText) setProgressLog([lineText]);
       const errText = asString(data.error);
       if (errText) setError(errText);
       const nextReport = parseReport(data.report ?? data.result ?? data);
@@ -196,6 +207,7 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
     setError('');
     setRunning(true);
     setProgressLog([]);
+    setCurrentLine('');
     setProgressPct(0);
     try {
       const res = asRecord(
@@ -352,9 +364,17 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
         </div>
       </div>
 
-      {running && (
-        <div class="ty-bench-progress" role="progressbar" aria-valuenow={progressPct} aria-valuemin={0} aria-valuemax={100}>
-          <div class="ty-bench-progress__fill" style={{ width: `${progressPct}%` }} />
+      {(running || currentLine || progressPct > 0) && (
+        <div class="ty-stack" style={{ gap: '4px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', gap: '8px' }}>
+            <span class="ty-muted">{currentLine || (running ? tr('Выполняется...', 'Running...') : '')}</span>
+            <span class="ty-tabnum mono">{progressPct}%</span>
+          </div>
+          {running && (
+            <div class="ty-bench-progress" role="progressbar" aria-valuenow={progressPct} aria-valuemin={0} aria-valuemax={100}>
+              <div class="ty-bench-progress__fill" style={{ width: `${progressPct}%` }} />
+            </div>
+          )}
         </div>
       )}
 
@@ -424,18 +444,21 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
                   <IconCheck size={13} />
                   {tr('Применить основную', 'Apply Primary')}
                 </button>
-                {report.recommendation.fallback_strategy && report.recommendation.fallback_apply_args && (
+                {report.recommendation.fallback_apply_args && (
                   <button
                     type="button"
                     class="btn btn-sm"
                     onClick={() =>
                       void applyInspectorStrategy(
-                        report.recommendation.fallback_strategy,
+                        report.recommendation.fallback_strategy || 'secondary',
                         report.recommendation.fallback_apply_args,
                       )
                     }
                   >
-                    {tr('Применить резервную', 'Apply Fallback')} ({report.recommendation.fallback_strategy})
+                    {tr('Применить резервную', 'Apply Fallback')}
+                    {report.recommendation.fallback_strategy
+                      ? ` (${report.recommendation.fallback_strategy})`
+                      : ''}
                   </button>
                 )}
               </div>

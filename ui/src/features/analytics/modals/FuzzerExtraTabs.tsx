@@ -419,14 +419,21 @@ export function FuzzerHistoryTab() {
       const data = asRecord(await endpoints.fuzzer.history());
       const raw = asArray(data.entries ?? data.history).map((item) => {
         const e = asRecord(item);
+        const diag = asRecord(e.filter_diagnosis);
         const det = asRecord(e.dpi_detection);
         const best = asRecord(e.best_strategy);
+        const diagLabel = asString(
+          diag.class_label,
+          asString(diag.filter_class, asString(diag.transport_class)),
+        );
         const detType = asString(det.type);
         const detConf = asNumber(det.confidence, 0);
+        const filterType =
+          diagLabel || (detType ? `${detType}${detConf ? ` (${detConf}%)` : ''}` : '—');
         return {
           timestamp: asNumber(e.timestamp, 0),
           target: asString(e.target, '—'),
-          filterType: detType ? `${detType}${detConf ? ` (${detConf}%)` : ''}` : '—',
+          filterType,
           bestStrategy: asString(best.name, asString(e.best_name, '—')),
           score: asNumber(best.score, asNumber(e.score, 0)),
           working: `${asNumber(e.working_count, 0)}/${asNumber(e.total_tested, 0)}`,
