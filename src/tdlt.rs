@@ -496,6 +496,110 @@ impl<'a> TsrsView<'a> {
             }
         }
     }
+
+    pub fn preview_items(&self, limit: usize) -> (Vec<String>, usize) {
+        let mut items = Vec::new();
+        let mut total = 0usize;
+
+        self.for_each_domain_entry(|domain, flags| {
+            total = total.saturating_add(1);
+            if items.len() < limit {
+                if (flags & DOM_FLAG_SUFFIX) != 0 {
+                    items.push(format!("*.{domain}"));
+                } else {
+                    items.push(domain);
+                }
+            }
+        });
+
+        for &(offset, len) in &self.keywords {
+            total = total.saturating_add(1);
+            if items.len() < limit
+                && let Some(slice) =
+                    Self::bytes_at(self.string_table, offset as usize, len as usize)
+            {
+                items.push(format!("keyword:{}", String::from_utf8_lossy(slice)));
+            }
+        }
+
+        for &(start, end) in &self.dest_v4 {
+            total = total.saturating_add(1);
+            if items.len() < limit {
+                items.push(format_ipv4_interval(start, end));
+            }
+        }
+
+        for &(start, end) in &self.dest_v6_32 {
+            total = total.saturating_add(1);
+            if items.len() < limit {
+                items.push(format_ipv6_interval(start, end));
+            }
+        }
+
+        for &(start_hi, end_hi) in &self.dest_v6_64 {
+            total = total.saturating_add(1);
+            if items.len() < limit {
+                let start = (start_hi as u128) << 64;
+                let end = ((end_hi as u128) << 64) | 0xFFFF_FFFF_FFFF_FFFF;
+                items.push(format_ipv6_interval(start, end));
+            }
+        }
+
+        for &(start, end) in &self.dest_ports {
+            total = total.saturating_add(1);
+            if items.len() < limit {
+                if start == end {
+                    items.push(format!("port:{start}"));
+                } else {
+                    items.push(format!("port:{start}-{end}"));
+                }
+            }
+        }
+
+        (items, total)
+    }
+}
+
+fn format_ipv4_interval(start: u32, end: u32) -> String {
+    if start == end {
+        return std::net::Ipv4Addr::from(start).to_string();
+    }
+    let prefix = (start ^ end).leading_zeros();
+    let mask = if prefix == 0 {
+        0
+    } else {
+        !0u32 << (32 - prefix)
+    };
+    if (start & mask) == start && (end | !mask) == end {
+        format!("{}/{prefix}", std::net::Ipv4Addr::from(start))
+    } else {
+        format!(
+            "{}-{}",
+            std::net::Ipv4Addr::from(start),
+            std::net::Ipv4Addr::from(end)
+        )
+    }
+}
+
+fn format_ipv6_interval(start: u128, end: u128) -> String {
+    if start == end {
+        return std::net::Ipv6Addr::from(start).to_string();
+    }
+    let prefix = (start ^ end).leading_zeros();
+    let mask = if prefix == 0 {
+        0
+    } else {
+        !0u128 << (128 - prefix)
+    };
+    if (start & mask) == start && (end | !mask) == end {
+        format!("{}/{prefix}", std::net::Ipv6Addr::from(start))
+    } else {
+        format!(
+            "{}-{}",
+            std::net::Ipv6Addr::from(start),
+            std::net::Ipv6Addr::from(end)
+        )
+    }
 }
 
 #[inline]

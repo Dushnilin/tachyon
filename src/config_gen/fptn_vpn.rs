@@ -1,5 +1,24 @@
 use super::*;
 
+/// Collects server JSON objects across all supported FPTN server arrays.
+pub fn collect_fptn_token_servers(decoded: &Value) -> Vec<Value> {
+    let mut servers = Vec::new();
+    for key in [
+        "servers",
+        "censorship_zone_servers",
+        "censored_zone_servers",
+    ] {
+        if let Some(arr) = decoded.get(key).and_then(Value::as_array) {
+            for item in arr {
+                if item.is_object() {
+                    servers.push(item.clone());
+                }
+            }
+        }
+    }
+    servers
+}
+
 /// Counts valid servers across all supported FPTN server arrays.
 pub fn count_fptn_token_servers(decoded: &Value) -> usize {
     let mut count = 0usize;
@@ -164,20 +183,7 @@ pub fn expand_fptn_token_outbounds(
     if username.is_empty() || password.is_empty() {
         return Vec::new();
     }
-    let mut servers = Vec::new();
-    for key in [
-        "servers",
-        "censorship_zone_servers",
-        "censored_zone_servers",
-    ] {
-        if let Some(arr) = decoded.get(key).and_then(Value::as_array) {
-            for item in arr {
-                if item.is_object() {
-                    servers.push(item.clone());
-                }
-            }
-        }
-    }
+    let mut servers = collect_fptn_token_servers(&decoded);
     if servers.is_empty() {
         return Vec::new();
     }

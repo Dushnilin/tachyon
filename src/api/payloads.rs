@@ -1488,3 +1488,617 @@ pub(super) fn device_enroll_import_bundle_boxed<'a>(
         }
     })
 }
+
+pub(super) fn apply_settings_secrets_payload(
+    current: &crate::store::GlobalSettings,
+    val: &Value,
+) -> Result<(crate::store::GlobalSettings, Vec<&'static str>), String> {
+    let Some(src) = val.as_object() else {
+        return Err("secrets payload must be a JSON object".to_string());
+    };
+    let mut next = current.clone();
+    let mut updated = Vec::new();
+    for (field, target) in [
+        ("agent_api_token", &mut next.agent_api_token),
+        ("yacd_secret_key", &mut next.yacd_secret_key),
+        ("clash_api_secret", &mut next.clash_api_secret),
+        (
+            "server_subscription_token",
+            &mut next.server_subscription_token,
+        ),
+    ] {
+        let Some(raw) = src.get(field) else {
+            continue;
+        };
+        let Some(s) = raw.as_str() else {
+            return Err(format!("invalid {field}: expected a string"));
+        };
+        let trimmed = s.trim();
+        if trimmed == "[REDACTED]" {
+            continue;
+        }
+        *target = trimmed.to_string();
+        updated.push(field);
+    }
+    Ok((next, updated))
+}
+
+pub(super) fn build_ui_prefs_patch(val: &Value) -> Result<Value, String> {
+    let Some(src) = val.as_object() else {
+        return Err("ui prefs payload must be a JSON object".to_string());
+    };
+    let mut patch = serde_json::Map::new();
+    if let Some(mode) = src.get("ui_mode").and_then(Value::as_str) {
+        patch.insert(
+            "ui_mode".to_string(),
+            json!(crate::store::normalize_ui_mode(mode)),
+        );
+    }
+    if let Some(pos) = src.get("sidebar_pos").and_then(Value::as_str) {
+        let trimmed = pos.trim();
+        if matches!(trimmed, "left" | "top" | "right") {
+            patch.insert("sidebar_pos".to_string(), json!(trimmed));
+        }
+    }
+    if let Some(acc) = src
+        .get("accent_theme")
+        .or_else(|| src.get("theme_accent"))
+        .and_then(Value::as_str)
+    {
+        let trimmed = acc.trim();
+        if !trimmed.is_empty() && trimmed.len() <= 64 {
+            patch.insert("accent_theme".to_string(), json!(trimmed));
+        }
+    }
+    if let Some(layout) = src.get("dashboard_layout")
+        && (layout.is_object() || layout.is_null())
+    {
+        patch.insert("dashboard_layout".to_string(), layout.clone());
+    }
+    if let Some(views) = src.get("studio_views") {
+        if views.is_object() {
+            patch.insert("studio_views".to_string(), views.clone());
+        } else if let Some(raw) = views.as_str()
+            && let Ok(parsed) = serde_json::from_str::<Value>(raw)
+            && parsed.is_object()
+        {
+            patch.insert("studio_views".to_string(), parsed);
+        }
+    }
+    if let Some(width) = src.get("layout_width").and_then(Value::as_str) {
+        let trimmed = width.trim();
+        if !trimmed.is_empty() && trimmed.len() <= 32 {
+            patch.insert("layout_width".to_string(), json!(trimmed));
+        }
+    }
+    for bool_key in [
+        "sidebar_collapsed",
+        "topbar_collapsed",
+        "dashboard_show_hidden",
+    ] {
+        if let Some(flag) = src.get(bool_key).and_then(Value::as_bool) {
+            patch.insert(bool_key.to_string(), json!(flag));
+        }
+    }
+    Ok(Value::Object(patch))
+}
+
+pub(super) fn apply_draft_condition_to_store(
+    store: &mut RouterStoreData,
+    draft_val: &Value,
+) -> Result<(), String> {
+    let mut obj = draft_val
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "draft_condition must be a JSON object".to_string())?;
+    let id_missing = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_none_or(str::is_empty);
+    if id_missing {
+        obj.insert("id".to_string(), json!("draft-condition"));
+    }
+    let cond: TrafficCondition = serde_json::from_value(Value::Object(obj))
+        .map_err(|e| format!("invalid draft_condition: {e}"))?;
+    if let Some(existing) = store.conditions.iter_mut().find(|c| c.id == cond.id) {
+        *existing = cond;
+    } else {
+        store.conditions.push(cond);
+    }
+    Ok(())
+}
+
+pub(super) fn apply_config_batch_mutations(
+    current: &RouterStoreData,
+    val: &Value,
+) -> Result<(RouterStoreData, bool, bool), (u16, Value)> {
+    let Some(src) = val.as_object() else {
+        return Err((
+            400,
+            json!({"ok": false, "error": "batch payload must be a JSON object"}),
+        ));
+    };
+    let mut candidate = current.clone();
+    let mut has_settings = false;
+    #[cfg_attr(not(feature = "tg-bot"), allow(unused_mut))]
+    let mut has_telegram = false;
+
+    if let Some(settings_val) = src.get("settings").filter(|v| !v.is_null()) {
+        match apply_settings_save_payload(&candidate.settings, settings_val) {
+            Ok(updated) => {
+                candidate.settings = updated;
+                has_settings = true;
+            }
+            Err(err) => return Err((400, json!({"ok": false, "error": err}))),
+        }
+    }
+
+    if let Some(tg_val) = src.get("telegram").filter(|v| !v.is_null()) {
+        #[cfg(not(feature = "tg-bot"))]
+        {
+            let _ = tg_val;
+            return Err((
+                501,
+                json!({
+                    "ok": false,
+                    "success": false,
+                    "error": "Feature requires tachyon full edition",
+                    "requires_full": true,
+                    "edition": crate::store::TACHYON_EDITION,
+                }),
+            ));
+        }
+        #[cfg(feature = "tg-bot")]
+        {
+            let Some(tg_patch) = tg_val.as_object() else {
+                return Err((
+                    400,
+                    json!({"ok": false, "error": "invalid telegram config"}),
+                ));
+            };
+            let mut merged_tg = serde_json::to_value(&candidate.telegram)
+                .map_err(|e| (400, json!({"ok": false, "error": e.to_string()})))?;
+            if let Some(dst) = merged_tg.as_object_mut() {
+                for (k, v) in tg_patch {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            let tg_bytes = serde_json::to_vec(&merged_tg)
+                .map_err(|e| (400, json!({"ok": false, "error": e.to_string()})))?;
+            match prepare_telegram_save_config(&candidate.telegram, &tg_bytes) {
+                Ok(cfg) => {
+                    candidate.telegram = cfg;
+                    has_telegram = true;
+                }
+                Err(msg) => return Err((400, json!({"ok": false, "error": msg}))),
+            }
+        }
+    }
+
+    if let Some(gm_val) = src.get("guest_mode").filter(|v| !v.is_null()) {
+        #[cfg(not(feature = "parental"))]
+        {
+            let _ = gm_val;
+            return Err((
+                501,
+                json!({
+                    "ok": false,
+                    "success": false,
+                    "error": "Feature requires tachyon full edition",
+                    "requires_full": true,
+                    "edition": crate::store::TACHYON_EDITION,
+                }),
+            ));
+        }
+        #[cfg(feature = "parental")]
+        {
+            let gm_bytes = serde_json::to_vec(gm_val)
+                .map_err(|e| (400, json!({"ok": false, "error": e.to_string()})))?;
+            match apply_guest_mode_save_payload(&candidate.guest_mode, &gm_bytes) {
+                Ok(gm) => candidate.guest_mode = gm,
+                Err(err) => return Err((400, json!({"ok": false, "error": err}))),
+            }
+        }
+    }
+
+    Ok((candidate, has_settings, has_telegram))
+}
+
+#[inline(never)]
+pub(super) fn apply_config_batch_boxed<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    body: &'a [u8],
+    hist_dir: Option<std::path::PathBuf>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send + 'a>> {
+    Box::pin(async move {
+        let Ok(val) = serde_json::from_slice::<Value>(body) else {
+            return (400, json!({"ok": false, "error": "invalid json"}));
+        };
+        let apply = val.get("apply").and_then(Value::as_bool).unwrap_or(true);
+        let current = state.data.read().await.clone();
+        let prev_update_channel =
+            crate::updater::normalize_update_channel(&current.settings.component_update_channel);
+        let (candidate, has_settings, has_telegram) =
+            match apply_config_batch_mutations(&current, &val) {
+                Ok(res) => res,
+                Err(err_resp) => return err_resp,
+            };
+        let next_update_channel =
+            crate::updater::normalize_update_channel(&candidate.settings.component_update_channel);
+        let new_port = candidate.settings.listen_port;
+        let new_base = candidate.settings.web_base_path.clone();
+        let new_launcher_url = candidate.settings.luci_launcher_url.clone();
+        let new_launcher_auto_open = candidate.settings.luci_launcher_auto_open;
+        let launcher_changed = new_port != current.settings.listen_port
+            || new_base != current.settings.web_base_path
+            || new_launcher_url != current.settings.luci_launcher_url
+            || new_launcher_auto_open != current.settings.luci_launcher_auto_open;
+        #[cfg(feature = "tg-bot")]
+        let saved_tg = candidate.telegram.clone();
+        #[cfg(not(feature = "tg-bot"))]
+        let _ = has_telegram;
+
+        let plan = match transaction::commit_transaction_boxed_in_history_dir(
+            state,
+            Box::new(candidate),
+            "batch",
+            hist_dir,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => return (400, json!({"ok": false, "error": e.to_string()})),
+        };
+        let committed = state.data.read().await.clone();
+        ubus_bridge::sync_from_store_to_json_and_cache(&committed);
+
+        if has_settings && next_update_channel != prev_update_channel {
+            crate::updater::invalidate_all_update_caches();
+        }
+        #[cfg(feature = "monitoring-full")]
+        if has_settings && apply {
+            let _ =
+                crate::temp_overrides::process_watchdog_sweep(core, crate::store::unix_now_secs())
+                    .await;
+        }
+        if has_settings && launcher_changed && !crate::platform::is_entware() {
+            ubus_bridge::sync_router_luci_launcher(
+                new_port,
+                &new_base,
+                &new_launcher_url,
+                new_launcher_auto_open,
+            )
+            .await;
+        }
+        #[cfg(feature = "tg-bot")]
+        if has_telegram {
+            ubus_bridge::sync_telegram_section_to_json(&saved_tg);
+            tg_bot::set_runtime_override(None);
+            tg_bot::notify_bot_wakeup();
+        }
+        if apply {
+            let _ = core.apply_or_reload().await;
+        }
+        let revision_id = {
+            let live = state.live.read().await;
+            let id = live.active_revision_id.trim();
+            (!id.is_empty()).then(|| id.to_string())
+        };
+        (
+            200,
+            json!({
+                "ok": true,
+                "revision_id": revision_id,
+                "applied": apply,
+                "plan": plan,
+            }),
+        )
+    })
+}
+
+fn read_json_dir_map(dir: &std::path::Path, out: &mut serde_json::Map<String, Value>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if stem.is_empty() || stem.contains("..") || stem.contains('/') || stem.contains('\\') {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+        {
+            out.insert(stem.to_string(), parsed);
+        }
+    }
+}
+
+pub(super) fn read_runtime_section_state_in(roots: &[std::path::PathBuf]) -> Value {
+    let mut priority = serde_json::Map::new();
+    let mut section_cache = serde_json::Map::new();
+    let mut errors = serde_json::Map::new();
+
+    for root in roots {
+        read_json_dir_map(&root.join("priority"), &mut priority);
+        read_json_dir_map(&root.join("section-cache"), &mut section_cache);
+
+        let err_file = root.join("section-errors.json");
+        if std::fs::symlink_metadata(&err_file)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false)
+            && let Ok(raw) = std::fs::read_to_string(&err_file)
+            && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw)
+        {
+            for (k, v) in map {
+                let msg = match v {
+                    Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                errors.insert(k, Value::String(msg));
+            }
+        }
+
+        let err_dir = root.join("section-errors");
+        if let Ok(rd) = std::fs::read_dir(&err_dir) {
+            for entry in rd.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if !ft.is_file() {
+                    continue;
+                }
+                let path = entry.path();
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if stem.is_empty()
+                    || stem.contains("..")
+                    || stem.contains('/')
+                    || stem.contains('\\')
+                {
+                    continue;
+                }
+                if let Ok(raw) = std::fs::read_to_string(&path) {
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() {
+                        errors.insert(stem.to_string(), Value::String(trimmed.to_string()));
+                    }
+                }
+            }
+        }
+    }
+
+    json!({
+        "ok": true,
+        "priority": Value::Object(priority),
+        "section_cache": Value::Object(section_cache),
+        "errors": Value::Object(errors),
+    })
+}
+
+pub(super) fn read_runtime_section_state() -> Value {
+    let mut roots = Vec::new();
+    let sys_rt = std::path::PathBuf::from("/var/run/tachyon");
+    if cfg!(unix) {
+        roots.push(sys_rt.clone());
+    }
+    let state_rt = crate::store::runtime_state_dir();
+    if !roots.contains(&state_rt) {
+        roots.push(state_rt);
+    }
+    read_runtime_section_state_in(&roots)
+}
+
+pub(super) fn validate_ruleset_preview_target(
+    val: &Value,
+    store: &RouterStoreData,
+) -> Result<(String, Option<String>, usize), String> {
+    let Some(obj) = val.as_object() else {
+        return Err("preview payload must be a JSON object".to_string());
+    };
+    let format_hint = match obj.get("format") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let low = s.trim().to_ascii_lowercase();
+            if low.is_empty() {
+                None
+            } else if matches!(low.as_str(), "trs" | "srs") {
+                Some(low)
+            } else {
+                return Err(format!(
+                    "unsupported ruleset format '{s}'. Expected trs or srs."
+                ));
+            }
+        }
+        Some(_) => return Err("invalid format: expected trs or srs".to_string()),
+    };
+    let limit = obj
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| usize::try_from(n).unwrap_or(2000).clamp(1, 2000))
+        .unwrap_or(200);
+
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let url = obj
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let target_ref = match (name, url) {
+        (Some(n), _) => {
+            if n.contains('\0') || n.contains('\\') || n.contains("..") {
+                return Err("invalid ruleset name".to_string());
+            }
+            if n.starts_with('/') {
+                if !ubus_bridge::is_safe_abs_path(n)
+                    || (!ubus_bridge::is_allowed_bridge_read_path(n)
+                        && !ubus_bridge::is_configured_local_ruleset_path(n, store))
+                {
+                    return Err("ruleset path is not permitted".to_string());
+                }
+            } else {
+                let alias = n
+                    .strip_prefix("community:")
+                    .or_else(|| n.strip_prefix("local:"))
+                    .unwrap_or(n);
+                if alias.is_empty()
+                    || alias == "."
+                    || !alias
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                {
+                    return Err("invalid ruleset name".to_string());
+                }
+            }
+            n.to_string()
+        }
+        (None, Some(u)) => {
+            if u.contains('\0')
+                || u.chars().any(char::is_whitespace)
+                || !(u.starts_with("http://") || u.starts_with("https://"))
+            {
+                return Err("invalid ruleset url: expected http:// or https://".to_string());
+            }
+            u.to_string()
+        }
+        (None, None) => return Err("either name or url is required".to_string()),
+    };
+
+    Ok((target_ref, format_hint, limit))
+}
+
+pub(super) fn read_ruleset_preview_from_file(
+    path: &std::path::Path,
+    format_hint: Option<&str>,
+    limit: usize,
+) -> Result<Value, String> {
+    const MAX_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("ruleset unreadable: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("ruleset must be a regular file".to_string());
+    }
+    if meta.len() > MAX_PREVIEW_BYTES {
+        return Err("ruleset file exceeds preview size limit".to_string());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("failed to read ruleset: {e}"))?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let is_trs =
+        format_hint == Some("trs") || ext == "trs" || bytes.starts_with(crate::tdlt::TSRS_MAGIC);
+    if is_trs {
+        let view = crate::tdlt::TsrsView::parse(&bytes)
+            .ok_or_else(|| "invalid or unsupported .trs rule-set image".to_string())?;
+        let (items, total) = view.preview_items(limit);
+        return Ok(json!({
+            "ok": true,
+            "items": items,
+            "total": total,
+        }));
+    }
+
+    if format_hint == Some("srs") || ext == "srs" || bytes.starts_with(b"SRS") {
+        return Err("preview of binary .srs rule-sets is not supported".to_string());
+    }
+
+    let mut items = Vec::new();
+    let mut total = 0usize;
+    if ext == "json" || bytes.first().copied() == Some(b'{') {
+        let doc: Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("invalid JSON rule-set: {e}"))?;
+        let rules = doc
+            .get("rules")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "JSON rule-set missing rules array".to_string())?;
+        for rule in rules {
+            let Some(obj) = rule.as_object() else {
+                continue;
+            };
+            for field in [
+                "domain",
+                "domain_suffix",
+                "domain_keyword",
+                "domain_regex",
+                "ip_cidr",
+                "port_range",
+                "port",
+            ] {
+                let Some(val) = obj.get(field) else {
+                    continue;
+                };
+                match val {
+                    Value::Array(arr) => {
+                        for entry in arr {
+                            total = total.saturating_add(1);
+                            if items.len() < limit {
+                                let text = entry
+                                    .as_str()
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| entry.to_string());
+                                items.push(text);
+                            }
+                        }
+                    }
+                    Value::String(s) => {
+                        total = total.saturating_add(1);
+                        if items.len() < limit {
+                            items.push(s.clone());
+                        }
+                    }
+                    Value::Number(n) => {
+                        total = total.saturating_add(1);
+                        if items.len() < limit {
+                            items.push(n.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return Ok(json!({
+            "ok": true,
+            "items": items,
+            "total": total,
+        }));
+    }
+
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| "ruleset file is not valid UTF-8 text".to_string())?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        total = total.saturating_add(1);
+        if items.len() < limit {
+            items.push(trimmed.to_string());
+        }
+    }
+    Ok(json!({
+        "ok": true,
+        "items": items,
+        "total": total,
+    }))
+}

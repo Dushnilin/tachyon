@@ -894,11 +894,11 @@ pub(crate) async fn commit_and_sync(
     Ok(plan)
 }
 
-pub(super) async fn run_route_trace(
+pub(super) async fn run_route_trace_checked(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
     body: &[u8],
-) -> Value {
+) -> Result<Value, (u16, Value)> {
     let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
     let client_ip = val
         .get("client_ip")
@@ -918,7 +918,12 @@ pub(super) async fn run_route_trace(
         .and_then(Value::as_u64)
         .unwrap_or(443) as u16;
     let proto = val.get("protocol").and_then(Value::as_str).unwrap_or("tcp");
-    let d = state.data.read().await.clone();
+    let mut d = state.data.read().await.clone();
+    if let Some(draft) = val.get("draft_condition").filter(|v| !v.is_null())
+        && let Err(err) = apply_draft_condition_to_store(&mut d, draft)
+    {
+        return Err((400, json!({"ok": false, "error": err})));
+    }
     let mut res =
         diagnostics::explain_route_with_engine(core, &d, client_ip, target, port, proto).await;
     if let Some(obj) = res.as_object_mut() {
@@ -959,7 +964,7 @@ pub(super) async fn run_route_trace(
             obj.insert("steps".to_string(), json!([]));
         }
     }
-    res
+    Ok(res)
 }
 
 pub(super) fn fuzzer_response(results: &[diagnostics::FuzzerStrategyResult]) -> Value {

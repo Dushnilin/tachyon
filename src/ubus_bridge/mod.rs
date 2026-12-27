@@ -597,7 +597,7 @@ fn virtual_sub_cache_dir() -> std::path::PathBuf {
     }
 }
 
-fn is_safe_abs_path(p: &str) -> bool {
+pub(crate) fn is_safe_abs_path(p: &str) -> bool {
     p.starts_with('/')
         && !p.contains('\0')
         && !p.contains("//")
@@ -612,7 +612,7 @@ fn path_starts_with_dir(p: &str, dir: &Path) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn is_allowed_bridge_read_path(p: &str) -> bool {
+pub(crate) fn is_allowed_bridge_read_path(p: &str) -> bool {
     if !is_safe_abs_path(p) {
         return false;
     }
@@ -643,7 +643,10 @@ fn is_allowed_bridge_read_path(p: &str) -> bool {
         || path_starts_with_dir(p, &plat.share_dir.join("rulesets"))
 }
 
-fn is_configured_local_ruleset_path(p: &str, store: &crate::store::RouterStoreData) -> bool {
+pub(crate) fn is_configured_local_ruleset_path(
+    p: &str,
+    store: &crate::store::RouterStoreData,
+) -> bool {
     if !is_safe_abs_path(p) {
         return false;
     }
@@ -1423,19 +1426,7 @@ async fn try_fast_ui_and_settings(
                 let merged = write_uci_ui_prefs(&patch);
                 {
                     let mut d = state.data.write().await;
-                    if let Some(mode) = merged.get("ui_mode").and_then(Value::as_str) {
-                        d.settings.ui_mode = crate::store::normalize_ui_mode(mode);
-                    }
-                    if let Some(pos) = merged.get("sidebar_pos").and_then(Value::as_str)
-                        && !pos.trim().is_empty()
-                    {
-                        d.settings.sidebar_pos = pos.trim().to_string();
-                    }
-                    if let Some(theme) = merged.get("accent_theme").and_then(Value::as_str)
-                        && !theme.trim().is_empty()
-                    {
-                        d.settings.accent_theme = theme.trim().to_string();
-                    }
+                    apply_ui_prefs_to_settings(&mut d.settings, &merged);
                 }
                 if let Err(e) = state.save().await {
                     let s = serde_json::to_string(
@@ -2460,7 +2451,7 @@ async fn try_fast_diag_and_ruleset(
 }
 
 #[inline(never)]
-fn resolve_and_extract_ruleset_boxed<'a>(
+pub(crate) fn resolve_and_extract_ruleset_boxed<'a>(
     raw_ref: &'a str,
     core: &'a CoreManager,
 ) -> BoxedCliFuture<'a, Result<String, String>> {
@@ -8542,7 +8533,7 @@ fn collect_infra_from_json_value(
 
 use crate::store::url_encode_component;
 
-fn ui_prefs_file_path() -> PathBuf {
+pub(crate) fn ui_prefs_file_path() -> PathBuf {
     json_sections_path()
         .parent()
         .map(|p| p.join("ui-prefs.json"))
@@ -8562,6 +8553,52 @@ fn write_ui_prefs_to_path(path: &Path, val: &Value) {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = crypto_gen::write_json_if_changed(path, val);
+}
+
+pub(crate) fn read_ui_prefs_json() -> Value {
+    read_uci_ui_prefs()
+}
+
+pub(crate) fn write_ui_prefs_patch(patch: &Value) -> Value {
+    write_uci_ui_prefs(patch)
+}
+
+pub(crate) fn apply_ui_prefs_to_settings(
+    settings: &mut crate::store::GlobalSettings,
+    merged: &Value,
+) {
+    if let Some(mode) = merged.get("ui_mode").and_then(Value::as_str) {
+        settings.ui_mode = crate::store::normalize_ui_mode(mode);
+    }
+    if let Some(pos) = merged.get("sidebar_pos").and_then(Value::as_str) {
+        let p = pos.trim();
+        if matches!(p, "left" | "top" | "right") {
+            settings.sidebar_pos = p.to_string();
+        }
+    }
+    if let Some(theme) = merged
+        .get("accent_theme")
+        .or_else(|| merged.get("theme_accent"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        settings.accent_theme = theme.to_string();
+    }
+    if let Some(collapsed) = merged.get("sidebar_collapsed").and_then(Value::as_bool) {
+        settings.sidebar_collapsed = collapsed;
+    }
+    if let Some(views) = merged.get("studio_views") {
+        if views.is_object() {
+            if let Ok(serialized) = serde_json::to_string(views) {
+                settings.studio_views_json = serialized;
+            }
+        } else if let Some(raw) = views.as_str()
+            && serde_json::from_str::<Value>(raw).is_ok_and(|v| v.is_object())
+        {
+            settings.studio_views_json = raw.to_string();
+        }
+    }
 }
 
 fn read_uci_ui_prefs() -> Value {
@@ -11851,205 +11888,11 @@ async fn execute_cli_part_dns_fuzzer(
             }
         }
         "dns_speed_test_start" => {
-            let now = crate::store::unix_now_secs();
-            let state_path = crate::store::runtime_state_dir().join("dns-speed-test.json");
             let payload_str = rest.first().map(String::as_str).unwrap_or("{}");
             let req: Value = serde_json::from_str(payload_str).unwrap_or_else(|_| json!({}));
-            let protocol = req
-                .get("protocol")
-                .and_then(Value::as_str)
-                .unwrap_or("udp")
-                .to_string();
-            let mut domains: Vec<String> = req
-                .get("domains")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if domains.is_empty() {
-                domains = vec![
-                    "google.com".to_string(),
-                    "youtube.com".to_string(),
-                    "cloudflare.com".to_string(),
-                ];
-            }
-            let mut server_entries: Vec<(String, String)> = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            if let Some(arr) = req.get("servers").and_then(Value::as_array) {
-                for item in arr.iter().filter_map(Value::as_str) {
-                    let s = item.trim().to_string();
-                    if !s.is_empty() && seen.insert(s.clone()) {
-                        server_entries.push((s, protocol.clone()));
-                    }
-                }
-            }
-            if let Some(arr) = req.get("udp_servers").and_then(Value::as_array) {
-                for item in arr.iter().filter_map(Value::as_str) {
-                    let s = item.trim().to_string();
-                    if !s.is_empty() && seen.insert(s.clone()) {
-                        server_entries.push((s, "udp".to_string()));
-                    }
-                }
-            }
-            if server_entries.is_empty() {
-                json!({
-                    "success": false,
-                    "error": "Choose between 1 and 24 DNS servers."
-                })
-            } else {
-                let mut bootstrap_ips: Vec<std::net::IpAddr> = Vec::new();
-                for (srv, proto) in &server_entries {
-                    if proto == "udp"
-                        && let Some(ip_str) = srv.trim().split(':').next()
-                        && let Ok(ip) = ip_str
-                            .trim_matches(|c| c == '[' || c == ']')
-                            .parse::<std::net::IpAddr>()
-                        && !bootstrap_ips.contains(&ip)
-                    {
-                        bootstrap_ips.push(ip);
-                    }
-                }
-                for fallback in ["77.88.8.8", "1.1.1.1", "8.8.8.8"] {
-                    if let Ok(ip) = fallback.parse::<std::net::IpAddr>()
-                        && !bootstrap_ips.contains(&ip)
-                    {
-                        bootstrap_ips.push(ip);
-                    }
-                }
-                let mut join_set = tokio::task::JoinSet::new();
-                for (srv_idx, (srv_val, proto)) in server_entries.iter().cloned().enumerate() {
-                    let doms = domains.clone();
-                    let boot_ips = bootstrap_ips.clone();
-                    join_set.spawn(async move {
-                        let lower_srv = srv_val.trim().to_ascii_lowercase();
-                        let use_udp = proto == "udp"
-                            && !lower_srv.starts_with("tdns://")
-                            && !lower_srv.starts_with("https://")
-                            && !lower_srv.starts_with("http://")
-                            && !lower_srv.starts_with("tls://")
-                            && !lower_srv.starts_with("dot://")
-                            && !lower_srv.starts_with("quic://")
-                            && !lower_srv.starts_with("doq://")
-                            && !lower_srv.starts_with("h3://")
-                            && !lower_srv.starts_with("doh://");
-                        let target = resolve_dns_bench_target(&srv_val, &proto);
-                        let resolved_sock = if !use_udp {
-                            resolve_dns_bench_socket_addr(&target, &boot_ips).await
-                        } else {
-                            None
-                        };
-                        let mut samples = Vec::with_capacity(doms.len());
-                        let mut vals = Vec::with_capacity(doms.len());
-                        for dom in &doms {
-                            let res: Result<f64, Value> = if use_udp {
-                                probe_udp_dns_rtt_ms(&target, dom)
-                                    .await
-                                    .map_err(|err_msg| dns_speed_test_error_json(None, &err_msg))
-                            } else {
-                                let t0 = std::time::Instant::now();
-                                let connect_fut = async {
-                                    if let Some(sock) = resolved_sock {
-                                        crate::net_stack::connect_tcp_bypass(sock).await
-                                    } else {
-                                        crate::net_stack::connect_tcp_bypass_host(&target).await
-                                    }
-                                };
-                                match tokio::time::timeout(Duration::from_millis(1500), connect_fut)
-                                    .await
-                                {
-                                    Ok(Ok(_)) => Ok((t0.elapsed().as_secs_f64() * 1000.0).max(0.5)),
-                                    Ok(Err(e)) => Err(dns_speed_test_error_json(
-                                        e.raw_os_error(),
-                                        &e.to_string(),
-                                    )),
-                                    Err(_) => Err(dns_speed_test_error_json(None, "timeout")),
-                                }
-                            };
-                            match res {
-                                Ok(ms) => {
-                                    let rounded = (ms * 100.0).round() / 100.0;
-                                    vals.push(rounded);
-                                    samples.push(json!({
-                                        "domain": dom,
-                                        "ok": true,
-                                        "ms": rounded,
-                                        "error": null
-                                    }));
-                                }
-                                Err(err_val) => {
-                                    samples.push(json!({
-                                        "domain": dom,
-                                        "ok": false,
-                                        "ms": null,
-                                        "error": err_val
-                                    }));
-                                }
-                            }
-                        }
-                        let stats = build_dns_bench_stats_json(&mut vals, doms.len());
-                        (
-                            srv_idx,
-                            json!({
-                                "server": srv_val,
-                                "samples": samples,
-                                "stats": stats
-                            }),
-                        )
-                    });
-                }
-                let mut indexed_results = Vec::with_capacity(server_entries.len());
-                while let Some(Ok(item)) = join_set.join_next().await {
-                    indexed_results.push(item);
-                }
-                indexed_results.sort_by_key(|(idx, _)| *idx);
-                let results: Vec<Value> = indexed_results.into_iter().map(|(_, v)| v).collect();
-                let servers_list: Vec<String> =
-                    server_entries.into_iter().map(|(s, _)| s).collect();
-                let job_id = format!("rust-speed-{now}");
-                let state_json = json!({
-                    "success": true,
-                    "id": job_id,
-                    "running": false,
-                    "progress": 100,
-                    "started_at": now,
-                    "finished_at": crate::store::unix_now_secs(),
-                    "domains": domains,
-                    "servers": servers_list,
-                    "results": results,
-                    "error": null
-                });
-                if let Some(parent) = state_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = crypto_gen::write_json_if_changed(&state_path, &state_json);
-                json!({
-                    "success": true,
-                    "id": job_id
-                })
-            }
+            dns_speed_test_start(&req).await
         }
-        "dns_speed_test_status" => {
-            let state_path = crate::store::runtime_state_dir().join("dns-speed-test.json");
-            std::fs::read_to_string(&state_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .unwrap_or_else(|| {
-                    json!({
-                        "success": true,
-                        "running": false,
-                        "progress": 0,
-                        "domains": [],
-                        "servers": [],
-                        "results": [],
-                        "error": null
-                    })
-                })
-        }
+        "dns_speed_test_status" => dns_speed_test_status(),
         "dns_benchmark_stop" => json!({
             "success": true,
             "stopped": true
@@ -12680,68 +12523,7 @@ async fn execute_cli_part_routes_state(
                     .get(1)
                     .map(String::as_str)
                     .unwrap_or("https://www.gstatic.com/generate_204");
-                let encoded_url = url_encode_component(url);
-                let mut effective_tag = tag.to_string();
-                let mut latency_ms: Option<u64> = None;
-                let mut last_err = String::new();
-                let direct_path = format!(
-                    "/proxies/{}/delay?url={encoded_url}&timeout=5000",
-                    url_encode_component(tag)
-                );
-                match core.clash_request("GET", &direct_path, None).await {
-                    Ok(val) => {
-                        latency_ms = val.get("delay").and_then(Value::as_u64);
-                    }
-                    Err(e) => {
-                        last_err = format!("{e:#}");
-                        if let Ok(proxies_val) = core.clash_request("GET", "/proxies", None).await
-                            && let Some(proxies_map) =
-                                proxies_val.get("proxies").and_then(Value::as_object)
-                        {
-                            let candidates: Vec<String> = proxies_map.keys().cloned().collect();
-                            if let Some(matched) =
-                                resolve_outbound_tag_with_telemetry_fallback(tag, &candidates)
-                            {
-                                let retry_path = format!(
-                                    "/proxies/{}/delay?url={encoded_url}&timeout=5000",
-                                    url_encode_component(&matched)
-                                );
-                                effective_tag = matched;
-                                match core.clash_request("GET", &retry_path, None).await {
-                                    Ok(val) => {
-                                        latency_ms = val.get("delay").and_then(Value::as_u64);
-                                        last_err.clear();
-                                    }
-                                    Err(e2) => last_err = format!("{e2:#}"),
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(ms) = latency_ms
-                    && ms > 0
-                {
-                    json!({
-                        "success": true,
-                        "status": "ok",
-                        "tag": effective_tag,
-                        "requested_tag": tag,
-                        "target_url": url,
-                        "http_code": 204,
-                        "latency_ms": ms
-                    })
-                } else {
-                    json!({
-                        "success": false,
-                        "status": "failed",
-                        "tag": effective_tag,
-                        "requested_tag": tag,
-                        "target_url": url,
-                        "http_code": 0,
-                        "latency_ms": 0,
-                        "error": if last_err.is_empty() { "timeout".to_string() } else { last_err }
-                    })
-                }
+                probe_outbound_url_single(core, tag, url, 5000).await
             }
         }
         "resolve_domain" => {
@@ -14029,7 +13811,7 @@ async fn handle_service_action_async(
     payload
 }
 
-async fn handle_watchdog_command(
+pub(crate) async fn handle_watchdog_command(
     method: &str,
     rest: &[String],
     d: &crate::store::RouterStoreData,
@@ -15125,7 +14907,77 @@ fn collect_probe_outbound_url_targets(
     matched
 }
 
-async fn handle_probe_outbound_url_batch(
+pub(crate) async fn probe_outbound_url_single(
+    core: &Arc<CoreManager>,
+    tag: &str,
+    url: &str,
+    timeout_ms: u64,
+) -> Value {
+    let eff_timeout = timeout_ms.clamp(1000, 10_000);
+    let encoded_url = url_encode_component(url);
+    let mut effective_tag = tag.to_string();
+    let mut latency_ms: Option<u64> = None;
+    let mut last_err = String::new();
+    let direct_path = format!(
+        "/proxies/{}/delay?url={encoded_url}&timeout={eff_timeout}",
+        url_encode_component(tag)
+    );
+    match core.clash_request("GET", &direct_path, None).await {
+        Ok(val) => {
+            latency_ms = val.get("delay").and_then(Value::as_u64);
+        }
+        Err(e) => {
+            last_err = format!("{e:#}");
+            if let Ok(proxies_val) = core.clash_request("GET", "/proxies", None).await
+                && let Some(proxies_map) = proxies_val.get("proxies").and_then(Value::as_object)
+            {
+                let candidates: Vec<String> = proxies_map.keys().cloned().collect();
+                if let Some(matched) =
+                    resolve_outbound_tag_with_telemetry_fallback(tag, &candidates)
+                {
+                    let retry_path = format!(
+                        "/proxies/{}/delay?url={encoded_url}&timeout={eff_timeout}",
+                        url_encode_component(&matched)
+                    );
+                    effective_tag = matched;
+                    match core.clash_request("GET", &retry_path, None).await {
+                        Ok(val) => {
+                            latency_ms = val.get("delay").and_then(Value::as_u64);
+                            last_err.clear();
+                        }
+                        Err(e2) => last_err = format!("{e2:#}"),
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ms) = latency_ms
+        && ms > 0
+    {
+        json!({
+            "success": true,
+            "status": "ok",
+            "tag": effective_tag,
+            "requested_tag": tag,
+            "target_url": url,
+            "http_code": 204,
+            "latency_ms": ms
+        })
+    } else {
+        json!({
+            "success": false,
+            "status": "failed",
+            "tag": effective_tag,
+            "requested_tag": tag,
+            "target_url": url,
+            "http_code": 0,
+            "latency_ms": 0,
+            "error": if last_err.is_empty() { "timeout".to_string() } else { last_err }
+        })
+    }
+}
+
+pub(crate) async fn handle_probe_outbound_url_batch(
     store: &crate::store::RouterStoreData,
     core: &Arc<CoreManager>,
     target_url: &str,
@@ -15270,6 +15122,202 @@ pub fn sync_from_store_to_json_and_cache(store: &crate::store::RouterStoreData) 
         set_json_sections_snapshot(new_map);
     }
     sync_section_cache(store);
+}
+
+pub(crate) async fn dns_speed_test_start(req: &Value) -> Value {
+    let now = crate::store::unix_now_secs();
+    let state_path = crate::store::runtime_state_dir().join("dns-speed-test.json");
+    let protocol = req
+        .get("protocol")
+        .and_then(Value::as_str)
+        .unwrap_or("udp")
+        .to_string();
+    let mut domains: Vec<String> = req
+        .get("domains")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if domains.is_empty() {
+        domains = vec![
+            "google.com".to_string(),
+            "youtube.com".to_string(),
+            "cloudflare.com".to_string(),
+        ];
+    }
+    let mut server_entries: Vec<(String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(arr) = req.get("servers").and_then(Value::as_array) {
+        for item in arr.iter().filter_map(Value::as_str) {
+            let s = item.trim().to_string();
+            if !s.is_empty() && seen.insert(s.clone()) {
+                server_entries.push((s, protocol.clone()));
+            }
+        }
+    }
+    if let Some(arr) = req.get("udp_servers").and_then(Value::as_array) {
+        for item in arr.iter().filter_map(Value::as_str) {
+            let s = item.trim().to_string();
+            if !s.is_empty() && seen.insert(s.clone()) {
+                server_entries.push((s, "udp".to_string()));
+            }
+        }
+    }
+    if server_entries.is_empty() {
+        return json!({
+            "success": false,
+            "error": "Choose between 1 and 24 DNS servers."
+        });
+    }
+    let mut bootstrap_ips: Vec<std::net::IpAddr> = Vec::new();
+    for (srv, proto) in &server_entries {
+        if proto == "udp"
+            && let Some(ip_str) = srv.trim().split(':').next()
+            && let Ok(ip) = ip_str
+                .trim_matches(|c| c == '[' || c == ']')
+                .parse::<std::net::IpAddr>()
+            && !bootstrap_ips.contains(&ip)
+        {
+            bootstrap_ips.push(ip);
+        }
+    }
+    for fallback in ["77.88.8.8", "1.1.1.1", "8.8.8.8"] {
+        if let Ok(ip) = fallback.parse::<std::net::IpAddr>()
+            && !bootstrap_ips.contains(&ip)
+        {
+            bootstrap_ips.push(ip);
+        }
+    }
+    let mut join_set = tokio::task::JoinSet::new();
+    for (srv_idx, (srv_val, proto)) in server_entries.iter().cloned().enumerate() {
+        let doms = domains.clone();
+        let boot_ips = bootstrap_ips.clone();
+        join_set.spawn(async move {
+            let lower_srv = srv_val.trim().to_ascii_lowercase();
+            let use_udp = proto == "udp"
+                && !lower_srv.starts_with("tdns://")
+                && !lower_srv.starts_with("https://")
+                && !lower_srv.starts_with("http://")
+                && !lower_srv.starts_with("tls://")
+                && !lower_srv.starts_with("dot://")
+                && !lower_srv.starts_with("quic://")
+                && !lower_srv.starts_with("doq://")
+                && !lower_srv.starts_with("h3://")
+                && !lower_srv.starts_with("doh://");
+            let target = resolve_dns_bench_target(&srv_val, &proto);
+            let resolved_sock = if !use_udp {
+                resolve_dns_bench_socket_addr(&target, &boot_ips).await
+            } else {
+                None
+            };
+            let mut samples = Vec::with_capacity(doms.len());
+            let mut vals = Vec::with_capacity(doms.len());
+            for dom in &doms {
+                let res: Result<f64, Value> = if use_udp {
+                    probe_udp_dns_rtt_ms(&target, dom)
+                        .await
+                        .map_err(|err_msg| dns_speed_test_error_json(None, &err_msg))
+                } else {
+                    let t0 = std::time::Instant::now();
+                    let connect_fut = async {
+                        if let Some(sock) = resolved_sock {
+                            crate::net_stack::connect_tcp_bypass(sock).await
+                        } else {
+                            crate::net_stack::connect_tcp_bypass_host(&target).await
+                        }
+                    };
+                    match tokio::time::timeout(Duration::from_millis(1500), connect_fut).await {
+                        Ok(Ok(_)) => Ok((t0.elapsed().as_secs_f64() * 1000.0).max(0.5)),
+                        Ok(Err(e)) => {
+                            Err(dns_speed_test_error_json(e.raw_os_error(), &e.to_string()))
+                        }
+                        Err(_) => Err(dns_speed_test_error_json(None, "timeout")),
+                    }
+                };
+                match res {
+                    Ok(ms) => {
+                        let rounded = (ms * 100.0).round() / 100.0;
+                        vals.push(rounded);
+                        samples.push(json!({
+                            "domain": dom,
+                            "ok": true,
+                            "ms": rounded,
+                            "error": null
+                        }));
+                    }
+                    Err(err_val) => {
+                        samples.push(json!({
+                            "domain": dom,
+                            "ok": false,
+                            "ms": null,
+                            "error": err_val
+                        }));
+                    }
+                }
+            }
+            let stats = build_dns_bench_stats_json(&mut vals, doms.len());
+            (
+                srv_idx,
+                json!({
+                    "server": srv_val,
+                    "samples": samples,
+                    "stats": stats
+                }),
+            )
+        });
+    }
+    let mut indexed_results = Vec::with_capacity(server_entries.len());
+    while let Some(Ok(item)) = join_set.join_next().await {
+        indexed_results.push(item);
+    }
+    indexed_results.sort_by_key(|(idx, _)| *idx);
+    let results: Vec<Value> = indexed_results.into_iter().map(|(_, v)| v).collect();
+    let servers_list: Vec<String> = server_entries.into_iter().map(|(s, _)| s).collect();
+    let job_id = format!("rust-speed-{now}");
+    let state_json = json!({
+        "success": true,
+        "id": job_id,
+        "running": false,
+        "progress": 100,
+        "started_at": now,
+        "finished_at": crate::store::unix_now_secs(),
+        "domains": domains,
+        "servers": servers_list,
+        "results": results,
+        "error": null
+    });
+    if let Some(parent) = state_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = crypto_gen::write_json_if_changed(&state_path, &state_json);
+    json!({
+        "success": true,
+        "id": job_id
+    })
+}
+
+pub(crate) fn dns_speed_test_status() -> Value {
+    let state_path = crate::store::runtime_state_dir().join("dns-speed-test.json");
+    std::fs::read_to_string(&state_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or_else(|| {
+            json!({
+                "success": true,
+                "id": "",
+                "running": false,
+                "progress": 0,
+                "domains": [],
+                "servers": [],
+                "results": [],
+                "error": null
+            })
+        })
 }
 
 fn dns_speed_test_error_json(raw_os_error: Option<i32>, message: &str) -> Value {

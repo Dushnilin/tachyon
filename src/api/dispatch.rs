@@ -48,6 +48,7 @@ pub(super) async fn dispatch_api(
                     "platform": platform_json,
                     "system": sys,
                     "store": redacted_store,
+                    "ui_prefs": ubus_bridge::read_ui_prefs_json(),
                     "live": live,
                     "doctor": doctor,
                     "updates": updates,
@@ -4095,8 +4096,10 @@ pub(super) async fn dispatch_api(
         ("POST", "/api/diagnostics/route-explain")
         | ("GET", "/api/agent/v1/route/explain")
         | ("POST", "/api/conditions/trace") => {
-            let res = run_route_trace(state, core, body).await;
-            send_json(stream, 200, &res).await
+            match Box::pin(run_route_trace_checked(state, core, body)).await {
+                Ok(res) => send_json(stream, 200, &res).await,
+                Err((status, err_resp)) => send_json(stream, status, &err_resp).await,
+            }
         }
         ("POST", "/api/diagnostics/dns-speed-test")
         | ("POST", "/api/diagnostics/dns-bench")
@@ -5060,25 +5063,25 @@ pub(super) async fn dispatch_api(
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid json"})).await;
             };
+            let patch = match build_ui_prefs_patch(&val) {
+                Ok(p) => p,
+                Err(err) => {
+                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                }
+            };
+            let merged = ubus_bridge::write_ui_prefs_patch(&patch);
             let mut candidate = state.data.read().await.clone();
-            if let Some(mode) = val.get("ui_mode").and_then(Value::as_str) {
-                candidate.settings.ui_mode = crate::store::normalize_ui_mode(mode);
-            }
-            if let Some(pos) = val.get("sidebar_pos").and_then(Value::as_str)
-                && (pos == "left" || pos == "top" || pos == "right")
-            {
-                candidate.settings.sidebar_pos = pos.to_string();
-            }
-            if let Some(acc) = val
-                .get("accent_theme")
-                .or_else(|| val.get("theme_accent"))
-                .and_then(Value::as_str)
-            {
-                candidate.settings.accent_theme = acc.trim().to_string();
-            }
+            ubus_bridge::apply_ui_prefs_to_settings(&mut candidate.settings, &merged);
             let ui_mode = candidate.settings.ui_mode.clone();
             match commit_and_sync(state, candidate).await {
-                Ok(_) => send_json(stream, 200, &json!({"ok": true, "ui_mode": ui_mode})).await,
+                Ok(_) => {
+                    send_json(
+                        stream,
+                        200,
+                        &json!({"ok": true, "ui_mode": ui_mode, "ui_prefs": merged}),
+                    )
+                    .await
+                }
                 Err(e) => {
                     send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
                 }
@@ -5358,6 +5361,285 @@ pub(super) async fn dispatch_api(
                 }),
             )
             .await
+        }
+        ("POST", "/api/dns/speed-test/start") => {
+            Box::pin(async move {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                        .await;
+                };
+                let mut resp = ubus_bridge::dns_speed_test_start(&val).await;
+                let ok = resp
+                    .get("success")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                resp["ok"] = json!(ok);
+                let status = if ok { 200 } else { 400 };
+                send_json(stream, status, &resp).await
+            })
+            .await
+        }
+        ("GET", "/api/dns/speed-test/status") => {
+            let mut resp = ubus_bridge::dns_speed_test_status();
+            let ok = resp.get("success").and_then(Value::as_bool).unwrap_or(true);
+            resp["ok"] = json!(ok);
+            if let Some(obj) = resp.as_object_mut() {
+                obj.entry("id".to_string()).or_insert_with(|| json!(""));
+            }
+            send_json(stream, 200, &resp).await
+        }
+        ("POST", "/api/watchdog/action") => {
+            Box::pin(async move {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                        .await;
+                };
+                let action = val
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !matches!(action, "start" | "stop" | "reset_backoff") {
+                    return send_json(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": "unsupported watchdog action"}),
+                    )
+                    .await;
+                }
+                let d = state.data.read().await.clone();
+                let rest = [action.to_string()];
+                let mut resp =
+                    ubus_bridge::handle_watchdog_command("watchdog", &rest, &d, state, core).await;
+                let ok = resp.get("success").and_then(Value::as_bool).unwrap_or(true);
+                resp["ok"] = json!(ok);
+                send_json(stream, 200, &resp).await
+            })
+            .await
+        }
+        ("POST", "/api/telegram/action") => {
+            #[cfg(not(feature = "tg-bot"))]
+            {
+                let _ = (body, state);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tg-bot")]
+            {
+                Box::pin(async move {
+                    let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                        return send_json(
+                            stream,
+                            400,
+                            &json!({"ok": false, "error": "invalid json"}),
+                        )
+                        .await;
+                    };
+                    let action = val
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    match action {
+                        "start" => tg_bot::set_runtime_override(Some(true)),
+                        "stop" => tg_bot::set_runtime_override(Some(false)),
+                        "restart" => tg_bot::set_runtime_override(None),
+                        _ => {
+                            return send_json(
+                                stream,
+                                400,
+                                &json!({"ok": false, "error": "unsupported telegram action"}),
+                            )
+                            .await;
+                        }
+                    }
+                    tg_bot::notify_bot_wakeup();
+                    let running = {
+                        let d = state.data.read().await;
+                        tg_bot::is_bot_effectively_running(&d)
+                    };
+                    send_json(stream, 200, &json!({"ok": true, "running": running})).await
+                })
+                .await
+            }
+        }
+        ("POST", "/api/outbounds/probe-url") => {
+            Box::pin(async move {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                        .await;
+                };
+                let target = val
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let url = val
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("https://www.gstatic.com/generate_204");
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return send_json(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": "invalid url: expected http:// or https://"}),
+                    )
+                    .await;
+                }
+                let timeout_ms = val
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5000)
+                    .clamp(1000, 10_000);
+                let mut resp = if target.is_empty() || target.eq_ignore_ascii_case("all") {
+                    let store = state.data.read().await.clone();
+                    let group_id = val
+                        .get("group")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("all");
+                    ubus_bridge::handle_probe_outbound_url_batch(
+                        &store, core, url, group_id, timeout_ms,
+                    )
+                    .await
+                } else {
+                    ubus_bridge::probe_outbound_url_single(core, target, url, timeout_ms).await
+                };
+                let ok = resp
+                    .get("success")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                resp["ok"] = json!(ok);
+                send_json(stream, 200, &resp).await
+            })
+            .await
+        }
+        ("POST", "/api/outbounds/fptn-decode") => {
+            Box::pin(async move {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                        .await;
+                };
+                let token = val
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+                if token.is_empty() {
+                    return send_json(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": "token is required"}),
+                    )
+                    .await;
+                }
+                let core_bin = state.data.read().await.settings.core_bin_path.clone();
+                let decoded = tokio::task::spawn_blocking(move || {
+                    config_gen::decode_fptn_token_json_with_core_bin(&token, Some(&core_bin))
+                })
+                .await
+                .ok()
+                .flatten();
+                match decoded {
+                    Some(doc) => {
+                        let servers = config_gen::collect_fptn_token_servers(&doc);
+                        send_json(stream, 200, &json!({"ok": true, "servers": servers})).await
+                    }
+                    None => {
+                        send_json(
+                            stream,
+                            400,
+                            &json!({"ok": false, "error": "invalid or undecodable fptn token"}),
+                        )
+                        .await
+                    }
+                }
+            })
+            .await
+        }
+        ("POST", "/api/rulesets/preview") => {
+            Box::pin(async move {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                        .await;
+                };
+                let (target_ref, format_hint, limit) = {
+                    let store = state.data.read().await;
+                    match validate_ruleset_preview_target(&val, &store) {
+                        Ok(parsed) => parsed,
+                        Err(err) => {
+                            return send_json(stream, 400, &json!({"ok": false, "error": err}))
+                                .await;
+                        }
+                    }
+                };
+                let resolved_path =
+                    match ubus_bridge::resolve_and_extract_ruleset_boxed(&target_ref, core).await {
+                        Ok(p) => p,
+                        Err(err) => {
+                            return send_json(stream, 400, &json!({"ok": false, "error": err}))
+                                .await;
+                        }
+                    };
+                let path_buf = std::path::PathBuf::from(resolved_path);
+                let preview = tokio::task::spawn_blocking(move || {
+                    read_ruleset_preview_from_file(&path_buf, format_hint.as_deref(), limit)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("preview task failed: {e}")));
+                match preview {
+                    Ok(resp) => send_json(stream, 200, &resp).await,
+                    Err(err) => send_json(stream, 400, &json!({"ok": false, "error": err})).await,
+                }
+            })
+            .await
+        }
+        ("GET", "/api/runtime/section-state") => {
+            let resp = tokio::task::spawn_blocking(read_runtime_section_state)
+                .await
+                .unwrap_or_else(|_| {
+                    json!({
+                        "ok": true,
+                        "priority": {},
+                        "section_cache": {},
+                        "errors": {},
+                    })
+                });
+            send_json(stream, 200, &resp).await
+        }
+        ("POST", "/api/settings/secrets") => {
+            Box::pin(async move {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                        .await;
+                };
+                let mut candidate = state.data.read().await.clone();
+                let updated = match apply_settings_secrets_payload(&candidate.settings, &val) {
+                    Ok((next, fields)) => {
+                        candidate.settings = next;
+                        fields
+                    }
+                    Err(err) => {
+                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    }
+                };
+                if updated.is_empty() {
+                    return send_json(stream, 200, &json!({"ok": true, "updated": []})).await;
+                }
+                match commit_and_sync(state, candidate).await {
+                    Ok(_) => send_json(stream, 200, &json!({"ok": true, "updated": updated})).await,
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            })
+            .await
+        }
+        ("POST", "/api/config/apply-batch") => {
+            let (status, resp) = apply_config_batch_boxed(state, core, body, None).await;
+            send_json(stream, status, &resp).await
         }
         ("GET", p) if p.starts_with("/api/diagnostics/blackbox/") => {
             let id = p.trim_start_matches("/api/diagnostics/blackbox/");

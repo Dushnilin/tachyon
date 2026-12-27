@@ -134,6 +134,7 @@ pub(super) fn redact_store_for_bootstrap(store: &RouterStoreData) -> Value {
         settings.remove("session_secret");
         for secret_key in [
             "clash_api_secret",
+            "yacd_secret_key",
             "agent_api_token",
             "ai_doctor_api_key",
             "server_subscription_token",

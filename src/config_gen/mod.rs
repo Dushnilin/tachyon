@@ -56,7 +56,7 @@ pub(crate) use desync_outbounds::{
 use fptn_vpn::*;
 #[allow(unused_imports)]
 pub use fptn_vpn::{
-    compact_vpn_uri, count_fptn_token_servers, decode_fptn_token_json,
+    collect_fptn_token_servers, compact_vpn_uri, count_fptn_token_servers, decode_fptn_token_json,
     decode_fptn_token_json_with_core_bin, diagnose_amnezia_vpn_uri, expand_fptn_token_outbounds,
     extract_fptn_server_ips, inflate_zlib_bounded, normalize_fptn_token_input,
 };

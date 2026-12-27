@@ -2791,3 +2791,604 @@ mod p5_api_contract_tests {
             .unwrap();
     }
 }
+
+async fn send_http_request(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let payload = body
+        .map(|v| serde_json::to_string(v).unwrap())
+        .unwrap_or_default();
+    let req = if body.is_some() {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        )
+    } else {
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    };
+    let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+    sock.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    sock.read_to_end(&mut buf).await.unwrap();
+    let resp = String::from_utf8_lossy(&buf);
+    let (head, body_str) = resp.split_once("\r\n\r\n").unwrap_or((resp.as_ref(), ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .unwrap_or(0);
+    let parsed: Value =
+        serde_json::from_str(body_str).unwrap_or_else(|_| json!({ "_raw": body_str }));
+    (status, parsed)
+}
+
+#[test]
+fn test_apply_batch_atomic_preserves_secrets_and_single_revision() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let _guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+                let dir = std::env::temp_dir().join(format!(
+                    "tachyon_apply_batch_test_{}_{:08x}",
+                    std::process::id(),
+                    rand::random::<u32>()
+                ));
+                let hist_dir = dir.join("history");
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                {
+                    let mut d = state.data.write().await;
+                    d.settings.panel_auth_enabled = false;
+                    d.settings.admin_pass_hash = "orig-hash".to_string();
+                    d.settings.admin_pass_salt = "orig-salt".to_string();
+                    d.settings.session_secret = "orig-session".to_string();
+                    d.settings.agent_api_token = "orig-agent".to_string();
+                    d.settings.clash_api_secret = "orig-clash".to_string();
+                    d.settings.server_subscription_token = "orig-sub".to_string();
+                    d.settings.ai_doctor_api_key = "keep-ai-key".to_string();
+                    #[cfg(feature = "tg-bot")]
+                    {
+                        d.telegram.bot_token = "123:KEEP_TG".to_string();
+                        d.telegram.webhook_secret = "keep-wh".to_string();
+                    }
+                }
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                core.set_manual_stop(true);
+
+                #[cfg_attr(not(any(feature = "tg-bot", feature = "parental")), allow(unused_mut))]
+                let mut batch_payload = json!({
+                    "apply": false,
+                    "settings": {
+                        "tun_mtu": 1360,
+                        "admin_pass_hash": "forged-hash",
+                        "admin_pass_salt": "forged-salt",
+                        "session_secret": "forged-session",
+                        "agent_api_token": "forged-agent",
+                        "clash_api_secret": "forged-clash",
+                        "server_subscription_token": "forged-sub",
+                        "ai_doctor_api_key": "[REDACTED]"
+                    }
+                });
+                #[cfg(feature = "tg-bot")]
+                {
+                    batch_payload["telegram"] = json!({
+                        "enabled": true,
+                        "bot_token": "[REDACTED]",
+                        "webhook_secret": "[REDACTED]",
+                        "router_name": "BatchRouter"
+                    });
+                }
+                #[cfg(feature = "parental")]
+                {
+                    batch_payload["guest_mode"] = json!({
+                        "enabled": true,
+                        "mode": "selected",
+                        "allow_proxy": false
+                    });
+                }
+                let body = serde_json::to_vec(&batch_payload).unwrap();
+                let (status, resp) =
+                    apply_config_batch_boxed(&state, &core, &body, Some(hist_dir.clone())).await;
+                assert_eq!(status, 200, "unexpected batch response: {resp}");
+                assert_eq!(resp["ok"], true);
+
+                let d = state.data.read().await;
+                assert_eq!(d.settings.tun_mtu, 1360);
+                assert_eq!(d.settings.admin_pass_hash, "orig-hash");
+                assert_eq!(d.settings.admin_pass_salt, "orig-salt");
+                assert_eq!(d.settings.session_secret, "orig-session");
+                assert_eq!(d.settings.agent_api_token, "orig-agent");
+                assert_eq!(d.settings.clash_api_secret, "orig-clash");
+                assert_eq!(d.settings.server_subscription_token, "orig-sub");
+                assert_eq!(d.settings.ai_doctor_api_key, "keep-ai-key");
+                #[cfg(feature = "tg-bot")]
+                {
+                    assert!(d.telegram.enabled);
+                    assert_eq!(d.telegram.router_name, "BatchRouter");
+                    assert_eq!(d.telegram.bot_token, "123:KEEP_TG");
+                    assert_eq!(d.telegram.webhook_secret, "keep-wh");
+                }
+                #[cfg(feature = "parental")]
+                {
+                    assert!(d.guest_mode.enabled);
+                    assert_eq!(d.guest_mode.mode, "selected");
+                    assert!(!d.guest_mode.allow_proxy);
+                }
+                drop(d);
+
+                #[cfg(feature = "config-history")]
+                {
+                    let revs = config_history::list_revisions_in(&hist_dir);
+                    assert_eq!(revs.len(), 1, "expected exactly 1 revision, got {revs:?}");
+                    assert_eq!(resp["revision_id"], json!(revs[0].id));
+                }
+
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let srv = tokio::spawn(run_server_on_listener(
+                    listener,
+                    addr.to_string(),
+                    String::new(),
+                    Arc::clone(&state),
+                    Arc::clone(&core),
+                ));
+                let (http_status, http_resp) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/config/apply-batch",
+                    Some(&json!({
+                        "apply": false,
+                        "settings": { "tun_mtu": 1350 }
+                    })),
+                )
+                .await;
+                assert_eq!(http_status, 200, "{http_resp}");
+                assert_eq!(http_resp["ok"], true);
+                assert_eq!(state.data.read().await.settings.tun_mtu, 1350);
+                srv.abort();
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn test_settings_secrets_endpoint_updates_and_preserves_redacted() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let _guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+                let dir = std::env::temp_dir().join(format!(
+                    "tachyon_secrets_test_{}_{:08x}",
+                    std::process::id(),
+                    rand::random::<u32>()
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                {
+                    let mut d = state.data.write().await;
+                    d.settings.panel_auth_enabled = false;
+                    d.settings.agent_api_token = "old-agent".to_string();
+                    d.settings.yacd_secret_key = "old-yacd".to_string();
+                    d.settings.clash_api_secret = "old-clash".to_string();
+                    d.settings.server_subscription_token = "old-sub".to_string();
+                    d.settings.admin_pass_hash = "keep-hash".to_string();
+                }
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                core.set_manual_stop(true);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let srv = tokio::spawn(run_server_on_listener(
+                    listener,
+                    addr.to_string(),
+                    String::new(),
+                    Arc::clone(&state),
+                    Arc::clone(&core),
+                ));
+
+                let (status, resp) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/settings/secrets",
+                    Some(&json!({
+                        "agent_api_token": "new-agent",
+                        "yacd_secret_key": "[REDACTED]",
+                        "clash_api_secret": "new-clash",
+                        "admin_pass_hash": "forged-hash"
+                    })),
+                )
+                .await;
+                assert_eq!(status, 200, "{resp}");
+                assert_eq!(resp["ok"], true);
+                let body_str = resp.to_string();
+                assert!(!body_str.contains("new-agent"), "secret must not echo back");
+                assert!(!body_str.contains("new-clash"), "secret must not echo back");
+
+                {
+                    let d = state.data.read().await;
+                    assert_eq!(d.settings.agent_api_token, "new-agent");
+                    assert_eq!(d.settings.yacd_secret_key, "old-yacd");
+                    assert_eq!(d.settings.clash_api_secret, "new-clash");
+                    assert_eq!(d.settings.server_subscription_token, "old-sub");
+                    assert_eq!(d.settings.admin_pass_hash, "keep-hash");
+                }
+
+                let (status2, resp2) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/settings/secrets",
+                    Some(&json!({
+                        "yacd_secret_key": "new-yacd",
+                        "server_subscription_token": "new-sub"
+                    })),
+                )
+                .await;
+                assert_eq!(status2, 200, "{resp2}");
+                {
+                    let d = state.data.read().await;
+                    assert_eq!(d.settings.yacd_secret_key, "new-yacd");
+                    assert_eq!(d.settings.server_subscription_token, "new-sub");
+                }
+
+                let redacted = redact_store_for_bootstrap(&*state.data.read().await);
+                assert_eq!(redacted["settings"]["yacd_secret_key"], "[REDACTED]");
+                assert_eq!(redacted["settings"]["agent_api_token"], "[REDACTED]");
+                assert_eq!(redacted["settings"]["clash_api_secret"], "[REDACTED]");
+                assert_eq!(
+                    redacted["settings"]["server_subscription_token"],
+                    "[REDACTED]"
+                );
+
+                let (bad_status, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/settings/secrets",
+                    Some(&json!({ "agent_api_token": 12345 })),
+                )
+                .await;
+                assert_eq!(bad_status, 400);
+
+                srv.abort();
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn test_ui_prefs_persists_full_layout_fields() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let _guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+                let prefs_path = crate::ubus_bridge::ui_prefs_file_path();
+                let prev_prefs = std::fs::read(&prefs_path).ok();
+                let dir = std::env::temp_dir().join(format!(
+                    "tachyon_ui_prefs_api_{}_{:08x}",
+                    std::process::id(),
+                    rand::random::<u32>()
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                state.data.write().await.settings.panel_auth_enabled = false;
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                core.set_manual_stop(true);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let srv = tokio::spawn(run_server_on_listener(
+                    listener,
+                    addr.to_string(),
+                    String::new(),
+                    Arc::clone(&state),
+                    Arc::clone(&core),
+                ));
+
+                let payload = json!({
+                    "ui_mode": "advanced",
+                    "sidebar_pos": "right",
+                    "accent_theme": "emerald",
+                    "dashboard_layout": { "preset": "custom", "widgets": [] },
+                    "studio_views": { "sections": "table", "conditions": "pipeline" },
+                    "layout_width": "full",
+                    "sidebar_collapsed": true,
+                    "topbar_collapsed": true,
+                    "dashboard_show_hidden": true
+                });
+                let (status, resp) =
+                    send_http_request(addr, "POST", "/api/ui/prefs", Some(&payload)).await;
+                assert_eq!(status, 200, "{resp}");
+                assert_eq!(resp["ok"], true);
+                assert_eq!(resp["ui_mode"], "advanced");
+                assert_eq!(resp["ui_prefs"]["layout_width"], "full");
+                assert_eq!(resp["ui_prefs"]["topbar_collapsed"], true);
+                assert_eq!(resp["ui_prefs"]["dashboard_show_hidden"], true);
+                assert_eq!(resp["ui_prefs"]["sidebar_collapsed"], true);
+                assert_eq!(resp["ui_prefs"]["dashboard_layout"]["preset"], "custom");
+                assert_eq!(resp["ui_prefs"]["studio_views"]["sections"], "table");
+
+                {
+                    let d = state.data.read().await;
+                    assert_eq!(d.settings.ui_mode, "advanced");
+                    assert_eq!(d.settings.sidebar_pos, "right");
+                    assert_eq!(d.settings.accent_theme, "emerald");
+                    assert!(d.settings.sidebar_collapsed);
+                    let sv: Value = serde_json::from_str(&d.settings.studio_views_json).unwrap();
+                    assert_eq!(sv["sections"], "table");
+                }
+
+                let (boot_status, boot_resp) =
+                    send_http_request(addr, "GET", "/api/bootstrap", None).await;
+                assert_eq!(boot_status, 200);
+                assert_eq!(boot_resp["ui_prefs"]["layout_width"], "full");
+                assert_eq!(boot_resp["ui_prefs"]["topbar_collapsed"], true);
+                assert_eq!(boot_resp["ui_prefs"]["dashboard_show_hidden"], true);
+                assert_eq!(
+                    boot_resp["ui_prefs"]["dashboard_layout"]["preset"],
+                    "custom"
+                );
+
+                srv.abort();
+                match prev_prefs {
+                    Some(bytes) => {
+                        let _ = std::fs::write(&prefs_path, bytes);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&prefs_path);
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn test_dns_speed_test_and_runtime_section_state_routes() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let _guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+                let dir = std::env::temp_dir().join(format!(
+                    "tachyon_native_routes_{}_{:08x}",
+                    std::process::id(),
+                    rand::random::<u32>()
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                {
+                    let mut d = state.data.write().await;
+                    d.settings.panel_auth_enabled = false;
+                    d.sections.push(RoutingSection {
+                        id: "sec1".to_string(),
+                        label: "Main Proxy".to_string(),
+                        enabled: true,
+                        condition_refs: vec!["cond1".to_string()],
+                        ..Default::default()
+                    });
+                    d.conditions.push(TrafficCondition {
+                        id: "cond1".to_string(),
+                        enabled: true,
+                        name: "Committed".to_string(),
+                        domains: vec!["committed.example".to_string()],
+                        ..Default::default()
+                    });
+                }
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                core.set_manual_stop(true);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let srv = tokio::spawn(run_server_on_listener(
+                    listener,
+                    addr.to_string(),
+                    String::new(),
+                    Arc::clone(&state),
+                    Arc::clone(&core),
+                ));
+
+                let (st_err, resp_err) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/dns/speed-test/start",
+                    Some(&json!({ "protocol": "udp", "servers": [], "domains": ["example.com"] })),
+                )
+                .await;
+                assert_eq!(st_err, 400, "{resp_err}");
+                assert_eq!(resp_err["ok"], false);
+
+                let (st_stat, resp_stat) =
+                    send_http_request(addr, "GET", "/api/dns/speed-test/status", None).await;
+                assert_eq!(st_stat, 200, "{resp_stat}");
+                assert_eq!(resp_stat["ok"], true);
+                assert!(resp_stat.get("running").is_some());
+                assert!(resp_stat.get("progress").is_some());
+                assert!(resp_stat.get("domains").is_some());
+                assert!(resp_stat.get("results").is_some());
+
+                let (rt_st, rt_resp) =
+                    send_http_request(addr, "GET", "/api/runtime/section-state", None).await;
+                assert_eq!(rt_st, 200, "{rt_resp}");
+                assert_eq!(rt_resp["ok"], true);
+                assert!(rt_resp["priority"].is_object());
+                assert!(rt_resp["section_cache"].is_object());
+                assert!(rt_resp["errors"].is_object());
+
+                let rt_root = dir.join("run");
+                std::fs::create_dir_all(rt_root.join("priority")).unwrap();
+                std::fs::create_dir_all(rt_root.join("section-cache")).unwrap();
+                std::fs::write(rt_root.join("priority/sec1.json"), r#"{"active":"node-a"}"#)
+                    .unwrap();
+                std::fs::write(
+                    rt_root.join("section-cache/sec1.json"),
+                    r#"{"section":"sec1"}"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    rt_root.join("section-errors.json"),
+                    r#"{"sec1":"ruleset missing"}"#,
+                )
+                .unwrap();
+                let populated = read_runtime_section_state_in(std::slice::from_ref(&rt_root));
+                assert_eq!(populated["ok"], true);
+                assert_eq!(populated["priority"]["sec1"]["active"], "node-a");
+                assert_eq!(populated["section_cache"]["sec1"]["section"], "sec1");
+                assert_eq!(populated["errors"]["sec1"], "ruleset missing");
+
+                let (tr_st, tr_resp) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/conditions/trace",
+                    Some(&json!({
+                        "target": "draft-only.example",
+                        "port": 443,
+                        "protocol": "tcp",
+                        "draft_condition": {
+                            "id": "cond1",
+                            "enabled": true,
+                            "name": "Draft",
+                            "domains": ["draft-only.example"]
+                        }
+                    })),
+                )
+                .await;
+                assert_eq!(tr_st, 200, "{tr_resp}");
+                assert_eq!(tr_resp["matched_section"], "Main Proxy");
+                assert_eq!(
+                    state
+                        .data
+                        .read()
+                        .await
+                        .conditions
+                        .iter()
+                        .find(|c| c.id == "cond1")
+                        .unwrap()
+                        .domains,
+                    vec!["committed.example".to_string()],
+                    "draft_condition must not mutate committed store"
+                );
+
+                for bad_body in [
+                    json!({ "name": "../../etc/passwd" }),
+                    json!({ "name": "/etc/shadow" }),
+                    json!({ "url": "file:///etc/passwd" }),
+                ] {
+                    let (pv_st, pv_resp) =
+                        send_http_request(addr, "POST", "/api/rulesets/preview", Some(&bad_body))
+                            .await;
+                    assert_eq!(pv_st, 400, "expected 400 for {bad_body}: {pv_resp}");
+                    assert_eq!(pv_resp["ok"], false);
+                }
+
+                let mut compiler = crate::tdlt::RuleSetCompiler::new();
+                compiler.add_domain("alpha.example");
+                compiler.add_suffix("beta.example");
+                compiler.add_keyword("gamma");
+                compiler.add_cidr("198.51.100.0/24");
+                compiler.add_port_range(8443, 8443);
+                let trs_path = dir.join("sample.trs");
+                std::fs::write(&trs_path, compiler.finish()).unwrap();
+                let trs_preview = read_ruleset_preview_from_file(&trs_path, Some("trs"), 3)
+                    .expect("valid .trs preview");
+                assert_eq!(trs_preview["ok"], true);
+                assert_eq!(trs_preview["total"], 5);
+                assert_eq!(trs_preview["items"].as_array().unwrap().len(), 3);
+
+                let (wd_bad, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/watchdog/action",
+                    Some(&json!({ "action": "bogus" })),
+                )
+                .await;
+                assert_eq!(wd_bad, 400);
+                let (wd_ok, wd_resp) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/watchdog/action",
+                    Some(&json!({ "action": "reset_backoff" })),
+                )
+                .await;
+                assert_eq!(wd_ok, 200, "{wd_resp}");
+                assert_eq!(wd_resp["ok"], true);
+                assert!(wd_resp.get("running").is_some());
+
+                let (tg_st, tg_resp) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/telegram/action",
+                    Some(&json!({ "action": "stop" })),
+                )
+                .await;
+                #[cfg(feature = "tg-bot")]
+                {
+                    assert_eq!(tg_st, 200, "{tg_resp}");
+                    assert_eq!(tg_resp["ok"], true);
+                    assert_eq!(tg_resp["running"], false);
+                }
+                #[cfg(not(feature = "tg-bot"))]
+                {
+                    assert_eq!(tg_st, 501, "{tg_resp}");
+                    assert_eq!(tg_resp["requires_full"], true);
+                }
+
+                let fptn_json = json!({
+                    "username": "u",
+                    "password": "p",
+                    "servers": [{ "name": "s1", "host": "198.51.100.10", "port": 443 }]
+                });
+                let encoded = base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    serde_json::to_vec(&fptn_json).unwrap(),
+                );
+                let (fp_st, fp_resp) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/outbounds/fptn-decode",
+                    Some(&json!({ "token": format!("fptn:{encoded}") })),
+                )
+                .await;
+                assert_eq!(fp_st, 200, "{fp_resp}");
+                assert_eq!(fp_resp["ok"], true);
+                assert_eq!(fp_resp["servers"].as_array().unwrap().len(), 1);
+
+                srv.abort();
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
