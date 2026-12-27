@@ -19,6 +19,24 @@ const loadedPackages = new Set<string>();
 const loadPromises = new Map<string, Promise<string[]>>();
 let sidCounter = 1;
 
+function isEmptyUciValue(v: any): boolean {
+  if (v === null || v === undefined || v === '') return true;
+  if (Array.isArray(v)) return v.length === 0;
+  return false;
+}
+
+function uciValuesEqual(a: any, b: any): boolean {
+  if (isEmptyUciValue(a) && isEmptyUciValue(b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return (
+      a.length === b.length && a.every((item, i) => String(item) === String(b[i]))
+    );
+  }
+  const norm = (x: any) =>
+    typeof x === 'boolean' ? (x ? '1' : '0') : String(x ?? '');
+  return norm(a) === norm(b);
+}
+
 function cloneVal<T>(v: T): T {
   if (Array.isArray(v)) return [...v] as unknown as T;
   if (v && typeof v === 'object') return { ...(v as any) };
@@ -186,11 +204,13 @@ export const uci = {
   },
 
   unload(packages?: string | string[]): void {
-    const list = packages
-      ? Array.isArray(packages)
-        ? packages
-        : [packages]
-      : Array.from(loadedPackages);
+    if (!packages) {
+      loadedPackages.clear();
+      uci.state.values = {};
+      clearPending();
+      return;
+    }
+    const list = Array.isArray(packages) ? packages : [packages];
     for (const pkg of list) {
       loadedPackages.delete(pkg);
       delete uci.state.values[pkg];
@@ -306,6 +326,20 @@ export const uci = {
     const delEntry = uci.state.deletes[pkg]?.[resolved];
     if (delEntry && typeof delEntry === 'object') {
       delete delEntry[option];
+      if (Object.keys(delEntry).length === 0) {
+        delete uci.state.deletes[pkg][resolved];
+      }
+    }
+
+    const origVal = uci.state.values[pkg]?.[resolved]?.[option];
+    if (origVal !== undefined && uciValuesEqual(origVal, stored)) {
+      if (uci.state.changes[pkg]?.[resolved]) {
+        delete uci.state.changes[pkg][resolved][option];
+        if (Object.keys(uci.state.changes[pkg][resolved]).length === 0) {
+          delete uci.state.changes[pkg][resolved];
+        }
+      }
+      return;
     }
 
     uci.state.changes[pkg] = uci.state.changes[pkg] || {};
@@ -329,7 +363,8 @@ export const uci = {
       }
     }
 
-    if (uci.state.values[pkg]?.[resolved]?.[option] !== undefined) {
+    const origVal = uci.state.values[pkg]?.[resolved]?.[option];
+    if (!isEmptyUciValue(origVal)) {
       uci.state.deletes[pkg] = uci.state.deletes[pkg] || {};
       if (uci.state.deletes[pkg][resolved] !== true) {
         const map = (uci.state.deletes[pkg][resolved] as Record<string, true>) || {};
@@ -397,27 +432,29 @@ export const uci = {
     for (const p of pkgs) {
       const items: any[] = [];
       for (const [sid, sec] of Object.entries(uci.state.creates[p] || {})) {
-        items.push(['add', p, sid, sec['.type']]);
+        items.push(['add', sec['.type'], sid]);
         for (const [k, v] of Object.entries(sec)) {
-          if (!k.startsWith('.')) items.push(['set', p, sid, k, v]);
+          if (!k.startsWith('.')) items.push(['set', sid, k, v]);
         }
       }
       for (const [sid, opts] of Object.entries(uci.state.changes[p] || {})) {
         for (const [k, v] of Object.entries(opts)) {
-          items.push(['set', p, sid, k, v]);
+          items.push(['set', sid, k, v]);
         }
       }
       for (const [sid, del] of Object.entries(uci.state.deletes[p] || {})) {
         if (del === true) {
-          items.push(['remove', p, sid]);
+          items.push(['remove', sid]);
         } else {
           for (const k of Object.keys(del)) {
-            items.push(['remove', p, sid, k]);
+            items.push(['remove', sid, k]);
           }
         }
       }
       if (uci.state.reorders[p]?.length) {
-        items.push(['order', p, uci.state.reorders[p]]);
+        uci.state.reorders[p].forEach((sid, idx) => {
+          items.push(['order', sid, idx]);
+        });
       }
       if (items.length > 0) {
         out[p] = items;

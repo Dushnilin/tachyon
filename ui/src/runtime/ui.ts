@@ -82,7 +82,7 @@ export const DynamicList = baseclass.extend({
   __init__(
     this: any,
     values?: string | string[] | null,
-    choices?: Record<string, string> | null,
+    choices?: Record<string, any> | null,
     options?: Record<string, any>,
   ) {
     this.values = Array.isArray(values)
@@ -90,9 +90,28 @@ export const DynamicList = baseclass.extend({
       : typeof values === 'string' && values.trim()
         ? [values.trim()]
         : [];
-    this.choices = choices && typeof choices === 'object' ? choices : null;
+    this.choices = choices && typeof choices === 'object' ? { ...choices } : {};
+    this._choiceOrder = Array.isArray(options?.sort)
+      ? options.sort.map((k: any) => String(k))
+      : Object.keys(this.choices);
     this.options = options || {};
     this.node = null;
+  },
+
+  dispatchCbiDynlistChange(this: any, dl?: HTMLElement | null, value?: string): void {
+    const target = dl || this.node;
+    if (target) {
+      target.dispatchEvent(
+        new CustomEvent('cbi-dynlist-change', {
+          bubbles: true,
+          detail: { value },
+        }),
+      );
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if (typeof this.options?.onchange === 'function') {
+      this.options.onchange(this.getValue());
+    }
   },
 
   render(this: any): HTMLElement {
@@ -117,94 +136,198 @@ export const DynamicList = baseclass.extend({
         class: 'btn cbi-button cbi-button-add',
         role: 'button',
         tabindex: '0',
-        click: (ev: Event) => {
-          ev.preventDefault();
-          commitInput();
-        },
       },
       '+',
     );
 
     const addRow = E('div', { class: 'add-item' }, [addInput, addBtn]);
+    root.appendChild(addRow);
 
-    const emitChange = () => {
-      root.dispatchEvent(new CustomEvent('cbi-dynlist-change', { bubbles: true }));
-      root.dispatchEvent(new Event('change', { bubbles: true }));
-      if (typeof this.options.onchange === 'function') {
-        this.options.onchange(this.getValue());
-      }
-    };
-
-    const makeItemNode = (val: string) => {
-      const label = this.choices?.[val] ?? val;
-      const itemEl = E(
-        'div',
-        {
-          class: 'item',
-          'data-value': val,
-          tabindex: '0',
-        },
-        [
-          E('span', {}, label),
-          E(
-            'button',
-            {
-              type: 'button',
-              class: 'cbi-dynlist-remove',
-              style:
-                'margin-left:6px;background:none;border:none;color:inherit;cursor:pointer;opacity:0.75;padding:0 4px;',
-              'aria-label': 'Remove',
-              click: (ev: Event) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                itemEl.remove();
-                emitChange();
-              },
-            },
-            '×',
-          ),
-        ],
-      );
-      return itemEl;
-    };
-
-    const commitInput = () => {
-      const val = addInput.value.trim();
-      if (!val) return;
-      if (typeof this.options.validate === 'function') {
-        const ok = this.options.validate(val);
-        if (ok !== true) {
-          addInput.classList.add('cbi-input-invalid');
-          return;
-        }
-      }
-      addInput.classList.remove('cbi-input-invalid');
-      root.insertBefore(makeItemNode(val), addRow);
-      addInput.value = '';
-      emitChange();
-    };
-
-    addInput.addEventListener('keydown', (ev: KeyboardEvent) => {
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        commitInput();
-      }
-    });
+    root.addEventListener('click', (ev: Event) => this.handleClick(ev));
+    root.addEventListener('keydown', (ev: KeyboardEvent) => this.handleKeydown(ev));
 
     for (const v of this.values) {
-      root.appendChild(makeItemNode(v));
+      this.addItem(root, v, this.choices?.[v], false);
     }
-    root.appendChild(addRow);
     return root;
+  },
+
+  handleAdd(this: any, _ev?: Event): void {
+    if (!this.node || this.options?.readonly || this.options?.disabled) return;
+    const addInput = this.node.querySelector(
+      '.add-item > input[type="text"]',
+    ) as HTMLInputElement | null;
+    if (!addInput) return;
+    const val = addInput.value.trim();
+    if (!val) return;
+    if (typeof this.options?.validate === 'function') {
+      const ok = this.options.validate(val);
+      if (ok !== true) {
+        addInput.classList.add('cbi-input-invalid');
+        return;
+      }
+    }
+    addInput.classList.remove('cbi-input-invalid');
+    this.addItem(this.node, val, this.choices?.[val], true);
+    addInput.value = '';
+    this.dispatchCbiDynlistChange(this.node, val);
+  },
+
+  handleClick(this: any, ev: Event): void {
+    if (!this.node || this.options?.readonly || this.options?.disabled) return;
+    const target = ev.target as Element | null;
+    if (!target) return;
+
+    if (target.closest('.add-item > .cbi-button-add')) {
+      ev.preventDefault();
+      this.handleAdd(ev);
+      return;
+    }
+
+    const item = target.closest('.item') as HTMLElement | null;
+    if (!item || item.parentElement !== this.node) return;
+    if (
+      target !== item &&
+      target.closest(
+        'button, input, select, textarea, a, .tachyon-dns-speed-value, .fkp-dynlist-settings, .fkp-dynlist-enabled',
+      )
+    ) {
+      return;
+    }
+
+    ev.preventDefault();
+    const hidden = item.querySelector('input[type="hidden"]') as HTMLInputElement | null;
+    const val = (hidden?.value || item.getAttribute('data-value') || '').trim();
+    item.remove();
+    this.dispatchCbiDynlistChange(this.node, val);
+  },
+
+  handleKeydown(this: any, ev: KeyboardEvent): void {
+    if (!this.node || this.options?.readonly || this.options?.disabled) return;
+    const target = ev.target as Element | null;
+    if (!target) return;
+
+    if (target.matches('.add-item > input[type="text"]') && ev.key === 'Enter') {
+      ev.preventDefault();
+      this.handleAdd(ev);
+      return;
+    }
+
+    if (
+      target.closest('.add-item > .cbi-button-add') &&
+      (ev.key === 'Enter' || ev.key === ' ')
+    ) {
+      ev.preventDefault();
+      this.handleAdd(ev);
+      return;
+    }
+
+    if (
+      target.matches('.item') &&
+      target.parentElement === this.node &&
+      (ev.key === 'Delete' || ev.key === 'Backspace')
+    ) {
+      ev.preventDefault();
+      const hidden = target.querySelector('input[type="hidden"]') as HTMLInputElement | null;
+      const val = (hidden?.value || target.getAttribute('data-value') || '').trim();
+      target.remove();
+      this.dispatchCbiDynlistChange(this.node, val);
+    }
+  },
+
+  addItem(this: any, dlNode: any, val?: any, text?: any, _flash?: boolean): HTMLElement | null {
+    let targetNode: HTMLElement | null = this.node;
+    let valueStr: string;
+    let rawLabel: any;
+    if (dom.elem(dlNode)) {
+      targetNode = dlNode as HTMLElement;
+      valueStr = String(val ?? '').trim();
+      rawLabel = text;
+    } else {
+      valueStr = String(dlNode ?? '').trim();
+      rawLabel = val;
+    }
+    if (!targetNode || !valueStr) return null;
+
+    const labelContent =
+      rawLabel !== undefined && rawLabel !== null && rawLabel !== ''
+        ? rawLabel
+        : this.choices?.[valueStr] ?? valueStr;
+    const labelNode =
+      dom.elem(labelContent) && (labelContent as Element).tagName === 'SPAN'
+        ? (labelContent as HTMLElement)
+        : E('span', {}, labelContent);
+
+    const hidden = E('input', {
+      type: 'hidden',
+      name: this.options?.id || '',
+      value: valueStr,
+    }) as HTMLInputElement;
+    hidden.value = valueStr;
+
+    const item = E(
+      'div',
+      {
+        class: 'item',
+        'data-value': valueStr,
+        tabindex: '0',
+      },
+      [labelNode, hidden],
+    ) as HTMLElement;
+
+    const anchor =
+      targetNode.querySelector(':scope > .tachyon-ms') ||
+      targetNode.querySelector(':scope > .add-item');
+    if (anchor && anchor.parentNode === targetNode) {
+      targetNode.insertBefore(item, anchor);
+    } else {
+      targetNode.appendChild(item);
+    }
+    return item;
+  },
+
+  clearChoices(this: any): void {
+    this.choices = {};
+    this._choiceOrder = [];
+  },
+
+  addChoices(this: any, values: any, labels?: Record<string, any> | null): void {
+    if (!this.choices || typeof this.choices !== 'object') {
+      this.choices = {};
+    }
+    if (!Array.isArray(this._choiceOrder)) {
+      this._choiceOrder = [];
+    }
+    if (Array.isArray(values)) {
+      for (const rawKey of values) {
+        const key = String(rawKey);
+        const lbl = labels && key in labels ? labels[key] : key;
+        this.choices[key] = lbl;
+        if (!this._choiceOrder.includes(key)) {
+          this._choiceOrder.push(key);
+        }
+      }
+    } else if (values && typeof values === 'object') {
+      for (const [k, v] of Object.entries(values)) {
+        const key = String(k);
+        this.choices[key] = v ?? key;
+        if (!this._choiceOrder.includes(key)) {
+          this._choiceOrder.push(key);
+        }
+      }
+    }
   },
 
   getValue(this: any): string[] {
     if (!this.node) return [...this.values];
     const items = Array.from(
-      this.node.querySelectorAll('.item[data-value]'),
+      this.node.querySelectorAll(':scope > .item'),
     ) as HTMLElement[];
     const out = items
-      .map((el) => el.getAttribute('data-value') || '')
+      .map((el) => {
+        const h = el.querySelector('input[type="hidden"]') as HTMLInputElement | null;
+        return (h?.value || el.getAttribute('data-value') || '').trim();
+      })
       .filter(Boolean);
     const pendingInput = this.node.querySelector(
       '.add-item > input[type="text"]',
@@ -223,21 +346,24 @@ export const DynamicList = baseclass.extend({
         : [];
     this.values = arr;
     if (!this.node) return;
-    this.node.querySelectorAll('.item').forEach((el: Element) => el.remove());
-    const addRow = this.node.querySelector('.add-item');
+    this.node.querySelectorAll(':scope > .item').forEach((el: Element) => el.remove());
     for (const val of arr) {
-      const item = E('div', { class: 'item', 'data-value': val }, [
-        E('span', {}, this.choices?.[val] ?? val),
-      ]);
-      if (addRow) {
-        this.node.insertBefore(item, addRow);
-      } else {
-        this.node.appendChild(item);
-      }
+      this.addItem(this.node, val, this.choices?.[val], false);
     }
   },
 
   triggerValidation(this: any): boolean {
+    if (!this.node) return true;
+    const vals = this.getValue();
+    if (typeof this.options?.validate === 'function') {
+      for (const v of vals) {
+        if (this.options.validate(v) !== true) {
+          this.node.classList.add('cbi-input-invalid');
+          return false;
+        }
+      }
+    }
+    this.node.classList.remove('cbi-input-invalid');
     return true;
   },
 });
@@ -273,7 +399,8 @@ const tabSwitch = (tabEl: HTMLElement | string | null): void => {
     li.classList.toggle('cbi-tab-disabled', !active);
   });
 
-  const panes = Array.from(container.children).filter(
+  const tabContainer = container.querySelector(':scope > .cbi-tabcontainer') || container;
+  const panes = Array.from(tabContainer.children).filter(
     (el) => el !== menu && el.hasAttribute('data-tab'),
   ) as HTMLElement[];
   for (const pane of panes) {

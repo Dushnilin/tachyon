@@ -351,6 +351,7 @@ export const AbstractValue = baseclass.extend({
       triggerValidation: () => true,
     };
     this._uiElements.set(section_id, uiEl);
+    dom.bindClassInstance(input, uiEl);
 
     const onChange = (ev: Event) => {
       if (typeof this.onchange === 'function') {
@@ -399,6 +400,7 @@ export const AbstractValue = baseclass.extend({
         id: `cbi-${this.config}-${section_id}-${this.option}`,
         'data-field': fieldId,
         'data-name': this.option,
+        'data-widget': this.__widgetType || 'CBI.AbstractValue',
       },
       [
         this.title
@@ -418,6 +420,7 @@ export const AbstractValue = baseclass.extend({
 });
 
 export const Value = AbstractValue.extend({
+  __widgetType: 'CBI.Value',
   renderWidget(this: any, section_id: string, _option_index: number, cfgvalue: any): HTMLElement {
     const id = `widget.${this.cbid(section_id)}`;
     const hasChoices = Array.isArray(this.keylist) && this.keylist.length > 0;
@@ -452,6 +455,7 @@ export const Value = AbstractValue.extend({
       triggerValidation: validator,
     };
     this._uiElements.set(section_id, uiEl);
+    dom.bindClassInstance(input, uiEl);
 
     const handleChange = (ev: Event) => {
       if (typeof this.onchange === 'function') {
@@ -470,13 +474,16 @@ export const Value = AbstractValue.extend({
           E('option', { value: k }, String(this.vallist[idx] ?? k)),
         ),
       );
-      return E('div', { style: 'display:contents' }, [input, datalist]);
+      const wrap = E('div', { style: 'display:contents' }, [input, datalist]);
+      dom.bindClassInstance(wrap, uiEl);
+      return wrap;
     }
     return input;
   },
 });
 
 export const TextValue = AbstractValue.extend({
+  __widgetType: 'CBI.TextValue',
   renderWidget(this: any, section_id: string, _option_index: number, cfgvalue: any): HTMLElement {
     const id = `widget.${this.cbid(section_id)}`;
     const ta = E('textarea', {
@@ -500,6 +507,7 @@ export const TextValue = AbstractValue.extend({
       triggerValidation: () => true,
     };
     this._uiElements.set(section_id, uiEl);
+    dom.bindClassInstance(ta, uiEl);
 
     const handleChange = (ev: Event) => {
       if (typeof this.onchange === 'function') {
@@ -514,6 +522,7 @@ export const TextValue = AbstractValue.extend({
 });
 
 export const Flag = AbstractValue.extend({
+  __widgetType: 'CBI.Flag',
   __init__(this: any, ...args: any[]) {
     AbstractValue.prototype.__init__.apply(this, args);
     this.enabled = '1';
@@ -564,6 +573,8 @@ export const Flag = AbstractValue.extend({
       triggerValidation: () => true,
     };
     this._uiElements.set(section_id, uiEl);
+    dom.bindClassInstance(wrap, uiEl);
+    dom.bindClassInstance(cb, uiEl);
 
     cb.addEventListener('change', (ev: Event) => {
       if (typeof this.onchange === 'function') {
@@ -576,6 +587,7 @@ export const Flag = AbstractValue.extend({
 });
 
 export const ListValue = AbstractValue.extend({
+  __widgetType: 'CBI.ListValue',
   renderWidget(this: any, section_id: string, _option_index: number, cfgvalue: any): HTMLElement {
     const id = `widget.${this.cbid(section_id)}`;
     const currentVal =
@@ -614,9 +626,23 @@ export const ListValue = AbstractValue.extend({
       setValue: (v: any) => {
         sel.value = v ?? '';
       },
+      clearChoices: () => {
+        while (sel.firstChild) sel.removeChild(sel.firstChild);
+      },
+      addChoices: (newKeys: any, newLabels?: Record<string, any> | null) => {
+        const list = Array.isArray(newKeys)
+          ? newKeys.map((k: any) => [String(k), String(newLabels?.[k] ?? k)])
+          : newKeys && typeof newKeys === 'object'
+            ? Object.entries(newKeys).map(([k, v]) => [String(k), String(v ?? k)])
+            : [];
+        for (const [k, label] of list) {
+          sel.appendChild(E('option', { value: k }, label));
+        }
+      },
       triggerValidation: () => true,
     };
     this._uiElements.set(section_id, uiEl);
+    dom.bindClassInstance(sel, uiEl);
 
     sel.addEventListener('change', (ev: Event) => {
       if (typeof this.onchange === 'function') {
@@ -629,6 +655,7 @@ export const ListValue = AbstractValue.extend({
 });
 
 export const DynamicListOption = AbstractValue.extend({
+  __widgetType: 'CBI.DynamicList',
   cfgvalue(this: any, section_id: string): string[] {
     const raw = this.map.data.get(this.config, section_id, this.option);
     if (raw === null || raw === undefined) {
@@ -661,6 +688,7 @@ export const DynamicListOption = AbstractValue.extend({
 });
 
 export const MultiValue = AbstractValue.extend({
+  __widgetType: 'CBI.MultiValue',
   cfgvalue(this: any, section_id: string): string[] {
     const raw = this.map.data.get(this.config, section_id, this.option);
     if (raw === null || raw === undefined) return toList(this.default);
@@ -720,11 +748,13 @@ export const MultiValue = AbstractValue.extend({
       triggerValidation: () => true,
     };
     this._uiElements.set(section_id, uiEl);
+    dom.bindClassInstance(root, uiEl);
     return root;
   },
 });
 
 export const DummyValue = AbstractValue.extend({
+  __widgetType: 'CBI.DummyValue',
   renderWidget(this: any, section_id: string, _option_index: number, cfgvalue: any): HTMLElement {
     const id = `widget.${this.cbid(section_id)}`;
     const content =
@@ -734,12 +764,14 @@ export const DummyValue = AbstractValue.extend({
           : cfgvalue
         : '';
     const el = E('div', { id, class: 'cbi-value-dummy' }, content);
-    this._uiElements.set(section_id, {
+    const dummyUiEl = {
       node: el,
       getValue: () => cfgvalue,
       setValue: () => {},
       triggerValidation: () => true,
-    });
+    };
+    this._uiElements.set(section_id, dummyUiEl);
+    dom.bindClassInstance(el, dummyUiEl);
     return el;
   },
 
@@ -749,6 +781,7 @@ export const DummyValue = AbstractValue.extend({
 });
 
 export const Button = AbstractValue.extend({
+  __widgetType: 'CBI.Button',
   renderWidget(this: any, section_id: string): HTMLElement {
     const id = `widget.${this.cbid(section_id)}`;
     const styleCls = this.inputstyle ? `cbi-button-${this.inputstyle}` : 'cbi-button-action';
@@ -768,12 +801,14 @@ export const Button = AbstractValue.extend({
       },
       this.inputtitle || this.title || _('Action'),
     );
-    this._uiElements.set(section_id, {
+    const btnUiEl = {
       node: btn,
       getValue: () => null,
       setValue: () => {},
       triggerValidation: () => true,
-    });
+    };
+    this._uiElements.set(section_id, btnUiEl);
+    dom.bindClassInstance(btn, btnUiEl);
     return btn;
   },
 
@@ -934,10 +969,11 @@ export const AbstractSection = baseclass.extend({
         );
         node.appendChild(menu);
 
+        const tabContainer = E('div', { class: 'cbi-tabcontainer' });
         for (let idx = 0; idx < activeTabs.length; idx++) {
           const t = activeTabs[idx];
           const pane = E('div', {
-            class: `cbi-tabcontainer${idx === 0 ? '' : ' cbi-tab-disabled'}`,
+            class: idx === 0 ? '' : 'cbi-tab-disabled',
             'data-tab': t.name,
             'data-tab-title': t.title,
             'data-tab-active': idx === 0 ? 'true' : 'false',
@@ -956,8 +992,9 @@ export const AbstractSection = baseclass.extend({
             const optNode = await Promise.resolve(opt.render(optIdx, section_id, false));
             if (optNode) pane.appendChild(optNode);
           }
-          node.appendChild(pane);
+          tabContainer.appendChild(pane);
         }
+        node.appendChild(tabContainer);
 
         ui.tabs.initTabGroup(node);
         return node;

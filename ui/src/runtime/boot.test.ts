@@ -21,8 +21,28 @@ describe('tachyon view boot', () => {
             JSON.stringify({
               ok: true,
               sections: {
-                settings: { '.type': 'settings', '.name': 'settings', '.index': 0, lang: 'ru' },
-                Main: { '.type': 'section', '.name': 'Main', '.index': 1, label: 'Main', connection_type: 'proxy' },
+                settings: {
+                  '.type': 'settings',
+                  '.name': 'settings',
+                  '.index': 0,
+                  lang: 'ru',
+                  dns_type: 'doh',
+                  dns_server: ['cloudflare-dns.com/dns-query'],
+                  bootstrap_dns_server: ['1.1.1.1'],
+                  stream_port: '8090',
+                  stream_enabled: '0',
+                },
+                telegram: { '.type': 'telegram', '.name': 'telegram', '.index': 1 },
+                guest_mode: { '.type': 'guest_mode', '.name': 'guest_mode', '.index': 2 },
+                src_1: {
+                  '.type': 'outbound_source',
+                  '.name': 'src_1',
+                  '.index': 3,
+                  source_type: 'proxy_links',
+                  url: '',
+                  proxy_links: [],
+                },
+                Main: { '.type': 'section', '.name': 'Main', '.index': 4, label: 'Main', connection_type: 'proxy' },
               },
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -87,6 +107,28 @@ describe('tachyon view boot', () => {
       '#cbi-tachyon-settings .cbi-value-description a[href]',
     );
     expect(yacdLink).not.toBeNull();
+
+    // Regression check: tabbed sections use exact .cbi-tabcontainer > [data-tab] > .cbi-value DOM hierarchy
+    const dnsValue = el.querySelector(
+      '#cbi-tachyon-settings .cbi-tabcontainer > [data-tab="dns"] > .cbi-value',
+    );
+    expect(dnsValue).not.toBeNull();
+
+    // Regression check: DynamicList items include hidden input so dns_speed_test renders ping buttons
+    const dnsList = el.querySelector(
+      '#cbi-tachyon-settings .cbi-tabcontainer > [data-tab="dns"] .cbi-dynlist.tachyon-dns-speed-list',
+    );
+    expect(dnsList).not.toBeNull();
+    const dnsHidden = dnsList?.querySelector('.item input[type="hidden"]');
+    expect(dnsHidden).not.toBeNull();
+    const dnsSpeedBtn = dnsList?.querySelector('.item .tachyon-dns-speed-value');
+    expect(dnsSpeedBtn).not.toBeNull();
+
+    // Regression check: fresh boot produces 0 phantom unsaved changes
+    const { collectUnsavedUciChanges } = await import(
+      '../v2/tachyon/configHistoryModal'
+    );
+    expect(collectUnsavedUciChanges()).toEqual([]);
 
     vi.unstubAllGlobals();
   }, 20000);

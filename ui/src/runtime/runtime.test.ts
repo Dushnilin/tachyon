@@ -220,10 +220,59 @@ describe('runtime: fs, rpc, network & ui.DynamicList', () => {
     const devs = await network.getDevices();
     expect(devs.map((d) => d.getName())).toContain('br-lan');
 
-    const dl = new ui.DynamicList(['example.com']);
+    const dl = new ui.DynamicList(['example.com'], { 'example.com': 'Example' });
     const dlNode = dl.render();
     document.body.appendChild(dlNode);
     expect(dl.getValue()).toEqual(['example.com']);
+    expect(dlNode.querySelector('.item input[type="hidden"]')).not.toBeNull();
+    expect(dom.findClassInstance(dlNode)).toBe(dl);
+
+    // clearChoices + addChoices + addItem with DOM Node + dispatchCbiDynlistChange
+    dl.clearChoices();
+    dl.addChoices(['a.test', 'b.test'], { 'a.test': 'Alpha', 'b.test': 'Beta' });
+    expect(dl.choices['a.test']).toBe('Alpha');
+    const customLabel = E('span', { class: 'fkp-dynlist-label' }, 'Custom Node');
+    dl.addItem(dlNode, 'b.test', customLabel, false);
+    expect(dl.getValue()).toEqual(['example.com', 'b.test']);
+    expect(dlNode.querySelector('.fkp-dynlist-label')?.textContent).toBe('Custom Node');
+
+    // Clicking a nested button (e.g. DNS speed ping pill) must NOT remove the item
+    const firstItem = dlNode.querySelector('.item') as HTMLElement;
+    const pingBtn = E('button', { type: 'button', class: 'tachyon-dns-speed-value' }, '12.3 ms');
+    firstItem.appendChild(pingBtn);
+    pingBtn.click();
+    expect(dl.getValue()).toEqual(['example.com', 'b.test']);
+
+    // Clicking the item itself removes it and emits cbi-dynlist-change
+    const onChange = vi.fn();
+    dlNode.addEventListener('cbi-dynlist-change', onChange);
+    firstItem.click();
+    expect(dl.getValue()).toEqual(['b.test']);
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    // uci.changes() returns exact LuCI tuple format and ignores no-op unset on empty values
+    uci.unload();
+    uci.state.values.tachyon = {
+      src_1: {
+        '.type': 'outbound_source',
+        '.name': 'src_1',
+        '.index': 0,
+        '.anonymous': false,
+        source_type: 'proxy_links',
+        url: '',
+        proxy_links: [],
+      },
+    };
+    uci.unset('tachyon', 'src_1', 'url');
+    uci.unset('tachyon', 'src_1', 'proxy_links');
+    expect(uci.changes('tachyon')).toEqual({});
+    uci.set('tachyon', 'src_1', 'source_type', 'subscription');
+    expect(uci.changes('tachyon').tachyon).toEqual([
+      ['set', 'src_1', 'source_type', 'subscription'],
+    ]);
+    uci.set('tachyon', 'src_1', 'source_type', 'proxy_links');
+    expect(uci.changes('tachyon')).toEqual({});
+
     vi.unstubAllGlobals();
   });
 });
