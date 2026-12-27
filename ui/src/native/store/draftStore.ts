@@ -194,7 +194,13 @@ export function initBaseline(storeSnapshot: StoreSnapshot | null | undefined): v
 
 export function setField(scope: DraftScope, key: string, value: unknown): void {
   if (!key) return;
-  if (isRedactedSentinel(value)) {
+  const baseVal = baseline[scope][key];
+  const keepsRedactedSecret =
+    isRedactedSentinel(baseVal) &&
+    (isSensitiveFieldName(key) || SECRET_SETTINGS_SET.has(key)) &&
+    typeof value === 'string' &&
+    value.trim() === '';
+  if (isRedactedSentinel(value) || keepsRedactedSecret) {
     if (Object.prototype.hasOwnProperty.call(overrides[scope], key)) {
       delete overrides[scope][key];
       emit();
@@ -202,7 +208,6 @@ export function setField(scope: DraftScope, key: string, value: unknown): void {
     return;
   }
 
-  const baseVal = baseline[scope][key];
   if (valuesEqual(value, baseVal)) {
     if (Object.prototype.hasOwnProperty.call(overrides[scope], key)) {
       delete overrides[scope][key];

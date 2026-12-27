@@ -1,11 +1,12 @@
 import { tr } from '../../../i18n';
 import {
-  asText,
   isTruthy,
-  tunnelSectionSelectOptions,
   validateRange,
   type SettingsFieldSpec,
 } from './types';
+/* @tachyon-full-only:start */
+import { asText, tunnelSectionSelectOptions } from './types';
+/* @tachyon-full-only:end */
 
 function escapeHtmlAttr(url: string): string {
   return url.replace(/[&"<>']/g, (ch) => {
@@ -284,6 +285,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
       'Optional JSON object merged into desync outbounds (e.g. {"repeats": 2}).',
     placeholder: '{"repeats": 2}',
   },
+  /* @tachyon-full-only:start */
   {
     uciKey: '_tachyon_stream_panel',
     type: 'custom',
@@ -303,6 +305,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'smart_detect',
     type: 'switch',
+    fullOnly: true,
     labelRu: 'Включить Smart Detect',
     labelEn: 'Enable Smart Detect',
     descRu:
@@ -314,6 +317,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'smart_detect_mode',
     type: 'select',
+    fullOnly: true,
     labelRu: 'Режим Smart Detect',
     labelEn: 'Smart Detect mode',
     descRu: 'Выберите профиль проверки доступности доменов.',
@@ -328,6 +332,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'smart_detect_section',
     type: 'select',
+    fullOnly: true,
     labelRu: 'Целевая секция для обнаруженных доменов',
     labelEn: 'Target section for detected domains',
     descRu:
@@ -359,6 +364,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'smart_detect_expand_to_root',
     type: 'switch',
+    fullOnly: true,
     labelRu: 'Расширять поддомены до корневого домена',
     labelEn: 'Expand detected subdomains to root domain',
     descRu:
@@ -371,6 +377,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'smart_detect_exclude',
     type: 'dynlist',
+    fullOnly: true,
     labelRu: 'Исключённые домены Smart Detect',
     labelEn: 'Excluded domains from Smart Detect',
     descRu:
@@ -383,6 +390,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'smart_detect_exclude_lists',
     type: 'dynlist',
+    fullOnly: true,
     labelRu: 'Пресеты исключений Smart Detect',
     labelEn: 'Preset exclusions for Smart Detect',
     descRu:
@@ -405,4 +413,5 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
       'List of automatically detected domains and the section they were assigned to.',
     depends: (values) => isTruthy(values.smart_detect),
   },
+  /* @tachyon-full-only:end */
 ];

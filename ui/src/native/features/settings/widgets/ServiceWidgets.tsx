@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import { tr } from '../../../i18n';
 import { appStore } from '../../../store/appStore';
-import { draftStore } from '../../../store/draftStore';
+import { draftStore, useDraft } from '../../../store/draftStore';
 import { showToast } from '../../../store/toastStore';
 
 export function StreamPanelWidget() {
@@ -145,7 +145,7 @@ export function TvSkipPanelWidget() {
     if (!pairCode.trim()) return;
     setBusy(true);
     try {
-      await endpoints.tvSkip.pair({ code: pairCode.trim() });
+      await endpoints.tvSkip.pair({ tv_code: pairCode.trim() });
       setPairCode('');
       await load();
       showToast(tr('Устройство привязано', 'Device paired'), 'success');
@@ -217,18 +217,16 @@ export function TvSkipPanelWidget() {
 }
 
 export function SmartDetectSectionsWidget() {
+  useDraft();
   const sections = ((appStore.getState().store?.sections ?? []) as Array<{
     id: string;
     label?: string;
     action?: string;
   }>).filter((s) => !['block', 'bypass', 'direct', 'dns', 'desync'].includes(String(s.action ?? '').toLowerCase()));
   const raw = draftStore.getField('settings', 'smart_detect_sections');
-  const [selected, setSelected] = useState<string[]>(
-    Array.isArray(raw) ? (raw as string[]) : [],
-  );
+  const selected = Array.isArray(raw) ? (raw as string[]) : [];
 
   const update = (next: string[]) => {
-    setSelected(next);
     draftStore.setField('settings', 'smart_detect_sections', next);
   };
 
@@ -272,7 +270,9 @@ export function SmartDetectDomainsWidget() {
   const load = useCallback(async () => {
     try {
       const resp = await endpoints.smartDetect.status();
-      const list = Array.isArray(resp.domains) ? (resp.domains as DetectedDomain[]) : [];
+      const list = Array.isArray(resp.detected_domains)
+        ? (resp.detected_domains as DetectedDomain[])
+        : [];
       setDomains(list);
     } catch {
       setDomains([]);

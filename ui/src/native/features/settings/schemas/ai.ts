@@ -29,10 +29,12 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     ],
     depends: (values) => isTruthy(values.enable_watchdog),
   },
+  /* @tachyon-full-only:start */
   {
     uciKey: 'agent_api_token',
     type: 'password',
     secret: true,
+    fullOnly: true,
     labelRu: 'Bearer-токен REST API для ИИ-агента',
     labelEn: 'AI Agent REST API Bearer Token',
     descRu:
@@ -43,6 +45,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'enable_ai_doctor',
     type: 'switch',
+    fullOnly: true,
     labelRu: 'Включить ИИ-диагностику (LLM)',
     labelEn: 'Enable AI Doctor (LLM Analysis)',
     descRu:
@@ -54,6 +57,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_doctor_provider',
     type: 'select',
+    fullOnly: true,
     labelRu: 'Провайдер ИИ',
     labelEn: 'AI Provider',
     descRu: 'Выберите LLM-провайдера для диагностики.',
@@ -74,6 +78,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_doctor_model',
     type: 'text',
+    fullOnly: true,
     labelRu: 'Модель ИИ',
     labelEn: 'AI Model',
     descRu:
@@ -86,6 +91,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_doctor_lang',
     type: 'select',
+    fullOnly: true,
     labelRu: 'Язык ответов ИИ-диагностики',
     labelEn: 'AI Doctor Language',
     descRu: 'Язык заключений ИИ-диагностики.',
@@ -100,6 +106,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_doctor_timeout',
     type: 'number',
+    fullOnly: true,
     labelRu: 'Таймаут запроса AI Doctor (сек)',
     labelEn: 'AI Doctor Request Timeout (s)',
     descRu:
@@ -115,6 +122,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'ai_doctor_api_key',
     type: 'password',
     secret: true,
+    fullOnly: true,
     labelRu: 'API-ключ ИИ',
     labelEn: 'AI API Key',
     descRu:
@@ -126,6 +134,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_doctor_custom_url',
     type: 'text',
+    fullOnly: true,
     labelRu: 'Пользовательский URL API',
     labelEn: 'Custom API Endpoint URL',
     descRu:
@@ -138,6 +147,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'enable_rag',
     type: 'switch',
+    fullOnly: true,
     labelRu: 'Включить RAG (поиск по базе знаний)',
     labelEn: 'Enable RAG (Knowledge Base Retrieval)',
     descRu:
@@ -146,6 +156,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
       'Pre-built documentation index queried by AI Doctor before generating a diagnosis.',
     defaultValue: true,
   },
+  /* @tachyon-full-only:end */
   {
     uciKey: '_watchdog_status',
     type: 'custom',
@@ -299,9 +310,11 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: true,
     depends: (values) => isTruthy(values.enable_watchdog),
   },
+  /* @tachyon-full-only:start */
   {
     uciKey: 'ai_persistent_smart_detect',
     type: 'switch',
+    fullOnly: true,
     labelRu: 'Постоянное хранение Smart Detect',
     labelEn: 'Persistent Smart Detect',
     descRu:
@@ -310,6 +323,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: true,
     depends: (values) => isTruthy(values.enable_watchdog),
   },
+  /* @tachyon-full-only:end */
   {
     uciKey: 'ai_adaptive_intervals_enabled',
     type: 'switch',
@@ -321,9 +335,11 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: false,
     depends: (values) => isTruthy(values.enable_watchdog),
   },
+  /* @tachyon-full-only:start */
   {
     uciKey: 'service_health_mode',
     type: 'select',
+    fullOnly: true,
     labelRu: 'Режим телеметрии сервисов',
     labelEn: 'Service Health Mode',
     descRu:
@@ -341,6 +357,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'adaptive_probes_enabled',
     type: 'switch',
+    fullOnly: true,
     labelRu: 'Адаптивное планирование проб',
     labelEn: 'Adaptive Probe Scheduling',
     descRu:
@@ -349,6 +366,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: false,
     depends: (values) => isTruthy(values.enable_watchdog),
   },
+  /* @tachyon-full-only:end */
   {
     uciKey: 'ai_anomaly_detection_enabled',
     type: 'switch',

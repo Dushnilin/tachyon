@@ -27,7 +27,30 @@ interface RoutingProfile {
   id: string;
   name?: string;
   label?: string;
+  enabled?: boolean;
   active?: boolean;
+  trigger_mode?: string;
+  trigger_ifaces?: string[];
+  routing_strategy_override?: string;
+  default_tunnel_section?: string;
+  kick_connections?: string;
+  priority?: number;
+  probe_baseline_targets?: string[];
+  probe_restricted_targets?: string[];
+  probe_interval_secs?: number;
+  probe_timeout_ms?: number;
+  probe_activate_count?: number;
+  probe_recover_count?: number;
+  probe_check_tunnel?: boolean;
+}
+
+function makeProfileSlug(raw: string): string {
+  const base = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return base || `profile_${Date.now()}`;
 }
 
 export function RoutingProfilesWidget() {
@@ -56,8 +79,11 @@ export function RoutingProfilesWidget() {
   const activate = async (id: string) => {
     setBusy(true);
     try {
-      await endpoints.routingProfiles.activate({ id });
-      setActiveId(id);
+      const resp = await endpoints.routingProfiles.activate({ profile: id });
+      if (Array.isArray(resp.profiles)) {
+        setProfiles(resp.profiles as RoutingProfile[]);
+      }
+      setActiveId(String(resp.active_profile ?? id));
       showToast(tr('Сценарий активирован', 'Routing profile activated'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка активации', 'Activation failed'), 'error');
@@ -71,9 +97,21 @@ export function RoutingProfilesWidget() {
     if (!label) return;
     setBusy(true);
     try {
-      await endpoints.routingProfiles.save({ name: label, label });
+      const slug = makeProfileSlug(label);
+      const nextProfiles: RoutingProfile[] = [
+        ...profiles.map(({ active: _a, label: _l, ...rest }) => ({
+          ...rest,
+          name: rest.name || _l || rest.id,
+        })),
+        { id: slug, name: label, enabled: true },
+      ];
+      const resp = await endpoints.routingProfiles.save({ profiles: nextProfiles });
       setNewName('');
-      await load();
+      if (Array.isArray(resp.profiles)) {
+        setProfiles(resp.profiles as RoutingProfile[]);
+      } else {
+        await load();
+      }
       showToast(tr('Сценарий сохранён', 'Routing profile saved'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка сохранения', 'Save failed'), 'error');

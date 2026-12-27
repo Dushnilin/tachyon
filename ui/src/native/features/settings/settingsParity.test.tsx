@@ -15,6 +15,11 @@ import { ALL_SETTINGS_SCHEMAS, type SettingsSubTab } from './schemas';
 import SettingsTabView from './SettingsTabView';
 import UpdatesView from './UpdatesView';
 import TelegramView from './TelegramView';
+import { PanelAuthWidget, DashboardLayoutWidget, TabsOrderWidget, ComponentsVisibilityWidget } from './widgets/InterfaceWidgets';
+import { RoutingProfilesWidget } from './widgets/NetworkWidgets';
+import { SnapshotsWidget, WebRtcStunWidget } from './widgets/SystemWidgets';
+import { TvSkipPanelWidget, SmartDetectDomainsWidget, SmartDetectSectionsWidget } from './widgets/ServiceWidgets';
+import { openUpdateProgressModal } from './UpdateProgressModal';
 
 const mountedRoots: HTMLElement[] = [];
 
@@ -388,10 +393,17 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
 
     expect(startSpy).toHaveBeenCalledTimes(1);
     const payload = startSpy.mock.calls[0][0] as {
+      protocol?: string;
       servers?: string[];
+      udp_servers?: string[];
       domains?: string[];
     };
-    expect(payload.servers).toContain('https://cloudflare-dns.com/dns-query');
+    expect(payload.protocol).toBe('doh');
+    expect(payload.servers).toEqual([
+      'https://dns.google/dns-query',
+      'https://cloudflare-dns.com/dns-query',
+    ]);
+    expect(payload.udp_servers).toEqual(['77.88.8.8', '1.1.1.1']);
     expect(payload.domains?.length).toBe(12);
 
     // Check rendered ping pill value `1.94 мс`
@@ -444,7 +456,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     });
     vi.spyOn(endpoints.smartDetect, 'status').mockResolvedValue({
       ok: true,
-      domains: [],
+      detected_domains: [],
     });
     vi.spyOn(endpoints.diagnostics, 'selfHealStatus').mockResolvedValue({
       ok: true,
@@ -531,19 +543,31 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     });
   });
 
-  it('renders UpdatesView with channel selector, check updates, safe update banner, and component actions', async () => {
+  it('renders UpdatesView with real Rust components[] schema and UpdateProgressModal via /api/jobs', async () => {
     vi.spyOn(endpoints.updates, 'check').mockResolvedValue({
       ok: true,
-      tachyon: {
-        current_version: '2.0.0-beta.1',
-        latest_version: '2.0.0-beta.2',
-        status: 'outdated',
-      },
-      'tachyon-core': {
-        current_version: '1.9.0',
-        latest_version: '1.9.0',
-        status: 'latest',
-      },
+      orchestrator_version: '2.0.0-beta.1',
+      orchestrator_latest: '2.0.0-beta.2',
+      core_installed: '1.9.0',
+      core_latest: '1.9.0',
+      components: [
+        {
+          id: 'tachyon',
+          name: 'Tachyon',
+          version: '2.0.0-beta.1',
+          latest: '2.0.0-beta.2',
+          installed: true,
+          can_rollback: true,
+        },
+        {
+          id: 'tachyon-core',
+          name: 'Tachyon Core',
+          version: '1.9.0',
+          latest: '1.9.0',
+          installed: true,
+          can_rollback: false,
+        },
+      ],
     });
     vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({
       ok: true,
@@ -562,7 +586,24 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       .mockResolvedValue({ ok: true });
     const compActionSpy = vi
       .spyOn(endpoints.components, 'action')
-      .mockResolvedValue({ ok: true, message: 'done' });
+      .mockResolvedValue({
+        ok: true,
+        job_id: 'job-upd-1',
+        result: { ok: true, message: 'Обновлено до 2.0.0-beta.2', logs: ['ok line'] },
+      });
+    const jobsSpy = vi.spyOn(endpoints.monitoring, 'jobs').mockResolvedValue({
+      ok: true,
+      jobs: [
+        {
+          id: 'job-async-2',
+          kind: 'tachyon-core',
+          status: 'done',
+          progress_pct: 100,
+          logs: ['step 1', 'done'],
+          result: { ok: true, message: 'Ядро обновлено' },
+        },
+      ],
+    });
 
     const root = mount(
       <>
@@ -602,7 +643,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       'beta',
     );
 
-    // Click Update button on Tachyon card
+    // Click Update button on Tachyon card (sync result modal)
     const updateBtn = Array.from(root.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Обновить',
     ) as HTMLButtonElement;
@@ -612,6 +653,262 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     });
     await flushPromises(10);
     expect(compActionSpy).toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Обновлено до 2.0.0-beta.2');
+
+    // Async job modal polls /api/jobs instead of /api/updates/status
+    closeAllModals();
+    act(() => {
+      openUpdateProgressModal({
+        component: 'tachyon-core',
+        action: 'update',
+        jobId: 'job-async-2',
+      });
+    });
+    await flushPromises(10);
+    expect(jobsSpy).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain('Ядро обновлено');
+  });
+
+  it('matches real Rust payloads for PanelAuth, Snapshots, RoutingProfiles, WebRtcStun, TvSkip, SmartDetect', async () => {
+    const authSpy = vi
+      .spyOn(endpoints.auth, 'updateCredentials')
+      .mockResolvedValue({ ok: true });
+    const authRoot = mount(<PanelAuthWidget />);
+    await flushPromises();
+    const customModeBtn = Array.from(authRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Отдельный логин и пароль'),
+    ) as HTMLButtonElement;
+    act(() => customModeBtn.click());
+    await flushPromises();
+    const curPw = authRoot.querySelector('input[aria-label="Текущий пароль"]') as HTMLInputElement;
+    const newPw = authRoot.querySelector('input[aria-label="Новый пароль"]') as HTMLInputElement;
+    const confPw = authRoot.querySelector('input[aria-label="Подтверждение пароля"]') as HTMLInputElement;
+    act(() => {
+      curPw.value = 'oldpass';
+      curPw.dispatchEvent(new Event('input', { bubbles: true }));
+      newPw.value = 'newpass1';
+      newPw.dispatchEvent(new Event('input', { bubbles: true }));
+      confPw.value = 'newpass1';
+      confPw.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const applyAuthBtn = Array.from(authRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Применить авторизацию'),
+    ) as HTMLButtonElement;
+    act(() => applyAuthBtn.click());
+    await flushPromises();
+    expect(authSpy).toHaveBeenCalledWith({
+      auth_enabled: true,
+      auth_mode: 'custom',
+      username: 'admin',
+      new_password: 'newpass1',
+      current_password: 'oldpass',
+    });
+
+    // SnapshotsWidget: { name } on save, { file } on delete/restore, unix timestamp formatting
+    vi.spyOn(endpoints.snapshots, 'list').mockResolvedValue({
+      success: true,
+      snapshots: [{ file: 'snap_1.json', id: 'snap_1.json', name: 'base', created_at: 1700000000 }],
+    });
+    const snapSaveSpy = vi.spyOn(endpoints.snapshots, 'save').mockResolvedValue({ ok: true });
+    const snapDelSpy = vi.spyOn(endpoints.snapshots, 'delete').mockResolvedValue({ ok: true });
+    const snapRoot = mount(<SnapshotsWidget />);
+    await flushPromises();
+    expect(snapRoot.textContent).not.toContain('1700000000');
+    const snapInput = snapRoot.querySelector('input') as HTMLInputElement;
+    act(() => {
+      snapInput.value = 'before-upgrade';
+      snapInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      (Array.from(snapRoot.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Создать снимок'),
+      ) as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(snapSaveSpy).toHaveBeenCalledWith({ name: 'before-upgrade' });
+    act(() => {
+      (Array.from(snapRoot.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Удалить'),
+      ) as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(snapDelSpy).toHaveBeenCalledWith({ file: 'snap_1.json' });
+
+    // RoutingProfilesWidget: { profile } on activate, full { profiles: [...] } on save
+    vi.spyOn(endpoints.routingProfiles, 'list').mockResolvedValue({
+      ok: true,
+      active_profile: 'p1',
+      profiles: [{ id: 'p1', name: 'Default', enabled: true }],
+    });
+    const rpActSpy = vi
+      .spyOn(endpoints.routingProfiles, 'activate')
+      .mockResolvedValue({ ok: true, active_profile: 'p1' });
+    const rpSaveSpy = vi
+      .spyOn(endpoints.routingProfiles, 'save')
+      .mockResolvedValue({ ok: true });
+    const rpRoot = mount(<RoutingProfilesWidget />);
+    await flushPromises();
+    act(() => {
+      (Array.from(rpRoot.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Активен'),
+      ) as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(rpActSpy).toHaveBeenCalledWith({ profile: 'p1' });
+    const rpInput = rpRoot.querySelector('input') as HTMLInputElement;
+    act(() => {
+      rpInput.value = 'Backup';
+      rpInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      (Array.from(rpRoot.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Сохранить текущий'),
+      ) as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    const rpArg = rpSaveSpy.mock.calls[0][0] as { profiles: Array<{ id: string; name: string }> };
+    expect(rpArg.profiles).toHaveLength(2);
+    expect(rpArg.profiles[0]).toMatchObject({ id: 'p1', name: 'Default' });
+    expect(rpArg.profiles[1]).toMatchObject({ id: 'backup', name: 'Backup', enabled: true });
+
+    // WebRtcStunWidget: full WebrtcStunException shape
+    vi.spyOn(endpoints.webrtc, 'list').mockResolvedValue({ ok: true, exceptions: [] });
+    const stunSpy = vi.spyOn(endpoints.webrtc, 'save').mockResolvedValue({ ok: true });
+    const stunRoot = mount(<WebRtcStunWidget />);
+    await flushPromises();
+    const srcInput = stunRoot.querySelector('input[aria-label="Источник (IP / CIDR / MAC)"]') as HTMLInputElement;
+    const portsInput = stunRoot.querySelector('input[aria-label="UDP-порты"]') as HTMLInputElement;
+    act(() => {
+      srcInput.value = '192.168.1.50';
+      srcInput.dispatchEvent(new Event('input', { bubbles: true }));
+      portsInput.value = '3478, 41641';
+      portsInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      (Array.from(stunRoot.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Добавить'),
+      ) as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    const stunArg = stunSpy.mock.calls[0][0] as { exceptions: Array<Record<string, unknown>> };
+    expect(stunArg.exceptions[0]).toMatchObject({
+      enabled: true,
+      source: '192.168.1.50',
+      target_mode: 'tailscale_derp',
+      target_cidrs: [],
+      udp_ports: [3478, 41641],
+    });
+    expect(typeof stunArg.exceptions[0].id).toBe('string');
+
+    // TvSkipPanelWidget: { tv_code } on pair
+    vi.spyOn(endpoints.tvSkip, 'status').mockResolvedValue({ ok: true, running: true, devices: [] });
+    const pairSpy = vi.spyOn(endpoints.tvSkip, 'pair').mockResolvedValue({ ok: true });
+    const tvRoot = mount(<TvSkipPanelWidget />);
+    await flushPromises();
+    const tvInput = tvRoot.querySelector('input') as HTMLInputElement;
+    act(() => {
+      tvInput.value = '123-456-789';
+      tvInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      (Array.from(tvRoot.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Привязать ТВ'),
+      ) as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(pairSpy).toHaveBeenCalledWith({ tv_code: '123-456-789' });
+
+    // SmartDetectDomainsWidget: reads detected_domains
+    vi.spyOn(endpoints.smartDetect, 'status').mockResolvedValue({
+      ok: true,
+      detected_domains: [{ domain: 'auto.example', section_id: 'sec_video', section: 'Видео' }],
+    });
+    const sdRoot = mount(<SmartDetectDomainsWidget />);
+    await flushPromises();
+    expect(sdRoot.textContent).toContain('auto.example');
+  });
+
+  it('hides full-only options in light edition, keeps [REDACTED] intact on clear, reverts disable_quic cleanly, syncs widgets on resetDraft, and blocks empty numeric writes', async () => {
+    // 1. Edition light hides ai_doctor*, agent_api_token, smart_detect*
+    appStore.setState({ edition: 'light', capabilities: { edition: 'light' } });
+    const aiLight = mount(<SettingsTabView navKey="settings:ai" />);
+    const svcLight = mount(<SettingsTabView navKey="settings:services" />);
+    await flushPromises();
+    expect(aiLight.querySelector('[data-field-key="agent_api_token"]')).toBeNull();
+    expect(aiLight.querySelector('[data-field-key="enable_ai_doctor"]')).toBeNull();
+    expect(aiLight.querySelector('[data-field-key="ai_persistent_smart_detect"]')).toBeNull();
+    expect(aiLight.querySelector('[data-field-key="service_health_mode"]')).toBeNull();
+    expect(aiLight.querySelector('[data-field-key="adaptive_probes_enabled"]')).toBeNull();
+    expect(svcLight.querySelector('[data-field-key="smart_detect"]')).toBeNull();
+
+    // Restore full edition for remaining assertions
+    seedBaseStore({
+      disable_quic: false,
+      disable_quic_mode: 'off',
+      dns_failure_threshold: 3,
+      dashboard_preset: 'standard',
+      tab_order: ['dashboard', 'section'],
+      hidden_tabs: [],
+      smart_detect_sections: ['sec_video'],
+    });
+
+    // 2. Typing into [REDACTED] secret and clearing back to '' keeps dirtyCount 0
+    draftStore.setField('settings', 'agent_api_token', 'temp-val');
+    expect(draftStore.dirtyCount).toBe(1);
+    draftStore.setField('settings', 'agent_api_token', '');
+    expect(draftStore.dirtyCount).toBe(0);
+
+    // 3. disable_quic 'off' -> 'tunneled' -> 'off' returns dirtyCount to 0
+    const svcFull = mount(<SettingsTabView navKey="settings:services" />);
+    await flushPromises();
+    const quicSel = svcFull.querySelector('#ty-field-disable_quic') as HTMLSelectElement;
+    act(() => {
+      quicSel.value = 'tunneled';
+      quicSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(draftStore.dirtyCount).toBe(1);
+    act(() => {
+      quicSel.value = 'off';
+      quicSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(draftStore.dirtyCount).toBe(0);
+
+    // 4. Widgets reflect draftStore.resetDraft() immediately (no stale useState)
+    const dashW = mount(<DashboardLayoutWidget />);
+    const tabsW = mount(<TabsOrderWidget />);
+    const compW = mount(<ComponentsVisibilityWidget />);
+    const sdSecW = mount(<SmartDetectSectionsWidget />);
+    act(() => {
+      draftStore.setField('settings', 'dashboard_preset', 'wide');
+      draftStore.setField('settings', 'tab_order', ['section', 'dashboard']);
+      draftStore.setField('settings', 'hidden_tabs', ['comp:tachyon']);
+      draftStore.setField('settings', 'smart_detect_sections', []);
+    });
+    await flushPromises();
+    expect(Array.from(dashW.querySelectorAll('button')).find((b) => b.textContent?.includes('Широкий'))?.className).toContain('btn-primary');
+    expect((sdSecW.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(false);
+    act(() => {
+      draftStore.resetDraft();
+    });
+    await flushPromises();
+    expect(Array.from(dashW.querySelectorAll('button')).find((b) => b.textContent?.includes('Стандартный'))?.className).toContain('btn-primary');
+    expect((sdSecW.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
+    expect(tabsW.textContent).toContain('Дашборд');
+    expect(compW.textContent).toContain('Tachyon');
+
+    // 5. Clearing number input shows error and never writes '' to draftStore
+    const dnsRoot = mount(<SettingsTabView navKey="settings:dns" />);
+    await flushPromises();
+    const numInput = dnsRoot.querySelector('#ty-field-dns_failure_threshold') as HTMLInputElement;
+    act(() => {
+      numInput.value = '';
+      numInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(draftStore.getField('settings', 'dns_failure_threshold')).toBe(3);
+    expect(dnsRoot.querySelector('[data-field-key="dns_failure_threshold"]')?.textContent).toContain('Введите число');
   });
 
   it('renders TelegramView with status, actions, test, 8-check diagnose, and telegram draft editing', async () => {

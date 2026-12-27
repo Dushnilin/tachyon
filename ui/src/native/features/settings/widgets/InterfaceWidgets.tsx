@@ -6,7 +6,7 @@ import { Switch } from '../../../components/Switch';
 import { openThemeModal } from '../../../components/ThemeModal';
 import { tr } from '../../../i18n';
 import { appStore, useAppSelector } from '../../../store/appStore';
-import { draftStore } from '../../../store/draftStore';
+import { draftStore, useDraft } from '../../../store/draftStore';
 import { showToast } from '../../../store/toastStore';
 
 export function UiQuickControlsWidget() {
@@ -103,28 +103,37 @@ export function UiThemeWidget() {
 }
 
 export function PanelAuthWidget() {
-  const [authMode, setAuthMode] = useState<'luci' | 'custom'>('luci');
+  const metaAuthEnabled = useAppSelector((s) => s.meta?.auth_enabled);
+  const metaAuthMode = useAppSelector((s) => s.meta?.auth_mode);
+  const [authEnabled, setAuthEnabled] = useState<boolean>(metaAuthEnabled ?? true);
+  const [authMode, setAuthMode] = useState<'luci' | 'custom'>(
+    metaAuthMode === 'custom' ? 'custom' : 'luci',
+  );
   const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
 
   const handleSave = async () => {
-    if (authMode === 'custom' && password && password !== confirm) {
+    if (authMode === 'custom' && newPassword && newPassword !== confirm) {
       showToast(tr('Пароли не совпадают', 'Passwords do not match'), 'error');
       return;
     }
     setBusy(true);
     try {
       const resp = await endpoints.auth.updateCredentials({
+        auth_enabled: authEnabled,
         auth_mode: authMode,
         username: username.trim() || 'admin',
-        ...(password ? { password } : {}),
+        ...(newPassword ? { new_password: newPassword } : {}),
+        ...(currentPassword ? { current_password: currentPassword } : {}),
       });
       if (resp.ok === false) {
         throw new Error(resp.error || 'Failed to update credentials');
       }
-      setPassword('');
+      setCurrentPassword('');
+      setNewPassword('');
       setConfirm('');
       showToast(tr('Параметры входа обновлены', 'Login credentials updated'), 'success');
     } catch (err) {
@@ -138,6 +147,13 @@ export function PanelAuthWidget() {
 
   return (
     <div class="tachyon-settings-list-card">
+      <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+        <Switch
+          checked={authEnabled}
+          onChange={(next) => setAuthEnabled(next)}
+        />
+        {tr('Требовать вход в панель', 'Require panel authentication')}
+      </label>
       <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
         <button
           type="button"
@@ -154,31 +170,44 @@ export function PanelAuthWidget() {
           {tr('Отдельный логин и пароль', 'Separate login & password')}
         </button>
       </div>
-      {authMode === 'custom' && (
-        <div class="tachyon-stream-settings-grid">
-          <input
-            type="text"
-            class="ty-input"
-            value={username}
-            placeholder={tr('Логин', 'Username')}
-            onInput={(e) => setUsername((e.currentTarget as HTMLInputElement).value)}
-          />
-          <input
-            type="password"
-            class="ty-input"
-            value={password}
-            placeholder={tr('Новый пароль', 'New password')}
-            onInput={(e) => setPassword((e.currentTarget as HTMLInputElement).value)}
-          />
-          <input
-            type="password"
-            class="ty-input"
-            value={confirm}
-            placeholder={tr('Подтверждение пароля', 'Confirm password')}
-            onInput={(e) => setConfirm((e.currentTarget as HTMLInputElement).value)}
-          />
-        </div>
-      )}
+      <div class="tachyon-stream-settings-grid">
+        <input
+          type="password"
+          class="ty-input"
+          value={currentPassword}
+          aria-label={tr('Текущий пароль', 'Current password')}
+          placeholder={tr('Текущий пароль (для подтверждения)', 'Current password (required to change)')}
+          onInput={(e) => setCurrentPassword((e.currentTarget as HTMLInputElement).value)}
+        />
+        {authMode === 'custom' && (
+          <>
+            <input
+              type="text"
+              class="ty-input"
+              value={username}
+              aria-label={tr('Логин', 'Username')}
+              placeholder={tr('Логин', 'Username')}
+              onInput={(e) => setUsername((e.currentTarget as HTMLInputElement).value)}
+            />
+            <input
+              type="password"
+              class="ty-input"
+              value={newPassword}
+              aria-label={tr('Новый пароль', 'New password')}
+              placeholder={tr('Новый пароль', 'New password')}
+              onInput={(e) => setNewPassword((e.currentTarget as HTMLInputElement).value)}
+            />
+            <input
+              type="password"
+              class="ty-input"
+              value={confirm}
+              aria-label={tr('Подтверждение пароля', 'Confirm password')}
+              placeholder={tr('Подтверждение пароля', 'Confirm password')}
+              onInput={(e) => setConfirm((e.currentTarget as HTMLInputElement).value)}
+            />
+          </>
+        )}
+      </div>
       <div>
         <button
           type="button"
@@ -202,11 +231,10 @@ const DASHBOARD_PRESETS = [
 ] as const;
 
 export function DashboardLayoutWidget() {
-  const current = String(draftStore.getField('settings', 'dashboard_preset') ?? 'standard');
-  const [selected, setSelected] = useState(current);
+  useDraft();
+  const selected = String(draftStore.getField('settings', 'dashboard_preset') ?? 'standard');
 
   const pick = (presetId: string) => {
-    setSelected(presetId);
     draftStore.setField('settings', 'dashboard_preset', presetId);
   };
 
@@ -249,17 +277,17 @@ const TAB_ITEMS: Array<{ id: string; flag: string; ru: string; en: string }> = [
 ];
 
 export function TabsOrderWidget() {
-  const initialOrder = Array.isArray(draftStore.getField('settings', 'tab_order'))
-    ? (draftStore.getField('settings', 'tab_order') as string[])
+  useDraft();
+  const rawOrder = draftStore.getField('settings', 'tab_order');
+  const order = Array.isArray(rawOrder)
+    ? (rawOrder as string[])
     : TAB_ITEMS.map((t) => t.id);
-  const [order, setOrder] = useState<string[]>(initialOrder);
 
   const move = (idx: number, dir: -1 | 1) => {
     const target = idx + dir;
     if (target < 0 || target >= order.length) return;
     const next = [...order];
     [next[idx], next[target]] = [next[target], next[idx]];
-    setOrder(next);
     draftStore.setField('settings', 'tab_order', next);
   };
 
@@ -321,10 +349,9 @@ const COMPONENT_CARDS = [
 ];
 
 export function ComponentsVisibilityWidget() {
+  useDraft();
   const hiddenRaw = draftStore.getField('settings', 'hidden_tabs');
-  const [hidden, setHidden] = useState<string[]>(
-    Array.isArray(hiddenRaw) ? (hiddenRaw as string[]) : [],
-  );
+  const hidden = Array.isArray(hiddenRaw) ? (hiddenRaw as string[]) : [];
 
   const toggle = (cardId: string, show: boolean) => {
     const key = `comp:${cardId}`;
@@ -333,7 +360,6 @@ export function ComponentsVisibilityWidget() {
       : hidden.includes(key)
         ? hidden
         : [...hidden, key];
-    setHidden(next);
     draftStore.setField('settings', 'hidden_tabs', next);
   };
 

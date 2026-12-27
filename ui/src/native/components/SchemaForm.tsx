@@ -157,6 +157,7 @@ export function SchemaForm({
   renderCustomWidget,
 }: SchemaFormProps) {
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
+  const [emptyNumberKeys, setEmptyNumberKeys] = useState<Record<string, boolean>>({});
 
   const toggleReveal = (key: string) => {
     setRevealedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -175,6 +176,9 @@ export function SchemaForm({
           : true;
         const fieldError =
           errors?.[field.key] ??
+          (field.type === 'number' && emptyNumberKeys[field.key]
+            ? tr('Введите число', 'Enter a number')
+            : undefined) ??
           (validationVerdict !== true ? validationVerdict : undefined);
 
         const descNode = renderSafeDescription(
@@ -245,6 +249,7 @@ export function SchemaForm({
             />
           );
         } else if (field.type === 'number') {
+          const isCleared = Boolean(emptyNumberKeys[field.key]);
           control = (
             <input
               id={fieldId}
@@ -253,12 +258,37 @@ export function SchemaForm({
               min={field.min}
               max={field.max}
               step={field.step}
-              value={rawVal === undefined || rawVal === null ? '' : String(rawVal)}
+              value={
+                isCleared
+                  ? ''
+                  : rawVal === undefined || rawVal === null
+                    ? ''
+                    : String(rawVal)
+              }
               placeholder={field.placeholder}
               disabled={field.disabled}
               onInput={(event) => {
                 const text = (event.currentTarget as HTMLInputElement).value;
-                onChange(field.key, text === '' ? '' : Number(text));
+                if (text.trim() === '') {
+                  setEmptyNumberKeys((prev) =>
+                    prev[field.key] ? prev : { ...prev, [field.key]: true },
+                  );
+                  return;
+                }
+                const parsed = Number(text);
+                if (!Number.isFinite(parsed)) {
+                  setEmptyNumberKeys((prev) =>
+                    prev[field.key] ? prev : { ...prev, [field.key]: true },
+                  );
+                  return;
+                }
+                setEmptyNumberKeys((prev) => {
+                  if (!prev[field.key]) return prev;
+                  const next = { ...prev };
+                  delete next[field.key];
+                  return next;
+                });
+                onChange(field.key, parsed);
               }}
             />
           );

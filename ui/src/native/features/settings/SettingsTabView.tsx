@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import { SchemaForm, type SchemaField } from '../../components/SchemaForm';
 import { tr, useLang } from '../../i18n';
-import { isFullFeatureAvailable, useAppSelector } from '../../store/appStore';
+import { appStore, isFullFeatureAvailable, useAppSelector } from '../../store/appStore';
 import { draftStore, useDraft } from '../../store/draftStore';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import {
@@ -237,6 +237,29 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const isFullAvailable = edition !== 'light' && isFullFeatureAvailable();
 
   const onChange = useCallback((key: string, val: unknown) => {
+    if (key === 'disable_quic') {
+      const baseSettings = appStore.getState().store?.settings;
+      const baseQuic = baseSettings?.disable_quic;
+      const baseMode = String(baseSettings?.disable_quic_mode ?? '')
+        .trim()
+        .toLowerCase();
+      if (
+        val === 'off' &&
+        baseQuic === false &&
+        (baseMode === '' || baseMode === 'off')
+      ) {
+        draftStore.setField('settings', key, false);
+        return;
+      }
+      if (
+        val === 'tunneled' &&
+        baseQuic === true &&
+        (baseMode === '' || baseMode === 'tunneled')
+      ) {
+        draftStore.setField('settings', key, true);
+        return;
+      }
+    }
     draftStore.setField('settings', key, val);
   }, []);
 

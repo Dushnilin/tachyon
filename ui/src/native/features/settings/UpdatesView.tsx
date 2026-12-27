@@ -64,19 +64,53 @@ export default function UpdatesView(_props: ScreenProps) {
   ]);
 
   const applyCheckData = useCallback((resp: Record<string, unknown>) => {
-    const parseEntry = (id: 'tachyon' | 'tachyon-core', title: string): ComponentInfo => {
-      const entry = (resp[id] ?? {}) as Record<string, unknown>;
+    const compList = Array.isArray(resp.components)
+      ? (resp.components as Array<Record<string, unknown>>)
+      : [];
+    const findComp = (id: 'tachyon' | 'tachyon-core') =>
+      compList.find((c) => c && c.id === id);
+
+    const parseEntry = (
+      id: 'tachyon' | 'tachyon-core',
+      title: string,
+      fallbackVer: unknown,
+      fallbackLatest: unknown,
+    ): ComponentInfo => {
+      const entry = findComp(id);
+      const currentVersion = String(
+        entry?.version ?? fallbackVer ?? '—',
+      ).trim() || '—';
+      const latestVersion = String(
+        entry?.latest ?? fallbackLatest ?? '',
+      ).trim();
+      const status =
+        latestVersion && currentVersion !== '—' && latestVersion !== currentVersion
+          ? 'outdated'
+          : latestVersion && currentVersion === latestVersion
+            ? 'latest'
+            : 'unknown';
       return {
         id,
-        title,
-        currentVersion: String(entry.current_version ?? '—'),
-        latestVersion: String(entry.latest_version ?? ''),
-        status: String(entry.status ?? 'unknown'),
+        title: String(entry?.name ?? title),
+        currentVersion,
+        latestVersion,
+        status,
       };
     };
+
     setComponents([
-      parseEntry('tachyon', 'Tachyon'),
-      parseEntry('tachyon-core', 'Tachyon Core'),
+      parseEntry(
+        'tachyon',
+        'Tachyon',
+        resp.orchestrator_version,
+        resp.orchestrator_latest,
+      ),
+      parseEntry(
+        'tachyon-core',
+        'Tachyon Core',
+        resp.core_installed,
+        resp.core_latest,
+      ),
     ]);
   }, []);
 
@@ -146,10 +180,16 @@ export default function UpdatesView(_props: ScreenProps) {
         component: comp.id,
         action,
       });
+      const resultObj =
+        resp.result && typeof resp.result === 'object'
+          ? (resp.result as Record<string, unknown>)
+          : null;
       openUpdateProgressModal({
         component: comp.id,
         action,
-        initialMessage: String(resp.message ?? ''),
+        jobId: typeof resp.job_id === 'string' ? resp.job_id : undefined,
+        result: resultObj,
+        initialMessage: String(resultObj?.message ?? resp.message ?? ''),
       });
       await refreshSafeUpdate();
     } catch (err) {
@@ -194,8 +234,17 @@ export default function UpdatesView(_props: ScreenProps) {
   const runListsUpdate = async () => {
     setBusyComp('lists');
     try {
-      await endpoints.updates.run({ target: 'lists' });
-      openUpdateProgressModal({ component: 'lists', action: 'update' });
+      const resp = await endpoints.updates.run({ target: 'lists' });
+      const resultObj =
+        resp.result && typeof resp.result === 'object'
+          ? (resp.result as Record<string, unknown>)
+          : null;
+      openUpdateProgressModal({
+        component: 'lists',
+        action: 'update',
+        jobId: typeof resp.job_id === 'string' ? resp.job_id : undefined,
+        result: resultObj,
+      });
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка обновления списков', 'List update failed'), 'error');
     } finally {

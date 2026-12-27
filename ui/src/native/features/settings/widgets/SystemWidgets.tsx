@@ -61,10 +61,26 @@ export function WatchdogWidget() {
 }
 
 interface SnapshotEntry {
-  id: string;
+  file?: string;
+  id?: string;
   label?: string;
   name?: string;
-  created_at?: string;
+  stamp?: string;
+  created_at?: number | string;
+}
+
+function formatSnapshotTime(raw?: number | string): string {
+  if (raw === undefined || raw === null || raw === '') return '';
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const ms = raw > 1e12 ? raw : raw * 1000;
+    return new Date(ms).toLocaleString();
+  }
+  const num = Number(raw);
+  if (Number.isFinite(num) && /^\d+$/.test(String(raw).trim())) {
+    const ms = num > 1e12 ? num : num * 1000;
+    return new Date(ms).toLocaleString();
+  }
+  return String(raw);
 }
 
 export function SnapshotsWidget() {
@@ -88,7 +104,7 @@ export function SnapshotsWidget() {
   const save = async () => {
     setBusy(true);
     try {
-      await endpoints.snapshots.save({ label: label.trim() || `snapshot-${Date.now()}` });
+      await endpoints.snapshots.save({ name: label.trim() || `manual-${Date.now()}` });
       setLabel('');
       await load();
       showToast(tr('Снимок сохранён', 'Snapshot saved'), 'success');
@@ -99,7 +115,7 @@ export function SnapshotsWidget() {
     }
   };
 
-  const restore = async (id: string) => {
+  const restore = async (fileKey: string) => {
     const ok = await confirmDialog({
       title: tr('Восстановить снимок?', 'Restore snapshot?'),
       message: tr('Текущая конфигурация будет заменена выбранным снимком.', 'Current configuration will be replaced by the selected snapshot.'),
@@ -108,7 +124,7 @@ export function SnapshotsWidget() {
     if (!ok) return;
     setBusy(true);
     try {
-      await endpoints.snapshots.restore({ id });
+      await endpoints.snapshots.restore({ file: fileKey });
       await refreshBootstrap();
       draftStore.initBaseline(undefined);
       showToast(tr('Снимок восстановлен', 'Snapshot restored'), 'success');
@@ -119,10 +135,10 @@ export function SnapshotsWidget() {
     }
   };
 
-  const remove = async (id: string) => {
+  const remove = async (fileKey: string) => {
     setBusy(true);
     try {
-      await endpoints.snapshots.delete({ id });
+      await endpoints.snapshots.delete({ file: fileKey });
       await load();
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка удаления', 'Delete failed'), 'error');
@@ -150,22 +166,26 @@ export function SnapshotsWidget() {
           {tr('Снимков пока нет.', 'No snapshots yet.')}
         </span>
       ) : (
-        items.map((item) => (
-          <div key={item.id} class="ty-snapshot-row">
-            <div>
-              <div style={{ fontSize: '13px', fontWeight: 500 }}>{item.label || item.name || item.id}</div>
-              {item.created_at && <div class="ty-muted mono" style={{ fontSize: '11px' }}>{item.created_at}</div>}
+        items.map((item) => {
+          const fileKey = String(item.file || item.id || '');
+          const tsText = formatSnapshotTime(item.created_at) || item.stamp || '';
+          return (
+            <div key={fileKey} class="ty-snapshot-row">
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 500 }}>{item.name || item.label || fileKey}</div>
+                {tsText && <div class="ty-muted mono" style={{ fontSize: '11px' }}>{tsText}</div>}
+              </div>
+              <div class="ty-row" style={{ gap: '6px' }}>
+                <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void restore(fileKey)}>
+                  {tr('Восстановить', 'Restore')}
+                </button>
+                <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void remove(fileKey)}>
+                  {tr('Удалить', 'Delete')}
+                </button>
+              </div>
             </div>
-            <div class="ty-row" style={{ gap: '6px' }}>
-              <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void restore(item.id)}>
-                {tr('Восстановить', 'Restore')}
-              </button>
-              <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void remove(item.id)}>
-                {tr('Удалить', 'Delete')}
-              </button>
-            </div>
-          </div>
-        ))
+          );
+        })
       )}
     </div>
   );
@@ -249,15 +269,29 @@ export function AdaptiveCheckpointWidget() {
   );
 }
 
+interface WebrtcStunEntry {
+  id: string;
+  enabled: boolean;
+  label: string;
+  source: string;
+  target_mode: 'cidr' | 'tailscale_derp';
+  target_cidrs: string[];
+  udp_ports: number[];
+}
+
 export function WebRtcStunWidget() {
-  const [entries, setEntries] = useState<Array<{ host?: string; label?: string }>>([]);
-  const [host, setHost] = useState('');
+  const [entries, setEntries] = useState<WebrtcStunEntry[]>([]);
+  const [label, setLabel] = useState('');
+  const [source, setSource] = useState('');
+  const [targetMode, setTargetMode] = useState<'cidr' | 'tailscale_derp'>('tailscale_derp');
+  const [targetCidrs, setTargetCidrs] = useState('');
+  const [udpPorts, setUdpPorts] = useState('3478');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const resp = await endpoints.webrtc.list();
-      setEntries(Array.isArray(resp.exceptions) ? (resp.exceptions as Array<{ host?: string; label?: string }>) : []);
+      setEntries(Array.isArray(resp.exceptions) ? (resp.exceptions as WebrtcStunEntry[]) : []);
     } catch {
       setEntries([]);
     }
@@ -268,15 +302,56 @@ export function WebRtcStunWidget() {
   }, [load]);
 
   const add = async () => {
-    const val = host.trim();
-    if (!val) return;
+    const src = source.trim();
+    if (!src) return;
+    const ports = udpPorts
+      .split(/[\s,;]+/)
+      .map((p) => Number(p.trim()))
+      .filter((n) => Number.isInteger(n) && n >= 1 && n <= 65535);
+    const cidrs = targetCidrs
+      .split(/[\s,;]+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    if (ports.length === 0) {
+      showToast(tr('Укажите корректные UDP-порты (1..65535)', 'Enter valid UDP ports (1..65535)'), 'error');
+      return;
+    }
+    if (targetMode === 'cidr' && cidrs.length === 0) {
+      showToast(tr('Укажите целевые IP/CIDR для режима cidr', 'Enter target IP/CIDR for cidr mode'), 'error');
+      return;
+    }
+    const nextItem: WebrtcStunEntry = {
+      id: `stun_${Date.now()}`,
+      enabled: true,
+      label: label.trim() || src,
+      source: src,
+      target_mode: targetMode,
+      target_cidrs: targetMode === 'cidr' ? cidrs : [],
+      udp_ports: ports,
+    };
     setBusy(true);
     try {
-      await endpoints.webrtc.save({ exceptions: [...entries, { host: val, label: val }] });
-      setHost('');
+      await endpoints.webrtc.save({ exceptions: [...entries, nextItem] });
+      setLabel('');
+      setSource('');
+      setTargetCidrs('');
+      setUdpPorts('3478');
       await load();
+      showToast(tr('Исключение STUN добавлено', 'STUN exception added'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка STUN', 'STUN error'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (id: string) => {
+    setBusy(true);
+    try {
+      await endpoints.webrtc.save({ exceptions: entries.filter((e) => e.id !== id) });
+      await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка удаления STUN', 'STUN remove failed'), 'error');
     } finally {
       setBusy(false);
     }
@@ -296,15 +371,59 @@ export function WebRtcStunWidget() {
 
   return (
     <div class="tachyon-settings-list-card">
-      <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+      <div class="tachyon-stream-settings-grid">
         <input
           type="text"
           class="ty-input"
-          value={host}
-          placeholder="stun.example.com"
-          onInput={(e) => setHost((e.currentTarget as HTMLInputElement).value)}
+          value={source}
+          aria-label={tr('Источник (IP / CIDR / MAC)', 'Source (IP / CIDR / MAC)')}
+          placeholder={tr('Источник: 192.168.1.50', 'Source: 192.168.1.50')}
+          onInput={(e) => setSource((e.currentTarget as HTMLInputElement).value)}
         />
-        <button type="button" class="btn btn-sm" disabled={busy || !host.trim()} onClick={() => void add()}>
+        <input
+          type="text"
+          class="ty-input"
+          value={label}
+          aria-label={tr('Название исключения', 'Exception label')}
+          placeholder={tr('Метка (опционально)', 'Label (optional)')}
+          onInput={(e) => setLabel((e.currentTarget as HTMLInputElement).value)}
+        />
+        <select
+          class="ty-input"
+          value={targetMode}
+          aria-label={tr('Режим цели STUN', 'STUN target mode')}
+          onChange={(e) =>
+            setTargetMode(
+              (e.currentTarget as HTMLSelectElement).value === 'cidr'
+                ? 'cidr'
+                : 'tailscale_derp',
+            )
+          }
+        >
+          <option value="tailscale_derp">Tailscale DERP</option>
+          <option value="cidr">CIDR</option>
+        </select>
+        {targetMode === 'cidr' && (
+          <input
+            type="text"
+            class="ty-input mono"
+            value={targetCidrs}
+            aria-label={tr('Целевые CIDR', 'Target CIDRs')}
+            placeholder="203.0.113.0/24"
+            onInput={(e) => setTargetCidrs((e.currentTarget as HTMLInputElement).value)}
+          />
+        )}
+        <input
+          type="text"
+          class="ty-input mono"
+          value={udpPorts}
+          aria-label={tr('UDP-порты', 'UDP ports')}
+          placeholder="3478, 41641"
+          onInput={(e) => setUdpPorts((e.currentTarget as HTMLInputElement).value)}
+        />
+      </div>
+      <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+        <button type="button" class="btn btn-sm btn-primary" disabled={busy || !source.trim()} onClick={() => void add()}>
           {tr('Добавить', 'Add')}
         </button>
         <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void refreshDerp()}>
@@ -312,11 +431,16 @@ export function WebRtcStunWidget() {
         </button>
       </div>
       {entries.length > 0 && (
-        <div class="tachyon-stream-tags">
-          {entries.map((e, i) => (
-            <span key={`${e.host ?? i}`} class="tachyon-stream-tag mono">
-              {e.label || e.host}
-            </span>
+        <div class="ty-stack">
+          {entries.map((e) => (
+            <div key={e.id} class="ty-snapshot-row">
+              <span class="mono" style={{ fontSize: '12px' }}>
+                {e.label || e.source} · {e.source} → {e.target_mode} ({(e.udp_ports || []).join(',')})
+              </span>
+              <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void remove(e.id)}>
+                {tr('Удалить', 'Delete')}
+              </button>
+            </div>
           ))}
         </div>
       )}

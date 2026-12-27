@@ -402,15 +402,24 @@ export function useDnsSpeedTestController(
     const supported = isDnsSpeedProtocolSupported(selected.protocol);
     if (running || (!supported && !hasUdp)) return;
 
-    const allServers = Array.from(
-      new Set([
-        ...(supported ? selected.servers : []),
-        ...(supported ? selected.bootstrap_servers ?? [] : []),
-        ...(selected.udp_servers ?? []),
-      ].filter((s) => Boolean(s && s.trim()))),
+    const mainServers = supported
+      ? Array.from(
+          new Set(selected.servers.map((s) => s.trim()).filter(Boolean)),
+        )
+      : [];
+    const udpServers = Array.from(
+      new Set(
+        [
+          ...(selected.bootstrap_servers ?? []),
+          ...(selected.udp_servers ?? []),
+        ]
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
     );
+    const totalCount = mainServers.length + udpServers.length;
 
-    if (allServers.length === 0 || allServers.length > 24) {
+    if (totalCount === 0 || totalCount > 24) {
       setStatusText(
         tr(
           'Выберите от 1 до 24 DNS-серверов.',
@@ -423,13 +432,13 @@ export function useDnsSpeedTestController(
     const payload = supported
       ? {
           protocol: selected.protocol,
-          servers: allServers,
-          udp_servers: selected.udp_servers ?? [],
+          servers: mainServers,
+          udp_servers: udpServers,
           domains: domainsRef.current,
         }
       : {
           protocol: 'udp',
-          servers: selected.udp_servers ?? [],
+          servers: udpServers,
           domains: domainsRef.current,
         };
 
