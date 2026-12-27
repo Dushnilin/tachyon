@@ -49,6 +49,7 @@ import { loadThemeConfig } from '../theme/engine';
 import {
   NAV_GROUPS,
   collectAvailableUpdates,
+  getNavItem,
   getVisibleNavItems,
   isSaveBarNavKey,
   type NavIconName,
@@ -83,6 +84,36 @@ function writeStorage(key: string, value: string): void {
   } catch {
     // Ignore storage quota errors.
   }
+}
+
+function resolveSidebarPos(prefs?: { sidebar_pos?: unknown }): SidebarPos {
+  const saved = readStorage(SIDEBAR_POS_KEY);
+  if (saved === 'top') return 'top';
+  if (saved === 'left' || saved === 'right') return 'left';
+  const fromPrefs = String(prefs?.sidebar_pos ?? '');
+  if (fromPrefs === 'left' || fromPrefs === 'right') return 'left';
+  return 'top';
+}
+
+function resolveLayoutWidth(prefs?: { layout_width?: unknown }): 'compact' | 'full' {
+  const saved = readStorage(LAYOUT_WIDTH_KEY);
+  if (saved === 'compact' || saved === 'full') return saved;
+  const fromPrefs = String(prefs?.layout_width ?? '');
+  if (fromPrefs === 'compact' || fromPrefs === 'full') return fromPrefs;
+  return 'compact';
+}
+
+function resolveSidebarCollapsed(prefs?: { sidebar_collapsed?: unknown }): boolean {
+  const saved = readStorage(SIDEBAR_COLLAPSED_KEY);
+  if (saved === 'true') return true;
+  if (saved === 'false') return false;
+  return Boolean(prefs?.sidebar_collapsed);
+}
+
+function resolveUiMode(prefs?: { ui_mode?: unknown }): UiMode {
+  const saved = readStorage(UI_MODE_KEY);
+  if (saved === 'simple' || saved === 'advanced') return saved;
+  return prefs?.ui_mode === 'advanced' ? 'advanced' : 'simple';
 }
 
 function NavIcon({ name, size = 15 }: { name: NavIconName; size?: number }) {
@@ -195,16 +226,16 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const capabilities = useAppSelector((s) => s.capabilities);
   const activeNav = useAppSelector((s) => s.activeNav) as NavKey;
   const uiMode = useAppSelector((s) => s.uiMode);
+  const uiPrefs = useAppSelector((s) => s.uiPrefs);
 
-  const [sidebarPos, setSidebarPos] = useState<SidebarPos>(() => {
-    const saved = readStorage(SIDEBAR_POS_KEY);
-    return saved === 'top' ? 'top' : 'left';
-  });
-  const [layoutWidth, setLayoutWidth] = useState<'compact' | 'full'>(() => {
-    return readStorage(LAYOUT_WIDTH_KEY) === 'full' ? 'full' : 'compact';
-  });
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
-    () => readStorage(SIDEBAR_COLLAPSED_KEY) === 'true',
+  const [sidebarPos, setSidebarPos] = useState<SidebarPos>(() =>
+    resolveSidebarPos(appStore.getState().uiPrefs),
+  );
+  const [layoutWidth, setLayoutWidth] = useState<'compact' | 'full'>(() =>
+    resolveLayoutWidth(appStore.getState().uiPrefs),
+  );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    resolveSidebarCollapsed(appStore.getState().uiPrefs),
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({});
@@ -232,6 +263,42 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   );
 
   const resolvedNavKey: NavKey = activeItem?.key ?? 'dashboard';
+
+  useEffect(() => {
+    const savedNav = readStorage(ACTIVE_NAV_KEY);
+    if (savedNav && savedNav !== activeNav && getNavItem(savedNav)) {
+      const allowed = visibleItems.find((i) => i.key === savedNav);
+      if (allowed) {
+        appStore.setState({ activeNav: allowed.key });
+      }
+    }
+    const initialMode = resolveUiMode(appStore.getState().uiPrefs);
+    if (initialMode !== appStore.getState().uiMode) {
+      appStore.setState({ uiMode: initialMode });
+    }
+    // Hydrate saved tab and mode once on mount.
+  }, []);
+
+  useEffect(() => {
+    if (!readStorage(SIDEBAR_POS_KEY) && uiPrefs?.sidebar_pos !== undefined) {
+      setSidebarPos(resolveSidebarPos(uiPrefs));
+    }
+    if (!readStorage(LAYOUT_WIDTH_KEY) && uiPrefs?.layout_width !== undefined) {
+      setLayoutWidth(resolveLayoutWidth(uiPrefs));
+    }
+    if (
+      !readStorage(SIDEBAR_COLLAPSED_KEY) &&
+      uiPrefs?.sidebar_collapsed !== undefined
+    ) {
+      setSidebarCollapsed(resolveSidebarCollapsed(uiPrefs));
+    }
+    if (!readStorage(UI_MODE_KEY) && uiPrefs?.ui_mode !== undefined) {
+      const nextMode = resolveUiMode(uiPrefs);
+      if (nextMode !== appStore.getState().uiMode) {
+        appStore.setState({ uiMode: nextMode });
+      }
+    }
+  }, [uiPrefs]);
 
   useEffect(() => {
     if (activeItem && activeItem.key !== activeNav) {
@@ -817,12 +884,22 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
               onClick={() => {
                 if (sidebarPos === 'top') {
                   navigateTo(groupItems[0].key);
-                } else {
-                  setExpandedMenus((prev) => ({
-                    ...prev,
-                    [parentId]: !prev[parentId],
-                  }));
+                  return;
                 }
+                if (sidebarCollapsed) {
+                  setSidebarCollapsed(false);
+                  writeStorage(SIDEBAR_COLLAPSED_KEY, 'false');
+                  void endpoints.prefs.save({ sidebar_collapsed: false }).catch(() => {});
+                  setExpandedMenus((prev) => ({ ...prev, [parentId]: true }));
+                  if (!hasActiveChild && groupItems[0]) {
+                    navigateTo(groupItems[0].key);
+                  }
+                  return;
+                }
+                setExpandedMenus((prev) => ({
+                  ...prev,
+                  [parentId]: !prev[parentId],
+                }));
               }}
             >
               <NavIcon name={group.icon} />
@@ -873,6 +950,34 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   return (
     <div class="tachyon-app-root" data-layout-width={layoutWidth}>
       <BackgroundLayer />
+
+      {sidebarPos === 'top' && (
+        <header class="tachyon-topbar tachyon-mobile-header">
+          <div class="tachyon-topbar__left">
+            <button
+              type="button"
+              class="tachyon-topbar__icon-btn tachyon-mobile-menu-btn"
+              aria-label={tr('Меню разделов', 'Navigation menu')}
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+            >
+              <IconSidebar size={15} />
+            </button>
+            <button
+              type="button"
+              class="tachyon-topbar__brand-btn"
+              onClick={() => navigateTo('dashboard')}
+            >
+              <TachyonMark size={18} />
+              <span class="tachyon-topbar__brand-name">Tachyon</span>
+            </button>
+            <span class={`tachyon-status-pill ${statusDotClass}`}>
+              <span class={`tachyon-status-dot ${statusDotClass}`} />
+              <span>{statusLabel}</span>
+            </span>
+          </div>
+        </header>
+      )}
 
       {sidebarPos === 'left' && (
         <header class="tachyon-topbar">

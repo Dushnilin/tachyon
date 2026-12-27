@@ -1108,14 +1108,18 @@
   gap: 8px;
 }
 
-/* Mobile menu button */
-.tachyon-mobile-menu-btn {
+/* Mobile menu button & compact top-mode mobile header */
+.tachyon-mobile-menu-btn,
+.tachyon-mobile-header {
   display: none;
 }
 
 @media (max-width: 860px) {
   .tachyon-mobile-menu-btn {
     display: inline-flex;
+  }
+  .tachyon-mobile-header {
+    display: flex;
   }
   .tachyon-sidebar {
     display: none;

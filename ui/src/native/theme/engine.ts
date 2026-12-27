@@ -151,7 +151,7 @@ export function loadThemeConfig(): ThemeConfig {
   }
 }
 
-function resolveThemeId(cfg: ThemeConfig, now: Date = new Date()): string {
+export function resolveThemeId(cfg: ThemeConfig, now: Date = new Date()): string {
   if (cfg.mode === 'system') {
     return systemPrefersDark() ? cfg.darkThemeId : cfg.lightThemeId;
   }
@@ -161,6 +161,13 @@ function resolveThemeId(cfg: ThemeConfig, now: Date = new Date()): string {
       : cfg.lightThemeId;
   }
   return cfg.themeId;
+}
+
+export function resolveActiveTheme(
+  cfg: ThemeConfig = loadThemeConfig(),
+  now: Date = new Date(),
+): TachyonThemeDefinition {
+  return getThemeById(resolveThemeId(cfg, now));
 }
 
 export function applyThemeConfig(

@@ -11,7 +11,9 @@ import { BUILTIN_THEMES } from '../theme/catalog';
 import { ConfigHistoryModalContent } from '../components/ConfigHistoryModal';
 import { LoginScreen } from '../components/LoginScreen';
 import { ModalHost } from '../components/Modal';
+import { ThemeModalContent } from '../components/ThemeModal';
 import { ToastHost } from '../components/ToastHost';
+import { saveThemeConfig } from '../theme/engine';
 import { AppShell } from './AppShell';
 import { NAV_GROUPS, NAV_ITEMS, isNavItemAllowed } from './navConfig';
 
@@ -122,7 +124,7 @@ describe('native AppShell & chrome', () => {
     expect(badge.textContent).toBe('1');
   });
 
-  it('switches Simple/Advanced mode, sidebar position top/left, and RU/EN language', async () => {
+  it('defaults sidebarPos to top, renders mobile toggle in top mode, and toggles top/left + mode + RU/EN', async () => {
     const root = mount(
       <>
         <AppShell />
@@ -132,7 +134,20 @@ describe('native AppShell & chrome', () => {
     );
 
     const layout = root.querySelector('.tachyon-shell-layout') as HTMLElement;
-    expect(layout.getAttribute('data-sidebar-pos')).toBe('left');
+    expect(layout.getAttribute('data-sidebar-pos')).toBe('top');
+
+    const mobileHeader = root.querySelector('.tachyon-mobile-header') as HTMLElement;
+    expect(mobileHeader).not.toBeNull();
+    const mobileBtn = mobileHeader.querySelector(
+      '.tachyon-mobile-menu-btn',
+    ) as HTMLButtonElement;
+    expect(mobileBtn).not.toBeNull();
+    act(() => {
+      mobileBtn.click();
+    });
+    expect(
+      root.querySelector('.tachyon-sidebar')?.classList.contains('is-mobile-open'),
+    ).toBe(true);
 
     const advancedBtn = Array.from(
       root.querySelectorAll('.tachyon-mode-switcher__btn'),
@@ -150,7 +165,7 @@ describe('native AppShell & chrome', () => {
     act(() => {
       posBtn.click();
     });
-    expect(layout.getAttribute('data-sidebar-pos')).toBe('top');
+    expect(layout.getAttribute('data-sidebar-pos')).toBe('left');
 
     const langBtn = root.querySelector(
       '.tachyon-topbar__lang-btn',
@@ -170,6 +185,101 @@ describe('native AppShell & chrome', () => {
     expect(getLang()).toBe('en');
     expect(langBtn.textContent).toContain('EN');
     await setLang('ru');
+  });
+
+  it('hydrates sidebarPos, layoutWidth, sidebarCollapsed, uiMode from uiPrefs and activeNav from localStorage', () => {
+    localStorage.setItem('tachyon_active_nav_v1', 'monitoring');
+    appStore.setState({
+      uiPrefs: {
+        sidebar_pos: 'left',
+        layout_width: 'full',
+        sidebar_collapsed: true,
+        ui_mode: 'advanced',
+      },
+    });
+
+    const root = mount(
+      <>
+        <AppShell />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+
+    const appRoot = root.querySelector('.tachyon-app-root') as HTMLElement;
+    const layout = root.querySelector('.tachyon-shell-layout') as HTMLElement;
+    expect(layout.getAttribute('data-sidebar-pos')).toBe('left');
+    expect(layout.getAttribute('data-sidebar-collapsed')).toBe('true');
+    expect(appRoot.getAttribute('data-layout-width')).toBe('full');
+    expect(appStore.getState().uiMode).toBe('advanced');
+    expect(appStore.getState().activeNav).toBe('monitoring');
+  });
+
+  it('expands collapsed left sidebar and navigates when clicking a parent menu group', () => {
+    appStore.setState({
+      uiPrefs: {
+        sidebar_pos: 'left',
+        sidebar_collapsed: true,
+      },
+    });
+
+    const root = mount(
+      <>
+        <AppShell />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+
+    const layout = root.querySelector('.tachyon-shell-layout') as HTMLElement;
+    expect(layout.getAttribute('data-sidebar-collapsed')).toBe('true');
+
+    const routingParent = Array.from(
+      root.querySelectorAll('.tachyon-sidebar__nav-parent'),
+    ).find((el) => el.textContent?.includes('Маршруты')) as HTMLButtonElement;
+    expect(routingParent).toBeDefined();
+
+    act(() => {
+      routingParent.click();
+    });
+
+    expect(layout.getAttribute('data-sidebar-collapsed')).toBe('false');
+    expect(appStore.getState().activeNav).toBe('section:sections');
+  });
+
+  it('highlights the scheduled day/night theme in ThemeModal and topbar pill', async () => {
+    vi.useFakeTimers();
+    try {
+      // 02:00 local time -> night -> darkThemeId (dracula)
+      vi.setSystemTime(new Date(2026, 5, 1, 2, 0, 0));
+      await saveThemeConfig({
+        mode: 'schedule',
+        themeId: 'default-dark',
+        lightThemeId: 'apple-light',
+        darkThemeId: 'dracula',
+        scheduleStart: '22:00',
+        scheduleEnd: '07:00',
+      });
+
+      const root = mount(
+        <>
+          <AppShell />
+          <ThemeModalContent />
+          <ModalHost />
+          <ToastHost />
+        </>,
+      );
+
+      const draculaCard = root.querySelector(
+        '[data-theme-card-id="dracula"]',
+      ) as HTMLButtonElement;
+      expect(draculaCard.classList.contains('is-active')).toBe(true);
+      expect(
+        root.querySelector('.tachyon-topbar__theme-btn')?.textContent,
+      ).toContain('Dracula');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('opens CommandPalette on Ctrl+K and ThemeModal with all 18 themes', () => {
@@ -215,6 +325,7 @@ describe('native AppShell & chrome', () => {
   it('hides profile, schedule, guest_mode, server, and telegram in light edition', () => {
     appStore.setState({
       edition: 'light',
+      uiPrefs: { sidebar_pos: 'left' },
       capabilities: {
         edition: 'light',
         parental: false,
@@ -274,6 +385,8 @@ describe('native AppShell & chrome', () => {
     expect(loginSpy).toHaveBeenCalledWith('admin', 'secret');
     expect(onSuccess).toHaveBeenCalledTimes(1);
     expect(appStore.getState().authRequired).toBe(false);
+    const submitBtn = root.querySelector('button[type="submit"]') as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(false);
   });
 
   it('renders unsaved diffs and revisions in ConfigHistoryModal and calls rollback API on confirmation', async () => {

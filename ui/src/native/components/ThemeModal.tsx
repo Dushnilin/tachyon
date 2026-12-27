@@ -13,6 +13,7 @@ import {
 } from '../theme/catalog';
 import {
   loadThemeConfig,
+  resolveActiveTheme,
   saveThemeConfig,
   type ThemeConfig,
 } from '../theme/engine';
@@ -21,16 +22,10 @@ import { Switch } from './Switch';
 type ThemeListener = (theme: TachyonThemeDefinition) => void;
 const themeListeners = new Set<ThemeListener>();
 
-function getActiveThemeDef(cfg: ThemeConfig = loadThemeConfig()): TachyonThemeDefinition {
-  const id =
-    cfg.mode === 'system'
-      ? typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-color-scheme: dark)').matches
-        ? cfg.darkThemeId
-        : cfg.lightThemeId
-      : cfg.themeId;
-  return BUILTIN_THEMES.find((t) => t.id === id) ?? BUILTIN_THEMES[0];
+function getActiveThemeDef(
+  cfg: ThemeConfig = loadThemeConfig(),
+): TachyonThemeDefinition {
+  return resolveActiveTheme(cfg);
 }
 
 export function subscribeActiveTheme(listener: ThemeListener): () => void {
@@ -248,9 +243,9 @@ export function ThemeModalContent() {
                 if (cfg.mode === 'manual') {
                   update({ themeId: theme.id });
                 } else if (theme.scheme === 'light') {
-                  update({ lightThemeId: theme.id, themeId: theme.id });
+                  update({ lightThemeId: theme.id });
                 } else {
-                  update({ darkThemeId: theme.id, themeId: theme.id });
+                  update({ darkThemeId: theme.id });
                 }
               }}
             >

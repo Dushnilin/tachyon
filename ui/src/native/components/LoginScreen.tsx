@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, AuthRequiredError, apiClient } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import { tr } from '../i18n';
@@ -16,6 +16,14 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const handleSubmit = async (ev: Event) => {
     ev.preventDefault();
@@ -25,11 +33,12 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     try {
       const res = await endpoints.auth.login(username.trim(), password);
       if (res && res.ok === false) {
-        setError(
-          res.error ||
-            tr('Неверный логин или пароль', 'Invalid username or password'),
-        );
-        setSubmitting(false);
+        if (mountedRef.current) {
+          setError(
+            res.error ||
+              tr('Неверный логин или пароль', 'Invalid username or password'),
+          );
+        }
         return;
       }
       apiClient.resetUnauthorizedNotice();
@@ -42,6 +51,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         appStore.setState({ authRequired: false });
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof AuthRequiredError) {
         setError(
           tr('Неверный логин или пароль', 'Invalid username or password'),
@@ -51,7 +61,10 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       } else {
         setError(tr('Ошибка подключения', 'Connection error'));
       }
-      setSubmitting(false);
+    } finally {
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
