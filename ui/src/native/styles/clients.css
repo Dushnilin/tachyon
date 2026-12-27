@@ -1,0 +1,73 @@
+/* Clients: Devices, Profiles, Schedules, Guest Mode, Inbound Servers + QR */
+.ty-clients-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 10px;
+}
+
+.ty-device-card,
+.ty-profile-card,
+.ty-schedule-card,
+.ty-server-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--border);
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+}
+
+.ty-device-card__head,
+.ty-server-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ty-device-card__meta,
+.ty-server-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ty-guest-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--border);
+  background: var(--surface-glass);
+}
+
+.ty-qr-frame {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+}
+
+.ty-qr-frame svg,
+.ty-qr-frame canvas,
+.ty-qr-frame img {
+  display: block;
+  max-width: 220px;
+  height: auto;
+}
+
+@media (max-width: 640px) {
+  .ty-clients-grid {
+    grid-template-columns: 1fr;
+  }
+}

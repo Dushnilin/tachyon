@@ -1,0 +1,526 @@
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { endpoints } from '../api/endpoints';
+import { setLang } from '../i18n';
+import { closeAllModals, openModal } from '../store/modalStore';
+import { dismissToast, getToasts, showToast } from '../store/toastStore';
+import { CommunityListPicker } from './CommunityListPicker';
+import { confirmDialog } from './ConfirmDialog';
+import { DynamicList } from './DynamicList';
+import { ModalActions, ModalHost } from './Modal';
+import { SchemaForm, type SchemaField } from './SchemaForm';
+import { SearchableMultiSelect } from './SearchableMultiSelect';
+import { Select } from './Select';
+import { Switch } from './Switch';
+import { ToastHost } from './ToastHost';
+
+const mountedRoots: HTMLElement[] = [];
+
+function mount(vnode: preact.ComponentChild): HTMLElement {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  mountedRoots.push(container);
+  act(() => {
+    render(vnode, container);
+  });
+  return container;
+}
+
+function setInputValue(el: HTMLInputElement, value: string): void {
+  act(() => {
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+describe('native UI primitives', () => {
+  beforeEach(async () => {
+    await setLang('ru');
+    closeAllModals();
+    for (const toast of getToasts()) {
+      dismissToast(toast.id);
+    }
+    document.body.style.overflow = '';
+    document.body.innerHTML = '';
+  });
+
+  afterEach(() => {
+    while (mountedRoots.length > 0) {
+      const container = mountedRoots.pop();
+      if (container) {
+        act(() => {
+          render(null, container);
+        });
+        container.remove();
+      }
+    }
+    closeAllModals();
+    for (const toast of getToasts()) {
+      dismissToast(toast.id);
+    }
+    document.body.style.overflow = '';
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  describe('SchemaForm', () => {
+    it('hides field when depends returns false and shows it when proxy_mode flips to tun', () => {
+      const fields: SchemaField[] = [
+        {
+          key: 'proxy_mode',
+          label: 'Режим',
+          type: 'select',
+          options: [
+            { value: 'tproxy', label: 'TProxy' },
+            { value: 'tun', label: 'TUN' },
+          ],
+        },
+        {
+          key: 'tun_mtu',
+          label: 'MTU интерфейса',
+          type: 'number',
+          depends: (values) => values.proxy_mode === 'tun',
+        },
+      ];
+
+      const onChange = vi.fn();
+      const root = mount(
+        <SchemaForm
+          fields={fields}
+          values={{ proxy_mode: 'tproxy', tun_mtu: 1400 }}
+          onChange={onChange}
+        />,
+      );
+
+      expect(root.textContent).not.toContain('MTU интерфейса');
+
+      act(() => {
+        render(
+          <SchemaForm
+            fields={fields}
+            values={{ proxy_mode: 'tun', tun_mtu: 1400 }}
+            onChange={onChange}
+          />,
+          root,
+        );
+      });
+
+      expect(root.textContent).toContain('MTU интерфейса');
+    });
+
+    it('renders safe anchor links from description and strips script tags and javascript URLs', () => {
+      const fields: SchemaField[] = [
+        {
+          key: 'yacd_url',
+          label: 'Панель управления',
+          type: 'text',
+          description:
+            'Откройте <a href="http://127.0.0.1:9090/ui">панель</a> и <a href="javascript:alert(1)">плохую ссылку</a><script>window.__xss=1</script>',
+        },
+      ];
+
+      const root = mount(
+        <SchemaForm
+          fields={fields}
+          values={{ yacd_url: 'http://127.0.0.1:9090/ui' }}
+          onChange={vi.fn()}
+        />,
+      );
+
+      const anchors = Array.from(root.querySelectorAll('a'));
+      expect(anchors).toHaveLength(1);
+      expect(anchors[0].getAttribute('href')).toBe('http://127.0.0.1:9090/ui');
+      expect(anchors[0].getAttribute('target')).toBe('_blank');
+      expect(anchors[0].getAttribute('rel')).toBe('noopener noreferrer');
+      expect(anchors[0].textContent).toBe('панель');
+      expect(root.querySelector('script')).toBeNull();
+      expect(root.textContent).not.toContain('alert(1)');
+    });
+
+    it('shows inline validation errors from errors prop and field.validate', () => {
+      const fields: SchemaField[] = [
+        {
+          key: 'port',
+          label: 'Порт',
+          type: 'number',
+          validate: (v) =>
+            Number(v) >= 1 && Number(v) <= 65535
+              ? true
+              : 'Порт вне диапазона 1..65535',
+        },
+        {
+          key: 'name',
+          label: 'Имя',
+          type: 'text',
+        },
+      ];
+
+      const root = mount(
+        <SchemaForm
+          fields={fields}
+          values={{ port: 99999, name: '' }}
+          errors={{ name: 'Обязательное поле' }}
+          onChange={vi.fn()}
+        />,
+      );
+
+      expect(root.textContent).toContain('Порт вне диапазона 1..65535');
+      expect(root.textContent).toContain('Обязательное поле');
+    });
+
+    it('masks secret [REDACTED] value with placeholder and toggles visibility with eye button', () => {
+      const fields: SchemaField[] = [
+        {
+          key: 'token',
+          label: 'Токен',
+          type: 'password',
+          secret: true,
+        },
+      ];
+
+      const root = mount(
+        <SchemaForm
+          fields={fields}
+          values={{ token: '[REDACTED]' }}
+          onChange={vi.fn()}
+        />,
+      );
+
+      const input = root.querySelector('input') as HTMLInputElement;
+      expect(input.type).toBe('password');
+      expect(input.value).toBe('');
+      expect(input.placeholder).toContain('Сохранён');
+
+      const eyeBtn = root.querySelector(
+        '.ty-secret-toggle',
+      ) as HTMLButtonElement;
+      act(() => {
+        eyeBtn.click();
+      });
+      expect(input.type).toBe('text');
+    });
+  });
+
+  describe('DynamicList', () => {
+    it('renders bordered .item cards, keeps item when outside-right or inside-right button is clicked, and removes on × click', () => {
+      const onChange = vi.fn();
+      const onPing = vi.fn();
+      const onGear = vi.fn();
+
+      const root = mount(
+        <DynamicList
+          className="tachyon-dns-speed-enabled"
+          values={['1.1.1.1', '8.8.8.8']}
+          onChange={onChange}
+          renderItemRight={(val) => (
+            <button
+              type="button"
+              className="gear-btn"
+              onClick={() => onGear(val)}
+            >
+              cfg
+            </button>
+          )}
+          renderItemOutsideRight={(val) => (
+            <button
+              type="button"
+              className="tachyon-dns-speed-value"
+              onClick={() => onPing(val)}
+            >
+              1.94 мс
+            </button>
+          )}
+        />,
+      );
+
+      const items = root.querySelectorAll('.item');
+      expect(items).toHaveLength(2);
+
+      const pingBtn = items[0].querySelector(
+        '.tachyon-dns-speed-value',
+      ) as HTMLButtonElement;
+      act(() => {
+        pingBtn.click();
+      });
+      expect(onPing).toHaveBeenCalledWith('1.1.1.1');
+      expect(onChange).not.toHaveBeenCalled();
+
+      const gearBtn = items[0].querySelector('.gear-btn') as HTMLButtonElement;
+      act(() => {
+        gearBtn.click();
+      });
+      expect(onGear).toHaveBeenCalledWith('1.1.1.1');
+      expect(onChange).not.toHaveBeenCalled();
+
+      const removeBtn = items[0].querySelector(
+        '.ty-dynlist__remove',
+      ) as HTMLButtonElement;
+      act(() => {
+        removeBtn.click();
+      });
+      expect(onChange).toHaveBeenCalledWith(['8.8.8.8']);
+    });
+
+    it('validates custom entries before adding', () => {
+      const onChange = vi.fn();
+      const root = mount(
+        <DynamicList
+          values={[]}
+          onChange={onChange}
+          validate={(v) => (v.includes('.') ? true : 'Нужен домен или IP')}
+        />,
+      );
+
+      const input = root.querySelector('input') as HTMLInputElement;
+      const addBtn = root.querySelector('.ty-dynlist__add-btn') as HTMLButtonElement;
+
+      setInputValue(input, 'invalid');
+      act(() => {
+        addBtn.click();
+      });
+      expect(onChange).not.toHaveBeenCalled();
+      expect(root.textContent).toContain('Нужен домен или IP');
+
+      setInputValue(input, '9.9.9.9');
+      act(() => {
+        addBtn.click();
+      });
+      expect(onChange).toHaveBeenCalledWith(['9.9.9.9']);
+    });
+  });
+
+  describe('SearchableMultiSelect', () => {
+    it('opens panel, filters choices, toggles selection, adds custom value, and displays Russian summary', () => {
+      const onBeforeOpen = vi.fn();
+      let current = ['eu'];
+
+      const renderMs = () => {
+        act(() => {
+          render(
+            <SearchableMultiSelect
+              values={current}
+              onChange={(next) => {
+                current = next;
+                renderMs();
+              }}
+              choices={[
+                { value: 'eu', label: 'Европа', badge: 'EU' },
+                { value: 'us', label: 'США', badge: 'US' },
+                { value: 'jp', label: 'Япония', badge: 'JP' },
+              ]}
+              allowCustom
+              showChips
+              onBeforeOpen={onBeforeOpen}
+            />,
+            root,
+          );
+        });
+      };
+
+      const root = document.createElement('div');
+      document.body.appendChild(root);
+      mountedRoots.push(root);
+      renderMs();
+
+      const trigger = root.querySelector(
+        '.tachyon-ms__trigger',
+      ) as HTMLButtonElement;
+      expect(trigger.textContent).toContain('Выбрано: 1 (Европа)');
+
+      act(() => {
+        trigger.click();
+      });
+      expect(onBeforeOpen).toHaveBeenCalledTimes(1);
+
+      const search = root.querySelector(
+        '.tachyon-ms__search-input',
+      ) as HTMLInputElement;
+      setInputValue(search, 'Япо');
+
+      const options = root.querySelectorAll('.tachyon-ms__option');
+      expect(options).toHaveLength(1);
+      expect(options[0].textContent).toContain('Япония');
+
+      act(() => {
+        (options[0] as HTMLElement).click();
+      });
+      expect(current).toEqual(['eu', 'jp']);
+
+      setInputValue(search, 'sg-custom');
+      const customBtn = root.querySelector(
+        '.tachyon-ms__custom-add-btn',
+      ) as HTMLButtonElement;
+      expect(customBtn).not.toBeNull();
+      act(() => {
+        customBtn.click();
+      });
+      expect(current).toEqual(['eu', 'jp', 'sg-custom']);
+
+      expect(
+        root.querySelector('.tachyon-ms__trigger')?.textContent,
+      ).toContain('Выбрано: 3 (Европа, Япония, ...)');
+    });
+  });
+
+  describe('ModalHost & ConfirmDialog', () => {
+    it('locks body scroll while open and closes top modal on Escape', () => {
+      document.body.style.overflow = 'auto';
+      const root = mount(<ModalHost />);
+
+      act(() => {
+        openModal({
+          id: 'base',
+          title: 'Базовая',
+          size: 'sm',
+          content: <ModalActions>ok</ModalActions>,
+        });
+        openModal({
+          id: 'top',
+          title: 'Верхняя',
+          size: 'lg',
+          content: <div>Детали</div>,
+        });
+      });
+
+      expect(document.body.style.overflow).toBe('hidden');
+      const dialogs = root.querySelectorAll('.ty-modal');
+      expect(dialogs).toHaveLength(2);
+      expect(dialogs[0].classList.contains('ty-modal--compact')).toBe(true);
+      expect(dialogs[1].classList.contains('ty-modal--wide')).toBe(true);
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      });
+      expect(root.querySelectorAll('.ty-modal')).toHaveLength(1);
+      expect(document.body.style.overflow).toBe('hidden');
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      });
+      expect(root.querySelectorAll('.ty-modal')).toHaveLength(0);
+      expect(document.body.style.overflow).toBe('auto');
+    });
+
+    it('resolves confirmDialog true on confirm and false on Escape', async () => {
+      const root = mount(<ModalHost />);
+      let firstResult: boolean | undefined;
+      act(() => {
+        void confirmDialog({
+          title: 'Удалить?',
+          message: 'Действие необратимо',
+          danger: true,
+        }).then((v) => {
+          firstResult = v;
+        });
+      });
+
+      const confirmBtn = root.querySelector(
+        '.btn-danger',
+      ) as HTMLButtonElement;
+      act(() => {
+        confirmBtn.click();
+      });
+      await Promise.resolve();
+      expect(firstResult).toBe(true);
+
+      let secondResult: boolean | undefined;
+      act(() => {
+        void confirmDialog({
+          title: 'Сбросить?',
+          message: 'Отмените по Esc',
+        }).then((v) => {
+          secondResult = v;
+        });
+      });
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      });
+      await Promise.resolve();
+      expect(secondResult).toBe(false);
+    });
+  });
+
+  describe('Switch, Select, ToastHost, CommunityListPicker', () => {
+    it('toggles Switch and changes Select value', () => {
+      const onToggle = vi.fn();
+      const onSelect = vi.fn();
+      const root = mount(
+        <div>
+          <Switch checked={false} onChange={onToggle} label="Включено" />
+          <Select
+            value="a"
+            options={[
+              { value: 'a', label: 'Альфа' },
+              { value: 'b', label: 'Бета' },
+            ]}
+            onChange={onSelect}
+          />
+        </div>,
+      );
+
+      const checkbox = root.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      act(() => {
+        checkbox.click();
+      });
+      expect(onToggle).toHaveBeenCalledWith(true);
+
+      const select = root.querySelector('select') as HTMLSelectElement;
+      act(() => {
+        select.value = 'b';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(onSelect).toHaveBeenCalledWith('b');
+    });
+
+    it('renders and dismisses toasts in ToastHost', () => {
+      const root = mount(<ToastHost />);
+      act(() => {
+        showToast('Сохранено', 'success', 0);
+      });
+      expect(root.textContent).toContain('Сохранено');
+      const closeBtn = root.querySelector('.toast-close') as HTMLButtonElement;
+      act(() => {
+        closeBtn.click();
+      });
+      expect(root.querySelectorAll('.toast')).toHaveLength(0);
+    });
+
+    it('filters and toggles .trs lists in CommunityListPicker and previews via API', async () => {
+      const previewSpy = vi
+        .spyOn(endpoints.rulesets, 'preview')
+        .mockResolvedValue({ ok: true, items: ['youtube.com'], total: 1 });
+      const onChange = vi.fn();
+      const root = mount(
+        <div>
+          <CommunityListPicker values={['ai_all']} onChange={onChange} />
+          <ModalHost />
+        </div>,
+      );
+
+      const search = root.querySelector(
+        '.tachyon-ruleset-picker__search',
+      ) as HTMLInputElement;
+      setInputValue(search, 'youtube');
+
+      const chip = root.querySelector(
+        '.tachyon-ruleset-picker__chip[data-list-key="youtube"]',
+      ) as HTMLButtonElement;
+      expect(chip).not.toBeNull();
+      act(() => {
+        chip.click();
+      });
+      expect(onChange).toHaveBeenCalledWith(['ai_all', 'youtube']);
+
+      const infoBtn = root.querySelector(
+        '.tachyon-ruleset-picker__chip[data-list-key="youtube"] .tachyon-ruleset-picker__chip-info',
+      ) as HTMLElement;
+      act(() => {
+        infoBtn.click();
+      });
+      await Promise.resolve();
+      expect(previewSpy).toHaveBeenCalled();
+    });
+  });
+});

@@ -1,0 +1,362 @@
+import type { ComponentChildren } from 'preact';
+import { useState } from 'preact/hooks';
+import { tr } from '../i18n';
+import { DynamicList } from './DynamicList';
+import { IconEye } from './Icons';
+import {
+  SearchableMultiSelect,
+  type MultiSelectChoice,
+} from './SearchableMultiSelect';
+import { Select, type SelectOption } from './Select';
+import { Switch } from './Switch';
+
+export type SchemaFieldType =
+  | 'text'
+  | 'number'
+  | 'password'
+  | 'textarea'
+  | 'select'
+  | 'switch'
+  | 'dynlist'
+  | 'multiselect'
+  | 'custom';
+
+export interface DescriptionLink {
+  text: string;
+  href: string;
+}
+
+export interface SchemaField {
+  key: string;
+  label: string;
+  type: SchemaFieldType;
+  placeholder?: string;
+  description?: string;
+  descriptionLinks?: DescriptionLink[];
+  disabled?: boolean;
+  secret?: boolean;
+  options?: SelectOption[];
+  choices?: MultiSelectChoice[];
+  dynlistChoices?: Record<string, string>;
+  allowCustom?: boolean;
+  showChips?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  rows?: number;
+  depends?: (values: Record<string, unknown>) => boolean;
+  validate?: (
+    value: unknown,
+    values: Record<string, unknown>,
+  ) => true | string;
+}
+
+export interface SchemaFormProps {
+  fields: SchemaField[];
+  values: Record<string, unknown>;
+  onChange: (key: string, val: unknown) => void;
+  errors?: Record<string, string>;
+  renderCustomWidget?: (
+    field: SchemaField,
+    values: Record<string, unknown>,
+  ) => ComponentChildren;
+}
+
+const REDACTED_TOKEN = '[REDACTED]';
+
+function isSafeHref(raw: string): boolean {
+  const href = raw.trim();
+  if (!href) return false;
+  if (href.startsWith('/') && !href.startsWith('//')) return true;
+  try {
+    const parsed = new URL(href);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function renderSafeDescription(
+  description?: string,
+  links?: DescriptionLink[],
+): ComponentChildren {
+  const nodes: ComponentChildren[] = [];
+
+  if (description) {
+    const withoutDangerous = description
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+
+    const anchorRe = /<a\s+[^>]*href=(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi;
+    let cursor = 0;
+    let match: RegExpExecArray | null;
+    let keyIdx = 0;
+
+    while ((match = anchorRe.exec(withoutDangerous)) !== null) {
+      if (match.index > cursor) {
+        const plain = withoutDangerous
+          .slice(cursor, match.index)
+          .replace(/<[^>]+>/g, '');
+        if (plain) nodes.push(plain);
+      }
+      const href = (match[1] ?? match[2] ?? '').trim();
+      const text = match[3].replace(/<[^>]+>/g, '');
+      if (isSafeHref(href) && text) {
+        nodes.push(
+          <a
+            key={`desc-a-${keyIdx++}`}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {text}
+          </a>,
+        );
+      }
+      cursor = match.index + match[0].length;
+    }
+
+    if (cursor < withoutDangerous.length) {
+      const tail = withoutDangerous.slice(cursor).replace(/<[^>]+>/g, '');
+      if (tail) nodes.push(tail);
+    }
+  }
+
+  if (links && links.length > 0) {
+    links.forEach((link, idx) => {
+      if (!isSafeHref(link.href)) return;
+      if (nodes.length > 0) nodes.push(' ');
+      nodes.push(
+        <a
+          key={`ext-a-${idx}`}
+          href={link.href}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {link.text}
+        </a>,
+      );
+    });
+  }
+
+  return nodes.length > 0 ? nodes : null;
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => String(item));
+}
+
+export function SchemaForm({
+  fields,
+  values,
+  onChange,
+  errors,
+  renderCustomWidget,
+}: SchemaFormProps) {
+  const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
+
+  const toggleReveal = (key: string) => {
+    setRevealedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  return (
+    <div class="ty-schema-form">
+      {fields.map((field) => {
+        if (field.depends && !field.depends(values)) {
+          return null;
+        }
+
+        const rawVal = values[field.key];
+        const validationVerdict = field.validate
+          ? field.validate(rawVal, values)
+          : true;
+        const fieldError =
+          errors?.[field.key] ??
+          (validationVerdict !== true ? validationVerdict : undefined);
+
+        const descNode = renderSafeDescription(
+          field.description,
+          field.descriptionLinks,
+        );
+
+        const fieldId = `ty-field-${field.key}`;
+
+        if (field.type === 'switch') {
+          const checked =
+            rawVal === true || rawVal === 1 || rawVal === '1' || rawVal === 'true';
+          return (
+            <div
+              key={field.key}
+              class="ty-form-row ty-form-row--switch"
+              data-field-key={field.key}
+            >
+              <label class="ty-form-row__label" for={fieldId}>
+                {field.label}
+              </label>
+              <div class="ty-form-row__control">
+                <Switch
+                  id={fieldId}
+                  checked={checked}
+                  disabled={field.disabled}
+                  onChange={(next) => onChange(field.key, next)}
+                />
+                {descNode && <div class="ty-form-row__desc">{descNode}</div>}
+              </div>
+              {fieldError && (
+                <div class="ty-form-row__error" role="alert">
+                  {fieldError}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        let control: ComponentChildren;
+        if (field.type === 'custom') {
+          control = renderCustomWidget?.(field, values) ?? null;
+        } else if (field.type === 'select') {
+          control = (
+            <Select
+              id={fieldId}
+              value={String(rawVal ?? '')}
+              options={field.options ?? []}
+              disabled={field.disabled}
+              onChange={(val) => onChange(field.key, val)}
+            />
+          );
+        } else if (field.type === 'textarea') {
+          control = (
+            <textarea
+              id={fieldId}
+              class="ty-textarea"
+              rows={field.rows ?? 4}
+              value={String(rawVal ?? '')}
+              placeholder={field.placeholder}
+              disabled={field.disabled}
+              onInput={(event) =>
+                onChange(
+                  field.key,
+                  (event.currentTarget as HTMLTextAreaElement).value,
+                )
+              }
+            />
+          );
+        } else if (field.type === 'number') {
+          control = (
+            <input
+              id={fieldId}
+              type="number"
+              class="ty-input ty-tabnum"
+              min={field.min}
+              max={field.max}
+              step={field.step}
+              value={rawVal === undefined || rawVal === null ? '' : String(rawVal)}
+              placeholder={field.placeholder}
+              disabled={field.disabled}
+              onInput={(event) => {
+                const text = (event.currentTarget as HTMLInputElement).value;
+                onChange(field.key, text === '' ? '' : Number(text));
+              }}
+            />
+          );
+        } else if (field.type === 'dynlist') {
+          control = (
+            <DynamicList
+              values={asStringArray(rawVal)}
+              choices={field.dynlistChoices}
+              placeholder={field.placeholder}
+              disabled={field.disabled}
+              onChange={(next) => onChange(field.key, next)}
+            />
+          );
+        } else if (field.type === 'multiselect') {
+          control = (
+            <SearchableMultiSelect
+              values={asStringArray(rawVal)}
+              choices={field.choices ?? []}
+              allowCustom={field.allowCustom}
+              showChips={field.showChips}
+              placeholder={field.placeholder}
+              disabled={field.disabled}
+              onChange={(next) => onChange(field.key, next)}
+            />
+          );
+        } else if (field.type === 'password' || field.secret) {
+          const isRedacted = rawVal === REDACTED_TOKEN;
+          const revealed = Boolean(revealedKeys[field.key]);
+          control = (
+            <div class="ty-secret-wrap">
+              <input
+                id={fieldId}
+                type={revealed ? 'text' : 'password'}
+                class="ty-input mono"
+                value={isRedacted ? '' : String(rawVal ?? '')}
+                placeholder={
+                  isRedacted
+                    ? tr(
+                        'Сохранён (введите новое значение для замены)',
+                        'Saved (enter a new value to replace)',
+                      )
+                    : field.placeholder
+                }
+                disabled={field.disabled}
+                onInput={(event) =>
+                  onChange(
+                    field.key,
+                    (event.currentTarget as HTMLInputElement).value,
+                  )
+                }
+              />
+              <button
+                type="button"
+                class="btn btn-sm ty-secret-toggle"
+                aria-label={
+                  revealed
+                    ? tr('Скрыть значение', 'Hide value')
+                    : tr('Показать значение', 'Show value')
+                }
+                aria-pressed={revealed}
+                onClick={() => toggleReveal(field.key)}
+              >
+                <IconEye size={14} />
+              </button>
+            </div>
+          );
+        } else {
+          control = (
+            <input
+              id={fieldId}
+              type="text"
+              class="ty-input"
+              value={String(rawVal ?? '')}
+              placeholder={field.placeholder}
+              disabled={field.disabled}
+              onInput={(event) =>
+                onChange(
+                  field.key,
+                  (event.currentTarget as HTMLInputElement).value,
+                )
+              }
+            />
+          );
+        }
+
+        return (
+          <div key={field.key} class="ty-form-row" data-field-key={field.key}>
+            <label class="ty-form-row__label" for={fieldId}>
+              {field.label}
+            </label>
+            <div class="ty-form-row__control">{control}</div>
+            {descNode && <div class="ty-form-row__desc">{descNode}</div>}
+            {fieldError && (
+              <div class="ty-form-row__error" role="alert">
+                {fieldError}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

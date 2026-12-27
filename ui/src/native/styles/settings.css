@@ -1,0 +1,199 @@
+/* Settings: 9 settings tabs, DNS Speed Test ping pills, IPv6/FakeIP badges, Stream/TV-Skip/Watchdog/Snapshots, Updates */
+.tachyon-settings-list-card,
+.tachyon-stream-card,
+.tachyon_updates-page__component {
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  padding: 14px 16px;
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tachyon_updates-page__components {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.tachyon_updates-page__component__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tachyon_updates-page__component__title {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.tachyon_updates-page__component__header-version {
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: var(--r-xs);
+  background: var(--hover);
+  border: 1px solid var(--border);
+}
+
+/* DNS Speed Test (exact beta.8 outside-right ping pills: calc(100% - 112px)) */
+.tachyon-dns-speed-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ty-dynlist.tachyon-dns-speed-enabled,
+.tachyon-dns-speed-enabled {
+  max-width: calc(100% - 112px);
+  width: calc(100% - 112px);
+}
+
+.tachyon-dns-speed-enabled > .item {
+  position: relative;
+  overflow: visible;
+}
+
+.tachyon-dns-speed-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 90px;
+  max-width: 102px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.tachyon-dns-speed-enabled > .item > .tachyon-dns-speed-value {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.ty-dynlist__outside-right .tachyon-dns-speed-value {
+  position: static;
+  transform: none;
+}
+
+.tachyon-dns-speed-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+
+.tachyon-dns-speed-results {
+  width: 100%;
+  table-layout: fixed;
+  margin: 12px 0;
+  border-collapse: collapse;
+  border: 1px solid var(--border-strong);
+}
+
+.tachyon-dns-speed-results th,
+.tachyon-dns-speed-results td {
+  padding: 9px 12px;
+  text-align: left;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--border);
+}
+
+.tachyon-dns-speed-results th {
+  background: var(--hover);
+  color: var(--text2);
+  font-weight: 500;
+}
+
+.tachyon-dns-speed-results tbody tr:nth-child(even) {
+  background: var(--row-hover);
+}
+
+.tachyon-dns-speed-results td:last-child {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* Stream / TV-Skip / Watchdog / Snapshots */
+.tachyon-stream-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tachyon-stream-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border);
+  background: var(--hover);
+  color: var(--text2);
+  font-size: 11px;
+}
+
+.tachyon-stream-endpoint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.tachyon-stream-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px;
+}
+
+.ty-ipv6-badge,
+.ty-fakeip-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-xs);
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--hover);
+  color: var(--text2);
+}
+
+.ty-snapshot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+@media (max-width: 600px) {
+  .ty-dynlist.tachyon-dns-speed-enabled,
+  .tachyon-dns-speed-enabled {
+    min-width: 0;
+    max-width: calc(100% - 98px);
+    width: calc(100% - 98px);
+  }
+}
