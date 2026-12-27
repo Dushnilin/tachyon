@@ -46,9 +46,11 @@ EXPECTED_MODES = {
     "share/tachyon/entware-manifest.json": 0o644,
     "share/tachyon/www/ui/index.html": 0o644,
     "share/tachyon/www/ui/index.html.gz": 0o644,
-    "share/tachyon/www/ui/assets/app.js": 0o644,
     "share/tachyon/www/ui/assets/app.js.gz": 0o644,
+    "share/tachyon/www/ui/assets/app.css.gz": 0o644,
     "share/tachyon/www/ui/assets/style.css": 0o644,
+    "share/tachyon/www/ui/fonts/flags.woff2": 0o644,
+    "share/tachyon/www/ui/i18n/ru.json.gz": 0o644,
     "share/tachyon/www/ui/logo.svg": 0o644,
     "share/tachyon/www/ui/sub/meta.json": 0o644,
 }
@@ -84,6 +86,8 @@ def check_entware_tarball() -> None:
 
         views_dir = os.path.join(td, "views")
         os.makedirs(os.path.join(views_dir, "assets"), exist_ok=True)
+        os.makedirs(os.path.join(views_dir, "fonts"), exist_ok=True)
+        os.makedirs(os.path.join(views_dir, "i18n"), exist_ok=True)
         os.makedirs(os.path.join(views_dir, "sub"), exist_ok=True)
         gz_payload = b"\x1f\x8b\x08\x00\r\n\x01\x02binary-gzip"
         with open(os.path.join(views_dir, "index.html"), "wb") as f:
@@ -94,8 +98,18 @@ def check_entware_tarball() -> None:
             f.write(b"console.log('tachyon');\n")
         with open(os.path.join(views_dir, "assets", "app.js.gz"), "wb") as f:
             f.write(gz_payload)
+        with open(os.path.join(views_dir, "assets", "app.css"), "wb") as f:
+            f.write(b"body { color: #000; }\n")
+        with open(os.path.join(views_dir, "assets", "app.css.gz"), "wb") as f:
+            f.write(gz_payload)
         with open(os.path.join(views_dir, "assets", "style.css"), "wb") as f:
             f.write(b"body { margin: 0; }\n")
+        with open(os.path.join(views_dir, "fonts", "flags.woff2"), "wb") as f:
+            f.write(b"wOF2-fixture\n")
+        with open(os.path.join(views_dir, "i18n", "ru.json"), "wb") as f:
+            f.write(b'{"ok": true}\n')
+        with open(os.path.join(views_dir, "i18n", "ru.json.gz"), "wb") as f:
+            f.write(gz_payload)
         with open(os.path.join(views_dir, "logo.svg"), "wb") as f:
             f.write(b"<svg xmlns='http://www.w3.org/2000/svg'/>\n")
         with open(os.path.join(views_dir, "sub", "meta.json"), "wb") as f:
@@ -148,6 +162,14 @@ def check_entware_tarball() -> None:
         assert "share/tachyon/www/ui/ignored.map" not in archived_files, (
             "Non-asset .map file must not be packaged"
         )
+        for excluded_raw in (
+            "share/tachyon/www/ui/assets/app.js",
+            "share/tachyon/www/ui/assets/app.css",
+            "share/tachyon/www/ui/i18n/ru.json",
+        ):
+            assert excluded_raw not in archived_files, (
+                f"Raw duplicate {excluded_raw} must not be packaged alongside .gz"
+            )
         assert archived_files["share/tachyon/www/ui/assets/app.js.gz"][1] == gz_payload, (
             "Binary .gz asset must not be CRLF-rewritten"
         )

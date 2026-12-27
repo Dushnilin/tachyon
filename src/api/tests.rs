@@ -2790,6 +2790,144 @@ mod p5_api_contract_tests {
             .join()
             .unwrap();
     }
+
+    #[test]
+    fn test_static_ui_gz_only_fallback_and_vary_header() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
+                    let tmp_dir = std::env::temp_dir().join(format!(
+                        "tachyon_api_gz_ui_test_{}_{}",
+                        std::process::id(),
+                        crate::store::unix_now_secs()
+                    ));
+                    let ui_dir = tmp_dir.join("ui");
+                    std::fs::create_dir_all(ui_dir.join("assets")).unwrap();
+                    let index_html = b"<!doctype html><title>T</title>";
+                    let gz_js: &[u8] = &[
+                        31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 75, 206, 207, 43, 206, 207, 73, 213,
+                        203, 201, 79, 215, 48, 212, 180, 6, 0, 61, 238, 35, 32, 15, 0, 0, 0,
+                    ];
+                    std::fs::write(ui_dir.join("index.html"), index_html).unwrap();
+                    std::fs::write(ui_dir.join("index.html.gz"), gz_js).unwrap();
+                    std::fs::write(ui_dir.join("assets/app-1234.js.gz"), gz_js).unwrap();
+
+                    let state = AppState::load_or_create(tmp_dir.join("tachyon.json")).unwrap();
+                    *state.ui_dir_override.write().unwrap() = Some(ui_dir);
+                    let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+                    let srv = tokio::spawn(run_server_on_listener(
+                        listener,
+                        addr.to_string(),
+                        String::new(),
+                        Arc::clone(&state),
+                        Arc::clone(&core),
+                    ));
+
+                    async fn send_raw_bytes(addr: std::net::SocketAddr, req: &str) -> Vec<u8> {
+                        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+                        sock.write_all(req.as_bytes()).await.unwrap();
+                        let mut buf = Vec::new();
+                        sock.read_to_end(&mut buf).await.unwrap();
+                        buf
+                    }
+
+                    let gz_resp = send_raw_bytes(
+                        addr,
+                        "GET /assets/app-1234.js HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    let gz_text = String::from_utf8_lossy(&gz_resp);
+                    assert!(gz_text.starts_with("HTTP/1.1 200 OK"), "{gz_text}");
+                    assert!(gz_text.contains("Content-Encoding: gzip\r\n"), "{gz_text}");
+                    assert!(gz_text.contains("Vary: Accept-Encoding\r\n"), "{gz_text}");
+                    assert!(gz_text.contains("\"ui-gz-"), "{gz_text}");
+                    let gz_etag = gz_text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("ETag: ").or_else(|| l.strip_prefix("ETag:")))
+                        .unwrap()
+                        .trim()
+                        .trim_end_matches('\r')
+                        .to_string();
+
+                    let not_mod = send_raw_bytes(
+                        addr,
+                        &format!(
+                            "GET /assets/app-1234.js HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: gzip\r\nIf-None-Match: {gz_etag}\r\nConnection: close\r\n\r\n"
+                        ),
+                    )
+                    .await;
+                    let not_mod_text = String::from_utf8_lossy(&not_mod);
+                    assert!(not_mod_text.starts_with("HTTP/1.1 304 Not Modified"), "{not_mod_text}");
+                    assert!(not_mod_text.contains("Vary: Accept-Encoding\r\n"), "{not_mod_text}");
+
+                    let plain_resp = send_raw_bytes(
+                        addr,
+                        "GET /assets/app-1234.js HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    let plain_text = String::from_utf8_lossy(&plain_resp);
+                    let has_gzip_bin = std::process::Command::new("gzip")
+                        .arg("--version")
+                        .output()
+                        .is_ok_and(|o| o.status.success());
+                    if has_gzip_bin {
+                        assert!(plain_text.starts_with("HTTP/1.1 200 OK"), "{plain_text}");
+                        assert!(!plain_text.contains("Content-Encoding: gzip"), "{plain_text}");
+                        assert!(plain_text.contains("Vary: Accept-Encoding\r\n"), "{plain_text}");
+                        assert!(plain_text.contains("\"ui-plain-"), "{plain_text}");
+                        assert!(plain_text.ends_with("console.log(1);"), "{plain_text}");
+                    } else {
+                        assert!(
+                            plain_text.starts_with("HTTP/1.1 406 Not Acceptable"),
+                            "{plain_text}"
+                        );
+                        assert!(plain_text.contains("Vary: Accept-Encoding\r\n"), "{plain_text}");
+                    }
+
+                    let head_plain = send_raw_bytes(
+                        addr,
+                        "HEAD /assets/app-1234.js HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    let head_text = String::from_utf8_lossy(&head_plain);
+                    if has_gzip_bin {
+                        assert!(head_text.starts_with("HTTP/1.1 200 OK"), "{head_text}");
+                    } else {
+                        assert!(
+                            head_text.starts_with("HTTP/1.1 406 Not Acceptable"),
+                            "{head_text}"
+                        );
+                    }
+                    assert!(head_text.contains("Vary: Accept-Encoding\r\n"), "{head_text}");
+                    assert!(head_text.ends_with("\r\n\r\n"), "{head_text}");
+
+                    let index_plain = send_raw_bytes(
+                        addr,
+                        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    let index_text = String::from_utf8_lossy(&index_plain);
+                    assert!(index_text.starts_with("HTTP/1.1 200 OK"), "{index_text}");
+                    assert!(!index_text.contains("Content-Encoding: gzip"), "{index_text}");
+                    assert!(index_text.contains("Vary: Accept-Encoding\r\n"), "{index_text}");
+                    assert!(index_text.ends_with("<!doctype html><title>T</title>"), "{index_text}");
+
+                    srv.abort();
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }
 
 async fn send_http_request(

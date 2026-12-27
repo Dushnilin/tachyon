@@ -300,6 +300,74 @@ class OpenWrtPackageTest(unittest.TestCase):
                 self.assertNotIn("usr/share/tachyon/ui/assets/app.js.map", names)
                 self.assertIn("www/luci-static/resources/view/tachyon/launcher.js", names)
 
+    def test_gz_only_deduplication_in_ipk_and_apk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            payload = elf_header(*TARGETS["aarch64"]) + b"fixture-only"
+            binary = directory / "tachyon"
+            binary.write_bytes(payload)
+            views = directory / "views"
+            (views / "assets").mkdir(parents=True)
+            (views / "i18n").mkdir(parents=True)
+            (views / "fonts").mkdir(parents=True)
+
+            gz_bytes = b"\x1f\x8b\x08\x00\r\nfixture-gz"
+            (views / "index.html").write_text("<!doctype html><div id='app'></div>", encoding="utf-8")
+            (views / "index.html.gz").write_bytes(gz_bytes)
+            (views / "assets" / "app.js").write_text("console.log('raw');", encoding="utf-8")
+            (views / "assets" / "app.js.gz").write_bytes(gz_bytes)
+            (views / "assets" / "app.css").write_text("body{color:#000}", encoding="utf-8")
+            (views / "assets" / "app.css.gz").write_bytes(gz_bytes)
+            (views / "i18n" / "ru.json").write_text('{"ok":true}', encoding="utf-8")
+            (views / "i18n" / "ru.json.gz").write_bytes(gz_bytes)
+            (views / "fonts" / "flags.woff2").write_bytes(b"wOF2-fixture")
+
+            ipk, apk = directory / "dedup.ipk", directory / "dedup.apk"
+            res = subprocess.run(
+                [
+                    sys.executable, ROOT / "tools/build_openwrt_pkg.py",
+                    "--bin", binary, "--arch", "aarch64",
+                    "--target-triple", "aarch64-unknown-linux-musl",
+                    "--version", "2.0.0-test",
+                    "--views-dir", views, "--out-ipk", ipk, "--out-apk", apk,
+                ],
+                cwd=ROOT,
+                env={**os.environ, "SOURCE_DATE_EPOCH": "1700000000"},
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+            expected_present = (
+                "usr/share/tachyon/ui/index.html",
+                "usr/share/tachyon/ui/index.html.gz",
+                "usr/share/tachyon/ui/assets/app.js.gz",
+                "usr/share/tachyon/ui/assets/app.css.gz",
+                "usr/share/tachyon/ui/i18n/ru.json.gz",
+                "usr/share/tachyon/ui/fonts/flags.woff2",
+            )
+            expected_absent = (
+                "usr/share/tachyon/ui/assets/app.js",
+                "usr/share/tachyon/ui/assets/app.css",
+                "usr/share/tachyon/ui/i18n/ru.json",
+            )
+
+            with tarfile.open(ipk, "r:gz") as outer:
+                data = outer.extractfile("./data.tar.gz").read()
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+                names = set(archive.getnames())
+                for rel in expected_present:
+                    self.assertIn(f"./{rel}", names)
+                for rel in expected_absent:
+                    self.assertNotIn(f"./{rel}", names)
+
+            with tarfile.open(fileobj=io.BytesIO(gzip.decompress(apk.read_bytes())),
+                              mode="r:", ignore_zeros=True) as archive:
+                names = set(archive.getnames())
+                for rel in expected_present:
+                    self.assertIn(rel, names)
+                for rel in expected_absent:
+                    self.assertNotIn(rel, names)
+
     def test_tachyon_init_hardening(self):
         init_path = ROOT / "openwrt" / "tachyon.init"
         raw = init_path.read_bytes()

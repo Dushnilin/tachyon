@@ -33,6 +33,7 @@ VIEW_EXTENSIONS = (
     ".txt",
 )
 BINARY_EXTENSIONS = (".gz", ".ico", ".png", ".jpg", ".jpeg", ".webp", ".woff2", ".woff")
+GZ_DEDUP_EXTENSIONS = (".js", ".mjs", ".css", ".json", ".svg")
 
 HOOK_SPECS = (
     ("ndm/netfilter.d/100-tachyon.sh", "share/tachyon/hooks/ndm/netfilter.d/100-tachyon.sh", 0o755),
@@ -85,13 +86,18 @@ def _collect_view_assets(views_dir: str) -> list[tuple[str, bytes]]:
             if not lower.endswith(VIEW_EXTENSIONS):
                 continue
             full = os.path.join(root, entry)
-            if os.path.isfile(full):
-                rel = os.path.relpath(full, views_dir).replace(os.sep, "/")
-                with open(full, "rb") as f:
-                    raw = f.read()
-                if not lower.endswith(BINARY_EXTENSIONS):
-                    raw = raw.replace(b"\r\n", b"\n")
-                assets.append((rel, raw))
+            if not os.path.isfile(full):
+                continue
+            # Keep index.html + index.html.gz for plain HTTP clients; strip raw duplicates
+            # for pre-compressed static bundles so router flash stores only .gz.
+            if lower.endswith(GZ_DEDUP_EXTENSIONS) and os.path.isfile(f"{full}.gz"):
+                continue
+            rel = os.path.relpath(full, views_dir).replace(os.sep, "/")
+            with open(full, "rb") as f:
+                raw = f.read()
+            if not lower.endswith(BINARY_EXTENSIONS):
+                raw = raw.replace(b"\r\n", b"\n")
+            assets.append((rel, raw))
     return sorted(assets, key=lambda item: item[0])
 
 

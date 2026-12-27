@@ -13,6 +13,7 @@ pub struct ResolvedUiAsset {
     pub size: u64,
     pub etag: String,
     pub is_gzip: bool,
+    pub needs_decompress: bool,
     pub is_immutable: bool,
 }
 
@@ -105,6 +106,36 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
     }
 }
 
+fn build_resolved_asset(
+    path: PathBuf,
+    content_type: &'static str,
+    etag_prefix: &str,
+    is_gzip: bool,
+    needs_decompress: bool,
+    is_immutable: bool,
+) -> Option<ResolvedUiAsset> {
+    if !path.is_file() {
+        return None;
+    }
+    let meta = std::fs::metadata(&path).ok()?;
+    let size = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some(ResolvedUiAsset {
+        path,
+        content_type,
+        size,
+        etag: format!("\"{etag_prefix}-{size}-{mtime}\""),
+        is_gzip,
+        needs_decompress,
+        is_immutable,
+    })
+}
+
 fn stat_asset_in_root(
     root: &Path,
     rel: &Path,
@@ -116,48 +147,32 @@ fn stat_asset_in_root(
         return None;
     }
     let content_type = content_type_for_path(&target);
-    if accept_gzip {
-        let mut gz_os = target.as_os_str().to_os_string();
-        gz_os.push(".gz");
-        let gz_path = PathBuf::from(gz_os);
-        if gz_path.is_file()
-            && let Ok(meta) = std::fs::metadata(&gz_path)
-        {
-            let size = meta.len();
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            return Some(ResolvedUiAsset {
-                path: gz_path,
-                content_type,
-                size,
-                etag: format!("\"ui-gz-{size}-{mtime}\""),
-                is_gzip: true,
-                is_immutable,
-            });
-        }
-    }
-    if target.is_file()
-        && let Ok(meta) = std::fs::metadata(&target)
-    {
-        let size = meta.len();
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        return Some(ResolvedUiAsset {
-            path: target,
+    let mut gz_os = target.as_os_str().to_os_string();
+    gz_os.push(".gz");
+    let gz_path = PathBuf::from(gz_os);
+
+    if accept_gzip
+        && let Some(asset) = build_resolved_asset(
+            gz_path.clone(),
             content_type,
-            size,
-            etag: format!("\"ui-{size}-{mtime}\""),
-            is_gzip: false,
+            "ui-gz",
+            true,
+            false,
             is_immutable,
-        });
+        )
+    {
+        return Some(asset);
+    }
+    if let Some(asset) =
+        build_resolved_asset(target, content_type, "ui", false, false, is_immutable)
+    {
+        return Some(asset);
+    }
+    if !accept_gzip
+        && let Some(asset) =
+            build_resolved_asset(gz_path, content_type, "ui-plain", false, true, is_immutable)
+    {
+        return Some(asset);
     }
     None
 }
@@ -234,6 +249,7 @@ mod tests {
             resolve_ui_asset_in_roots(std::slice::from_ref(&dir), "assets/app-1234.js", true)
                 .expect("asset with gz");
         assert!(with_gz.is_gzip);
+        assert!(!with_gz.needs_decompress);
         assert!(with_gz.is_immutable);
         assert_eq!(
             with_gz.content_type,
@@ -246,6 +262,7 @@ mod tests {
             resolve_ui_asset_in_roots(std::slice::from_ref(&dir), "assets/app-1234.js", false)
                 .expect("asset without gz");
         assert!(!without_gz.is_gzip);
+        assert!(!without_gz.needs_decompress);
         assert!(without_gz.is_immutable);
         assert!(without_gz.etag.starts_with("\"ui-"));
         assert_eq!(without_gz.path, js_path);
@@ -269,6 +286,42 @@ mod tests {
                 "path traversal must be rejected: {bad:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_resolve_ui_asset_gz_only_sets_needs_decompress_for_non_gzip_client() {
+        let dir = make_temp_dir("gz_only");
+        let gz_path = dir.join("assets/app-1234.js.gz");
+        std::fs::write(&gz_path, b"\x1f\x8b\x08\x00").expect("write gz");
+
+        let with_gz =
+            resolve_ui_asset_in_roots(std::slice::from_ref(&dir), "assets/app-1234.js", true)
+                .expect("asset with gz");
+        assert!(with_gz.is_gzip);
+        assert!(!with_gz.needs_decompress);
+        assert!(with_gz.is_immutable);
+        assert_eq!(
+            with_gz.content_type,
+            "application/javascript; charset=utf-8"
+        );
+        assert!(with_gz.etag.starts_with("\"ui-gz-"));
+        assert_eq!(with_gz.path, gz_path);
+
+        let without_gz =
+            resolve_ui_asset_in_roots(std::slice::from_ref(&dir), "assets/app-1234.js", false)
+                .expect("gz-only asset should still resolve for non-gzip client");
+        assert!(!without_gz.is_gzip);
+        assert!(without_gz.needs_decompress);
+        assert!(without_gz.is_immutable);
+        assert_eq!(
+            without_gz.content_type,
+            "application/javascript; charset=utf-8"
+        );
+        assert!(without_gz.etag.starts_with("\"ui-plain-"));
+        assert_ne!(without_gz.etag, with_gz.etag);
+        assert_eq!(without_gz.path, gz_path);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

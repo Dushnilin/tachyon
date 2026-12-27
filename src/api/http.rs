@@ -296,7 +296,7 @@ pub(super) async fn send_bytes(
 
 pub(super) async fn send_not_modified(stream: &mut TcpStream, etag: &str) -> anyhow::Result<()> {
     let head = format!(
-        "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nCache-Control: public, max-age=31536000, immutable\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nVary: Accept-Encoding\r\nCache-Control: public, max-age=31536000, immutable\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).await?;
     Ok(())
@@ -352,6 +352,67 @@ pub(super) async fn stream_static_file_encoded_opt(
             break;
         }
         stream.write_all(&chunk[..n]).await?;
+    }
+    Ok(())
+}
+
+const MAX_GZIP_DECOMPRESS_BYTES: usize = 8 * 1024 * 1024;
+
+async fn read_gzip_decompressed_capped(path: &std::path::Path) -> Option<Vec<u8>> {
+    let mut cmd = tokio::process::Command::new("gzip");
+    cmd.arg("-dc")
+        .arg(path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let read_fut = async {
+        let mut limited = stdout.take((MAX_GZIP_DECOMPRESS_BYTES + 1) as u64);
+        let mut buf = Vec::new();
+        if limited.read_to_end(&mut buf).await.is_err() || buf.len() > MAX_GZIP_DECOMPRESS_BYTES {
+            let _ = child.kill().await;
+            return None;
+        }
+        let status = child.wait().await.ok()?;
+        if !status.success() {
+            return None;
+        }
+        Some(buf)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), read_fut)
+        .await
+        .ok()
+        .flatten()
+}
+
+pub(super) async fn stream_decompressed_gzip_asset(
+    stream: &mut TcpStream,
+    path: &std::path::Path,
+    content_type: &str,
+    etag: &str,
+    cache_control: &str,
+    head_only: bool,
+) -> anyhow::Result<()> {
+    let Some(body) = read_gzip_decompressed_capped(path).await else {
+        let err_body = br#"{"error":"gzip encoding required for this asset"}"#;
+        let head = format!(
+            "HTTP/1.1 406 Not Acceptable\r\nContent-Type: application/json; charset=utf-8\r\nVary: Accept-Encoding\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            err_body.len()
+        );
+        stream.write_all(head.as_bytes()).await?;
+        if !head_only {
+            stream.write_all(err_body).await?;
+        }
+        return Ok(());
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nVary: Accept-Encoding\r\nContent-Length: {}\r\nETag: {etag}\r\nCache-Control: {cache_control}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    if !head_only && !body.is_empty() {
+        stream.write_all(&body).await?;
     }
     Ok(())
 }

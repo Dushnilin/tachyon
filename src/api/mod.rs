@@ -653,6 +653,17 @@ pub(super) async fn handle_conn(
                 } else {
                     "no-cache"
                 };
+                if asset.needs_decompress {
+                    return stream_decompressed_gzip_asset(
+                        &mut stream,
+                        &asset.path,
+                        asset.content_type,
+                        &asset.etag,
+                        cache_ctrl,
+                        head_only,
+                    )
+                    .await;
+                }
                 return stream_static_file_encoded_opt(
                     &mut stream,
                     &asset.path,
