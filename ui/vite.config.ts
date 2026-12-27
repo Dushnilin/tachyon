@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
@@ -34,6 +35,17 @@ export default defineConfig(({ mode }) => {
       ? 'light'
       : 'full';
 
+  const isNativeUi = process.env.TACHYON_NATIVE_UI === '1';
+  const nativeHtmlPath = path.resolve(process.cwd(), 'index-native.html');
+  const nativeEntryPath = path.resolve(process.cwd(), 'src/native/main.tsx');
+  const nativeInput = isNativeUi
+    ? fs.existsSync(nativeHtmlPath)
+      ? nativeHtmlPath
+      : fs.existsSync(nativeEntryPath)
+        ? nativeEntryPath
+        : undefined
+    : undefined;
+
   return {
     base: '/',
     plugins: [tachyonEditionStripPlugin(edition)],
@@ -51,6 +63,7 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       chunkSizeWarningLimit: 4500,
       rollupOptions: {
+        ...(nativeInput ? { input: nativeInput } : {}),
         output: {
           entryFileNames: 'assets/[name]-[hash].js',
           chunkFileNames: 'assets/[name]-[hash].js',
@@ -61,7 +74,7 @@ export default defineConfig(({ mode }) => {
     test: {
       environment: 'jsdom',
       globals: true,
-      include: ['src/runtime/**/*.test.ts'],
+      include: ['src/runtime/**/*.test.ts', 'src/native/**/*.test.{ts,tsx}'],
       setupFiles: [path.resolve(process.cwd(), 'src/runtime/testSetup.ts')],
     },
   };

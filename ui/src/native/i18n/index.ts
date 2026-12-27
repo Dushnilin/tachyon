@@ -1,0 +1,161 @@
+import { useEffect, useState } from 'preact/hooks';
+import type { Lang } from '../api/types';
+
+const LANG_STORAGE_KEY = 'tachyon_lang';
+
+let activeLang: Lang = 'ru';
+let dictionary: Record<string, string> = {};
+let ruLoaded = false;
+let loadPromise: Promise<void> | null = null;
+const listeners = new Set<() => void>();
+
+function normalizeLang(raw?: string | null): Lang {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .startsWith('en')
+    ? 'en'
+    : 'ru';
+}
+
+function syncDocumentLang(lang: Lang): void {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.lang = lang;
+  }
+}
+
+function notify(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function formatPrintf(template: string, args: unknown[]): string {
+  if (args.length === 0) return template;
+  let idx = 0;
+  return String(template).replace(
+    /%(?:(\d+)\$)?([#0\- +]*)(\d+)?(?:\.(\d+))?([%sdifuxX])/g,
+    (match, pos, _flags, _width, prec, spec) => {
+      if (spec === '%') return '%';
+      const argIdx = pos ? Number(pos) - 1 : idx++;
+      const val = args[argIdx];
+      if (val === undefined || val === null) {
+        return spec === 'd' || spec === 'i' || spec === 'f' ? '0' : '';
+      }
+      if (spec === 's') return String(val);
+      if (spec === 'd' || spec === 'i') return String(Math.trunc(Number(val)));
+      if (spec === 'u') return String(Math.max(0, Math.trunc(Number(val))));
+      if (spec === 'f') {
+        const num = Number(val);
+        return prec !== undefined ? num.toFixed(Number(prec)) : String(num);
+      }
+      if (spec === 'x') return Math.trunc(Number(val)).toString(16);
+      if (spec === 'X') return Math.trunc(Number(val)).toString(16).toUpperCase();
+      return match;
+    },
+  );
+}
+
+async function ensureRuDictionary(): Promise<void> {
+  if (ruLoaded) return;
+  if (loadPromise) return loadPromise;
+  if (typeof fetch !== 'function') return;
+
+  const buildId =
+    typeof __TACHYON_BUILD_ID__ !== 'undefined'
+      ? String(__TACHYON_BUILD_ID__)
+      : String(Date.now());
+
+  loadPromise = (async () => {
+    try {
+      const res = await fetch(
+        `/i18n/ru.json?v=${encodeURIComponent(buildId)}`,
+        { cache: 'no-cache' },
+      );
+      if (!res.ok) return;
+      const parsed = (await res.json()) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        dictionary = parsed as Record<string, string>;
+        ruLoaded = true;
+      }
+    } catch {
+      // Keep fallback keys visible if dictionary request fails.
+    } finally {
+      loadPromise = null;
+    }
+  })();
+
+  return loadPromise;
+}
+
+export async function initI18n(lang?: Lang): Promise<void> {
+  let chosen: Lang = 'ru';
+  if (lang === 'ru' || lang === 'en') {
+    chosen = lang;
+  } else {
+    try {
+      const saved =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem(LANG_STORAGE_KEY)
+          : null;
+      if (saved) {
+        chosen = normalizeLang(saved);
+      }
+    } catch {
+      chosen = 'ru';
+    }
+  }
+  activeLang = chosen;
+  syncDocumentLang(chosen);
+  if (chosen === 'ru') {
+    await ensureRuDictionary();
+  }
+  notify();
+}
+
+export async function setLang(lang: Lang): Promise<void> {
+  const norm = normalizeLang(lang);
+  activeLang = norm;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LANG_STORAGE_KEY, norm);
+    }
+  } catch {
+    // Ignore storage quota errors.
+  }
+  syncDocumentLang(norm);
+  if (norm === 'ru') {
+    await ensureRuDictionary();
+  }
+  notify();
+}
+
+export function getLang(): Lang {
+  return activeLang;
+}
+
+export function useLang(): Lang {
+  const [lang, setStateLang] = useState<Lang>(activeLang);
+  useEffect(() => {
+    const onChange = () => setStateLang(activeLang);
+    onChange();
+    listeners.add(onChange);
+    return () => {
+      listeners.delete(onChange);
+    };
+  }, []);
+  return lang;
+}
+
+export function t(key: string, ...args: unknown[]): string {
+  const template =
+    activeLang === 'ru' &&
+    Object.prototype.hasOwnProperty.call(dictionary, key)
+      ? dictionary[key]
+      : key;
+  return args.length > 0 ? formatPrintf(template, args) : template;
+}
+
+export function tr(ru: string, en: string): string {
+  return activeLang === 'ru' ? ru : en;
+}

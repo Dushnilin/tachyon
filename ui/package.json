@@ -24,5 +24,8 @@
     "typescript-eslint": "^8.26.1",
     "vite": "^6.2.2",
     "vitest": "^3.0.9"
+  },
+  "dependencies": {
+    "preact": "^10.29.8"
   }
 }
