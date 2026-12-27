@@ -39,14 +39,6 @@ function ScreenPlaceholder({ navKey }: ScreenProps) {
   );
 }
 
-function createPlaceholderLoader(navKey: NavKey): ScreenLoader {
-  return async () => ({
-    default: (props: ScreenProps) => (
-      <ScreenPlaceholder navKey={props.navKey ?? navKey} />
-    ),
-  });
-}
-
 const loaderCache = new Map<ScreenLoader, ScreenComponent>();
 
 export function lazyScreen(loader: ScreenLoader): ScreenComponent {
@@ -106,18 +98,18 @@ export const ScreenRegistry: Partial<Record<NavKey, ScreenLoader>> = {
   schedule: () => import('../features/clients/SchedulesView'),
   guest_mode: () => import('../features/clients/GuestModeView'),
   server: () => import('../features/clients/ServersView'),
-  telegram: createPlaceholderLoader('telegram'),
+  telegram: () => import('../features/settings/TelegramView'),
   /* @tachyon-full-only:end */
   diagnostic: () => import('../features/analytics/diagnostic/DiagnosticView'),
   monitoring: () => import('../features/analytics/monitoring/MonitoringView'),
-  'settings:navigation': createPlaceholderLoader('settings:navigation'),
-  'settings:dns': createPlaceholderLoader('settings:dns'),
-  'settings:network': createPlaceholderLoader('settings:network'),
-  'settings:services': createPlaceholderLoader('settings:services'),
-  updates: createPlaceholderLoader('updates'),
-  'settings:updates': createPlaceholderLoader('settings:updates'),
-  'settings:ai': createPlaceholderLoader('settings:ai'),
-  'settings:advanced': createPlaceholderLoader('settings:advanced'),
+  'settings:navigation': () => import('../features/settings/SettingsTabView'),
+  'settings:dns': () => import('../features/settings/SettingsTabView'),
+  'settings:network': () => import('../features/settings/SettingsTabView'),
+  'settings:services': () => import('../features/settings/SettingsTabView'),
+  updates: () => import('../features/settings/UpdatesView'),
+  'settings:updates': () => import('../features/settings/SettingsTabView'),
+  'settings:ai': () => import('../features/settings/SettingsTabView'),
+  'settings:advanced': () => import('../features/settings/SettingsTabView'),
 };
 
 const wrappedScreens = new Map<NavKey, ScreenComponent>();

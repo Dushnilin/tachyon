@@ -1,0 +1,580 @@
+import {
+  asText,
+  isTruthy,
+  sectionSelectOptions,
+  validateDuration,
+  validateMin,
+  validatePort,
+  validateRange,
+  type SettingsFieldSpec,
+} from './types';
+
+export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
+  {
+    uciKey: '_dns_benchmark_btn',
+    type: 'custom',
+    labelRu: 'Автоподбор и бенчмарк DNS',
+    labelEn: 'DNS Auto-Tuner & Benchmark',
+    descRu:
+      'Проверка задержки, потерь и доступности популярных DNS-серверов (UDP/DoH) с этого роутера с возможностью применить оптимальный набор.',
+    descEn:
+      'Benchmark latency, packet loss, and reachability of popular DNS servers (UDP/DoH) from this router and apply the optimal configuration.',
+  },
+  {
+    uciKey: '_dns_speed_test',
+    type: 'custom',
+    labelRu: 'Тест скорости DNS',
+    labelEn: 'DNS speed test',
+    descRu:
+      'Проверка выбранных Main, Bootstrap и Fallback DNS-серверов с этого роутера без изменения настроек. Нажмите на значение пинга для деталей.',
+    descEn:
+      'Test the selected Main, Bootstrap, and Fallback DNS servers from this router without changing settings. Click a ping value for details.',
+  },
+  {
+    uciKey: 'dns_type',
+    type: 'select',
+    labelRu: 'Тип протокола DNS',
+    labelEn: 'DNS Protocol Type',
+    descRu: 'Выберите протокол DNS для основных серверов.',
+    descEn: 'Select DNS protocol to use for main servers.',
+    defaultValue: 'udp',
+    options: [
+      { value: 'doh', labelRu: 'DNS over HTTPS (DoH)', labelEn: 'DNS over HTTPS (DoH)' },
+      { value: 'dot', labelRu: 'DNS over TLS (DoT)', labelEn: 'DNS over TLS (DoT)' },
+      { value: 'doq', labelRu: 'DNS over QUIC (DoQ)', labelEn: 'DNS over QUIC (DoQ)' },
+      { value: 'udp', labelRu: 'UDP (незашифрованный DNS)', labelEn: 'UDP (Unencrypted DNS)' },
+    ],
+  },
+  {
+    uciKey: 'dns_upstream_mode',
+    type: 'select',
+    labelRu: 'Режим опроса DNS-серверов',
+    labelEn: 'Upstream Mode',
+    descRu:
+      'Последовательный: переключение на следующий сервер после N ошибок. Параллельный: быстрое переключение за секунды (1 ошибка = переход), удобно при нестабильных DoH/DoT каналах.',
+    descEn:
+      'Sequential: failover to the next server after N failures. Parallel: fast failover in seconds (1 failure = switch), useful on unstable DoH/DoT paths.',
+    defaultValue: 'sequential',
+    options: [
+      {
+        value: 'sequential',
+        labelRu: 'Последовательный (один активный)',
+        labelEn: 'Sequential (one active at a time)',
+      },
+      {
+        value: 'parallel',
+        labelRu: 'Параллельный (быстрый переход, ≤3 с)',
+        labelEn: 'Parallel (fast failover, ≤3 s)',
+      },
+    ],
+  },
+  {
+    uciKey: 'dns_server',
+    storeKey: 'dns_servers',
+    type: 'dynlist',
+    labelRu: 'Основные DNS-серверы',
+    labelEn: 'DNS Servers',
+    descRu:
+      'Основные серверы разрешения имён. При указании нескольких адресов таймаут переключает запросы на резервный.',
+    descEn:
+      'Main DNS servers. If multiple servers are selected, a timeout switches to a backup.',
+    placeholder: 'https://dns.google/dns-query',
+    dynlistClassName: (ctx) =>
+      ctx.dnsSpeedEnabled ? 'tachyon-dns-speed-enabled' : undefined,
+    dynamicOutsideRight: (ctx) => ctx.dnsSpeedPill,
+  },
+  {
+    uciKey: 'bootstrap_dns_server',
+    storeKey: 'bootstrap_dns_servers',
+    type: 'dynlist',
+    labelRu: 'Bootstrap DNS-серверы',
+    labelEn: 'Bootstrap DNS Servers',
+    descRu:
+      'Серверы для получения IP-адресов самих апстрим DNS и прокси. При указании нескольких адресов переключение выполняется автоматически.',
+    descEn:
+      'DNS servers used to obtain IP addresses for upstream DNS and proxies. If multiple servers are selected, a timeout switches to a backup.',
+    placeholder: '77.88.8.8',
+    dynlistClassName: (ctx) =>
+      ctx.dnsSpeedEnabled ? 'tachyon-dns-speed-enabled' : undefined,
+    dynamicOutsideRight: (ctx) => ctx.dnsSpeedPill,
+  },
+  {
+    uciKey: 'dns_fallback_server',
+    storeKey: 'dns_fallback_servers',
+    type: 'dynlist',
+    labelRu: 'Резервные DNS-серверы (Fallback)',
+    labelEn: 'Fallback DNS Servers',
+    descRu:
+      'Обычные UDP DNS-серверы, используемые как последний резерв, если все основные недоступны (например: 1.1.1.1, 8.8.8.8).',
+    descEn:
+      'Plain-UDP DNS servers used as a last resort when all primary DNS fail (e.g. 1.1.1.1, 8.8.8.8).',
+    placeholder: '1.1.1.1',
+    dynlistClassName: () => 'tachyon-dns-speed-enabled',
+    dynamicOutsideRight: (ctx) => ctx.dnsSpeedPill,
+  },
+  {
+    uciKey: 'fallback_wan_main',
+    type: 'switch',
+    labelRu: 'Резерв через DNS провайдера для Main DNS',
+    labelEn: 'Enable WAN DNS Fallback for Main DNS',
+    descRu:
+      'Если все основные DNS не отвечают 3 раза подряд, запросы уйдут на DNS провайдера без шифрования. Используйте только как крайний резерв.',
+    descEn:
+      "If all Main DNS fail 3 times, queries will be sent to your ISP's DNS in plaintext. Only use as a last resort.",
+    defaultValue: false,
+  },
+  {
+    uciKey: 'fallback_wan_bootstrap',
+    type: 'switch',
+    labelRu: 'Резерв через DNS провайдера для Bootstrap DNS',
+    labelEn: 'Enable WAN DNS Fallback for Bootstrap DNS',
+    descRu:
+      'Если все Bootstrap DNS не отвечают 3 раза подряд, запросы уйдут на DNS провайдера без шифрования.',
+    descEn:
+      "If all Bootstrap DNS fail 3 times, queries will be sent to your ISP's DNS in plaintext.",
+    defaultValue: false,
+  },
+  {
+    uciKey: 'dns_check_interval',
+    type: 'text',
+    labelRu: 'Интервал проверки DNS',
+    labelEn: 'DNS Check Interval',
+    descRu: 'Как часто проверять активные DNS-серверы (например: 30s, 1m).',
+    descEn: 'How often to check the active DNS servers (e.g. 30s, 1m).',
+    placeholder: '30s',
+    validate: validateDuration(true),
+  },
+  {
+    uciKey: 'dns_recovery_check_interval',
+    type: 'text',
+    labelRu: 'Интервал проверки приоритетного DNS',
+    labelEn: 'Higher-priority DNS Check',
+    descRu:
+      'Как часто проверять, восстановился ли более приоритетный DNS-сервер.',
+    descEn:
+      'How often to check whether a higher-priority DNS server has recovered.',
+    placeholder: '60s',
+    validate: validateDuration(true),
+  },
+  {
+    uciKey: 'dns_check_timeout',
+    type: 'text',
+    labelRu: 'Таймаут проверки доступности DNS',
+    labelEn: 'DNS Unavailability Timeout',
+    descRu:
+      'Максимальное время ожидания ответа example.com при проверке состояния DNS.',
+    descEn:
+      'Maximum time to wait for example.com to resolve during a DNS health check.',
+    placeholder: '5s',
+    validate: validateDuration(true),
+  },
+  {
+    uciKey: 'dns_failure_threshold',
+    type: 'number',
+    labelRu: 'Ошибок DNS до переключения',
+    labelEn: 'DNS Failures Before Switching',
+    descRu: 'Число подряд идущих неудачных проверок до смены DNS-сервера.',
+    descEn: 'Number of consecutive failed checks required before switching DNS servers.',
+    defaultValue: 3,
+    min: 1,
+    max: 10,
+    validate: validateRange(1, 10, true),
+  },
+  {
+    uciKey: 'dns_recovery_threshold',
+    type: 'number',
+    labelRu: 'Успешных проверок до возврата',
+    labelEn: 'DNS Successful Checks Before Recovery',
+    descRu:
+      'Число подряд идущих успешных проверок до возврата на более приоритетный DNS-сервер.',
+    descEn:
+      'Number of consecutive successful checks required before returning to a higher-priority DNS server.',
+    defaultValue: 3,
+    min: 1,
+    max: 10,
+    validate: validateRange(1, 10, true),
+  },
+  {
+    uciKey: 'dns_rewrite_ttl',
+    type: 'number',
+    labelRu: 'TTL перезаписи DNS (сек)',
+    labelEn: 'DNS Rewrite TTL',
+    descRu: 'Время кэширования DNS-записей в секундах (по умолчанию: 60).',
+    descEn: 'Time in seconds for DNS record caching (default: 60).',
+    defaultValue: 60,
+    min: 0,
+    validate: validateMin(0, true),
+  },
+  {
+    uciKey: 'dns_turbo_cache',
+    type: 'switch',
+    labelRu: 'DNS Turbo Cache',
+    labelEn: 'DNS Turbo Cache',
+    descRu:
+      'Сохраняет кэш FakeIP между перезагрузками и заранее разрешает популярные домены при старте для мгновенного отклика.',
+    descEn:
+      'Keeps FakeIP cache persistent across reboots and pre-resolves popular domains on startup for low first-visit latency.',
+    defaultValue: false,
+  },
+  {
+    uciKey: 'dns_local_cache',
+    type: 'switch',
+    labelRu: 'Локальный кэш DNS',
+    labelEn: 'Local DNS Cache',
+    descRu:
+      'Включает вместительный локальный кэш в dnsmasq для ускорения ответов и сглаживания кратких перезапусков.',
+    descEn:
+      'Enables high-capacity local DNS caching in dnsmasq to accelerate DNS queries and smooth transient restarts.',
+    defaultValue: false,
+  },
+  {
+    uciKey: 'dns_cache_size',
+    type: 'number',
+    labelRu: 'Размер кэша DNS (записей)',
+    labelEn: 'DNS Cache Size (entries)',
+    descRu:
+      'Максимум записей в кэше dnsmasq (10000 ≈ 1.2 МБ RAM). Для роутеров с 64 МБ RAM рекомендуется 2500–5000.',
+    descEn:
+      'Maximum number of cached domain entries in dnsmasq (10000 ≈ 1.2 MB RAM). Recommended: 2500–5000 on 64 MB devices.',
+    defaultValue: 10000,
+    placeholder: '10000',
+    min: 0,
+    depends: (values) => isTruthy(values.dns_local_cache),
+    validate: validateMin(0, true),
+  },
+  {
+    uciKey: 'entware_dns_mode',
+    type: 'select',
+    labelRu: 'Режим перехвата DNS (Entware)',
+    labelEn: 'Entware DNS Interception Mode',
+    descRu:
+      'redirect — перехват DNS-запросов LAN через iptables без отключения штатного DNS роутера; override — прямой перехват на порту 53.',
+    descEn:
+      'redirect — intercepts LAN DNS queries via iptables without disabling the router built-in DNS; override — binds directly on port 53.',
+    defaultValue: 'redirect',
+    options: [
+      {
+        value: 'redirect',
+        labelRu: 'redirect — перехват через iptables (без отключения штатного DNS)',
+        labelEn: 'redirect — iptables redirect (keeps router DNS)',
+      },
+      {
+        value: 'override',
+        labelRu: 'override — прямой перехват на порту 53',
+        labelEn: 'override — bind directly on port 53',
+      },
+    ],
+  },
+  {
+    uciKey: 'entware_dns_port',
+    type: 'number',
+    labelRu: 'Локальный порт DNS (Entware)',
+    labelEn: 'Entware Local DNS Port',
+    descRu:
+      'Порт, на котором ядро принимает перенаправленные DNS-запросы в режиме redirect (по умолчанию: 1053, диапазон 1..65535).',
+    descEn:
+      'Port where Tachyon Core receives redirected DNS queries in redirect mode (default: 1053, range 1..65535).',
+    defaultValue: 1053,
+    placeholder: '1053',
+    min: 1,
+    max: 65535,
+    validate: validatePort(true),
+  },
+  {
+    uciKey: '_keenetic_rci_token',
+    type: 'custom',
+    labelRu: 'Токен доступа Keenetic (RCI)',
+    labelEn: 'Keenetic Access Token (RCI)',
+    descRu:
+      'Токен для доступа к API Keenetic. Требуется для получения списка source_policies. Хранится в файле на устройстве (600) и никогда не отображается обратно.',
+    descEn:
+      'Token for the Keenetic API. Required to fetch source_policies. Stored on device (0600) and never echoed back.',
+  },
+  {
+    uciKey: 'dns_strategy',
+    type: 'select',
+    labelRu: 'Приоритет DNS (IPv4 / IPv6)',
+    labelEn: 'DNS IPv4 / IPv6 Priority',
+    descRu:
+      'Определяет приоритет DNS-запросов A (IPv4) и AAAA (IPv6). В режиме «Только IPv4» всегда используется только IPv4 (A).',
+    descEn:
+      'Controls DNS resolution priority between A (IPv4) and AAAA (IPv6) records. In IPv4 Only mode, IPv4-only DNS (A) is always enforced.',
+    defaultValue: 'prefer_ipv4',
+    options: [
+      { value: 'prefer_ipv4', labelRu: 'Приоритет IPv4', labelEn: 'Prefer IPv4' },
+      { value: 'prefer_ipv6', labelRu: 'Приоритет IPv6', labelEn: 'Prefer IPv6' },
+      { value: 'ipv4_only', labelRu: 'Только DNS IPv4 (A)', labelEn: 'IPv4 Only (A)' },
+      { value: 'ipv6_only', labelRu: 'Только DNS IPv6 (AAAA)', labelEn: 'IPv6 Only (AAAA)' },
+    ],
+    depends: (values) => asText(values.ipv6_mode, 'auto') !== 'off',
+  },
+  {
+    uciKey: '_dns_strategy_ipv4_locked',
+    type: 'custom',
+    labelRu: 'Приоритет DNS (IPv4 / IPv6)',
+    labelEn: 'DNS IPv4 / IPv6 Priority',
+    descRu:
+      'Пока выбран режим IPv6 «Только IPv4 (без IPv6 на устройствах)», ядро всегда использует только IPv4-резолв (A).',
+    descEn:
+      'While IPv6 mode is set to IPv4 Only (no IPv6 on LAN devices), the core always enforces IPv4-only DNS (A).',
+    depends: (values) => asText(values.ipv6_mode, 'auto') === 'off',
+  },
+  {
+    uciKey: 'fakeip_enabled',
+    type: 'switch',
+    labelRu: 'Включить FakeIP',
+    labelEn: 'Enable FakeIP',
+    descRu:
+      'Выдаёт виртуальные IPv4/IPv6 адреса доменам для быстрой маршрутизации без задержки внешнего DNS. Выключение переводит DNS на прямой резолв.',
+    descEn:
+      'Assigns virtual IPv4/IPv6 addresses to domains for fast routing without waiting on external DNS. Disabling falls back to direct DNS resolution.',
+    defaultValue: true,
+  },
+  {
+    uciKey: 'fakeip_inet4_range',
+    type: 'text',
+    labelRu: 'Диапазон FakeIP IPv4 (CIDR)',
+    labelEn: 'FakeIP IPv4 Range (CIDR)',
+    descRu:
+      'Подсеть IPv4 для виртуальных FakeIP-ответов (по умолчанию: 198.18.0.0/15). Не должна пересекаться с подсетью TUN IPv4.',
+    descEn:
+      'IPv4 CIDR range reserved for FakeIP responses (default: 198.18.0.0/15). Must not overlap with the TUN IPv4 subnet.',
+    defaultValue: '198.18.0.0/15',
+    placeholder: '198.18.0.0/15',
+    depends: (values) => isTruthy(values.fakeip_enabled),
+  },
+  {
+    uciKey: 'fakeip_inet6_range',
+    type: 'text',
+    labelRu: 'Диапазон FakeIP IPv6 (CIDR)',
+    labelEn: 'FakeIP IPv6 Range (CIDR)',
+    descRu:
+      'Подсеть IPv6 для виртуальных FakeIP-ответов (по умолчанию: 2001:2::/48). Не должна пересекаться с подсетью TUN IPv6.',
+    descEn:
+      'IPv6 CIDR range reserved for FakeIP responses (default: 2001:2::/48). Must not overlap with the TUN IPv6 subnet.',
+    defaultValue: '2001:2::/48',
+    placeholder: '2001:2::/48',
+    depends: (values) => isTruthy(values.fakeip_enabled),
+  },
+  {
+    uciKey: 'fakeip_exclude',
+    type: 'dynlist',
+    labelRu: 'Исключения FakeIP (домены / подсети)',
+    labelEn: 'FakeIP Exclude (Domains / Subnets)',
+    descRu:
+      'Домены и подсети (IPv4/IPv6), для которых не выдаются адреса FakeIP (например: lan, 192.168.0.0/16, fe80::/10).',
+    descEn:
+      'Domains or IPv4/IPv6 CIDRs excluded from FakeIP resolution (e.g. lan, 192.168.0.0/16, fe80::/10).',
+    placeholder: 'example.com, 192.168.0.0/16, fe80::/10',
+    depends: (values) => isTruthy(values.fakeip_enabled),
+  },
+  {
+    uciKey: 'dns_fastest_ip',
+    type: 'switch',
+    labelRu: 'Выбирать быстрейший IP (dns.fastest_ip)',
+    labelEn: 'Prefer Fastest IP (dns.fastest_ip)',
+    descRu:
+      'Проверяет доступность возвращённых DNS-адресов по TCP:443 (~200 мс) и ставит первый живой узел в начало списка, снижая подвисания на недоступных CDN-узлах.',
+    descEn:
+      'Probes resolved IPs over TCP:443 (~200 ms) and prioritizes the fastest reachable address, preventing hangs on unreachable CDN nodes.',
+    defaultValue: false,
+  },
+  {
+    uciKey: 'dns_fastest_ip_timeout_ms',
+    type: 'number',
+    labelRu: 'Таймаут пробы быстрейшего IP (мс)',
+    labelEn: 'Fastest IP Probe Timeout (ms)',
+    defaultValue: 200,
+    min: 50,
+    max: 5000,
+    depends: (values) => isTruthy(values.dns_fastest_ip),
+    validate: validateRange(50, 5000, true),
+  },
+  {
+    uciKey: 'dns_reverse_mapping',
+    type: 'switch',
+    labelRu: 'Обратное сопоставление DNS (dns.reverse_mapping)',
+    labelEn: 'DNS Reverse Mapping (dns.reverse_mapping)',
+    descRu:
+      'Сохраняет соответствие между возвращёнными IP-адресами и исходными доменными именами для точной маршрутизации по доменам.',
+    descEn:
+      'Keeps a mapping between resolved IP addresses and original domain names for accurate domain-based routing.',
+    defaultValue: true,
+  },
+  {
+    uciKey: 'sniff_ips_excluded',
+    type: 'dynlist',
+    labelRu: 'Исключённые IP для сниффера (sniff.ips_excluded)',
+    labelEn: 'Sniffer Excluded IPs (sniff.ips_excluded)',
+    descRu:
+      'IP-адреса или подсети CIDR (например 203.0.113.10/32), для которых пропускается анализ заголовков TLS/HTTP.',
+    descEn:
+      'IP addresses or CIDRs (e.g. 203.0.113.10/32) excluded from TLS/HTTP protocol sniffing.',
+    placeholder: '203.0.113.10/32',
+  },
+  {
+    uciKey: 'sniff_domains_excluded',
+    type: 'dynlist',
+    labelRu: 'Исключённые домены для сниффера (sniff.domains_excluded)',
+    labelEn: 'Sniffer Excluded Domains (sniff.domains_excluded)',
+    descRu:
+      'Домены (например corp.example), для которых не выполняется подмена адреса по результатам сниффинга.',
+    descEn:
+      'Domains (e.g. corp.example) excluded from protocol sniffing domain overrides.',
+    placeholder: 'corp.example',
+  },
+  {
+    uciKey: 'dns_strip_svcb_hints',
+    type: 'switch',
+    labelRu: 'Удалять HTTPS/SVCB DNS-подсказки',
+    labelEn: 'Strip HTTPS/SVCB DNS hints',
+    descRu:
+      'Подавляет ECH/ALPN-подсказки в ответах HTTPS и SVCB, чтобы клиенты не переключались на альтернативные QUIC/ECH-адреса.',
+    descEn:
+      'Suppresses ECH/ALPN hints in HTTPS and SVCB DNS responses so clients do not negotiate alternate QUIC/ECH endpoints.',
+    defaultValue: true,
+  },
+  {
+    uciKey: 'dns_desync_doh_dot',
+    type: 'switch',
+    labelRu: 'Оптимизация пакетов для DoH / DoT',
+    labelEn: 'DoH / DoT transport packet optimization',
+    descRu:
+      'Направляет внешние DoH/DoT-запросы через исходящий канал с адаптивной фрагментацией TCP вместо прямого WAN.',
+    descEn:
+      'Routes remote DoH and DoT upstream queries through the adaptive TCP fragmentation outbound instead of direct WAN.',
+    defaultValue: false,
+  },
+  {
+    uciKey: 'dns_detour_enabled',
+    type: 'switch',
+    labelRu: 'DNS через секцию прокси',
+    labelEn: 'DNS through proxy',
+    descRu: 'Направлять основные DNS-запросы через выбранную секцию маршрутизации.',
+    descEn: 'Route main DNS requests through the selected section.',
+    defaultValue: false,
+  },
+  {
+    uciKey: 'dns_detour_section',
+    type: 'select',
+    labelRu: 'Секция для DNS-запросов',
+    labelEn: 'DNS requests through section',
+    dynamicOptions: (ctx) =>
+      sectionSelectOptions(ctx, { labelRu: '— Выберите секцию —', labelEn: '— Select section —' }),
+    depends: (values) => isTruthy(values.dns_detour_enabled),
+  },
+  {
+    uciKey: 'dns_optimistic',
+    type: 'switch',
+    labelRu: 'Оптимистичный DNS-кэш (optimistic)',
+    labelEn: 'Optimistic DNS Cache',
+    descRu: 'Мгновенно отдаёт кэшированный DNS-ответ и обновляет запись в фоне.',
+    descEn:
+      'Serves cached DNS answers immediately while refreshing records asynchronously in the background.',
+    defaultValue: false,
+  },
+  {
+    uciKey: 'dns_optimistic_timeout',
+    type: 'text',
+    labelRu: 'Окно оптимистичного кэша (optimistic.timeout)',
+    labelEn: 'Optimistic Cache Window',
+    descRu:
+      'Длительность хранения записей для фонового обновления (например: 1h, 24h).',
+    descEn:
+      'Maximum window to serve and refresh records in the background (e.g. 1h, 24h).',
+    defaultValue: '24h',
+    placeholder: '24h',
+    depends: (values) => isTruthy(values.dns_optimistic),
+    validate: validateDuration(true),
+  },
+  {
+    uciKey: 'dns_serve_stale',
+    type: 'switch',
+    labelRu: 'Отдавать устаревшие записи при сбое (serve_stale)',
+    labelEn: 'Serve Stale DNS on Upstream Failure',
+    descRu:
+      'Возвращает последнюю кэшированную запись, если все внешние DNS временно недоступны.',
+    descEn: 'Falls back to stale cached DNS entries if upstream resolvers fail.',
+    defaultValue: true,
+  },
+  {
+    uciKey: 'dns_serve_stale_timeout',
+    type: 'text',
+    labelRu: 'Срок хранения устаревших записей (serve_stale.timeout)',
+    labelEn: 'Serve Stale Window',
+    descRu:
+      'Максимальный возраст устаревших записей при недоступности DNS (например: 24h, 7d).',
+    descEn: 'Maximum age for stale cached DNS fallback (e.g. 24h, 7d).',
+    defaultValue: '7d',
+    placeholder: '7d',
+    depends: (values) => isTruthy(values.dns_serve_stale),
+    validate: validateDuration(true),
+  },
+  {
+    uciKey: 'store_rdrc',
+    type: 'switch',
+    labelRu: 'Сохранять RDRC-кэш маршрутизации (store_rdrc)',
+    labelEn: 'Persist RDRC Routing Cache (store_rdrc)',
+    descRu:
+      'Кэширует сопоставление доменов и маршрутов в cache.db для быстрого старта и уменьшения повторных DNS-запросов.',
+    descEn:
+      'Persists rule-driven domain resolution decisions in cache.db for faster warm restarts and fewer redundant lookups.',
+    defaultValue: true,
+  },
+  {
+    uciKey: 'dns_mdns_enabled',
+    type: 'switch',
+    labelRu: 'Встроенный mDNS для зоны .local (dns.mdns)',
+    labelEn: 'Built-in mDNS (.local)',
+    descRu:
+      'Прозрачно разрешает локальные .local имена через встроенный mDNS-резолвер ядра.',
+    descEn: 'Resolves local .local hostnames natively via the core mDNS engine.',
+    defaultValue: false,
+  },
+  {
+    uciKey: 'dns_dhcp_fallback',
+    type: 'switch',
+    labelRu: 'WAN DHCP резолвер по умолчанию (dns.dhcp)',
+    labelEn: 'WAN DHCP DNS Resolver (dns.dhcp)',
+    descRu:
+      'Использует системный DHCP DNS провайдера вместо жёстко зашитого 77.88.8.8 при отсутствии пользовательского bootstrap DNS.',
+    descEn:
+      'Uses the WAN DHCP resolver dynamically instead of a hardcoded 77.88.8.8 fallback when custom bootstrap servers are omitted.',
+    defaultValue: true,
+  },
+  {
+    uciKey: 'dns_response_guard',
+    type: 'switch',
+    labelRu: 'Проверка DNS-ответов (match_response guard)',
+    labelEn: 'DNS Response Verification (match_response)',
+    descRu:
+      'Автоматически переотправляет запрос на удалённый DNS при обнаружении заданных RCODE или подставных IP-ответов.',
+    descEn:
+      'Re-routes DNS queries to remote resolvers when local responses match configured RCODEs or placeholder answers.',
+    defaultValue: false,
+  },
+  {
+    uciKey: 'dns_response_spoof_rcodes',
+    type: 'dynlist',
+    labelRu: 'RCODE для переотправки (response_rcode)',
+    labelEn: 'Trigger RCODEs',
+    descRu:
+      'Коды DNS-ответа для повторного запроса через удалённый резолвер (например: NXDOMAIN, REFUSED, SERVFAIL).',
+    descEn:
+      'DNS response codes that trigger fallback to remote resolvers (e.g. NXDOMAIN, REFUSED, SERVFAIL).',
+    placeholder: 'NXDOMAIN',
+    depends: (values) => isTruthy(values.dns_response_guard),
+  },
+  {
+    uciKey: 'dns_response_spoof_answers',
+    type: 'dynlist',
+    labelRu: 'IP/заглушки в ответе для переотправки (response_answer)',
+    labelEn: 'Trigger Response Answers',
+    descRu:
+      'IP или подсети (например 127.0.0.1, 0.0.0.0), при возврате которых запрос повторяется через удалённый DNS.',
+    descEn:
+      'Answer IPs or CIDRs (e.g. 127.0.0.1, 0.0.0.0) that trigger re-querying over the remote DNS server.',
+    placeholder: '127.0.0.1',
+    depends: (values) => isTruthy(values.dns_response_guard),
+  },
+];

@@ -1,0 +1,368 @@
+import type { ComponentChildren } from 'preact';
+import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
+import { endpoints } from '../../api/endpoints';
+import { SchemaForm, type SchemaField } from '../../components/SchemaForm';
+import { tr, useLang } from '../../i18n';
+import { isFullFeatureAvailable, useAppSelector } from '../../store/appStore';
+import { draftStore, useDraft } from '../../store/draftStore';
+import type { ScreenProps } from '../../shell/screenRegistry';
+import {
+  ALL_SETTINGS_SCHEMAS,
+  SETTINGS_TAB_META,
+  buildSettingsFields,
+  type SettingsSchemaContext,
+  type SettingsSubTab,
+} from './schemas';
+import {
+  DnsBenchmarkButton,
+  DnsSpeedTestToolbar,
+  isDnsSpeedProtocolSupported,
+  useDnsSpeedTestController,
+} from './widgets/DnsSpeedTestWidget';
+import {
+  ComponentsVisibilityWidget,
+  DashboardLayoutWidget,
+  PanelAuthWidget,
+  TabsOrderWidget,
+  UiQuickControlsWidget,
+  UiThemeWidget,
+} from './widgets/InterfaceWidgets';
+import {
+  Ipv6SummaryWidget,
+  KeeneticPolicySelectWidget,
+  KeeneticRciWidget,
+  RoutingProfilesWidget,
+} from './widgets/NetworkWidgets';
+/* @tachyon-full-only:start */
+import {
+  SmartDetectDomainsWidget,
+  SmartDetectSectionsWidget,
+  StreamPanelWidget,
+  TvSkipPanelWidget,
+} from './widgets/ServiceWidgets';
+/* @tachyon-full-only:end */
+import {
+  AdaptiveCheckpointWidget,
+  RecoveryBundleWidget,
+  ResetSettingsWidget,
+  SnapshotsWidget,
+  UpdateListsNowWidget,
+  WatchdogWidget,
+  WebRtcStunWidget,
+} from './widgets/SystemWidgets';
+
+function parseSubTab(navKey: string): SettingsSubTab {
+  const part = navKey.startsWith('settings:') ? navKey.slice('settings:'.length) : navKey;
+  if (
+    part === 'navigation' ||
+    part === 'dns' ||
+    part === 'network' ||
+    part === 'services' ||
+    part === 'updates' ||
+    part === 'ai' ||
+    part === 'advanced'
+  ) {
+    return part;
+  }
+  return 'navigation';
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => String(item ?? '').trim()).filter(Boolean);
+}
+
+function resolveClashUiUrl(clashApiAddr?: string): string {
+  const host =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : '192.168.1.1';
+  const addr = String(clashApiAddr ?? '').trim();
+  const portMatch = addr.match(/:(\d+)$/);
+  const port = portMatch ? portMatch[1] : '9090';
+  return `http://${host}:${port}/ui/`;
+}
+
+function normalizeSettingsValues(raw: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...raw };
+  // Normalize disable_quic enum display from bool + disable_quic_mode
+  const quicRaw = raw.disable_quic;
+  const quicMode = String(raw.disable_quic_mode ?? '').trim().toLowerCase();
+  if (quicRaw === 'off' || quicRaw === 'tunneled' || quicRaw === 'all') {
+    next.disable_quic = quicRaw;
+  } else if (quicMode === 'tunneled' || quicMode === 'all' || quicMode === 'off') {
+    next.disable_quic = quicMode;
+  } else {
+    next.disable_quic = quicRaw === true || quicRaw === '1' ? 'tunneled' : 'off';
+  }
+  if (next.dns_intercept_all_mode === undefined) {
+    next.dns_intercept_all_mode = raw.dns_intercept_all === true ? '1' : 'auto';
+  }
+  if (next.webrtc_leak_protect_mode === undefined) {
+    next.webrtc_leak_protect_mode = raw.webrtc_leak_protect === true ? '1' : 'auto';
+  }
+  return next;
+}
+
+function DnsSpeedBindings({
+  subTab,
+  values,
+  sections,
+  interfaces,
+  clashUiUrl,
+  isFullAvailable,
+  renderCustomWidget,
+  onChange,
+}: {
+  subTab: SettingsSubTab;
+  values: Record<string, unknown>;
+  sections: Array<{ id: string; label: string; action?: string }>;
+  interfaces: string[];
+  clashUiUrl: string;
+  isFullAvailable: boolean;
+  renderCustomWidget: (
+    field: SchemaField,
+    vals: Record<string, unknown>,
+    dnsControls?: {
+      running: boolean;
+      canRun: boolean;
+      statusText: string;
+      onRun: () => void;
+      onConfigureDomains: () => void;
+    },
+  ) => ComponentChildren;
+  onChange: (key: string, val: unknown) => void;
+}) {
+  const getSelection = useCallback(() => {
+    const cur = draftStore.getScopeValues('settings');
+    return {
+      protocol: String(cur.dns_type ?? 'doh').toLowerCase(),
+      servers: asStringArray(cur.dns_servers),
+      bootstrap_servers: asStringArray(cur.bootstrap_dns_servers),
+      udp_servers: asStringArray(cur.dns_fallback_servers),
+    };
+  }, []);
+
+  const dnsSpeed = useDnsSpeedTestController(getSelection);
+  const protocol = String(values.dns_type ?? 'doh').toLowerCase();
+  const canRun =
+    isDnsSpeedProtocolSupported(protocol) ||
+    asStringArray(values.dns_fallback_servers).length > 0;
+
+  const ctx: SettingsSchemaContext = useMemo(
+    () => ({
+      sections,
+      interfaces,
+      clashUiUrl,
+      isFullAvailable,
+      dnsSpeedEnabled: isDnsSpeedProtocolSupported(protocol),
+      dnsSpeedPill: dnsSpeed.renderPingPill,
+    }),
+    [sections, interfaces, clashUiUrl, isFullAvailable, protocol, dnsSpeed.renderPingPill],
+  );
+
+  const fields = useMemo(
+    () => buildSettingsFields(ALL_SETTINGS_SCHEMAS[subTab], ctx),
+    [subTab, ctx],
+  );
+
+  return (
+    <SchemaForm
+      fields={fields}
+      values={values}
+      onChange={onChange}
+      renderCustomWidget={(field, vals) =>
+        renderCustomWidget(field, vals, {
+          running: dnsSpeed.running,
+          canRun,
+          statusText: dnsSpeed.statusText,
+          onRun: () => {
+            void dnsSpeed.startTest();
+          },
+          onConfigureDomains: dnsSpeed.openDomainsModal,
+        })
+      }
+    />
+  );
+}
+
+export default function SettingsTabView({ navKey }: ScreenProps) {
+  useLang();
+  useDraft();
+  const subTab = parseSubTab(navKey);
+  const meta = SETTINGS_TAB_META[subTab];
+  const rawSections = useAppSelector((s) => s.store?.sections);
+  const clashApiAddr = useAppSelector((s) => s.store?.settings?.clash_api_addr);
+  const edition = useAppSelector((s) => s.edition);
+  const [interfaces, setInterfaces] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (subTab !== 'network') return;
+    let active = true;
+    endpoints.devices
+      .networkInterfaces()
+      .then((resp) => {
+        if (!active) return;
+        const list = Array.isArray(resp.interfaces)
+          ? (resp.interfaces as Array<string | { name?: string }>)
+          : [];
+        const names = list
+          .map((item) => (typeof item === 'string' ? item : String(item?.name ?? '')))
+          .filter(Boolean);
+        if (names.length > 0) setInterfaces(Array.from(new Set(names)));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [subTab]);
+
+  const sections = useMemo(() => {
+    const arr = Array.isArray(rawSections)
+      ? (rawSections as Array<{ id?: string; label?: string; action?: string }>)
+      : [];
+    return arr
+      .filter((s) => s && typeof s.id === 'string')
+      .map((s) => ({
+        id: String(s.id),
+        label: String(s.label ?? s.id),
+        action: s.action ? String(s.action) : undefined,
+      }));
+  }, [rawSections]);
+
+  const values = normalizeSettingsValues(draftStore.getScopeValues('settings'));
+  const clashUiUrl = resolveClashUiUrl(
+    typeof clashApiAddr === 'string' ? clashApiAddr : undefined,
+  );
+  const isFullAvailable = edition !== 'light' && isFullFeatureAvailable();
+
+  const onChange = useCallback((key: string, val: unknown) => {
+    draftStore.setField('settings', key, val);
+  }, []);
+
+  const renderCustomWidget = useCallback(
+    (
+      field: SchemaField,
+      _vals: Record<string, unknown>,
+      dnsControls?: {
+        running: boolean;
+        canRun: boolean;
+        statusText: string;
+        onRun: () => void;
+        onConfigureDomains: () => void;
+      },
+    ): ComponentChildren => {
+      switch (field.key) {
+        case '_ui_quick_controls_widget':
+          return <UiQuickControlsWidget />;
+        case '_ui_theme_widget':
+          return <UiThemeWidget />;
+        case '_panel_auth_widget':
+          return <PanelAuthWidget />;
+        case '_dashboard_layout_widget':
+          return <DashboardLayoutWidget />;
+        case '_tabs_order_widget':
+          return <TabsOrderWidget />;
+        case '_components_visibility_widget':
+          return <ComponentsVisibilityWidget />;
+        case '_dns_benchmark_btn':
+          return <DnsBenchmarkButton />;
+        case '_dns_speed_test':
+          return dnsControls ? (
+            <DnsSpeedTestToolbar
+              running={dnsControls.running}
+              canRun={dnsControls.canRun}
+              statusText={dnsControls.statusText}
+              onRun={dnsControls.onRun}
+              onConfigureDomains={dnsControls.onConfigureDomains}
+            />
+          ) : null;
+        case '_keenetic_rci_token':
+          return <KeeneticRciWidget />;
+        case '_dns_strategy_ipv4_locked':
+          return (
+            <span class="ty-ipv6-badge">
+              {tr('Фиксировано: IPv4 Only (A)', 'Locked: IPv4 Only (A)')}
+            </span>
+          );
+        case 'keenetic_policy_mode':
+          return <KeeneticPolicySelectWidget />;
+        case '_ipv6_simple_summary':
+          return <Ipv6SummaryWidget />;
+        case '_routing_profiles_panel':
+          return <RoutingProfilesWidget />;
+        /* @tachyon-full-only:start */
+        case '_tachyon_stream_panel':
+          return <StreamPanelWidget />;
+        case '_tachyon_tv_skip_panel':
+          return <TvSkipPanelWidget />;
+        case 'smart_detect_sections':
+          return <SmartDetectSectionsWidget />;
+        case '_smart_detect_domains':
+          return <SmartDetectDomainsWidget />;
+        /* @tachyon-full-only:end */
+        case '_update_lists_now':
+          return <UpdateListsNowWidget />;
+        case '_watchdog_status':
+          return <WatchdogWidget />;
+        case '_adaptive_checkpoint_panel':
+          return <AdaptiveCheckpointWidget />;
+        case '_webrtc_stun_exceptions_panel':
+          return <WebRtcStunWidget />;
+        case '_reset_settings':
+          return <ResetSettingsWidget />;
+        case '_snapshots':
+          return <SnapshotsWidget />;
+        case '_recovery_bundle':
+          return <RecoveryBundleWidget />;
+        default:
+          return null;
+      }
+    },
+    [],
+  );
+
+  const nonDnsFields = useMemo(() => {
+    if (subTab === 'dns') return [];
+    const ctx: SettingsSchemaContext = {
+      sections,
+      interfaces,
+      clashUiUrl,
+      isFullAvailable,
+    };
+    return buildSettingsFields(ALL_SETTINGS_SCHEMAS[subTab], ctx);
+  }, [subTab, sections, interfaces, clashUiUrl, isFullAvailable]);
+
+  return (
+    <section class="card ty-stack" data-settings-tab={subTab}>
+      <div>
+        <div class="card-title" style={{ marginBottom: '4px' }}>
+          {tr(meta.titleRu, meta.titleEn)}
+        </div>
+        <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
+          {tr(meta.subtitleRu, meta.subtitleEn)}
+        </p>
+      </div>
+
+      {subTab === 'dns' ? (
+        <DnsSpeedBindings
+          subTab={subTab}
+          values={values}
+          sections={sections}
+          interfaces={interfaces}
+          clashUiUrl={clashUiUrl}
+          isFullAvailable={isFullAvailable}
+          renderCustomWidget={renderCustomWidget}
+          onChange={onChange}
+        />
+      ) : (
+        <SchemaForm
+          fields={nonDnsFields}
+          values={values}
+          onChange={onChange}
+          renderCustomWidget={(field, vals) => renderCustomWidget(field, vals)}
+        />
+      )}
+    </section>
+  );
+}

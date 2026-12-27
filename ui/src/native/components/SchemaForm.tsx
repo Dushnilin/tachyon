@@ -38,6 +38,8 @@ export interface SchemaField {
   options?: SelectOption[];
   choices?: MultiSelectChoice[];
   dynlistChoices?: Record<string, string>;
+  dynlistClassName?: string;
+  renderItemOutsideRight?: (val: string) => ComponentChildren;
   allowCustom?: boolean;
   showChips?: boolean;
   min?: number;
@@ -271,6 +273,8 @@ export function SchemaForm({
               placeholder={field.placeholder}
               disabled={field.disabled}
               validate={itemValidate}
+              className={field.dynlistClassName}
+              renderItemOutsideRight={field.renderItemOutsideRight}
               onChange={(next) => onChange(field.key, next)}
             />
           );
