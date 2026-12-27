@@ -108,8 +108,8 @@ export const ScreenRegistry: Partial<Record<NavKey, ScreenLoader>> = {
   server: () => import('../features/clients/ServersView'),
   telegram: createPlaceholderLoader('telegram'),
   /* @tachyon-full-only:end */
-  diagnostic: createPlaceholderLoader('diagnostic'),
-  monitoring: createPlaceholderLoader('monitoring'),
+  diagnostic: () => import('../features/analytics/diagnostic/DiagnosticView'),
+  monitoring: () => import('../features/analytics/monitoring/MonitoringView'),
   'settings:navigation': createPlaceholderLoader('settings:navigation'),
   'settings:dns': createPlaceholderLoader('settings:dns'),
   'settings:network': createPlaceholderLoader('settings:network'),
