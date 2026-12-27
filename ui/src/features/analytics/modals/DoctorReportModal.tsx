@@ -49,19 +49,27 @@ function DoctorReportModalContent({ modalId, options }: { modalId: string; optio
     try {
       let docRes: JsonRecord;
       if (fixOpts?.fix) {
-        docRes = asRecord(
+        const planRes = asRecord(
           await endpoints.diagnostics.doctorFix({
-            fix: true,
-            allow_config_changes: Boolean(fixOpts.allowConfig),
-            confirm_high_risk: Boolean(fixOpts.allowConfig),
+            allow_config: Boolean(fixOpts.allowConfig),
           }),
         );
-        const failed = asArray(docRes.failed).map(asRecord);
+        const failed = asArray(planRes.failed).map(asRecord);
         if (failed.length > 0) {
           showToast(asString(failed[0].error || failed[0].message, tr('Часть исправлений не выполнена', 'Some fixes failed')), 'warn');
         } else {
           showToast(tr('Восстановление завершено', 'Doctor repair completed'), 'success');
         }
+        const finalReport = asRecord(planRes.final_report);
+        docRes = Object.keys(finalReport).length > 0
+          ? {
+              ...finalReport,
+              fixed: planRes.fixed,
+              failed: planRes.failed,
+              skipped_needs_confirmation: planRes.skipped_needs_confirmation,
+              advisory_only: planRes.advisory_only,
+            }
+          : planRes;
       } else {
         docRes = asRecord(await endpoints.diagnostics.doctor());
       }
@@ -123,7 +131,7 @@ function DoctorReportModalContent({ modalId, options }: { modalId: string; optio
     setFixingId(fid);
     try {
       const res = risk === 'config_change'
-        ? asRecord(await endpoints.diagnostics.doctorFix({ fix_id: fid, allow_config_changes: true, confirm_high_risk: true }))
+        ? asRecord(await endpoints.diagnostics.doctorFix({ fix_ids: [fid], allow_config: true }))
         : asRecord(await endpoints.diagnostics.quickFix({ fix_id: fid }));
       const failed = asArray(res.failed).map(asRecord);
       if (failed.length > 0) {

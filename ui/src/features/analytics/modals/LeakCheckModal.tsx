@@ -225,12 +225,12 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
               <IconSearch size={14} />
               {tr('Анализ вышестоящих DNS-резолверов', 'DNS Upstream Resolver Analysis')}
             </b>
-            <div class={`tachyon-health-card ${asBool(dnsLeak.dns_leaked, false) || asString(dnsLeak.verdict) === 'plaintext_observed' ? 'is-warn' : proxyDns.length > 0 ? 'is-ok' : ''}`} style={{ fontSize: '12px' }}>
+            <div class={`tachyon-health-card ${asBool(dnsLeak.leaked ?? dnsLeak.dns_leaked, false) || asString(dnsLeak.verdict) === 'plaintext_observed' ? 'is-warn' : proxyDns.length > 0 ? 'is-ok' : ''}`} style={{ fontSize: '12px' }}>
               {asString(dnsLeak.verdict) === 'plaintext_observed'
                 ? tr('Тестовые DNS-запросы замечены в открытом виде на интерфейсе WAN.', 'Unencrypted DNS queries observed on WAN.')
                 : proxyDns.length === 0
                   ? tr('DNS-резолверы через прокси не зафиксированы.', 'No proxy DNS resolvers captured.')
-                  : asBool(dnsLeak.dns_leaked, false)
+                  : asBool(dnsLeak.leaked ?? dnsLeak.dns_leaked, false)
                     ? tr('Обнаружено совпадение резолвера с настроенным WAN DNS.', 'Resolver matches a configured WAN DNS address.')
                     : tr('Совпадений с WAN DNS в пробе прокси не обнаружено.', 'No WAN DNS address observed in the proxy probe.')}
             </div>
@@ -253,7 +253,7 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
                       <tr key={`${asString(s.ip)}-${idx}`}>
                         <td><code>{asString(s.ip, '—')}</code></td>
                         <td>{asString(s.country, '—')}</td>
-                        <td>{asString(s.isp, '—')}</td>
+                        <td>{asString(s.isp || s.organization || s.type, '—')}</td>
                         <td style={{ textAlign: 'center' }}>
                           <span class={`badge ${asBool(s.is_isp, false) ? 'badge-warn' : asString(s.verdict) === 'unknown' ? 'badge-off' : 'badge-ok'}`}>
                             {asBool(s.is_isp, false) ? 'ISP / WAN' : asString(s.verdict) === 'unknown' ? 'UNCONFIRMED' : asBool(s.is_public, false) ? 'PUBLIC DNS' : 'SAFE'}

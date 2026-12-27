@@ -69,7 +69,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
     setFixingId(fixId);
     try {
       const res = riskTier === 'config_change'
-        ? asRecord(await endpoints.diagnostics.doctorFix({ fix_id: fixId, allow_config_changes: true, confirm_high_risk: true }))
+        ? asRecord(await endpoints.diagnostics.doctorFix({ fix_ids: [fixId], allow_config: true }))
         : asRecord(await endpoints.diagnostics.quickFix({ fix_id: fixId }));
       const failed = asArray(res.failed).map(asRecord);
       if (failed.length > 0) {
@@ -145,17 +145,40 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
       const enabledCount = asNumber(rec.enabled_count, 0);
       const rawItems = asArray(rec.items).map(asRecord);
       if (enabledCount > 0 || rawItems.length > 0) {
-        const hasErr = rawItems.some((it) => asBool(it.error, false) || asString(it.status) === 'error');
+        let hasErr = false;
+        let hasWarn = false;
+        const parsedItems = rawItems.map((it) => {
+          const name = asString(it.label || it.tag || it.section, 'inbound');
+          const proto = asString(it.protocol);
+          const listen = asString(it.listen);
+          const listenPort = asNumber(it.listen_port, 0);
+          const runtimeOk = asBool(it.runtime_ok, true);
+          const listening = asBool(it.listening, true);
+          const portConflict = asBool(it.port_conflict, false);
+          const fwRequired = asBool(it.firewall_required, false);
+          const fwOpen = asNumber(it.firewall_open, -1);
+          const routesConfigured = asBool(it.routes_configured, true);
+          const itemErr = !runtimeOk || !listening || portConflict;
+          const itemWarn = !itemErr && ((fwRequired && fwOpen === 0) || !routesConfigured);
+          if (itemErr) hasErr = true;
+          if (itemWarn) hasWarn = true;
+          const flags = [
+            proto,
+            listenPort > 0 ? `${listen || '*'}:${listenPort}` : listen,
+            portConflict ? 'port conflict' : !runtimeOk ? 'runtime fail' : !listening ? 'not listening' : fwRequired && fwOpen === 0 ? 'firewall closed' : !routesConfigured ? 'no routes' : 'OK',
+          ].filter(Boolean);
+          return {
+            key: name,
+            value: flags.join(' · '),
+            state: itemErr ? ('error' as const) : itemWarn ? ('warn' as const) : ('ok' as const),
+          };
+        });
         nextChecks.push({
           id: 'inbounds',
           label: 'Inbounds',
-          status: hasErr ? 'warn' : 'ok',
+          status: hasErr ? 'error' : hasWarn ? 'warn' : 'ok',
           detail: tr(`Активных: ${enabledCount}`, `Enabled: ${enabledCount}`),
-          items: rawItems.map((it) => ({
-            key: asString(it.name || it.tag || it.id, 'inbound'),
-            value: asString(it.status || it.listen || it.type, 'ok'),
-            state: asBool(it.error, false) ? 'error' : 'ok',
-          })),
+          items: parsedItems,
         });
       }
     }

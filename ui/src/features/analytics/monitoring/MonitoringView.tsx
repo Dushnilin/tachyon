@@ -383,14 +383,35 @@ export default function MonitoringView(_props: ScreenProps) {
     search.trim() || srcIpFilter.trim() || dstFilter.trim() || routeFilters.length > 0 || deviceFilters.length > 0 || protoFilters.length > 0,
   );
 
-  const buildClosePayload = () => {
+  const buildCloseSpec = (): { payload: Record<string, unknown>; canUseBackendBatch: boolean } => {
     const payload: Record<string, unknown> = {};
-    if (routeFilters.length > 0) payload.outbound = routeFilters[0];
-    if (deviceFilters.length > 0) payload.client_ip = deviceFilters[0];
-    else if (srcIpFilter.trim()) payload.client_ip = srcIpFilter.trim();
-    if (search.trim()) {
-      const q = search.trim();
-      const qLower = q.toLowerCase();
+    const q = search.trim();
+    const qLower = q.toLowerCase();
+    const dst = dstFilter.trim();
+    const src = srcIpFilter.trim();
+    const hasCidr = q.includes('/') && /^[\da-fA-F:.]+\/\d{1,3}$/.test(q);
+    const dstIsPortOnly = /^\d+$/.test(dst);
+    const dstHasPort = dst.includes(':') && !dst.startsWith('[');
+    const isExactIp = (val: string) =>
+      /^(?:\d{1,3}\.){3}\d{1,3}$/.test(val) ||
+      (/^[0-9a-fA-F:]+$/.test(val) && val.includes(':'));
+
+    let canUseBackendBatch =
+      routeFilters.length <= 1 &&
+      deviceFilters.length <= 1 &&
+      protoFilters.length === 0 &&
+      !hasCidr &&
+      !dstIsPortOnly &&
+      !dstHasPort &&
+      !(dst && q) &&
+      !(deviceFilters.length > 0 && src && deviceFilters[0] !== src) &&
+      (!src || isExactIp(src));
+
+    if (routeFilters.length === 1) payload.outbound = routeFilters[0];
+    if (deviceFilters.length === 1) payload.client_ip = deviceFilters[0];
+    else if (src && isExactIp(src)) payload.client_ip = src;
+
+    if (q) {
       if (qLower.startsWith('rule:') || qLower.startsWith('section:')) {
         payload.section = q.slice(q.indexOf(':') + 1).trim();
       } else {
@@ -403,11 +424,8 @@ export default function MonitoringView(_props: ScreenProps) {
               !c.dstIp.toLowerCase().includes(qLower) &&
               !c.srcIp.toLowerCase().includes(qLower),
           );
-        const isIp =
-          /^(?:\d{1,3}\.){3}\d{1,3}$/.test(q) ||
-          (/^[0-9a-fA-F:]+$/.test(q) && q.includes(':'));
         const matchesSrcIpOnly =
-          isIp &&
+          isExactIp(q) &&
           filteredConnections.length > 0 &&
           filteredConnections.every(
             (c) => c.srcIp.toLowerCase() === qLower && !c.dstIp.toLowerCase().includes(qLower),
@@ -416,14 +434,20 @@ export default function MonitoringView(_props: ScreenProps) {
           payload.section = q;
         } else if (matchesSrcIpOnly && !payload.client_ip) {
           payload.client_ip = q;
+        } else if (matchesSrcIpOnly && payload.client_ip && payload.client_ip !== q) {
+          canUseBackendBatch = false;
         } else {
           payload.host = q;
         }
       }
-    } else if (dstFilter.trim()) {
-      payload.host = dstFilter.trim().split(':')[0];
+    } else if (dst && !dstIsPortOnly && !dstHasPort) {
+      payload.host = dst;
     }
-    return payload;
+
+    if (Object.keys(payload).length === 0) {
+      canUseBackendBatch = false;
+    }
+    return { payload, canUseBackendBatch };
   };
 
   const handleCloseFiltered = async () => {
@@ -431,13 +455,11 @@ export default function MonitoringView(_props: ScreenProps) {
       showToast(tr('Задайте хотя бы один фильтр перед закрытием', 'Specify at least one filter first'), 'warn');
       return;
     }
-    const basePayload = buildClosePayload();
-    if (!Object.keys(basePayload).length && protoFilters.length === 0) return;
+    const { payload: basePayload, canUseBackendBatch } = buildCloseSpec();
 
     setClosingFiltered(true);
     try {
-      const canDryRun = Object.keys(basePayload).length > 0;
-      const preview = canDryRun
+      const preview = canUseBackendBatch
         ? asRecord(await endpoints.core.closeFilteredConnections({ ...basePayload, dry_run: true }))
         : {
             matched: filteredConnections.filter((c) => c.source === 'core').length,
@@ -490,7 +512,7 @@ export default function MonitoringView(_props: ScreenProps) {
                   closeModal(modalId);
                   setClosingFiltered(true);
                   try {
-                    if (canDryRun) {
+                    if (canUseBackendBatch) {
                       const res = asRecord(await endpoints.core.closeFilteredConnections({ ...basePayload, dry_run: false }));
                       const matchedIds = new Set(filteredConnections.filter((c) => c.source === 'core').map((c) => c.id));
                       recordClosed(connections.filter((c) => matchedIds.has(c.id)));

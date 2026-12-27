@@ -326,7 +326,26 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         ],
         skipped_needs_confirmation: [],
         advisory_only: [],
-        final_report: {},
+        final_report: {
+          healthy: false,
+          checks_total: 10,
+          checks_passed: 9,
+          summary: 'План завершён: 1 сбой',
+          pipeline_nodes: [],
+          findings: [
+            {
+              id: 'f-after',
+              severity: 'warn',
+              subsystem: 'dns',
+              title: 'Задержка DNS после плана',
+              detail: 'Требуется DoH',
+              quick_fix_id: 'switch_dns_doh',
+              quick_fix_label: 'Переключить на DoH',
+              risk_tier: 'config_change',
+            },
+          ],
+          report: 'doctor plan final report text',
+        },
       });
     }
     if (url.startsWith('/api/diagnostics/doctor')) {
@@ -478,9 +497,9 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
           },
           ipv6_leak: { direct_ipv6: '', proxy_ipv6: '', ipv6_leaked: false, ipv6_leak_guard: true },
           dns_leak: {
-            dns_leaked: false,
+            leaked: false,
             verdict: 'ok',
-            dns_servers: [{ ip: '1.1.1.1', country: 'US', isp: 'Cloudflare', is_isp: false, is_public: true }],
+            dns_servers: [{ ip: '1.1.1.1', country: 'US', organization: 'Cloudflare Edge', type: 'doh', is_isp: false, is_public: true }],
             direct_dns_servers: [],
             router_dns_servers: [],
             wan_dns_capture: { interface: 'eth0', queries: 0, status: 'not_observed' },
@@ -978,8 +997,8 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
           ],
         },
         leak: {
-          ipv4: { outbound: 'direct-out', display_name: 'Direct' },
-          ipv6: { outbound: 'block', leak_risk: false },
+          ipv4: { outbound: 'direct-out', outbound_display_name: 'Прямой IPv4' },
+          ipv6: { outbound: 'block', outbound_display_name: 'Блок IPv6', leak_risk: false },
           webrtc_stun: { outbound: 'proxy-nl', is_direct: false, leak_risk: false },
           dns: { engine_enabled: true },
         },
@@ -1020,7 +1039,23 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
       return jsonResponse({
         success: true,
         enabled_count: 1,
-        items: [{ tag: 'vless-in', status: 'ok', listen: ':443' }],
+        items: [
+          {
+            section: 'srv_1',
+            label: 'VLESS Home',
+            protocol: 'vless',
+            routing_mode: 'direct',
+            tag: 'vless-in',
+            listen: '0.0.0.0',
+            listen_port: 443,
+            runtime_ok: 1,
+            listening: 1,
+            port_conflict: 0,
+            firewall_required: 1,
+            firewall_open: 0,
+            routes_configured: 1,
+          },
+        ],
       });
     }
     if (url.startsWith('/api/diagnostics/proxy-check')) {
@@ -1246,9 +1281,23 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       expect(fakeipCard).toBeDefined();
       expect(fakeipCard?.className).toContain('is-error');
       expect(fakeipCard?.textContent).toContain('Ошибка');
-      // 6th/Inbounds check card is also rendered when enabled_count > 0
-      expect(host.textContent).toContain('Inbounds');
-      expect(host.textContent).toContain('Nftables / iptables');
+      // 6th/Inbounds check card uses real Rust fields (firewall_required=1, firewall_open=0 -> is-warn)
+      const inboundsCard = Array.from(host.querySelectorAll('.tachyon-check-card')).find((el) =>
+        el.textContent?.includes('Inbounds'),
+      );
+      expect(inboundsCard).toBeDefined();
+      expect(inboundsCard?.className).toContain('is-warn');
+      expect(inboundsCard?.textContent).toContain('VLESS Home');
+      expect(inboundsCard?.textContent).toContain('firewall closed');
+      // Nftables / iptables must treat integer 1 from Rust as truthy (is-ok)
+      const nftCard = Array.from(host.querySelectorAll('.tachyon-check-card')).find((el) =>
+        el.textContent?.includes('Nftables / iptables'),
+      );
+      expect(nftCard).toBeDefined();
+      expect(nftCard?.className).toContain('is-ok');
+      // CoreTelemetryWorkbench reads Rust outbound_display_name on ipv4/ipv6 leak chips
+      expect(host.textContent).toContain('Прямой IPv4');
+      expect(host.textContent).toContain('Блок IPv6');
 
       // Doctor finding with quick fix
       expect(host.textContent).toContain('Задержка DNS выше нормы');
@@ -1288,7 +1337,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       await flushPromises(8);
       expect(leakDialog.textContent).toContain('203.0.113.5');
       expect(leakDialog.textContent).toContain('198.51.100.10');
-      expect(leakDialog.textContent).toContain('Cloudflare');
+      expect(leakDialog.textContent).toContain('Cloudflare Edge');
       expect(leakDialog.textContent).toContain('dns-main');
       // Toggle Plus mode after initial run completes and re-run
       const plusCb = leakDialog.querySelector('input[type="checkbox"]') as HTMLInputElement;
@@ -1550,11 +1599,21 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     closeAllModals();
     await flushPromises(2);
 
-    // Doctor Report modal (3 tabs: Diagnostics, Self-Heal Journal, Text Report)
+    // Doctor Report modal (3 tabs: Diagnostics, DoctorPlanResult final_report unwrap, Self-Heal Journal)
     clickButton(host, /Отчёт и ремонт Doctor/i);
     const docDialog = await waitForDialog(host);
     await flushPromises(10);
     expect(docDialog.textContent).toContain('Задержка DNS выше нормы');
+    clickButton(docDialog, /doctor --fix/i);
+    await flushPromises(10);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/diagnostics/doctor/fix',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ allow_config: false }),
+      }),
+    );
+    expect(docDialog.textContent).toContain('Задержка DNS после плана');
     clickButton(docDialog, /Журнал самовосстановления/i);
     await flushPromises(4);
     expect(docDialog.textContent).toContain('Cleared cache');
@@ -1794,6 +1853,24 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(4);
     expect(host.textContent).not.toContain('www.youtube.com');
     expect(host.textContent).toContain('github.com');
+
+    // Port-only dstFilter (443) must NOT invoke broad backend close-filtered
+    const dstInput = host.querySelector('input[aria-label*="Destination IP"]') as HTMLInputElement;
+    const batchCallsBefore = fetchMock.mock.calls.filter(([u]) =>
+      String(u).includes('/api/core/connections/close-filtered'),
+    ).length;
+    setInputValue(dstInput, '443');
+    await flushPromises(4);
+    clickButton(host, /Закрыть отфильтрованные/i);
+    const portPreviewDlg = await waitForDialog(host);
+    await flushPromises(4);
+    const batchCallsAfter = fetchMock.mock.calls.filter(([u]) =>
+      String(u).includes('/api/core/connections/close-filtered'),
+    ).length;
+    expect(batchCallsAfter).toBe(batchCallsBefore);
+    clickButton(portPreviewDlg, /Отмена/i);
+    setInputValue(dstInput, '');
+    await flushPromises(4);
 
     // Close all sends POST /api/core/connections/close with { id: '' }
     clickButton(host, /Закрыть все/i);

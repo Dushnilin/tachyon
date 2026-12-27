@@ -86,6 +86,7 @@ export function asNumber(val: unknown, fallback = 0): number {
 
 export function asBool(val: unknown, fallback = false): boolean {
   if (typeof val === 'boolean') return val;
+  if (typeof val === 'number' && Number.isFinite(val)) return val !== 0;
   if (val === '1' || val === 'true') return true;
   if (val === '0' || val === 'false') return false;
   return fallback;

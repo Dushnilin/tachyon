@@ -161,6 +161,7 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
   const [error, setError] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const runningRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const sectionOptions = asArray(storeSections)
     .map(asRecord)
@@ -185,6 +186,7 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
   const pollStatus = useCallback(async () => {
     try {
       const next = asRecord(await endpoints.diagnostics.speedtestStatus());
+      if (!mountedRef.current) return;
       const isRun = asBool(next.running, false);
       runningRef.current = isRun;
       setSnap(next);
@@ -196,14 +198,17 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
         stopPolling();
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       stopPolling();
       setError(extractErrorMessage(err, tr('Ошибка статуса замера', 'Speedtest status error')));
     }
   }, [stopPolling]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void pollStatus();
     return () => {
+      mountedRef.current = false;
       stopPolling();
     };
   }, [pollStatus, stopPolling]);
@@ -213,12 +218,14 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
     setError(null);
     try {
       const res = asRecord(await endpoints.diagnostics.speedtestStart({ size_mb: Number(sizeMb), section, mirror }));
+      if (!mountedRef.current) return;
       runningRef.current = asBool(res.running, true);
       setSnap(res);
       pollRef.current = setInterval(() => {
         void pollStatus();
       }, 600);
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(extractErrorMessage(err, tr('Не удалось запустить замер', 'Speedtest failed to start')));
     }
   };

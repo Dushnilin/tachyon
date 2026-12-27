@@ -368,11 +368,11 @@ export function CoreTelemetryWorkbench({
         <div class="tachyon_diag-telemetry__leak-grid">
           <div class="tachyon_diag-telemetry__leak-chip is-ok">
             <span class="ty-muted">{tr('IPv4 контур', 'IPv4 Route')}</span>
-            <strong>{humanizeRouteTag(asString(ipv4.outbound, 'direct-out'), asString(ipv4.display_name))}</strong>
+            <strong>{humanizeRouteTag(asString(ipv4.outbound, 'direct-out'), asString(ipv4.outbound_display_name || ipv4.display_name))}</strong>
           </div>
           <div class={`tachyon_diag-telemetry__leak-chip ${ipv6LeakRisk ? 'is-warn' : 'is-ok'}`}>
             <span class="ty-muted">{tr('IPv6 контур', 'IPv6 Route')}</span>
-            <strong>{ipv6LeakRisk ? tr('Риск утечки', 'Leak Risk') : asString(ipv6.outbound) ? humanizeRouteTag(asString(ipv6.outbound), asString(ipv6.display_name)) : tr('Защищено', 'Protected')}</strong>
+            <strong>{ipv6LeakRisk ? tr('Риск утечки', 'Leak Risk') : asString(ipv6.outbound) ? humanizeRouteTag(asString(ipv6.outbound), asString(ipv6.outbound_display_name || ipv6.display_name)) : tr('Защищено', 'Protected')}</strong>
           </div>
           <div class={`tachyon_diag-telemetry__leak-chip ${stunLeakRisk ? 'is-warn' : 'is-ok'}`}>
             <span class="ty-muted">WebRTC STUN</span>
