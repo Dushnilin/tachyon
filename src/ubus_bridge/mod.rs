@@ -8813,6 +8813,50 @@ async fn compute_ubus_ai_doctor_payload(
     payload
 }
 
+#[cfg(feature = "ai-doctor")]
+pub(crate) async fn read_ai_doctor_last_cached() -> Value {
+    let now = crate::store::unix_now_u64();
+    let running = {
+        let mut st = ai_doctor_job_state()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if st.running && now.saturating_sub(st.started_at) < AI_DOCTOR_JOB_STALE_SECS {
+            Some(json!({
+                "success": true,
+                "async": true,
+                "running": true,
+                "completed": false,
+                "status": "running",
+                "job_id": st.job_id,
+            }))
+        } else {
+            if st.running {
+                st.running = false;
+            }
+            st.result.clone()
+        }
+    };
+    if let Some(val) = running {
+        return val;
+    }
+    let cache_path = crate::store::runtime_state_dir()
+        .join("ui-state")
+        .join("ai-doctor-last.json");
+    if let Ok(raw) = tokio::fs::read_to_string(&cache_path).await
+        && let Ok(cached) = serde_json::from_str::<Value>(&raw)
+        && cached.is_object()
+    {
+        return cached;
+    }
+    json!({
+        "success": false,
+        "status": "idle",
+        "running": false,
+        "completed": false,
+        "error": "Нет завершённого отчёта AI Doctor",
+    })
+}
+
 async fn build_ubus_ai_doctor_payload(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -11429,6 +11473,25 @@ fn apply_dns_benchmark_recommendation_to_settings(
         }
     }
     settings.fallback_dns_server.clear();
+}
+
+pub(crate) fn read_dns_benchmark_status_cached() -> Value {
+    let cache_path = crate::store::runtime_state_dir().join("dns-benchmark-cache.json");
+    if let Ok(raw) = std::fs::read_to_string(&cache_path)
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+    {
+        return val;
+    }
+    json!({
+        "success": true,
+        "status": "idle",
+        "running": false,
+        "completed": false,
+        "progress": 0,
+        "current_server": "",
+        "results": [],
+        "recommendation": null
+    })
 }
 
 async fn execute_cli_part_dns_fuzzer(

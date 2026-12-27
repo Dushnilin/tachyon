@@ -5667,7 +5667,17 @@ pub(super) async fn dispatch_api(
                 }
             }
         }
-        _ => send_json(stream, 404, &json!({"error": "not found"})).await,
+        _ => {
+            if Box::pin(super::parity::dispatch_parity_api(
+                stream, state, core, method, path, query, body,
+            ))
+            .await?
+            {
+                Ok(())
+            } else {
+                send_json(stream, 404, &json!({"error": "not found"})).await
+            }
+        }
     }
 }
 

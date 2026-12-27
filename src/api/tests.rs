@@ -3720,3 +3720,210 @@ fn test_dns_speed_test_and_runtime_section_state_routes() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn test_wave_p1_parity_rest_routes_full_and_light() {
+    std::thread::Builder::new()
+        .name("api-wave-p1-test".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let dir = std::env::temp_dir().join(format!(
+                    "tachyon-api-p1-{}-{:08x}",
+                    std::process::id(),
+                    rand::random::<u32>()
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                {
+                    let mut d = state.data.write().await;
+                    d.settings.panel_auth_enabled = false;
+                    d.settings.dns_servers = vec!["198.51.100.53".to_string()];
+                }
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+
+                let call_status = |method: &str, path: &str, query: &str, body: &[u8]| {
+                    let st = Arc::clone(&state);
+                    let cr = Arc::clone(&core);
+                    let m = method.to_string();
+                    let p = path.to_string();
+                    let q = query.to_string();
+                    let b = body.to_vec();
+                    async move {
+                        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                        let addr = listener.local_addr().unwrap();
+                        let (cli_res, acc_res) =
+                            tokio::join!(TcpStream::connect(addr), listener.accept());
+                        let mut cli = cli_res.unwrap();
+                        let (mut srv_stream, _) = acc_res.unwrap();
+                        Box::pin(dispatch_api(
+                            &mut srv_stream,
+                            &st,
+                            &cr,
+                            &m,
+                            &p,
+                            &q,
+                            &b,
+                            None,
+                        ))
+                        .await
+                        .unwrap();
+                        drop(srv_stream);
+                        let mut raw = Vec::new();
+                        cli.read_to_end(&mut raw).await.unwrap();
+                        let pos = find_header_end(&raw).unwrap();
+                        let head = String::from_utf8_lossy(&raw[..pos]);
+                        let code: u16 = head
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        let json_body: Value = serde_json::from_slice(&raw[pos..])
+                            .unwrap_or_else(|e| panic!("invalid json for {m} {p}: {e}"));
+                        (code, json_body)
+                    }
+                };
+
+                // Common diagnostics, core config/telemetry, DNS benchmark status, updates
+                for (path, key) in [
+                    ("/api/dns/benchmark/status", "status"),
+                    ("/api/core/telemetry-snapshot", "traffic"),
+                    ("/api/diagnostics/stability-report", "health"),
+                    ("/api/diagnostics/stability-status", "score"),
+                    ("/api/diagnostics/server-stats", "total_servers"),
+                    ("/api/diagnostics/nft-check", "table_name"),
+                    ("/api/diagnostics/inbounds-check", "enabled_count"),
+                    ("/api/diagnostics/proxy-check", "output"),
+                    ("/api/diagnostics/leak-check/status", "status"),
+                    ("/api/components/jobs/status", "success"),
+                ] {
+                    let (st, val) = call_status("GET", path, "", b"").await;
+                    assert_eq!(st, 200, "GET {path} -> {st}: {val}");
+                    assert!(
+                        val.get(key).is_some(),
+                        "GET {path} missing key '{key}': {val}"
+                    );
+                }
+
+                let (gc_st, gc_val) =
+                    call_status("GET", "/api/diagnostics/global-check", "masked=1", b"").await;
+                assert_eq!(gc_st, 200, "{gc_val}");
+                assert_eq!(gc_val["masked"], true);
+                assert!(
+                    gc_val["report"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("[REDACTED]"),
+                    "masked global-check should redact dns server: {gc_val}"
+                );
+
+                let (cfg_st, cfg_val) =
+                    call_status("GET", "/api/core/config", "masked=1", b"").await;
+                assert_eq!(cfg_st, 200, "{cfg_val}");
+                assert_eq!(cfg_val["ok"], true);
+                assert_eq!(cfg_val["masked"], true);
+                assert!(cfg_val.get("config").is_some(), "{cfg_val}");
+
+                let (svc_st, svc_val) =
+                    call_status("POST", "/api/diagnostics/service-check/targets", "", b"{}").await;
+                assert_eq!(svc_st, 200, "{svc_val}");
+                assert!(svc_val.is_array(), "{svc_val}");
+
+                let (ed_st, ed_val) = call_status(
+                    "POST",
+                    "/api/updates/edition/preflight",
+                    "",
+                    br#"{"target":"light","with_core":false}"#,
+                )
+                .await;
+                assert_eq!(ed_st, 200, "{ed_val}");
+                assert!(ed_val.is_object(), "{ed_val}");
+
+                // Input validation checks
+                let (as_st, _) = call_status("POST", "/api/core/autostart", "", b"{}").await;
+                assert_eq!(as_st, 400);
+                let (bp_st, _) = call_status("POST", "/api/devices/bypass", "", b"{}").await;
+                assert_eq!(bp_st, 400);
+                let (sc_st, _) =
+                    call_status("POST", "/api/diagnostics/service-check/domain", "", b"{}").await;
+                assert_eq!(sc_st, 400);
+                let (iv_st, _) =
+                    call_status("POST", "/api/components/install-version", "", b"{}").await;
+                assert_eq!(iv_st, 400);
+                let (sw_st, _) = call_status(
+                    "POST",
+                    "/api/updates/edition/switch",
+                    "",
+                    br#"{"target":"invalid"}"#,
+                )
+                .await;
+                assert_eq!(sw_st, 400);
+
+                // Fuzzer routes: full -> 200 JSON contract, light -> 501 requires_full
+                for (method, path) in [
+                    ("GET", "/api/fuzzer/strategies"),
+                    ("GET", "/api/fuzzer/status"),
+                    ("GET", "/api/fuzzer/device-profiles"),
+                    ("GET", "/api/fuzzer/patterns"),
+                    ("GET", "/api/fuzzer/history"),
+                    ("GET", "/api/fuzzer/inspect/status"),
+                ] {
+                    let (st, val) = call_status(method, path, "", b"").await;
+                    #[cfg(feature = "fuzzer")]
+                    {
+                        assert_eq!(st, 200, "{method} {path} -> {st}: {val}");
+                        assert!(val.is_object(), "{method} {path}: {val}");
+                    }
+                    #[cfg(not(feature = "fuzzer"))]
+                    {
+                        assert_eq!(st, 501, "{method} {path} -> {st}: {val}");
+                        assert_eq!(val["requires_full"], true, "{method} {path}: {val}");
+                    }
+                }
+
+                // Unknown fuzzer subpath stays 404 in both editions
+                let (unk_st, _) = call_status("GET", "/api/fuzzer/does-not-exist", "", b"").await;
+                assert_eq!(unk_st, 404);
+
+                // Fuzzer write/action route light-mode gate check
+                #[cfg(not(feature = "fuzzer"))]
+                {
+                    let (st, val) = call_status("POST", "/api/fuzzer/start", "", b"{}").await;
+                    assert_eq!(st, 501, "{val}");
+                    assert_eq!(val["requires_full"], true, "{val}");
+                }
+                #[cfg(feature = "fuzzer")]
+                {
+                    let (st, _) =
+                        call_status("POST", "/api/fuzzer/patterns", "", b"not-json").await;
+                    assert_eq!(st, 400);
+                }
+
+                // AI Doctor last route: full -> 200 JSON contract, light -> 501 requires_full
+                let (ai_st, ai_val) =
+                    call_status("GET", "/api/diagnostics/ai-doctor/last", "", b"").await;
+                #[cfg(feature = "ai-doctor")]
+                {
+                    assert_eq!(ai_st, 200, "{ai_val}");
+                    assert!(ai_val.get("status").is_some(), "{ai_val}");
+                }
+                #[cfg(not(feature = "ai-doctor"))]
+                {
+                    assert_eq!(ai_st, 501, "{ai_val}");
+                    assert_eq!(ai_val["requires_full"], true, "{ai_val}");
+                }
+
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

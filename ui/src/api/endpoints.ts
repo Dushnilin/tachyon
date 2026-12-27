@@ -59,6 +59,11 @@ export const endpoints = {
     reloadPlan: () => apiClient.get<JsonRecord>('/api/core/reload-plan'),
     mode: () => apiClient.get<JsonRecord>('/api/core/mode'),
     setMode: (mode: string) => apiClient.post<ApiOkResponse>('/api/core/mode', { mode }),
+    telemetrySnapshot: () => apiClient.get<JsonRecord>('/api/core/telemetry-snapshot'),
+    setAutostart: (enabled: boolean) =>
+      apiClient.post<ApiOkResponse>('/api/core/autostart', { enabled }),
+    config: (masked = true) =>
+      apiClient.get<JsonRecord>(`/api/core/config${qs({ masked: masked ? 1 : 0 })}`),
     metrics: () => apiClient.get<JsonRecord>('/api/core/metrics'),
     memory: () => apiClient.get<JsonRecord>('/api/core/memory'),
     memoryTrim: () => apiClient.post<ApiOkResponse>('/api/core/memory-trim'),
@@ -181,6 +186,8 @@ export const endpoints = {
     qos: () => apiClient.get<JsonRecord>('/api/devices/qos'),
     saveQos: (payload: JsonRecord) => apiClient.post<ApiOkResponse>('/api/devices/qos', payload),
     assign: (payload: JsonRecord) => apiClient.post<ApiOkResponse>('/api/devices/assign', payload),
+    setBypass: (payload: { ip?: string; mac?: string; bypass: boolean }) =>
+      apiClient.post<ApiOkResponse>('/api/devices/bypass', payload),
     enrollStatus: () => apiClient.get<JsonRecord>('/api/device-enroll/status'),
     enrollStart: (payload?: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/device-enroll/start', payload ?? {}),
@@ -214,6 +221,16 @@ export const endpoints = {
   dns: {
     benchmark: (payload?: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/dns/benchmark', payload ?? {}),
+    benchmarkStart: () => apiClient.post<JsonRecord>('/api/dns/benchmark/start', {}),
+    benchmarkStatus: () => apiClient.get<JsonRecord>('/api/dns/benchmark/status'),
+    benchmarkStop: () => apiClient.post<ApiOkResponse>('/api/dns/benchmark/stop', {}),
+    benchmarkApply: (payload?: {
+      dns_type?: string;
+      dns_server?: string | string[];
+      bootstrap_dns_server?: string[];
+      dns_fallback_server?: string[];
+      recommendation?: JsonRecord;
+    }) => apiClient.post<ApiOkResponse>('/api/dns/benchmark/apply', payload ?? {}),
     speedTestStart: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/dns/speed-test/start', payload),
     speedTestStatus: () => apiClient.get<JsonRecord>('/api/dns/speed-test/status'),
@@ -234,9 +251,36 @@ export const endpoints = {
     /* @tachyon-full-only:start */
     aiDoctor: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/diagnostics/ai-doctor', payload),
+    aiDoctorLast: () => apiClient.get<JsonRecord>('/api/diagnostics/ai-doctor/last'),
     /* @tachyon-full-only:end */
     quickFix: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/diagnostics/quick-fix', payload),
+    globalCheck: (masked = true) =>
+      apiClient.get<JsonRecord>(`/api/diagnostics/global-check${qs({ masked: masked ? 1 : 0 })}`),
+    nftCheck: () => apiClient.get<JsonRecord>('/api/diagnostics/nft-check'),
+    inboundsCheck: () => apiClient.get<JsonRecord>('/api/diagnostics/inbounds-check'),
+    proxyCheck: () => apiClient.get<JsonRecord>('/api/diagnostics/proxy-check'),
+    stabilityReport: () => apiClient.get<JsonRecord>('/api/diagnostics/stability-report'),
+    stabilityStatus: () => apiClient.get<JsonRecord>('/api/diagnostics/stability-status'),
+    serverStats: () => apiClient.get<JsonRecord>('/api/diagnostics/server-stats'),
+    serverProbe: (payload: { target?: string; server?: string; id?: string; tag?: string }) =>
+      apiClient.post<JsonRecord>('/api/diagnostics/server-probe', payload),
+    serverProbeAll: () => apiClient.post<JsonRecord>('/api/diagnostics/server-probe-all', {}),
+    resetServerStats: () => apiClient.post<ApiOkResponse>('/api/diagnostics/server-stats/reset', {}),
+    serviceCheckTargets: (all = false) =>
+      apiClient.post<JsonRecord[]>('/api/diagnostics/service-check/targets', { all }),
+    serviceCheckDomain: (payload: {
+      domain: string;
+      section?: string;
+      route_type?: string;
+      expected_route?: string;
+    }) => apiClient.post<JsonRecord[]>('/api/diagnostics/service-check/domain', payload),
+    leakCheckStart: (payload?: { plus?: boolean }) =>
+      apiClient.post<JsonRecord>('/api/diagnostics/leak-check/start', payload ?? {}),
+    leakCheckStatus: (jobId?: string) =>
+      apiClient.get<JsonRecord>(
+        `/api/diagnostics/leak-check/status${qs(jobId ? { job_id: jobId } : undefined)}`,
+      ),
     coreHealth: () => apiClient.get<JsonRecord>('/api/diagnostics/core-health'),
     serviceHealth: () => apiClient.get<JsonRecord>('/api/diagnostics/service-health'),
     anomalies: () => apiClient.get<JsonRecord>('/api/diagnostics/anomalies'),
@@ -330,12 +374,52 @@ export const endpoints = {
     jobs: () => apiClient.get<JsonRecord>('/api/jobs'),
   },
 
+  /* @tachyon-full-only:start */
+  fuzzer: {
+    strategies: (params?: { mode?: string; engine?: string; target?: string }) =>
+      apiClient.get<JsonRecord>(`/api/fuzzer/strategies${qs(params)}`),
+    start: (payload?: JsonRecord) => apiClient.post<JsonRecord>('/api/fuzzer/start', payload ?? {}),
+    status: () => apiClient.get<JsonRecord>('/api/fuzzer/status'),
+    stop: () => apiClient.post<ApiOkResponse>('/api/fuzzer/stop', {}),
+    deviceProfiles: () => apiClient.get<JsonRecord>('/api/fuzzer/device-profiles'),
+    applyDevice: (payload: JsonRecord) =>
+      apiClient.post<ApiOkResponse>('/api/fuzzer/apply-device', payload),
+    apply: (payload: JsonRecord) => apiClient.post<ApiOkResponse>('/api/fuzzer/apply', payload),
+    autoApply: (payload?: JsonRecord) =>
+      apiClient.post<ApiOkResponse>('/api/fuzzer/auto-apply', payload ?? {}),
+    aiSynthesize: (payload?: JsonRecord) =>
+      apiClient.post<JsonRecord>('/api/fuzzer/ai-synthesize', payload ?? {}),
+    patterns: () => apiClient.get<JsonRecord>('/api/fuzzer/patterns'),
+    savePatterns: (payload: JsonRecord) =>
+      apiClient.post<ApiOkResponse>('/api/fuzzer/patterns', payload),
+    resetPatterns: () => apiClient.post<ApiOkResponse>('/api/fuzzer/patterns/reset', {}),
+    detectDpi: (payload?: { target?: string; custom_url?: string }) =>
+      apiClient.post<JsonRecord>('/api/fuzzer/detect-dpi', payload ?? {}),
+    history: () => apiClient.get<JsonRecord>('/api/fuzzer/history'),
+    clearHistory: () => apiClient.post<ApiOkResponse>('/api/fuzzer/history/clear', {}),
+    inspectStart: (payload?: JsonRecord) =>
+      apiClient.post<JsonRecord>('/api/fuzzer/inspect/start', payload ?? {}),
+    inspectStatus: () => apiClient.get<JsonRecord>('/api/fuzzer/inspect/status'),
+    inspectStop: () => apiClient.post<ApiOkResponse>('/api/fuzzer/inspect/stop', {}),
+  },
+  /* @tachyon-full-only:end */
+
   updates: {
     check: () => apiClient.get<JsonRecord>('/api/updates/check'),
     status: () => apiClient.get<JsonRecord>('/api/updates/status'),
     safeUpdateStatus: () => apiClient.get<JsonRecord>('/api/updates/safe-update/status'),
     safeUpdateConfirm: () => apiClient.post<ApiOkResponse>('/api/updates/safe-update/confirm'),
     safeUpdateRollback: () => apiClient.post<ApiOkResponse>('/api/updates/safe-update/rollback'),
+    editionPreflight: (target: 'full' | 'light', withCore = false) =>
+      apiClient.post<JsonRecord>('/api/updates/edition/preflight', {
+        target,
+        with_core: withCore,
+      }),
+    switchEdition: (target: 'full' | 'light', withCore = false) =>
+      apiClient.post<JsonRecord>('/api/updates/edition/switch', {
+        target,
+        with_core: withCore,
+      }),
     updateLists: (payload?: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/updates/lists', payload ?? {}),
     run: (payload?: JsonRecord) => apiClient.post<JsonRecord>('/api/updates/run', payload ?? {}),
@@ -346,6 +430,14 @@ export const endpoints = {
     status: () => apiClient.get<JsonRecord>('/api/components/status'),
     action: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/components/action', payload),
+    releases: (params?: { component?: string; count?: number; page?: number }) =>
+      apiClient.get<JsonRecord[]>(`/api/components/releases${qs(params)}`),
+    installVersion: (payload: { component: string; tag: string }) =>
+      apiClient.post<JsonRecord>('/api/components/install-version', payload),
+    jobStatus: (jobId: string) =>
+      apiClient.get<JsonRecord>(`/api/components/jobs/status${qs({ job_id: jobId })}`),
+    jobLog: (jobId: string, offset = 0) =>
+      apiClient.get<JsonRecord>(`/api/components/jobs/log${qs({ job_id: jobId, offset })}`),
   },
 
   /* @tachyon-full-only:start */

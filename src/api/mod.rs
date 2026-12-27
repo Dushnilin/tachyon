@@ -1079,6 +1079,7 @@ mod auth;
 mod dispatch;
 mod helpers;
 mod http;
+mod parity;
 mod payloads;
 #[cfg(feature = "server-inbounds")]
 mod server_batch;
