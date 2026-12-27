@@ -7,6 +7,7 @@ import { useAppSelector } from '../../store/appStore';
 import { draftStore, useDraft } from '../../store/draftStore';
 import { showToast } from '../../store/toastStore';
 import type { ScreenProps } from '../../shell/screenRegistry';
+import '../../styles/settings.css';
 
 interface DiagCheck {
   id?: string;

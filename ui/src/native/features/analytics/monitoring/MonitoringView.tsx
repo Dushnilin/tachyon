@@ -5,6 +5,7 @@ import { IconCopy, IconPlay, IconSearch, IconTrash } from '../../../components/I
 import { tr } from '../../../i18n';
 import type { ScreenProps } from '../../../shell/screenRegistry';
 import { showToast } from '../../../store/toastStore';
+import '../../../styles/analytics.css';
 import {
   asArray,
   asRecord,

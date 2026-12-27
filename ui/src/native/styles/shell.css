@@ -239,11 +239,13 @@
   transition: width 0.18s var(--spring), min-width 0.18s var(--spring), padding 0.18s var(--spring);
 }
 
-.tachyon-shell-layout[data-sidebar-collapsed='true'] .tachyon-sidebar {
-  width: 68px;
-  min-width: 68px;
-  padding: 12px 8px;
-  align-items: center;
+@media (min-width: 861px) {
+  .tachyon-shell-layout[data-sidebar-collapsed='true'] .tachyon-sidebar {
+    width: 68px;
+    min-width: 68px;
+    padding: 12px 8px;
+    align-items: center;
+  }
 }
 
 .tachyon-sidebar__brand {
@@ -656,11 +658,37 @@
     padding: 0 12px;
   }
   .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-sidebar__brand-sub,
+  .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-sidebar__brand-router,
   .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-sidebar__collapse-btn,
   .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-sidebar__chevron,
   .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-sidebar__submenu,
   .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-sidebar__status-meta {
     display: none;
+  }
+}
+
+@media (max-width: 1180px) and (min-width: 861px) {
+  .tachyon-cmdk-trigger {
+    width: 30px;
+    min-width: 30px;
+    padding: 0;
+    justify-content: center;
+  }
+  .tachyon-cmdk-trigger > span,
+  .tachyon-cmdk-trigger > .tachyon-cmdk-kbd {
+    display: none;
+  }
+  .tachyon-topbar__right {
+    gap: 6px;
+  }
+  .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-sidebar__footer {
+    gap: 6px;
+  }
+  .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-topbar__theme-btn > span:not(.tachyon-theme-pill-dot) {
+    display: none;
+  }
+  .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-topbar__theme-btn {
+    padding: 0 8px;
   }
 }
 
@@ -698,10 +726,13 @@
   align-items: center;
   gap: 4px;
   padding: 3px;
+  max-width: 100%;
+  min-width: 0;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--surface);
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 
@@ -756,7 +787,12 @@
 .tachyon-cmdk-trigger {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: max-content;
+  padding: 0 10px;
   gap: 6px;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
@@ -945,12 +981,52 @@
     flex-direction: column;
     gap: 10px;
   }
+  .tachyon-mobile-menu-btn {
+    display: inline-flex;
+  }
+  .tachyon-mobile-header {
+    display: flex;
+  }
   .tachyon-sidebar {
+    display: none;
     position: relative;
     top: auto;
     width: 100%;
     min-width: 0;
     max-height: none;
+  }
+  .tachyon-sidebar.is-mobile-open {
+    display: flex;
+  }
+  .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-sidebar.is-mobile-open .tachyon-sidebar__brand {
+    display: none;
+  }
+  .tachyon-sidebar.is-mobile-open .tachyon-topbar__right {
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: flex-start;
+  }
+  .tachyon-sidebar.is-mobile-open .tachyon-cmdk-trigger {
+    width: auto;
+    min-width: max-content;
+    padding: 0 10px;
+  }
+  .tachyon-topbar {
+    max-width: 100%;
+  }
+  .tachyon-topbar__left,
+  .tachyon-topbar__right {
+    max-width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tachyon-subnav {
+    width: 100%;
+  }
+  .tachyon-subnav-actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 
@@ -1105,28 +1181,20 @@
 .tachyon-update-banner__controls {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+}
+
+.tachyon-update-banner__lead {
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
 }
 
 /* Mobile menu button & compact top-mode mobile header */
 .tachyon-mobile-menu-btn,
 .tachyon-mobile-header {
   display: none;
-}
-
-@media (max-width: 860px) {
-  .tachyon-mobile-menu-btn {
-    display: inline-flex;
-  }
-  .tachyon-mobile-header {
-    display: flex;
-  }
-  .tachyon-sidebar {
-    display: none;
-  }
-  .tachyon-sidebar.is-mobile-open {
-    display: flex;
-  }
 }
 
 /* Command Palette internals */
@@ -1247,7 +1315,7 @@
 
 .tachyon-theme-typo-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 10px;
 }
 
@@ -1276,7 +1344,7 @@
 
 .tachyon-theme-cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr));
   gap: 10px;
 }
 

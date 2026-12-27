@@ -10,6 +10,7 @@ import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
+import '../../styles/clients.css';
 import { entityId, entityLabel, parseStringList, refreshStoreSnapshot } from '../routes/types';
 import { ScheduleModal } from './ScheduleModal';
 import {

@@ -1,3 +1,4 @@
+import { tr } from '../../../i18n';
 import {
   asText,
   isTruthy,
@@ -8,6 +9,172 @@ import {
   validateRange,
   type SettingsFieldSpec,
 } from './types';
+
+const BOOTSTRAP_DNS_CHOICES: Record<string, string> = {
+  '1.1.1.1': '1.1.1.1 (Cloudflare DNS)',
+  '1.0.0.1': '1.0.0.1 (Cloudflare DNS)',
+  '8.8.8.8': '8.8.8.8 (Google DNS)',
+  '8.8.4.4': '8.8.4.4 (Google DNS)',
+  '9.9.9.9': '9.9.9.9 (Quad9 DNS)',
+  '149.112.112.112': '149.112.112.112 (Quad9 DNS)',
+  '94.140.14.14': '94.140.14.14 (AdGuard DNS)',
+  '94.140.15.15': '94.140.15.15 (AdGuard DNS)',
+  '76.76.2.0': '76.76.2.0 (Control D)',
+  '194.242.2.2': '194.242.2.2 (Mullvad DNS)',
+  '185.222.222.222': '185.222.222.222 (DNS.SB)',
+  '86.54.11.100': '86.54.11.100 (DNS4EU)',
+  '193.17.47.1': '193.17.47.1 (CZ.NIC ODVR)',
+  '208.67.222.222': '208.67.222.222 (OpenDNS)',
+  '223.5.5.5': '223.5.5.5 (AliDNS)',
+  '77.88.8.8': '77.88.8.8 (Yandex DNS)',
+  '77.88.8.1': '77.88.8.1 (Yandex DNS)',
+};
+
+const DNS_SERVER_CHOICES_BY_PROTOCOL: Record<string, Record<string, string>> = {
+  udp: {
+    '1.1.1.1': '1.1.1.1 (Cloudflare)',
+    '1.0.0.1': '1.0.0.1 (Cloudflare Secondary)',
+    '1.1.1.2': '1.1.1.2 (Cloudflare Security)',
+    '1.1.1.3': '1.1.1.3 (Cloudflare Family)',
+    '8.8.8.8': '8.8.8.8 (Google)',
+    '8.8.4.4': '8.8.4.4 (Google Secondary)',
+    '9.9.9.9': '9.9.9.9 (Quad9 Filtered)',
+    '149.112.112.112': '149.112.112.112 (Quad9 Secondary)',
+    '9.9.9.10': '9.9.9.10 (Quad9 Unsecured)',
+    '94.140.14.14': '94.140.14.14 (AdGuard Default)',
+    '94.140.15.15': '94.140.15.15 (AdGuard Default Secondary)',
+    '94.140.14.140': '94.140.14.140 (AdGuard Non-filtering)',
+    '94.140.14.15': '94.140.14.15 (AdGuard Family)',
+    '76.76.2.0': '76.76.2.0 (Control D Standard)',
+    '76.76.2.1': '76.76.2.1 (Control D Malware)',
+    '76.76.2.2': '76.76.2.2 (Control D Adblock)',
+    '194.242.2.2': '194.242.2.2 (Mullvad No-Logs)',
+    '194.242.2.3': '194.242.2.3 (Mullvad Adblock)',
+    '194.242.2.4': '194.242.2.4 (Mullvad Extended)',
+    '185.222.222.222': '185.222.222.222 (DNS.SB)',
+    '86.54.11.100': '86.54.11.100 (DNS4EU Unfiltered)',
+    '86.54.11.1': '86.54.11.1 (DNS4EU Protective)',
+    '86.54.11.13': '86.54.11.13 (DNS4EU Adblock)',
+    '86.54.11.12': '86.54.11.12 (DNS4EU Child)',
+    '193.17.47.1': '193.17.47.1 (CZ.NIC ODVR)',
+    '208.67.222.222': '208.67.222.222 (OpenDNS)',
+    '223.5.5.5': '223.5.5.5 (AliDNS)',
+    '185.228.168.9': '185.228.168.9 (CleanBrowsing Security)',
+    '77.88.8.8': '77.88.8.8 (Yandex)',
+    '77.88.8.1': '77.88.8.1 (Yandex Secondary)',
+    '77.88.8.88': '77.88.8.88 (Yandex Safe)',
+  },
+  doh: {
+    'https://cloudflare-dns.com/dns-query': '1.1.1.1 — cloudflare-dns.com (Cloudflare)',
+    'https://security.cloudflare-dns.com/dns-query': '1.1.1.2 — security.cloudflare-dns.com (Cloudflare Security)',
+    'https://family.cloudflare-dns.com/dns-query': '1.1.1.3 — family.cloudflare-dns.com (Cloudflare Family)',
+    'https://dns.google/dns-query': '8.8.8.8 — dns.google (Google)',
+    'https://dns.quad9.net/dns-query': '9.9.9.9 — dns.quad9.net (Quad9 Filtered)',
+    'https://dns10.quad9.net/dns-query': '9.9.9.10 — dns10.quad9.net (Quad9 Unfiltered)',
+    'https://dns.adguard-dns.com/dns-query': '94.140.14.14 — dns.adguard-dns.com (AdGuard Default)',
+    'https://unfiltered.adguard-dns.com/dns-query': '94.140.14.140 — unfiltered.adguard-dns.com (AdGuard Non-filtering)',
+    'https://family.adguard-dns.com/dns-query': '94.140.14.15 — family.adguard-dns.com (AdGuard Family)',
+    'https://dns.mullvad.net/dns-query': '194.242.2.2 — dns.mullvad.net (Mullvad Base)',
+    'https://adblock.dns.mullvad.net/dns-query': '194.242.2.3 — adblock.dns.mullvad.net (Mullvad Adblock)',
+    'https://extended.dns.mullvad.net/dns-query': '194.242.2.4 — extended.dns.mullvad.net (Mullvad Extended)',
+    'https://dns.nextdns.io/dns-query': '45.90.28.0 — dns.nextdns.io (NextDNS)',
+    'https://freedns.controld.com/p0': '76.76.2.0 — freedns.controld.com/p0 (Control D Standard)',
+    'https://freedns.controld.com/p1': '76.76.2.1 — freedns.controld.com/p1 (Control D Malware)',
+    'https://freedns.controld.com/p2': '76.76.2.2 — freedns.controld.com/p2 (Control D Adblock)',
+    'https://doh.dns.sb/dns-query': '185.222.222.222 — doh.dns.sb (DNS.SB)',
+    'https://unfiltered.joindns4.eu/dns-query': '86.54.11.100 — unfiltered.joindns4.eu (DNS4EU Unfiltered)',
+    'https://protective.joindns4.eu/dns-query': '86.54.11.1 — protective.joindns4.eu (DNS4EU Protective)',
+    'https://noads.joindns4.eu/dns-query': '86.54.11.13 — noads.joindns4.eu (DNS4EU Adblock)',
+    'https://child.joindns4.eu/dns-query': '86.54.11.12 — child.joindns4.eu (DNS4EU Child)',
+    'https://dns.dns-ai.ru/dns-query': '45.15.184.29 — dns.dns-ai.ru (DNS-AI)',
+    'https://odvr.nic.cz/doh': '193.17.47.1 — odvr.nic.cz/doh (CZ.NIC ODVR)',
+    'https://dns.alidns.com/dns-query': '223.5.5.5 — dns.alidns.com (AliDNS)',
+    'https://doh.opendns.com/dns-query': '208.67.222.222 — doh.opendns.com (OpenDNS)',
+    'https://doh.cleanbrowsing.org/doh/security-filter/': '185.228.168.9 — doh.cleanbrowsing.org (CleanBrowsing Security)',
+    'https://doh.cleanbrowsing.org/doh/family-filter/': '185.228.168.168 — doh.cleanbrowsing.org (CleanBrowsing Family)',
+    'https://common.dot.dns.yandex.net/dns-query': '77.88.8.8 — common.dot.dns.yandex.net (Yandex)',
+  },
+  dot: {
+    '1.1.1.1': '1.1.1.1 (Cloudflare)',
+    '1.0.0.1': '1.0.0.1 (Cloudflare Secondary)',
+    'security.cloudflare-dns.com': '1.1.1.2 — security.cloudflare-dns.com (Cloudflare Security)',
+    'family.cloudflare-dns.com': '1.1.1.3 — family.cloudflare-dns.com (Cloudflare Family)',
+    'dns.google': '8.8.8.8 — dns.google (Google)',
+    'dns.quad9.net': '9.9.9.9 — dns.quad9.net (Quad9 Filtered)',
+    'dns10.quad9.net': '9.9.9.10 — dns10.quad9.net (Quad9 Unfiltered)',
+    'dns.adguard-dns.com': '94.140.14.14 — dns.adguard-dns.com (AdGuard Default)',
+    'unfiltered.adguard-dns.com': '94.140.14.140 — unfiltered.adguard-dns.com (AdGuard Non-filtering)',
+    'family.adguard-dns.com': '94.140.14.15 — family.adguard-dns.com (AdGuard Family)',
+    'dns.mullvad.net': '194.242.2.2 — dns.mullvad.net (Mullvad Base)',
+    'adblock.dns.mullvad.net': '194.242.2.3 — adblock.dns.mullvad.net (Mullvad Adblock)',
+    'extended.dns.mullvad.net': '194.242.2.4 — extended.dns.mullvad.net (Mullvad Extended)',
+    'dns.nextdns.io': '45.90.28.0 — dns.nextdns.io (NextDNS)',
+    'p0.freedns.controld.com': '76.76.2.0 — p0.freedns.controld.com (Control D Standard)',
+    'p1.freedns.controld.com': '76.76.2.1 — p1.freedns.controld.com (Control D Malware)',
+    'p2.freedns.controld.com': '76.76.2.2 — p2.freedns.controld.com (Control D Adblock)',
+    'dot.sb': '185.222.222.222 — dot.sb (DNS.SB)',
+    'unfiltered.joindns4.eu': '86.54.11.100 — unfiltered.joindns4.eu (DNS4EU Unfiltered)',
+    'protective.joindns4.eu': '86.54.11.1 — protective.joindns4.eu (DNS4EU Protective)',
+    'noads.joindns4.eu': '86.54.11.13 — noads.joindns4.eu (DNS4EU Adblock)',
+    'child.joindns4.eu': '86.54.11.12 — child.joindns4.eu (DNS4EU Child)',
+    'dns.dns-ai.ru': '45.15.184.29 — dns.dns-ai.ru (DNS-AI)',
+    'odvr.nic.cz': '193.17.47.1 — odvr.nic.cz (CZ.NIC ODVR)',
+    'dns.alidns.com': '223.5.5.5 — dns.alidns.com (AliDNS)',
+    'security-filter-dns.cleanbrowsing.org': '185.228.168.9 — security-filter-dns.cleanbrowsing.org (CleanBrowsing Security)',
+    'family-filter-dns.cleanbrowsing.org': '185.228.168.168 — family-filter-dns.cleanbrowsing.org (CleanBrowsing Family)',
+    'common.dot.dns.yandex.net': '77.88.8.8 — common.dot.dns.yandex.net (Yandex)',
+    'safe.dot.dns.yandex.net': '77.88.8.88 — safe.dot.dns.yandex.net (Yandex Safe)',
+  },
+  doq: {
+    '1.1.1.1:784': '1.1.1.1:784 (Cloudflare)',
+    '1.0.0.1:784': '1.0.0.1:784 (Cloudflare Secondary)',
+    'dns.google:784': '8.8.8.8 — dns.google:784 (Google)',
+    'dns.adguard-dns.com:785': '94.140.14.14 — dns.adguard-dns.com:785 (AdGuard Default)',
+    'unfiltered.adguard-dns.com:785': '94.140.14.140 — unfiltered.adguard-dns.com:785 (AdGuard Non-filtering)',
+    'dns.mullvad.net:784': '194.242.2.2 — dns.mullvad.net:784 (Mullvad Base)',
+    'adblock.dns.mullvad.net:784': '194.242.2.3 — adblock.dns.mullvad.net:784 (Mullvad Adblock)',
+    'dns.nextdns.io:784': '45.90.28.0 — dns.nextdns.io:784 (NextDNS)',
+    'p0.freedns.controld.com:853': '76.76.2.0 — p0.freedns.controld.com:853 (Control D Standard)',
+    'p2.freedns.controld.com:853': '76.76.2.2 — p2.freedns.controld.com:853 (Control D Adblock)',
+    'dns.dns-ai.ru:853': '45.15.184.29 — dns.dns-ai.ru:853 (DNS-AI)',
+    'doq.ffmuc.net:853': 'doq.ffmuc.net:853 (FFMUC Germany)',
+  },
+};
+
+function validateFallbackDnsEntry(entry: string): true | string {
+  const normalized = entry.trim();
+  if (!normalized) return true;
+  if (normalized.includes('://')) {
+    return tr(
+      'Резервный DNS должен быть обычным UDP (IP или домен). URL DoH/DoT здесь не поддерживаются.',
+      'Fallback DNS servers must be plain UDP (IP or hostname). DoH/DoT URLs are not allowed here.',
+    );
+  }
+  if (normalized.includes('/')) {
+    return tr(
+      'Резервный DNS должен быть обычным UDP (IP или домен). Пути DoH (например domain/path) не поддерживаются.',
+      'Fallback DNS servers must be plain UDP (IP or hostname). Path-style DoH (e.g. domain/path) is not allowed here.',
+    );
+  }
+  if (/\s/.test(normalized)) {
+    return tr(
+      'Адрес DNS не должен содержать пробелы.',
+      'DNS server address must not contain spaces.',
+    );
+  }
+  return true;
+}
+
+function validateFallbackDnsValue(value: unknown): true | string {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const verdict = validateFallbackDnsEntry(String(item ?? ''));
+      if (verdict !== true) return verdict;
+    }
+    return true;
+  }
+  return validateFallbackDnsEntry(String(value ?? ''));
+}
 
 export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
@@ -79,6 +246,12 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn:
       'Main DNS servers. If multiple servers are selected, a timeout switches to a backup.',
     placeholder: 'https://dns.google/dns-query',
+    dynamicDynlistChoices: (ctx) => {
+      const proto = (ctx.dnsType || 'doh').toLowerCase();
+      return (
+        DNS_SERVER_CHOICES_BY_PROTOCOL[proto] ?? DNS_SERVER_CHOICES_BY_PROTOCOL.udp
+      );
+    },
     dynlistClassName: (ctx) =>
       ctx.dnsSpeedEnabled ? 'tachyon-dns-speed-enabled' : undefined,
     dynamicOutsideRight: (ctx) => ctx.dnsSpeedPill,
@@ -94,6 +267,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn:
       'DNS servers used to obtain IP addresses for upstream DNS and proxies. If multiple servers are selected, a timeout switches to a backup.',
     placeholder: '77.88.8.8',
+    dynlistChoices: BOOTSTRAP_DNS_CHOICES,
     dynlistClassName: (ctx) =>
       ctx.dnsSpeedEnabled ? 'tachyon-dns-speed-enabled' : undefined,
     dynamicOutsideRight: (ctx) => ctx.dnsSpeedPill,
@@ -109,8 +283,10 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn:
       'Plain-UDP DNS servers used as a last resort when all primary DNS fail (e.g. 1.1.1.1, 8.8.8.8).',
     placeholder: '1.1.1.1',
+    dynlistChoices: BOOTSTRAP_DNS_CHOICES,
     dynlistClassName: () => 'tachyon-dns-speed-enabled',
     dynamicOutsideRight: (ctx) => ctx.dnsSpeedPill,
+    validate: (value) => validateFallbackDnsValue(value),
   },
   {
     uciKey: 'fallback_wan_main',

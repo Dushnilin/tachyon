@@ -6,6 +6,7 @@ import { useAppSelector } from '../../store/appStore';
 import { draftStore, useDraft } from '../../store/draftStore';
 import { showToast } from '../../store/toastStore';
 import type { ScreenProps } from '../../shell/screenRegistry';
+import '../../styles/settings.css';
 import { openUpdateProgressModal } from './UpdateProgressModal';
 
 interface ComponentInfo {
@@ -269,8 +270,13 @@ export default function UpdatesView(_props: ScreenProps) {
         <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
           <select
             id="ty-updates-channel"
-            class="ty-input"
-            style={{ width: 'auto' }}
+            class="ty-select"
+            style={{
+              width: 'auto',
+              minHeight: '30px',
+              padding: '4px 30px 4px 10px',
+              fontSize: '12px',
+            }}
             aria-label={tr('Канал обновлений', 'Update channel')}
             value={channel}
             onChange={(e) =>

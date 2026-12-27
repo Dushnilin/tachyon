@@ -16,6 +16,7 @@ import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
+import '../../styles/clients.css';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import { entityId, entityLabel, refreshStoreSnapshot } from '../routes/types';

@@ -6,6 +6,7 @@ import { tr, useLang } from '../../i18n';
 import { appStore, isFullFeatureAvailable, useAppSelector } from '../../store/appStore';
 import { draftStore, useDraft } from '../../store/draftStore';
 import type { ScreenProps } from '../../shell/screenRegistry';
+import '../../styles/settings.css';
 import {
   ALL_SETTINGS_SCHEMAS,
   SETTINGS_TAB_META,
@@ -155,6 +156,7 @@ function DnsSpeedBindings({
       interfaces,
       clashUiUrl,
       isFullAvailable,
+      dnsType: protocol,
       dnsSpeedEnabled: isDnsSpeedProtocolSupported(protocol),
       dnsSpeedPill: dnsSpeed.renderPingPill,
     }),

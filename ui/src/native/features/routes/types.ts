@@ -217,7 +217,9 @@ export function getSourceTypeChoices(): SourceTypeChoice[] {
     { value: 'awg', label: 'AmneziaWG / WireGuard', group: 'tunnel' },
     { value: 'wireguard', label: 'WireGuard', group: 'tunnel' },
     { value: 'warp', label: 'Cloudflare WARP', group: 'tunnel' },
+    /* @tachyon-full-only:start */
     { value: 'warp_auto', label: 'Cloudflare WARP Auto', group: 'tunnel' },
+    /* @tachyon-full-only:end */
     { value: 'fptn', label: tr('FPTN VPN (токен fptn://)', 'FPTN VPN (fptn:// token)'), group: 'tunnel' },
     { value: 'vless', label: 'VLESS', group: 'direct' },
     { value: 'trojan', label: 'Trojan', group: 'direct' },

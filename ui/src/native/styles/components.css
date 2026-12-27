@@ -5,6 +5,13 @@
   border-radius: var(--r-card);
   padding: 16px;
   box-shadow: var(--shadow-card);
+  min-width: 0;
+  max-width: 100%;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .card-title {
@@ -148,7 +155,8 @@
 }
 
 /* Segmented Tabs, Presets, Progress, Logs */
-.modal-tabs {
+.modal-tabs,
+.ty-tabs {
   display: flex;
   gap: 4px;
   padding: 4px;
@@ -157,16 +165,24 @@
   border-radius: 10px;
   margin-bottom: 14px;
   flex-shrink: 0;
+  max-width: 100%;
   overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.modal-tab {
-  flex: 1;
+.modal-tabs::-webkit-scrollbar,
+.ty-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.modal-tab,
+.ty-tab {
+  flex: 1 0 auto;
   justify-content: center;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 6px 12px;
   border-radius: var(--r-xs);
   font-size: 12px;
   font-weight: 500;
@@ -178,14 +194,17 @@
   transition: background var(--transition), color var(--transition);
 }
 
-.modal-tab:hover {
+.modal-tab:hover,
+.ty-tab:hover {
   color: var(--text);
   background: var(--hover);
 }
 
-.modal-tab.active {
+.modal-tab.active,
+.ty-tab.is-active {
   color: var(--text);
   background: var(--elevated);
+  font-weight: 600;
   box-shadow: var(--shadow-card);
 }
 
@@ -275,7 +294,10 @@
 .tbl-wrap,
 .table-wrap {
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .ty-table,
@@ -339,7 +361,10 @@
 .ty-select {
   min-height: 36px;
   padding: 6px 32px 6px 10px;
+  -webkit-appearance: none;
+  -moz-appearance: none;
   appearance: none;
+  cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23a1a1a6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
@@ -456,10 +481,22 @@
   gap: 6px;
   width: 100%;
   max-width: 100%;
+  min-width: 0;
 }
 
-.ty-dynlist > .item {
+.ty-dynlist > .item,
+.ty-dynlist__item {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.ty-dynlist__item-main {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -471,7 +508,6 @@
   color: var(--text);
   font-size: 13px;
   line-height: 1.35;
-  overflow: visible;
 }
 
 .ty-dynlist__left,
@@ -514,10 +550,7 @@
 }
 
 .ty-dynlist__outside-right {
-  position: absolute;
-  left: calc(100% + 8px);
-  top: 50%;
-  transform: translateY(-50%);
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
@@ -703,6 +736,13 @@
 
 .tachyon-ms__search-row:focus-within {
   border-color: var(--accent);
+}
+
+.tachyon-ms__search-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text3);
+  flex-shrink: 0;
 }
 
 .tachyon-ms__search-input {
@@ -1084,8 +1124,9 @@
   display: flex;
   flex-direction: column;
   width: min(94vw, 680px);
-  max-width: min(94vw, 680px);
-  max-height: calc(100vh - 48px);
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 32px);
+  min-width: 0;
   margin: auto;
   padding: 18px 20px;
   border-radius: var(--r-card);
@@ -1093,6 +1134,7 @@
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-modal);
+  overflow-x: hidden;
 }
 
 .ty-modal--compact {
@@ -1122,6 +1164,8 @@
 
 .ty-modal__title {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.012em;
@@ -1134,6 +1178,7 @@
   justify-content: center;
   width: 28px;
   height: 28px;
+  flex-shrink: 0;
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--r-xs);
@@ -1150,7 +1195,9 @@
 .ty-modal__body {
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
 }
 
@@ -1335,8 +1382,8 @@
   .ty-modal--compact,
   .ty-modal--default,
   .ty-modal--wide {
-    width: 100%;
-    max-width: 100%;
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
     max-height: calc(100dvh - 16px);
     padding: 14px;
   }

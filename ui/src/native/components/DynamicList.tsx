@@ -68,35 +68,37 @@ export function DynamicList({
     <div class={['ty-dynlist', className].filter(Boolean).join(' ')}>
       {values.map((val, idx) => (
         <div key={`${val}-${idx}`} class="item ty-dynlist__item">
-          {renderItemLeft && (
-            <span
-              class="ty-dynlist__left"
-              onClick={(event) => event.stopPropagation()}
+          <div class="ty-dynlist__item-main">
+            {renderItemLeft && (
+              <span
+                class="ty-dynlist__left"
+                onClick={(event) => event.stopPropagation()}
+              >
+                {renderItemLeft(val)}
+              </span>
+            )}
+            <span class="ty-dynlist__label">{choices?.[val] ?? val}</span>
+            {renderItemRight && (
+              <span
+                class="ty-dynlist__right"
+                onClick={(event) => event.stopPropagation()}
+              >
+                {renderItemRight(val)}
+              </span>
+            )}
+            <button
+              type="button"
+              class="ty-dynlist__remove"
+              disabled={disabled}
+              aria-label={tr('Удалить элемент', 'Remove item')}
+              onClick={(event) => {
+                event.stopPropagation();
+                removeAt(idx);
+              }}
             >
-              {renderItemLeft(val)}
-            </span>
-          )}
-          <span class="ty-dynlist__label">{choices?.[val] ?? val}</span>
-          {renderItemRight && (
-            <span
-              class="ty-dynlist__right"
-              onClick={(event) => event.stopPropagation()}
-            >
-              {renderItemRight(val)}
-            </span>
-          )}
-          <button
-            type="button"
-            class="ty-dynlist__remove"
-            disabled={disabled}
-            aria-label={tr('Удалить элемент', 'Remove item')}
-            onClick={(event) => {
-              event.stopPropagation();
-              removeAt(idx);
-            }}
-          >
-            ×
-          </button>
+              ×
+            </button>
+          </div>
           {renderItemOutsideRight && (
             <span
               class="ty-dynlist__outside-right"

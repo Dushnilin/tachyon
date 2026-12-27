@@ -71,21 +71,21 @@ export const FONT_SANS_PRESETS: ReadonlyArray<
     labelRu: 'Системный (Apple / UI)',
     labelEn: 'System (Apple / UI)',
     value:
-      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Inter", system-ui, sans-serif',
+      '"Twemoji Country Flags", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Inter", system-ui, sans-serif',
   },
   {
     id: 'geometric',
     labelRu: 'Геометрический (Inter / Segoe)',
     labelEn: 'Geometric (Inter / Segoe)',
     value:
-      '"Inter", "Segoe UI Variable", "Segoe UI", "Roboto", "Helvetica Neue", Arial, sans-serif',
+      '"Twemoji Country Flags", "Inter", "Segoe UI Variable", "Segoe UI", "Roboto", "Helvetica Neue", Arial, sans-serif',
   },
   {
     id: 'humanist',
     labelRu: 'Гуманистический (Ubuntu / Noto)',
     labelEn: 'Humanist (Ubuntu / Noto)',
     value:
-      '"Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans", "Segoe UI", Tahoma, sans-serif',
+      '"Twemoji Country Flags", "Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans", "Segoe UI", Tahoma, sans-serif',
   },
   {
     id: 'mono',
@@ -97,7 +97,8 @@ export const FONT_SANS_PRESETS: ReadonlyArray<
     id: 'serif',
     labelRu: 'Книжный (Serif)',
     labelEn: 'Editorial (Serif)',
-    value: '"Charter", "Iowan Old Style", Georgia, "Times New Roman", serif',
+    value:
+      '"Twemoji Country Flags", "Charter", "Iowan Old Style", Georgia, "Times New Roman", serif',
   },
 ];
 
@@ -711,7 +712,10 @@ function findPresetValue<T extends string>(
 export function computeTypographyCssVars(
   cfg: TypographyConfig,
 ): Record<string, string> {
-  const sans = findPresetValue(FONT_SANS_PRESETS, cfg.sans);
+  const rawSans = findPresetValue(FONT_SANS_PRESETS, cfg.sans);
+  const sans = rawSans.includes('Twemoji Country Flags')
+    ? rawSans
+    : `"Twemoji Country Flags", ${rawSans}`;
   const mono = findPresetValue(FONT_MONO_PRESETS, cfg.mono);
   const size = findPresetValue(FONT_SIZE_PRESETS, cfg.size);
   return {

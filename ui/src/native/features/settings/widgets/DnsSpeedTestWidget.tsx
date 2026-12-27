@@ -202,26 +202,28 @@ function openResultModal(result: DnsSpeedResult): void {
             'Failed queries count as 5000 ms in statistics. All times are measured from the router.',
           )}
         </p>
-        <table class="tachyon-dns-speed-results">
-          <thead>
-            <tr>
-              <th scope="col">{tr('Домен', 'Domain')}</th>
-              <th scope="col" style={{ textAlign: 'right', width: '35%' }}>
-                {tr('Пинг', 'Ping')}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {samples.map((sample) => (
-              <tr key={sample.domain}>
-                <td style={{ overflowWrap: 'anywhere' }}>{sample.domain}</td>
-                <td style={{ textAlign: 'right', overflowWrap: 'anywhere' }}>
-                  {sample.ok ? formatSpeedMs(sample.ms) : failureLabel(sample)}
-                </td>
+        <div class="tbl-wrap">
+          <table class="tachyon-dns-speed-results">
+            <thead>
+              <tr>
+                <th scope="col">{tr('Домен', 'Domain')}</th>
+                <th scope="col" style={{ textAlign: 'right', width: '96px' }}>
+                  {tr('Пинг', 'Ping')}
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {samples.map((sample) => (
+                <tr key={sample.domain}>
+                  <td style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{sample.domain}</td>
+                  <td style={{ textAlign: 'right', overflowWrap: 'anywhere', width: '96px' }}>
+                    {sample.ok ? formatSpeedMs(sample.ms) : failureLabel(sample)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
         <ModalActions>
           <button type="button" class="btn" onClick={() => closeModal(modalId)}>
             {tr('Закрыть', 'Close')}
@@ -629,50 +631,52 @@ export function DnsBenchmarkButton() {
                 {tr('Серверы не вернули данных бенчмарка.', 'No benchmark results returned.')}
               </p>
             ) : (
-              <table class="tachyon-dns-speed-results">
-                <thead>
-                  <tr>
-                    <th>{tr('Сервер', 'Server')}</th>
-                    <th>{tr('Тип', 'Type')}</th>
-                    <th>{tr('Задержка', 'Latency')}</th>
-                    <th style={{ textAlign: 'right' }}>{tr('Действие', 'Action')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row, idx) => {
-                    const addr = String(row.server ?? row.url ?? row.name ?? '');
-                    const proto = String(row.protocol ?? row.type ?? 'doh').toLowerCase();
-                    const ms = row.latency_ms ?? row.rtt_ms;
-                    return (
-                      <tr key={`${addr}-${idx}`}>
-                        <td class="mono" style={{ overflowWrap: 'anywhere' }}>
-                          {addr}
-                        </td>
-                        <td>{proto.toUpperCase()}</td>
-                        <td class="ty-tabnum">{formatSpeedMs(ms)}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            class="btn btn-sm"
-                            onClick={() => {
-                              if (!addr) return;
-                              draftStore.setField('settings', 'dns_type', proto);
-                              draftStore.setField('settings', 'dns_servers', [addr]);
-                              showToast(tr(
-                                  `Выбран DNS ${addr} (нажмите «Сохранить и применить»).`,
-                                  `Selected DNS ${addr} (click Save & Apply).`,
-                                ), 'success');
-                              closeModal(modalId);
-                            }}
-                          >
-                            {tr('Применить', 'Apply')}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <div class="tbl-wrap">
+                <table class="tachyon-dns-speed-results">
+                  <thead>
+                    <tr>
+                      <th>{tr('Сервер', 'Server')}</th>
+                      <th style={{ width: '72px' }}>{tr('Тип', 'Type')}</th>
+                      <th style={{ width: '96px' }}>{tr('Задержка', 'Latency')}</th>
+                      <th style={{ textAlign: 'right', width: '108px' }}>{tr('Действие', 'Action')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row, idx) => {
+                      const addr = String(row.server ?? row.url ?? row.name ?? '');
+                      const proto = String(row.protocol ?? row.type ?? 'doh').toLowerCase();
+                      const ms = row.latency_ms ?? row.rtt_ms;
+                      return (
+                        <tr key={`${addr}-${idx}`}>
+                          <td class="mono" style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                            {addr}
+                          </td>
+                          <td>{proto.toUpperCase()}</td>
+                          <td class="ty-tabnum">{formatSpeedMs(ms)}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              onClick={() => {
+                                if (!addr) return;
+                                draftStore.setField('settings', 'dns_type', proto);
+                                draftStore.setField('settings', 'dns_servers', [addr]);
+                                showToast(tr(
+                                    `Выбран DNS ${addr} (нажмите «Сохранить и применить»).`,
+                                    `Selected DNS ${addr} (click Save & Apply).`,
+                                  ), 'success');
+                                closeModal(modalId);
+                              }}
+                            >
+                              {tr('Применить', 'Apply')}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
             <ModalActions>
               <button type="button" class="btn" onClick={() => closeModal(modalId)}>

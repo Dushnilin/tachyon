@@ -10,6 +10,7 @@ import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { asRecord, asString } from '../dashboard/helpers';
+import '../../styles/clients.css';
 import { refreshStoreSnapshot } from '../routes/types';
 import { DeviceEnrollModal } from './DeviceEnrollModal';
 import {
@@ -359,7 +360,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
                         {tr('Секция маршрутизации', 'Routing section')}
                       </label>
                       <select
-                        class="ty-input"
+                        class="ty-select"
                         data-device-section-select={dev.ip}
                         value={dev.assignedSectionId}
                         onChange={(ev) =>
@@ -437,7 +438,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
                       </label>
                       <div class="ty-row" style={{ gap: '6px' }}>
                         <select
-                          class="ty-input"
+                          class="ty-select"
                           data-device-qos-select={dev.ip}
                           value={dev.qosProfile}
                           onChange={(ev) =>
@@ -455,7 +456,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
                         </select>
                         {dev.qosProfile === 'boost' && (
                           <select
-                            class="ty-input"
+                            class="ty-select"
                             style={{ maxWidth: '115px' }}
                             value={boostDur}
                             onChange={(ev) => {

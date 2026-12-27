@@ -5,6 +5,7 @@ import type { ScreenProps } from '../../../shell/screenRegistry';
 import { useAppSelector } from '../../../store/appStore';
 import { showToast } from '../../../store/toastStore';
 import { asNumber, asRecord, asString, copyText, formatUptime, prettyBytes } from '../helpers';
+import '../../../styles/analytics.css';
 import { CoreTelemetryWorkbench } from './CoreTelemetryWorkbench';
 import { HealthChecksPanel } from './HealthChecksPanel';
 import {

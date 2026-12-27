@@ -142,3 +142,13 @@
     grid-template-columns: 1fr;
   }
 }
+
+@media (max-width: 600px) {
+  .tachyon_diagnostic-system-strip > * {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .tachyon_diagnostic-system-strip > *:last-child {
+    border-bottom: none;
+  }
+}

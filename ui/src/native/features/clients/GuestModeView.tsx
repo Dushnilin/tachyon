@@ -8,6 +8,7 @@ import type { ScreenProps } from '../../shell/screenRegistry';
 import { useAppSelector } from '../../store/appStore';
 import { draftStore, useDraft } from '../../store/draftStore';
 import { asRecord } from '../dashboard/helpers';
+import '../../styles/clients.css';
 import {
   buildDeviceChoicesRecord,
   getDayOptions,

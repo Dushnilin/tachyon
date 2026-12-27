@@ -100,9 +100,11 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       warp_server: asString(base.warp_server, ''),
       warp_server_port: asNumber(base.warp_server_port, 0),
       warp_local_address: asString(base.warp_local_address, ''),
+      /* @tachyon-full-only:start */
       warp_auto_protocol: asString(base.warp_auto_protocol, 'auto'),
       warp_auto_count: asNumber(base.warp_auto_count, 3),
       warp_auto_check_custom_url: asString(base.warp_auto_check_custom_url, ''),
+      /* @tachyon-full-only:end */
       fptn_access_token: asString(base.fptn_access_token, ''),
       fptn_sni: asString(base.fptn_sni, ''),
       fptn_preferred_server: asString(base.fptn_preferred_server, ''),
@@ -578,8 +580,9 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         </div>
       )}
 
+      {/* @tachyon-full-only:start */}
       {sourceType === 'warp_auto' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: '8px' }}>
           <label class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px' }}>{tr('Протокол WARP Auto', 'WARP Auto protocol')}</span>
             <Select
@@ -615,6 +618,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           </label>
         </div>
       )}
+      {/* @tachyon-full-only:end */}
 
       {sourceType === 'fptn' && (
         <div class="ty-stack">

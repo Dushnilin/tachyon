@@ -4,6 +4,8 @@
   flex-direction: column;
   gap: 12px;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .tachyon-dashboard-layout {
@@ -296,6 +298,9 @@
   min-height: 28px;
   padding: 4px 28px 4px 8px;
   font-size: 12px;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
 }
 
 .tachyon-stat-pill {
@@ -343,35 +348,126 @@
 /* Router Services Bar */
 .tachyon-router-services-bar {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 14px;
+  border-radius: var(--r-card);
+  background: var(--surface-glass);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+  width: 100%;
+  height: auto;
+  min-width: 0;
 }
 
+.tachyon-router-services-bar__title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text2);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tachyon-router-services-bar__list,
 .tachyon-services-bar-grid {
   display: flex;
+  align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 4px 0;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
-.tachyon-service-pill {
+@media (min-width: 900px) {
+  .tachyon-router-services-bar,
+  .tachyon-router-services-bar__list {
+    flex-wrap: nowrap;
+  }
+}
+
+.tachyon-router-services-bar__item {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
-  border-radius: var(--r-xs);
-  border: 1px solid var(--border);
-  background: var(--bg);
+  gap: 6px;
+  padding: 2px 12px;
+  border-radius: 0;
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
   font-size: 12px;
   color: var(--text);
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.tachyon-router-services-bar__item:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+
+.tachyon-router-services-bar__item:last-child {
+  padding-right: 0;
+}
+
+.tachyon-router-services-bar__item-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text2);
+  font-weight: 500;
+}
+
+.tachyon-router-services-bar__item-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tachyon-service-pill--ram,
+.tachyon-service-pill--uptime {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tachyon-service-pill--ram {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.tachyon-service-pill--uptime {
+  color: var(--text3);
+  font-weight: 400;
+}
+
+.tachyon-service-pill--uptime::before {
+  content: '· ';
+  color: var(--text3);
 }
 
 .tachyon-service-name {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .tachyon-service-meta {
   color: var(--text2);
   font-size: 11.5px;
+}
+
+@media (max-width: 899px) {
+  .tachyon-router-services-bar__list {
+    justify-content: flex-start;
+    gap: 6px 10px;
+  }
+  .tachyon-router-services-bar__item {
+    padding: 2px 8px 2px 0;
+    border-left: none;
+  }
 }
 
 .tachyon-status-dot {

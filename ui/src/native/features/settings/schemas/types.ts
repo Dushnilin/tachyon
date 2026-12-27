@@ -24,6 +24,7 @@ export interface SettingsSchemaContext {
   interfaces: string[];
   clashUiUrl: string;
   presetLists?: Array<{ value: string; labelRu: string; labelEn: string }>;
+  dnsType?: string;
   dnsSpeedPill?: (server: string) => ComponentChildren;
   dnsSpeedEnabled?: boolean;
   failClosedSections?: string[];

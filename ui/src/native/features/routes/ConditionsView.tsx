@@ -10,6 +10,7 @@ import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { asBool, asString } from '../dashboard/helpers';
+import '../../styles/routes.css';
 import { ConditionModal } from './ConditionModal';
 import { RuleTracerCard } from './RuleTracerCard';
 import { StudioDeckHeader } from './StudioDeckHeader';

@@ -18,23 +18,29 @@ function ServicePill({
   if (entry.uptimePretty) tipParts.push(`${tr('Аптайм', 'Uptime')}: ${entry.uptimePretty}`);
   return (
     <div
-      class={`tachyon-service-pill ${entry.running ? 'is-running' : 'is-stopped'}`}
+      class={`tachyon-router-services-bar__item tachyon-service-pill ${entry.running ? 'is-running' : 'is-stopped'}`}
       title={tipParts.join(' • ') || undefined}
     >
-      <span class={`tachyon-status-dot ${entry.running ? 'is-ok' : 'is-danger'}`} />
-      <span class="tachyon-service-name">{name}</span>
-      {entry.running ? (
-        <>
-          <span class="tachyon-service-meta tabnum">
-            {entry.memoryMb ? `${entry.memoryMb} MB` : '—'}
-          </span>
-          {entry.uptimePretty && (
-            <span class="tachyon-service-meta tabnum">{entry.uptimePretty}</span>
-          )}
-        </>
-      ) : (
-        <span class="tachyon-service-meta">{tr('Остановлен', 'Stopped')}</span>
-      )}
+      <span class="tachyon-router-services-bar__item-key">
+        <span class={`tachyon-status-dot ${entry.running ? 'is-ok' : 'is-danger'}`} />
+        <span class="tachyon-service-name">{name}</span>
+      </span>
+      <span class="tachyon-router-services-bar__item-val">
+        {entry.running ? (
+          <>
+            <span class="tachyon-service-pill--ram tabnum">
+              {entry.memoryMb ? `${entry.memoryMb} MB` : '—'}
+            </span>
+            {entry.uptimePretty && (
+              <span class="tachyon-service-pill--uptime tabnum">
+                {entry.uptimePretty}
+              </span>
+            )}
+          </>
+        ) : (
+          <span class="tachyon-service-meta">{tr('Остановлен', 'Stopped')}</span>
+        )}
+      </span>
     </div>
   );
 }
@@ -52,29 +58,31 @@ export function ServicesBar({ info, viewMode = 'strip' }: ServicesBarProps) {
 
   return (
     <div class="tachyon-router-services-bar" data-services-view={viewMode}>
-      <div class="tachyon-router-services-bar__head">
-        <span class="tachyon-dual-card__title-text">
-          {tr('Службы роутера', 'Router Services')}
-        </span>
-      </div>
-      <div class="tachyon-services-bar-grid">
+      <span class="tachyon-router-services-bar__title">
+        {tr('Службы роутера', 'Router Services')}
+      </span>
+      <div class="tachyon-router-services-bar__list">
         <ServicePill name="Tachyon" entry={info.tachyon} />
         <ServicePill name="Tachyon Core" entry={info.tachyonCore} />
         {info.dnsmasq && <ServicePill name="Dnsmasq (DNS)" entry={info.dnsmasq} />}
         {hasCpu && (
           <div
-            class="tachyon-service-pill"
+            class="tachyon-router-services-bar__item tachyon-service-pill"
             title={tr('Нагрузка CPU и температура', 'CPU load and temperature')}
           >
-            <span class={`tachyon-status-dot ${cpuTone}`} />
-            <span class="tachyon-service-name">CPU</span>
-            <span class="tachyon-service-meta tabnum">
-              {[
-                info.cpuLoadPercent !== null ? `${info.cpuLoadPercent}%` : '',
-                info.cpuTempC !== null ? `${info.cpuTempC} °C` : '',
-              ]
-                .filter(Boolean)
-                .join(' · ')}
+            <span class="tachyon-router-services-bar__item-key">
+              <span class={`tachyon-status-dot ${cpuTone}`} />
+              <span class="tachyon-service-name">CPU</span>
+            </span>
+            <span class="tachyon-router-services-bar__item-val">
+              <span class="tachyon-service-pill--ram tabnum">
+                {[
+                  info.cpuLoadPercent !== null ? `${info.cpuLoadPercent}%` : '',
+                  info.cpuTempC !== null ? `${info.cpuTempC} °C` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
             </span>
           </div>
         )}

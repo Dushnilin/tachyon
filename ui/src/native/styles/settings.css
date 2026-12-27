@@ -24,6 +24,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
@@ -47,7 +48,7 @@
   border: 1px solid var(--border);
 }
 
-/* DNS Speed Test (exact beta.8 outside-right ping pills: calc(100% - 112px)) */
+/* DNS Speed Test (flexbox ping pills strictly inside card bounds on every viewport) */
 .tachyon-dns-speed-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -57,32 +58,40 @@
 
 .ty-dynlist.tachyon-dns-speed-enabled,
 .tachyon-dns-speed-enabled {
-  max-width: calc(100% - 112px);
-  width: calc(100% - 112px);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
-.tachyon-dns-speed-enabled > .item {
-  position: relative;
-  overflow: visible;
+.tachyon-dns-speed-enabled > .item,
+.tachyon-dns-speed-enabled > .ty-dynlist__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.tachyon-dns-speed-enabled .ty-dynlist__item-main {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .tachyon-dns-speed-value {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 90px;
-  max-width: 102px;
+  min-width: 82px;
+  max-width: 104px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   padding: 4px 8px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.tachyon-dns-speed-enabled > .item > .tachyon-dns-speed-value {
-  position: absolute;
-  left: calc(100% + 8px);
-  top: 50%;
-  transform: translateY(-50%);
+.ty-dynlist__outside-right {
+  flex: 0 0 auto;
 }
 
 .ty-dynlist__outside-right .tachyon-dns-speed-value {
@@ -92,7 +101,7 @@
 
 .tachyon-dns-speed-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 84px), 1fr));
   gap: 12px;
   margin: 12px 0;
 }
@@ -123,9 +132,16 @@
   background: var(--row-hover);
 }
 
+.tachyon-dns-speed-results td:first-child {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.tachyon-dns-speed-results th:last-child,
 .tachyon-dns-speed-results td:last-child {
   font-variant-numeric: tabular-nums;
   text-align: right;
+  width: 96px;
 }
 
 /* Stream / TV-Skip / Watchdog / Snapshots */
@@ -190,10 +206,15 @@
 }
 
 @media (max-width: 600px) {
-  .ty-dynlist.tachyon-dns-speed-enabled,
-  .tachyon-dns-speed-enabled {
-    min-width: 0;
-    max-width: calc(100% - 98px);
-    width: calc(100% - 98px);
+  .tachyon-dns-speed-value {
+    min-width: 72px;
+    max-width: 92px;
+    padding: 4px 6px;
+    font-size: 11.5px;
+  }
+  .tachyon-dns-speed-results th,
+  .tachyon-dns-speed-results td {
+    padding: 8px;
+    font-size: 12px;
   }
 }

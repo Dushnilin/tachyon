@@ -158,7 +158,7 @@ export function ThemeModalContent() {
             </label>
             <select
               id="ty-font-sans-select"
-              class="ty-input"
+              class="ty-select"
               value={cfg.fontSans}
               onChange={(ev) =>
                 update({
@@ -181,7 +181,7 @@ export function ThemeModalContent() {
             </label>
             <select
               id="ty-font-mono-select"
-              class="ty-input"
+              class="ty-select"
               value={cfg.fontMono}
               onChange={(ev) =>
                 update({

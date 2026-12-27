@@ -491,7 +491,10 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     [bootstrap, status],
   );
   const updateSig = updates.map((u) => `${u.id}:${u.latest}`).join('|');
-  const showUpdateBanner = updates.length > 0 && updateSig !== dismissedSig;
+  const showUpdateBanner =
+    updates.length > 0 &&
+    updateSig !== dismissedSig &&
+    resolvedNavKey !== 'updates';
 
   const activeParentId = activeItem?.parentMenu;
   const subItems = useMemo(

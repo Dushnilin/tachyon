@@ -389,7 +389,7 @@ export function WebRtcStunWidget() {
           onInput={(e) => setLabel((e.currentTarget as HTMLInputElement).value)}
         />
         <select
-          class="ty-input"
+          class="ty-select"
           value={targetMode}
           aria-label={tr('Режим цели STUN', 'STUN target mode')}
           onChange={(e) =>

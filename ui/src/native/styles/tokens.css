@@ -1,6 +1,7 @@
 @font-face {
   font-family: 'Twemoji Country Flags';
   src: url('/fonts/TwemojiCountryFlags.woff2') format('woff2');
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E007F;
   font-weight: normal;
   font-style: normal;
   font-display: swap;
@@ -46,7 +47,7 @@
   --shadow-popover: 0 18px 44px rgba(0, 0, 0, 0.62);
   --shadow-modal: 0 24px 48px rgba(0, 0, 0, 0.58);
   --mono: 'SF Mono', ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', Consolas, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'Inter', system-ui, sans-serif;
+  --sans: 'Twemoji Country Flags', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'Inter', system-ui, sans-serif;
   --tachyon-font-size: 14px;
   --tachyon-accent: var(--accent);
   --tachyon-accent-strong: var(--accent-hover);

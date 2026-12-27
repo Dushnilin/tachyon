@@ -10,6 +10,7 @@ import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { asNumber, asString } from '../dashboard/helpers';
+import '../../styles/routes.css';
 import { BalancerModal } from './BalancerModal';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import { SwitchHistoryModal } from './SwitchHistoryModal';
