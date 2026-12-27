@@ -7221,8 +7221,10 @@ Chain TACHYON_OUTPUT (1 references)
         store.settings.smart_detect_exclude_clients =
             vec!["10.100.100.185".into(), "aa:bb:cc:dd:ee:ff".into()];
         store.settings.smart_detect_exclude_ips = vec!["194.221.250.50".into()];
+        let mut mac_caps = full_caps.clone();
+        mac_caps.has_mac = true;
         let (v4_plus_excl, _) =
-            compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &full_caps);
+            compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &mac_caps);
         assert!(v4_plus_excl.contains(":TACHYON_SMART_DETECT - [0:0]"));
         assert!(
             v4_plus_excl.contains("-A TACHYON_SMART_DETECT -s 10.100.100.185/32 -j RETURN")
