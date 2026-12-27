@@ -322,6 +322,7 @@ pub(super) fn apply_settings_save_payload(
             "core_config_path",
             "agent_api_token",
             "clash_api_secret",
+            "yacd_secret_key",
             "server_subscription_token",
         ];
         for (k, v) in src {

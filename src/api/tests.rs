@@ -2854,6 +2854,7 @@ fn test_apply_batch_atomic_preserves_secrets_and_single_revision() {
                     d.settings.session_secret = "orig-session".to_string();
                     d.settings.agent_api_token = "orig-agent".to_string();
                     d.settings.clash_api_secret = "orig-clash".to_string();
+                    d.settings.yacd_secret_key = "orig-yacd".to_string();
                     d.settings.server_subscription_token = "orig-sub".to_string();
                     d.settings.ai_doctor_api_key = "keep-ai-key".to_string();
                     #[cfg(feature = "tg-bot")]
@@ -2875,6 +2876,7 @@ fn test_apply_batch_atomic_preserves_secrets_and_single_revision() {
                         "session_secret": "forged-session",
                         "agent_api_token": "forged-agent",
                         "clash_api_secret": "forged-clash",
+                        "yacd_secret_key": "[REDACTED]",
                         "server_subscription_token": "forged-sub",
                         "ai_doctor_api_key": "[REDACTED]"
                     }
@@ -2909,6 +2911,7 @@ fn test_apply_batch_atomic_preserves_secrets_and_single_revision() {
                 assert_eq!(d.settings.session_secret, "orig-session");
                 assert_eq!(d.settings.agent_api_token, "orig-agent");
                 assert_eq!(d.settings.clash_api_secret, "orig-clash");
+                assert_eq!(d.settings.yacd_secret_key, "orig-yacd");
                 assert_eq!(d.settings.server_subscription_token, "orig-sub");
                 assert_eq!(d.settings.ai_doctor_api_key, "keep-ai-key");
                 #[cfg(feature = "tg-bot")]
@@ -2948,13 +2951,16 @@ fn test_apply_batch_atomic_preserves_secrets_and_single_revision() {
                     "/api/config/apply-batch",
                     Some(&json!({
                         "apply": false,
-                        "settings": { "tun_mtu": 1350 }
+                        "settings": { "tun_mtu": 1350, "yacd_secret_key": "forged-yacd" }
                     })),
                 )
                 .await;
                 assert_eq!(http_status, 200, "{http_resp}");
                 assert_eq!(http_resp["ok"], true);
-                assert_eq!(state.data.read().await.settings.tun_mtu, 1350);
+                let d_after = state.data.read().await;
+                assert_eq!(d_after.settings.tun_mtu, 1350);
+                assert_eq!(d_after.settings.yacd_secret_key, "orig-yacd");
+                drop(d_after);
                 srv.abort();
                 let _ = std::fs::remove_dir_all(&dir);
             });
