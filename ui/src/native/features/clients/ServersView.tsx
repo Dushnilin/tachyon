@@ -22,6 +22,7 @@ import { entityId, entityLabel, refreshStoreSnapshot } from '../routes/types';
 import { ServerClientsModal } from './ServerClientsModal';
 import { ServerModal } from './ServerModal';
 import { ServerShareModal } from './ServerShareModal';
+import { ServerSubscriptionModal } from './ServerSubscriptionModal';
 import { getProtocolLabel, readClientsEntities } from './types';
 
 export default function ServersView(_props: ScreenProps) {
@@ -171,6 +172,21 @@ export default function ServersView(_props: ScreenProps) {
     });
   };
 
+  const openSubscriptionModal = () => {
+    const id = openModal({
+      title: tr('Настроить подписку', 'Configure subscription'),
+      size: 'lg',
+      content: (
+        <ServerSubscriptionModal
+          settings={asRecord(store?.settings)}
+          servers={entities.servers}
+          onClose={() => closeModal(id)}
+          onSaved={() => void refreshStoreSnapshot().catch(() => null)}
+        />
+      ),
+    });
+  };
+
   const openClientsModal = (srv: JsonRecord) => {
     const srvId = entityId(srv);
     const proto = asString(srv.protocol).toLowerCase();
@@ -207,6 +223,14 @@ export default function ServersView(_props: ScreenProps) {
           </div>
 
           <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              class="btn btn-sm"
+              onClick={openSubscriptionModal}
+            >
+              <IconQrCode size={14} />
+              <span>{tr('Настроить подписку', 'Configure subscription')}</span>
+            </button>
             <button
               type="button"
               class="btn btn-sm"

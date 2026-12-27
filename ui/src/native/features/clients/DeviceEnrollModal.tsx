@@ -27,6 +27,9 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
   const [startResult, setStartResult] = useState<JsonRecord | null>(null);
   const [offlineResult, setOfflineResult] = useState<JsonRecord | null>(null);
   const [bundleText, setBundleText] = useState('');
+  const [expectedPanelFp, setExpectedPanelFp] = useState('');
+  const [trustedPanelPubKey, setTrustedPanelPubKey] = useState('');
+  const [importAck, setImportAck] = useState<{ ackUri: string; ackJson: string } | null>(null);
 
   const loadStatus = async () => {
     setLoading(true);
@@ -36,6 +39,12 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
       setStatus(res);
       if (asString(res.device_name)) {
         setDeviceName((prev) => prev || asString(res.device_name));
+      }
+      if (asString(res.panel_fp)) {
+        setExpectedPanelFp((prev) => prev || asString(res.panel_fp));
+      }
+      if (asString(res.panel_pub_key)) {
+        setTrustedPanelPubKey((prev) => prev || asString(res.panel_pub_key));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : tr('Не удалось получить статус', 'Failed to load status'));
@@ -173,15 +182,44 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
   };
 
   const handleImportBundle = async () => {
-    if (!bundleText.trim()) {
+    const rawBundle = bundleText.trim();
+    const fp = expectedPanelFp.trim() || asString(status?.panel_fp).trim();
+    if (!rawBundle) {
       setError(tr('Вставьте JSON пакета конфигурации', 'Paste encrypted bundle JSON'));
+      return;
+    }
+    if (!fp) {
+      setError(
+        tr(
+          'Укажите ожидаемый отпечаток панели (expected_panel_fp)',
+          'Enter expected panel fingerprint (expected_panel_fp)',
+        ),
+      );
       return;
     }
     setBusy(true);
     setError('');
     try {
-      await endpoints.devices.enrollImportBundle({ bundle: bundleText.trim() });
+      const payload: JsonRecord = {
+        bundle: rawBundle,
+        expected_panel_fp: fp,
+      };
+      const pubKey = trustedPanelPubKey.trim();
+      if (pubKey) {
+        payload.trusted_panel_pub_key = pubKey;
+      }
+      const res = await endpoints.devices.enrollImportBundle(payload);
       setBundleText('');
+      const ackUri = asString(res.ack_uri).trim();
+      const ackJson =
+        typeof res.ack_json === 'string'
+          ? res.ack_json
+          : res.ack_json
+            ? JSON.stringify(res.ack_json, null, 2)
+            : '';
+      if (ackUri || ackJson) {
+        setImportAck({ ackUri, ackJson });
+      }
       showToast(tr('Пакет импортирован', 'Bundle imported'), 'success');
       await loadStatus();
     } catch (err) {
@@ -371,6 +409,7 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
             <div class="ty-form-row__control">
               <textarea
                 id="ty-enroll-bundle"
+                data-enroll-bundle="true"
                 class="ty-textarea mono"
                 rows={4}
                 value={bundleText}
@@ -380,9 +419,85 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
             </div>
           </div>
 
+          <div class="ty-form-row">
+            <label class="ty-form-row__label" for="ty-enroll-fp">
+              {tr('Ожидаемый отпечаток панели (expected_panel_fp)', 'Expected panel fingerprint (expected_panel_fp)')}
+            </label>
+            <div class="ty-form-row__control">
+              <input
+                id="ty-enroll-fp"
+                data-enroll-fp="true"
+                type="text"
+                class="ty-input mono"
+                value={expectedPanelFp}
+                placeholder="sha256:..."
+                onInput={(ev) => setExpectedPanelFp((ev.currentTarget as HTMLInputElement).value)}
+              />
+            </div>
+          </div>
+
+          <div class="ty-form-row">
+            <label class="ty-form-row__label" for="ty-enroll-pubkey">
+              {tr('Публичный ключ панели (если не закреплён заранее)', 'Trusted panel public key (optional)')}
+            </label>
+            <div class="ty-form-row__control">
+              <input
+                id="ty-enroll-pubkey"
+                data-enroll-pubkey="true"
+                type="text"
+                class="ty-input mono"
+                value={trustedPanelPubKey}
+                placeholder="base64 SPKI..."
+                onInput={(ev) =>
+                  setTrustedPanelPubKey((ev.currentTarget as HTMLInputElement).value)
+                }
+              />
+            </div>
+          </div>
+
           <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void handleImportBundle()}>
             {tr('Импортировать пакет', 'Import bundle')}
           </button>
+
+          {importAck && (
+            <div class="ty-device-card" data-enroll-ack="true">
+              <strong style={{ fontSize: '13px' }}>
+                {tr('Подтверждение применения (ACK)', 'Apply confirmation (ACK)')}
+              </strong>
+              {importAck.ackUri && (
+                <div class="ty-stack" style={{ gap: '6px' }}>
+                  <div class="ty-row" style={{ justifyContent: 'center' }}>
+                    <div class="ty-qr-frame">
+                      <img src={qrSvgDataUri(importAck.ackUri)} alt="QR" width={160} height={160} />
+                    </div>
+                  </div>
+                  <label class="ty-form-row__label">{tr('ACK URI', 'ACK URI')}</label>
+                  <textarea class="ty-textarea mono" rows={2} readOnly value={importAck.ackUri} />
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={() =>
+                      void copyToClipboard(importAck.ackUri).then((ok) =>
+                        showToast(
+                          ok ? tr('ACK URI скопирован', 'ACK URI copied') : tr('Не удалось скопировать', 'Copy failed'),
+                          ok ? 'success' : 'error',
+                        ),
+                      )
+                    }
+                  >
+                    <IconCopy size={13} />
+                    <span>{tr('Копировать ACK URI', 'Copy ACK URI')}</span>
+                  </button>
+                </div>
+              )}
+              {importAck.ackJson && (
+                <div class="ty-stack" style={{ gap: '4px' }}>
+                  <label class="ty-form-row__label">{tr('ACK JSON', 'ACK JSON')}</label>
+                  <textarea class="ty-textarea mono" rows={4} readOnly value={importAck.ackJson} />
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

@@ -196,6 +196,34 @@ export default function GuestModeView(_props: ScreenProps) {
         label: tr('Разрешённые порты', 'Allowed Ports'),
         type: 'dynlist',
         placeholder: '80, 443',
+        validate: (val) => {
+          const checkOne = (raw: unknown): true | string => {
+            const s = String(raw ?? '').trim();
+            if (!s) return true;
+            if (!/^\d+$/.test(s)) {
+              return tr(
+                `Некорректный порт: ${s} (ожидается число 1–65535)`,
+                `Invalid port: ${s} (expected 1–65535)`,
+              );
+            }
+            const n = Number(s);
+            if (!Number.isInteger(n) || n < 1 || n > 65535) {
+              return tr(
+                `Порт вне диапазона 1–65535: ${s}`,
+                `Port out of range 1–65535: ${s}`,
+              );
+            }
+            return true;
+          };
+          if (Array.isArray(val)) {
+            for (const item of val) {
+              const res = checkOne(item);
+              if (res !== true) return res;
+            }
+            return true;
+          }
+          return checkOne(val);
+        },
       },
       {
         key: 'allowed_domains',

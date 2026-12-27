@@ -753,4 +753,201 @@ describe('ServersView, ServerModal, ServerShareModal, ServerClientsModal', () =>
     expect(saved.password).toBe('[REDACTED]');
     expect(saved.reality_private_key).toBe('[REDACTED]');
   });
+
+  it('renders protocol forms for anytls, wdtt, tuic, hysteria2, shadowsocks, and mixed independent of socks_auth_enabled', async () => {
+    vi.spyOn(endpoints.servers, 'subWanStatus').mockResolvedValue({
+      ok: true,
+      sub_wan: { ready: true, enabled: false, issues: [] },
+    });
+
+    const root = mount(
+      <>
+        <ServersView navKey="server" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    clickButtonByText(root, /Добавить сервер/i);
+    await flushPromises();
+    const dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    const protoSelect = dialog.querySelector('#ty-srv-proto') as HTMLSelectElement;
+    expect(protoSelect).not.toBeNull();
+
+    const selectProto = (val: string) => {
+      act(() => {
+        protoSelect.value = val;
+        protoSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+
+    // anytls
+    selectProto('anytls');
+    await flushPromises();
+    expect(dialog.querySelector('[data-server-anytls-padding="true"]')).not.toBeNull();
+    expect(dialog.querySelector('[data-server-tls-block="true"]')).not.toBeNull();
+
+    // wdtt
+    selectProto('wdtt');
+    await flushPromises();
+    expect(dialog.querySelector('[data-server-wdtt-block="true"]')).not.toBeNull();
+    expect(dialog.querySelector('[data-server-wdtt-mode="true"]')).not.toBeNull();
+
+    // tuic: server_uuid + TLS
+    selectProto('tuic');
+    await flushPromises();
+    expect(dialog.querySelector('[data-server-tuic-uuid="true"]')).not.toBeNull();
+    expect(dialog.querySelector('[data-server-tls-block="true"]')).not.toBeNull();
+
+    // hysteria2: TLS
+    selectProto('hysteria2');
+    await flushPromises();
+    expect(dialog.querySelector('[data-server-tls-block="true"]')).not.toBeNull();
+
+    // shadowsocks: plugin
+    selectProto('shadowsocks');
+    await flushPromises();
+    expect(dialog.querySelector('[data-server-plugin="true"]')).not.toBeNull();
+
+    // mixed: username/password independent of socks_auth_enabled (even when false in store)
+    selectProto('mixed');
+    await flushPromises();
+    expect(dialog.querySelector('[data-server-http-mixed="true"]')).not.toBeNull();
+    expect(dialog.querySelector('[data-server-username="true"]')).not.toBeNull();
+  });
+
+  it('opens global subscription modal and saves settings + rotated token without sending [REDACTED]', async () => {
+    const saveSettingsSpy = vi
+      .spyOn(endpoints.config, 'saveSettings')
+      .mockResolvedValue({ ok: true });
+    const saveSecretsSpy = vi
+      .spyOn(endpoints.secrets, 'save')
+      .mockResolvedValue({ ok: true, updated: ['server_subscription_token'] });
+    vi.spyOn(endpoints.servers, 'subWanStatus').mockResolvedValue({
+      ok: true,
+      sub_wan: { ready: true, enabled: false, issues: [] },
+    });
+
+    const root = mount(
+      <>
+        <ServersView navKey="server" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    clickButtonByText(root, /Настроить подписку/i);
+    await flushPromises();
+    const dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+
+    const hostInput = dialog.querySelector('[data-sub-host="true"]') as HTMLInputElement;
+    setInputValue(hostInput, 'sub.example.com');
+    const portInput = dialog.querySelector('[data-sub-port="true"]') as HTMLInputElement;
+    setInputValue(portInput, '8443');
+
+    // Rotate token explicitly
+    clickButtonByText(dialog, /Сменить токен/i);
+    await flushPromises();
+
+    clickButtonByText(dialog, /Сохранить/i);
+    await flushPromises();
+
+    expect(saveSettingsSpy).toHaveBeenCalledTimes(1);
+    const settingsPayload = saveSettingsSpy.mock.calls[0][0];
+    expect(settingsPayload.server_subscription_host).toBe('sub.example.com');
+    expect(settingsPayload.server_subscription_port).toBe(8443);
+    expect('server_subscription_token' in settingsPayload).toBe(false);
+    expect(JSON.stringify(settingsPayload)).not.toContain('[REDACTED]');
+
+    expect(saveSecretsSpy).toHaveBeenCalledTimes(1);
+    const secretPayload = saveSecretsSpy.mock.calls[0][0];
+    expect(typeof secretPayload.server_subscription_token).toBe('string');
+    expect(secretPayload.server_subscription_token).not.toBe('[REDACTED]');
+    expect(secretPayload.server_subscription_token!.length).toBe(64);
+  });
+});
+
+describe('DeviceEnrollModal offline bundle import', () => {
+  it('sends expected_panel_fp and displays returned ack_uri', async () => {
+    vi.spyOn(endpoints.devices, 'enrollStatus').mockResolvedValue({
+      ok: true,
+      enrolled: false,
+      pending: false,
+      panel_fp: '',
+      device_name: 'Home Router',
+    });
+    const importSpy = vi.spyOn(endpoints.devices, 'enrollImportBundle').mockResolvedValue({
+      ok: true,
+      device_id: 'dev_1',
+      ack_uri: 'tachyon://ack/xyz123',
+      ack_json: '{"status":"applied"}',
+    });
+
+    const root = mount(
+      <>
+        <LocalDevicesView navKey="profile" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    clickButtonByText(root, /Подключить устройство/i);
+    await flushPromises();
+    const dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    clickButtonByText(dialog, /Офлайн-пакет/i);
+    await flushPromises();
+
+    const bundleArea = dialog.querySelector('[data-enroll-bundle="true"]') as HTMLTextAreaElement;
+    const fpInput = dialog.querySelector('[data-enroll-fp="true"]') as HTMLInputElement;
+    setInputValue(bundleArea, '{"header":{"kind":"offline_enroll_response"}}');
+    setInputValue(fpInput, 'sha256:expectedfp');
+    clickButtonByText(dialog, /Импортировать пакет/i);
+    await flushPromises();
+
+    expect(importSpy).toHaveBeenCalledWith({
+      bundle: '{"header":{"kind":"offline_enroll_response"}}',
+      expected_panel_fp: 'sha256:expectedfp',
+    });
+    const ackBox = dialog.querySelector('[data-enroll-ack="true"]') as HTMLElement;
+    expect(ackBox).not.toBeNull();
+    const ackAreas = Array.from(ackBox.querySelectorAll('textarea')) as HTMLTextAreaElement[];
+    expect(ackAreas.map((el) => el.value)).toEqual([
+      'tachyon://ack/xyz123',
+      '{"status":"applied"}',
+    ]);
+  });
+});
+
+describe('GuestModeView allowed_ports validation', () => {
+  it('rejects invalid ports (70000 / abc) inline instead of silently dropping them', async () => {
+    const root = mount(
+      <>
+        <GuestModeView navKey="guest_mode" />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    const portsRow = root.querySelector('[data-field-key="allowed_ports"]') as HTMLElement;
+    expect(portsRow).not.toBeNull();
+    const input = portsRow.querySelector('input[type="text"]') as HTMLInputElement;
+    expect(input).not.toBeNull();
+
+    setInputValue(input, '70000');
+    clickButtonByText(portsRow, /Добавить/i);
+    await flushPromises();
+    expect(portsRow.querySelector('[role="alert"]')?.textContent).toMatch(/65535|диапазон/i);
+
+    setInputValue(input, 'abc');
+    clickButtonByText(portsRow, /Добавить/i);
+    await flushPromises();
+    expect(portsRow.querySelector('[role="alert"]')?.textContent).toMatch(/Некорректный порт|Invalid port/i);
+
+    // Neither invalid port should have been added to draftStore
+    expect(draftStore.getField('guest_mode', 'allowed_ports')).toEqual([80, 443]);
+  });
 });

@@ -261,12 +261,16 @@ export function SchemaForm({
             />
           );
         } else if (field.type === 'dynlist') {
+          const itemValidate = field.validate
+            ? (item: string) => field.validate!(item, values)
+            : undefined;
           control = (
             <DynamicList
               values={asStringArray(rawVal)}
               choices={field.dynlistChoices}
               placeholder={field.placeholder}
               disabled={field.disabled}
+              validate={itemValidate}
               onChange={(next) => onChange(field.key, next)}
             />
           );

@@ -99,6 +99,8 @@ export function ServerModal({
       routing_section: asString(base.routing_section, ''),
       security: asString(base.security, 'reality'),
       transport: asString(base.transport, 'tcp'),
+      socks_auth_enabled:
+        base.socks_auth_enabled === undefined ? true : asBool(base.socks_auth_enabled, true),
       vless_flow: asString(base.vless_flow, 'xtls-rprx-vision'),
       client_fingerprint: asString(base.client_fingerprint, 'chrome'),
       reality_handshake_server: asString(base.reality_handshake_server, 'www.microsoft.com'),
@@ -122,11 +124,90 @@ export function ServerModal({
   const isSs = proto === 'shadowsocks';
   const isHysteria2 = proto === 'hysteria2';
   const isTuic = proto === 'tuic';
-  const isProxyAuth = proto === 'mixed' || proto === 'socks' || proto === 'http';
+  const isAnytls = proto === 'anytls';
+  const isShadowtls = proto === 'shadowtls';
+  const isNaive = proto === 'naive';
+  const isMieru = proto === 'mieru';
+  const isSnell = proto === 'snell';
+  const isTewfai = proto === 'tewfai';
+  const isWdtt = proto === 'wdtt';
+  const isMasque = proto === 'masque';
+  const isTrusttunnel = proto === 'trusttunnel';
+  const isOpenconnect = proto === 'openconnect';
+  const isFptn = proto === 'fptn';
+  const isSocks = proto === 'socks';
+  const isHttpOrMixed = proto === 'http' || proto === 'mixed';
   const isMtproto = proto === 'mtproto';
   const isTailscale = proto === 'tailscale';
   const isJson = proto === 'json_inbound';
   const transport = asString(draft.transport, 'tcp').toLowerCase();
+
+  const renderTlsBlock = () => (
+    <div class="ty-device-card" data-server-tls-block="true">
+      <div class="ty-row" style={{ justifyContent: 'space-between' }}>
+        <strong>TLS</strong>
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={busyKeygen}
+          onClick={() => void handleKeygen('tls_cert')}
+        >
+          {tr('Самоподписанный сертификат', 'Self-signed cert')}
+        </button>
+      </div>
+      <div class="ty-form-row">
+        <label class="ty-form-row__label">SNI</label>
+        <input
+          type="text"
+          class="ty-input mono"
+          data-server-tls-sni="true"
+          placeholder="vpn.example.com"
+          value={asString(draft.tls_server_name)}
+          onInput={(ev) =>
+            patch({ tls_server_name: (ev.currentTarget as HTMLInputElement).value })
+          }
+        />
+      </div>
+      <div class="ty-form-row">
+        <label class="ty-form-row__label">{tr('Сертификат (.crt / .pem)', 'Certificate path')}</label>
+        <input
+          type="text"
+          class="ty-input mono"
+          placeholder="/etc/tachyon/server-certs/server.crt"
+          value={asString(draft.tls_certificate_path)}
+          onInput={(ev) =>
+            patch({ tls_certificate_path: (ev.currentTarget as HTMLInputElement).value })
+          }
+        />
+      </div>
+      <div class="ty-form-row">
+        <label class="ty-form-row__label">{tr('Приватный ключ (.key)', 'Key path')}</label>
+        <input
+          type="text"
+          class="ty-input mono"
+          placeholder="/etc/tachyon/server-certs/server.key"
+          value={asString(draft.tls_key_path)}
+          onInput={(ev) =>
+            patch({ tls_key_path: (ev.currentTarget as HTMLInputElement).value })
+          }
+        />
+      </div>
+      <div class="ty-form-row">
+        <label class="ty-form-row__label">ALPN</label>
+        <input
+          type="text"
+          class="ty-input mono"
+          placeholder="h3, h2, http/1.1"
+          value={parseStringList(draft.tls_alpn).join(', ')}
+          onInput={(ev) =>
+            patch({
+              tls_alpn: parseStringList((ev.currentTarget as HTMLInputElement).value),
+            })
+          }
+        />
+      </div>
+    </div>
+  );
 
   const sectionOptions = useMemo(
     () => [
@@ -585,6 +666,22 @@ export function ServerModal({
             </div>
           )}
 
+          {proto === 'vmess' && (
+            <div class="ty-form-row">
+              <label class="ty-form-row__label">Alter ID</label>
+              <input
+                type="number"
+                min={0}
+                class="ty-input ty-tabnum"
+                data-server-vmess-alter-id="true"
+                value={String(asNumber(draft.vmess_alter_id, 0))}
+                onInput={(ev) =>
+                  patch({ vmess_alter_id: Number((ev.currentTarget as HTMLInputElement).value) || 0 })
+                }
+              />
+            </div>
+          )}
+
           {proto === 'vless' && (
             <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
               <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
@@ -615,48 +712,149 @@ export function ServerModal({
           )}
 
           {(transport === 'ws' || transport === 'http' || transport === 'httpupgrade' || transport === 'xhttp' || transport === 'grpc') && (
-            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-              {transport === 'grpc' ? (
-                <div class="ty-form-row" style={{ flex: 1 }}>
-                  <label class="ty-form-row__label">gRPC Service Name</label>
+            <div class="ty-stack" style={{ gap: '8px' }}>
+              <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                {transport === 'grpc' ? (
+                  <div class="ty-form-row" style={{ flex: 1 }}>
+                    <label class="ty-form-row__label">gRPC Service Name</label>
+                    <input
+                      type="text"
+                      class="ty-input mono"
+                      value={asString(draft.transport_service_name)}
+                      onInput={(ev) =>
+                        patch({
+                          transport_service_name: (ev.currentTarget as HTMLInputElement).value,
+                        })
+                      }
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                      <label class="ty-form-row__label">{tr('Путь (path)', 'Path')}</label>
+                      <input
+                        type="text"
+                        class="ty-input mono"
+                        placeholder="/ws"
+                        value={asString(draft.transport_path)}
+                        onInput={(ev) =>
+                          patch({ transport_path: (ev.currentTarget as HTMLInputElement).value })
+                        }
+                      />
+                    </div>
+                    <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                      <label class="ty-form-row__label">Host</label>
+                      <input
+                        type="text"
+                        class="ty-input mono"
+                        value={asString(draft.transport_host)}
+                        onInput={(ev) =>
+                          patch({ transport_host: (ev.currentTarget as HTMLInputElement).value })
+                        }
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+              {transport === 'xhttp' && (
+                <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                  <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                    <label class="ty-form-row__label">XHTTP Mode</label>
+                    <Select
+                      value={asString(draft.transport_xhttp_mode, 'auto')}
+                      options={[
+                        { value: 'auto', label: 'auto' },
+                        { value: 'packet-up', label: 'packet-up' },
+                        { value: 'stream-up', label: 'stream-up' },
+                        { value: 'stream-one', label: 'stream-one' },
+                      ]}
+                      onChange={(next) => patch({ transport_xhttp_mode: next })}
+                    />
+                  </div>
+                  <div class="ty-form-row" style={{ flex: 1, minWidth: '160px' }}>
+                    <label class="ty-form-row__label">Transport Hosts</label>
+                    <input
+                      type="text"
+                      class="ty-input mono"
+                      placeholder="cdn1.example.com, cdn2.example.com"
+                      value={parseStringList(draft.transport_hosts).join(', ')}
+                      onInput={(ev) =>
+                        patch({
+                          transport_hosts: parseStringList(
+                            (ev.currentTarget as HTMLInputElement).value,
+                          ),
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {transport === 'kcp' && (
+            <div class="ty-device-card">
+              <strong>mKCP</strong>
+              <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                <div class="ty-form-row" style={{ flex: 1, minWidth: '120px' }}>
+                  <label class="ty-form-row__label">Header type</label>
+                  <Select
+                    value={asString(draft.kcp_header_type, 'none')}
+                    options={[
+                      { value: 'none', label: 'none' },
+                      { value: 'srtp', label: 'srtp' },
+                      { value: 'utp', label: 'utp' },
+                      { value: 'wechat-video', label: 'wechat-video' },
+                      { value: 'dtls', label: 'dtls' },
+                      { value: 'wireguard', label: 'wireguard' },
+                    ]}
+                    onChange={(next) => patch({ kcp_header_type: next })}
+                  />
+                </div>
+                <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                  <label class="ty-form-row__label">Seed</label>
                   <input
                     type="text"
                     class="ty-input mono"
-                    value={asString(draft.transport_service_name)}
-                    onInput={(ev) =>
-                      patch({
-                        transport_service_name: (ev.currentTarget as HTMLInputElement).value,
-                      })
-                    }
+                    value={asString(draft.kcp_seed)}
+                    onInput={(ev) => patch({ kcp_seed: (ev.currentTarget as HTMLInputElement).value })}
                   />
                 </div>
-              ) : (
-                <>
-                  <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
-                    <label class="ty-form-row__label">{tr('Путь (path)', 'Path')}</label>
-                    <input
-                      type="text"
-                      class="ty-input mono"
-                      placeholder="/ws"
-                      value={asString(draft.transport_path)}
-                      onInput={(ev) =>
-                        patch({ transport_path: (ev.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                  </div>
-                  <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
-                    <label class="ty-form-row__label">Host</label>
-                    <input
-                      type="text"
-                      class="ty-input mono"
-                      value={asString(draft.transport_host)}
-                      onInput={(ev) =>
-                        patch({ transport_host: (ev.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                  </div>
-                </>
-              )}
+              </div>
+              <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                {(['kcp_mtu', 'kcp_tti', 'kcp_uplink_capacity', 'kcp_downlink_capacity', 'kcp_read_buffer_size', 'kcp_write_buffer_size'] as const).map(
+                  (k) => (
+                    <div key={k} class="ty-form-row" style={{ flex: 1, minWidth: '90px' }}>
+                      <label class="ty-form-row__label mono">{k.replace('kcp_', '')}</label>
+                      <input
+                        type="number"
+                        min={0}
+                        class="ty-input ty-tabnum"
+                        value={String(asNumber(draft[k], 0))}
+                        onInput={(ev) =>
+                          patch({ [k]: Number((ev.currentTarget as HTMLInputElement).value) || 0 })
+                        }
+                      />
+                    </div>
+                  ),
+                )}
+              </div>
+              <div class="ty-row" style={{ gap: '12px', flexWrap: 'wrap' }}>
+                <label class="ty-row" style={{ gap: '6px' }}>
+                  <Switch
+                    checked={asBool(draft.kcp_congestion, false)}
+                    onChange={(next) => patch({ kcp_congestion: next })}
+                  />
+                  <span>Congestion</span>
+                </label>
+                <label class="ty-row" style={{ gap: '6px' }}>
+                  <Switch
+                    checked={asBool(draft.kcp_raw, false)}
+                    onChange={(next) => patch({ kcp_raw: next })}
+                  />
+                  <span>Raw</span>
+                </label>
+              </div>
             </div>
           )}
 
@@ -715,48 +913,7 @@ export function ServerModal({
             </div>
           )}
 
-          {asString(draft.security) === 'tls' && (
-            <div class="ty-device-card">
-              <div class="ty-row" style={{ justifyContent: 'space-between' }}>
-                <strong>TLS</strong>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  disabled={busyKeygen}
-                  onClick={() => void handleKeygen('tls_cert')}
-                >
-                  {tr('Самоподписанный сертификат', 'Self-signed cert')}
-                </button>
-              </div>
-              <input
-                type="text"
-                class="ty-input mono"
-                placeholder="SNI (vpn.example.com)"
-                value={asString(draft.tls_server_name)}
-                onInput={(ev) =>
-                  patch({ tls_server_name: (ev.currentTarget as HTMLInputElement).value })
-                }
-              />
-              <input
-                type="text"
-                class="ty-input mono"
-                placeholder="/etc/tachyon/server-certs/server.crt"
-                value={asString(draft.tls_certificate_path)}
-                onInput={(ev) =>
-                  patch({ tls_certificate_path: (ev.currentTarget as HTMLInputElement).value })
-                }
-              />
-              <input
-                type="text"
-                class="ty-input mono"
-                placeholder="/etc/tachyon/server-certs/server.key"
-                value={asString(draft.tls_key_path)}
-                onInput={(ev) =>
-                  patch({ tls_key_path: (ev.currentTarget as HTMLInputElement).value })
-                }
-              />
-            </div>
-          )}
+          {asString(draft.security) === 'tls' && renderTlsBlock()}
         </>
       )}
 
@@ -784,13 +941,312 @@ export function ServerModal({
               </button>
             </div>
           </div>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">Plugin</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                data-server-plugin="true"
+                placeholder="obfs-local / v2ray-plugin"
+                value={asString(draft.plugin)}
+                onInput={(ev) => patch({ plugin: (ev.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '160px' }}>
+              <label class="ty-form-row__label">Plugin options</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                placeholder="obfs=http;obfs-host=..."
+                value={asString(draft.plugin_opts)}
+                onInput={(ev) => patch({ plugin_opts: (ev.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+          </div>
         </div>
       )}
 
       {(isHysteria2 || isTuic) && (
+        <div class="ty-stack" style={{ gap: '8px' }}>
+          <div class="ty-device-card">
+            {isTuic && (
+              <div class="ty-form-row">
+                <label class="ty-form-row__label">UUID</label>
+                <div class="ty-row" style={{ gap: '6px' }}>
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    data-server-tuic-uuid="true"
+                    value={asString(draft.server_uuid)}
+                    onInput={(ev) =>
+                      patch({ server_uuid: (ev.currentTarget as HTMLInputElement).value })
+                    }
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={busyKeygen}
+                    onClick={() => void handleKeygen('uuid')}
+                  >
+                    <IconRefresh size={13} />
+                  </button>
+                </div>
+              </div>
+            )}
+            <div class="ty-form-row">
+              <label class="ty-form-row__label">{tr('Пароль', 'Password')}</label>
+              <div class="ty-row" style={{ gap: '6px' }}>
+                <div style={{ flex: 1 }}>{renderSecretInput('password')}</div>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={busyKeygen}
+                  onClick={() => void handleKeygen('password')}
+                >
+                  <IconRefresh size={13} />
+                </button>
+              </div>
+            </div>
+            {isHysteria2 && (
+              <>
+                <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                  <div class="ty-form-row" style={{ flex: 1 }}>
+                    <label class="ty-form-row__label">Up (Mbps)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      class="ty-input ty-tabnum"
+                      value={String(asNumber(draft.hysteria2_up_mbps, 0))}
+                      onInput={(ev) =>
+                        patch({
+                          hysteria2_up_mbps: Number((ev.currentTarget as HTMLInputElement).value) || 0,
+                        })
+                      }
+                    />
+                  </div>
+                  <div class="ty-form-row" style={{ flex: 1 }}>
+                    <label class="ty-form-row__label">Down (Mbps)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      class="ty-input ty-tabnum"
+                      value={String(asNumber(draft.hysteria2_down_mbps, 0))}
+                      onInput={(ev) =>
+                        patch({
+                          hysteria2_down_mbps:
+                            Number((ev.currentTarget as HTMLInputElement).value) || 0,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+                <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                  <div class="ty-form-row" style={{ flex: 1, minWidth: '130px' }}>
+                    <label class="ty-form-row__label">{tr('Обфускация', 'Obfuscation')}</label>
+                    <Select
+                      value={asString(draft.hysteria2_obfs_type)}
+                      options={[
+                        { value: '', label: tr('Нет', 'None') },
+                        { value: 'salamander', label: 'Salamander' },
+                      ]}
+                      onChange={(next) => patch({ hysteria2_obfs_type: next })}
+                    />
+                  </div>
+                  {asString(draft.hysteria2_obfs_type) === 'salamander' && (
+                    <div class="ty-form-row" style={{ flex: 1, minWidth: '150px' }}>
+                      <label class="ty-form-row__label">{tr('Пароль обфускации', 'Obfs password')}</label>
+                      {renderSecretInput('hysteria2_obfs_password')}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+            {isTuic && (
+              <div class="ty-form-row">
+                <label class="ty-form-row__label">Congestion control</label>
+                <Select
+                  value={asString(draft.tuic_congestion_control, 'bbr')}
+                  options={[
+                    { value: 'bbr', label: 'BBR' },
+                    { value: 'cubic', label: 'CUBIC' },
+                    { value: 'new_reno', label: 'NewReno' },
+                  ]}
+                  onChange={(next) => patch({ tuic_congestion_control: next })}
+                />
+              </div>
+            )}
+          </div>
+          {renderTlsBlock()}
+        </div>
+      )}
+
+      {isAnytls && (
+        <div class="ty-stack" style={{ gap: '8px' }}>
+          <div class="ty-device-card">
+            <strong>AnyTLS</strong>
+            <div class="ty-form-row">
+              <label class="ty-form-row__label">{tr('Пароль', 'Password')}</label>
+              <div class="ty-row" style={{ gap: '6px' }}>
+                <div style={{ flex: 1 }}>{renderSecretInput('password')}</div>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={busyKeygen}
+                  onClick={() => void handleKeygen('password')}
+                >
+                  <IconRefresh size={13} />
+                </button>
+              </div>
+            </div>
+            <div class="ty-form-row">
+              <label class="ty-form-row__label">Padding scheme</label>
+              <textarea
+                data-server-anytls-padding="true"
+                class="ty-textarea mono"
+                rows={3}
+                value={asString(draft.anytls_padding_scheme)}
+                onInput={(ev) =>
+                  patch({ anytls_padding_scheme: (ev.currentTarget as HTMLTextAreaElement).value })
+                }
+              />
+            </div>
+          </div>
+          {renderTlsBlock()}
+        </div>
+      )}
+
+      {isShadowtls && (
+        <div class="ty-stack" style={{ gap: '8px' }}>
+          <div class="ty-device-card">
+            <strong>ShadowTLS</strong>
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '100px' }}>
+                <label class="ty-form-row__label">{tr('Версия', 'Version')}</label>
+                <Select
+                  value={String(asNumber(draft.shadowtls_version, 3) || 3)}
+                  options={[
+                    { value: '1', label: 'v1' },
+                    { value: '2', label: 'v2' },
+                    { value: '3', label: 'v3' },
+                  ]}
+                  onChange={(next) => patch({ shadowtls_version: Number(next) || 3 })}
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 2, minWidth: '160px' }}>
+                <label class="ty-form-row__label">Handshake server</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.shadowtls_handshake_server)}
+                  placeholder="www.microsoft.com"
+                  onInput={(ev) =>
+                    patch({
+                      shadowtls_handshake_server: (ev.currentTarget as HTMLInputElement).value,
+                    })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '90px' }}>
+                <label class="ty-form-row__label">{tr('Порт', 'Port')}</label>
+                <input
+                  type="number"
+                  class="ty-input ty-tabnum"
+                  value={String(asNumber(draft.shadowtls_handshake_server_port, 443))}
+                  onInput={(ev) =>
+                    patch({
+                      shadowtls_handshake_server_port:
+                        Number((ev.currentTarget as HTMLInputElement).value) || 443,
+                    })
+                  }
+                />
+              </div>
+            </div>
+            <div class="ty-form-row">
+              <label class="ty-form-row__label">Detour</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.shadowtls_detour)}
+                onInput={(ev) =>
+                  patch({ shadowtls_detour: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row">
+              <label class="ty-form-row__label">{tr('Пароль', 'Password')}</label>
+              {renderSecretInput('password')}
+            </div>
+          </div>
+          {renderTlsBlock()}
+        </div>
+      )}
+
+      {isNaive && (
+        <div class="ty-stack" style={{ gap: '8px' }}>
+          <div class="ty-device-card">
+            <strong>NaiveProxy</strong>
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">{tr('Логин', 'Username')}</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.server_username)}
+                  onInput={(ev) =>
+                    patch({ server_username: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">{tr('Пароль', 'Password')}</label>
+                {renderSecretInput('password')}
+              </div>
+            </div>
+          </div>
+          {renderTlsBlock()}
+        </div>
+      )}
+
+      {isMieru && (
         <div class="ty-device-card">
+          <strong>Mieru</strong>
           <div class="ty-form-row">
-            <label class="ty-form-row__label">{tr('Пароль', 'Password')}</label>
+            <label class="ty-form-row__label">{tr('Транспорт', 'Transport')}</label>
+            <Select
+              value={asString(draft.mieru_transport, 'TCP')}
+              options={[
+                { value: 'TCP', label: 'TCP' },
+                { value: 'UDP', label: 'UDP' },
+              ]}
+              onChange={(next) => patch({ mieru_transport: next })}
+            />
+          </div>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">{tr('Логин', 'Username')}</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.server_username)}
+                onInput={(ev) =>
+                  patch({ server_username: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">{tr('Пароль', 'Password')}</label>
+              {renderSecretInput('password')}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isSnell && (
+        <div class="ty-device-card">
+          <strong>Snell</strong>
+          <div class="ty-form-row">
+            <label class="ty-form-row__label">PSK / Password</label>
             <div class="ty-row" style={{ gap: '6px' }}>
               <div style={{ flex: 1 }}>{renderSecretInput('password')}</div>
               <button
@@ -803,78 +1259,458 @@ export function ServerModal({
               </button>
             </div>
           </div>
-          {isHysteria2 && (
-            <>
-              <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-                <div class="ty-form-row" style={{ flex: 1 }}>
-                  <label class="ty-form-row__label">Up (Mbps)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    class="ty-input ty-tabnum"
-                    value={String(asNumber(draft.hysteria2_up_mbps, 0))}
-                    onInput={(ev) =>
-                      patch({
-                        hysteria2_up_mbps: Number((ev.currentTarget as HTMLInputElement).value) || 0,
-                      })
-                    }
-                  />
-                </div>
-                <div class="ty-form-row" style={{ flex: 1 }}>
-                  <label class="ty-form-row__label">Down (Mbps)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    class="ty-input ty-tabnum"
-                    value={String(asNumber(draft.hysteria2_down_mbps, 0))}
-                    onInput={(ev) =>
-                      patch({
-                        hysteria2_down_mbps:
-                          Number((ev.currentTarget as HTMLInputElement).value) || 0,
-                      })
-                    }
-                  />
-                </div>
-              </div>
-              <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-                <div class="ty-form-row" style={{ flex: 1, minWidth: '130px' }}>
-                  <label class="ty-form-row__label">{tr('Обфускация', 'Obfuscation')}</label>
-                  <Select
-                    value={asString(draft.hysteria2_obfs_type)}
-                    options={[
-                      { value: '', label: tr('Нет', 'None') },
-                      { value: 'salamander', label: 'Salamander' },
-                    ]}
-                    onChange={(next) => patch({ hysteria2_obfs_type: next })}
-                  />
-                </div>
-                {asString(draft.hysteria2_obfs_type) === 'salamander' && (
-                  <div class="ty-form-row" style={{ flex: 1, minWidth: '150px' }}>
-                    <label class="ty-form-row__label">{tr('Пароль обфускации', 'Obfs password')}</label>
-                    {renderSecretInput('hysteria2_obfs_password')}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-          {isTuic && (
-            <div class="ty-form-row">
-              <label class="ty-form-row__label">Congestion control</label>
-              <Select
-                value={asString(draft.tuic_congestion_control, 'bbr')}
-                options={[
-                  { value: 'bbr', label: 'BBR' },
-                  { value: 'cubic', label: 'CUBIC' },
-                  { value: 'new_reno', label: 'NewReno' },
-                ]}
-                onChange={(next) => patch({ tuic_congestion_control: next })}
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">Obfs / Plugin</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.plugin)}
+                onInput={(ev) => patch({ plugin: (ev.currentTarget as HTMLInputElement).value })}
               />
             </div>
-          )}
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">Plugin options</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.plugin_opts)}
+                onInput={(ev) => patch({ plugin_opts: (ev.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+          </div>
         </div>
       )}
 
-      {isProxyAuth && (
+      {isTewfai && (
+        <div class="ty-device-card">
+          <strong>TewFai</strong>
+          <div class="ty-form-row">
+            <label class="ty-form-row__label">TewFai UUID</label>
+            <input
+              type="text"
+              class="ty-input mono"
+              value={asString(draft.tewfai_uuid)}
+              onInput={(ev) => patch({ tewfai_uuid: (ev.currentTarget as HTMLInputElement).value })}
+            />
+          </div>
+          <div class="ty-form-row">
+            <label class="ty-form-row__label">TewFai Password</label>
+            {renderSecretInput('tewfai_password')}
+          </div>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '120px' }}>
+              <label class="ty-form-row__label">Transport</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.tewfai_inbound_transport)}
+                onInput={(ev) =>
+                  patch({
+                    tewfai_inbound_transport: (ev.currentTarget as HTMLInputElement).value,
+                  })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '120px' }}>
+              <label class="ty-form-row__label">Inner cipher</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.tewfai_inner_cipher)}
+                onInput={(ev) =>
+                  patch({ tewfai_inner_cipher: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '100px' }}>
+              <label class="ty-form-row__label">Shaper profile</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.tewfai_shaper_profile)}
+                onInput={(ev) =>
+                  patch({ tewfai_shaper_profile: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '100px' }}>
+              <label class="ty-form-row__label">Morph profile</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.tewfai_morph_profile)}
+                onInput={(ev) =>
+                  patch({ tewfai_morph_profile: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+          </div>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '100px' }}>
+              <label class="ty-form-row__label">MTU</label>
+              <input
+                type="number"
+                class="ty-input ty-tabnum"
+                value={String(asNumber(draft.tewfai_mtu, 0))}
+                onInput={(ev) =>
+                  patch({ tewfai_mtu: Number((ev.currentTarget as HTMLInputElement).value) || 0 })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '100px' }}>
+              <label class="ty-form-row__label">Max streams</label>
+              <input
+                type="number"
+                class="ty-input ty-tabnum"
+                value={String(asNumber(draft.tewfai_max_streams, 0))}
+                onInput={(ev) =>
+                  patch({
+                    tewfai_max_streams: Number((ev.currentTarget as HTMLInputElement).value) || 0,
+                  })
+                }
+              />
+            </div>
+          </div>
+          <div class="ty-row" style={{ gap: '12px', flexWrap: 'wrap' }}>
+            {([
+              ['tewfai_pqc_enabled', 'PQC'],
+              ['tewfai_handover_enabled', 'Handover'],
+              ['tewfai_fec_enabled', 'FEC'],
+              ['tewfai_shaper_enabled', 'Shaper'],
+            ] as const).map(([key, labelText]) => (
+              <label key={key} class="ty-row" style={{ gap: '6px' }}>
+                <Switch
+                  checked={asBool(draft[key], false)}
+                  onChange={(next) => patch({ [key]: next })}
+                />
+                <span>{labelText}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {isWdtt && (
+        <div class="ty-device-card" data-server-wdtt-block="true">
+          <strong>CSQTT / WDTT v3</strong>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '120px' }}>
+              <label class="ty-form-row__label">Mode</label>
+              <input
+                type="text"
+                data-server-wdtt-mode="true"
+                class="ty-input mono"
+                value={asString(draft.wdtt_mode, 'csqtt')}
+                onInput={(ev) => patch({ wdtt_mode: (ev.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '120px' }}>
+              <label class="ty-form-row__label">Obfs</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.wdtt_obfs, 'audio')}
+                onInput={(ev) => patch({ wdtt_obfs: (ev.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '100px' }}>
+              <label class="ty-form-row__label">Raw port</label>
+              <input
+                type="number"
+                class="ty-input ty-tabnum"
+                value={String(asNumber(draft.wdtt_raw_port, 0))}
+                onInput={(ev) =>
+                  patch({
+                    wdtt_raw_port: Number((ev.currentTarget as HTMLInputElement).value) || 0,
+                  })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '100px' }}>
+              <label class="ty-form-row__label">MTU</label>
+              <input
+                type="number"
+                class="ty-input ty-tabnum"
+                value={String(asNumber(draft.wdtt_mtu, 1350))}
+                onInput={(ev) =>
+                  patch({ wdtt_mtu: Number((ev.currentTarget as HTMLInputElement).value) || 1350 })
+                }
+              />
+            </div>
+          </div>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">Network</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.wdtt_network, '10.66.0.1/16')}
+                onInput={(ev) =>
+                  patch({ wdtt_network: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">IPv4 pool</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.wdtt_ipv4_pool)}
+                onInput={(ev) =>
+                  patch({ wdtt_ipv4_pool: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">Raw IPv4 pool</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.wdtt_raw_ipv4_pool)}
+                onInput={(ev) =>
+                  patch({ wdtt_raw_ipv4_pool: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '120px' }}>
+              <label class="ty-form-row__label">Client DNS</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.wdtt_client_dns)}
+                onInput={(ev) =>
+                  patch({ wdtt_client_dns: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isMasque && (
+        <div class="ty-stack" style={{ gap: '8px' }}>
+          <div class="ty-device-card">
+            <strong>MASQUE</strong>
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">IPv4 pool</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.masque_ipv4_pool)}
+                  onInput={(ev) =>
+                    patch({ masque_ipv4_pool: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">IPv6 pool</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.masque_ipv6_pool)}
+                  onInput={(ev) =>
+                    patch({ masque_ipv6_pool: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '90px' }}>
+                <label class="ty-form-row__label">MTU</label>
+                <input
+                  type="number"
+                  class="ty-input ty-tabnum"
+                  value={String(asNumber(draft.masque_mtu, 1280))}
+                  onInput={(ev) =>
+                    patch({ masque_mtu: Number((ev.currentTarget as HTMLInputElement).value) || 0 })
+                  }
+                />
+              </div>
+            </div>
+          </div>
+          {renderTlsBlock()}
+        </div>
+      )}
+
+      {isTrusttunnel && (
+        <div class="ty-stack" style={{ gap: '8px' }}>
+          <div class="ty-device-card">
+            <strong>TrustTunnel</strong>
+            <div class="ty-form-row ty-form-row--switch">
+              <label class="ty-form-row__label">QUIC</label>
+              <Switch
+                checked={asBool(draft.trusttunnel_quic, false)}
+                onChange={(next) => patch({ trusttunnel_quic: next })}
+              />
+            </div>
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">{tr('Логин', 'Username')}</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.server_username)}
+                  onInput={(ev) =>
+                    patch({ server_username: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">{tr('Пароль', 'Password')}</label>
+                {renderSecretInput('password')}
+              </div>
+            </div>
+          </div>
+          {renderTlsBlock()}
+        </div>
+      )}
+
+      {isOpenconnect && (
+        <div class="ty-stack" style={{ gap: '8px' }}>
+          <div class="ty-device-card">
+            <strong>OpenConnect</strong>
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '130px' }}>
+                <label class="ty-form-row__label">Flavor</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.openconnect_flavor)}
+                  onInput={(ev) =>
+                    patch({ openconnect_flavor: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '130px' }}>
+                <label class="ty-form-row__label">Address</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.openconnect_address)}
+                  onInput={(ev) =>
+                    patch({ openconnect_address: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '130px' }}>
+                <label class="ty-form-row__label">URL path</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.openconnect_urlpath)}
+                  onInput={(ev) =>
+                    patch({ openconnect_urlpath: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+            </div>
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">User-Agent</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.openconnect_user_agent)}
+                  onInput={(ev) =>
+                    patch({ openconnect_user_agent: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '130px' }}>
+                <label class="ty-form-row__label">Hostname</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.openconnect_local_hostname)}
+                  onInput={(ev) =>
+                    patch({
+                      openconnect_local_hostname: (ev.currentTarget as HTMLInputElement).value,
+                    })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '90px' }}>
+                <label class="ty-form-row__label">MTU</label>
+                <input
+                  type="number"
+                  class="ty-input ty-tabnum"
+                  value={String(asNumber(draft.openconnect_mtu, 0))}
+                  onInput={(ev) =>
+                    patch({
+                      openconnect_mtu: Number((ev.currentTarget as HTMLInputElement).value) || 0,
+                    })
+                  }
+                />
+              </div>
+            </div>
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">{tr('Логин', 'Username')}</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.server_username)}
+                  onInput={(ev) =>
+                    patch({ server_username: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">{tr('Пароль', 'Password')}</label>
+                {renderSecretInput('password')}
+              </div>
+            </div>
+            <div class="ty-form-row">
+              <label class="ty-form-row__label">Cookie</label>
+              {renderSecretInput('openconnect_cookie')}
+            </div>
+            <div class="ty-row" style={{ gap: '12px', flexWrap: 'wrap' }}>
+              {([
+                ['openconnect_ip', 'IP'],
+                ['openconnect_esp', 'ESP'],
+                ['openconnect_dtls', 'DTLS'],
+              ] as const).map(([key, labelText]) => (
+                <label key={key} class="ty-row" style={{ gap: '6px' }}>
+                  <Switch
+                    checked={asBool(draft[key], false)}
+                    onChange={(next) => patch({ [key]: next })}
+                  />
+                  <span>{labelText}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+          {renderTlsBlock()}
+        </div>
+      )}
+
+      {isFptn && (
+        <div class="ty-stack" style={{ gap: '8px' }}>
+          <div class="ty-device-card">
+            <strong>FPTN</strong>
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">{tr('Логин', 'Username')}</label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  value={asString(draft.server_username)}
+                  onInput={(ev) =>
+                    patch({ server_username: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">{tr('Пароль', 'Password')}</label>
+                {renderSecretInput('password')}
+              </div>
+            </div>
+          </div>
+          {renderTlsBlock()}
+        </div>
+      )}
+
+      {isSocks && (
         <div class="ty-device-card">
           <div class="ty-form-row ty-form-row--switch">
             <label class="ty-form-row__label" for="ty-srv-socks-auth">
@@ -883,12 +1719,12 @@ export function ServerModal({
             <div class="ty-form-row__control">
               <Switch
                 id="ty-srv-socks-auth"
-                checked={asBool(draft.socks_auth_enabled, false)}
+                checked={asBool(draft.socks_auth_enabled, true)}
                 onChange={(next) => patch({ socks_auth_enabled: next })}
               />
             </div>
           </div>
-          {asBool(draft.socks_auth_enabled, false) && (
+          {asBool(draft.socks_auth_enabled, true) && (
             <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
               <div class="ty-form-row" style={{ flex: 1, minWidth: '130px' }}>
                 <label class="ty-form-row__label">{tr('Логин', 'Username')}</label>
@@ -907,6 +1743,43 @@ export function ServerModal({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {isHttpOrMixed && (
+        <div class="ty-stack" style={{ gap: '8px' }}>
+          <div class="ty-device-card" data-server-http-mixed="true">
+            <div class="ty-form-row">
+              <label class="ty-form-row__label">{tr('Шифрование', 'Security')}</label>
+              <Select
+                value={asString(draft.security, 'none') === 'tls' ? 'tls' : 'none'}
+                options={[
+                  { value: 'none', label: 'None' },
+                  { value: 'tls', label: 'TLS' },
+                ]}
+                onChange={(next) => patch({ security: next })}
+              />
+            </div>
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '130px' }}>
+                <label class="ty-form-row__label">{tr('Логин', 'Username')}</label>
+                <input
+                  type="text"
+                  data-server-username="true"
+                  class="ty-input mono"
+                  value={asString(draft.server_username)}
+                  onInput={(ev) =>
+                    patch({ server_username: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+                <label class="ty-form-row__label">{tr('Пароль', 'Password')}</label>
+                {renderSecretInput('password')}
+              </div>
+            </div>
+          </div>
+          {asString(draft.security) === 'tls' && renderTlsBlock()}
         </div>
       )}
 

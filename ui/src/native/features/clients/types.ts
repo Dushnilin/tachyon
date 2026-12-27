@@ -249,6 +249,7 @@ export const SERVER_PROTOCOL_OPTIONS: readonly SelectOption[] = [
   { value: 'mieru', label: 'Mieru' },
   { value: 'snell', label: 'Snell' },
   { value: 'tewfai', label: 'TewFai' },
+  { value: 'wdtt', label: 'CSQTT / WDTT v3' },
   { value: 'masque', label: 'MASQUE' },
   { value: 'trusttunnel', label: 'TrustTunnel' },
   { value: 'mtproto', label: 'MTProto' },
