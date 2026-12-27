@@ -13,10 +13,48 @@ const IPV6_MODE_LABELS: Record<string, { ru: string; en: string }> = {
   tunnel_over_v4: { ru: 'Через IPv4-туннель', en: 'Over IPv4 Tunnel' },
 };
 
+function extractIpv6PrefixesFromInterfaces(resp: Record<string, unknown> | null): string[] {
+  if (!resp || !Array.isArray(resp.interfaces)) return [];
+  const out: string[] = [];
+  for (const rawIface of resp.interfaces) {
+    if (!rawIface || typeof rawIface !== 'object') continue;
+    const iface = rawIface as Record<string, unknown>;
+    const v6List = iface['ipv6-address'];
+    if (!Array.isArray(v6List)) continue;
+    for (const rawAddr of v6List) {
+      if (!rawAddr || typeof rawAddr !== 'object') continue;
+      const rec = rawAddr as Record<string, unknown>;
+      const addr = String(rec.address ?? '').trim();
+      const mask = rec.mask !== undefined ? String(rec.mask) : '';
+      const lower = addr.toLowerCase();
+      if (!addr || lower === '::1' || lower.startsWith('fe80:')) continue;
+      const entry = mask ? `${addr}/${mask}` : addr;
+      if (!out.includes(entry)) out.push(entry);
+    }
+  }
+  return out;
+}
+
 export function Ipv6SummaryWidget() {
   useDraft();
   const bootstrapSys = useAppSelector((s) => s.bootstrap?.system);
   const status = useAppSelector((s) => s.status);
+  const [ifacePrefixes, setIfacePrefixes] = useState<string[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    endpoints.devices
+      .networkInterfaces()
+      .then((resp) => {
+        if (!active) return;
+        setIfacePrefixes(extractIpv6PrefixesFromInterfaces(resp));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const mode = String(draftStore.getField('settings', 'ipv6_mode') ?? 'auto');
   const leakGuard = draftStore.getField('settings', 'ipv6_leak_guard') !== false;
   const fakeip = draftStore.getField('settings', 'fakeip_enabled') !== false;
@@ -31,7 +69,12 @@ export function Ipv6SummaryWidget() {
     (status as Record<string, unknown> | null)?.wan6_pd ??
     (bootstrapSys as Record<string, unknown> | undefined)?.wan6_pd ??
     (bootstrapSys as Record<string, unknown> | undefined)?.ipv6_prefix;
-  const wan6Text = typeof wan6Raw === 'string' && wan6Raw.trim() ? wan6Raw.trim() : '';
+  const wan6FromRaw = Array.isArray(wan6Raw)
+    ? wan6Raw.map((x) => String(x ?? '').trim()).filter(Boolean).join(', ')
+    : typeof wan6Raw === 'string' && wan6Raw.trim()
+      ? wan6Raw.trim()
+      : '';
+  const wan6Text = wan6FromRaw || ifacePrefixes.join(', ');
   const modeLabel = IPV6_MODE_LABELS[mode]
     ? tr(IPV6_MODE_LABELS[mode].ru, IPV6_MODE_LABELS[mode].en)
     : mode;
@@ -208,18 +251,18 @@ export function RoutingProfilesWidget() {
     await persistProfiles(nextProfiles, 'Сценарий сохранён', 'Routing profile saved');
   };
 
-  const addPreset = async (kind: 'backup_wan' | 'whitelist' | 'custom') => {
+  const addPreset = async (kind: 'wan_backup' | 'whitelist' | 'custom') => {
     const id = `${kind}_${Date.now().toString(36).slice(-4)}`;
     const draft: RoutingProfile =
-      kind === 'backup_wan'
+      kind === 'wan_backup'
         ? {
             id,
             name: tr('Резервный WAN', 'Backup WAN'),
             enabled: true,
-            trigger_mode: 'backup_wan',
+            trigger_mode: 'wan_backup',
             trigger_ifaces: ['wanb'],
             routing_strategy_override: 'split',
-            kick_connections: 'none',
+            kick_connections: 'affected',
             priority: 20,
           }
         : kind === 'whitelist'
@@ -242,6 +285,7 @@ export function RoutingProfilesWidget() {
               name: tr('Новый сценарий', 'Custom Scenario'),
               enabled: true,
               trigger_mode: 'manual',
+              kick_connections: 'none',
               priority: 10,
             };
     setExpandedId(id);
@@ -263,7 +307,7 @@ export function RoutingProfilesWidget() {
   return (
     <div class="tachyon-settings-list-card" data-routing-profiles-widget>
       <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void addPreset('backup_wan')}>
+        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void addPreset('wan_backup')}>
           {tr('+ Резервный WAN', '+ Backup WAN')}
         </button>
         <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void addPreset('whitelist')}>
@@ -367,8 +411,9 @@ export function RoutingProfilesWidget() {
                       }
                     >
                       <option value="manual">{tr('Вручную', 'Manual')}</option>
-                      <option value="backup_wan">{tr('Резервный WAN', 'Backup WAN')}</option>
-                      <option value="iface_up">{tr('Интерфейс поднят', 'Interface up')}</option>
+                      <option value="wan_backup">{tr('Резервный WAN', 'Backup WAN')}</option>
+                      <option value="wan_primary">{tr('Основной WAN', 'Primary WAN')}</option>
+                      <option value="wan_iface">{tr('Интерфейс WAN (mwan3)', 'WAN interface (mwan3)')}</option>
                       <option value="whitelist_probe">{tr('Проверка белых списков', 'Whitelist probe')}</option>
                     </select>
                     <input
@@ -425,7 +470,7 @@ export function RoutingProfilesWidget() {
                       }
                     >
                       <option value="none">{tr('Не сбрасывать', 'None')}</option>
-                      <option value="direct">{tr('Только прямые', 'Direct only')}</option>
+                      <option value="affected">{tr('Затронутые сессии', 'Affected only')}</option>
                       <option value="all">{tr('Все сессии', 'All connections')}</option>
                     </select>
                     <input
@@ -536,7 +581,7 @@ export function KeeneticRciWidget() {
   const load = useCallback(async () => {
     try {
       const resp = await endpoints.keenetic.rciTokenStatus();
-      setConfigured(Boolean(resp.configured || resp.present));
+      setConfigured(Boolean(resp.has_token ?? resp.configured ?? resp.present));
       setValid(typeof resp.valid === 'boolean' ? resp.valid : null);
     } catch {
       // Non-Keenetic devices return empty/unsupported status.

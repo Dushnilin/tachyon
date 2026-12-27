@@ -407,7 +407,9 @@ export function RecoveryBundleWidget() {
       const ok = resp.ok !== false && (!Array.isArray(resp.errors) || resp.errors.length === 0);
       setVerifyOk(ok);
       if (ok) {
-        const filesCount = Number(resp.file_count ?? resp.files_checked ?? 0);
+        const filesCount = Number(
+          resp.checked_files ?? resp.file_count ?? resp.files_checked ?? 0,
+        );
         setVerifyStatus(
           `${tr('Пакет корректен', 'Bundle valid')}${filesCount ? ` (${filesCount})` : ''}`,
         );
@@ -657,7 +659,11 @@ export function WebRtcStunWidget() {
     }
   };
 
-  const derpCount = Number(derpInfo?.count ?? derpInfo?.cidr_count ?? 0);
+  const derpCount =
+    derpInfo &&
+    (derpInfo.ipv4_count !== undefined || derpInfo.ipv6_count !== undefined)
+      ? Number(derpInfo.ipv4_count ?? 0) + Number(derpInfo.ipv6_count ?? 0)
+      : Number(derpInfo?.count ?? derpInfo?.cidr_count ?? 0);
 
   return (
     <div class="tachyon-settings-list-card" data-webrtc-stun-widget>

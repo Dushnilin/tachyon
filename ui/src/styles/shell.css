@@ -567,22 +567,24 @@
   color: var(--text3);
 }
 
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__brand-text,
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__group-title,
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__wizard-btn-text,
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__nav-label,
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__nav-count,
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__chevron,
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__submenu,
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__footer-tools,
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__mode-switcher {
-  display: none;
-}
+@media (min-width: 861px) {
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__brand-text,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__group-title,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__wizard-btn-text,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__nav-label,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__nav-count,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__chevron,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__submenu,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__footer-tools,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__mode-switcher {
+    display: none;
+  }
 
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__nav-item,
-.tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__item {
-  justify-content: center;
-  padding: 9px 0;
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__nav-item,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__item {
+    justify-content: center;
+    padding: 9px 0;
+  }
 }
 
 /* Top Sidebar Mode */

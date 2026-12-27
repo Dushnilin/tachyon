@@ -19,6 +19,7 @@ interface UpdateProgressBodyProps {
   component: string;
   action: string;
   jobId?: string;
+  useComponentJobStatus?: boolean;
   releaseUrl?: string;
   reloadOnComplete?: boolean;
   initialResult?: Record<string, unknown> | null;
@@ -26,10 +27,17 @@ interface UpdateProgressBodyProps {
   onClose: () => void;
 }
 
+function isComponentJob(jobId?: string, explicitFlag?: boolean): boolean {
+  if (explicitFlag) return true;
+  if (!jobId) return false;
+  return jobId.startsWith('comp-') || jobId.startsWith('cli-edition-');
+}
+
 function UpdateProgressBody({
   component,
   action,
   jobId,
+  useComponentJobStatus,
   releaseUrl,
   reloadOnComplete,
   initialResult,
@@ -93,8 +101,78 @@ function UpdateProgressBody({
       timer = window.setTimeout(() => void probe(), 1500);
     };
 
+    const pollComponentJob = async (id: string) => {
+      const st = await endpoints.components.jobStatus(id);
+      if (!active) return;
+
+      try {
+        const logResp = await endpoints.components.jobLog(id, logOffsetRef.current);
+        const chunk = typeof logResp.log === 'string' ? logResp.log : '';
+        if (chunk && active) {
+          setLog((prev) => prev + chunk);
+        }
+        if (typeof logResp.offset === 'number') {
+          logOffsetRef.current = logResp.offset;
+        }
+      } catch {
+        // Optional log endpoint failure should not block job completion tracking.
+      }
+
+      if (st.phase) setPhaseLabel(String(st.phase));
+      const pct = Number(st.progress_pct ?? 0);
+      if (Number.isFinite(pct) && pct > 0) setProgressPct(pct);
+
+      const runningFlag = st.running === true;
+      const completedFlag = st.completed === true || st.running === false;
+      const statusStr = String(st.status ?? '').toLowerCase();
+      const isTerminal =
+        completedFlag ||
+        statusStr === 'done' ||
+        statusStr === 'completed' ||
+        statusStr === 'ok' ||
+        statusStr === 'success' ||
+        statusStr === 'failed' ||
+        statusStr === 'error';
+
+      if (isTerminal && !runningFlag) {
+        setDone(true);
+        setPhaseLabel(statusStr || (st.success === false ? 'failed' : 'done'));
+        const exitBad = typeof st.exit_code === 'number' && st.exit_code !== 0;
+        const isFailed =
+          st.success === false ||
+          exitBad ||
+          statusStr === 'failed' ||
+          statusStr === 'error';
+        setFailed(isFailed);
+        setStatusText(
+          String(
+            st.error ??
+              st.message ??
+              (isFailed
+                ? tr('Ошибка обновления', 'Update failed')
+                : tr('Операция завершена', 'Operation complete')),
+          ),
+        );
+        if (!isFailed) {
+          setProgressPct(100);
+          triggerReloadProbe();
+        }
+        return;
+      }
+
+      setStatusText(
+        String(st.message ?? '') ||
+          `${tr('Выполняется операция…', 'Running operation…')}${pct > 0 ? ` ${pct}%` : ''}`,
+      );
+      timer = window.setTimeout(() => void poll(), 1200);
+    };
+
     const poll = async () => {
       try {
+        if (jobId && isComponentJob(jobId, useComponentJobStatus)) {
+          await pollComponentJob(jobId);
+          return;
+        }
         const resp = await endpoints.monitoring.jobs();
         if (!active) return;
         const jobs = Array.isArray(resp.jobs)
@@ -103,21 +181,6 @@ function UpdateProgressBody({
         const match =
           (jobId ? jobs.find((j) => j.id === jobId) : undefined) ??
           jobs.find((j) => j.kind === component);
-
-        if (jobId && (!match || !Array.isArray(match.logs) || match.logs.length === 0)) {
-          try {
-            const logResp = await endpoints.components.jobLog(jobId, logOffsetRef.current);
-            const chunk = typeof logResp.log === 'string' ? logResp.log : '';
-            if (chunk && active) {
-              setLog((prev) => prev + chunk);
-            }
-            if (typeof logResp.offset === 'number') {
-              logOffsetRef.current = logResp.offset;
-            }
-          } catch {
-            // Optional streaming log endpoint.
-          }
-        }
 
         if (!match) {
           timer = window.setTimeout(() => void poll(), 1200);
@@ -175,7 +238,7 @@ function UpdateProgressBody({
       active = false;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [component, action, jobId, hasSyncResult, reloadOnComplete]);
+  }, [component, action, jobId, useComponentJobStatus, hasSyncResult, reloadOnComplete]);
 
   return (
     <div class="ty-stack">
@@ -246,6 +309,7 @@ export function openUpdateProgressModal(opts: {
   component: string;
   action: string;
   jobId?: string;
+  useComponentJobStatus?: boolean;
   releaseUrl?: string;
   reloadOnComplete?: boolean;
   result?: Record<string, unknown> | null;
@@ -261,6 +325,7 @@ export function openUpdateProgressModal(opts: {
         component={opts.component}
         action={opts.action}
         jobId={opts.jobId}
+        useComponentJobStatus={opts.useComponentJobStatus}
         releaseUrl={opts.releaseUrl}
         reloadOnComplete={opts.reloadOnComplete}
         initialResult={opts.result}

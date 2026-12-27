@@ -335,8 +335,9 @@ export default function TelegramView(_props: ScreenProps) {
   };
 
   const running = Boolean(status?.running);
-  const pid = Number(status?.pid ?? 0);
-  const botUsername = String(status?.bot_username ?? status?.username ?? diagUsername ?? '').trim();
+  const rawPid = status?.pid;
+  const pid = typeof rawPid === 'number' && Number.isFinite(rawPid) && rawPid > 0 ? rawPid : 0;
+  const botUsername = String(diagUsername || status?.bot_username || status?.username || '').trim();
   const diagAllPassed =
     diagChecks.length > 0 && diagChecks.every((c) => Boolean(c.ok ?? c.passed));
 

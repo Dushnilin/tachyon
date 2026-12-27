@@ -1044,15 +1044,24 @@ const COMPONENT_CARDS: ReadonlyArray<{
 
 export function ComponentsVisibilityWidget() {
   useDraft();
+  const hiddenRaw = draftStore.getField('settings', 'hidden_tabs');
+  const hidden = Array.isArray(hiddenRaw) ? (hiddenRaw as string[]) : [];
+
+  const toggle = (cardId: string, show: boolean) => {
+    const key = `comp:${cardId}`;
+    const next = show
+      ? hidden.filter((h) => h !== key)
+      : hidden.includes(key)
+        ? hidden
+        : [...hidden, key];
+    draftStore.setField('settings', 'hidden_tabs', next);
+  };
 
   return (
     <div class="tachyon-settings-list-card" data-components-visibility-widget>
       {COMPONENT_CARDS.map((card) => {
-        const key = `show_component_${card.id}`;
-        const rawVal = draftStore.getField('settings', key);
-        const visible =
-          card.fixed ||
-          (rawVal !== '0' && rawVal !== false && rawVal !== 0);
+        const key = `comp:${card.id}`;
+        const visible = card.fixed || !hidden.includes(key);
         return (
           <label
             key={card.id}
@@ -1070,7 +1079,7 @@ export function ComponentsVisibilityWidget() {
               disabled={card.fixed}
               onChange={(show) => {
                 if (!card.fixed) {
-                  draftStore.setField('settings', key, show ? '1' : '0');
+                  toggle(card.id, show);
                 }
               }}
             />

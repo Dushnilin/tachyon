@@ -735,6 +735,7 @@ export function SmartDetectSectionsWidget() {
 interface DetectedDomain {
   domain: string;
   section_id?: string;
+  section_label?: string;
   section?: string;
 }
 
@@ -766,8 +767,8 @@ export function SmartDetectDomainsWidget() {
   const sectionCounts = useMemo(() => {
     const counts = new Map<string, { label: string; count: number }>();
     for (const d of domains) {
-      const key = d.section_id || d.section || 'other';
-      const label = d.section || d.section_id || tr('Прочие', 'Other');
+      const key = d.section_id || d.section_label || d.section || 'other';
+      const label = d.section_label || d.section || d.section_id || tr('Прочие', 'Other');
       const prev = counts.get(key);
       counts.set(key, { label, count: (prev?.count ?? 0) + 1 });
     }
@@ -777,7 +778,7 @@ export function SmartDetectDomainsWidget() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return domains.filter((d) => {
-      const key = d.section_id || d.section || 'other';
+      const key = d.section_id || d.section_label || d.section || 'other';
       if (sectionFilter !== 'all' && key !== sectionFilter) return false;
       if (q && !d.domain.toLowerCase().includes(q)) return false;
       return true;
@@ -898,7 +899,7 @@ export function SmartDetectDomainsWidget() {
                   <div key={`${d.section_id ?? ''}-${d.domain}`} class="ty-snapshot-row">
                     <span class="mono" style={{ fontSize: '12.5px' }}>
                       {d.domain}{' '}
-                      <span class="ty-muted">→ {d.section || d.section_id || '—'}</span>
+                      <span class="ty-muted">→ {d.section_label || d.section || d.section_id || '—'}</span>
                     </span>
                     <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void remove(d)}>
                       {tr('Удалить', 'Remove')}

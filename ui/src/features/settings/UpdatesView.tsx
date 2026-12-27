@@ -37,6 +37,7 @@ interface SafeUpdateState {
   remaining_secs: number;
   safe_update_enabled: boolean;
   safe_update_confirm_mins: 5 | 10 | 15;
+  preflightErrors: string[];
   preflightWarnings: string[];
   state?: {
     component?: string;
@@ -69,6 +70,7 @@ export default function UpdatesView(_props: ScreenProps) {
   useDraft();
   const edition = useAppSelector((s) => s.edition);
   const sysInfo = useAppSelector((s) => s.bootstrap?.system ?? {});
+  const statusInfo = useAppSelector((s) => s.status ?? {});
   const channel = String(
     draftStore.getField('settings', 'component_update_channel') ?? 'auto',
   );
@@ -77,6 +79,7 @@ export default function UpdatesView(_props: ScreenProps) {
   const [busyComp, setBusyComp] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [editionBusy, setEditionBusy] = useState(false);
+  const [editionMeta, setEditionMeta] = useState<Record<string, unknown> | null>(null);
   const [safeUpdate, setSafeUpdate] = useState<SafeUpdateState | null>(null);
   const [components, setComponents] = useState<ComponentInfo[]>([
     {
@@ -201,14 +204,18 @@ export default function UpdatesView(_props: ScreenProps) {
         st.preflight && typeof st.preflight === 'object'
           ? (st.preflight as Record<string, unknown>)
           : null;
+      const errors = Array.isArray(preflight?.errors)
+        ? (preflight!.errors as unknown[]).map((w) => String(w)).filter(Boolean)
+        : [];
       const warnings = Array.isArray(preflight?.warnings)
-        ? (preflight!.warnings as unknown[]).map((w) => String(w))
+        ? (preflight!.warnings as unknown[]).map((w) => String(w)).filter(Boolean)
         : [];
       setSafeUpdate({
         pending: Boolean(st.pending),
         remaining_secs: Number(st.remaining_secs ?? 0),
         safe_update_enabled: Boolean(st.safe_update_enabled),
         safe_update_confirm_mins: normalizeConfirmMins(st.safe_update_confirm_mins),
+        preflightErrors: errors,
         preflightWarnings: warnings,
         state: (st.state as SafeUpdateState['state']) ?? null,
       });
@@ -220,7 +227,12 @@ export default function UpdatesView(_props: ScreenProps) {
   useEffect(() => {
     void checkUpdates();
     void refreshSafeUpdate();
-  }, [checkUpdates, refreshSafeUpdate]);
+    const target = edition === 'light' ? 'full' : 'light';
+    endpoints.updates
+      .editionPreflight(target, false)
+      .then((res) => setEditionMeta(res))
+      .catch(() => undefined);
+  }, [checkUpdates, refreshSafeUpdate, edition]);
 
   useEffect(() => {
     if (!safeUpdate?.pending || safeUpdate.remaining_secs <= 0) return;
@@ -341,6 +353,7 @@ export default function UpdatesView(_props: ScreenProps) {
         component: comp.id,
         action: `install ${tag}`,
         jobId: typeof resp.job_id === 'string' ? resp.job_id : undefined,
+        useComponentJobStatus: true,
         releaseUrl,
         reloadOnComplete: comp.id === 'tachyon',
         initialMessage: String(resp.message ?? ''),
@@ -384,6 +397,7 @@ export default function UpdatesView(_props: ScreenProps) {
                 component: 'tachyon',
                 action: `edition → ${target}`,
                 jobId: typeof res.job_id === 'string' ? res.job_id : undefined,
+                useComponentJobStatus: true,
                 reloadOnComplete: true,
                 initialMessage: String(res.message ?? ''),
               });
@@ -457,18 +471,31 @@ export default function UpdatesView(_props: ScreenProps) {
     }
   };
 
+  const hiddenTabsRaw = draftStore.getField('settings', 'hidden_tabs');
+  const hiddenTabs = Array.isArray(hiddenTabsRaw) ? (hiddenTabsRaw as string[]) : [];
   const visibleComponents = components.filter((c) => {
     if (c.fixed) return true;
-    const raw = draftStore.getField('settings', `show_component_${c.id}`);
-    return raw !== '0' && raw !== false && raw !== 0;
+    return !hiddenTabs.includes(`comp:${c.id}`);
   });
 
   const outdatedCount = visibleComponents.filter((c) => isOutdatedStatus(c.status)).length;
-  const coreEdition = String(sysInfo.core_edition ?? '').trim().toLowerCase();
-  const coreMismatch = Boolean(sysInfo.core_edition_mismatch);
+  const coreEdition = String(
+    (statusInfo as Record<string, unknown>).core_edition ??
+      editionMeta?.current_core_edition ??
+      sysInfo.core_edition ??
+      '',
+  )
+    .trim()
+    .toLowerCase();
+  const normalizedPanelEdition = edition === 'light' ? 'light' : 'full';
+  const coreMismatch = Boolean(
+    sysInfo.core_edition_mismatch ||
+      (coreEdition && coreEdition !== 'unknown' && coreEdition !== normalizedPanelEdition),
+  );
+  const rawPreserved = editionMeta?.preserved_full_config ?? sysInfo.preserved_full_config;
   const preservedCfg =
-    edition === 'light' && sysInfo.preserved_full_config && typeof sysInfo.preserved_full_config === 'object'
-      ? (sysInfo.preserved_full_config as Record<string, unknown>)
+    edition === 'light' && rawPreserved && typeof rawPreserved === 'object'
+      ? (rawPreserved as Record<string, unknown>)
       : null;
 
   const summaryPill = checking
@@ -584,8 +611,13 @@ export default function UpdatesView(_props: ScreenProps) {
             </select>
           </label>
         </div>
+        {safeUpdate?.preflightErrors && safeUpdate.preflightErrors.length > 0 && (
+          <div class="tachyon-auth-error" role="alert" data-safe-update-errors>
+            {safeUpdate.preflightErrors.join(' · ')}
+          </div>
+        )}
         {safeUpdate?.preflightWarnings && safeUpdate.preflightWarnings.length > 0 && (
-          <div class="tachyon-ipv6-warning-banner" role="status">
+          <div class="tachyon-ipv6-warning-banner" role="status" data-safe-update-warnings>
             {safeUpdate.preflightWarnings.join(' · ')}
           </div>
         )}

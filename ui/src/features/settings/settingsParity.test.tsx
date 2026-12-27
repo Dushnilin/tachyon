@@ -14,8 +14,8 @@ import SettingsTabView from './SettingsTabView';
 import UpdatesView from './UpdatesView';
 import TelegramView from './TelegramView';
 import { PanelAuthWidget, DashboardLayoutWidget, TabsOrderWidget, ComponentsVisibilityWidget } from './widgets/InterfaceWidgets';
-import { RoutingProfilesWidget } from './widgets/NetworkWidgets';
-import { SnapshotsWidget, WebRtcStunWidget } from './widgets/SystemWidgets';
+import { RoutingProfilesWidget, Ipv6SummaryWidget, KeeneticRciWidget } from './widgets/NetworkWidgets';
+import { SnapshotsWidget, WebRtcStunWidget, RecoveryBundleWidget } from './widgets/SystemWidgets';
 import { TvSkipPanelWidget, SmartDetectDomainsWidget, SmartDetectSectionsWidget } from './widgets/ServiceWidgets';
 import { openUpdateProgressModal } from './UpdateProgressModal';
 
@@ -1046,7 +1046,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     act(() => {
       draftStore.setField('settings', 'dashboard_preset', 'command_center');
       draftStore.setField('settings', 'tab_order', ['section', 'dashboard']);
-      draftStore.setField('settings', 'show_component_fptn', '0');
+      draftStore.setField('settings', 'hidden_tabs', ['comp:fptn']);
       draftStore.setField('settings', 'smart_detect_sections', []);
     });
     await flushPromises();
@@ -1336,5 +1336,166 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     const optVals = Array.from(proxySel.options).map((o) => o.value);
     expect(optVals).toContain('');
     expect(optVals).toContain('direct');
+    expect(tgOn.textContent).not.toContain('PID:');
+  });
+
+  it('matches real Rust contracts for component job polling, routing profiles, hidden_tabs, safeUpdate errors, keenetic has_token, ipv6 interfaces, DERP/recovery counts, and smart_detect section_label', async () => {
+    // 1. UpdateProgressModal polls endpoints.components.jobStatus + jobLog for comp-* jobs
+    const jobStatusSpy = vi.spyOn(endpoints.components, 'jobStatus').mockResolvedValue({
+      running: false,
+      completed: true,
+      success: false,
+      phase: 'install',
+      status: 'failed',
+      exit_code: 1,
+      error: 'checksum mismatch',
+    });
+    const jobLogSpy = vi.spyOn(endpoints.components, 'jobLog').mockResolvedValue({
+      success: true,
+      log: 'downloading...\nchecksum failed\n',
+      offset: 31,
+    });
+    const monJobsSpy = vi.spyOn(endpoints.monitoring, 'jobs');
+    mount(<ModalHost />);
+    act(() => {
+      openUpdateProgressModal({
+        component: 'tachyon-core',
+        action: 'install v0.4.5',
+        jobId: 'comp-core-install-1',
+        useComponentJobStatus: true,
+      });
+    });
+    await flushPromises(10);
+    expect(jobStatusSpy).toHaveBeenCalledWith('comp-core-install-1');
+    expect(jobLogSpy).toHaveBeenCalledWith('comp-core-install-1', 0);
+    expect(monJobsSpy).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('checksum mismatch');
+    expect(document.body.textContent).toContain('checksum failed');
+    closeAllModals();
+
+    // 2. RoutingProfilesWidget uses canonical trigger_mode=wan_backup & kick_connections=affected
+    vi.spyOn(endpoints.routingProfiles, 'list').mockResolvedValue({
+      ok: true,
+      active_profile: '',
+      profiles: [],
+    });
+    const rpSaveSpy = vi.spyOn(endpoints.routingProfiles, 'save').mockResolvedValue({ ok: true });
+    const rpRoot = mount(<RoutingProfilesWidget />);
+    await flushPromises();
+    const backupBtn = Array.from(rpRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Резервный WAN'),
+    ) as HTMLButtonElement;
+    act(() => {
+      backupBtn.click();
+    });
+    await flushPromises();
+    const savedProfile = (rpSaveSpy.mock.calls[0][0] as { profiles: Array<Record<string, unknown>> }).profiles[0];
+    expect(savedProfile.trigger_mode).toBe('wan_backup');
+    expect(savedProfile.kick_connections).toBe('affected');
+
+    // 3. ComponentsVisibilityWidget persists into hidden_tabs (GlobalSettings)
+    const compRoot = mount(<ComponentsVisibilityWidget />);
+    const fptnSwitch = Array.from(compRoot.querySelectorAll('label'))
+      .find((l) => l.textContent?.includes('FPTN'))
+      ?.querySelector('[role="switch"], button, input') as HTMLElement;
+    expect(fptnSwitch).toBeDefined();
+    act(() => {
+      fptnSwitch.click();
+    });
+    await flushPromises();
+    expect(draftStore.getField('settings', 'hidden_tabs')).toEqual(['comp:fptn']);
+
+    // 4. UpdatesView shows preflight errors, core_edition mismatch, and preserved_full_config
+    appStore.setState({ edition: 'light', status: { ok: true, core_edition: 'full' } });
+    vi.spyOn(endpoints.updates, 'check').mockResolvedValue({ ok: true, components: [] });
+    vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({
+      ok: true,
+      pending: false,
+      safe_update_enabled: true,
+      safe_update_confirm_mins: 10,
+      preflight: {
+        ready: false,
+        errors: ['Insufficient disk space'],
+        warnings: ['Low RAM'],
+      },
+    });
+    vi.spyOn(endpoints.updates, 'editionPreflight').mockResolvedValue({
+      success: true,
+      current_core_edition: 'full',
+      preserved_full_config: { has_preserved: true, servers: 2, telegram_enabled: true },
+    });
+    const updRoot = mount(<UpdatesView navKey="updates" />);
+    await flushPromises(10);
+    expect(updRoot.querySelector('[data-safe-update-errors]')?.textContent).toContain('Insufficient disk space');
+    expect(updRoot.querySelector('[data-safe-update-warnings]')?.textContent).toContain('Low RAM');
+    expect(updRoot.textContent).toContain('Core: full');
+    expect(updRoot.textContent).toContain('Несовпадение ядра');
+    expect(updRoot.textContent).toContain('Telegram');
+
+    // 5. KeeneticRciWidget reads has_token
+    vi.spyOn(endpoints.keenetic, 'rciTokenStatus').mockResolvedValue({
+      ok: true,
+      keenetic: true,
+      has_token: true,
+      valid: true,
+    });
+    const rciRoot = mount(<KeeneticRciWidget />);
+    await flushPromises();
+    expect(rciRoot.textContent).toContain('Токен настроен и проверен');
+
+    // 6. Ipv6SummaryWidget reads global prefixes from /api/network/interfaces
+    vi.spyOn(endpoints.devices, 'networkInterfaces').mockResolvedValue({
+      ok: true,
+      interfaces: [
+        {
+          interface: 'wan6',
+          'ipv6-address': [
+            { address: 'fe80::1', mask: 64 },
+            { address: '2001:db8:1234::1', mask: 56 },
+          ],
+        },
+      ],
+    });
+    const v6Root = mount(<Ipv6SummaryWidget />);
+    await flushPromises();
+    expect(v6Root.textContent).toContain('2001:db8:1234::1/56');
+    expect(v6Root.textContent).not.toContain('fe80::1');
+
+    // 7. WebRtcStunWidget sums ipv4_count + ipv6_count
+    vi.spyOn(endpoints.webrtc, 'list').mockResolvedValue({
+      ok: true,
+      exceptions: [],
+      derp: { present: true, ipv4_count: 14, ipv6_count: 6, updated_at: 1730000000 },
+    });
+    const stunRoot = mount(<WebRtcStunWidget />);
+    await flushPromises();
+    expect(stunRoot.textContent).toContain('DERP: 20 CIDR');
+
+    // 8. RecoveryBundleWidget reads checked_files
+    vi.spyOn(endpoints.diagnostics, 'verifyRecovery').mockResolvedValue({
+      ok: true,
+      valid: true,
+      checked_files: 3,
+      errors: [],
+    });
+    const recRoot = mount(<RecoveryBundleWidget />);
+    const fileInput = recRoot.querySelector('input[type="file"]') as HTMLInputElement;
+    const fakeFile = { text: () => Promise.resolve('{"schema_version":1}') } as unknown as File;
+    Object.defineProperty(fileInput, 'files', { value: [fakeFile], configurable: true });
+    await act(async () => {
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await flushPromises();
+    expect(recRoot.textContent).toContain('(3)');
+
+    // 9. SmartDetectDomainsWidget renders section_label
+    vi.spyOn(endpoints.smartDetect, 'status').mockResolvedValue({
+      ok: true,
+      detected_domains: [{ domain: 'label.example', section_id: 'sec_1', section_label: 'Стриминг' }],
+    });
+    const sdRoot = mount(<SmartDetectDomainsWidget />);
+    await flushPromises();
+    expect(sdRoot.textContent).toContain('Стриминг');
   });
 });
