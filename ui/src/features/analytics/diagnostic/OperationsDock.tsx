@@ -34,6 +34,7 @@ export interface OperationsDockProps {
   onOpenSupport: () => void;
   /* @tachyon-full-only:start */
   onOpenAiDoctor?: () => void;
+  onOpenAiChat?: () => void;
   onOpenFuzzer?: () => void;
   /* @tachyon-full-only:end */
 }
@@ -187,6 +188,12 @@ export function OperationsDock(props: OperationsDockProps) {
               <button type="button" class="btn btn-primary btn-sm" onClick={props.onOpenAiDoctor}>
                 <IconSparkles size={13} />
                 AI Doctor
+              </button>
+            )}
+            {canAiDoctor && props.onOpenAiChat && (
+              <button type="button" class="btn btn-sm" onClick={props.onOpenAiChat}>
+                <IconSparkles size={13} />
+                {tr('AI Чат', 'AI Chat')}
               </button>
             )}
             {canFuzzer && props.onOpenFuzzer && (

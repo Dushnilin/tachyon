@@ -3,7 +3,6 @@ import { endpoints } from '../../../api/endpoints';
 import type { JsonRecord } from '../../../api/types';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
-import { appStore } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import {
@@ -16,197 +15,15 @@ import {
   prettyBytes,
 } from '../helpers';
 
-/* 1. DNS Benchmark */
-function DnsBenchmarkModalContent({ modalId }: { modalId: string }) {
-  const [running, setRunning] = useState(false);
-  const [applying, setApplying] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [recommended, setRecommended] = useState('');
-  const [engineCheck, setEngineCheck] = useState<JsonRecord | null>(null);
-  const [rows, setRows] = useState<
-    Array<{ server: string; protocol: string; latencyMs: number; reachable: boolean }>
-  >([]);
-
-  const runBenchmark = async () => {
-    setRunning(true);
-    setError(null);
-    try {
-      const res = asRecord(await endpoints.dns.benchmark());
-      setRecommended(asString(res.recommended));
-      setEngineCheck(
-        res.engine_dns_check && typeof res.engine_dns_check === 'object'
-          ? asRecord(res.engine_dns_check)
-          : null,
-      );
-      setRows(
-        asArray(res.results).map((entry) => {
-          const rec = asRecord(entry);
-          return {
-            server: asString(rec.server),
-            protocol: asString(rec.protocol, asString(rec.server)),
-            latencyMs: asNumber(rec.latency_ms, 9999),
-            reachable: asBool(rec.reachable, false),
-          };
-        }),
-      );
-    } catch (err) {
-      setError(extractErrorMessage(err, tr('Ошибка бенчмарка DNS', 'DNS benchmark failed')));
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  const applyBestDns = async () => {
-    if (!recommended) return;
-    setApplying(true);
-    try {
-      const currentStore = appStore.getState().store;
-      const currentSettings = asRecord(currentStore?.settings);
-      const rawExisting = currentSettings.dns_servers;
-      const existingList = Array.isArray(rawExisting)
-        ? rawExisting.map((v) => asString(v).trim()).filter(Boolean)
-        : typeof rawExisting === 'string'
-          ? rawExisting
-              .split(/[\s,;]+/)
-              .map((v) => v.trim())
-              .filter(Boolean)
-          : [];
-      const seen = new Set<string>([recommended.toLowerCase()]);
-      const merged = [recommended];
-      for (const item of existingList) {
-        const key = item.toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          merged.push(item);
-        }
-      }
-      await endpoints.config.saveSettings({ dns_servers: merged });
-      appStore.setState({
-        store: {
-          ...(currentStore ?? {}),
-          settings: {
-            ...currentSettings,
-            dns_servers: merged,
-          },
-        },
-      });
-      showToast(
-        tr(
-          `DNS ${recommended} установлен основным (список: ${merged.join(', ')})`,
-          `DNS ${recommended} promoted to primary (${merged.join(', ')})`,
-        ),
-        'success',
-      );
-    } catch (err) {
-      showToast(
-        extractErrorMessage(err, tr('Не удалось применить DNS', 'Failed to apply DNS')),
-        'error',
-      );
-    } finally {
-      setApplying(false);
-    }
-  };
-
-  return (
-    <div class="ty-stack" style={{ gap: '12px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-        <span class="ty-muted" style={{ fontSize: '12.5px' }}>
-          {tr('Параллельная проверка задержки резолверов DNS.', 'Parallel latency probe of DNS resolvers.')}
-        </span>
-        <button
-          type="button"
-          class="btn btn-primary btn-sm"
-          disabled={running}
-          onClick={() => void runBenchmark()}
-        >
-          {running ? tr('Проверка...', 'Benchmarking...') : tr('Запустить бенчмарк', 'Start benchmark')}
-        </button>
-      </div>
-
-      {error && (
-        <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
-          {error}
-        </div>
-      )}
-
-      {recommended && (
-        <div class="tachyon-health-card is-ok" style={{ flexWrap: 'wrap' }}>
-          <div style={{ fontSize: '12.5px' }}>
-            {tr('Рекомендуемый DNS', 'Recommended DNS')}: <strong>{recommended}</strong>
-          </div>
-          <button
-            type="button"
-            class="btn btn-sm"
-            disabled={applying}
-            onClick={() => void applyBestDns()}
-          >
-            {applying ? tr('Сохранение...', 'Applying...') : tr('Применить лучший', 'Apply best')}
-          </button>
-        </div>
-      )}
-
-      {engineCheck && (
-        <div class={`tachyon-health-card ${asBool(engineCheck.ok, true) ? 'is-ok' : 'is-warn'}`}>
-          <div style={{ fontSize: '12px' }}>
-            <strong>{tr('Проверка DNS ядра', 'Engine DNS Check')}:</strong>{' '}
-            {asString(engineCheck.domain, 'www.youtube.com')}
-            {asNumber(engineCheck.latency_ms, 0) > 0 ? ` · ${asNumber(engineCheck.latency_ms, 0)} ms` : ''}
-            {asString(engineCheck.error) ? ` · ${asString(engineCheck.error)}` : ''}
-          </div>
-          <span class={`badge ${asBool(engineCheck.ok, true) ? 'badge-ok' : 'badge-warn'}`}>
-            {asBool(engineCheck.ok, true) ? 'OK' : 'WARN'}
-          </span>
-        </div>
-      )}
-
-      {rows.length > 0 && (
-        <div class="tbl-wrap">
-          <table class="ty-table" style={{ fontVariantNumeric: 'tabular-nums' }}>
-            <thead>
-              <tr>
-                <th>{tr('Провайдер', 'Provider')}</th>
-                <th>{tr('Адрес', 'Server')}</th>
-                <th>{tr('Статус', 'Status')}</th>
-                <th style={{ textAlign: 'right' }}>{tr('Задержка', 'Latency')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={`${row.server}-${row.protocol}`}>
-                  <td>{row.protocol}</td>
-                  <td style={{ fontFamily: 'var(--mono)' }}>{row.server}</td>
-                  <td>
-                    <span class={`badge ${row.reachable ? 'badge-ok' : 'badge-danger'}`}>
-                      {row.reachable ? 'OK' : tr('Недоступен', 'Unreachable')}
-                    </span>
-                  </td>
-                  <td style={{ textAlign: 'right' }}>
-                    {row.reachable ? `${row.latencyMs} ms` : '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      <ModalActions>
-        <button type="button" class="btn" onClick={() => closeModal(modalId)}>
-          {tr('Закрыть', 'Close')}
-        </button>
-      </ModalActions>
-    </div>
-  );
-}
-
+/* 1. DNS Benchmark (unified 6-column modal in ../modals/DnsBenchmarkModal) */
 export function openDnsBenchmarkModal(): void {
-  const modalId = 'diag-dns-benchmark';
-  openModal({
-    id: modalId,
-    title: tr('Бенчмарк DNS', 'DNS Benchmark'),
-    size: 'lg',
-    content: <DnsBenchmarkModalContent modalId={modalId} />,
-  });
+  void import('../modals/DnsBenchmarkModal')
+    .then((mod) => {
+      mod.openDnsBenchmarkModal();
+    })
+    .catch(() => {
+      showToast(tr('Не удалось открыть бенчмарк DNS', 'Failed to open DNS benchmark'), 'error');
+    });
 }
 
 /* 2. Leak Check */

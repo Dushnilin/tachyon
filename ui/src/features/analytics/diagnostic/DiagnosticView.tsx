@@ -18,7 +18,7 @@ import {
 import { OperationsDock } from './OperationsDock';
 import { openRouteExplainModal, openServiceCheckModal, openSupportModal } from './RoutingModals';
 /* @tachyon-full-only:start */
-import { openAiDoctorModal } from './AiDoctorModal';
+import { openAiChatModal, openAiDoctorModal } from './AiDoctorModal';
 import { openStrategyFuzzerModal } from './StrategyFuzzerModal';
 /* @tachyon-full-only:end */
 
@@ -135,6 +135,7 @@ export default function DiagnosticView(_props: ScreenProps) {
           onOpenSupport={openSupportModal}
           /* @tachyon-full-only:start */
           onOpenAiDoctor={openAiDoctorModal}
+          onOpenAiChat={openAiChatModal}
           onOpenFuzzer={openStrategyFuzzerModal}
           /* @tachyon-full-only:end */
         />

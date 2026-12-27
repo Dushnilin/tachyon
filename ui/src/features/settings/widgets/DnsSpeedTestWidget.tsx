@@ -595,111 +595,39 @@ export function DnsSpeedTestToolbar({
   );
 }
 
-interface BenchmarkEntry {
-  name?: string;
-  server?: string;
-  url?: string;
-  protocol?: string;
-  type?: string;
-  latency_ms?: number;
-  rtt_ms?: number;
-  loss?: number;
-  ok?: boolean;
-}
-
 export function DnsBenchmarkButton() {
-  const [busy, setBusy] = useState(false);
+  const [opening, setOpening] = useState(false);
 
-  const handleRun = async () => {
-    setBusy(true);
+  const handleOpen = async () => {
+    setOpening(true);
     try {
-      const resp = await endpoints.dns.benchmark({});
-      const rows = (
-        Array.isArray(resp.results)
-          ? resp.results
-          : Array.isArray(resp.servers)
-            ? resp.servers
-            : []
-      ) as BenchmarkEntry[];
-      const modalId = openModal({
-        title: tr('Результаты бенчмарка DNS', 'DNS Benchmark Results'),
-        size: 'lg',
-        content: (
-          <div class="ty-stack">
-            {rows.length === 0 ? (
-              <p class="ty-muted" style={{ margin: 0 }}>
-                {tr('Серверы не вернули данных бенчмарка.', 'No benchmark results returned.')}
-              </p>
-            ) : (
-              <div class="tbl-wrap">
-                <table class="tachyon-dns-speed-results">
-                  <thead>
-                    <tr>
-                      <th>{tr('Сервер', 'Server')}</th>
-                      <th style={{ width: '72px' }}>{tr('Тип', 'Type')}</th>
-                      <th style={{ width: '96px' }}>{tr('Задержка', 'Latency')}</th>
-                      <th style={{ textAlign: 'right', width: '108px' }}>{tr('Действие', 'Action')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((row, idx) => {
-                      const addr = String(row.server ?? row.url ?? row.name ?? '');
-                      const proto = String(row.protocol ?? row.type ?? 'doh').toLowerCase();
-                      const ms = row.latency_ms ?? row.rtt_ms;
-                      return (
-                        <tr key={`${addr}-${idx}`}>
-                          <td class="mono" style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
-                            {addr}
-                          </td>
-                          <td>{proto.toUpperCase()}</td>
-                          <td class="ty-tabnum">{formatSpeedMs(ms)}</td>
-                          <td style={{ textAlign: 'right' }}>
-                            <button
-                              type="button"
-                              class="btn btn-sm"
-                              onClick={() => {
-                                if (!addr) return;
-                                draftStore.setField('settings', 'dns_type', proto);
-                                draftStore.setField('settings', 'dns_servers', [addr]);
-                                showToast(tr(
-                                    `Выбран DNS ${addr} (нажмите «Сохранить и применить»).`,
-                                    `Selected DNS ${addr} (click Save & Apply).`,
-                                  ), 'success');
-                                closeModal(modalId);
-                              }}
-                            >
-                              {tr('Применить', 'Apply')}
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            <ModalActions>
-              <button type="button" class="btn" onClick={() => closeModal(modalId)}>
-                {tr('Закрыть', 'Close')}
-              </button>
-            </ModalActions>
-          </div>
-        ),
+      const mod = await import('../../analytics/modals/DnsBenchmarkModal');
+      mod.openDnsBenchmarkModal({
+        onApplied: (rec) => {
+          if (!rec) return;
+          draftStore.setField('settings', 'dns_type', rec.dns_type);
+          if (rec.dns_server.length > 0) {
+            draftStore.setField('settings', 'dns_servers', rec.dns_server);
+          }
+        },
       });
     } catch (err) {
-      showToast(err instanceof Error
-            ? err.message
-            : tr('Ошибка бенчмарка DNS', 'DNS benchmark failed'), 'error');
+      showToast(
+        err instanceof Error
+          ? err.message
+          : tr('Не удалось открыть бенчмарк DNS', 'Failed to open DNS benchmark'),
+        'error',
+      );
     } finally {
-      setBusy(false);
+      setOpening(false);
     }
   };
 
   return (
     <div>
-      <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void handleRun()}>
-        {busy
-          ? tr('Выполняется проверка…', 'Running benchmark…')
+      <button type="button" class="btn btn-sm" disabled={opening} onClick={() => void handleOpen()}>
+        {opening
+          ? tr('Загрузка…', 'Loading…')
           : tr('Запустить бенчмарк DNS', 'Run DNS Benchmark')}
       </button>
     </div>

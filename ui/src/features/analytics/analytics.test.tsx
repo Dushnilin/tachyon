@@ -30,6 +30,22 @@ async function flushPromises(times = 8): Promise<void> {
   }
 }
 
+async function waitForDialog(root: ParentNode, maxTries = 30): Promise<HTMLElement> {
+  for (let i = 0; i < maxTries; i++) {
+    const dlg = root.querySelector('[role="dialog"]') as HTMLElement | null;
+    if (dlg) return dlg;
+    await act(async () => {
+      if (vi.isFakeTimers()) {
+        await vi.advanceTimersByTimeAsync(10);
+      } else {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    });
+    await flushPromises(4);
+  }
+  throw new Error('Dialog did not appear in time');
+}
+
 function clickButton(root: ParentNode, pattern: RegExp | string): HTMLButtonElement {
   const buttons = Array.from(root.querySelectorAll('button'));
   const match = buttons.find((btn) => {
@@ -331,6 +347,78 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         duration_ms: 120,
       });
     }
+    if (url.startsWith('/api/dns/benchmark/start') && method === 'POST') {
+      return jsonResponse({ success: true, running: true });
+    }
+    if (url.startsWith('/api/dns/benchmark/stop') && method === 'POST') {
+      return jsonResponse({ success: true, running: false });
+    }
+    if (url.startsWith('/api/dns/benchmark/apply') && method === 'POST') {
+      return jsonResponse({
+        success: true,
+        recommendation: {
+          dns_type: 'doh',
+          dns_upstream_mode: 'parallel',
+          dns_server: ['https://dns.yandex.net/dns-query'],
+          bootstrap_dns_server: ['77.88.8.8'],
+          dns_fallback_server: ['1.1.1.1'],
+          reason: 'Lowest latency across UDP/DoH probes',
+        },
+      });
+    }
+    if (url.startsWith('/api/dns/benchmark/status')) {
+      return jsonResponse({
+        success: true,
+        running: false,
+        completed: true,
+        finished_at: 1700000200,
+        progress: 100,
+        current_server: '',
+        results: [
+          {
+            id: 'yandex',
+            provider: 'Yandex DNS',
+            tag: 'ru',
+            type: 'doh',
+            address: 'https://dns.yandex.net/dns-query',
+            latency: 11,
+            lossPct: 0,
+            status: 'excellent',
+          },
+          {
+            id: 'timeout-srv',
+            provider: 'Slow Resolver',
+            tag: 'ext',
+            type: 'udp',
+            address: '198.51.100.53',
+            latency: -1,
+            lossPct: 100,
+            status: 'failed',
+          },
+        ],
+        recommendation: {
+          dns_type: 'doh',
+          dns_upstream_mode: 'parallel',
+          dns_server: ['https://dns.yandex.net/dns-query'],
+          bootstrap_dns_server: ['77.88.8.8'],
+          dns_fallback_server: ['1.1.1.1'],
+          reason: 'Lowest latency across UDP/DoH probes',
+        },
+      });
+    }
+    if (url.startsWith('/api/bootstrap')) {
+      return jsonResponse({
+        version: '2.0.5-beta.8',
+        edition: 'full',
+        store: {
+          sections: [{ id: 'sec_proxy', label: 'Основной прокси', enabled: true }],
+          settings: {
+            dns_type: 'doh',
+            dns_servers: ['https://dns.yandex.net/dns-query'],
+          },
+        },
+      });
+    }
     if (url.startsWith('/api/dns/benchmark') && method === 'POST') {
       return jsonResponse({
         recommended: '77.88.8.8',
@@ -523,6 +611,218 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         system: { router_model: 'GL-MT6000' },
       });
     }
+    if (url.startsWith('/api/network/interfaces')) {
+      return jsonResponse({
+        raw_leases: [
+          { ipaddr: '192.168.1.50', macaddr: 'aa:bb:cc:dd:ee:01', hostname: 'LivingRoom-TV' },
+        ],
+        host_hints: {},
+      });
+    }
+    if (url.startsWith('/api/devices/bypass') && method === 'POST') {
+      return jsonResponse({ success: true, ok: true, mode: 'direct', ip: '192.168.1.50' });
+    }
+    if (url.startsWith('/api/fuzzer/strategies')) {
+      return jsonResponse({ success: true, available_engines: { desync: true } });
+    }
+    if (url.startsWith('/api/fuzzer/device-profiles')) {
+      return jsonResponse({
+        success: true,
+        profiles: [
+          { id: 'auto', name: 'Авто', description: 'Универсальный профиль' },
+          { id: 'smart_tv', name: 'Smart TV', description: 'Без QUIC' },
+        ],
+      });
+    }
+    if (url.startsWith('/api/fuzzer/detect-dpi') && method === 'POST') {
+      return jsonResponse({
+        type: 'sni_filter',
+        confidence: 92,
+        summary: 'Detected ClientHello reset on transit node',
+      });
+    }
+    if (url.startsWith('/api/fuzzer/patterns/reset') && method === 'POST') {
+      return jsonResponse({
+        success: true,
+        patterns: {
+          desync: {
+            modes: ['fake_split', 'tlsrec'],
+            split_poses: ['midsld'],
+            fake_ttls: [4],
+            fake_snis: ['ya.ru'],
+            repeats: [2],
+            split_delays: [1],
+            udp_fakes: [false],
+          },
+          custom_strategies: [],
+        },
+      });
+    }
+    if (url.startsWith('/api/fuzzer/patterns') && method === 'POST') {
+      return jsonResponse({ success: true });
+    }
+    if (url.startsWith('/api/fuzzer/patterns')) {
+      return jsonResponse({
+        success: true,
+        patterns: {
+          desync: {
+            modes: ['fake_split', 'tlsrec'],
+            split_poses: ['midsld', 'sni'],
+            fake_ttls: [3, 4],
+            fake_snis: ['www.google.com'],
+            repeats: [1, 2],
+            split_delays: [1],
+            udp_fakes: [true, false],
+          },
+          custom_strategies: [],
+        },
+      });
+    }
+    if (url.startsWith('/api/fuzzer/start') && method === 'POST') {
+      return jsonResponse({ success: true, job_id: 'fz-1' });
+    }
+    if (url.startsWith('/api/fuzzer/stop') && method === 'POST') {
+      return jsonResponse({ success: true, running: false });
+    }
+    if (url.startsWith('/api/fuzzer/apply') && method === 'POST') {
+      return jsonResponse({ success: true });
+    }
+    if (url.startsWith('/api/fuzzer/status')) {
+      return jsonResponse({
+        success: true,
+        job_id: 'fz-1',
+        running: false,
+        progress_pct: 100,
+        status: 'Завершено',
+        dpi_detection: { type: 'sni_filter', confidence: 92 },
+        best_strategy: {
+          id: 's1',
+          name: 'TLS Record Split',
+          engine: 'desync',
+          args: '--mode=tlsrec --split-pos=midsld',
+          success: true,
+          ttfb_ms: 27,
+          speed_kbps: 4096,
+          score: 98,
+        },
+        results: [
+          {
+            id: 's1',
+            name: 'TLS Record Split',
+            engine: 'desync',
+            args: '--mode=tlsrec --split-pos=midsld',
+            success: true,
+            ttfb_ms: 27,
+            jitter_ms: 3,
+            speed_kbps: 4096,
+            data_bytes: 65536,
+            score: 98,
+            passed_endpoints: 2,
+            total_endpoints: 2,
+            sub_probes: [
+              { target_name: 'web', success: true, ttfb_ms: 27 },
+              { target_name: 'cdn', success: true, ttfb_ms: 31 },
+            ],
+          },
+          {
+            id: 's2',
+            name: 'TCP Multi-Split',
+            engine: 'desync',
+            args: '--mode=split',
+            success: false,
+            ttfb_ms: 0,
+            speed_kbps: 0,
+            score: 0,
+            error: 'timeout',
+          },
+        ],
+      });
+    }
+    if (url.startsWith('/api/fuzzer/inspect/start') && method === 'POST') {
+      return jsonResponse({ success: true, running: true });
+    }
+    if (url.startsWith('/api/fuzzer/inspect/stop') && method === 'POST') {
+      return jsonResponse({ success: true, running: false });
+    }
+    if (url.startsWith('/api/fuzzer/inspect/status')) {
+      return jsonResponse({
+        success: true,
+        running: false,
+        progress_pct: 100,
+        summary: {
+          desync_verdict: 'confirmed_100',
+          verdict_summary: 'Route stabilized across 2 consecutive runs',
+          total_targets: 4,
+          ok_plain: 1,
+          solved_by_desync: 3,
+          needs_tunnel: 0,
+          skipped_dns: 0,
+          raw_sockets: true,
+          mem_available_mb: 320,
+        },
+        recommendation: {
+          quic_action: 'keep',
+          primary_strategy: 'fake_split_midsld',
+          primary_apply_args: '--mode=fake_split --split-pos=midsld',
+          fallback_strategy: 'tlsrec_sni',
+          fallback_apply_args: '--mode=tlsrec --split-pos=sni',
+        },
+        recommended_protocols: [
+          {
+            name: 'VLESS Reality',
+            probability_pct: 95,
+            transport: 'tcp/443',
+            tier: 'top',
+            reason: 'Matches standard TLS handshake profile',
+            hint: 'Primary recommendation',
+          },
+        ],
+      });
+    }
+    if (url.startsWith('/api/fuzzer/ai-synthesize') && method === 'POST') {
+      return jsonResponse({
+        success: true,
+        custom_file: '/tmp/ai_synth.json',
+        analysis: 'Synthesized 3 split/tlsrec candidates',
+      });
+    }
+    if (url.startsWith('/api/fuzzer/history/clear') && method === 'POST') {
+      return jsonResponse({ success: true });
+    }
+    if (url.startsWith('/api/fuzzer/history')) {
+      return jsonResponse({
+        success: true,
+        entries: [
+          {
+            timestamp: 1700000000,
+            target: 'youtube_suite',
+            dpi_detection: { type: 'sni_filter', confidence: 90 },
+            best_strategy: { name: 'TLS Record Split', score: 98 },
+            working_count: 3,
+            total_tested: 5,
+          },
+        ],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/desync/scoreboard')) {
+      return jsonResponse({
+        fuzzer_summary: { best_strategy: { preset: 'fake_split', split_pos: 'midsld', seqovl: 4, tlsrec: true } },
+        rows: [
+          {
+            source: 'auto',
+            target: 'www.youtube.com',
+            recipe: 'fake_split midsld',
+            wins: 12,
+            fails: 1,
+            latency_ms: 28,
+            healthy: true,
+          },
+        ],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/ai-doctor/last')) {
+      return jsonResponse({ status: 'idle' });
+    }
     if (url.startsWith('/api/diagnostics/fuzzer') && method === 'POST') {
       return jsonResponse({
         recommended_preset: 'tls_split',
@@ -543,7 +843,8 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         healthy: false,
         root_cause: 'Задержка DNS-резолвера',
         confidence: 0.85,
-        analysis: 'Рекомендуется сбросить кэш DNS и проверить внешний резолвер.',
+        analysis: '### Диагноз\n- **Причина:** `dns` перегружен\n```sh\necho ok\n```',
+        llm_error: 'timeout',
         tool_trace: [],
         remediation_plan: [
           {
@@ -557,7 +858,6 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         recommendations: [],
         similar_incidents: [],
         rag_docs: [],
-        llm_error: null,
       });
     }
     if (url.startsWith('/api/diagnostics/bugreport')) {
@@ -689,28 +989,25 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       expect(host.textContent).toContain('Задержка DNS выше нормы');
       expect(host.textContent).toContain('Сбросить кэш DNS');
 
-      // DNS Benchmark: preserves backup DNS servers and shows engine_dns_check
+      // Unified 6-column DNS Benchmark: async start/poll, Timeout instead of 9999, green rec card, benchmarkApply
       clickButton(host, /Бенчмарк DNS/i);
-      await flushPromises(6);
-      clickButton(host.querySelector('[role="dialog"]')!, /Запустить/i);
-      await flushPromises(8);
-      const dnsDialog = host.querySelector('[role="dialog"]')!;
+      const dnsDialog = await waitForDialog(host);
+      await flushPromises(12);
+      expect(dnsDialog.querySelectorAll('thead th').length).toBe(6);
       expect(dnsDialog.textContent).toContain('Yandex DNS');
-      expect(dnsDialog.textContent).toContain('Проверка DNS ядра');
-      expect(dnsDialog.textContent).toContain('9 ms');
-      clickButton(dnsDialog, /Применить лучший/i);
-      await flushPromises(6);
+      expect(dnsDialog.textContent).toContain('Таймаут');
+      expect(dnsDialog.textContent).not.toContain('9999');
+      expect(dnsDialog.textContent).toContain('ОШИБКА');
+      expect(dnsDialog.textContent).toContain('Рекомендуемая конфигурация DNS');
+      expect(dnsDialog.textContent).toContain('Lowest latency across UDP/DoH probes');
+      clickButton(dnsDialog, /Применить рекомендованный DNS/i);
+      await flushPromises(10);
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/settings/save',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({ dns_servers: ['77.88.8.8', '1.1.1.1', '8.8.8.8'] }),
-        }),
+        '/api/dns/benchmark/apply',
+        expect.objectContaining({ method: 'POST' }),
       );
       expect(appStore.getState().store?.settings?.dns_servers).toEqual([
-        '77.88.8.8',
-        '1.1.1.1',
-        '8.8.8.8',
+        'https://dns.yandex.net/dns-query',
       ]);
       closeAllModals();
       await flushPromises(4);
@@ -735,13 +1032,40 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       closeAllModals();
       await flushPromises(4);
 
-      // AI Doctor modal
+      // Full 3-tab AI Doctor modal with Markdown rendering & LAN Devices bypass toggle
       clickButton(host, /AI Doctor/i);
-      await flushPromises(6);
-      clickButton(host.querySelector('[role="dialog"]')!, /Запустить AI Doctor/i);
-      await flushPromises(8);
-      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Задержка DNS-резолвера');
+      const aiDialog = await waitForDialog(host);
+      await flushPromises(10);
+      clickButton(aiDialog, /Запустить AI Doctor/i);
+      await flushPromises(10);
+      expect(aiDialog.textContent).toContain('Задержка DNS-резолвера');
+      expect(aiDialog.querySelector('.ty-ai-md h3')?.textContent).toContain('Диагноз');
+      expect(aiDialog.querySelector('.ty-ai-md code')?.textContent).toBe('dns');
+      expect(aiDialog.querySelector('.ty-ai-md pre')?.textContent).toContain('echo ok');
       expect(localStorage.getItem('tachyon_ai_doctor_history')).toContain('Задержка DNS-резолвера');
+      clickButton(aiDialog, /Устройства LAN/i);
+      await flushPromises(10);
+      expect(aiDialog.textContent).toContain('LivingRoom-TV');
+      clickButton(aiDialog, /Прямой выход/i);
+      await flushPromises(8);
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/devices/bypass',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      clickButton(aiDialog, /История/i);
+      await flushPromises(4);
+      expect(aiDialog.textContent).toContain('Задержка DNS-резолвера');
+      closeAllModals();
+      await flushPromises(4);
+
+      // AI Chat modal with quick prompt & LLM fallback warning
+      clickButton(host, /AI Чат/i);
+      const chatDialog = await waitForDialog(host);
+      await flushPromises(8);
+      clickButton(chatDialog, /Проверить YouTube/i);
+      await flushPromises(10);
+      expect(chatDialog.textContent).toContain('LLM fallback: timeout');
+      expect(chatDialog.textContent).toContain('Диагноз');
       closeAllModals();
       await flushPromises(4);
 
@@ -770,6 +1094,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
   });
 
   it('covers Stability, RouteExplain/DeviceTrace, ServiceCheck ({ host }), Support, StrategyFuzzer, and Speedtest polling cleanup', async () => {
+    await import('./modals/StrategyFuzzerModal');
     vi.useFakeTimers();
     const fetchMock = buildDiagnosticsFetchMock({ fakeipOk: true, speedtestRunning: true });
     vi.stubGlobal('fetch', fetchMock);
@@ -783,13 +1108,67 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     );
     await flushPromises(10);
 
-    // Strategy Fuzzer
+    // Full 7-tab Strategy Fuzzer
     clickButton(host, /Подбор стратегии/i);
-    await flushPromises(4);
-    clickButton(host.querySelector('[role="dialog"]')!, /Запустить подбор/i);
+    const fzDialog = await waitForDialog(host);
+    await flushPromises(12);
+    expect(fzDialog.querySelectorAll('[role="tab"]').length).toBe(7);
+    clickButton(fzDialog, /Запустить бенчмарк/i);
+    await flushPromises(10);
+    expect(fzDialog.textContent).toContain('TLS Record Split');
+    expect(fzDialog.textContent).toContain('27ms');
+    expect(fzDialog.textContent).toContain('sni_filter');
+    clickButton(fzDialog, /Применить лучшую/i);
     await flushPromises(6);
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('tls_split');
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('27 ms');
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/fuzzer/apply')),
+    ).toBe(true);
+
+    // Tab 2: Path Inspector
+    clickButton(fzDialog, /Инспектор пути/i);
+    await flushPromises(8);
+    expect(fzDialog.textContent).toContain('VLESS Reality');
+    expect(fzDialog.textContent).toContain('95%');
+
+    // Tab 3: Pattern Builder
+    clickButton(fzDialog, /Конструктор паттернов/i);
+    await flushPromises(6);
+    clickButton(fzDialog, /^Сохранить$/);
+    await flushPromises(6);
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/fuzzer/patterns')),
+    ).toBe(true);
+
+    // Tab 4: My Strategies
+    clickButton(fzDialog, /Мои стратегии/i);
+    await flushPromises(4);
+    expect(fzDialog.textContent).toContain('Добавить пользовательскую стратегию');
+
+    // Tab 5: AI Doctor RAG
+    clickButton(fzDialog, /AI Doctor RAG/i);
+    await flushPromises(4);
+    clickButton(fzDialog, /Синтезировать с ИИ/i);
+    await flushPromises(10);
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/fuzzer/ai-synthesize')),
+    ).toBe(true);
+
+    // Tab 6: History
+    clickButton(fzDialog, /История/i);
+    await flushPromises(8);
+    expect(fzDialog.textContent).toContain('youtube_suite');
+    clickButton(fzDialog, /Очистить историю/i);
+    await flushPromises(6);
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/fuzzer/history/clear')),
+    ).toBe(true);
+
+    // Tab 7: L3 Scoreboard
+    clickButton(fzDialog, /L3 Scoreboard/i);
+    await flushPromises(8);
+    expect(fzDialog.querySelector('.ty-clienthello-vis')).not.toBeNull();
+    expect(fzDialog.textContent).toContain('www.youtube.com');
+
     closeAllModals();
     await flushPromises(2);
 

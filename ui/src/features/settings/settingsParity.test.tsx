@@ -1154,4 +1154,77 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       true,
     );
   });
+
+  it('opens the unified 6-column DnsBenchmarkModal from Settings DNS tab', async () => {
+    vi.spyOn(endpoints.dns, 'benchmarkStart').mockResolvedValue({ success: true });
+    vi.spyOn(endpoints.dns, 'benchmarkStop').mockResolvedValue({ success: true });
+    vi.spyOn(endpoints.dns, 'benchmarkStatus').mockResolvedValue({
+      success: true,
+      running: false,
+      completed: true,
+      progress: 100,
+      results: [
+        {
+          id: 'cf',
+          provider: 'Cloudflare',
+          tag: 'global',
+          type: 'doh',
+          address: 'https://cloudflare-dns.com/dns-query',
+          latency: 22,
+          lossPct: 0,
+          status: 'excellent',
+        },
+        {
+          id: 'bad',
+          provider: 'Unreachable',
+          tag: 't',
+          type: 'udp',
+          address: '192.0.2.53',
+          latency: -1,
+          lossPct: 100,
+          status: 'failed',
+        },
+      ],
+      recommendation: {
+        dns_type: 'doh',
+        dns_upstream_mode: 'parallel',
+        dns_server: ['https://cloudflare-dns.com/dns-query'],
+        bootstrap_dns_server: ['1.1.1.1'],
+        dns_fallback_server: ['8.8.8.8'],
+        reason: 'Fastest DoH upstream',
+      },
+    });
+
+    const root = mount(
+      <>
+        <SettingsTabView navKey="settings:dns" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    const benchBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      /Запустить бенчмарк DNS|Run DNS Benchmark/i.test(b.textContent ?? ''),
+    ) as HTMLButtonElement;
+    expect(benchBtn).toBeDefined();
+    act(() => {
+      benchBtn.click();
+    });
+    for (let i = 0; i < 20 && !root.querySelector('[role="dialog"]'); i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      await flushPromises(4);
+    }
+    await flushPromises(16);
+
+    const dialog = root.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.querySelectorAll('thead th').length).toBe(6);
+    expect(dialog!.textContent).toContain('Cloudflare');
+    expect(dialog!.textContent).toContain('Таймаут');
+    expect(dialog!.textContent).not.toContain('9999');
+    expect(dialog!.textContent).toContain('Fastest DoH upstream');
+  });
 });
