@@ -35,6 +35,7 @@ export interface DnsBlockClientStat {
   blockedCount: number;
   uniqueDomains: number;
   lastSeen: number;
+  topDomains: DnsBlockDomainStat[];
 }
 
 export interface DnsBlockEventItem {
@@ -293,19 +294,30 @@ export function parseConnectionsPayload(raw: unknown): ParsedConnectionsPayload 
       .map((c) => asString(c))
       .filter(Boolean);
     const dstIp = asString(meta.destinationIP);
+    const dstPort = asNumber(meta.destinationPort, 0);
     const host = asString(meta.host) || dstIp;
+    const rawNet = asString(meta.network, 'tcp').toLowerCase();
+    const protoMeta = asString(meta.protocol).toLowerCase();
+    const sniffProto = asString(meta.sniffProtocol).toLowerCase();
+    const ruleStr = asString(rec.rule);
+    const isQuic =
+      rawNet === 'quic' ||
+      protoMeta === 'quic' ||
+      sniffProto === 'quic' ||
+      /\bprotocol=quic\b/i.test(ruleStr) ||
+      (rawNet === 'udp' && dstPort === 443 && Boolean(asString(meta.host)));
     items.push({
       id: id || `${asString(meta.sourceIP)}-${host}-${items.length}`,
-      source: 'core',
-      network: asString(meta.network, 'tcp').toLowerCase(),
+      source: asString(rec.dataSource) === 'conntrack' || asString(meta.type).toLowerCase() === 'conntrack' ? 'conntrack' : 'core',
+      network: isQuic ? 'quic' : rawNet,
       srcIp: asString(meta.sourceIP),
       dstIp,
-      dstPort: asNumber(meta.destinationPort, 0),
+      dstPort,
       host,
       outbound: chains[0] || asString(rec.outbound, 'direct'),
       chains,
       inbound: asString(meta.inbound),
-      rule: asString(rec.rule),
+      rule: ruleStr,
       upload: asNumber(rec.upload, 0),
       download: asNumber(rec.download, 0),
       startTs: parseStartTimestamp(rec.start),
@@ -348,6 +360,36 @@ export function parseConnectionsPayload(raw: unknown): ParsedConnectionsPayload 
     });
   }
 
+  const conntrackList = asArray(root.conntrack);
+  for (const entry of conntrackList) {
+    const rec = asRecord(entry);
+    const meta = asRecord(rec.metadata);
+    const id = asString(rec.id) || `ct-${asString(meta.sourceIP ?? rec.src_ip)}-${asString(meta.destinationIP ?? rec.dst_ip)}-${items.length}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const dstIp = asString(meta.destinationIP ?? rec.dst_ip);
+    const dstPort = asNumber(meta.destinationPort ?? rec.dst_port, 0);
+    const host = asString(meta.host ?? rec.host) || dstIp;
+    const rawNet = asString(meta.network ?? rec.network, 'tcp').toLowerCase();
+    const outbound = asArray(rec.chains).map((c) => asString(c)).filter(Boolean)[0] || asString(rec.outbound, 'direct');
+    items.push({
+      id,
+      source: 'conntrack',
+      network: rawNet === 'udp' && dstPort === 443 && Boolean(asString(meta.host ?? rec.host)) ? 'quic' : rawNet,
+      srcIp: asString(meta.sourceIP ?? rec.src_ip),
+      dstIp,
+      dstPort,
+      host,
+      outbound,
+      chains: outbound ? [outbound] : ['direct'],
+      inbound: asString(meta.inbound ?? rec.inbound),
+      rule: asString(rec.rule, 'conntrack'),
+      upload: asNumber(rec.upload, 0),
+      download: asNumber(rec.download, 0),
+      startTs: parseStartTimestamp(rec.start),
+    });
+  }
+
   if (downloadTotal === 0 && items.length > 0) {
     downloadTotal = items.reduce((sum, item) => sum + item.download, 0);
   }
@@ -371,12 +413,23 @@ export function parseDnsBlockStats(
 
   const clients = asArray(root.clients).map((entry) => {
     const rec = asRecord(entry);
+    const topDomains = asArray(rec.top_domains).map((d) => {
+      const dr = asRecord(d);
+      return {
+        domain: asString(dr.domain),
+        count: asNumber(dr.count, 0),
+        matchedRule: asString(dr.matched_rule),
+        listSource: asString(dr.list_source),
+        lastSeen: asNumber(dr.last_seen, 0),
+      };
+    });
     return {
       clientIp: asString(rec.client_ip),
       clientName: asString(rec.client_name),
       blockedCount: asNumber(rec.blocked_count, 0),
       uniqueDomains: asNumber(rec.unique_domains, 0),
       lastSeen: asNumber(rec.last_seen, 0),
+      topDomains,
     };
   });
 
@@ -418,4 +471,36 @@ export function extractErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message.trim()) return err.message.trim();
   if (typeof err === 'string' && err.trim()) return err.trim();
   return fallback;
+}
+
+export function humanizeRouteTag(rawTag: string, explicitDisplayName?: string): string {
+  const explicit = (explicitDisplayName || '').trim();
+  const raw = (rawTag || '').trim();
+  if (explicit && explicit !== raw) return explicit;
+  if (!raw) return explicit || '—';
+  const balMatch = raw.match(/^bal-(.+?)-(?:bal_(?:prio_)?)?(.+)$/i);
+  if (balMatch) return `${balMatch[1]} · ${balMatch[2]}`;
+  const secMatch = raw.match(/^(?:sel|desync-sec|tailscale-sec)-(.+)$/i);
+  if (secMatch?.[1]) return secMatch[1];
+  if (raw === 'direct-out' || raw === 'kernel-conntrack' || raw === 'nf_conntrack') return 'direct';
+  return raw;
+}
+
+export function formatListSourceLabel(raw: string): string {
+  const clean = (raw || '').trim();
+  if (!clean) return '—';
+  const parts = clean.split('/');
+  return parts[parts.length - 1] || clean;
+}
+
+export function isLoopbackIp(ip: string): boolean {
+  const clean = (ip || '').trim().replace(/^\[|\]$/g, '');
+  return (
+    !clean ||
+    clean === '127.0.0.1' ||
+    clean === '::1' ||
+    clean === '0.0.0.0' ||
+    clean === '::' ||
+    clean.startsWith('127.')
+  );
 }

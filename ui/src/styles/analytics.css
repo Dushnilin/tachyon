@@ -436,3 +436,569 @@
 .ty-verdict-card.is-danger {
   border-color: var(--danger-border);
 }
+
+/* System Info Strip (beta.8 parity) */
+.tachyon_diagnostic-sys-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tachyon_diagnostic-sys-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tachyon_diagnostic-sys-head-code {
+  font-size: 10px;
+  font-family: var(--mono);
+  color: var(--text3);
+  letter-spacing: 0.04em;
+}
+
+.tachyon_diagnostic-sys-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+}
+
+.tachyon_diagnostic-sys-row {
+  padding: 9px 12px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tachyon_diagnostic-sys-row > b {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text3);
+}
+
+.tachyon_diagnostic-sys-val {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tachyon_diagnostic-sys-sub {
+  font-size: 11px;
+  color: var(--text2);
+  font-family: var(--mono);
+}
+
+.tachyon_diagnostic-sys-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--hover);
+  color: var(--text2);
+}
+
+.tachyon_diagnostic-sys-tag--success {
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.tachyon_diagnostic-sys-tag--warning {
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+/* 3-Card Core Telemetry Workbench (beta.8 parity) */
+.tachyon_diag-telemetry {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.tachyon_diag-telemetry__card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-card);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.tachyon_diag-telemetry__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tachyon_diag-telemetry__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tachyon_diag-telemetry__sub {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--text3);
+}
+
+.tachyon_diag-telemetry__rates {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.tachyon_diag-telemetry__rate-pill {
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--mono);
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.tachyon_diag-telemetry__rate-pill.is-down {
+  color: var(--accent-text);
+}
+
+.tachyon_diag-telemetry__rate-pill.is-up {
+  color: var(--success);
+}
+
+.tachyon_diag-telemetry__spark {
+  width: 100%;
+  height: 92px;
+  display: block;
+}
+
+.tachyon_diag-telemetry__spark-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text3);
+  font-family: var(--mono);
+}
+
+.tachyon_diag-telemetry__kpis {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tachyon_diag-telemetry__kpi {
+  padding: 7px 9px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tachyon_diag-telemetry__kpi span {
+  font-size: 10.5px;
+  color: var(--text3);
+}
+
+.tachyon_diag-telemetry__kpi strong {
+  font-size: 13px;
+  font-family: var(--mono);
+}
+
+.tachyon_diag-telemetry__split {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.tachyon_diag-telemetry__split-bar {
+  display: flex;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--hover);
+  border: 1px solid var(--border);
+}
+
+.tachyon_diag-telemetry__split-proxied {
+  background: var(--accent, #2563eb);
+}
+
+.tachyon_diag-telemetry__split-direct {
+  background: var(--success, #16a34a);
+}
+
+.tachyon_diag-telemetry__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tachyon_diag-telemetry__chip {
+  font-size: 11px;
+  font-family: var(--mono);
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--hover);
+  color: var(--text2);
+}
+
+.tachyon_diag-telemetry__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tachyon_diag-telemetry__ob-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+}
+
+.tachyon_diag-telemetry__ob-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tachyon_diag-telemetry__ob-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--hover);
+  overflow: hidden;
+}
+
+.tachyon_diag-telemetry__ob-fill {
+  height: 100%;
+  background: var(--accent, #2563eb);
+}
+
+.tachyon_diag-telemetry__leak-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tachyon_diag-telemetry__leak-chip {
+  padding: 6px 8px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+}
+
+.tachyon_diag-telemetry__leak-chip.is-ok {
+  border-color: var(--success-border);
+}
+
+.tachyon_diag-telemetry__leak-chip.is-warn {
+  border-color: var(--warn-border);
+}
+
+.tachyon_diag-telemetry__flight-row {
+  display: grid;
+  grid-template-columns: 36px 38px minmax(0, 1.3fr) minmax(0, 0.9fr) auto;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: var(--mono);
+}
+
+.tachyon_diag-telemetry__failover-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: var(--r-btn);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.tachyon_diag-caption {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text3);
+}
+
+/* Health Check Cards + Preview Chips + Sub-item table */
+.tachyon-check-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  background: var(--bg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tachyon-check-card.is-ok {
+  border-color: var(--success-border);
+}
+
+.tachyon-check-card.is-warn {
+  border-color: var(--warn-border);
+}
+
+.tachyon-check-card.is-error {
+  border-color: var(--danger-border);
+}
+
+.tachyon-check-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.tachyon-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--hover);
+  border: 1px solid var(--border);
+  font-family: var(--mono);
+}
+
+.tachyon-check-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text3);
+}
+
+.tachyon-check-dot.is-ok {
+  background: var(--success);
+}
+
+.tachyon-check-dot.is-warn {
+  background: var(--warn);
+}
+
+.tachyon-check-dot.is-error {
+  background: var(--danger);
+}
+
+/* Support Donations Bento */
+.ty-support-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.ty-support-crypto-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.ty-support-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.ty-support-code {
+  display: block;
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 6px 8px;
+  background: var(--hover);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: all;
+}
+
+/* KPI Strip (Service Check / Addresses / DNS Journal) */
+.ty-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ty-kpi-tile {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ty-kpi-tile small {
+  font-size: 11px;
+  color: var(--text3);
+  font-weight: 600;
+}
+
+.ty-kpi-tile strong {
+  font-size: 16px;
+  font-family: var(--mono);
+}
+
+/* Monitoring Multi-select & DNS Bar Charts */
+.ty-multiselect {
+  position: relative;
+  display: inline-flex;
+}
+
+.ty-multiselect-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 40;
+  min-width: 220px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border-strong);
+  background: var(--surface, var(--bg));
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ty-multiselect-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ty-multiselect-item:hover {
+  background: var(--hover);
+}
+
+.ty-dns-bar-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+
+.ty-dns-bar-track {
+  width: 56px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--hover);
+  overflow: hidden;
+  display: inline-block;
+}
+
+.ty-dns-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent, #2563eb);
+}
+
+.ty-dns-client-row {
+  cursor: pointer;
+}
+
+.ty-dns-client-row.is-selected {
+  background: var(--hover);
+}
+
+/* Wiki Disclaimer Card */
+.tachyon_diagnostic-wiki-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--surface-glass);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Doctor finding row */
+.ty-doctor-row {
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  background: var(--bg);
+}
+
+.ty-doctor-row.is-critical {
+  border-left-color: var(--danger);
+}
+
+.ty-doctor-row.is-warning {
+  border-left-color: var(--warn);
+}
+
+.ty-doctor-row.is-info {
+  border-left-color: var(--text3);
+}
+
+.ty-table-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  background: var(--bg);
+}
+
+.ty-table-scroll thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface, var(--bg));
+}

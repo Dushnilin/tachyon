@@ -3,171 +3,37 @@ import { endpoints } from '../../../api/endpoints';
 import type { JsonRecord } from '../../../api/types';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
+import { appStore, useAppSelector } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
-import {
-  asArray,
-  asBool,
-  asNumber,
-  asRecord,
-  asString,
-  extractErrorMessage,
-  prettyBytes,
-} from '../helpers';
+import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
 
-/* 1. DNS Benchmark (unified 6-column modal in ../modals/DnsBenchmarkModal) */
+/* Lazy openers for full beta.8 modals */
 export function openDnsBenchmarkModal(): void {
   void import('../modals/DnsBenchmarkModal')
-    .then((mod) => {
-      mod.openDnsBenchmarkModal();
-    })
-    .catch(() => {
-      showToast(tr('Не удалось открыть бенчмарк DNS', 'Failed to open DNS benchmark'), 'error');
-    });
-}
-
-/* 2. Leak Check */
-function LeakCheckModalContent({ modalId }: { modalId: string }) {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [leak, setLeak] = useState<JsonRecord | null>(null);
-  const [directInfo, setDirectInfo] = useState<JsonRecord | null>(null);
-  const [proxyInfo, setProxyInfo] = useState<JsonRecord | null>(null);
-
-  const runCheck = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    const [leakRes, ipRes, fakeipRes] = await Promise.allSettled([
-      endpoints.diagnostics.leakCheck(),
-      endpoints.diagnostics.ipCheck(),
-      endpoints.dns.fakeipCheck(),
-    ]);
-    if (leakRes.status === 'fulfilled') {
-      setLeak(asRecord(leakRes.value));
-    } else {
-      setError(extractErrorMessage(leakRes.reason, tr('Не удалось выполнить проверку утечек', 'Leak check failed')));
-    }
-    if (ipRes.status === 'fulfilled') {
-      setDirectInfo(asRecord(ipRes.value));
-    }
-    if (fakeipRes.status === 'fulfilled') {
-      setProxyInfo(asRecord(fakeipRes.value));
-    }
-    setLoading(false);
-  }, []);
-
-  useEffect(() => {
-    void runCheck();
-  }, [runCheck]);
-
-  const ipv6Leaked = asBool(leak?.ipv6_leaked, false);
-  const directIp = asString(directInfo?.IP ?? directInfo?.IPv4 ?? directInfo?.direct_ip);
-  const directIpv6 = asString(directInfo?.IPv6 ?? leak?.direct_ipv6);
-  const proxyIp = asString(
-    proxyInfo?.IP ?? proxyInfo?.IPv4 ?? directInfo?.proxy_ip ?? proxyInfo?.exit_ip,
-  );
-  const proxyIpv6 = asString(proxyInfo?.IPv6 ?? leak?.proxy_ipv6);
-
-  return (
-    <div class="ty-stack" style={{ gap: '12px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-        <span class="ty-muted" style={{ fontSize: '12.5px' }}>
-          {tr('Проверка утечек DNS, FakeIP, IPv6 и WebRTC.', 'Check DNS, FakeIP, IPv6, and WebRTC leak guards.')}
-        </span>
-        <button
-          type="button"
-          class="btn btn-primary btn-sm"
-          disabled={loading}
-          onClick={() => void runCheck()}
-        >
-          {loading ? tr('Проверка...', 'Checking...') : tr('Повторить', 'Re-run')}
-        </button>
-      </div>
-
-      {error && (
-        <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
-          {error}
-        </div>
-      )}
-
-      {leak && (
-        <div class="ty-stack" style={{ gap: '8px' }}>
-          <div class={`tachyon-health-card ${ipv6Leaked ? 'is-error' : 'is-ok'}`}>
-            <div style={{ fontSize: '12.5px', fontWeight: 600 }}>
-              {asString(leak.verdict, tr('Проверка завершена', 'Check completed'))}
-            </div>
-            <span class={`badge ${ipv6Leaked ? 'badge-danger' : 'badge-ok'}`}>
-              {ipv6Leaked ? tr('Риск IPv6', 'IPv6 risk') : tr('Защищено', 'Protected')}
-            </span>
-          </div>
-
-          <div class="card" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px', fontSize: '12.5px' }}>
-            <div>
-              <div class="ty-muted">{tr('Диапазон FakeIP', 'FakeIP range')}</div>
-              <div style={{ fontFamily: 'var(--mono)' }}>{asString(leak.fakeip_range, '—')}</div>
-            </div>
-            <div>
-              <div class="ty-muted">{tr('DNS слушатель', 'DNS listener')}</div>
-              <div style={{ fontFamily: 'var(--mono)' }}>{asString(leak.dns_listener, '—')}</div>
-            </div>
-            <div>
-              <div class="ty-muted">{tr('Стратегия DNS', 'DNS strategy')}</div>
-              <div>{asString(leak.dns_strategy, '—')}</div>
-            </div>
-            <div>
-              <div class="ty-muted">{tr('Режим IPv6', 'IPv6 state')}</div>
-              <div>{asString(leak.ipv6_effective_state ?? leak.ipv6_mode, '—')}</div>
-            </div>
-            <div>
-              <div class="ty-muted">WebRTC guard</div>
-              <div>{asBool(leak.webrtc_leak_protect, false) ? 'ON' : 'OFF'}</div>
-            </div>
-            <div>
-              <div class="ty-muted">Block DoH</div>
-              <div>{asBool(leak.block_doh, false) ? 'ON' : 'OFF'}</div>
-            </div>
-            {(directInfo || proxyInfo || directIp || proxyIp) && (
-              <>
-                <div>
-                  <div class="ty-muted">{tr('Прямой IP', 'Direct IP')}</div>
-                  <div style={{ fontFamily: 'var(--mono)' }}>
-                    {directIp || '—'}
-                    {directIpv6 ? ` (${directIpv6})` : ''}
-                  </div>
-                </div>
-                <div>
-                  <div class="ty-muted">{tr('IP через прокси', 'Proxy IP')}</div>
-                  <div style={{ fontFamily: 'var(--mono)' }}>
-                    {proxyIp || '—'}
-                    {proxyIpv6 ? ` (${proxyIpv6})` : ''}
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      <ModalActions>
-        <button type="button" class="btn" onClick={() => closeModal(modalId)}>
-          {tr('Закрыть', 'Close')}
-        </button>
-      </ModalActions>
-    </div>
-  );
+    .then((mod) => mod.openDnsBenchmarkModal())
+    .catch(() => showToast(tr('Не удалось открыть бенчмарк DNS', 'Failed to open DNS benchmark'), 'error'));
 }
 
 export function openLeakCheckModal(): void {
-  const modalId = 'diag-leak-check';
-  openModal({
-    id: modalId,
-    title: tr('Проверка утечек IP и DNS', 'IP & DNS Leak Check'),
-    size: 'lg',
-    content: <LeakCheckModalContent modalId={modalId} />,
-  });
+  void import('../modals/LeakCheckModal')
+    .then((mod) => mod.openLeakCheckModal())
+    .catch(() => showToast(tr('Не удалось открыть проверку утечек', 'Failed to open leak check'), 'error'));
 }
 
-/* 3. MTU Scan */
+export function openStabilityModal(): void {
+  void import('../modals/StabilityModal')
+    .then((mod) => mod.openStabilityModal())
+    .catch(() => showToast(tr('Не удалось открыть отчёт стабильности', 'Failed to open stability report'), 'error'));
+}
+
+export function openTlsProbeModal(): void {
+  void import('../modals/TlsProbeModal')
+    .then((mod) => mod.openTlsProbeModal())
+    .catch(() => showToast(tr('Не удалось открыть TLS-пробу', 'Failed to open TLS probe'), 'error'));
+}
+
+/* MTU Scan (syncs store after apply) */
 function MtuScanModalContent({ modalId }: { modalId: string }) {
   const [target, setTarget] = useState('1.1.1.1');
   const [scanning, setScanning] = useState(false);
@@ -178,8 +44,7 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
     setScanning(true);
     setError(null);
     try {
-      const res = asRecord(await endpoints.diagnostics.mtuScan({ target: target.trim() || '1.1.1.1' }));
-      setResult(res);
+      setResult(asRecord(await endpoints.diagnostics.mtuScan({ target: target.trim() || '1.1.1.1' })));
     } catch (err) {
       setError(extractErrorMessage(err, tr('Ошибка сканирования MTU', 'MTU scan failed')));
     } finally {
@@ -196,6 +61,12 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
     if (!recMtu || allFailed) return;
     try {
       await endpoints.config.saveSettings({ tun_mtu: recMtu });
+      const prev = appStore.getState().store;
+      if (prev) {
+        appStore.setState({
+          store: { ...prev, settings: { ...asRecord(prev.settings), tun_mtu: recMtu } },
+        });
+      }
       showToast(tr(`TUN MTU установлен: ${recMtu}`, `TUN MTU saved: ${recMtu}`), 'success');
     } catch (err) {
       showToast(extractErrorMessage(err, tr('Не удалось сохранить MTU', 'Failed to save MTU')), 'error');
@@ -213,31 +84,19 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
           onInput={(e) => setTarget((e.currentTarget as HTMLInputElement).value)}
           placeholder="1.1.1.1"
         />
-        <button
-          type="button"
-          class="btn btn-primary"
-          disabled={scanning}
-          onClick={() => void runScan()}
-        >
+        <button type="button" class="btn btn-primary" disabled={scanning} onClick={() => void runScan()}>
           {scanning ? tr('Сканирование...', 'Scanning...') : tr('Сканировать MTU', 'Scan MTU')}
         </button>
       </div>
 
-      {error && (
-        <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
-          {error}
-        </div>
-      )}
+      {error && <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>{error}</div>}
 
       {result && (
         <div class={`tachyon-health-card ${allFailed ? 'is-warn' : 'is-ok'}`} style={{ flexWrap: 'wrap' }}>
           <div style={{ fontSize: '12.5px', fontVariantNumeric: 'tabular-nums' }}>
             {allFailed
               ? tr('Узел не ответил на ICMP DF-запросы', 'Target did not reply to ICMP DF probes')
-              : tr(
-                  `Рекомендуемый MTU: ${recMtu} (WireGuard/AWG: ${recWg})`,
-                  `Recommended MTU: ${recMtu} (WireGuard/AWG: ${recWg})`,
-                )}
+              : tr(`Рекомендуемый MTU: ${recMtu} (WireGuard/AWG: ${recWg})`, `Recommended MTU: ${recMtu} (WireGuard/AWG: ${recWg})`)}
           </div>
           {!allFailed && recMtu > 0 && (
             <button type="button" class="btn btn-sm" onClick={() => void applyMtu()}>
@@ -265,14 +124,8 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
                   <tr key={`${asNumber(row.mtu, idx)}-${idx}`}>
                     <td>{asNumber(row.mtu, 0)}</td>
                     <td>{asNumber(row.payload_bytes, 0)} B</td>
-                    <td>
-                      <span class={`badge ${ok ? 'badge-ok' : 'badge-danger'}`}>
-                        {ok ? 'OK' : tr('Потеря / DF', 'Drop / DF')}
-                      </span>
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      {ok ? `${asNumber(row.latency_ms, 0)} ms` : '—'}
-                    </td>
+                    <td><span class={`badge ${ok ? 'badge-ok' : 'badge-danger'}`}>{ok ? 'OK' : tr('Потеря / DF', 'Drop / DF')}</span></td>
+                    <td style={{ textAlign: 'right' }}>{ok ? `${asNumber(row.latency_ms, 0)} ms` : '—'}</td>
                   </tr>
                 );
               })}
@@ -282,9 +135,7 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
       )}
 
       <ModalActions>
-        <button type="button" class="btn" onClick={() => closeModal(modalId)}>
-          {tr('Закрыть', 'Close')}
-        </button>
+        <button type="button" class="btn" onClick={() => closeModal(modalId)}>{tr('Закрыть', 'Close')}</button>
       </ModalActions>
     </div>
   );
@@ -300,14 +151,29 @@ export function openMtuScanModal(): void {
   });
 }
 
-/* 4. Speedtest */
+/* Speedtest (dynamic enabled sections + Hetzner + selectel default + poll on mount) */
 function SpeedtestModalContent({ modalId }: { modalId: string }) {
+  const storeSections = useAppSelector((s) => s.store?.sections);
   const [sizeMb, setSizeMb] = useState('25');
   const [section, setSection] = useState('direct');
-  const [mirror, setMirror] = useState('cloudflare');
+  const [mirror, setMirror] = useState('selectel');
   const [snap, setSnap] = useState<JsonRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const runningRef = useRef(false);
+
+  const sectionOptions = asArray(storeSections)
+    .map(asRecord)
+    .filter((sec) => sec.enabled !== false && sec.enabled !== '0')
+    .map((sec) => {
+      const id = asString(sec.id ?? sec['.name']).trim();
+      const label = asString(sec.label ?? sec.name, id).trim() || id;
+      const mixedPort = asBool(sec.mixed_proxy_enabled, false) && asNumber(sec.mixed_proxy_port, 0) > 0
+        ? ` (:${asNumber(sec.mixed_proxy_port, 0)})`
+        : '';
+      return { id, label: `${label}${mixedPort}` };
+    })
+    .filter((sec) => sec.id && sec.id !== 'global' && sec.id !== 'default');
 
   const stopPolling = useCallback(() => {
     if (pollRef.current !== null) {
@@ -319,8 +185,14 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
   const pollStatus = useCallback(async () => {
     try {
       const next = asRecord(await endpoints.diagnostics.speedtestStatus());
+      const isRun = asBool(next.running, false);
+      runningRef.current = isRun;
       setSnap(next);
-      if (!asBool(next.running, false)) {
+      if (isRun && pollRef.current === null) {
+        pollRef.current = setInterval(() => {
+          void pollStatus();
+        }, 600);
+      } else if (!isRun) {
         stopPolling();
       }
     } catch (err) {
@@ -330,26 +202,22 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
   }, [stopPolling]);
 
   useEffect(() => {
+    void pollStatus();
     return () => {
       stopPolling();
     };
-  }, [stopPolling]);
+  }, [pollStatus, stopPolling]);
 
   const startTest = async () => {
     stopPolling();
     setError(null);
     try {
-      const res = asRecord(
-        await endpoints.diagnostics.speedtestStart({
-          size_mb: Number(sizeMb),
-          section,
-          mirror,
-        }),
-      );
+      const res = asRecord(await endpoints.diagnostics.speedtestStart({ size_mb: Number(sizeMb), section, mirror }));
+      runningRef.current = asBool(res.running, true);
       setSnap(res);
       pollRef.current = setInterval(() => {
         void pollStatus();
-      }, 700);
+      }, 600);
     } catch (err) {
       setError(extractErrorMessage(err, tr('Не удалось запустить замер', 'Speedtest failed to start')));
     }
@@ -369,50 +237,36 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
   const totalBytes = asNumber(snap?.total_bytes, 0);
   const downloaded = asNumber(snap?.downloaded_bytes, 0);
   const pct = totalBytes > 0 ? Math.min(100, Math.round((downloaded / totalBytes) * 100)) : 0;
-  const mbps = asNumber(snap?.mbps, 0);
+  const mbps = asNumber(snap?.mbps, 0).toFixed(2);
+  const dlMb = (downloaded / (1024 * 1024)).toFixed(1);
+  const totMb = asNumber(snap?.size_mb, Number(sizeMb) || 25);
 
   return (
     <div class="ty-stack" style={{ gap: '12px' }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '8px' }}>
-        <select
-          class="ty-select"
-          value={sizeMb}
-          disabled={running}
-          onChange={(e) => setSizeMb((e.currentTarget as HTMLSelectElement).value)}
-        >
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
+        <select class="ty-select" aria-label={tr('Размер', 'Size')} value={sizeMb} disabled={running} onChange={(e) => setSizeMb((e.currentTarget as HTMLSelectElement).value)}>
           <option value="10">10 MB</option>
           <option value="25">25 MB</option>
           <option value="50">50 MB</option>
           <option value="100">100 MB</option>
         </select>
-        <select
-          class="ty-select"
-          value={section}
-          disabled={running}
-          onChange={(e) => setSection((e.currentTarget as HTMLSelectElement).value)}
-        >
+        <select class="ty-select" aria-label={tr('Канал', 'Target')} value={section} disabled={running} onChange={(e) => setSection((e.currentTarget as HTMLSelectElement).value)}>
           <option value="direct">{tr('Прямой WAN', 'Direct WAN')}</option>
           <option value="core">{tr('Через ядро', 'Through Core')}</option>
+          {sectionOptions.map((opt) => (
+            <option key={opt.id} value={opt.id}>{opt.label}</option>
+          ))}
         </select>
-        <select
-          class="ty-select"
-          value={mirror}
-          disabled={running}
-          onChange={(e) => setMirror((e.currentTarget as HTMLSelectElement).value)}
-        >
+        <select class="ty-select" aria-label={tr('Зеркало', 'Mirror')} value={mirror} disabled={running} onChange={(e) => setMirror((e.currentTarget as HTMLSelectElement).value)}>
+          <option value="selectel">Selectel (RU)</option>
+          <option value="cachefly">CacheFly (CDN)</option>
           <option value="cloudflare">Cloudflare</option>
-          <option value="selectel">Selectel</option>
-          <option value="cachefly">CacheFly</option>
+          <option value="hetzner">Hetzner (DE)</option>
         </select>
       </div>
 
       <div style={{ display: 'flex', gap: '8px' }}>
-        <button
-          type="button"
-          class="btn btn-primary"
-          disabled={running}
-          onClick={() => void startTest()}
-        >
+        <button type="button" class="btn btn-primary" disabled={running} onClick={() => void startTest()}>
           {running ? tr('Идёт замер...', 'Running...') : tr('Запустить замер', 'Start speedtest')}
         </button>
         {running && (
@@ -422,36 +276,26 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
         )}
       </div>
 
-      {error && (
-        <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
-          {error}
-        </div>
-      )}
+      {error && <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>{error}</div>}
 
       {snap && (
         <div class="card ty-stack" style={{ gap: '8px', fontVariantNumeric: 'tabular-nums' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '18px', fontWeight: 700 }}>{mbps.toFixed(1)} Mbps</span>
+            <span style={{ fontSize: '18px', fontWeight: 700 }}>{mbps} Mbps</span>
             <span class="badge badge-proto">{pct}%</span>
           </div>
           <div class="progress">
             <div class="progress-fill" style={{ width: `${Math.max(2, pct)}%` }} />
           </div>
           <div class="ty-muted" style={{ fontSize: '12px' }}>
-            {prettyBytes(downloaded)} / {prettyBytes(totalBytes)} · {asNumber(snap.elapsed_ms, 0)} ms
+            {dlMb} / {totMb} MB · {asNumber(snap.elapsed_ms, 0)} ms
           </div>
-          {asString(snap.error) && (
-            <div class="badge badge-danger" style={{ whiteSpace: 'normal' }}>
-              {asString(snap.error)}
-            </div>
-          )}
+          {asString(snap.error) && <div class="badge badge-danger" style={{ whiteSpace: 'normal' }}>{asString(snap.error)}</div>}
         </div>
       )}
 
       <ModalActions>
-        <button type="button" class="btn" onClick={() => closeModal(modalId)}>
-          {tr('Закрыть', 'Close')}
-        </button>
+        <button type="button" class="btn" onClick={() => closeModal(modalId)}>{tr('Закрыть', 'Close')}</button>
       </ModalActions>
     </div>
   );
@@ -464,250 +308,5 @@ export function openSpeedtestModal(): void {
     title: tr('Замер скорости (Speedtest)', 'Speedtest'),
     size: 'md',
     content: <SpeedtestModalContent modalId={modalId} />,
-  });
-}
-
-/* 5. Stability / URLTest / TLS Probe / SNI Scan */
-function StabilityModalContent({ modalId }: { modalId: string }) {
-  const [tab, setTab] = useState<'urltest' | 'tls' | 'sni'>('urltest');
-  const [target, setTarget] = useState('www.cloudflare.com');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [latencies, setLatencies] = useState<Array<{ tag: string; ms: number }>>([]);
-  const [tlsResult, setTlsResult] = useState<JsonRecord | null>(null);
-  const [sniRows, setSniRows] = useState<JsonRecord[]>([]);
-  const [bestSni, setBestSni] = useState('');
-
-  const runUrltest = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = asRecord(await endpoints.diagnostics.urltest({}));
-      const raw = res.latencies;
-      if (Array.isArray(raw)) {
-        setLatencies(
-          raw.map((item) => {
-            const rec = asRecord(item);
-            return {
-              tag: asString(rec.tag ?? rec.name, 'node'),
-              ms: asNumber(rec.delay_ms ?? rec.latency_ms ?? rec.ms, 0),
-            };
-          }),
-        );
-      } else {
-        setLatencies(
-          Object.entries(asRecord(raw)).map(([tag, val]) => ({
-            tag,
-            ms: asNumber(val, 0),
-          })),
-        );
-      }
-    } catch (err) {
-      setError(extractErrorMessage(err, tr('Ошибка URL-теста', 'URL test failed')));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const runTlsProbe = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = asRecord(
-        await endpoints.diagnostics.probeTls({ target: target.trim() || 'www.cloudflare.com' }),
-      );
-      setTlsResult(res);
-    } catch (err) {
-      setError(extractErrorMessage(err, tr('Ошибка TLS-пробы', 'TLS probe failed')));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const runSniScan = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = asRecord(await endpoints.diagnostics.sniScan({}));
-      setBestSni(asString(res.best_sni));
-      setSniRows(asArray(res.candidates ?? res.results).map(asRecord));
-    } catch (err) {
-      setError(extractErrorMessage(err, tr('Ошибка сканирования SNI', 'SNI scan failed')));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div class="ty-stack" style={{ gap: '12px' }}>
-      <div class="modal-tabs" role="tablist">
-        <button
-          type="button"
-          class={`modal-tab${tab === 'urltest' ? ' active' : ''}`}
-          onClick={() => setTab('urltest')}
-        >
-          URL Test
-        </button>
-        <button
-          type="button"
-          class={`modal-tab${tab === 'tls' ? ' active' : ''}`}
-          onClick={() => setTab('tls')}
-        >
-          TLS Probe
-        </button>
-        <button
-          type="button"
-          class={`modal-tab${tab === 'sni' ? ' active' : ''}`}
-          onClick={() => setTab('sni')}
-        >
-          SNI Scan
-        </button>
-      </div>
-
-      {error && (
-        <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
-          {error}
-        </div>
-      )}
-
-      {tab === 'urltest' && (
-        <div class="ty-stack" style={{ gap: '10px' }}>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            disabled={loading}
-            onClick={() => void runUrltest()}
-          >
-            {loading ? tr('Измерение...', 'Probing...') : tr('Проверить узлы', 'Probe nodes')}
-          </button>
-          {latencies.length > 0 && (
-            <div class="tbl-wrap">
-              <table class="ty-table" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                <thead>
-                  <tr>
-                    <th>{tr('Узел', 'Node')}</th>
-                    <th style={{ textAlign: 'right' }}>RTT</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {latencies.map((item) => (
-                    <tr key={item.tag}>
-                      <td style={{ fontFamily: 'var(--mono)' }}>{item.tag}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        {item.ms > 0 ? `${item.ms} ms` : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {tab === 'tls' && (
-        <div class="ty-stack" style={{ gap: '10px' }}>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <input
-              type="text"
-              class="ty-input"
-              style={{ flex: '1 1 200px' }}
-              value={target}
-              onInput={(e) => setTarget((e.currentTarget as HTMLInputElement).value)}
-              placeholder="www.cloudflare.com"
-            />
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              disabled={loading}
-              onClick={() => void runTlsProbe()}
-            >
-              {loading ? tr('Проверка...', 'Probing...') : tr('Проверить TLS', 'Probe TLS')}
-            </button>
-          </div>
-          {tlsResult && (
-            <div class={`tachyon-health-card ${asBool(tlsResult.ok, false) ? 'is-ok' : 'is-error'}`}>
-              <div style={{ fontSize: '12.5px', fontVariantNumeric: 'tabular-nums' }}>
-                <div>
-                  <strong>{asString(tlsResult.target)}</strong> · {asString(tlsResult.tls_version, '—')}
-                </div>
-                <div class="ty-muted">
-                  TCP: {asNumber(tlsResult.tcp_ms, 0)} ms · TLS: {asNumber(tlsResult.tls_ms, 0)} ms · Total: {asNumber(tlsResult.total_ms, 0)} ms
-                </div>
-                {asString(tlsResult.error) && <div>{asString(tlsResult.error)}</div>}
-              </div>
-              <span class={`badge ${asBool(tlsResult.ok, false) ? 'badge-ok' : 'badge-danger'}`}>
-                {asBool(tlsResult.ok, false) ? 'OK' : 'FAIL'}
-              </span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {tab === 'sni' && (
-        <div class="ty-stack" style={{ gap: '10px' }}>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            disabled={loading}
-            onClick={() => void runSniScan()}
-          >
-            {loading ? tr('Сканирование...', 'Scanning...') : tr('Сканировать SNI', 'Scan SNI')}
-          </button>
-          {bestSni && (
-            <div class="tachyon-health-card is-ok">
-              <span>
-                {tr('Рекомендуемый SNI', 'Recommended SNI')}: <strong>{bestSni}</strong>
-              </span>
-              <span class="badge badge-ok">TLS 1.3</span>
-            </div>
-          )}
-          {sniRows.length > 0 && (
-            <div class="tbl-wrap">
-              <table class="ty-table" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                <thead>
-                  <tr>
-                    <th>{tr('Домен', 'Domain')}</th>
-                    <th>TLS 1.3</th>
-                    <th style={{ textAlign: 'right' }}>{tr('Задержка', 'Latency')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sniRows.map((row) => (
-                    <tr key={asString(row.domain)}>
-                      <td style={{ fontFamily: 'var(--mono)' }}>{asString(row.domain)}</td>
-                      <td>
-                        <span class={`badge ${asBool(row.reachable, false) ? 'badge-ok' : 'badge-off'}`}>
-                          {asBool(row.tls13, false) ? 'TLS 1.3' : asBool(row.reachable, false) ? 'TLS 1.2' : '—'}
-                        </span>
-                      </td>
-                      <td style={{ textAlign: 'right' }}>
-                        {asBool(row.reachable, false) ? `${asNumber(row.latency_ms, 0)} ms` : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      <ModalActions>
-        <button type="button" class="btn" onClick={() => closeModal(modalId)}>
-          {tr('Закрыть', 'Close')}
-        </button>
-      </ModalActions>
-    </div>
-  );
-}
-
-export function openStabilityModal(): void {
-  const modalId = 'diag-stability';
-  openModal({
-    id: modalId,
-    title: tr('Стабильность / TLS / SNI', 'Stability / TLS / SNI'),
-    size: 'lg',
-    content: <StabilityModalContent modalId={modalId} />,
   });
 }

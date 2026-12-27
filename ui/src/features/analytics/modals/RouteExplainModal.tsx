@@ -1,0 +1,471 @@
+import { useCallback, useEffect, useState } from 'preact/hooks';
+import { endpoints } from '../../../api/endpoints';
+import type { JsonRecord } from '../../../api/types';
+import { IconRefresh } from '../../../components/Icons';
+import { ModalActions } from '../../../components/Modal';
+import { tr } from '../../../i18n';
+import { closeModal, openModal } from '../../../store/modalStore';
+import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
+
+export interface RouteExplainModalOptions {
+  initialTab?: 'route' | 'device';
+  initialTarget?: string;
+  initialClientIp?: string;
+}
+
+interface RoutePreset {
+  label: string;
+  target: string;
+  port: number;
+  proto: 'tcp' | 'udp';
+}
+
+const ROUTE_PRESETS: RoutePreset[] = [
+  { label: 'Instagram', target: 'instagram.com', port: 443, proto: 'tcp' },
+  { label: 'YouTube', target: 'youtube.com', port: 443, proto: 'tcp' },
+  { label: 'Discord Voice', target: 'discord.gg', port: 443, proto: 'udp' },
+  { label: 'Telegram', target: 't.me', port: 443, proto: 'tcp' },
+  { label: 'Cloudflare IP', target: '1.1.1.1', port: 443, proto: 'tcp' },
+];
+
+function verdictMeta(verdict: string): { label: string; cls: string; badge: string } {
+  switch (verdict) {
+    case 'proxied':
+    case 'proxy':
+      return { label: 'PROXIED', cls: 'tachyon-health-card is-ok', badge: 'badge badge-ok' };
+    case 'desync':
+      return { label: 'PACKET DESYNC (CORE)', cls: 'tachyon-health-card is-ok', badge: 'badge badge-proto' };
+    case 'dns':
+    case 'custom_dns':
+      return { label: 'CUSTOM DNS → DIRECT', cls: 'tachyon-health-card', badge: 'badge badge-proto' };
+    case 'hosts':
+      return { label: 'STATIC HOSTS → DIRECT', cls: 'tachyon-health-card', badge: 'badge badge-proto' };
+    case 'blocked':
+    case 'block':
+    case 'drop':
+      return { label: 'BLOCKED', cls: 'tachyon-health-card is-warn', badge: 'badge badge-danger' };
+    case 'local':
+      return { label: 'LOCAL LAN', cls: 'tachyon-health-card', badge: 'badge badge-off' };
+    case 'unknown':
+      return { label: tr('Не определено', 'UNKNOWN'), cls: 'tachyon-health-card is-warn', badge: 'badge badge-off' };
+    default:
+      return { label: 'DIRECT (WAN)', cls: 'tachyon-health-card', badge: 'badge badge-proto' };
+  }
+}
+
+function pickExplanation(raw: unknown): string {
+  if (!raw) return '';
+  if (typeof raw === 'string') return raw;
+  const rec = asRecord(raw);
+  const lang = typeof document !== 'undefined' ? (document.documentElement?.lang || '').toLowerCase() : 'ru';
+  if (lang.startsWith('en')) return asString(rec.en || rec.ru);
+  return asString(rec.ru || rec.en);
+}
+
+interface StageRow {
+  num: number;
+  title: string;
+  summary: string;
+  details: string;
+  badge: string;
+  badgeCls: string;
+}
+
+function buildStageRows(data: JsonRecord): StageRow[] {
+  const stages = asRecord(data.stages);
+  const rows: StageRow[] = [];
+  const s1 = asRecord(stages['1_client_classification']);
+  if (Object.keys(s1).length > 0) {
+    rows.push({
+      num: 1,
+      title: tr('Классификация клиента', 'Client Classification'),
+      summary: `${asString(s1.client, '—')}${asString(s1.mac) ? ` (${asString(s1.mac)})` : ''}`,
+      details: asString(s1.details),
+      badge: asBool(s1.is_excluded, false) ? tr('ИСКЛЮЧЁН', 'EXCLUDED') : tr('АКТИВЕН', 'ACTIVE'),
+      badgeCls: asBool(s1.is_excluded, false) ? 'badge badge-warn' : 'badge badge-ok',
+    });
+  }
+  const s2 = asRecord(stages['2_target_classification']);
+  if (Object.keys(s2).length > 0) {
+    rows.push({
+      num: 2,
+      title: tr('Классификация цели', 'Target Classification'),
+      summary: `${asString(s2.target)}:${asNumber(s2.port, 443)} (${asString(s2.proto, 'tcp').toUpperCase()})`,
+      details: asString(s2.details),
+      badge: asString(s2.target_type, 'host').toUpperCase(),
+      badgeCls: asBool(s2.is_private_ip, false) ? 'badge badge-off' : 'badge badge-proto',
+    });
+  }
+  const s3 = asRecord(stages['3_section_matching']);
+  if (Object.keys(s3).length > 0) {
+    const action = asString(s3.action, 'direct');
+    rows.push({
+      num: 3,
+      title: tr('Совпадение секции', 'Section Matching'),
+      summary: `${asString(s3.section_label || s3.matched_section, tr('Правило по умолчанию', 'Default rule'))} — ${asString(s3.rule_type)}: ${asString(s3.rule_value)}`,
+      details: asString(s3.details),
+      badge: action.toUpperCase(),
+      badgeCls: s3.matched_section ? (action === 'unknown' ? 'badge badge-off' : action === 'dns' || action === 'hosts' ? 'badge badge-proto' : 'badge badge-ok') : 'badge badge-off',
+    });
+  }
+  const s4 = asRecord(stages['4_dns_decision']);
+  if (Object.keys(s4).length > 0) {
+    const mode = asString(s4.mode, 'direct');
+    const resMode = asString(s4.dns_resolution ?? data.dns_resolution);
+    const resLabel = resMode === 'remote_proxy' ? tr('На удалённом прокси', 'Remote proxy') : resMode === 'local' ? tr('Локально', 'Local') : resMode === 'direct_ip' ? 'Direct IP' : '';
+    const parts = [
+      asString(s4.dns_upstream || s4.resolver || mode),
+      resLabel ? `(${resLabel})` : '',
+      asString(s4.fake_ip) ? `FakeIP: ${asString(s4.fake_ip)}` : '',
+      asString(s4.resolved_ip) ? `IP: ${asString(s4.resolved_ip)}` : '',
+    ].filter(Boolean);
+    rows.push({
+      num: 4,
+      title: tr('Решение DNS', 'DNS Resolution'),
+      summary: parts.join(' · '),
+      details: asString(s4.details),
+      badge: mode.toUpperCase(),
+      badgeCls: mode === 'fakeip' || mode === 'tachyon_dns' ? 'badge badge-ok' : mode === 'custom_dns' || mode === 'dns' || mode === 'hosts' ? 'badge badge-proto' : 'badge badge-off',
+    });
+  }
+  const s5 = asRecord(stages['5_nftables_interception']);
+  if (Object.keys(s5).length > 0) {
+    const tbl = asString(s5.table);
+    rows.push({
+      num: 5,
+      title: tbl.toLowerCase().includes('iptables') ? 'Firewall (iptables)' : 'Firewall (nftables)',
+      summary: `${tbl} / ${asString(s5.chain)} → ${asString(s5.action)}`,
+      details: asString(s5.details),
+      badge: asBool(s5.intercepted, false) ? tr('ПЕРЕХВАТ', 'INTERCEPTED') : tr('МИМО', 'BYPASS'),
+      badgeCls: asBool(s5.intercepted, false) ? 'badge badge-ok' : 'badge badge-off',
+    });
+  }
+  const s6 = asRecord(stages['6_policy_routing']);
+  if (Object.keys(s6).length > 0) {
+    const tbl = asString(s6.table);
+    const isTun = tbl.includes('tun');
+    const isTproxy = tbl.includes('100') || tbl.includes('tachyon');
+    rows.push({
+      num: 6,
+      title: 'Policy Routing',
+      summary: `${tr('Таблица', 'Table')}: ${tbl} (${asString(s6.route)})`,
+      details: asString(s6.details),
+      badge: isTun ? 'TUN' : isTproxy ? 'TPROXY LO' : 'MAIN WAN',
+      badgeCls: isTun || isTproxy ? 'badge badge-proto' : 'badge badge-off',
+    });
+  }
+  const s7 = asRecord(stages['7_engine_outbound']);
+  if (Object.keys(s7).length > 0) {
+    const groupTag = asString(s7.group_tag);
+    const summary = groupTag
+      ? `${asString(s7.engine)} → ${groupTag} → ${asString(s7.selected_node)}${asString(s7.node_type) ? ` (${asString(s7.node_type)})` : ''}`
+      : `${asString(s7.engine)} → ${asString(s7.selected_node)}`;
+    rows.push({
+      num: 7,
+      title: tr('Выход ядра', 'Engine Outbound'),
+      summary,
+      details: asString(s7.details),
+      badge: asString(s7.node_type || s7.outbound_tag || s7.engine).toUpperCase(),
+      badgeCls: s7.engaged === false ? 'badge badge-off' : 'badge badge-ok',
+    });
+  }
+  return rows;
+}
+
+function RouteExplainModalContent({ modalId, options }: { modalId: string; options?: RouteExplainModalOptions }) {
+  const [mode, setMode] = useState<'route' | 'device'>(options?.initialTab ?? 'route');
+  const [clientIp, setClientIp] = useState(options?.initialClientIp ?? '192.168.1.100');
+  const [target, setTarget] = useState(options?.initialTarget ?? 'instagram.com');
+  const [port, setPort] = useState('443');
+  const [protocol, setProtocol] = useState<'tcp' | 'udp'>('tcp');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [routeResult, setRouteResult] = useState<JsonRecord | null>(null);
+  const [deviceResult, setDeviceResult] = useState<JsonRecord | null>(null);
+  const [preflightWarnings, setPreflightWarnings] = useState<string[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void endpoints.diagnostics
+      .configPlan()
+      .then((raw) => {
+        if (!active) return;
+        const plan = asRecord(raw);
+        const list: string[] = [];
+        for (const w of asArray(plan.warnings).slice(0, 6)) list.push(asString(w));
+        for (const rw of asArray(plan.route_warnings).slice(0, 6)) {
+          const r = asRecord(rw);
+          list.push(`[${asString(r.code)}] ${asString(r.section_id)} ← ${asString(r.shadowed_by)}${asString(r.sample) ? ` (${asString(r.sample)})` : ''}`);
+        }
+        for (const d of asArray(plan.route_regressions).slice(0, 6)) {
+          const dr = asRecord(d);
+          list.push(`${asString(dr.target)}: ${asString(dr.reason)}`);
+        }
+        setPreflightWarnings(list.filter(Boolean));
+      })
+      .catch(() => {
+        // Optional preflight banner must never interrupt tracing.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const runTrace = useCallback(async (override?: { target?: string; port?: number; proto?: 'tcp' | 'udp'; tab?: 'route' | 'device' }) => {
+    const activeMode = override?.tab ?? mode;
+    const tgt = (override?.target ?? target).trim();
+    const prt = override?.port ?? Math.max(1, Math.min(65535, Number(port) || 443));
+    const pr = override?.proto ?? protocol;
+    if (activeMode === 'route' && !tgt) return;
+
+    setLoading(true);
+    setError(null);
+    try {
+      if (activeMode === 'route') {
+        const res = asRecord(await endpoints.diagnostics.routeExplain({ client_ip: clientIp.trim() || '192.168.1.100', target: tgt, port: prt, protocol: pr }));
+        setRouteResult(res);
+      } else {
+        const res = asRecord(await endpoints.diagnostics.deviceTrace({ ip: clientIp.trim() }));
+        setDeviceResult(res);
+      }
+    } catch (err) {
+      setError(extractErrorMessage(err, tr('Ошибка трассировки маршрута', 'Route trace failed')));
+    } finally {
+      setLoading(false);
+    }
+  }, [mode, clientIp, target, port, protocol]);
+
+  useEffect(() => {
+    void runTrace({ tab: options?.initialTab ?? 'route' });
+    // Auto-run trace on modal open.
+  }, []);
+
+  const stageRows = routeResult ? buildStageRows(routeResult) : [];
+  const legacySteps = asArray(routeResult?.trace_steps ?? routeResult?.steps).map((s) => asString(s)).filter(Boolean);
+  const verdict = verdictMeta(asString(routeResult?.verdict ?? routeResult?.action, 'direct'));
+  const eng = asRecord(routeResult?.engine_route_check);
+  const matchedRule = asRecord(routeResult?.matched_rule);
+
+  return (
+    <div class="ty-stack" style={{ gap: '12px' }}>
+      <div class="modal-tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={mode === 'route'} class={`modal-tab${mode === 'route' ? ' active' : ''}`} onClick={() => setMode('route')}>
+          {tr('Маршрут пакета', 'Route Explain')}
+        </button>
+        <button type="button" role="tab" aria-selected={mode === 'device'} class={`modal-tab${mode === 'device' ? ' active' : ''}`} onClick={() => setMode('device')}>
+          {tr('Трассировка устройства', 'Device Trace')}
+        </button>
+      </div>
+
+      <div class="card ty-stack" style={{ gap: '10px', padding: '12px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'flex-end' }}>
+          {mode === 'route' && (
+            <label class="ty-fuzzer-field" style={{ flex: '2 1 180px' }}>
+              <span class="ty-fuzzer-label">{tr('Цель (Домен / IP / URL)', 'Target (Domain / IP / URL)')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={target}
+                onInput={(e) => setTarget((e.currentTarget as HTMLInputElement).value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void runTrace();
+                  }
+                }}
+              />
+            </label>
+          )}
+          <label class="ty-fuzzer-field" style={{ flex: '1 1 140px' }}>
+            <span class="ty-fuzzer-label">{tr('IP / MAC клиента', 'Client IP / MAC')}</span>
+            <input type="text" class="ty-input" value={clientIp} onInput={(e) => setClientIp((e.currentTarget as HTMLInputElement).value)} />
+          </label>
+          {mode === 'route' && (
+            <>
+              <label class="ty-fuzzer-field" style={{ flex: '0 0 80px' }}>
+                <span class="ty-fuzzer-label">{tr('Порт', 'Port')}</span>
+                <input type="number" class="ty-input" value={port} min={1} max={65535} onInput={(e) => setPort((e.currentTarget as HTMLInputElement).value)} />
+              </label>
+              <label class="ty-fuzzer-field" style={{ flex: '0 0 86px' }}>
+                <span class="ty-fuzzer-label">{tr('Протокол', 'Protocol')}</span>
+                <select class="ty-select" value={protocol} onChange={(e) => setProtocol((e.currentTarget as HTMLSelectElement).value as 'tcp' | 'udp')}>
+                  <option value="tcp">TCP</option>
+                  <option value="udp">UDP</option>
+                </select>
+              </label>
+            </>
+          )}
+          <button type="button" class="btn btn-primary btn-sm" disabled={loading} onClick={() => void runTrace()}>
+            {loading ? tr('Трассировка...', 'Tracing...') : tr('Проверить', 'Trace Route')}
+          </button>
+        </div>
+
+        {mode === 'route' && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+            <span class="ty-muted" style={{ fontSize: '11.5px' }}>{tr('Пресеты:', 'Quick presets:')}</span>
+            {ROUTE_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                class="btn btn-sm"
+                onClick={() => {
+                  setTarget(p.target);
+                  setPort(String(p.port));
+                  setProtocol(p.proto);
+                  void runTrace({ target: p.target, port: p.port, proto: p.proto, tab: 'route' });
+                }}
+              >
+                {p.label} ({p.port}/{p.proto.toUpperCase()})
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {preflightWarnings.length > 0 && (
+        <div class="tachyon-health-card is-warn" style={{ flexDirection: 'column', alignItems: 'flex-start', fontSize: '12px' }}>
+          <strong>{tr('Конфликты маршрутизации (preflight)', 'Preflight route conflicts')}</strong>
+          <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+            {preflightWarnings.map((w, idx) => <li key={idx}>{w}</li>)}
+          </ul>
+        </div>
+      )}
+
+      {error && <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>{error}</div>}
+
+      {mode === 'route' && routeResult && (
+        <div class="ty-stack" style={{ gap: '10px' }}>
+          <div class={verdict.cls} style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span class={verdict.badge}>{verdict.label}</span>
+                <strong>{clientIp || '192.168.1.100'} → {asString(asRecord(routeResult.query).target, target)}:{asNumber(asRecord(routeResult.query).port, Number(port) || 443)} ({asString(asRecord(routeResult.query).proto, protocol).toUpperCase()})</strong>
+              </div>
+              {asString(matchedRule.value) && (
+                <span class="ty-muted" style={{ fontSize: '12px' }}>
+                  {tr('Правило:', 'Matched rule:')} {asString(matchedRule.type)} ({asString(matchedRule.value)})
+                </span>
+              )}
+            </div>
+            {(pickExplanation(routeResult.explanation) || asString(routeResult.matched_reason)) && (
+              <div style={{ fontSize: '12px' }}>{pickExplanation(routeResult.explanation) || asString(routeResult.matched_reason)}</div>
+            )}
+          </div>
+
+          {stageRows.length > 0 ? (
+            <div class="ty-table-scroll">
+              <table class="ty-table" style={{ fontSize: '12px' }}>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>{tr('Этап', 'Stage')}</th>
+                    <th>{tr('Решение и детали', 'Decision & Details')}</th>
+                    <th style={{ textAlign: 'center' }}>{tr('Статус', 'State')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stageRows.map((row) => (
+                    <tr key={row.num}>
+                      <td style={{ fontWeight: 600 }}>{row.num}</td>
+                      <td style={{ fontWeight: 600 }}>{row.title}</td>
+                      <td>
+                        <div><code>{row.summary}</code></div>
+                        {row.details && <div class="ty-muted" style={{ fontSize: '11px', marginTop: '2px' }}>{row.details}</div>}
+                      </td>
+                      <td style={{ textAlign: 'center' }}><span class={row.badgeCls}>{row.badge}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : legacySteps.length > 0 && (
+            <ol style={{ margin: '0 0 0 18px', padding: 0, fontSize: '12.5px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              {legacySteps.map((st, idx) => <li key={idx}>{st}</li>)}
+            </ol>
+          )}
+
+          {(asString(eng.outbound) || asString(eng.action)) && (
+            <div class="card ty-stack" style={{ gap: '4px', fontSize: '12px' }}>
+              <strong>{tr('Живая проверка ядра (tachyon-core)', 'Live core check (tachyon-core)')}{asString(eng.matched_rule) ? ` — ${asString(eng.matched_rule)}` : ''}</strong>
+              <div>{tr('Фактический выход:', 'Actual outbound:')} <code>{asString(eng.effective_outbound || eng.outbound || eng.action)}</code></div>
+              {asString(eng.dns_upstream) && <div class="ty-muted">DNS: {asString(eng.dns_upstream)}</div>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'device' && deviceResult && (() => {
+        const dev = asRecord(deviceResult.device);
+        const qos = asRecord(deviceResult.qos);
+        const conns = asRecord(deviceResult.connections);
+        const matchedSections = asArray(deviceResult.matched_sections).map(asRecord);
+        const byOutbound = Object.entries(asRecord(conns.by_outbound));
+        const byOutboundLabels = asRecord(conns.by_outbound_labels);
+        const sample = asArray(conns.sample).map(asRecord);
+        const events = asArray(deviceResult.events).map(asRecord);
+        return (
+          <div class="ty-stack" style={{ gap: '10px', fontSize: '12.5px' }}>
+            <div class="ty-kpi-strip">
+              <div class="ty-kpi-tile"><small>{tr('Устройство', 'Device')}</small><strong style={{ fontSize: '13px' }}>{asString(dev.custom_name || dev.hostname || deviceResult.ip, '—')}</strong></div>
+              <div class="ty-kpi-tile"><small>IP</small><strong style={{ fontSize: '13px' }}>{asString(deviceResult.ip, '—')}</strong></div>
+              <div class="ty-kpi-tile"><small>QoS</small><strong style={{ fontSize: '13px' }}>{asString(qos.profile || qos.tier || qos.status, asBool(qos.active ?? qos.enabled, false) ? 'ON' : 'OFF')}</strong></div>
+              <div class="ty-kpi-tile"><small>{tr('Соединения', 'Connections')}</small><strong style={{ fontSize: '13px' }}>{asNumber(conns.total, 0)} (T:{asNumber(conns.tcp_count, 0)} U:{asNumber(conns.udp_count, 0)})</strong></div>
+            </div>
+            {matchedSections.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                {matchedSections.map((sec, idx) => <span key={asString(sec.id, String(idx))} class="badge badge-proto">{asString(sec.label || sec.name || sec.id)}</span>)}
+              </div>
+            )}
+            {byOutbound.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                {byOutbound.map(([tag, cnt]) => <span key={tag} class="badge badge-ok">{asString(byOutboundLabels[tag], tag)}: {asNumber(cnt, 0)}</span>)}
+              </div>
+            )}
+            {sample.length > 0 && (
+              <div class="ty-table-scroll">
+                <table class="ty-table" style={{ fontSize: '12px' }}>
+                  <thead><tr><th>{tr('Хост', 'Host')}</th><th>{tr('Протокол', 'Proto')}</th><th>{tr('Маршрут', 'Outbound')}</th><th>{tr('Правило', 'Rule')}</th></tr></thead>
+                  <tbody>
+                    {sample.map((r, idx) => (
+                      <tr key={asString(r.id, String(idx))}>
+                        <td>{asString(r.host || r.dst_ip, '—')}</td>
+                        <td>{asString(r.network, 'tcp').toUpperCase()}</td>
+                        <td>{asString(r.outbound_label || r.outbound, '—')}</td>
+                        <td class="ty-muted">{asString(r.rule, '—')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {events.length > 0 && (
+              <pre class="logs-box" style={{ maxHeight: '110px', fontSize: '11.5px', margin: 0 }}>
+                {events.slice(0, 8).map((ev) => `[${asString(ev.level, 'info')}] ${asString(ev.message, '—')}`).join('\n')}
+              </pre>
+            )}
+          </div>
+        );
+      })()}
+
+      <ModalActions>
+        <button type="button" class="btn btn-sm" disabled={loading} onClick={() => void runTrace()}>
+          <IconRefresh size={12} />
+          {tr('Повторить трассировку', 'Re-run Trace')}
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" onClick={() => closeModal(modalId)}>
+          {tr('Закрыть', 'Close')}
+        </button>
+      </ModalActions>
+    </div>
+  );
+}
+
+export function openRouteExplainModal(options?: RouteExplainModalOptions): void {
+  const modalId = 'diag-route-explain';
+  openModal({
+    id: modalId,
+    title: tr('Трассировка маршрута', 'Route Decision Explainer'),
+    size: 'xl',
+    content: <RouteExplainModalContent modalId={modalId} options={options} />,
+  });
+}

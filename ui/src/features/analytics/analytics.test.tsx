@@ -453,6 +453,43 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         engine_dns_check: { ok: true, domain: 'www.youtube.com', latency_ms: 9 },
       });
     }
+    if (url.startsWith('/api/diagnostics/leak-check/start') && method === 'POST') {
+      return jsonResponse({ success: true, job_id: 'leak-1', status: 'running', running: true, progress: 20, stage: 'ip' });
+    }
+    if (url.startsWith('/api/diagnostics/leak-check/status')) {
+      return jsonResponse({
+        success: true,
+        job_id: 'leak-1',
+        status: 'done',
+        running: false,
+        progress: 100,
+        stage: 'done',
+        data: {
+          mode: 'plus',
+          ip_leak: {
+            proxy_online: true,
+            leaked: false,
+            direct_ip: '203.0.113.5',
+            direct_country: 'RU',
+            direct_isp: 'ISP-Direct',
+            proxy_ip: '198.51.100.10',
+            proxy_country: 'NL',
+            proxy_org: 'EdgeNet',
+          },
+          ipv6_leak: { direct_ipv6: '', proxy_ipv6: '', ipv6_leaked: false, ipv6_leak_guard: true },
+          dns_leak: {
+            dns_leaked: false,
+            verdict: 'ok',
+            dns_servers: [{ ip: '1.1.1.1', country: 'US', isp: 'Cloudflare', is_isp: false, is_public: true }],
+            direct_dns_servers: [],
+            router_dns_servers: [],
+            wan_dns_capture: { interface: 'eth0', queries: 0, status: 'not_observed' },
+            doh_tls_probe: { server: 'https://dns.quad9.net/dns-query', status: 'verified' },
+            configured_dns: [{ tag: 'dns-main', server: 'dns.quad9.net', protocol: 'https', encrypted: true }],
+          },
+        },
+      });
+    }
     if (url.startsWith('/api/diagnostics/leak-check')) {
       return jsonResponse({
         ok: true,
@@ -904,6 +941,186 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         rag_docs: [],
       });
     }
+    if (url.startsWith('/api/core/telemetry-snapshot')) {
+      return jsonResponse({
+        success: true,
+        memory: {
+          rss_bytes: 42 * 1024 * 1024,
+          vm_bytes: 128 * 1024 * 1024,
+          system_available_bytes: 512 * 1024 * 1024,
+          total_ram_mb: 1024,
+          pressure_level: 'elevated',
+          under_pressure: true,
+          connections: { active_connections: 14, device_buckets: 6 },
+          dns: { cache_entries: 320, reverse_entries: 45, fakeip_entries: 128 },
+        },
+        traffic: {
+          upload_bps: 128 * 1024,
+          download_bps: 512 * 1024,
+          upload_total: 524288,
+          download_total: 1048576,
+          proxied_upload: 300000,
+          proxied_download: 800000,
+          direct_upload: 224288,
+          direct_download: 248576,
+          total_devices: 8,
+          active_connections: 14,
+          history: [[64000, 256000], [128000, 512000]],
+        },
+        protocols: { tcp: 10, udp: 2, quic: 2 },
+        outbounds: [
+          { tag: 'sel-sec_proxy', display_name: 'NL Proxy', active_connections: 8, download: 700000, upload: 200000, recent_hits: 15 },
+        ],
+        failover: {
+          any_on_backup: true,
+          groups: [
+            { tag: 'bal-main-prio', display_name: 'Main Failover', mode: 'failover', current: 'backup-de', current_display_name: 'DE Backup', on_backup: true, current_rtt_ms: 48, primary_failures: 2, primary_quarantine_rem_s: 30 },
+          ],
+        },
+        leak: {
+          ipv4: { outbound: 'direct-out', display_name: 'Direct' },
+          ipv6: { outbound: 'block', leak_risk: false },
+          webrtc_stun: { outbound: 'proxy-nl', is_direct: false, leak_risk: false },
+          dns: { engine_enabled: true },
+        },
+        flight: {
+          count: 3,
+          entries: [
+            { id: 1, network: 'tcp', host: 'flight-fail.example', outbound: 'proxy-de', duration_ms: 210, download: 0, upload: 0, status: 'tls_timeout' },
+          ],
+        },
+      });
+    }
+    if (url.startsWith('/api/core/route-recheck') && method === 'POST') {
+      return jsonResponse({ ok: true });
+    }
+    if (url.startsWith('/api/core/autostart') && method === 'POST') {
+      return jsonResponse({ ok: true });
+    }
+    if (url.startsWith('/api/core/config')) {
+      const isRaw = url.includes('masked=0');
+      return jsonResponse({ ok: true, masked: !isRaw, config: { secret: isRaw ? 'plain-key' : '***' } });
+    }
+    if (url.startsWith('/api/diagnostics/global-check')) {
+      const isRaw = url.includes('masked=0');
+      return jsonResponse({ ok: true, masked: !isRaw, report: isRaw ? 'DNS: 1.1.1.1' : 'DNS: [REDACTED]' });
+    }
+    if (url.startsWith('/api/diagnostics/nft-check')) {
+      return jsonResponse({
+        installed: true,
+        table_exist: 1,
+        table_name: 'inet TachyonTable',
+        rules_mangle_exist: 1,
+        mangle_rules_count: 12,
+        rules_proxy_exist: 1,
+        proxy_rules_count: 8,
+      });
+    }
+    if (url.startsWith('/api/diagnostics/inbounds-check')) {
+      return jsonResponse({
+        success: true,
+        enabled_count: 1,
+        items: [{ tag: 'vless-in', status: 'ok', listen: ':443' }],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/proxy-check')) {
+      return jsonResponse({ ok: true, report: 'Outbounds OK (2 active)' });
+    }
+    if (url.startsWith('/api/diagnostics/failover-restore') && method === 'POST') {
+      return jsonResponse({ ok: true });
+    }
+    if (url.startsWith('/api/diagnostics/stability-report')) {
+      return jsonResponse({
+        timestamp: 1700000100,
+        health: { score: 94, grade: 'optimal', penalties: [] },
+        uptimes: {
+          system: { seconds: 86400, pretty: '1d 0h 0m' },
+          daemons: {
+            'tachyon-core': { running: true, pid: 1234, pretty: '2h 1m' },
+            watchdog: { running: true, pid: 1235, pretty: '2h 1m' },
+          },
+        },
+        restarts_and_flaps: { wan_flaps: 0, watchdog_restarts: 1, engine_crashes: 0, dns_failovers: 0, config_rollbacks: 0 },
+        resources: {
+          memory: { total_kb: 1024 * 1024, available_kb: 512 * 1024, used_pct: 50, daemons_rss_kb: { 'tachyon-core': 43008 } },
+          file_descriptors: { system_allocated: 120, system_max: 65536, daemons: { 'tachyon-core': 42 } },
+        },
+        service_health: { mode: 'adaptive', overall_status: 'healthy', root_cause: 'none' },
+        adaptive_probes: { probes_executed: 12, probes_skipped: 4, priority_restores: 1 },
+        recent_incidents: [
+          { ts: 1700000050, severity: 'warn', subsystem: 'watchdog', message: 'Transient DNS timeout recovered' },
+        ],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/server-probe-all') && method === 'POST') {
+      return jsonResponse({ total_probed: 1, successful: 1, failed: 0, results: [] });
+    }
+    if (url.startsWith('/api/diagnostics/server-probe') && method === 'POST') {
+      return jsonResponse({ tag: 'proxy-nl', status: 'ok', latency_ms: 42 });
+    }
+    if (url.startsWith('/api/diagnostics/server-stats/reset') && method === 'POST') {
+      return jsonResponse({ success: true });
+    }
+    if (url.startsWith('/api/diagnostics/server-stats')) {
+      return jsonResponse({
+        total_servers: 1,
+        healthy_count: 1,
+        unhealthy_count: 0,
+        untested_count: 0,
+        avg_latency_ms: 42,
+        servers: [
+          { tag: 'proxy-nl', name: 'NL Edge', section: 'sec_proxy', type: 'vless', last_latency: 42, jitter: 4, success_rate: 100 },
+        ],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/service-check/targets') && method === 'POST') {
+      return jsonResponse([
+        { section: 'YouTube', route_type: 'proxy', domain: 'www.youtube.com' },
+      ]);
+    }
+    if (url.startsWith('/api/diagnostics/service-check/domain') && method === 'POST') {
+      return jsonResponse([
+        {
+          section: 'YouTube',
+          route_type: 'proxy',
+          domain: 'www.youtube.com',
+          ip: '198.18.0.15',
+          dns_ms: 12,
+          tcp_ms: 18,
+          tls_ms: 35,
+          http_ms: 61,
+          status_class: 'OK',
+          success: true,
+          route_mismatch: true,
+        },
+      ]);
+    }
+    if (url.startsWith('/api/diagnostics/addresses') && method === 'DELETE') {
+      return jsonResponse({ ok: true });
+    }
+    if (url.startsWith('/api/diagnostics/addresses')) {
+      if (url.includes('format=')) {
+        return textResponse('# exported list\n93.184.216.34 example.com\n', 'text/plain');
+      }
+      return jsonResponse({
+        ok: true,
+        counters: { quarantined: 1, flaky: 0, observe_only: 0, false_quarantine_total: 0, fail_open: false },
+        addresses: [
+          { host: 'cdn.example.com', ip: '93.184.216.34', state: 'quarantined', cause: 'tls_timeout', fail_count: 3, quarantine_until_ms: Date.now() + 90000 },
+        ],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/config-plan')) {
+      return jsonResponse({ warnings: ['Rule order conflict on sec_proxy'], route_warnings: [], route_regressions: [] });
+    }
+    if (url.startsWith('/api/diagnostics/fixes-catalog')) {
+      return jsonResponse({ fixes: [{ id: 'flush_dns', risk_tier: 'safe', label: 'Сбросить кэш DNS' }] });
+    }
+    if (url.startsWith('/api/diagnostics/incidents')) {
+      return jsonResponse({
+        incidents: [{ id: 'inc-1', timestamp: 1700000000, trigger: 'watchdog', fix_id: 'flush_dns', outcome: 'ok', before_findings: 1, after_findings: 0, detail: 'Cleared cache' }],
+      });
+    }
     if (url.startsWith('/api/diagnostics/bugreport')) {
       return textResponse(
         'meta:\n  schema: tachyon-bugreport/v1\nhealthy: true\n',
@@ -1009,25 +1226,29 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       );
       await flushPromises(14);
 
-      // System telemetry strip & real memory/stats/flight/connections fields
-      expect(host.querySelector('.tachyon_diagnostic-system-strip')).not.toBeNull();
+      // System telemetry strip & 3-card CoreTelemetryWorkbench powered by /api/core/telemetry-snapshot
+      expect(host.querySelector('.tachyon_diagnostic-page__right-bar__system-info')).not.toBeNull();
+      expect(host.textContent).toContain('NODE · KERNEL · RUNTIME');
       expect(host.textContent).toContain('GL-MT6000');
       expect(host.textContent).toContain('42.0 MB'); // rss_bytes
       expect(host.textContent).toContain('128 MB'); // vm_bytes
       expect(host.textContent).toContain('512 MB'); // system_available_bytes
       expect(host.textContent).toContain('elevated'); // pressure_level
-      expect(host.textContent).toContain('in:1 · out:2 · u:1 · iu:1'); // /api/core/stats
-      expect(host.textContent).toContain('flight-fail.example (tls_timeout)'); // records + status
-      expect(host.textContent).toContain('tachyon_connections_active');
-      expect(host.textContent).toContain('12500');
+      expect(host.textContent).toContain('flight-fail.example');
+      expect(host.textContent).toContain('NL Proxy');
+      expect(host.textContent).toContain('Main Failover');
+      expect(host.querySelector('svg[aria-label="60s traffic chart"]')).not.toBeNull();
 
-      // FakeIP check must report ERROR when fakeip: false, fakeip_v4: false
-      const fakeipCard = Array.from(host.querySelectorAll('.tachyon-health-card')).find((el) =>
+      // FakeIP check card must report ERROR when fakeip: false, fakeip_v4: false
+      const fakeipCard = Array.from(host.querySelectorAll('.tachyon-check-card')).find((el) =>
         el.textContent?.includes('FakeIP'),
       );
       expect(fakeipCard).toBeDefined();
       expect(fakeipCard?.className).toContain('is-error');
       expect(fakeipCard?.textContent).toContain('Ошибка');
+      // 6th/Inbounds check card is also rendered when enabled_count > 0
+      expect(host.textContent).toContain('Inbounds');
+      expect(host.textContent).toContain('Nftables / iptables');
 
       // Doctor finding with quick fix
       expect(host.textContent).toContain('Задержка DNS выше нормы');
@@ -1056,13 +1277,32 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       closeAllModals();
       await flushPromises(4);
 
-      // Leak Check fetches ipCheck + fakeipCheck and displays both real IP fields
+      // Leak Check (async start -> status poll, Plus mode, IP isolation + DNS resolver tables)
+      await import('./modals/LeakCheckModal');
+      vi.useFakeTimers();
       clickButton(host, /Проверка утечек/i);
-      await flushPromises(10);
-      const leakDialog = host.querySelector('[role="dialog"]')!;
+      const leakDialog = await waitForDialog(host);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      await flushPromises(8);
       expect(leakDialog.textContent).toContain('203.0.113.5');
       expect(leakDialog.textContent).toContain('198.51.100.10');
-      expect(leakDialog.textContent).toContain('198.18.0.0/15');
+      expect(leakDialog.textContent).toContain('Cloudflare');
+      expect(leakDialog.textContent).toContain('dns-main');
+      // Toggle Plus mode after initial run completes and re-run
+      const plusCb = leakDialog.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      act(() => {
+        plusCb.checked = true;
+        plusCb.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(localStorage.getItem('tachyon.dns-leak.plus')).toBe('1');
+      clickButton(leakDialog, /Повторить проверку/i);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      await flushPromises(8);
+      vi.useRealTimers();
       closeAllModals();
       await flushPromises(4);
 
@@ -1087,7 +1327,6 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       expect(aiDialog.querySelector('.ty-ai-md code')?.textContent).toBe('dns');
       expect(aiDialog.querySelector('.ty-ai-md pre')?.textContent).toContain('echo ok');
       expect(localStorage.getItem('tachyon_ai_doctor_history')).toContain('Задержка DNS-резолвера');
-      // Config-change fix uses inline confirm -> /api/diagnostics/doctor/fix -> unwraps DoctorPlanResult.failed[0]
       clickButton(aiDialog, /Переключить DNS на DoH/i);
       await flushPromises(4);
       expect(aiDialog.textContent).toContain('Подтвердить?');
@@ -1124,7 +1363,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       await flushPromises(4);
 
       // YAML bugreport download via Blob
-      clickButton(host, /баг-репорт/i);
+      clickButton(host, /Баг-репорт YAML/i);
       await flushPromises(8);
       expect(
         fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/bugreport')),
@@ -1148,7 +1387,18 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
   });
 
   it('covers Stability, RouteExplain/DeviceTrace, ServiceCheck ({ host }), Support, StrategyFuzzer, and Speedtest polling cleanup', async () => {
-    await import('./modals/StrategyFuzzerModal');
+    await Promise.all([
+      import('./modals/StrategyFuzzerModal'),
+      import('./modals/StabilityModal'),
+      import('./modals/TlsProbeModal'),
+      import('./modals/RouteExplainModal'),
+      import('./modals/ServiceCheckModal'),
+      import('./modals/DoctorReportModal'),
+      import('./modals/AddressesModal'),
+      import('./modals/SupportModal'),
+      import('./modals/SupportBundleModal'),
+      import('./modals/UtilityModals'),
+    ]);
     vi.useFakeTimers();
     const fetchMock = buildDiagnosticsFetchMock({ fakeipOk: true, speedtestRunning: true });
     vi.stubGlobal('fetch', fetchMock);
@@ -1235,68 +1485,105 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     closeAllModals();
     await flushPromises(2);
 
-    // Stability modal (URL Test + TLS Probe + SNI Scan)
-    clickButton(host, /Стабильность/i);
+    // 3-tab Stability & Server Fleet modal
+    clickButton(host, /Стабильность и серверы/i);
+    const stabDialog = await waitForDialog(host);
+    await flushPromises(10);
+    expect(stabDialog.textContent).toContain('94% OPTIMAL');
+    expect(stabDialog.textContent).toContain('1d 0h 0m');
+    expect(stabDialog.textContent).toContain('Tachyon Core');
+    clickButton(stabDialog, /Серверы/i);
     await flushPromises(4);
-    const stabDialog = host.querySelector('[role="dialog"]')!;
-    clickButton(stabDialog, /Проверить узлы/i);
-    await flushPromises(6);
-    expect(stabDialog.textContent).toContain('proxy-nl');
-    expect(stabDialog.textContent).toContain('44 ms');
-    clickButton(stabDialog, /TLS Probe/i);
-    clickButton(stabDialog, /Проверить TLS/i);
-    await flushPromises(6);
-    expect(stabDialog.textContent).toContain('TLSv1.3');
-    clickButton(stabDialog, /SNI Scan/i);
-    clickButton(stabDialog, /Сканировать SNI/i);
-    await flushPromises(6);
-    expect(stabDialog.textContent).toContain('www.microsoft.com');
+    expect(stabDialog.textContent).toContain('NL Edge');
+    expect(stabDialog.textContent).toContain('42 ms');
+    clickButton(stabDialog, /Инциденты/i);
+    await flushPromises(4);
+    expect(stabDialog.textContent).toContain('Transient DNS timeout recovered');
     closeAllModals();
     await flushPromises(2);
 
-    // Route Explain + structured Device Trace (no <pre>)
-    clickButton(host, /Трассировка маршрута/i);
+    // Standalone TLS / Donor Probe modal (URL Test + TLS Probe + SNI Scan)
+    clickButton(host, /TLS \/ Donor Probe/i);
+    const tlsDialog = await waitForDialog(host);
     await flushPromises(4);
-    const routeDialog = host.querySelector('[role="dialog"]')!;
-    clickButton(routeDialog, /Проверить маршрут/i);
+    clickButton(tlsDialog, /Проверить TLS/i);
     await flushPromises(6);
+    expect(tlsDialog.textContent).toContain('TLSv1.3');
+    clickButton(tlsDialog, /URL Test/i);
+    clickButton(tlsDialog, /Проверить узлы/i);
+    await flushPromises(6);
+    expect(tlsDialog.textContent).toContain('proxy-nl');
+    expect(tlsDialog.textContent).toContain('44 ms');
+    clickButton(tlsDialog, /SNI Scan/i);
+    clickButton(tlsDialog, /Сканировать SNI/i);
+    await flushPromises(6);
+    expect(tlsDialog.textContent).toContain('www.microsoft.com');
+    closeAllModals();
+    await flushPromises(2);
+
+    // Route Explain (presets + preflight banner) + structured Device Trace
+    clickButton(host, /Трассировка маршрута/i);
+    const routeDialog = await waitForDialog(host);
+    await flushPromises(10);
+    expect(routeDialog.textContent).toContain('Rule order conflict on sec_proxy');
+    expect(routeDialog.textContent).toContain('Instagram (443/TCP)');
     expect(routeDialog.textContent).toContain('rule_set:youtube');
     clickButton(routeDialog, /Трассировка устройства/i);
-    clickButton(routeDialog, /Проверить маршрут/i);
-    await flushPromises(6);
-    expect(routeDialog.querySelector('pre')).toBeNull();
+    clickButton(routeDialog, /^Проверить$/i);
+    await flushPromises(8);
     expect(routeDialog.textContent).toContain('Office-PC');
     expect(routeDialog.textContent).toContain('NL Proxy');
     expect(routeDialog.textContent).toContain('docs.example.com');
     closeAllModals();
     await flushPromises(2);
 
-    // Service Check (unlock-probe + address-check with { host } payload & structured table)
+    // Service Check modal (mode toggle, 5 KPI cards, 7-col progressive table, route_mismatch)
     clickButton(host, /Проверка сервисов/i);
-    await flushPromises(4);
-    const svcDialog = host.querySelector('[role="dialog"]')!;
-    clickButton(svcDialog, /Проверить сервисы/i);
-    await flushPromises(6);
-    expect(svcDialog.textContent).toContain('YouTube');
-    clickButton(svcDialog, /Проверить адрес/i);
-    await flushPromises(6);
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/diagnostics/address-check',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({ host: 'example.com' }),
-      }),
-    );
-    expect(svcDialog.querySelector('pre')).toBeNull();
-    expect(svcDialog.textContent).toContain('93.184.216.34');
-    expect(svcDialog.textContent).toContain('healthy');
+    const svcDialog = await waitForDialog(host);
+    await flushPromises(10);
+    expect(svcDialog.querySelectorAll('thead th').length).toBe(7);
+    expect(svcDialog.textContent).toContain('www.youtube.com');
+    clickButton(svcDialog, /Проверить все/i);
+    await flushPromises(12);
+    expect(svcDialog.textContent).toContain('198.18.0.15');
+    expect(svcDialog.textContent).toContain('мимо прокси');
     closeAllModals();
     await flushPromises(2);
 
-    // Support modal (Support Bundle + Blackbox capture)
-    clickButton(host, /Пакет поддержки/i);
+    // Doctor Report modal (3 tabs: Diagnostics, Self-Heal Journal, Text Report)
+    clickButton(host, /Отчёт и ремонт Doctor/i);
+    const docDialog = await waitForDialog(host);
+    await flushPromises(10);
+    expect(docDialog.textContent).toContain('Задержка DNS выше нормы');
+    clickButton(docDialog, /Журнал самовосстановления/i);
     await flushPromises(4);
-    const supDialog = host.querySelector('[role="dialog"]')!;
+    expect(docDialog.textContent).toContain('Cleared cache');
+    closeAllModals();
+    await flushPromises(2);
+
+    // Addresses modal (5 KPI tiles, 6-col table)
+    clickButton(host, /Адреса \(Address Health\)/i);
+    const addrDialog = await waitForDialog(host);
+    await flushPromises(10);
+    expect(addrDialog.textContent).toContain('cdn.example.com');
+    expect(addrDialog.textContent).toContain('93.184.216.34');
+    closeAllModals();
+    await flushPromises(2);
+
+    // Support Development donations modal
+    clickButton(host, /Поддержать разработку/i);
+    const donateDialog = await waitForDialog(host);
+    await flushPromises(4);
+    expect(donateDialog.textContent).toContain('Boosty');
+    expect(donateDialog.textContent).toContain('Bitcoin');
+    expect(donateDialog.textContent).toContain('TON');
+    closeAllModals();
+    await flushPromises(2);
+
+    // Support Bundle modal (Support Bundle + Blackbox capture)
+    clickButton(host, /Пакет поддержки/i);
+    const supDialog = await waitForDialog(host);
+    await flushPromises(4);
     clickButton(supDialog, /Собрать Support Bundle/i);
     await flushPromises(6);
     expect(supDialog.textContent).toContain('2.0.5-beta.8');
@@ -1308,16 +1595,24 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     closeAllModals();
     await flushPromises(2);
 
-    // Speedtest modal polling & cleanup on close
-    clickButton(host, /Замер скорости/i);
-    await flushPromises(4);
-    clickButton(host.querySelector('[role="dialog"]')!, /Запустить замер/i);
+    // Utility modals: Core Config (masked toggle) & Global Check
+    clickButton(host, /Конфиг ядра/i);
+    const cfgDialog = await waitForDialog(host);
     await flushPromises(6);
+    expect(cfgDialog.textContent).toContain('***');
+    closeAllModals();
+    await flushPromises(2);
+
+    // Speedtest modal auto-polls on mount (attaches to running test), Hetzner option, 2 decimals, cleanup on close
+    clickButton(host, /Замер скорости/i);
+    const spdDialog = await waitForDialog(host);
+    await flushPromises(6);
+    expect(spdDialog.textContent).toContain('Hetzner (DE)');
     await act(async () => {
       vi.advanceTimersByTime(750);
     });
     await flushPromises(6);
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('142.3 Mbps');
+    expect(spdDialog.textContent).toContain('142.30 Mbps');
     const pollsBeforeClose = fetchMock.mock.calls.filter(([url]) =>
       String(url).includes('/api/diagnostics/speedtest/status'),
     ).length;
@@ -1417,6 +1712,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     const host = mount(
       <div>
         <MonitoringView navKey="monitoring" />
+        <ModalHost />
         <ToastHost />
       </div>,
     );
@@ -1468,17 +1764,28 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     });
     await flushPromises(4);
 
-    // Filter by rule string -> close-filtered sends `section`, NOT `host`, and prunes matched conn
+    // Filter by rule string -> close-filtered dry-run preview modal -> confirm sends dry_run: false
     const searchInput = host.querySelector('input[type="search"]') as HTMLInputElement;
     setInputValue(searchInput, 'rule_set=youtube');
     await flushPromises(4);
     clickButton(host, /Закрыть отфильтрованные/i);
+    const previewDlg = await waitForDialog(host);
     await flushPromises(6);
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/core/connections/close-filtered',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ section: 'rule_set=youtube' }),
+        body: JSON.stringify({ section: 'rule_set=youtube', dry_run: true }),
+      }),
+    );
+    expect(previewDlg.textContent).toContain('Предпросмотр закрытия');
+    clickButton(previewDlg, /Закрыть \(1\)/i);
+    await flushPromises(6);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/core/connections/close-filtered',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ section: 'rule_set=youtube', dry_run: false }),
       }),
     );
 

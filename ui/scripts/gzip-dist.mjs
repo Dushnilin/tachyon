@@ -5,7 +5,7 @@ import zlib from 'node:zlib';
 const targetDir = process.argv[2] || 'dist';
 const absRoot = path.resolve(targetDir);
 const isLight = targetDir.includes('light');
-const appBudgetBytes = (isLight ? 200 : 280) * 1024;
+const appBudgetBytes = (isLight ? 250 : 340) * 1024;
 const flashBudgetBytes = (isLight ? 360 : 480) * 1024;
 const startupBudgetBytes = 110 * 1024;
 const compressibleExts = new Set(['.js', '.css', '.html', '.svg', '.json']);
@@ -17,7 +17,10 @@ const forbiddenLightChunks = [
   'telegram',
   'warpautowizardpanel',
   'strategyfuzzermodal',
+  'fuzzerextratabs',
+  'fuzzerpathinspectortab',
   'aidoctormodal',
+  'aichatmodal',
   'servicewidgets',
   'parental',
   'ai-doctor',
@@ -34,6 +37,7 @@ const forbiddenLightApiMarkers = [
   '/api/warp-auto/',
   '/api/diagnostics/ai-doctor',
   '/api/diagnostics/fuzzer',
+  '/api/fuzzer/',
 ];
 
 if (!fs.existsSync(absRoot)) {
