@@ -100,6 +100,7 @@ export const ScreenRegistry: Partial<Record<NavKey, ScreenLoader>> = {
   server: () => import('../features/clients/ServersView'),
   telegram: () => import('../features/settings/TelegramView'),
   /* @tachyon-full-only:end */
+  local_devices: () => import('../features/clients/LocalDevicesView'),
   diagnostic: () => import('../features/analytics/diagnostic/DiagnosticView'),
   monitoring: () => import('../features/analytics/monitoring/MonitoringView'),
   'settings:navigation': () => import('../features/settings/SettingsTabView'),

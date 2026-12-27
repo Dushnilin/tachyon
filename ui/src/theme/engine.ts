@@ -21,6 +21,7 @@ import {
   THEME_SCHEDULE_START_STORAGE_KEY,
   computeThemeCssVars,
   computeTypographyCssVars,
+  loadCustomThemes,
   type FontMonoPresetId,
   type FontSansPresetId,
   type FontSizePresetId,
@@ -65,9 +66,13 @@ function writeStorageIfChanged(key: string, value: string): void {
   }
 }
 
+export function getAllThemes(): TachyonThemeDefinition[] {
+  return [...BUILTIN_THEMES, ...loadCustomThemes()];
+}
+
 function getThemeById(id?: string | null): TachyonThemeDefinition {
   const target = String(id ?? '').trim();
-  return BUILTIN_THEMES.find((item) => item.id === target) ?? BUILTIN_THEMES[0];
+  return getAllThemes().find((item) => item.id === target) ?? BUILTIN_THEMES[0];
 }
 
 function parseMinutes(hhmm: string, fallbackMinutes: number): number {

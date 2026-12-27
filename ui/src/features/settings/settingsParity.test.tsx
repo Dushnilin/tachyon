@@ -1037,27 +1037,34 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     await flushPromises();
     expect(draftStore.dirtyCount).toBe(0);
 
-    // 4. Widgets reflect draftStore.resetDraft() immediately (no stale useState)
+    // 4. Widgets reflect draftStore.resetDraft() immediately and use beta.8 presets + show_component_* keys
+    vi.spyOn(endpoints.prefs, 'save').mockResolvedValue({ ok: true });
     const dashW = mount(<DashboardLayoutWidget />);
     const tabsW = mount(<TabsOrderWidget />);
     const compW = mount(<ComponentsVisibilityWidget />);
     const sdSecW = mount(<SmartDetectSectionsWidget />);
     act(() => {
-      draftStore.setField('settings', 'dashboard_preset', 'wide');
+      draftStore.setField('settings', 'dashboard_preset', 'command_center');
       draftStore.setField('settings', 'tab_order', ['section', 'dashboard']);
-      draftStore.setField('settings', 'hidden_tabs', ['comp:tachyon']);
+      draftStore.setField('settings', 'show_component_fptn', '0');
       draftStore.setField('settings', 'smart_detect_sections', []);
     });
     await flushPromises();
-    expect(Array.from(dashW.querySelectorAll('button')).find((b) => b.textContent?.includes('Широкий'))?.className).toContain('btn-primary');
+    expect(
+      dashW.querySelector('[data-dashboard-preset-btn="command_center"]')?.className,
+    ).toContain('btn-primary');
+    expect(dashW.querySelectorAll('[data-layout-widget-row]').length).toBe(8);
     expect((sdSecW.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(false);
     act(() => {
       draftStore.resetDraft();
     });
     await flushPromises();
-    expect(Array.from(dashW.querySelectorAll('button')).find((b) => b.textContent?.includes('Стандартный'))?.className).toContain('btn-primary');
+    expect(
+      dashW.querySelector('[data-dashboard-preset-btn="standard"]')?.className,
+    ).toContain('btn-primary');
     expect((sdSecW.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
     expect(tabsW.textContent).toContain('Дашборд');
+    expect(tabsW.textContent).toContain('Устройства LAN');
     expect(compW.textContent).toContain('Tachyon');
 
     // 5. Clearing number input shows error and never writes '' to draftStore
@@ -1226,5 +1233,108 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(dialog!.textContent).toContain('Таймаут');
     expect(dialog!.textContent).not.toContain('9999');
     expect(dialog!.textContent).toContain('Fastest DoH upstream');
+  });
+
+  it('covers Wave P3 parity: Keenetic gating, Updates edition switch/version picker/safe-update, and Telegram depends/bot_proxy_section', async () => {
+    // Keenetic gating hides widgets on OpenWrt and shows on Keenetic
+    appStore.setState({ meta: { edition: 'full', platform: { is_keenetic: false, kind: 'openwrt' } } });
+    const dnsOpenwrt = mount(<SettingsTabView navKey="settings:dns" />);
+    const netOpenwrt = mount(<SettingsTabView navKey="settings:network" />);
+    await flushPromises();
+    expect(dnsOpenwrt.querySelector('[data-field-key="_keenetic_rci_token"]')).toBeNull();
+    expect(netOpenwrt.querySelector('[data-field-key="keenetic_policy_mode"]')).toBeNull();
+
+    appStore.setState({ meta: { edition: 'full', platform: { is_keenetic: true, kind: 'keenetic' } } });
+    const dnsKeenetic = mount(<SettingsTabView navKey="settings:dns" />);
+    const netKeenetic = mount(<SettingsTabView navKey="settings:network" />);
+    await flushPromises();
+    expect(dnsKeenetic.querySelector('[data-field-key="_keenetic_rci_token"]')).not.toBeNull();
+    expect(netKeenetic.querySelector('[data-field-key="keenetic_policy_mode"]')).not.toBeNull();
+
+    // UpdatesView edition switch preflight & version picker
+    vi.spyOn(endpoints.updates, 'check').mockResolvedValue({
+      ok: true,
+      components: [
+        {
+          id: 'tachyon',
+          name: 'Tachyon',
+          version: '2.0.5-beta.9',
+          latest: '2.0.5-beta.9',
+          current_sha: 'aaaaaaa',
+          latest_sha: 'bbbbbbb',
+          status: 'outdated_same_release',
+          can_rollback: true,
+        },
+        {
+          id: 'tachyon-core',
+          name: 'Tachyon Core',
+          version: '0.4.4',
+          latest: '0.4.5',
+          status: 'outdated',
+          can_rollback: false,
+        },
+      ],
+    });
+    vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({
+      ok: true,
+      pending: false,
+      safe_update_enabled: false,
+      safe_update_confirm_mins: 10,
+      remaining_secs: 0,
+    });
+    const preflightSpy = vi.spyOn(endpoints.updates, 'editionPreflight').mockResolvedValue({
+      ok: true,
+      warnings: ['Telegram bot will be paused in Light edition'],
+    });
+    const releasesSpy = vi.spyOn(endpoints.components, 'releases').mockResolvedValue([
+      { tag: 'v0.4.5', version: '0.4.5', prerelease: false, body: '- Fix routing' },
+    ]);
+    vi.spyOn(endpoints.config, 'saveSettings').mockResolvedValue({ ok: true });
+
+    const updRoot = mount(
+      <>
+        <UpdatesView navKey="updates" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises(10);
+    expect(updRoot.textContent).toContain('aaaaaaa');
+    expect(updRoot.textContent).toContain('bbbbbbb');
+    expect(updRoot.querySelector('[data-safe-update-toggle]')).not.toBeNull();
+    expect(updRoot.querySelector('[data-safe-update-window]')).not.toBeNull();
+
+    const lightSwitchBtn = updRoot.querySelector('[data-edition-switch-btn="light"]') as HTMLButtonElement;
+    act(() => {
+      lightSwitchBtn.click();
+    });
+    await flushPromises(6);
+    expect(preflightSpy).toHaveBeenCalledWith('light', true);
+    expect(document.body.textContent).toContain('Telegram bot will be paused');
+
+    closeAllModals();
+    const versionsBtn = updRoot.querySelector('[data-versions-btn="tachyon-core"]') as HTMLButtonElement;
+    act(() => {
+      versionsBtn.click();
+    });
+    await flushPromises(6);
+    expect(releasesSpy).toHaveBeenCalled();
+    expect(document.body.textContent).toContain('v0.4.5');
+
+    // TelegramView depends gating & distinct '' vs 'direct' bot_proxy_section
+    vi.spyOn(endpoints.telegram, 'status').mockResolvedValue({ ok: true, running: false, configured: false });
+    draftStore.setField('telegram', 'enabled', false);
+    const tgOff = mount(<TelegramView navKey="telegram" />);
+    await flushPromises();
+    expect(tgOff.querySelector('#ty-field-bot_token')).toBeNull();
+
+    draftStore.setField('telegram', 'enabled', true);
+    const tgOn = mount(<TelegramView navKey="telegram" />);
+    await flushPromises();
+    const proxySel = tgOn.querySelector('#ty-field-bot_proxy_section') as HTMLSelectElement;
+    expect(proxySel).not.toBeNull();
+    const optVals = Array.from(proxySel.options).map((o) => o.value);
+    expect(optVals).toContain('');
+    expect(optVals).toContain('direct');
   });
 });

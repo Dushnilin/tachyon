@@ -1,21 +1,73 @@
 /* @tachyon-full-only:start */
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
+import { Switch } from '../../../components/Switch';
 import { tr } from '../../../i18n';
 import { appStore } from '../../../store/appStore';
 import { draftStore, useDraft } from '../../../store/draftStore';
 import { showToast } from '../../../store/toastStore';
 
+interface StreamSettingsState {
+  port: string;
+  cache_size_mb: string;
+  readahead_pieces: string;
+  connections_limit: string;
+  max_total_peers: string;
+  disconnect_timeout_secs: string;
+  disk_cache_path: string;
+  username: string;
+  password: string;
+  direct_bypass: boolean;
+  enable_dht: boolean;
+  enable_dlna: boolean;
+}
+
+const DEFAULT_STREAM_SETTINGS: StreamSettingsState = {
+  port: '8090',
+  cache_size_mb: '64',
+  readahead_pieces: '4',
+  connections_limit: '25',
+  max_total_peers: '100',
+  disconnect_timeout_secs: '30',
+  disk_cache_path: '',
+  username: '',
+  password: '',
+  direct_bypass: false,
+  enable_dht: true,
+  enable_dlna: false,
+};
+
+function parseStreamSettings(resp: Record<string, unknown>): StreamSettingsState {
+  const s =
+    resp.settings && typeof resp.settings === 'object'
+      ? (resp.settings as Record<string, unknown>)
+      : {};
+  return {
+    port: String(resp.port ?? s.port ?? '8090'),
+    cache_size_mb: String(s.cache_size_mb ?? '64'),
+    readahead_pieces: String(s.readahead_pieces ?? '4'),
+    connections_limit: String(s.connections_limit ?? '25'),
+    max_total_peers: String(s.max_total_peers ?? '100'),
+    disconnect_timeout_secs: String(s.disconnect_timeout_secs ?? '30'),
+    disk_cache_path: String(s.disk_cache_path ?? ''),
+    username: String(s.username ?? ''),
+    password: String(s.password ?? ''),
+    direct_bypass: Boolean(resp.direct_bypass ?? s.direct_bypass),
+    enable_dht: s.enable_dht !== false,
+    enable_dlna: Boolean(s.enable_dlna),
+  };
+}
+
 export function StreamPanelWidget() {
   const [status, setStatus] = useState<Record<string, unknown> | null>(null);
-  const [port, setPort] = useState('8090');
+  const [form, setForm] = useState<StreamSettingsState>(DEFAULT_STREAM_SETTINGS);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const resp = await endpoints.stream.status();
       setStatus(resp);
-      if (resp.port !== undefined) setPort(String(resp.port));
+      setForm(parseStreamSettings(resp));
     } catch {
       setStatus(null);
     }
@@ -25,78 +77,257 @@ export function StreamPanelWidget() {
     void load();
   }, [load]);
 
-  const runAction = async (action: string) => {
+  const runAction = async (action: 'start' | 'stop' | 'restart') => {
     setBusy(true);
     try {
-      await endpoints.stream.action({ action });
-      await load();
+      const resp = await endpoints.stream.action({ action });
+      if (resp && typeof resp === 'object') {
+        setStatus(resp);
+        setForm(parseStreamSettings(resp));
+      } else {
+        await load();
+      }
       showToast(tr(`Действие выполнено: ${action}`, `Action done: ${action}`), 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка Tachyon Stream', 'Tachyon Stream error'), 'error');
+      showToast(
+        err instanceof Error ? err.message : tr('Ошибка Tachyon Stream', 'Tachyon Stream error'),
+        'error',
+      );
     } finally {
       setBusy(false);
     }
   };
 
-  const savePort = async () => {
+  const saveSettings = async (reset = false) => {
     setBusy(true);
     try {
-      await endpoints.stream.saveSettings({ port: Number(port) || 8090 });
+      const payload = reset
+        ? { reset: true }
+        : {
+            port: Number(form.port) || 8090,
+            direct_bypass: form.direct_bypass,
+            settings: {
+              cache_size_mb: Number(form.cache_size_mb) || 64,
+              readahead_pieces: Number(form.readahead_pieces) || 4,
+              connections_limit: Number(form.connections_limit) || 25,
+              max_total_peers: Number(form.max_total_peers) || 100,
+              disconnect_timeout_secs: Number(form.disconnect_timeout_secs) || 30,
+              disk_cache_path: form.disk_cache_path.trim(),
+              username: form.username.trim(),
+              password: form.password,
+              direct_bypass: form.direct_bypass,
+              enable_dht: form.enable_dht,
+              enable_dlna: form.enable_dlna,
+            },
+          };
+      await endpoints.stream.saveSettings(payload);
       await load();
-      showToast(tr('Настройки Stream сохранены', 'Stream settings saved'), 'success');
+      showToast(
+        reset
+          ? tr('Настройки Stream сброшены', 'Stream settings reset')
+          : tr('Настройки Stream сохранены', 'Stream settings saved'),
+        'success',
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка сохранения', 'Save failed'), 'error');
+      showToast(
+        err instanceof Error ? err.message : tr('Ошибка сохранения', 'Save failed'),
+        'error',
+      );
     } finally {
       setBusy(false);
     }
   };
 
-  const installed = Boolean(status?.installed);
   const running = Boolean(status?.running);
+  const host =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : '192.168.1.1';
+  const webPanelUrl = `http://${host}:${Number(form.port) || 8090}`;
+  const cachedMb = Number(status?.cached_bytes ?? 0) / (1024 * 1024);
 
   return (
-    <div class="tachyon-stream-card">
+    <div class="tachyon-stream-card" data-stream-panel-widget>
       <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
         <div class="tachyon-stream-tags">
           <span class="tachyon-stream-tag">
-            {installed ? tr('Установлен', 'Installed') : tr('Не установлен', 'Not installed')}
-          </span>
-          <span class="tachyon-stream-tag">
             {running ? tr('Запущен', 'Running') : tr('Остановлен', 'Stopped')}
+          </span>
+          <span class="tachyon-stream-tag">{tr('Встроенный модуль', 'Built-in engine')}</span>
+          {status?.version && <span class="tachyon-stream-tag mono">v{String(status.version)}</span>}
+          <span class="tachyon-stream-tag ty-tabnum">
+            {tr('Пиры', 'Peers')}: {Number(status?.active_peers ?? 0)} · {cachedMb.toFixed(1)} MB
           </span>
         </div>
         <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-          {!installed ? (
-            <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void runAction('install')}>
-              {tr('Установить', 'Install')}
-            </button>
-          ) : (
-            <>
-              <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runAction(running ? 'stop' : 'start')}>
-                {running ? tr('Остановить', 'Stop') : tr('Запустить', 'Start')}
-              </button>
-              <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runAction('restart')}>
-                {tr('Перезапустить', 'Restart')}
-              </button>
-            </>
+          {running && (
+            <a
+              href={webPanelUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-sm btn-primary"
+            >
+              {tr('Открыть веб-панель', 'Open Web Panel')}
+            </a>
           )}
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={busy}
+            onClick={() => void runAction(running ? 'stop' : 'start')}
+          >
+            {running ? tr('Остановить', 'Stop') : tr('Запустить', 'Start')}
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={busy}
+            onClick={() => void runAction('restart')}
+          >
+            {tr('Перезапустить', 'Restart')}
+          </button>
+          <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void load()}>
+            {tr('Обновить', 'Refresh')}
+          </button>
         </div>
       </div>
+
       <div class="tachyon-stream-settings-grid">
-        <div class="ty-row" style={{ gap: '8px' }}>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Порт HTTP', 'HTTP port')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
-            value={port}
             min={1}
             max={65535}
-            aria-label={tr('Порт Stream', 'Stream port')}
-            onInput={(e) => setPort((e.currentTarget as HTMLInputElement).value)}
+            value={form.port}
+            onInput={(e) => setForm((f) => ({ ...f, port: (e.currentTarget as HTMLInputElement).value }))}
           />
-          <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void savePort()}>
-            {tr('Сохранить порт', 'Save port')}
-          </button>
-        </div>
+        </label>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Кэш (МБ)', 'Cache (MB)')}</span>
+          <input
+            type="number"
+            class="ty-input ty-tabnum"
+            min={4}
+            value={form.cache_size_mb}
+            onInput={(e) => setForm((f) => ({ ...f, cache_size_mb: (e.currentTarget as HTMLInputElement).value }))}
+          />
+        </label>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Предзагрузка (куски)', 'Readahead pieces')}</span>
+          <input
+            type="number"
+            class="ty-input ty-tabnum"
+            min={1}
+            value={form.readahead_pieces}
+            onInput={(e) => setForm((f) => ({ ...f, readahead_pieces: (e.currentTarget as HTMLInputElement).value }))}
+          />
+        </label>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Лимит соединений', 'Connection limit')}</span>
+          <input
+            type="number"
+            class="ty-input ty-tabnum"
+            min={1}
+            value={form.connections_limit}
+            onInput={(e) => setForm((f) => ({ ...f, connections_limit: (e.currentTarget as HTMLInputElement).value }))}
+          />
+        </label>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Макс. пиров всего', 'Max total peers')}</span>
+          <input
+            type="number"
+            class="ty-input ty-tabnum"
+            min={1}
+            value={form.max_total_peers}
+            onInput={(e) => setForm((f) => ({ ...f, max_total_peers: (e.currentTarget as HTMLInputElement).value }))}
+          />
+        </label>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Таймаут простоя (сек)', 'Idle timeout (s)')}</span>
+          <input
+            type="number"
+            class="ty-input ty-tabnum"
+            min={5}
+            value={form.disconnect_timeout_secs}
+            onInput={(e) => setForm((f) => ({ ...f, disconnect_timeout_secs: (e.currentTarget as HTMLInputElement).value }))}
+          />
+        </label>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Путь дискового кэша', 'Disk cache path')}</span>
+          <input
+            type="text"
+            class="ty-input mono"
+            placeholder="/mnt/usb/tachyon-stream"
+            value={form.disk_cache_path}
+            onInput={(e) => setForm((f) => ({ ...f, disk_cache_path: (e.currentTarget as HTMLInputElement).value }))}
+          />
+        </label>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Пользователь', 'Username')}</span>
+          <input
+            type="text"
+            class="ty-input"
+            autoComplete="off"
+            value={form.username}
+            onInput={(e) => setForm((f) => ({ ...f, username: (e.currentTarget as HTMLInputElement).value }))}
+          />
+        </label>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Пароль', 'Password')}</span>
+          <input
+            type="password"
+            class="ty-input"
+            autoComplete="new-password"
+            data-lpignore="true"
+            value={form.password}
+            onInput={(e) => setForm((f) => ({ ...f, password: (e.currentTarget as HTMLInputElement).value }))}
+          />
+        </label>
+      </div>
+
+      <div class="ty-row" style={{ gap: '16px', flexWrap: 'wrap' }}>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+          <Switch
+            checked={form.direct_bypass}
+            onChange={(checked) => setForm((f) => ({ ...f, direct_bypass: checked }))}
+          />
+          {tr('Прямой маршрут (в обход туннелей)', 'Direct bypass')}
+        </label>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+          <Switch
+            checked={form.enable_dht}
+            onChange={(checked) => setForm((f) => ({ ...f, enable_dht: checked }))}
+          />
+          DHT
+        </label>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+          <Switch
+            checked={form.enable_dlna}
+            onChange={(checked) => setForm((f) => ({ ...f, enable_dlna: checked }))}
+          />
+          DLNA
+        </label>
+      </div>
+
+      <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          class="btn btn-sm btn-primary"
+          disabled={busy}
+          onClick={() => void saveSettings(false)}
+        >
+          {tr('Сохранить настройки', 'Save settings')}
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={busy}
+          onClick={() => void saveSettings(true)}
+        >
+          {tr('Сбросить настройки', 'Reset settings')}
+        </button>
       </div>
     </div>
   );
@@ -106,13 +337,40 @@ interface TvDevice {
   id: string;
   name?: string;
   ip?: string;
+  screen_id?: string;
   enabled?: boolean;
+  connected?: boolean;
+  playback_state?: string;
 }
+
+interface DiscoveredTv {
+  name?: string;
+  ip?: string;
+  screen_id?: string;
+}
+
+const SPONSOR_CATEGORIES: ReadonlyArray<{ id: string; ru: string; en: string }> = [
+  { id: 'sponsor', ru: 'Спонсорство', en: 'Sponsor' },
+  { id: 'selfpromo', ru: 'Самореклама', en: 'Self-promo' },
+  { id: 'interaction', ru: 'Призывы (подписка)', en: 'Interaction' },
+  { id: 'intro', ru: 'Интро', en: 'Intro' },
+  { id: 'outro', ru: 'Аутро', en: 'Outro' },
+  { id: 'preview', ru: 'Превью', en: 'Preview' },
+  { id: 'music_offtopic', ru: 'Не музыка', en: 'Music off-topic' },
+  { id: 'filler', ru: 'Филлеры', en: 'Filler' },
+];
 
 export function TvSkipPanelWidget() {
   const [status, setStatus] = useState<Record<string, unknown> | null>(null);
   const [devices, setDevices] = useState<TvDevice[]>([]);
+  const [discovered, setDiscovered] = useState<DiscoveredTv[]>([]);
   const [pairCode, setPairCode] = useState('');
+  const [categories, setCategories] = useState<string[]>(['sponsor', 'selfpromo', 'interaction']);
+  const [skipAds, setSkipAds] = useState(true);
+  const [muteAds, setMuteAds] = useState(true);
+  const [minSegSecs, setMinSegSecs] = useState('3');
+  const [skipLeadSecs, setSkipLeadSecs] = useState('0.5');
+  const [whitelist, setWhitelist] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -120,6 +378,20 @@ export function TvSkipPanelWidget() {
       const resp = await endpoints.tvSkip.status();
       setStatus(resp);
       setDevices(Array.isArray(resp.devices) ? (resp.devices as TvDevice[]) : []);
+      const s =
+        resp.settings && typeof resp.settings === 'object'
+          ? (resp.settings as Record<string, unknown>)
+          : resp;
+      if (Array.isArray(s.categories)) {
+        setCategories((s.categories as unknown[]).map((c) => String(c)));
+      }
+      if (typeof s.skip_ads === 'boolean') setSkipAds(s.skip_ads);
+      if (typeof s.mute_ads === 'boolean') setMuteAds(s.mute_ads);
+      if (s.min_segment_secs !== undefined) setMinSegSecs(String(s.min_segment_secs));
+      if (s.skip_lead_secs !== undefined) setSkipLeadSecs(String(s.skip_lead_secs));
+      if (Array.isArray(s.channel_whitelist)) {
+        setWhitelist((s.channel_whitelist as unknown[]).map((c) => String(c)).join(', '));
+      }
     } catch {
       setStatus(null);
     }
@@ -141,12 +413,36 @@ export function TvSkipPanelWidget() {
     }
   };
 
-  const pair = async () => {
-    if (!pairCode.trim()) return;
+  const discover = async () => {
     setBusy(true);
     try {
-      await endpoints.tvSkip.pair({ tv_code: pairCode.trim() });
-      setPairCode('');
+      const resp = await endpoints.tvSkip.discover();
+      const list = Array.isArray(resp.devices)
+        ? (resp.devices as DiscoveredTv[])
+        : Array.isArray(resp.tvs)
+          ? (resp.tvs as DiscoveredTv[])
+          : [];
+      setDiscovered(list);
+      showToast(
+        list.length > 0
+          ? tr(`Найдено ТВ: ${list.length}`, `Discovered TVs: ${list.length}`)
+          : tr('ТВ в локальной сети не найдены', 'No LAN TVs discovered'),
+        'info',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка поиска ТВ', 'TV discovery failed'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pair = async (payload?: { tv_code?: string; screen_id?: string; name?: string }) => {
+    const req = payload ?? { tv_code: pairCode.trim() };
+    if (!req.tv_code && !req.screen_id) return;
+    setBusy(true);
+    try {
+      await endpoints.tvSkip.pair(req);
+      if (!payload) setPairCode('');
       await load();
       showToast(tr('Устройство привязано', 'Device paired'), 'success');
     } catch (err) {
@@ -156,23 +452,83 @@ export function TvSkipPanelWidget() {
     }
   };
 
+  const saveSettings = async () => {
+    setBusy(true);
+    try {
+      await endpoints.tvSkip.saveSettings({
+        categories,
+        skip_ads: skipAds,
+        mute_ads: muteAds,
+        min_segment_secs: Number(minSegSecs) || 0,
+        skip_lead_secs: Number(skipLeadSecs) || 0,
+        channel_whitelist: whitelist
+          .split(/[\n,;]+/)
+          .map((c) => c.trim())
+          .filter(Boolean),
+      });
+      await load();
+      showToast(tr('Настройки TV Skip сохранены', 'TV Skip settings saved'), 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка сохранения', 'Save failed'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleCategory = (catId: string) => {
+    setCategories((prev) =>
+      prev.includes(catId) ? prev.filter((x) => x !== catId) : [...prev, catId],
+    );
+  };
+
   const running = Boolean(status?.running);
 
   return (
-    <div class="tachyon-stream-card">
+    <div class="tachyon-stream-card" data-tv-skip-panel-widget>
       <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
         <span class="tachyon-stream-tag">
           {running ? tr('Запущен', 'Running') : tr('Остановлен', 'Stopped')}
         </span>
-        <div class="ty-row" style={{ gap: '6px' }}>
+        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
           <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runAction(running ? 'stop' : 'start')}>
             {running ? tr('Остановить', 'Stop') : tr('Запустить', 'Start')}
           </button>
           <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runAction('restart')}>
             {tr('Перезапустить', 'Restart')}
           </button>
+          <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void discover()}>
+            {tr('Найти ТВ в LAN', 'Discover LAN TVs')}
+          </button>
+          <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void load()}>
+            {tr('Обновить', 'Refresh')}
+          </button>
         </div>
       </div>
+
+      {discovered.length > 0 && (
+        <div class="ty-stack" style={{ gap: '6px' }}>
+          <strong style={{ fontSize: '12px' }}>{tr('Найденные телевизоры', 'Discovered TVs')}</strong>
+          {discovered.map((tv, idx) => (
+            <div key={tv.screen_id ?? tv.ip ?? idx} class="tachyon-stream-endpoint">
+              <span style={{ fontSize: '12.5px' }}>
+                {tv.name || tv.ip || tv.screen_id}
+                {tv.ip ? <span class="ty-muted mono"> ({tv.ip})</span> : null}
+              </span>
+              {tv.screen_id && (
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  disabled={busy}
+                  onClick={() => void pair({ screen_id: tv.screen_id, name: tv.name })}
+                >
+                  {tr('Подключить', 'Pair')}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
         <input
           type="text"
@@ -185,11 +541,19 @@ export function TvSkipPanelWidget() {
           {tr('Привязать ТВ', 'Pair TV')}
         </button>
       </div>
+
       {devices.length > 0 && (
         <div class="ty-stack">
           {devices.map((d) => (
             <div key={d.id} class="tachyon-stream-endpoint">
-              <span style={{ fontSize: '12.5px' }}>{d.name || d.ip || d.id}</span>
+              <span style={{ fontSize: '12.5px' }}>
+                {d.name || d.ip || d.id}
+                {d.connected ? (
+                  <span class="tachyon-stream-tag" style={{ marginLeft: '6px' }}>
+                    {d.playback_state || tr('Подключён', 'Connected')}
+                  </span>
+                ) : null}
+              </span>
               <div class="ty-row" style={{ gap: '6px' }}>
                 <button
                   type="button"
@@ -212,6 +576,74 @@ export function TvSkipPanelWidget() {
           ))}
         </div>
       )}
+
+      <div class="ty-stack" style={{ gap: '6px' }}>
+        <strong style={{ fontSize: '12px' }}>{tr('Категории SponsorBlock', 'SponsorBlock categories')}</strong>
+        <div class="tachyon-stream-settings-grid">
+          {SPONSOR_CATEGORIES.map((cat) => (
+            <label key={cat.id} class="ty-row" style={{ gap: '8px', fontSize: '12px' }}>
+              <input
+                type="checkbox"
+                checked={categories.includes(cat.id)}
+                onChange={() => toggleCategory(cat.id)}
+              />
+              {tr(cat.ru, cat.en)}
+            </label>
+          ))}
+        </div>
+      </div>
+
+      <div class="ty-row" style={{ gap: '16px', flexWrap: 'wrap' }}>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+          <Switch checked={skipAds} onChange={setSkipAds} />
+          {tr('Автопропуск рекламы', 'Auto-skip ads')}
+        </label>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+          <Switch checked={muteAds} onChange={setMuteAds} />
+          {tr('Выключать звук во время непропускаемой рекламы', 'Mute audio during unskippable ads')}
+        </label>
+      </div>
+
+      <div class="tachyon-stream-settings-grid">
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Мин. длина сегмента (сек)', 'Min segment length (s)')}</span>
+          <input
+            type="number"
+            class="ty-input ty-tabnum"
+            min={0}
+            step={0.5}
+            value={minSegSecs}
+            onInput={(e) => setMinSegSecs((e.currentTarget as HTMLInputElement).value)}
+          />
+        </label>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Упреждение пропуска (сек)', 'Skip lead time (s)')}</span>
+          <input
+            type="number"
+            class="ty-input ty-tabnum"
+            min={0}
+            step={0.1}
+            value={skipLeadSecs}
+            onInput={(e) => setSkipLeadSecs((e.currentTarget as HTMLInputElement).value)}
+          />
+        </label>
+        <label class="tachyon-auth-field">
+          <span class="tachyon-auth-label">{tr('Белый список каналов', 'Whitelisted channels')}</span>
+          <input
+            type="text"
+            class="ty-input"
+            placeholder="Channel A, Channel B"
+            value={whitelist}
+            onInput={(e) => setWhitelist((e.currentTarget as HTMLInputElement).value)}
+          />
+        </label>
+      </div>
+
+      <div>
+        <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void saveSettings()}>
+          {tr('Сохранить настройки', 'Save settings')}
+        </button>
+      </div>
     </div>
   );
 }
@@ -234,23 +666,67 @@ export function SmartDetectSectionsWidget() {
     update(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
   };
 
+  const move = (id: string, dir: -1 | 1) => {
+    const idx = selected.indexOf(id);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= selected.length) return;
+    const next = [...selected];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    update(next);
+  };
+
+  const ordered = [
+    ...selected
+      .map((id) => sections.find((s) => s.id === id))
+      .filter((s): s is (typeof sections)[number] => Boolean(s)),
+    ...sections.filter((s) => !selected.includes(s.id)),
+  ];
+
   return (
     <div class="tachyon-settings-list-card">
-      {sections.length === 0 ? (
+      {ordered.length === 0 ? (
         <span class="ty-muted" style={{ fontSize: '12px' }}>
           {tr('Нет подходящих прокси-секций.', 'No eligible proxy sections found.')}
         </span>
       ) : (
-        sections.map((sec) => (
-          <label key={sec.id} class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
-            <input
-              type="checkbox"
-              checked={selected.includes(sec.id)}
-              onChange={() => toggle(sec.id)}
-            />
-            {sec.label || sec.id}
-          </label>
-        ))
+        ordered.map((sec) => {
+          const selIdx = selected.indexOf(sec.id);
+          const isChecked = selIdx >= 0;
+          return (
+            <div key={sec.id} class="ty-row" style={{ justifyContent: 'space-between', gap: '8px' }}>
+              <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+                <input
+                  type="checkbox"
+                  checked={isChecked}
+                  onChange={() => toggle(sec.id)}
+                />
+                {sec.label || sec.id}
+              </label>
+              {isChecked && (
+                <div class="ty-row" style={{ gap: '4px' }}>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={selIdx === 0}
+                    aria-label={tr('Выше', 'Move up')}
+                    onClick={() => move(sec.id, -1)}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={selIdx === selected.length - 1}
+                    aria-label={tr('Ниже', 'Move down')}
+                    onClick={() => move(sec.id, 1)}
+                  >
+                    ↓
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })
       )}
     </div>
   );
@@ -265,6 +741,10 @@ interface DetectedDomain {
 export function SmartDetectDomainsWidget() {
   const [domains, setDomains] = useState<DetectedDomain[]>([]);
   const [probeDomain, setProbeDomain] = useState('');
+  const [sectionFilter, setSectionFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [expanded, setExpanded] = useState(true);
+  const [showAll, setShowAll] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -282,6 +762,29 @@ export function SmartDetectDomainsWidget() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const sectionCounts = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+    for (const d of domains) {
+      const key = d.section_id || d.section || 'other';
+      const label = d.section || d.section_id || tr('Прочие', 'Other');
+      const prev = counts.get(key);
+      counts.set(key, { label, count: (prev?.count ?? 0) + 1 });
+    }
+    return Array.from(counts.entries());
+  }, [domains]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return domains.filter((d) => {
+      const key = d.section_id || d.section || 'other';
+      if (sectionFilter !== 'all' && key !== sectionFilter) return false;
+      if (q && !d.domain.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [domains, sectionFilter, search]);
+
+  const visibleList = showAll ? filtered : filtered.slice(0, 12);
 
   const probe = async () => {
     const dom = probeDomain.trim();
@@ -315,6 +818,16 @@ export function SmartDetectDomainsWidget() {
     }
   };
 
+  const copyDomains = async () => {
+    const text = filtered.map((d) => d.domain).join('\n');
+    try {
+      await navigator.clipboard?.writeText(text);
+      showToast(tr('Список доменов скопирован', 'Domain list copied'), 'success');
+    } catch {
+      showToast(tr('Не удалось скопировать список', 'Failed to copy list'), 'error');
+    }
+  };
+
   return (
     <div class="tachyon-settings-list-card">
       <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
@@ -328,23 +841,81 @@ export function SmartDetectDomainsWidget() {
         <button type="button" class="btn btn-sm" disabled={busy || !probeDomain.trim()} onClick={() => void probe()}>
           {tr('Проверить домен', 'Probe domain')}
         </button>
-      </div>
-      {domains.length === 0 ? (
-        <span class="ty-muted" style={{ fontSize: '12px' }}>
-          {tr('Автоматически обнаруженных доменов пока нет.', 'No auto-detected domains yet.')}
-        </span>
-      ) : (
-        domains.map((d) => (
-          <div key={`${d.section_id ?? ''}-${d.domain}`} class="ty-snapshot-row">
-            <span class="mono" style={{ fontSize: '12.5px' }}>
-              {d.domain}{' '}
-              <span class="ty-muted">→ {d.section || d.section_id || '—'}</span>
-            </span>
-            <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void remove(d)}>
-              {tr('Удалить', 'Remove')}
+        {domains.length > 0 && (
+          <>
+            <button type="button" class="btn btn-sm" onClick={() => void copyDomains()}>
+              {tr('Копировать', 'Copy')}
             </button>
-          </div>
-        ))
+            <button type="button" class="btn btn-sm" onClick={() => setExpanded((v) => !v)}>
+              {expanded ? tr('Скрыть', 'Hide') : tr('Показать', 'Show')}
+            </button>
+          </>
+        )}
+      </div>
+
+      {expanded && (
+        <>
+          {sectionCounts.length > 1 && (
+            <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                class={`btn btn-sm ${sectionFilter === 'all' ? 'btn-primary' : ''}`}
+                onClick={() => setSectionFilter('all')}
+              >
+                {tr('Все', 'All')} ({domains.length})
+              </button>
+              {sectionCounts.map(([key, meta]) => (
+                <button
+                  key={key}
+                  type="button"
+                  class={`btn btn-sm ${sectionFilter === key ? 'btn-primary' : ''}`}
+                  onClick={() => setSectionFilter(key)}
+                >
+                  {meta.label} ({meta.count})
+                </button>
+              ))}
+            </div>
+          )}
+
+          {domains.length > 6 && (
+            <input
+              type="text"
+              class="ty-input"
+              value={search}
+              placeholder={tr('Фильтр доменов…', 'Filter domains…')}
+              onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
+            />
+          )}
+
+          {filtered.length === 0 ? (
+            <span class="ty-muted" style={{ fontSize: '12px' }}>
+              {tr('Автоматически обнаруженных доменов пока нет.', 'No auto-detected domains yet.')}
+            </span>
+          ) : (
+            <>
+              <div class="ty-stack" style={{ gap: '6px' }}>
+                {visibleList.map((d) => (
+                  <div key={`${d.section_id ?? ''}-${d.domain}`} class="ty-snapshot-row">
+                    <span class="mono" style={{ fontSize: '12.5px' }}>
+                      {d.domain}{' '}
+                      <span class="ty-muted">→ {d.section || d.section_id || '—'}</span>
+                    </span>
+                    <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void remove(d)}>
+                      {tr('Удалить', 'Remove')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {filtered.length > 12 && (
+                <button type="button" class="btn btn-sm" onClick={() => setShowAll((v) => !v)}>
+                  {showAll
+                    ? tr('Свернуть список', 'Show less')
+                    : tr(`Показать все (+${filtered.length - 12})`, `Show all (+${filtered.length - 12})`)}
+                </button>
+              )}
+            </>
+          )}
+        </>
       )}
     </div>
   );

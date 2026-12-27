@@ -20,6 +20,7 @@ export type NavKey =
   | 'schedule'
   | 'guest_mode'
   | 'server'
+  | 'local_devices'
   | 'diagnostic'
   | 'monitoring'
   | 'settings:navigation'
@@ -228,6 +229,18 @@ export const NAV_ITEMS: readonly NavItemDef[] = [
   },
   /* @tachyon-full-only:end */
   {
+    key: 'local_devices',
+    luciTab: 'local_devices',
+    parentMenu: 'clients',
+    simpleVisible: true,
+    labelRu: 'Устройства LAN',
+    labelEn: 'LAN Devices',
+    subtitleRu:
+      'Локальные клиенты сети, привязка к секциям, лимиты скорости и WoL',
+    subtitleEn: 'Local network devices, section assignments, speed limits and WoL',
+    icon: 'wifi',
+  },
+  {
     key: 'diagnostic',
     luciTab: 'diagnostic',
     parentMenu: 'analytics',
@@ -374,11 +387,87 @@ export function isNavItemAllowed(
   return false;
 }
 
+const NAV_TAB_ID_MAP: Partial<Record<NavKey, string>> = {
+  dashboard: 'dashboard',
+  'section:sections': 'section',
+  'section:outbounds': 'outbounds',
+  'section:conditions': 'conditions',
+  'section:balancers': 'balancers',
+  profile: 'profile',
+  schedule: 'schedule',
+  guest_mode: 'guest_mode',
+  server: 'server',
+  local_devices: 'local_devices',
+  diagnostic: 'diagnostic',
+  monitoring: 'monitoring',
+  'settings:navigation': 'settings:navigation',
+  'settings:dns': 'settings_dns',
+  'settings:network': 'settings_network',
+  'settings:services': 'settings_services',
+  'settings:advanced': 'settings_advanced',
+  'settings:ai': 'settings_ai',
+  'settings:updates': 'settings_updates',
+  updates: 'updates',
+  telegram: 'telegram',
+};
+
+const NAV_SHOW_FLAG_MAP: Partial<Record<NavKey, string>> = {
+  'section:sections': 'show_tab_section',
+  'section:outbounds': 'show_tab_outbounds',
+  'section:conditions': 'show_tab_conditions',
+  'section:balancers': 'show_tab_balancers',
+  profile: 'show_tab_profile',
+  schedule: 'show_tab_schedule',
+  guest_mode: 'show_tab_guest_mode',
+  server: 'show_tab_server',
+  local_devices: 'show_tab_local_devices',
+  diagnostic: 'show_tab_diagnostic',
+  monitoring: 'show_tab_monitoring',
+  'settings:dns': 'show_tab_settings_dns',
+  'settings:network': 'show_tab_settings_network',
+  'settings:services': 'show_tab_settings_services',
+  'settings:advanced': 'show_tab_settings_advanced',
+  'settings:ai': 'show_tab_settings_ai',
+  'settings:updates': 'show_tab_settings_updates',
+  updates: 'show_tab_updates',
+  telegram: 'show_tab_telegram',
+};
+
+export function navKeyToTabId(key: NavKey): string {
+  return NAV_TAB_ID_MAP[key] ?? key;
+}
+
+function isSettingFlagOff(value: unknown): boolean {
+  return value === false || value === 0 || value === '0' || value === 'false';
+}
+
 export function getVisibleNavItems(
   edition: Edition = appStore.getState().edition,
   capabilities: EditionCapabilities = appStore.getState().capabilities,
+  settings?: Record<string, unknown> | null,
 ): NavItemDef[] {
-  return NAV_ITEMS.filter((item) => isNavItemAllowed(item, edition, capabilities));
+  const allowed = NAV_ITEMS.filter((item) => {
+    if (!isNavItemAllowed(item, edition, capabilities)) return false;
+    if (!settings) return true;
+    // Pinned core screens stay visible so users can always navigate back to settings.
+    if (item.key === 'dashboard' || item.key === 'settings:navigation') return true;
+    const flag = NAV_SHOW_FLAG_MAP[item.key];
+    if (flag && isSettingFlagOff(settings[flag])) return false;
+    return true;
+  });
+
+  const rawOrder = settings?.tab_order;
+  if (!Array.isArray(rawOrder) || rawOrder.length === 0) return allowed;
+  const orderList = rawOrder.map((v) => String(v ?? '').trim()).filter(Boolean);
+  const rank = (item: NavItemDef): number => {
+    const id = navKeyToTabId(item.key);
+    const idx = orderList.indexOf(id);
+    if (idx >= 0) return idx;
+    const altIdx = orderList.indexOf(item.key);
+    if (altIdx >= 0) return altIdx;
+    return orderList.length + NAV_ITEMS.indexOf(item);
+  };
+  return [...allowed].sort((a, b) => rank(a) - rank(b));
 }
 
 export function getNavItem(key: string): NavItemDef | undefined {

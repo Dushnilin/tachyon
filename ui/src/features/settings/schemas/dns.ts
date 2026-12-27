@@ -459,6 +459,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: '_keenetic_rci_token',
     type: 'custom',
+    keeneticOnly: true,
     labelRu: 'Токен доступа Keenetic (RCI)',
     labelEn: 'Keenetic Access Token (RCI)',
     descRu:

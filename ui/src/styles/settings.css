@@ -218,3 +218,215 @@
     font-size: 12px;
   }
 }
+
+/* Simple Mode expert-field filtering (1-to-1 with beta.8) */
+[data-tachyon-ui-mode='simple'] [data-field-key='_dns_speed_test'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_upstream_mode'],
+[data-tachyon-ui-mode='simple'] [data-field-key='bootstrap_dns_server'],
+[data-tachyon-ui-mode='simple'] [data-field-key='bootstrap_dns_servers'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_fallback_server'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_fallback_servers'],
+[data-tachyon-ui-mode='simple'] [data-field-key='fallback_wan_main'],
+[data-tachyon-ui-mode='simple'] [data-field-key='fallback_wan_bootstrap'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_check_interval'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_recovery_check_interval'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_check_timeout'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_failure_threshold'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_recovery_threshold'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_rewrite_ttl'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_cache_size'],
+[data-tachyon-ui-mode='simple'] [data-field-key='fakeip_enabled'],
+[data-tachyon-ui-mode='simple'] [data-field-key='fakeip_inet4_range'],
+[data-tachyon-ui-mode='simple'] [data-field-key='fakeip_inet6_range'],
+[data-tachyon-ui-mode='simple'] [data-field-key='fakeip_exclude'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_detour_enabled'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_detour_section'],
+[data-tachyon-ui-mode='simple'] [data-field-key='tun_interface'],
+[data-tachyon-ui-mode='simple'] [data-field-key='tun_stack'],
+[data-tachyon-ui-mode='simple'] [data-field-key='tun_auto_route'],
+[data-tachyon-ui-mode='simple'] [data-field-key='tun_mtu'],
+[data-tachyon-ui-mode='simple'] [data-field-key='tun_inet4'],
+[data-tachyon-ui-mode='simple'] [data-field-key='tun_inet6'],
+[data-tachyon-ui-mode='simple'] [data-field-key='enable_output_network_interface'],
+[data-tachyon-ui-mode='simple'] [data-field-key='output_network_interface'],
+[data-tachyon-ui-mode='simple'] [data-field-key='enable_badwan_interface_monitoring'],
+[data-tachyon-ui-mode='simple'] [data-field-key='badwan_monitored_interfaces'],
+[data-tachyon-ui-mode='simple'] [data-field-key='badwan_reload_delay'],
+[data-tachyon-ui-mode='simple'] [data-field-key='enable_yacd'],
+[data-tachyon-ui-mode='simple'] [data-field-key='enable_yacd_wan_access'],
+[data-tachyon-ui-mode='simple'] [data-field-key='yacd_secret_key'],
+[data-tachyon-ui-mode='simple'] [data-field-key='p2p_ports'],
+[data-tachyon-ui-mode='simple'] [data-field-key='github_token'],
+[data-tachyon-ui-mode='simple'] [data-field-key='update_interval'],
+[data-tachyon-ui-mode='simple'] [data-field-key='download_all_presets'],
+[data-tachyon-ui-mode='simple'] [data-field-key='component_update_check_interval'],
+[data-tachyon-ui-mode='simple'] [data-field-key='component_auto_update_mode'],
+[data-tachyon-ui-mode='simple'] [data-field-key='component_auto_update_time'],
+[data-tachyon-ui-mode='simple'] [data-field-key='component_auto_update_targets'],
+[data-tachyon-ui-mode='simple'] [data-field-key='component_backup_enabled'],
+[data-tachyon-ui-mode='simple'] [data-field-key='latency_test_url'],
+[data-tachyon-ui-mode='simple'] [data-field-key='latency_test_mode'],
+[data-tachyon-ui-mode='simple'] [data-field-key='download_lists_via_proxy'],
+[data-tachyon-ui-mode='simple'] [data-field-key='download_lists_via_proxy_section'],
+[data-tachyon-ui-mode='simple'] [data-field-key='download_components_via_proxy'],
+[data-tachyon-ui-mode='simple'] [data-field-key='download_components_via_proxy_section'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dont_touch_dhcp'],
+[data-tachyon-ui-mode='simple'] [data-field-key='section_failover_enabled'],
+[data-tachyon-ui-mode='simple'] [data-field-key='section_failover_threshold'],
+[data-tachyon-ui-mode='simple'] [data-field-key='config_path'],
+[data-tachyon-ui-mode='simple'] [data-field-key='cache_path'],
+[data-tachyon-ui-mode='simple'] [data-field-key='log_level'],
+[data-tachyon-ui-mode='simple'] [data-field-key='dns_doq_ech'],
+[data-tachyon-ui-mode='simple'] [data-field-key='qos_priority_engine'],
+[data-tachyon-ui-mode='simple'] [data-field-key='warp_proxy_section'] {
+  display: none !important;
+}
+
+/* Quick controls 2x2 grid & layout editor */
+.tachyon-ui-quick-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 10px;
+}
+
+.tachyon-ui-quick-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  padding: 12px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tachyon-ui-quick-card__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tachyon-ui-quick-card__desc {
+  font-size: 11.5px;
+  color: var(--text2);
+  line-height: 1.4;
+}
+
+.tachyon-layout-widget-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  background: var(--bg);
+}
+
+.tachyon-ipv6-warning-banner {
+  padding: 8px 10px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* Updates overflow menu & badges */
+.tachyon-updates-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.tachyon-updates-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 450;
+  min-width: 190px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+}
+
+.tachyon-updates-menu__item {
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tachyon-updates-menu__item:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.tachyon-updates-menu__item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tachyon-status-dot-inline {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.tachyon-status-dot-inline.is-ok {
+  background: var(--success);
+}
+
+.tachyon-status-dot-inline.is-warn {
+  background: var(--warn);
+}
+
+.tachyon-status-dot-inline.is-danger {
+  background: var(--danger);
+}
+
+.tachyon-status-dot-inline.is-muted {
+  background: var(--text3);
+}
+
+.tachyon-badge-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tachyon-badge-btn:hover {
+  background: var(--hover);
+}
+
+.tachyon-prerelease-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+}

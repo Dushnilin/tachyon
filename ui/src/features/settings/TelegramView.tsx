@@ -37,12 +37,17 @@ const NOTIFY_KEYS: Array<{ key: string; ru: string; en: string }> = [
   { key: 'notify_fleet', ru: 'Мультироутер (Fleet)', en: 'Fleet status' },
 ];
 
+function isEnabledFlag(val: unknown): boolean {
+  return val === true || val === 1 || val === '1' || val === 'true';
+}
+
 export default function TelegramView(_props: ScreenProps) {
   useLang();
   useDraft();
   const rawSections = useAppSelector((s) => s.store?.sections);
   const [status, setStatus] = useState<Record<string, unknown> | null>(null);
   const [diagChecks, setDiagChecks] = useState<DiagCheck[]>([]);
+  const [diagUsername, setDiagUsername] = useState('');
   const [busy, setBusy] = useState(false);
 
   const loadStatus = useCallback(async () => {
@@ -55,6 +60,12 @@ export default function TelegramView(_props: ScreenProps) {
 
   useEffect(() => {
     void loadStatus();
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void loadStatus();
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
   }, [loadStatus]);
 
   const runAction = async (action: 'start' | 'stop' | 'restart') => {
@@ -88,6 +99,7 @@ export default function TelegramView(_props: ScreenProps) {
       const resp = await endpoints.telegram.diagnose();
       const checks = Array.isArray(resp.checks) ? (resp.checks as DiagCheck[]) : [];
       setDiagChecks(checks);
+      setDiagUsername(String(resp.bot_username ?? resp.username ?? '').trim());
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка диагностики', 'Diagnostics failed'), 'error');
     } finally {
@@ -100,7 +112,8 @@ export default function TelegramView(_props: ScreenProps) {
       ? (rawSections as Array<{ id?: string; label?: string }>)
       : [];
     return [
-      { value: '', label: tr('Напрямую (WAN)', 'Direct (WAN)') },
+      { value: '', label: tr('По умолчанию (авто — прокси)', 'Default (auto — service proxy)') },
+      { value: 'direct', label: tr('Напрямую (WAN, без прокси)', 'Direct WAN (no proxy)') },
       ...arr
         .filter((s) => s && typeof s.id === 'string')
         .map((s) => ({ value: String(s.id), label: String(s.label ?? s.id) })),
@@ -115,6 +128,9 @@ export default function TelegramView(_props: ScreenProps) {
       : [],
   };
 
+  const isBotEnabled = (vals: Record<string, unknown>) => isEnabledFlag(vals.enabled);
+  const configuredToken = Boolean(status?.configured) || rawValues.bot_token === '[REDACTED]';
+
   const fields: SchemaField[] = [
     {
       key: 'enabled',
@@ -125,52 +141,88 @@ export default function TelegramView(_props: ScreenProps) {
       key: 'bot_token',
       type: 'password',
       secret: true,
+      depends: isBotEnabled,
       label: tr('Токен бота (BotFather)', 'Bot Token (BotFather)'),
       description: tr(
         'Никогда не передаётся обратно в открытом виде.',
         'Never echoed back in plaintext.',
       ),
+      validate: (val, vals) => {
+        if (!isBotEnabled(vals)) return true;
+        if (configuredToken && (!val || val === '[REDACTED]')) return true;
+        if (!String(val ?? '').trim()) {
+          return tr('Укажите токен бота', 'Bot token is required');
+        }
+        return true;
+      },
     },
     {
       key: 'admin_ids',
       type: 'dynlist',
+      depends: isBotEnabled,
       label: tr('Разрешённые Admin ID', 'Allowed Admin IDs'),
       placeholder: '123456789',
+      validate: (val, vals) => {
+        if (!isBotEnabled(vals)) return true;
+        if (typeof val === 'string') {
+          if (!val.trim()) return true;
+          return /^-?[0-9]+$/.test(val.trim())
+            ? true
+            : tr('Admin ID должен быть числом', 'Admin ID must be numeric');
+        }
+        if (Array.isArray(val) && val.length === 0) {
+          return tr('Укажите хотя бы один Admin ID', 'At least one Admin ID is required');
+        }
+        return true;
+      },
     },
     {
       key: 'router_name',
       type: 'text',
+      depends: isBotEnabled,
       label: tr('Имя роутера в сообщениях', 'Router Name in Messages'),
     },
     {
       key: 'poll_interval',
       type: 'number',
+      depends: isBotEnabled,
       label: tr('Интервал опроса (сек)', 'Poll Interval (s)'),
       min: 1,
       max: 60,
+      validate: (val) => {
+        const n = Number(val);
+        return Number.isFinite(n) && n >= 1
+          ? true
+          : tr('Минимум 1 сек', 'Minimum 1 second');
+      },
     },
     {
       key: 'bot_proxy_section',
       type: 'select',
+      depends: isBotEnabled,
       label: tr('Секция прокси для бота', 'Proxy Section for Bot'),
       options: sectionOptions,
     },
     {
       key: 'bot_direct_fallback',
       type: 'switch',
+      depends: isBotEnabled,
       label: tr('Прямой резервный канал', 'Direct Fallback'),
     },
     {
       key: 'fallback_socks',
       type: 'text',
+      depends: isBotEnabled,
       label: tr('Резервный SOCKS5 прокси', 'Fallback SOCKS5 Proxy'),
       placeholder: 'socks5://127.0.0.1:1080',
     },
     {
       key: 'language',
       type: 'select',
+      depends: isBotEnabled,
       label: tr('Язык сообщений', 'Message Language'),
       options: [
+        { value: '', label: tr('Авто (как в панели)', 'Auto (follow panel)') },
         { value: 'ru', label: 'Русский' },
         { value: 'en', label: 'English' },
       ],
@@ -178,61 +230,95 @@ export default function TelegramView(_props: ScreenProps) {
     {
       key: 'marker_style',
       type: 'select',
+      depends: isBotEnabled,
       label: tr('Стиль маркеров статуса', 'Status Marker Style'),
       options: [
-        { value: 'text', label: tr('Текстовые ([OK], [!])', 'Text ([OK], [!])') },
+        { value: '', label: tr('Текстовые ([OK], [!], [ON])', 'Text ([OK], [!], [ON])') },
         { value: 'emoji', label: tr('Эмодзи', 'Emoji') },
       ],
     },
     {
       key: 'daily_report_enabled',
       type: 'switch',
+      depends: isBotEnabled,
       label: tr('Ежедневный отчёт', 'Daily Report'),
     },
     {
       key: 'daily_report_hour',
       type: 'number',
+      depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.daily_report_enabled),
       label: tr('Час ежедневного отчёта (0–23)', 'Daily Report Hour (0–23)'),
       min: 0,
       max: 23,
+      validate: (val) => {
+        const n = Number(val);
+        return Number.isFinite(n) && n >= 0 && n <= 23
+          ? true
+          : tr('Диапазон 0–23', 'Range 0–23');
+      },
     },
     {
       key: 'alert_cooldown_secs',
       type: 'number',
+      depends: isBotEnabled,
       label: tr('Пауза между повторными алертами (сек)', 'Alert Cooldown (s)'),
       min: 0,
+      validate: (val) => {
+        const n = Number(val);
+        return Number.isFinite(n) && n >= 0
+          ? true
+          : tr('Значение не может быть отрицательным', 'Must be >= 0');
+      },
     },
     {
       key: 'quiet_hours_enabled',
       type: 'switch',
+      depends: isBotEnabled,
       label: tr('Тихие часы', 'Quiet Hours'),
     },
     {
       key: 'quiet_hours_start',
       type: 'text',
+      depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.quiet_hours_enabled),
       label: tr('Начало тихих часов (ЧЧ:ММ)', 'Quiet Hours Start (HH:MM)'),
       placeholder: '23:00',
+      validate: (val, vals) => {
+        if (!isEnabledFlag(vals.quiet_hours_enabled)) return true;
+        return /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(val ?? '').trim())
+          ? true
+          : tr('Формат ЧЧ:ММ (например 23:00)', 'Expected HH:MM (e.g. 23:00)');
+      },
     },
     {
       key: 'quiet_hours_end',
       type: 'text',
+      depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.quiet_hours_enabled),
       label: tr('Окончание тихих часов (ЧЧ:ММ)', 'Quiet Hours End (HH:MM)'),
       placeholder: '07:00',
+      validate: (val, vals) => {
+        if (!isEnabledFlag(vals.quiet_hours_enabled)) return true;
+        return /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(val ?? '').trim())
+          ? true
+          : tr('Формат ЧЧ:ММ (например 07:00)', 'Expected HH:MM (e.g. 07:00)');
+      },
     },
     {
       key: 'quiet_hours_critical_bypass',
       type: 'switch',
+      depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.quiet_hours_enabled),
       label: tr('Пропускать критичные алерты в тихие часы', 'Bypass Quiet Hours for Critical Alerts'),
     },
     {
       key: 'webhook_secret',
       type: 'password',
       secret: true,
+      depends: isBotEnabled,
       label: tr('Секрет Webhook (опционально)', 'Webhook Secret (optional)'),
     },
     ...NOTIFY_KEYS.map((item): SchemaField => ({
       key: item.key,
       type: 'switch',
+      depends: isBotEnabled,
       label: tr(item.ru, item.en),
     })),
   ];
@@ -249,6 +335,10 @@ export default function TelegramView(_props: ScreenProps) {
   };
 
   const running = Boolean(status?.running);
+  const pid = Number(status?.pid ?? 0);
+  const botUsername = String(status?.bot_username ?? status?.username ?? diagUsername ?? '').trim();
+  const diagAllPassed =
+    diagChecks.length > 0 && diagChecks.every((c) => Boolean(c.ok ?? c.passed));
 
   return (
     <section class="card ty-stack" data-screen="telegram">
@@ -257,18 +347,26 @@ export default function TelegramView(_props: ScreenProps) {
           <div class="card-title" style={{ marginBottom: '4px' }}>
             {tr('Telegram-бот', 'Telegram Bot')}
           </div>
-          <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
-            {running ? tr('Запущен', 'Running') : tr('Остановлен', 'Stopped')}
-            {status?.configured ? '' : ` · ${tr('Не настроен', 'Not configured')}`}
-          </p>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <span class={`tachyon-status-dot-inline ${running ? 'is-ok' : 'is-danger'}`} />
+            <span class="ty-muted ty-tabnum" style={{ fontSize: '12.5px' }}>
+              {running ? tr('Запущен', 'Running') : tr('Остановлен', 'Stopped')}
+              {running && pid > 0 ? ` (PID: ${pid})` : ''}
+              {botUsername ? ` · @${botUsername.replace(/^@/, '')}` : ''}
+              {status?.configured ? '' : ` · ${tr('Не настроен', 'Not configured')}`}
+            </span>
+          </div>
         </div>
         <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-          <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runAction('start')}>
-            {tr('Запустить', 'Start')}
-          </button>
-          <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runAction('stop')}>
-            {tr('Остановить', 'Stop')}
-          </button>
+          {running ? (
+            <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runAction('stop')}>
+              {tr('Остановить', 'Stop')}
+            </button>
+          ) : (
+            <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void runAction('start')}>
+              {tr('Запустить', 'Start')}
+            </button>
+          )}
           <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runAction('restart')}>
             {tr('Перезапустить', 'Restart')}
           </button>
@@ -283,6 +381,14 @@ export default function TelegramView(_props: ScreenProps) {
 
       {diagChecks.length > 0 && (
         <div class="tachyon-settings-list-card">
+          <div class={diagAllPassed ? 'tachyon-auth-success' : 'tachyon-auth-error'} role="status">
+            {diagAllPassed
+              ? tr(
+                  `Все проверки пройдены${botUsername ? ` (@${botUsername.replace(/^@/, '')})` : ''}`,
+                  `All checks passed${botUsername ? ` (@${botUsername.replace(/^@/, '')})` : ''}`,
+                )
+              : tr('Обнаружены ошибки в конфигурации Telegram-бота', 'Telegram bot diagnostic checks found errors')}
+          </div>
           {diagChecks.map((check, idx) => {
             const passed = Boolean(check.ok ?? check.passed);
             return (

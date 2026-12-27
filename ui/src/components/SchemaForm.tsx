@@ -329,6 +329,9 @@ export function SchemaForm({
                 id={fieldId}
                 type={revealed ? 'text' : 'password'}
                 class="ty-input mono"
+                autoComplete="new-password"
+                data-1p-ignore="true"
+                data-lpignore="true"
                 value={isRedacted ? '' : String(rawVal ?? '')}
                 placeholder={
                   isRedacted

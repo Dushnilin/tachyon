@@ -9,6 +9,7 @@ import {
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
+  IconChevronUp,
   IconClock,
   IconClose,
   IconDashboard,
@@ -18,6 +19,7 @@ import {
   IconGlobe,
   IconLayout,
   IconLogOut,
+  IconMenu,
   IconNetwork,
   IconPlay,
   IconPlus,
@@ -35,9 +37,11 @@ import {
   IconUsers,
   IconWifi,
   IconWrench,
+  IconZap,
 } from '../components/Icons';
 import {
   applyAndBroadcastTheme,
+  openThemeBuilderLazy,
   openThemeModal,
   useActiveTheme,
 } from '../components/ThemeModal';
@@ -64,6 +68,7 @@ const UI_MODE_KEY = 'tachyon_ui_mode_v1';
 const SIDEBAR_POS_KEY = 'tachyon_sidebar_pos_v1';
 const LAYOUT_WIDTH_KEY = 'tachyon_layout_width_v1';
 const SIDEBAR_COLLAPSED_KEY = 'tachyon_sidebar_collapsed_v1';
+const TOPBAR_COLLAPSED_KEY = 'tachyon_topbar_collapsed_v1';
 const DISMISSED_UPDATE_SIG_KEY = 'tachyon_dismissed_update_sig_v1';
 
 function readStorage(key: string): string | null {
@@ -108,6 +113,13 @@ function resolveSidebarCollapsed(prefs?: { sidebar_collapsed?: unknown }): boole
   if (saved === 'true') return true;
   if (saved === 'false') return false;
   return Boolean(prefs?.sidebar_collapsed);
+}
+
+function resolveTopbarCollapsed(prefs?: { topbar_collapsed?: unknown }): boolean {
+  const saved = readStorage(TOPBAR_COLLAPSED_KEY);
+  if (saved === 'true') return true;
+  if (saved === 'false') return false;
+  return Boolean(prefs?.topbar_collapsed);
 }
 
 function resolveUiMode(prefs?: { ui_mode?: unknown }): UiMode {
@@ -222,6 +234,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const meta = useAppSelector((s) => s.meta);
   const bootstrap = useAppSelector((s) => s.bootstrap);
   const status = useAppSelector((s) => s.status);
+  const store = useAppSelector((s) => s.store);
   const edition = useAppSelector((s) => s.edition);
   const capabilities = useAppSelector((s) => s.capabilities);
   const activeNav = useAppSelector((s) => s.activeNav) as NavKey;
@@ -237,6 +250,11 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     resolveSidebarCollapsed(appStore.getState().uiPrefs),
   );
+  const [topbarCollapsed, setTopbarCollapsed] = useState<boolean>(() =>
+    resolveTopbarCollapsed(appStore.getState().uiPrefs),
+  );
+  const [ecoBusy, setEcoBusy] = useState(false);
+  const [ecoOverride, setEcoOverride] = useState<boolean | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({});
   const [cmdkOpen, setCmdkOpen] = useState(false);
@@ -251,11 +269,13 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   );
 
   const langWrapRef = useRef<HTMLDivElement>(null);
+  const lastChildByParentRef = useRef<Partial<Record<ParentMenuId, NavKey>>>({});
 
-  const visibleItems = useMemo(
-    () => getVisibleNavItems(edition, capabilities),
-    [edition, capabilities],
-  );
+  const liveSettings = {
+    ...(store?.settings ?? {}),
+    ...draftStore.getScopeValues('settings'),
+  };
+  const visibleItems = getVisibleNavItems(edition, capabilities, liveSettings);
 
   const activeItem = useMemo(
     () => visibleItems.find((i) => i.key === activeNav) ?? visibleItems[0],
@@ -292,6 +312,12 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     ) {
       setSidebarCollapsed(resolveSidebarCollapsed(uiPrefs));
     }
+    if (
+      !readStorage(TOPBAR_COLLAPSED_KEY) &&
+      uiPrefs?.topbar_collapsed !== undefined
+    ) {
+      setTopbarCollapsed(resolveTopbarCollapsed(uiPrefs));
+    }
     if (!readStorage(UI_MODE_KEY) && uiPrefs?.ui_mode !== undefined) {
       const nextMode = resolveUiMode(uiPrefs);
       if (nextMode !== appStore.getState().uiMode) {
@@ -307,14 +333,22 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   }, [activeItem, activeNav]);
 
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.tachyonUiMode = uiMode;
+      document.body.dataset.tachyonUiMode = uiMode;
+    }
+  }, [uiMode]);
+
+  useEffect(() => {
     if (activeItem?.parentMenu) {
+      lastChildByParentRef.current[activeItem.parentMenu] = activeItem.key;
       setExpandedMenus((prev) =>
         prev[activeItem.parentMenu!]
           ? prev
           : { ...prev, [activeItem.parentMenu!]: true },
       );
     }
-  }, [activeItem?.parentMenu]);
+  }, [activeItem?.parentMenu, activeItem?.key]);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -377,6 +411,46 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       return next;
     });
   }, []);
+
+  const handleToggleTopbarCollapsed = useCallback(() => {
+    setTopbarCollapsed((prev) => {
+      const next = !prev;
+      writeStorage(TOPBAR_COLLAPSED_KEY, String(next));
+      void endpoints.prefs.save({ topbar_collapsed: next }).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const rawEco = status?.lite_mode ?? bootstrap?.system?.lite_mode ?? store?.settings?.lite_mode;
+  const ecoActive =
+    ecoOverride !== null
+      ? ecoOverride
+      : rawEco === true || rawEco === 1 || rawEco === '1' || rawEco === 'true';
+
+  const handleToggleEco = useCallback(async () => {
+    if (ecoBusy) return;
+    const next = !ecoActive;
+    setEcoBusy(true);
+    try {
+      await endpoints.config.saveSettings({ lite_mode: next });
+      setEcoOverride(next);
+      showToast(
+        next
+          ? tr('Эко-режим Lite включён', 'Eco Mode (Lite) enabled')
+          : tr('Эко-режим Lite выключен', 'Eco Mode (Lite) disabled'),
+        'success',
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : tr('Не удалось переключить эко-режим', 'Failed to toggle Eco Mode'),
+        'error',
+      );
+    } finally {
+      setEcoBusy(false);
+    }
+  }, [ecoBusy, ecoActive]);
 
   const handleToggleBgAnim = useCallback(() => {
     setBgAnimEnabled((prev) => {
@@ -702,6 +776,43 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
 
       <button
         type="button"
+        class={`tachyon-topbar__icon-btn tachyon-topbar__eco-btn${ecoActive ? ' is-active' : ''}`}
+        aria-pressed={ecoActive}
+        disabled={ecoBusy}
+        title={
+          ecoActive
+            ? tr('Эко-режим Lite включён (снижена нагрузка)', 'Eco Mode (Lite) active')
+            : tr('Включить эко-режим Lite (снизить нагрузку CPU/RAM)', 'Enable Eco Mode (Lite) to reduce CPU/RAM')
+        }
+        onClick={() => void handleToggleEco()}
+      >
+        <IconZap size={13} />
+        <span>{tr('Эко', 'Eco')}</span>
+      </button>
+
+      {sidebarPos === 'left' && (
+        <button
+          type="button"
+          class="tachyon-topbar__icon-btn tachyon-topbar__collapse-btn"
+          aria-expanded={!topbarCollapsed}
+          aria-label={
+            topbarCollapsed
+              ? tr('Развернуть верхнюю панель', 'Expand top bar')
+              : tr('Свернуть верхнюю панель', 'Collapse top bar')
+          }
+          title={
+            topbarCollapsed
+              ? tr('Развернуть верхнюю панель', 'Expand top bar')
+              : tr('Свернуть верхнюю панель', 'Collapse top bar')
+          }
+          onClick={handleToggleTopbarCollapsed}
+        >
+          {topbarCollapsed ? <IconChevronDown size={14} /> : <IconChevronUp size={14} />}
+        </button>
+      )}
+
+      <button
+        type="button"
         class="tachyon-topbar__icon-btn tachyon-topbar__sidebar-pos-btn"
         aria-label={
           sidebarPos === 'top'
@@ -847,11 +958,31 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     </div>
   );
 
+  const showNestedMenu = sidebarPos === 'left' || mobileMenuOpen;
+
   const renderSidebarNav = () => (
     <nav
       class={`tachyon-sidebar__nav${mobileMenuOpen ? ' is-mobile-open' : ''}`}
       aria-label={tr('Навигация Tachyon', 'Tachyon navigation')}
     >
+      {sidebarPos === 'left' && (
+        <div class="tachyon-sidebar__cta-wrap">
+          <button
+            type="button"
+            class="btn btn-primary tachyon-sidebar__wizard-btn"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              handleOpenWizard();
+            }}
+          >
+            <IconPlus size={14} />
+            <span class="tachyon-sidebar__wizard-btn-text">
+              {tr('Подключение', 'Connection')}
+            </span>
+          </button>
+        </div>
+      )}
+
       {NAV_GROUPS.map((group) => {
         if (group.id === 'dashboard') {
           const dash = visibleItems.find((i) => i.key === 'dashboard');
@@ -880,22 +1011,30 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
 
         const hasActiveChild = groupItems.some((i) => i.key === resolvedNavKey);
         const isOpen =
-          sidebarPos === 'left' && (Boolean(expandedMenus[parentId]) || hasActiveChild);
+          showNestedMenu && (Boolean(expandedMenus[parentId]) || hasActiveChild);
+        const showParentUpdateBadge =
+          parentId === 'system' && updates.length > 0;
 
         return (
           <div key={group.id} class="tachyon-sidebar__menu-block">
             <button
               type="button"
+              data-nav-parent={parentId}
               class={`tachyon-sidebar__nav-item tachyon-sidebar__nav-parent${
                 hasActiveChild ? ' has-active-child' : ''
               }`}
-              aria-expanded={sidebarPos === 'left' ? isOpen : undefined}
+              aria-expanded={showNestedMenu ? isOpen : undefined}
               onClick={() => {
-                if (sidebarPos === 'top') {
-                  navigateTo(groupItems[0].key);
+                if (!showNestedMenu) {
+                  const remembered = lastChildByParentRef.current[parentId];
+                  const target =
+                    remembered && groupItems.some((i) => i.key === remembered)
+                      ? remembered
+                      : groupItems[0].key;
+                  navigateTo(target);
                   return;
                 }
-                if (sidebarCollapsed) {
+                if (sidebarPos === 'left' && sidebarCollapsed) {
                   setSidebarCollapsed(false);
                   writeStorage(SIDEBAR_COLLAPSED_KEY, 'false');
                   void endpoints.prefs.save({ sidebar_collapsed: false }).catch(() => {});
@@ -907,7 +1046,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
                 }
                 setExpandedMenus((prev) => ({
                   ...prev,
-                  [parentId]: !prev[parentId],
+                  [parentId]: !(prev[parentId] ?? hasActiveChild),
                 }));
               }}
             >
@@ -915,15 +1054,25 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
               <span class="tachyon-sidebar__nav-label">
                 {tr(group.labelRu, group.labelEn)}
               </span>
-              {sidebarPos === 'left' && (
-                <IconChevronDown
-                  size={13}
-                  className={`tachyon-sidebar__chevron${isOpen ? ' is-open' : ''}`}
-                />
+              {showParentUpdateBadge && (
+                <span class="tachyon-sidebar__update-badge" data-parent-update-badge>
+                  {updates.length}
+                </span>
+              )}
+              {showNestedMenu && (
+                <>
+                  <span class="tachyon-sidebar__nav-count">
+                    {groupItems.length}
+                  </span>
+                  <IconChevronDown
+                    size={13}
+                    className={`tachyon-sidebar__chevron${isOpen ? ' is-open' : ''}`}
+                  />
+                </>
               )}
             </button>
 
-            {sidebarPos === 'left' && (
+            {showNestedMenu && (
               <div class={`tachyon-sidebar__submenu${isOpen ? ' is-open' : ''}`}>
                 {groupItems.map((sub) => {
                   const isSubActive = sub.key === resolvedNavKey;
@@ -957,7 +1106,11 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   );
 
   return (
-    <div class="tachyon-app-root" data-layout-width={layoutWidth}>
+    <div
+      class="tachyon-app-root"
+      data-layout-width={layoutWidth}
+      data-topbar-collapsed={String(topbarCollapsed && sidebarPos === 'left')}
+    >
       <BackgroundLayer />
 
       {sidebarPos === 'top' && (
@@ -970,7 +1123,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
               aria-expanded={mobileMenuOpen}
               onClick={() => setMobileMenuOpen((prev) => !prev)}
             >
-              <IconSidebar size={15} />
+              {mobileMenuOpen ? <IconClose size={16} /> : <IconMenu size={16} />}
             </button>
             <button
               type="button"
@@ -980,6 +1133,11 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
               <TachyonMark size={18} />
               <span class="tachyon-topbar__brand-name">Tachyon</span>
             </button>
+            {activeItem && (
+              <span class="tachyon-mobile-active-label">
+                {formatNavLabel(activeItem, uiMode)}
+              </span>
+            )}
             <span class={`tachyon-status-pill ${statusDotClass}`}>
               <span class={`tachyon-status-dot ${statusDotClass}`} />
               <span>{statusLabel}</span>
@@ -989,7 +1147,9 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       )}
 
       {sidebarPos === 'left' && (
-        <header class="tachyon-topbar">
+        <header
+          class={`tachyon-topbar${topbarCollapsed ? ' is-collapsed' : ''}`}
+        >
           <div class="tachyon-topbar__left">
             <button
               type="button"
@@ -998,7 +1158,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
               aria-expanded={mobileMenuOpen}
               onClick={() => setMobileMenuOpen((prev) => !prev)}
             >
-              <IconSidebar size={15} />
+              {mobileMenuOpen ? <IconClose size={16} /> : <IconMenu size={16} />}
             </button>
             <button
               type="button"
@@ -1150,6 +1310,10 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
         onOpenWizard={handleOpenWizard}
         onOpenHistory={handleOpenHistory}
         onOpenThemes={() => openThemeModal()}
+        onOpenThemeBuilder={() => openThemeBuilderLazy()}
+        store={store}
+        ecoActive={ecoActive}
+        onToggleEco={() => void handleToggleEco()}
         uiMode={uiMode}
         onSetUiMode={handleSetUiMode}
         layoutWidth={layoutWidth}

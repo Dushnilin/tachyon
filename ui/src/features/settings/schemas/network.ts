@@ -14,6 +14,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'keenetic_policy_mode',
     type: 'custom',
+    keeneticOnly: true,
     labelRu: 'Политики доступа Keenetic',
     labelEn: 'Keenetic connection policies',
     descRu:

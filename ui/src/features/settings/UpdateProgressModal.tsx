@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import { ModalActions } from '../../components/Modal';
 import { tr } from '../../i18n';
 import { closeModal, openModal } from '../../store/modalStore';
+import { copyToClipboard } from './UpdatesModals';
 
 interface JobRecordPayload {
   id?: string;
   kind?: string;
   status?: string;
+  phase?: string;
   progress_pct?: number;
   logs?: string[];
   result?: Record<string, unknown>;
@@ -17,6 +19,8 @@ interface UpdateProgressBodyProps {
   component: string;
   action: string;
   jobId?: string;
+  releaseUrl?: string;
+  reloadOnComplete?: boolean;
   initialResult?: Record<string, unknown> | null;
   initialMessage?: string;
   onClose: () => void;
@@ -26,6 +30,8 @@ function UpdateProgressBody({
   component,
   action,
   jobId,
+  releaseUrl,
+  reloadOnComplete,
   initialResult,
   initialMessage,
   onClose,
@@ -50,15 +56,42 @@ function UpdateProgressBody({
         )
       : initialMessage || tr('Выполняется операция…', 'Running operation…'),
   );
+  const [phaseLabel, setPhaseLabel] = useState(hasSyncResult ? 'done' : 'running');
   const [done, setDone] = useState(hasSyncResult);
   const [failed, setFailed] = useState(hasSyncResult && !syncOk);
   const [progressPct, setProgressPct] = useState<number>(hasSyncResult ? 100 : 0);
   const [log, setLog] = useState(syncLogs);
+  const [reloading, setReloading] = useState(false);
+  const logOffsetRef = useRef(0);
 
   useEffect(() => {
     if (hasSyncResult) return;
     let active = true;
     let timer: number | null = null;
+
+    const triggerReloadProbe = () => {
+      if (!reloadOnComplete) return;
+      setReloading(true);
+      let attempts = 0;
+      const probe = async () => {
+        if (!active) return;
+        attempts += 1;
+        try {
+          await endpoints.meta.get();
+          if (active && typeof window !== 'undefined') {
+            window.location.reload();
+          }
+          return;
+        } catch {
+          if (attempts < 20 && active) {
+            timer = window.setTimeout(() => void probe(), 1500);
+          } else if (active) {
+            setReloading(false);
+          }
+        }
+      };
+      timer = window.setTimeout(() => void probe(), 1500);
+    };
 
     const poll = async () => {
       try {
@@ -70,10 +103,27 @@ function UpdateProgressBody({
         const match =
           (jobId ? jobs.find((j) => j.id === jobId) : undefined) ??
           jobs.find((j) => j.kind === component);
+
+        if (jobId && (!match || !Array.isArray(match.logs) || match.logs.length === 0)) {
+          try {
+            const logResp = await endpoints.components.jobLog(jobId, logOffsetRef.current);
+            const chunk = typeof logResp.log === 'string' ? logResp.log : '';
+            if (chunk && active) {
+              setLog((prev) => prev + chunk);
+            }
+            if (typeof logResp.offset === 'number') {
+              logOffsetRef.current = logResp.offset;
+            }
+          } catch {
+            // Optional streaming log endpoint.
+          }
+        }
+
         if (!match) {
           timer = window.setTimeout(() => void poll(), 1200);
           return;
         }
+        if (match.phase) setPhaseLabel(String(match.phase));
         const pct = Number(match.progress_pct ?? 0);
         if (Number.isFinite(pct)) setProgressPct(pct);
         if (Array.isArray(match.logs) && match.logs.length > 0) {
@@ -89,6 +139,7 @@ function UpdateProgressBody({
           status === 'error';
         if (isTerminal) {
           setDone(true);
+          setPhaseLabel(status);
           const resObj = (match.result ?? {}) as Record<string, unknown>;
           const isFailed =
             status === 'failed' || status === 'error' || resObj.ok === false;
@@ -102,6 +153,7 @@ function UpdateProgressBody({
                   : tr('Операция завершена', 'Operation complete')),
             ),
           );
+          if (!isFailed) triggerReloadProbe();
           return;
         }
         setStatusText(
@@ -123,11 +175,11 @@ function UpdateProgressBody({
       active = false;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [component, action, jobId, hasSyncResult]);
+  }, [component, action, jobId, hasSyncResult, reloadOnComplete]);
 
   return (
     <div class="ty-stack">
-      <div class="ty-row" style={{ justifyContent: 'space-between', gap: '8px' }}>
+      <div class="ty-row" style={{ justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
         <strong style={{ fontSize: '13px' }}>
           {component} — {action}
         </strong>
@@ -136,11 +188,13 @@ function UpdateProgressBody({
             ? tr('Ошибка', 'Error')
             : done
               ? tr('Готово', 'Done')
-              : `${tr('В процессе', 'In progress')} ${progressPct}%`}
+              : `${phaseLabel} · ${progressPct}%`}
         </span>
       </div>
       <p style={{ margin: 0, fontSize: '13px', color: failed ? 'var(--bad)' : 'var(--text2)' }}>
-        {statusText}
+        {reloading
+          ? tr('Служба перезапускается, ожидание готовности…', 'Services restarting, waiting for panel…')
+          : statusText}
       </p>
       {log && (
         <pre
@@ -160,6 +214,26 @@ function UpdateProgressBody({
         </pre>
       )}
       <ModalActions>
+        {log && (
+          <button
+            type="button"
+            class="btn btn-sm"
+            style={{ marginRight: 'auto' }}
+            onClick={() => void copyToClipboard(log, 'Лог скопирован', 'Log copied')}
+          >
+            {tr('Копировать лог', 'Copy log')}
+          </button>
+        )}
+        {releaseUrl && done && !failed && (
+          <a
+            href={releaseUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-sm"
+          >
+            {tr('Что нового?', "What's new?")}
+          </a>
+        )}
         <button type="button" class="btn" onClick={onClose}>
           {tr('Закрыть', 'Close')}
         </button>
@@ -172,6 +246,8 @@ export function openUpdateProgressModal(opts: {
   component: string;
   action: string;
   jobId?: string;
+  releaseUrl?: string;
+  reloadOnComplete?: boolean;
   result?: Record<string, unknown> | null;
   title?: string;
   initialMessage?: string;
@@ -185,6 +261,8 @@ export function openUpdateProgressModal(opts: {
         component={opts.component}
         action={opts.action}
         jobId={opts.jobId}
+        releaseUrl={opts.releaseUrl}
+        reloadOnComplete={opts.reloadOnComplete}
         initialResult={opts.result}
         initialMessage={opts.initialMessage}
         onClose={() => {

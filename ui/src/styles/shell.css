@@ -1028,12 +1028,85 @@
   }
   .tachyon-subnav {
     width: 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+    overflow-x: visible;
+  }
+  .tachyon-subnav__item {
+    padding: 4px 9px;
+    font-size: 11.5px;
   }
   .tachyon-subnav-actions {
     margin-left: 0;
     width: 100%;
     justify-content: flex-end;
   }
+  .tachyon-sidebar.is-mobile-open .tachyon-sidebar__nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+  }
+  .tachyon-sidebar.is-mobile-open .tachyon-sidebar__submenu.is-open {
+    display: flex;
+  }
+  .tachyon-sidebar.is-mobile-open .tachyon-sidebar__nav-count,
+  .tachyon-sidebar.is-mobile-open .tachyon-sidebar__chevron {
+    display: inline-flex;
+  }
+}
+
+.tachyon-mobile-active-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text2);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--hover);
+  border: 1px solid var(--border);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tachyon-topbar__eco-btn {
+  width: auto;
+  padding: 0 9px;
+  gap: 4px;
+}
+
+.tachyon-topbar__eco-btn.is-active {
+  color: var(--success);
+  border-color: var(--success-border);
+  background: var(--success-soft);
+}
+
+.tachyon-topbar.is-collapsed .tachyon-topbar__right > :not(.tachyon-topbar__collapse-btn):not(.tachyon-cmdk-trigger):not(.tachyon-topbar__history-btn) {
+  display: none;
+}
+
+.tachyon-theme-builder__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 8px 10px;
+}
+
+.tachyon-theme-builder__token {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tachyon-theme-builder__swatch {
+  width: 32px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
 @media (max-width: 640px) {

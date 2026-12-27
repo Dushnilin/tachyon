@@ -9,6 +9,7 @@ export const BG_ANIMATION_STORAGE_KEY = 'tachyon_ui_bg_animation';
 export const FONT_SANS_STORAGE_KEY = 'tachyon_ui_font_sans';
 export const FONT_MONO_STORAGE_KEY = 'tachyon_ui_font_mono';
 export const FONT_SIZE_STORAGE_KEY = 'tachyon_ui_font_size';
+export const CUSTOM_THEMES_STORAGE_KEY = 'tachyon_ui_custom_themes_v1';
 
 export type ThemeScheme = 'dark' | 'light';
 export type ThemeAutoMode = 'manual' | 'system' | 'schedule';
@@ -524,6 +525,169 @@ export const BUILTIN_THEMES: readonly TachyonThemeDefinition[] = [
 ];
 
 export const THEMES = BUILTIN_THEMES;
+
+export const CUSTOM_THEME_COLOR_FIELDS: ReadonlyArray<{
+  key: keyof TachyonThemeColors;
+  labelRu: string;
+  labelEn: string;
+}> = [
+  { key: 'bg', labelRu: 'Фон страницы', labelEn: 'Background' },
+  { key: 'surface', labelRu: 'Карточки', labelEn: 'Surface' },
+  { key: 'hover', labelRu: 'Наведение', labelEn: 'Hover' },
+  { key: 'elevated', labelRu: 'Приподнятый фон', labelEn: 'Elevated' },
+  { key: 'accent', labelRu: 'Акцент', labelEn: 'Accent' },
+  { key: 'accentHover', labelRu: 'Акцент (наведение)', labelEn: 'Accent hover' },
+  { key: 'text', labelRu: 'Основной текст', labelEn: 'Primary text' },
+  { key: 'text2', labelRu: 'Вторичный текст', labelEn: 'Secondary text' },
+  { key: 'text3', labelRu: 'Приглушённый текст', labelEn: 'Muted text' },
+  { key: 'success', labelRu: 'Успех', labelEn: 'Success' },
+  { key: 'warn', labelRu: 'Предупреждение', labelEn: 'Warning' },
+  { key: 'danger', labelRu: 'Ошибка', labelEn: 'Danger' },
+];
+
+export function stripJsonComments(raw: string): string {
+  let out = '';
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inStr) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') i++;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+export function loadCustomThemes(): TachyonThemeDefinition[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(CUSTOM_THEMES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: TachyonThemeDefinition[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Partial<TachyonThemeDefinition>;
+      const id = String(rec.id ?? '').trim();
+      const name = String(rec.name ?? '').trim();
+      if (!id || !name || BUILTIN_THEMES.some((b) => b.id === id)) continue;
+      const colors = normalizeThemeColors(rec.colors);
+      const scheme: ThemeScheme =
+        rec.scheme === 'light' || rec.scheme === 'dark'
+          ? rec.scheme
+          : inferSchemeFromBg(colors.bg);
+      out.push({ id, name, scheme, colors });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomThemes(themes: TachyonThemeDefinition[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(CUSTOM_THEMES_STORAGE_KEY, JSON.stringify(themes));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+export function upsertCustomTheme(
+  def: Omit<TachyonThemeDefinition, 'id'> & { id?: string },
+): TachyonThemeDefinition {
+  const existing = loadCustomThemes();
+  const cleanName = def.name.trim() || 'Custom Theme';
+  const colors = normalizeThemeColors(def.colors);
+  const scheme: ThemeScheme =
+    def.scheme === 'light' || def.scheme === 'dark'
+      ? def.scheme
+      : inferSchemeFromBg(colors.bg);
+  let id = String(def.id ?? '').trim();
+  if (!id || BUILTIN_THEMES.some((b) => b.id === id)) {
+    const slug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 24);
+    id = `custom-${slug || 'theme'}-${Date.now().toString(36)}`;
+  }
+  const saved: TachyonThemeDefinition = { id, name: cleanName, scheme, colors };
+  const idx = existing.findIndex((t) => t.id === id);
+  const next = idx >= 0 ? existing.map((t, i) => (i === idx ? saved : t)) : [...existing, saved];
+  saveCustomThemes(next);
+  return saved;
+}
+
+export function deleteCustomTheme(id: string): void {
+  const next = loadCustomThemes().filter((t) => t.id !== id);
+  saveCustomThemes(next);
+}
+
+export function exportThemeJson(theme: TachyonThemeDefinition): string {
+  return JSON.stringify(
+    {
+      name: theme.name,
+      scheme: theme.scheme,
+      colors: normalizeThemeColors(theme.colors),
+    },
+    null,
+    2,
+  );
+}
+
+export function parseThemeImportText(raw: string): {
+  name?: string;
+  scheme?: ThemeScheme;
+  colors: TachyonThemeColors;
+} {
+  const cleaned = stripJsonComments(String(raw ?? '').trim());
+  const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid theme JSON object');
+  }
+  const colorSource =
+    parsed.colors && typeof parsed.colors === 'object' && !Array.isArray(parsed.colors)
+      ? (parsed.colors as Partial<TachyonThemeColors>)
+      : (parsed as Partial<TachyonThemeColors>);
+  const colors = normalizeThemeColors(colorSource);
+  const schemeRaw = String(parsed.scheme ?? '').trim().toLowerCase();
+  const scheme: ThemeScheme =
+    schemeRaw === 'light' || schemeRaw === 'dark'
+      ? schemeRaw
+      : inferSchemeFromBg(colors.bg);
+  const name = typeof parsed.name === 'string' && parsed.name.trim()
+    ? parsed.name.trim()
+    : undefined;
+  return { name, scheme, colors };
+}
 
 export function normalizeHexColor(raw: unknown, fallback: string): string {
   const s = String(raw ?? '')

@@ -94,9 +94,13 @@ describe('native AppShell & chrome', () => {
     document.body.innerHTML = '';
   });
 
-  it('defines 5 navigation groups and 20 screens matching beta.8', () => {
+  it('defines 5 navigation groups and 21 screens including local_devices', () => {
     expect(NAV_GROUPS).toHaveLength(5);
-    expect(NAV_ITEMS).toHaveLength(20);
+    expect(NAV_ITEMS).toHaveLength(21);
+    const localDev = NAV_ITEMS.find((i) => i.key === 'local_devices');
+    expect(localDev).toBeDefined();
+    expect(isNavItemAllowed(localDev!, 'full', { edition: 'full' })).toBe(true);
+    expect(isNavItemAllowed(localDev!, 'light', { edition: 'light' })).toBe(true);
   });
 
   it('hides history badge when dirtyCount is 0 and expands button with .has-badge when dirty', () => {
@@ -148,6 +152,17 @@ describe('native AppShell & chrome', () => {
     expect(
       root.querySelector('.tachyon-sidebar')?.classList.contains('is-mobile-open'),
     ).toBe(true);
+    // In top mode, opening the mobile drawer renders full expandable accordion submenus + group count badges.
+    expect(root.querySelectorAll('.tachyon-sidebar__nav-count').length).toBe(4);
+    const routingParentMobile = root.querySelector(
+      '[data-nav-parent="routing"]',
+    ) as HTMLButtonElement;
+    expect(routingParentMobile).not.toBeNull();
+    act(() => {
+      routingParentMobile.click();
+    });
+    expect(root.querySelector('[data-nav-key="section:outbounds"]')).not.toBeNull();
+    expect(root.querySelector('[data-nav-key="local_devices"]')).not.toBeNull();
 
     const advancedBtn = Array.from(
       root.querySelectorAll('.tachyon-mode-switcher__btn'),
@@ -157,6 +172,7 @@ describe('native AppShell & chrome', () => {
       advancedBtn.click();
     });
     expect(appStore.getState().uiMode).toBe('advanced');
+    expect(document.documentElement.dataset.tachyonUiMode).toBe('advanced');
     expect(advancedBtn.classList.contains('is-active')).toBe(true);
 
     const posBtn = root.querySelector(
@@ -353,6 +369,102 @@ describe('native AppShell & chrome', () => {
     }
     expect(root.querySelector('[data-nav-key="dashboard"]')).not.toBeNull();
     expect(root.querySelector('[data-nav-key="section:sections"]')).not.toBeNull();
+    expect(root.querySelector('[data-nav-key="local_devices"]')).not.toBeNull();
+  });
+
+  it('wires tab_order and show_tab_* live, toggles Eco Mode, searches entities in CommandPalette, and opens ThemeBuilderModal', async () => {
+    const saveSettingsSpy = vi
+      .spyOn(endpoints.config, 'saveSettings')
+      .mockResolvedValue({ ok: true });
+    draftStore.initBaseline({
+      settings: {
+        show_tab_balancers: false,
+        tab_order: ['dashboard', 'monitoring', 'diagnostic'],
+      },
+      telegram: {},
+      guest_mode: {},
+    });
+    appStore.setState({
+      uiPrefs: { sidebar_pos: 'left' },
+      store: {
+        settings: { show_tab_balancers: false },
+        sections: [{ id: 'sec_media', label: 'Streaming Media', action: 'proxy' }],
+        outbound_sources: [{ id: 'sub_eu', label: 'EU Nodes Sub', type: 'subscription' }],
+        balancers: [{ id: 'bal_fast', label: 'Fastest EU' }],
+        conditions: [{ id: 'cond_home', label: 'Home LAN Only' }],
+      },
+    });
+
+    const root = mount(
+      <>
+        <AppShell />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+
+    // Hidden via show_tab_balancers=false
+    expect(root.querySelector('[data-nav-key="section:balancers"]')).toBeNull();
+
+    // Eco Mode toggle calls saveSettings({ lite_mode: true })
+    const ecoBtn = root.querySelector('.tachyon-topbar__eco-btn') as HTMLButtonElement;
+    expect(ecoBtn).not.toBeNull();
+    await act(async () => {
+      ecoBtn.click();
+      await Promise.resolve();
+    });
+    expect(saveSettingsSpy).toHaveBeenCalledWith({ lite_mode: true });
+
+    // CommandPalette live search finds configured section & navigates
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }),
+      );
+    });
+    const cmdkInput = document.querySelector('.tachyon-cmdk-input') as HTMLInputElement;
+    act(() => {
+      cmdkInput.value = 'Streaming Media';
+      cmdkInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const option = document.querySelector('.tachyon-cmdk-item') as HTMLButtonElement;
+    expect(option.textContent).toContain('Streaming Media');
+    act(() => {
+      option.click();
+    });
+    expect(appStore.getState().activeNav).toBe('section:sections');
+
+    // ThemeModal opens lazy ThemeBuilderModal with 12 color pickers & JSON import
+    const themeBtn = root.querySelector('.tachyon-topbar__theme-btn') as HTMLButtonElement;
+    act(() => {
+      themeBtn.click();
+    });
+    const builderTrigger = document.querySelector('[data-open-theme-builder]') as HTMLButtonElement;
+    expect(builderTrigger).not.toBeNull();
+    await act(async () => {
+      builderTrigger.click();
+      await Promise.resolve();
+    });
+    for (
+      let i = 0;
+      i < 40 && document.querySelectorAll('[data-theme-color-token]').length < 12;
+      i++
+    ) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    }
+    await flushPromises();
+    expect(document.querySelectorAll('[data-theme-color-token]').length).toBe(12);
+    const nameInput = document.querySelector('[data-theme-builder-name]') as HTMLInputElement;
+    act(() => {
+      nameInput.value = 'Slate Custom';
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      (document.querySelector('[data-theme-builder-save]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(localStorage.getItem('tachyon_ui_custom_themes_v1')).toContain('Slate Custom');
   });
 
   it('renders LoginScreen, posts to /api/login, and clears authRequired on success', async () => {

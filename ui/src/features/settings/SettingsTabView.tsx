@@ -1,10 +1,12 @@
 import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
+import { confirmDialog } from '../../components/ConfirmDialog';
 import { SchemaForm, type SchemaField } from '../../components/SchemaForm';
 import { tr, useLang } from '../../i18n';
 import { appStore, isFullFeatureAvailable, useAppSelector } from '../../store/appStore';
 import { draftStore, useDraft } from '../../store/draftStore';
+import { getVisibleNavItems, type NavKey } from '../../shell/navConfig';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import '../../styles/settings.css';
 import {
@@ -105,6 +107,26 @@ function normalizeSettingsValues(raw: Record<string, unknown>): Record<string, u
   return next;
 }
 
+const FAIL_CLOSED_GUARD_KEYS = new Set([
+  'fakeip_enabled',
+  'dns_intercept_all',
+  'dns_intercept_all_mode',
+  'webrtc_leak_protect',
+  'webrtc_leak_protect_mode',
+  'emergency_direct_bypass',
+]);
+
+function isKeeneticRuntime(
+  meta: { platform?: { is_keenetic?: boolean; kind?: string } } | null | undefined,
+  bootstrap: { platform?: { is_keenetic?: boolean; kind?: string } } | null | undefined,
+): boolean {
+  if (meta?.platform?.is_keenetic === true || bootstrap?.platform?.is_keenetic === true) {
+    return true;
+  }
+  const kind = String(meta?.platform?.kind ?? bootstrap?.platform?.kind ?? '').toLowerCase();
+  return kind.includes('keenetic');
+}
+
 function DnsSpeedBindings({
   subTab,
   values,
@@ -112,6 +134,8 @@ function DnsSpeedBindings({
   interfaces,
   clashUiUrl,
   isFullAvailable,
+  isKeenetic,
+  failClosedSections,
   renderCustomWidget,
   onChange,
 }: {
@@ -121,6 +145,8 @@ function DnsSpeedBindings({
   interfaces: string[];
   clashUiUrl: string;
   isFullAvailable: boolean;
+  isKeenetic: boolean;
+  failClosedSections: string[];
   renderCustomWidget: (
     field: SchemaField,
     vals: Record<string, unknown>,
@@ -156,11 +182,22 @@ function DnsSpeedBindings({
       interfaces,
       clashUiUrl,
       isFullAvailable,
+      isKeenetic,
+      failClosedSections,
       dnsType: protocol,
       dnsSpeedEnabled: isDnsSpeedProtocolSupported(protocol),
       dnsSpeedPill: dnsSpeed.renderPingPill,
     }),
-    [sections, interfaces, clashUiUrl, isFullAvailable, protocol, dnsSpeed.renderPingPill],
+    [
+      sections,
+      interfaces,
+      clashUiUrl,
+      isFullAvailable,
+      isKeenetic,
+      failClosedSections,
+      protocol,
+      dnsSpeed.renderPingPill,
+    ],
   );
 
   const fields = useMemo(
@@ -196,6 +233,10 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const rawSections = useAppSelector((s) => s.store?.sections);
   const clashApiAddr = useAppSelector((s) => s.store?.settings?.clash_api_addr);
   const edition = useAppSelector((s) => s.edition);
+  const capabilities = useAppSelector((s) => s.capabilities);
+  const appMeta = useAppSelector((s) => s.meta);
+  const bootstrap = useAppSelector((s) => s.bootstrap);
+  const uiPrefs = useAppSelector((s) => s.uiPrefs);
   const [interfaces, setInterfaces] = useState<string[]>([]);
 
   useEffect(() => {
@@ -221,7 +262,13 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
 
   const sections = useMemo(() => {
     const arr = Array.isArray(rawSections)
-      ? (rawSections as Array<{ id?: string; label?: string; action?: string }>)
+      ? (rawSections as Array<{
+          id?: string;
+          label?: string;
+          action?: string;
+          enabled?: boolean;
+          fail_policy?: string;
+        }>)
       : [];
     return arr
       .filter((s) => s && typeof s.id === 'string')
@@ -229,8 +276,28 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
         id: String(s.id),
         label: String(s.label ?? s.id),
         action: s.action ? String(s.action) : undefined,
+        failPolicy: s.fail_policy ? String(s.fail_policy).toLowerCase() : '',
+        enabled: s.enabled !== false,
       }));
   }, [rawSections]);
+
+  const failClosedSections = useMemo(
+    () =>
+      sections
+        .filter((s) => s.enabled && s.failPolicy === 'fail_closed')
+        .map((s) => s.label || s.id),
+    [sections],
+  );
+
+  const isKeenetic = isKeeneticRuntime(appMeta, bootstrap);
+  const sidebarPos = String(uiPrefs?.sidebar_pos ?? 'top');
+  const settingsNavTabs = useMemo(
+    () =>
+      getVisibleNavItems(edition, capabilities).filter((item) =>
+        item.key.startsWith('settings:'),
+      ),
+    [edition, capabilities],
+  );
 
   const values = normalizeSettingsValues(draftStore.getScopeValues('settings'));
   const clashUiUrl = resolveClashUiUrl(
@@ -238,7 +305,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   );
   const isFullAvailable = edition !== 'light' && isFullFeatureAvailable();
 
-  const onChange = useCallback((key: string, val: unknown) => {
+  const applyFieldChange = useCallback((key: string, val: unknown) => {
     if (key === 'disable_quic') {
       const baseSettings = appStore.getState().store?.settings;
       const baseQuic = baseSettings?.disable_quic;
@@ -264,6 +331,33 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
     }
     draftStore.setField('settings', key, val);
   }, []);
+
+  const onChange = useCallback(
+    (key: string, val: unknown) => {
+      const isRiskyDisable =
+        failClosedSections.length > 0 &&
+        FAIL_CLOSED_GUARD_KEYS.has(key) &&
+        (key === 'emergency_direct_bypass'
+          ? val === true || val === '1'
+          : val === false || val === '0' || val === 'off');
+      if (isRiskyDisable) {
+        void confirmDialog({
+          title: tr('Активна политика Fail-Closed', 'Fail-Closed policy is active'),
+          message: tr(
+            `Секции с политикой fail-closed (${failClosedSections.join(', ')}) требуют строгой защиты от утечек. Изменить параметр «${key}»?`,
+            `Fail-closed sections (${failClosedSections.join(', ')}) rely on strict leak protection. Change "${key}" anyway?`,
+          ),
+          confirmLabel: tr('Подтвердить изменение', 'Proceed'),
+          danger: true,
+        }).then((ok) => {
+          if (ok) applyFieldChange(key, val);
+        });
+        return;
+      }
+      applyFieldChange(key, val);
+    },
+    [failClosedSections, applyFieldChange],
+  );
 
   const renderCustomWidget = useCallback(
     (
@@ -354,12 +448,41 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       interfaces,
       clashUiUrl,
       isFullAvailable,
+      isKeenetic,
+      failClosedSections,
     };
     return buildSettingsFields(ALL_SETTINGS_SCHEMAS[subTab], ctx);
-  }, [subTab, sections, interfaces, clashUiUrl, isFullAvailable]);
+  }, [subTab, sections, interfaces, clashUiUrl, isFullAvailable, isKeenetic, failClosedSections]);
+
+  const showFailClosedBanner =
+    failClosedSections.length > 0 && (subTab === 'dns' || subTab === 'services');
 
   return (
     <section class="card ty-stack" data-settings-tab={subTab}>
+      {sidebarPos === 'left' && settingsNavTabs.length > 1 && (
+        <div
+          class="tachyon-subnav tachyon-settings-inline-tabs"
+          role="tablist"
+          aria-label={tr('Разделы настроек', 'Settings sections')}
+        >
+          {settingsNavTabs.map((item) => {
+            const isActive = item.key === (`settings:${subTab}` as NavKey);
+            return (
+              <button
+                key={item.key}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                class={`tachyon-subnav__item${isActive ? ' is-active' : ''}`}
+                onClick={() => appStore.setState({ activeNav: item.key })}
+              >
+                {tr(item.labelRu, item.labelEn)}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div>
         <div class="card-title" style={{ marginBottom: '4px' }}>
           {tr(meta.titleRu, meta.titleEn)}
@@ -369,6 +492,15 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
         </p>
       </div>
 
+      {showFailClosedBanner && (
+        <div class="tachyon-ipv6-warning-banner" role="status" data-fail-closed-note>
+          {tr(
+            `Fail-Closed активен для секций: ${failClosedSections.join(', ')}. Отключение защиты от утечек потребует подтверждения.`,
+            `Fail-Closed is active on sections: ${failClosedSections.join(', ')}. Disabling leak protection requires confirmation.`,
+          )}
+        </div>
+      )}
+
       {subTab === 'dns' ? (
         <DnsSpeedBindings
           subTab={subTab}
@@ -377,6 +509,8 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
           interfaces={interfaces}
           clashUiUrl={clashUiUrl}
           isFullAvailable={isFullAvailable}
+          isKeenetic={isKeenetic}
+          failClosedSections={failClosedSections}
           renderCustomWidget={renderCustomWidget}
           onChange={onChange}
         />

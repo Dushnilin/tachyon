@@ -29,6 +29,7 @@ export interface SettingsSchemaContext {
   dnsSpeedEnabled?: boolean;
   failClosedSections?: string[];
   isFullAvailable?: boolean;
+  isKeenetic?: boolean;
 }
 
 export interface SettingsFieldSpec {
@@ -65,6 +66,7 @@ export interface SettingsFieldSpec {
   step?: number;
   rows?: number;
   fullOnly?: boolean;
+  keeneticOnly?: boolean;
   capability?: string;
   depends?: (values: Record<string, unknown>) => boolean;
   validate?: (
@@ -217,6 +219,9 @@ export function buildSettingsFields(
   const out: SchemaField[] = [];
   for (const spec of specs) {
     if (spec.fullOnly && ctx.isFullAvailable === false) {
+      continue;
+    }
+    if (spec.keeneticOnly && !ctx.isKeenetic) {
       continue;
     }
     const key = spec.storeKey ?? spec.uciKey;

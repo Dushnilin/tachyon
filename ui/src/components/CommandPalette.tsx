@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { UiMode } from '../api/types';
+import type { StoreSnapshot, UiMode } from '../api/types';
 import { tr } from '../i18n';
 import type { NavItemDef, NavKey } from '../shell/navConfig';
-import { BUILTIN_THEMES } from '../theme/catalog';
+import { BUILTIN_THEMES, loadCustomThemes } from '../theme/catalog';
 import { IconSearch } from './Icons';
 import { applyAndBroadcastTheme } from './ThemeModal';
 
@@ -24,6 +24,10 @@ export interface CommandPaletteProps {
   onOpenWizard?: () => void;
   onOpenHistory?: () => void;
   onOpenThemes?: () => void;
+  onOpenThemeBuilder?: () => void;
+  store?: StoreSnapshot | null;
+  ecoActive?: boolean;
+  onToggleEco?: () => void;
   uiMode: UiMode;
   onSetUiMode: (mode: UiMode) => void;
   layoutWidth: 'compact' | 'full';
@@ -39,6 +43,10 @@ export function CommandPalette({
   onOpenWizard,
   onOpenHistory,
   onOpenThemes,
+  onOpenThemeBuilder,
+  store,
+  ecoActive,
+  onToggleEco,
   uiMode,
   onSetUiMode,
   layoutWidth,
@@ -142,6 +150,56 @@ export function CommandPalette({
       });
     }
 
+    if (onOpenThemeBuilder) {
+      out.push({
+        id: 'act:theme-builder',
+        group: quickGroup,
+        title: tr(
+          'Создать свою тему / Импорт JSON',
+          'Create Custom Theme / Import JSON',
+        ),
+        subtitle: tr(
+          '12 цветовых токенов, живой предпросмотр и импорт JSON/JSONC',
+          '12 color tokens, live preview and JSON/JSONC import',
+        ),
+        badge: tr('Палитра', 'Builder'),
+        keywords: 'custom theme builder json import конструктор тема палитра',
+        run: onOpenThemeBuilder,
+      });
+    }
+
+    if (onToggleEco) {
+      out.push({
+        id: 'act:eco-mode',
+        group: quickGroup,
+        title: ecoActive
+          ? tr('Выключить эко-режим (Lite)', 'Disable Eco Mode (Lite)')
+          : tr('Включить эко-режим (Lite)', 'Enable Eco Mode (Lite)'),
+        subtitle: tr(
+          'Экономия RAM/CPU на роутере за счёт снижения фоновых проверок',
+          'Reduce router RAM/CPU usage by lowering background checks',
+        ),
+        badge: ecoActive ? tr('Вкл', 'On') : tr('Выкл', 'Off'),
+        keywords: 'eco lite mode эко экономия ram cpu',
+        run: onToggleEco,
+      });
+    }
+
+    if (navItems.some((n) => n.key === 'settings:navigation')) {
+      out.push({
+        id: 'act:panel-auth',
+        group: quickGroup,
+        title: tr('Авторизация и пароль панели', 'Panel Login & Password'),
+        subtitle: tr(
+          'Переключение режима входа (LuCI / свой пароль) и смена пароля',
+          'Switch login mode (LuCI / custom password) and change credentials',
+        ),
+        badge: tr('Вход', 'Auth'),
+        keywords: 'auth login password вход пароль авторизация',
+        run: () => onNavigate('settings:navigation'),
+      });
+    }
+
     if (onRestartService) {
       out.push({
         id: 'act:restart',
@@ -170,8 +228,59 @@ export function CommandPalette({
       });
     }
 
+    if (store) {
+      const entityGroup = tr('Объекты конфигурации', 'Configured Objects');
+      const pushEntities = (
+        arr: unknown,
+        prefix: string,
+        navKey: NavKey,
+        badgeRu: string,
+        badgeEn: string,
+        kw: string,
+      ) => {
+        if (!Array.isArray(arr) || !navItems.some((n) => n.key === navKey)) return;
+        for (const entry of arr) {
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          const id = String(rec.id ?? rec.name ?? '').trim();
+          const label = String(rec.label ?? rec.name ?? rec.title ?? id).trim();
+          if (!id && !label) continue;
+          const sub = String(
+            rec.type ?? rec.action ?? rec.protocol ?? rec.strategy ?? rec.url ?? id,
+          ).trim();
+          out.push({
+            id: `${prefix}:${id || label}`,
+            group: entityGroup,
+            title: label || id,
+            subtitle: sub || id,
+            badge: tr(badgeRu, badgeEn),
+            keywords: `${kw} ${id} ${label} ${sub}`,
+            run: () => onNavigate(navKey),
+          });
+        }
+      };
+
+      pushEntities(store.sections, 'sec', 'section:sections', 'Секция', 'Section', 'section секция маршрут');
+      pushEntities(
+        store.outbound_sources ?? store.sources,
+        'src',
+        'section:outbounds',
+        'Узел',
+        'Source',
+        'source outbound node subscription подписка узел',
+      );
+      pushEntities(store.balancers, 'bal', 'section:balancers', 'Баланс.', 'Balancer', 'balancer балансировщик');
+      pushEntities(store.conditions, 'cond', 'section:conditions', 'Условие', 'Condition', 'condition условие правило');
+      /* @tachyon-full-only:start */
+      pushEntities(store.servers, 'srv', 'server', 'Сервер', 'Inbound', 'server inbound сервер');
+      pushEntities(store.profiles, 'prof', 'profile', 'Профиль', 'Profile', 'profile профиль');
+      pushEntities(store.schedules, 'sch', 'schedule', 'Расписание', 'Schedule', 'schedule расписание');
+      /* @tachyon-full-only:end */
+    }
+
     const themeGroup = tr('Цветовые темы', 'Color Themes');
-    for (const theme of BUILTIN_THEMES) {
+    const allThemes = [...loadCustomThemes(), ...BUILTIN_THEMES];
+    for (const theme of allThemes) {
       out.push({
         id: `theme:${theme.id}`,
         group: themeGroup,
@@ -200,11 +309,15 @@ export function CommandPalette({
   }, [
     query,
     navItems,
+    store,
+    ecoActive,
     uiMode,
     layoutWidth,
     onOpenWizard,
     onOpenHistory,
     onOpenThemes,
+    onOpenThemeBuilder,
+    onToggleEco,
     onSetUiMode,
     onSetLayoutWidth,
     onRestartService,

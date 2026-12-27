@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import { confirmDialog } from '../../../components/ConfirmDialog';
 import { tr } from '../../../i18n';
@@ -36,25 +36,55 @@ export function WatchdogWidget() {
     }
   };
 
+  const running = Boolean(status?.running);
+  const backoffs = Number(status?.backoff_count ?? status?.backoffs ?? 0);
+  const restarts = Number(status?.restarts_10m ?? status?.restarts ?? 0);
+  const mode = String(status?.mode ?? status?.recovery_mode ?? '').trim();
+  const lastAction = String(status?.last_action ?? '').trim();
+  const emergencyBypass = Boolean(status?.emergency_bypass_active ?? status?.emergency_direct_bypass);
+
   return (
-    <div class="tachyon-settings-list-card">
-      <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-        <span class="tachyon-stream-tag">
-          {status?.running
-            ? tr('Watchdog активен', 'Watchdog active')
-            : tr('Watchdog остановлен', 'Watchdog stopped')}
-        </span>
-        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-          <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void act('start')}>
-            {tr('Запустить', 'Start')}
-          </button>
-          <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void act('stop')}>
-            {tr('Остановить', 'Stop')}
-          </button>
-          <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void act('reset_backoff')}>
-            {tr('Сбросить паузу', 'Reset backoff')}
-          </button>
+    <div class="tachyon-settings-list-card" data-watchdog-widget>
+      {emergencyBypass && (
+        <div class="tachyon-ipv6-warning-banner" role="alert">
+          {tr(
+            'Активирован аварийный прямой маршрут (emergency direct bypass). Проверьте состояние ядра и туннелей.',
+            'Emergency direct bypass is active. Check core and tunnel health.',
+          )}
         </div>
+      )}
+
+      <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+        <div class="ty-row" style={{ gap: '8px' }}>
+          <span class={`tachyon-status-dot-inline ${running ? 'is-ok' : 'is-danger'}`} />
+          <span class="tachyon-stream-tag">
+            {running
+              ? tr('Watchdog активен', 'Watchdog active')
+              : tr('Watchdog остановлен', 'Watchdog stopped')}
+          </span>
+        </div>
+        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+          {running ? (
+            <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void act('stop')}>
+              {tr('Остановить', 'Stop')}
+            </button>
+          ) : (
+            <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void act('start')}>
+              {tr('Запустить', 'Start')}
+            </button>
+          )}
+          {backoffs > 0 && (
+            <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void act('reset_backoff')}>
+              {tr('Сбросить паузу', 'Reset backoff')}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div class="ty-muted ty-tabnum" style={{ fontSize: '12px' }}>
+        {mode ? `${tr('Режим', 'Mode')}: ${mode} · ` : ''}
+        {lastAction ? `${tr('Последнее действие', 'Last action')}: ${lastAction} · ` : ''}
+        {tr('Перезапуски (10 мин)', 'Restarts (10m)')}: {restarts} · Backoffs: {backoffs}
       </div>
     </div>
   );
@@ -86,7 +116,10 @@ function formatSnapshotTime(raw?: number | string): string {
 export function SnapshotsWidget() {
   const [items, setItems] = useState<SnapshotEntry[]>([]);
   const [label, setLabel] = useState('');
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [transferCode, setTransferCode] = useState('');
   const [busy, setBusy] = useState(false);
+  const importFileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -118,7 +151,10 @@ export function SnapshotsWidget() {
   const restore = async (fileKey: string) => {
     const ok = await confirmDialog({
       title: tr('Восстановить снимок?', 'Restore snapshot?'),
-      message: tr('Текущая конфигурация будет заменена выбранным снимком.', 'Current configuration will be replaced by the selected snapshot.'),
+      message: tr(
+        'Текущая конфигурация будет заменена выбранным снимком.',
+        'Current configuration will be replaced by the selected snapshot.',
+      ),
       confirmLabel: tr('Восстановить', 'Restore'),
     });
     if (!ok) return;
@@ -147,8 +183,73 @@ export function SnapshotsWidget() {
     }
   };
 
+  const downloadSnapshot = async (fileKey: string) => {
+    setBusy(true);
+    try {
+      const resp = await endpoints.snapshots.exportSnapshot({ file: fileKey });
+      const blob = new Blob([JSON.stringify(resp, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `tachyon-snapshot-${fileKey.replace(/[^a-z0-9._-]+/gi, '_')}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка выгрузки снимка', 'Export failed'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyTransferCode = async () => {
+    setBusy(true);
+    try {
+      const resp = await endpoints.diagnostics.ticketExport();
+      const code = String(resp.ticket ?? resp.code ?? JSON.stringify(resp));
+      await navigator.clipboard?.writeText(code);
+      showToast(tr('Код переноса скопирован', 'Transfer code copied'), 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка экспорта кода', 'Failed to export code'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const importTransferCode = async () => {
+    const code = transferCode.trim();
+    if (!code) return;
+    setBusy(true);
+    try {
+      await endpoints.diagnostics.ticketImport({ ticket: code });
+      setTransferCode('');
+      setShowPasteBox(false);
+      await load();
+      await refreshBootstrap();
+      showToast(tr('Код переноса импортирован', 'Transfer code imported'), 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка импорта кода', 'Import code failed'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const importProfileFile = async (file: File) => {
+    setBusy(true);
+    try {
+      const text = await file.text();
+      await endpoints.snapshots.importSnapshot({ spec: text });
+      await load();
+      await refreshBootstrap();
+      showToast(tr('Профиль импортирован', 'Profile imported'), 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка импорта профиля', 'Profile import failed'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <div class="tachyon-settings-list-card">
+    <div class="tachyon-settings-list-card" data-snapshots-widget>
       <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
         <input
           type="text"
@@ -160,7 +261,52 @@ export function SnapshotsWidget() {
         <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void save()}>
           {tr('Создать снимок', 'Create snapshot')}
         </button>
+        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => importFileRef.current?.click()}>
+          {tr('Импорт профиля', 'Import Profile')}
+        </button>
+        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void copyTransferCode()}>
+          {tr('Копировать код переноса', 'Copy Transfer Code')}
+        </button>
+        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => setShowPasteBox((v) => !v)}>
+          {tr('Вставить код переноса', 'Paste Transfer Code')}
+        </button>
+        <input
+          ref={importFileRef}
+          type="file"
+          accept=".json,.yaml,.yml"
+          style={{ display: 'none' }}
+          onChange={(ev) => {
+            const file = (ev.currentTarget as HTMLInputElement).files?.[0];
+            if (file) void importProfileFile(file);
+          }}
+        />
       </div>
+
+      {showPasteBox && (
+        <div class="ty-stack" style={{ gap: '6px' }}>
+          <textarea
+            class="ty-textarea mono"
+            rows={3}
+            value={transferCode}
+            placeholder={tr('Вставьте код переноса…', 'Paste transfer code…')}
+            onInput={(e) => setTransferCode((e.currentTarget as HTMLTextAreaElement).value)}
+          />
+          <div class="ty-row" style={{ gap: '6px' }}>
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              disabled={busy || !transferCode.trim()}
+              onClick={() => void importTransferCode()}
+            >
+              {tr('Применить код', 'Apply code')}
+            </button>
+            <button type="button" class="btn btn-sm" onClick={() => setShowPasteBox(false)}>
+              {tr('Отмена', 'Cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {items.length === 0 ? (
         <span class="ty-muted" style={{ fontSize: '12px' }}>
           {tr('Снимков пока нет.', 'No snapshots yet.')}
@@ -175,7 +321,10 @@ export function SnapshotsWidget() {
                 <div style={{ fontSize: '13px', fontWeight: 500 }}>{item.name || item.label || fileKey}</div>
                 {tsText && <div class="ty-muted mono" style={{ fontSize: '11px' }}>{tsText}</div>}
               </div>
-              <div class="ty-row" style={{ gap: '6px' }}>
+              <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void downloadSnapshot(fileKey)}>
+                  {tr('Скачать', 'Download')}
+                </button>
                 <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void restore(fileKey)}>
                   {tr('Восстановить', 'Restore')}
                 </button>
@@ -192,19 +341,32 @@ export function SnapshotsWidget() {
 }
 
 export function RecoveryBundleWidget() {
+  const [includeSecrets, setIncludeSecrets] = useState(false);
+  const [savePath, setSavePath] = useState('');
+  const [verifyStatus, setVerifyStatus] = useState<string | null>(null);
+  const [verifyOk, setVerifyOk] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
+  const verifyFileRef = useRef<HTMLInputElement>(null);
 
   const exportBundle = async () => {
     setBusy(true);
     try {
-      const resp = await endpoints.diagnostics.recoveryBundle();
-      const blob = new Blob([JSON.stringify(resp, null, 2)], { type: 'application/json' });
+      const resp = await endpoints.diagnostics.recoveryBundle(includeSecrets);
+      const bundle = resp.bundle ?? resp;
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = `tachyon-recovery-${Date.now()}.json`;
       a.click();
       URL.revokeObjectURL(url);
+      const meta = (bundle as Record<string, unknown>);
+      const filesCount = Array.isArray(meta.files) ? meta.files.length : 0;
+      const sha = String(meta.manifest_sha256 ?? '').slice(0, 12);
+      setVerifyOk(true);
+      setVerifyStatus(
+        `${tr('Выгружено файлов', 'Exported files')}: ${filesCount}${sha ? ` · SHA: ${sha}` : ''}`,
+      );
       showToast(tr('Пакет восстановления выгружен', 'Recovery bundle exported'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка экспорта', 'Export failed'), 'error');
@@ -213,13 +375,112 @@ export function RecoveryBundleWidget() {
     }
   };
 
+  const saveToDisk = async () => {
+    const p = savePath.trim();
+    if (!p) return;
+    setBusy(true);
+    try {
+      const resp = await endpoints.diagnostics.saveRecoveryBundle({
+        include_secrets: includeSecrets,
+        save_path: p,
+      });
+      setVerifyOk(true);
+      setVerifyStatus(
+        `${tr('Сохранено в', 'Saved to')}: ${String(resp.saved_path ?? p)}`,
+      );
+      showToast(tr('Пакет восстановления сохранён на диск', 'Recovery bundle saved to disk'), 'success');
+    } catch (err) {
+      setVerifyOk(false);
+      const msg = err instanceof Error ? err.message : tr('Ошибка сохранения на диск', 'Failed to save bundle');
+      setVerifyStatus(msg);
+      showToast(msg, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verifyFile = async (file: File) => {
+    setBusy(true);
+    try {
+      const parsed = JSON.parse(await file.text()) as Record<string, unknown>;
+      const resp = await endpoints.diagnostics.verifyRecovery(parsed);
+      const ok = resp.ok !== false && (!Array.isArray(resp.errors) || resp.errors.length === 0);
+      setVerifyOk(ok);
+      if (ok) {
+        const filesCount = Number(resp.file_count ?? resp.files_checked ?? 0);
+        setVerifyStatus(
+          `${tr('Пакет корректен', 'Bundle valid')}${filesCount ? ` (${filesCount})` : ''}`,
+        );
+      } else {
+        const errs = Array.isArray(resp.errors) ? resp.errors.join('; ') : String(resp.error ?? 'Invalid bundle');
+        setVerifyStatus(`${tr('Ошибка проверки', 'Verification failed')}: ${errs}`);
+      }
+    } catch (err) {
+      setVerifyOk(false);
+      setVerifyStatus(err instanceof Error ? err.message : tr('Некорректный JSON', 'Invalid JSON'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <div class="tachyon-settings-list-card">
+    <div class="tachyon-settings-list-card" data-recovery-bundle-widget>
+      <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+        <input
+          type="checkbox"
+          checked={includeSecrets}
+          onChange={(e) => setIncludeSecrets((e.currentTarget as HTMLInputElement).checked)}
+        />
+        {tr('Включить секреты, пароли и ключи', 'Include secrets, passwords and keys')}
+      </label>
+
       <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-        <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void exportBundle()}>
-          {tr('Скачать пакет восстановления', 'Download Recovery Bundle')}
+        <input
+          type="text"
+          class="ty-input mono"
+          style={{ flex: '1 1 220px' }}
+          value={savePath}
+          placeholder="/mnt/usb/tachyon-recovery.json"
+          onInput={(e) => setSavePath((e.currentTarget as HTMLInputElement).value)}
+        />
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={busy || !savePath.trim()}
+          onClick={() => void saveToDisk()}
+        >
+          {tr('Сохранить на USB/диск', 'Save to USB/Disk')}
         </button>
       </div>
+
+      <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+        <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void exportBundle()}>
+          {tr('Скачать JSON', 'Download JSON')}
+        </button>
+        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => verifyFileRef.current?.click()}>
+          {tr('Проверить файл пакета', 'Verify Bundle File')}
+        </button>
+        <input
+          ref={verifyFileRef}
+          type="file"
+          accept=".json"
+          style={{ display: 'none' }}
+          onChange={(ev) => {
+            const file = (ev.currentTarget as HTMLInputElement).files?.[0];
+            if (file) void verifyFile(file);
+          }}
+        />
+      </div>
+
+      {verifyStatus && (
+        <div
+          class={verifyOk ? 'tachyon-auth-success' : 'tachyon-auth-error'}
+          role="status"
+          style={{ fontSize: '12px' }}
+        >
+          {verifyStatus}
+        </div>
+      )}
     </div>
   );
 }
@@ -253,17 +514,34 @@ export function AdaptiveCheckpointWidget() {
     }
   };
 
+  const count = Number(status?.count ?? status?.snapshots_count ?? 0);
+  const dir = String(status?.dir ?? status?.path ?? '').trim();
+  const shaOk = status?.sha_valid ?? status?.verified;
+
   return (
     <div class="tachyon-settings-list-card">
       <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-        <span class="ty-muted" style={{ fontSize: '12px' }}>
-          {status?.last_saved
-            ? `${tr('Последнее сохранение', 'Last saved')}: ${String(status.last_saved)}`
-            : tr('Сохранений ещё не было', 'No checkpoints saved yet')}
-        </span>
-        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void save()}>
-          {tr('Сохранить сейчас', 'Save now')}
-        </button>
+        <div class="ty-stack" style={{ gap: '2px' }}>
+          <span class="ty-muted" style={{ fontSize: '12px' }}>
+            {status?.last_saved
+              ? `${tr('Последнее сохранение', 'Last saved')}: ${String(status.last_saved)}`
+              : tr('Сохранений ещё не было', 'No checkpoints saved yet')}
+          </span>
+          <span class="ty-muted mono" style={{ fontSize: '11px' }}>
+            {status?.enabled === false ? tr('Выключено', 'Disabled') : tr('Активно', 'Enabled')}
+            {dir ? ` · ${dir}` : ''}
+            {` · #${count}`}
+            {typeof shaOk === 'boolean' ? (shaOk ? ' · SHA OK' : ' · SHA ERR') : ''}
+          </span>
+        </div>
+        <div class="ty-row" style={{ gap: '6px' }}>
+          <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void load()}>
+            {tr('Обновить', 'Refresh')}
+          </button>
+          <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void save()}>
+            {tr('Сохранить сейчас', 'Save now')}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -281,6 +559,8 @@ interface WebrtcStunEntry {
 
 export function WebRtcStunWidget() {
   const [entries, setEntries] = useState<WebrtcStunEntry[]>([]);
+  const [counters, setCounters] = useState<Record<string, { packets?: number; bytes?: number }>>({});
+  const [derpInfo, setDerpInfo] = useState<Record<string, unknown> | null>(null);
   const [label, setLabel] = useState('');
   const [source, setSource] = useState('');
   const [targetMode, setTargetMode] = useState<'cidr' | 'tailscale_derp'>('tailscale_derp');
@@ -292,6 +572,12 @@ export function WebRtcStunWidget() {
     try {
       const resp = await endpoints.webrtc.list();
       setEntries(Array.isArray(resp.exceptions) ? (resp.exceptions as WebrtcStunEntry[]) : []);
+      if (resp.counters && typeof resp.counters === 'object') {
+        setCounters(resp.counters as Record<string, { packets?: number; bytes?: number }>);
+      }
+      if (resp.derp && typeof resp.derp === 'object') {
+        setDerpInfo(resp.derp as Record<string, unknown>);
+      }
     } catch {
       setEntries([]);
     }
@@ -300,6 +586,19 @@ export function WebRtcStunWidget() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const persistList = async (next: WebrtcStunEntry[], okMsgRu: string, okMsgEn: string) => {
+    setBusy(true);
+    try {
+      await endpoints.webrtc.save({ exceptions: next });
+      await load();
+      showToast(tr(okMsgRu, okMsgEn), 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка STUN', 'STUN error'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const add = async () => {
     const src = source.trim();
@@ -329,38 +628,27 @@ export function WebRtcStunWidget() {
       target_cidrs: targetMode === 'cidr' ? cidrs : [],
       udp_ports: ports,
     };
-    setBusy(true);
-    try {
-      await endpoints.webrtc.save({ exceptions: [...entries, nextItem] });
-      setLabel('');
-      setSource('');
-      setTargetCidrs('');
-      setUdpPorts('3478');
-      await load();
-      showToast(tr('Исключение STUN добавлено', 'STUN exception added'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка STUN', 'STUN error'), 'error');
-    } finally {
-      setBusy(false);
-    }
+    setLabel('');
+    setSource('');
+    setTargetCidrs('');
+    setUdpPorts('3478');
+    await persistList([...entries, nextItem], 'Исключение STUN добавлено', 'STUN exception added');
+  };
+
+  const toggleEntry = async (id: string) => {
+    const next = entries.map((e) => (e.id === id ? { ...e, enabled: !e.enabled } : e));
+    await persistList(next, 'Правило STUN обновлено', 'STUN rule updated');
   };
 
   const remove = async (id: string) => {
-    setBusy(true);
-    try {
-      await endpoints.webrtc.save({ exceptions: entries.filter((e) => e.id !== id) });
-      await load();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка удаления STUN', 'STUN remove failed'), 'error');
-    } finally {
-      setBusy(false);
-    }
+    await persistList(entries.filter((e) => e.id !== id), 'Правило STUN удалено', 'STUN rule removed');
   };
 
   const refreshDerp = async () => {
     setBusy(true);
     try {
       await endpoints.webrtc.refreshDerp();
+      await load();
       showToast(tr('Список DERP обновлён', 'DERP list refreshed'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка DERP', 'DERP error'), 'error');
@@ -369,8 +657,24 @@ export function WebRtcStunWidget() {
     }
   };
 
+  const derpCount = Number(derpInfo?.count ?? derpInfo?.cidr_count ?? 0);
+
   return (
-    <div class="tachyon-settings-list-card">
+    <div class="tachyon-settings-list-card" data-webrtc-stun-widget>
+      <div class="tachyon-ipv6-warning-banner" role="status">
+        {tr(
+          'Исключения STUN применяются на уровне маршрутизатора для указанных устройств и ослабляют защиту от утечек WebRTC для заданных портов.',
+          'STUN exceptions apply device-wide for matched sources and relax WebRTC leak protection on the configured UDP ports.',
+        )}
+      </div>
+
+      {derpInfo && (
+        <div class="ty-muted mono" style={{ fontSize: '11.5px' }}>
+          DERP: {derpCount} CIDR
+          {derpInfo.updated_at ? ` · ${formatSnapshotTime(String(derpInfo.updated_at))}` : ''}
+        </div>
+      )}
+
       <div class="tachyon-stream-settings-grid">
         <input
           type="text"
@@ -432,16 +736,34 @@ export function WebRtcStunWidget() {
       </div>
       {entries.length > 0 && (
         <div class="ty-stack">
-          {entries.map((e) => (
-            <div key={e.id} class="ty-snapshot-row">
-              <span class="mono" style={{ fontSize: '12px' }}>
-                {e.label || e.source} · {e.source} → {e.target_mode} ({(e.udp_ports || []).join(',')})
-              </span>
-              <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void remove(e.id)}>
-                {tr('Удалить', 'Delete')}
-              </button>
-            </div>
-          ))}
+          {entries.map((e) => {
+            const cnt = counters[e.id];
+            return (
+              <div key={e.id} class="ty-snapshot-row">
+                <label class="ty-row" style={{ gap: '8px', flex: '1 1 200px' }}>
+                  <input
+                    type="checkbox"
+                    checked={e.enabled !== false}
+                    disabled={busy}
+                    onChange={() => void toggleEntry(e.id)}
+                  />
+                  <span class="mono" style={{ fontSize: '12px' }}>
+                    {e.label || e.source} · {e.source} → {e.target_mode} ({(e.udp_ports || []).join(',')})
+                  </span>
+                </label>
+                <div class="ty-row" style={{ gap: '8px' }}>
+                  {cnt && (
+                    <span class="tachyon-stream-tag ty-tabnum">
+                      {cnt.packets ?? 0} pkts / {cnt.bytes ?? 0} B
+                    </span>
+                  )}
+                  <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void remove(e.id)}>
+                    {tr('Удалить', 'Delete')}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
@@ -485,24 +807,35 @@ export function ResetSettingsWidget() {
 
 export function UpdateListsNowWidget() {
   const [busy, setBusy] = useState(false);
+  const [resultText, setResultText] = useState('');
 
   const run = async () => {
     setBusy(true);
+    setResultText('');
     try {
-      await endpoints.updates.updateLists({});
-      showToast(tr('Обновление списков запущено', 'List update started'), 'success');
+      const resp = await endpoints.updates.updateLists({});
+      const msg = String(resp.message ?? tr('Обновление списков запущено', 'List update started'));
+      setResultText(msg);
+      showToast(msg, 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка обновления списков', 'List update failed'), 'error');
+      const msg = err instanceof Error ? err.message : tr('Ошибка обновления списков', 'List update failed');
+      setResultText(msg);
+      showToast(msg, 'error');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div>
+    <div class="ty-row" style={{ gap: '10px', flexWrap: 'wrap' }}>
       <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void run()}>
         {busy ? tr('Обновление…', 'Updating…') : tr('Обновить списки сейчас', 'Update lists now')}
       </button>
+      {resultText && (
+        <span class="ty-muted" style={{ fontSize: '12px' }}>
+          {resultText}
+        </span>
+      )}
     </div>
   );
 }

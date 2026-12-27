@@ -357,7 +357,12 @@ export const endpoints = {
       apiClient.post<JsonRecord>('/api/diagnostics/urltest', payload),
     uplinkCache: () => apiClient.get<JsonRecord>('/api/uplink-cache'),
     reconcileUplinkCache: () => apiClient.post<ApiOkResponse>('/api/uplink-cache/reconcile'),
-    recoveryBundle: () => apiClient.get<JsonRecord>('/api/recovery/bundle'),
+    recoveryBundle: (includeSecrets = false) =>
+      apiClient.get<JsonRecord>(
+        `/api/recovery/bundle${qs(includeSecrets ? { include_secrets: 1 } : undefined)}`,
+      ),
+    saveRecoveryBundle: (payload: { include_secrets?: boolean; save_path?: string }) =>
+      apiClient.post<JsonRecord>('/api/recovery/bundle', payload),
     verifyRecovery: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/recovery/verify', payload),
     ticketExport: () => apiClient.get<JsonRecord>('/api/ticket/export'),
