@@ -3,7 +3,7 @@ import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { createWsStream, type WsStreamState } from '../../api/ws';
 import { tr } from '../../i18n';
-import { asNumber, prettyBytes, type TrafficHistoryPoint } from './helpers';
+import { asNumber, asRecord, prettyBytes, type TrafficHistoryPoint } from './helpers';
 
 export interface TrafficChartProps {
   enabled: boolean;
@@ -46,9 +46,10 @@ export function TrafficChart({ enabled, viewMode = 'area', onSample }: TrafficCh
         pushSample(asNumber(frame.down, 0), asNumber(frame.up, 0));
         return;
       }
-      // Polling fallback from `/api/core/connections` emits cumulative counters.
-      const dlTotal = asNumber(frame.downloadTotal, -1);
-      const ulTotal = asNumber(frame.uploadTotal, -1);
+      // Polling fallback from `/api/core/connections` emits cumulative counters under `clash`.
+      const clash = asRecord(frame.clash);
+      const dlTotal = asNumber(clash.downloadTotal ?? frame.downloadTotal, -1);
+      const ulTotal = asNumber(clash.uploadTotal ?? frame.uploadTotal, -1);
       if (dlTotal >= 0 && ulTotal >= 0) {
         const now = Date.now();
         const prev = prevTotalsRef.current;

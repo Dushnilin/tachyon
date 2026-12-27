@@ -96,6 +96,15 @@ export default function DashboardView(_props: ScreenProps) {
   const [privacyMode, setPrivacyMode] = useState<boolean>(readPrivacyMode);
 
   const mountedRef = useRef(true);
+  const manualModeSelectedRef = useRef(false);
+  const storeRef = useRef(store);
+  storeRef.current = store;
+  const latencyOverridesRef = useRef(latencyOverrides);
+  latencyOverridesRef.current = latencyOverrides;
+  const selectedOverridesRef = useRef(selectedOverrides);
+  selectedOverridesRef.current = selectedOverrides;
+  const bootstrapLiveRef = useRef(asRecord(bootstrap?.live));
+  bootstrapLiveRef.current = asRecord(bootstrap?.live);
   const adblockAllowed = isAdguardEnabled(capabilities);
 
   useEffect(() => {
@@ -172,11 +181,13 @@ export default function DashboardView(_props: ScreenProps) {
       setStatusData(statusRes.value as JsonRecord);
       appStore.setState({ status: statusRes.value });
     }
-    if (telRes.status === 'fulfilled') {
-      setTelemetry(telRes.value);
+    const nextTelemetry = telRes.status === 'fulfilled' ? telRes.value : null;
+    if (nextTelemetry) {
+      setTelemetry(nextTelemetry);
     }
-    if (connRes.status === 'fulfilled') {
-      setConnectionsRaw(connRes.value);
+    const nextConnsRaw = connRes.status === 'fulfilled' ? connRes.value : null;
+    if (nextConnsRaw) {
+      setConnectionsRaw(nextConnsRaw);
     }
     if (modeRes.status === 'fulfilled') {
       const m = asString(modeRes.value.mode, 'rule').trim();
@@ -187,11 +198,37 @@ export default function DashboardView(_props: ScreenProps) {
       if (list.length > 0) setModeList(list);
     }
     if (profRes.status === 'fulfilled') {
-      setProfilesOverview(normalizeRoutingProfiles(profRes.value));
+      const nextOv = normalizeRoutingProfiles(profRes.value);
+      if (nextOv && manualModeSelectedRef.current) {
+        setProfilesOverview({ ...nextOv, mode: 'manual' });
+      } else {
+        setProfilesOverview(nextOv);
+      }
     }
-    if (rtRes.status === 'fulfilled') {
-      setRuntimeState(rtRes.value);
+    const nextRt = rtRes.status === 'fulfilled' ? rtRes.value : null;
+    if (nextRt) {
+      setRuntimeState(nextRt);
     }
+
+    // Append sparkline samples on every completed poll tick (no leading zeros before first fetch).
+    const liveObj = asRecord(nextTelemetry?.live ?? bootstrapLiveRef.current);
+    const parsedNow = parseConnectionsSnapshot(nextConnsRaw, storeRef.current, liveObj);
+    const secsNow = buildDashboardSections(
+      storeRef.current,
+      nextRt,
+      parsedNow,
+      latencyOverridesRef.current,
+      selectedOverridesRef.current,
+      asRecord(liveObj.node_latencies_ms),
+    );
+    const latVals = secsNow.map((s) => s.latencyMs).filter((ms) => ms > 0);
+    const avgLat =
+      latVals.length > 0 ? Math.round(latVals.reduce((sum, v) => sum + v, 0) / latVals.length) : 0;
+    if (connRes.status === 'fulfilled') {
+      setClientsHist((prev) => pushBounded(prev, parsedNow.clients.length));
+    }
+    setSectionsHist((prev) => pushBounded(prev, secsNow.length));
+    setLatencyHist((prev) => pushBounded(prev, avgLat));
   }, []);
 
   useEffect(() => {
@@ -209,19 +246,25 @@ export default function DashboardView(_props: ScreenProps) {
     void loadAdblock(adblockPeriod);
   }, [adblockPeriod, loadAdblock]);
 
+  const liveObj = useMemo(
+    () => asRecord(telemetry?.live ?? bootstrap?.live),
+    [telemetry?.live, bootstrap?.live],
+  );
+
   const servicesInfo = useMemo(
     () =>
       parseServicesInfo(
         statusData ?? (globalStatus as JsonRecord | null),
         telemetry,
         asRecord(bootstrap?.live),
+        asRecord(bootstrap?.system),
       ),
-    [statusData, globalStatus, telemetry, bootstrap?.live],
+    [statusData, globalStatus, telemetry, bootstrap?.live, bootstrap?.system],
   );
 
   const parsedConns = useMemo(
-    () => parseConnectionsSnapshot(connectionsRaw, store?.devices),
-    [connectionsRaw, store?.devices],
+    () => parseConnectionsSnapshot(connectionsRaw, store, liveObj),
+    [connectionsRaw, store, liveObj],
   );
 
   const sections = useMemo(
@@ -232,8 +275,9 @@ export default function DashboardView(_props: ScreenProps) {
         parsedConns,
         latencyOverrides,
         selectedOverrides,
+        asRecord(liveObj.node_latencies_ms),
       ),
-    [store, runtimeState, parsedConns, latencyOverrides, selectedOverrides],
+    [store, runtimeState, parsedConns, latencyOverrides, selectedOverrides, liveObj],
   );
 
   const inboundSummary = useMemo(
@@ -247,12 +291,6 @@ export default function DashboardView(_props: ScreenProps) {
     return Math.round(vals.reduce((sum, v) => sum + v, 0) / vals.length);
   }, [sections]);
 
-  useEffect(() => {
-    setClientsHist((prev) => pushBounded(prev, parsedConns.clients.length));
-    setSectionsHist((prev) => pushBounded(prev, sections.length));
-    setLatencyHist((prev) => pushBounded(prev, avgLatencyMs));
-  }, [parsedConns.clients.length, sections.length, avgLatencyMs]);
-
   const handleTrafficSample = useCallback((down: number, up: number) => {
     setDownSpeed(down);
     setUpSpeed(up);
@@ -264,7 +302,11 @@ export default function DashboardView(_props: ScreenProps) {
     try {
       await endpoints.core.setMode(nextMode);
       if (!mountedRef.current) return;
+      manualModeSelectedRef.current = true;
       setCoreMode(nextMode);
+      setProfilesOverview((prev) =>
+        prev ? { ...prev, mode: 'manual', active_profile: nextMode } : prev,
+      );
       showToast(
         tr(`Режим ядра переключён: ${nextMode}`, `Core mode switched: ${nextMode}`),
         'success',
@@ -286,8 +328,10 @@ export default function DashboardView(_props: ScreenProps) {
     try {
       const res = await endpoints.routingProfiles.activate({ profile });
       if (!mountedRef.current) return;
+      manualModeSelectedRef.current = profile !== 'auto';
       const nextOv = normalizeRoutingProfiles(res);
       if (nextOv) setProfilesOverview(nextOv);
+      if (profile === 'auto') setCoreMode('rule');
       showToast(
         tr(`Сценарий переключён: ${profile}`, `Routing profile switched: ${profile}`),
         'success',
@@ -332,7 +376,7 @@ export default function DashboardView(_props: ScreenProps) {
   const probeNodeDelay = useCallback(async (tag: string): Promise<number> => {
     try {
       const res = await endpoints.core.nodeDelay({ tag });
-      const delay = asNumber(res.delay ?? res.latency_ms, 0);
+      const delay = asNumber(res.delay_ms ?? res.delay ?? res.latency_ms, 0);
       if (delay > 0 && mountedRef.current) {
         setLatencyOverrides((prev) => {
           const next = new Map(prev);

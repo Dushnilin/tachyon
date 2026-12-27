@@ -26,7 +26,7 @@ import {
   type ServerInboundItem,
 } from './helpers';
 /* @tachyon-full-only:start */
-import { qrSvgDataUri } from '../../../v2/helpers/qr';
+import { qrSvgDataUri } from '../../helpers/qr';
 /* @tachyon-full-only:end */
 
 interface SectionTypeDef {
@@ -435,6 +435,7 @@ function AdguardJournalModal({
   );
 }
 
+/* @tachyon-full-only:start */
 function ServerShareQrModal({ server }: { server: ServerInboundItem }) {
   const [loading, setLoading] = useState(true);
   const [uri, setUri] = useState('');
@@ -464,10 +465,7 @@ function ServerShareQrModal({ server }: { server: ServerInboundItem }) {
     };
   }, [server.id]);
 
-  let qrSrc = '';
-  /* @tachyon-full-only:start */
-  qrSrc = uri ? qrSvgDataUri(uri) : '';
-  /* @tachyon-full-only:end */
+  const qrSrc = uri ? qrSvgDataUri(uri) : '';
 
   const copyText = async (text: string) => {
     try {
@@ -524,6 +522,7 @@ function ServerShareQrModal({ server }: { server: ServerInboundItem }) {
     </div>
   );
 }
+/* @tachyon-full-only:end */
 
 export function openSectionTypesModal(
   currentFilter: DashboardSectionTypeFilter,
@@ -592,6 +591,7 @@ export function openAdguardJournalModal(
   });
 }
 
+/* @tachyon-full-only:start */
 export function openServerShareQrModal(server: ServerInboundItem): void {
   openModal({
     id: 'server-share-qr',
@@ -600,3 +600,4 @@ export function openServerShareQrModal(server: ServerInboundItem): void {
     content: <ServerShareQrModal server={server} />,
   });
 }
+/* @tachyon-full-only:end */

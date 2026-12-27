@@ -86,8 +86,14 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
   const customProfiles = (profilesOverview?.profiles ?? []).filter((p) => p.enabled);
   const hasProfiles = customProfiles.length > 0 && profilesOverview !== null;
   const knownModes = modeList.length > 0 ? modeList : ['rule', 'global', 'direct'];
-  const currentSelectValue =
-    hasProfiles && profilesOverview.mode !== 'manual' && mode === 'rule'
+  const isManualCustomProfile =
+    hasProfiles &&
+    profilesOverview.mode === 'manual' &&
+    Boolean(profilesOverview.active_profile) &&
+    customProfiles.some((p) => p.id === profilesOverview.active_profile);
+  const currentSelectValue = isManualCustomProfile
+    ? profilesOverview.active_profile
+    : hasProfiles && profilesOverview.mode === 'auto' && mode === 'rule'
       ? 'auto'
       : mode || knownModes[0] || 'rule';
 

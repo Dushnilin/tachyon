@@ -508,19 +508,20 @@ export function parseServicesInfo(
   status: JsonRecord | null,
   telemetry: JsonRecord | null,
   bootstrapLive: JsonRecord | null,
+  bootstrapSystem?: JsonRecord | null,
 ): DashboardServicesInfo {
   const live = asRecord(telemetry?.live ?? bootstrapLive);
   const serviceNode = asRecord(live.service);
   const tachyonNode = asRecord(serviceNode.tachyon);
   const coreNode = asRecord(serviceNode.tachyon_core ?? live.core_service ?? live.tachyon_core);
   const dnsmasqNode = serviceNode.dnsmasq ?? live.dnsmasq;
-  const sys = asRecord(telemetry?.system);
+  const sys = asRecord(telemetry?.system ?? bootstrapSystem);
   const platform = asRecord(status?.platform_info);
 
   const coreRunning = asBool(
-    status?.core_running ??
+    live.core_running ??
+      status?.core_running ??
       status?.running ??
-      live.core_running ??
       coreNode.running ??
       tachyonNode.running,
     false,
@@ -530,9 +531,13 @@ export function parseServicesInfo(
     coreRunning,
   );
   const liteMode = asBool(status?.lite_mode ?? tachyonNode.lite_mode, false);
-  const isEntware = asBool(platform.is_entware, false);
+  const isEntware = asBool(
+    platform.is_entware ?? sys.platform === 'entware',
+    false,
+  );
 
-  const cpuLoadRaw = status?.cpu_load_percent ?? tachyonNode.cpu_load_percent ?? sys.cpu_load_percent;
+  const cpuLoadRaw =
+    status?.cpu_load_percent ?? tachyonNode.cpu_load_percent ?? sys.cpu_load_percent;
   const cpuTempRaw = status?.cpu_temp_c ?? tachyonNode.cpu_temp_c ?? sys.cpu_temp_c;
   const cpuLoadPercent =
     typeof cpuLoadRaw === 'number' && Number.isFinite(cpuLoadRaw)
@@ -543,20 +548,43 @@ export function parseServicesInfo(
       ? Math.round(cpuTempRaw)
       : null;
 
-  const tachyonUptimeSec = asNumber(status?.uptime_seconds ?? tachyonNode.uptime_seconds, 0);
-  const coreUptimeSec = asNumber(coreNode.uptime_seconds, tachyonUptimeSec);
+  const bytesToMb = (bytes: number): number =>
+    bytes > 0 ? Math.max(1, Math.round(bytes / (1024 * 1024))) : 0;
+
+  const tachyonMemMb =
+    asNumber(status?.memory_rss_mb ?? tachyonNode.memory_rss_mb, 0) ||
+    bytesToMb(asNumber(live.daemon_rss_bytes, 0)) ||
+    bytesToMb(asNumber(sys.panel_rss_bytes, 0));
+  const tachyonUptimeSec = asNumber(
+    status?.uptime_seconds ?? tachyonNode.uptime_seconds ?? live.daemon_uptime_secs,
+    0,
+  );
+
+  const coreMemMb =
+    asNumber(coreNode.memory_rss_mb, 0) || bytesToMb(asNumber(live.core_rss_bytes, 0));
+  const coreUptimeSec = asNumber(
+    live.core_uptime_secs ?? coreNode.uptime_seconds,
+    0,
+  );
+  const corePid = asNumber(live.core_pid ?? coreNode.pid, 0) || undefined;
 
   let dnsmasq: ServiceEntryInfo | null = null;
-  if (!isEntware && dnsmasqNode && typeof dnsmasqNode === 'object') {
-    const dm = asRecord(dnsmasqNode);
-    const dmSec = asNumber(dm.uptime_seconds, 0);
-    dnsmasq = {
-      running: asBool(dm.running, false),
-      pid: asNumber(dm.pid, 0) || undefined,
-      memoryMb: asNumber(dm.memory_rss_mb, 0) || undefined,
-      uptimeSeconds: dmSec || undefined,
-      uptimePretty: formatUptime(dmSec, asString(dm.uptime_pretty)),
-    };
+  if (!isEntware) {
+    if (dnsmasqNode && typeof dnsmasqNode === 'object') {
+      const dm = asRecord(dnsmasqNode);
+      const dmSec = asNumber(dm.uptime_seconds ?? dm.uptime_secs, 0);
+      dnsmasq = {
+        running: asBool(dm.running, false),
+        pid: asNumber(dm.pid, 0) || undefined,
+        memoryMb: asNumber(dm.memory_rss_mb, 0) || undefined,
+        uptimeSeconds: dmSec || undefined,
+        uptimePretty: formatUptime(dmSec, asString(dm.uptime_pretty)),
+      };
+    } else if (live.dns_healthy !== undefined) {
+      dnsmasq = {
+        running: asBool(live.dns_healthy, false),
+      };
+    }
   }
 
   return {
@@ -568,7 +596,7 @@ export function parseServicesInfo(
     tachyon: {
       running: tachyonRunning,
       pid: asNumber(status?.pid ?? tachyonNode.pid, 0) || undefined,
-      memoryMb: asNumber(status?.memory_rss_mb ?? tachyonNode.memory_rss_mb, 0) || undefined,
+      memoryMb: tachyonMemMb || undefined,
       uptimeSeconds: tachyonUptimeSec || undefined,
       uptimePretty: formatUptime(
         tachyonUptimeSec,
@@ -576,9 +604,9 @@ export function parseServicesInfo(
       ),
     },
     tachyonCore: {
-      running: asBool(coreNode.running, coreRunning),
-      pid: asNumber(coreNode.pid, 0) || undefined,
-      memoryMb: asNumber(coreNode.memory_rss_mb, 0) || undefined,
+      running: asBool(live.core_running ?? coreNode.running, coreRunning),
+      pid: corePid,
+      memoryMb: coreMemMb || undefined,
       uptimeSeconds: coreUptimeSec || undefined,
       uptimePretty: formatUptime(coreUptimeSec, asString(coreNode.uptime_pretty)),
     },
@@ -638,20 +666,40 @@ export interface ParsedConnectionsSnapshot {
 
 export function parseConnectionsSnapshot(
   raw: JsonRecord | null,
-  storeDevices?: unknown[],
+  store?: StoreSnapshot | null,
+  live?: JsonRecord | null,
 ): ParsedConnectionsSnapshot {
-  const downloadTotal = asNumber(raw?.downloadTotal, 0);
-  const uploadTotal = asNumber(raw?.uploadTotal, 0);
-  const list = Array.isArray(raw?.connections) ? raw.connections : [];
+  const clash = asRecord(raw?.clash);
+  const downloadTotal = asNumber(clash.downloadTotal ?? raw?.downloadTotal, 0);
+  const uploadTotal = asNumber(clash.uploadTotal ?? raw?.uploadTotal, 0);
+  const clashList = Array.isArray(clash.connections) ? clash.connections : null;
+  const flatList = Array.isArray(raw?.connections) ? raw.connections : [];
+  const list = clashList && clashList.length > 0 ? clashList : flatList;
 
   const deviceNames = new Map<string, string>();
-  if (Array.isArray(storeDevices)) {
-    for (const d of storeDevices) {
-      const rec = asRecord(d);
-      const ip = asString(rec.ip).trim();
-      const name = asString(rec.name || rec.label || rec.hostname).trim();
-      if (ip && name) deviceNames.set(ip, name);
-    }
+  // Real backend source 1: `live.lan_devices`
+  const lanDevices = Array.isArray(live?.lan_devices) ? live.lan_devices : [];
+  for (const d of lanDevices) {
+    const rec = asRecord(d);
+    const ip = asString(rec.ip).trim();
+    const name = asString(rec.custom_name || rec.hostname || rec.name).trim();
+    if (ip && name) deviceNames.set(ip, name);
+  }
+  // Real backend source 2: `store.device_registry` (HashMap<String, DeviceMeta>)
+  const registry = asRecord(store?.device_registry);
+  for (const [key, val] of Object.entries(registry)) {
+    const rec = asRecord(val);
+    const ip = asString(rec.ip || (key.includes('.') || key.includes(':') ? key : '')).trim();
+    const name = asString(rec.custom_name || rec.note || rec.name).trim();
+    if (ip && name) deviceNames.set(ip, name);
+  }
+  // Legacy fallback: `store.devices`
+  const legacyDevices = Array.isArray(store?.devices) ? store.devices : [];
+  for (const d of legacyDevices) {
+    const rec = asRecord(d);
+    const ip = asString(rec.ip).trim();
+    const name = asString(rec.name || rec.label || rec.hostname).trim();
+    if (ip && name && !deviceNames.has(ip)) deviceNames.set(ip, name);
   }
 
   const clientMap = new Map<string, ConnectionClient>();
@@ -665,8 +713,14 @@ export function parseConnectionsSnapshot(
   for (const item of list) {
     const conn = asRecord(item);
     const meta = asRecord(conn.metadata);
-    const ip = asString(meta.sourceIP ?? meta.src_ip ?? conn.sourceIP, '').trim();
-    const host = asString(meta.host ?? meta.destinationIP ?? meta.dst, '').trim();
+    const ip = asString(
+      meta.sourceIP ?? meta.src_ip ?? conn.src_ip ?? conn.sourceIP,
+      '',
+    ).trim();
+    const host = asString(
+      meta.host ?? conn.host ?? meta.destinationIP ?? conn.dst_ip ?? meta.dst,
+      '',
+    ).trim();
     const dl = asNumber(conn.download, 0);
     const ul = asNumber(conn.upload, 0);
 
@@ -691,7 +745,11 @@ export function parseConnectionsSnapshot(
       domainMap.set(host, existingDom);
     }
 
-    const chains = Array.isArray(conn.chains) ? conn.chains : [];
+    const chains = Array.isArray(conn.chains)
+      ? conn.chains
+      : conn.outbound
+        ? [conn.outbound]
+        : [];
     for (const ch of chains) {
       const tag = asString(ch).trim();
       if (!tag) continue;
@@ -768,8 +826,14 @@ export function buildInboundSummary(
     const protocolShort = SHORT_PROTO_LABELS[protocol] ?? protocol.toUpperCase();
     const security = asString(raw.security, protocol === 'vless' ? 'reality' : '').trim();
     const transport = asString(raw.transport, protocol === 'vless' ? 'tcp' : '').trim().toUpperCase();
-    const port = protocol === 'tailscale' ? 'Mesh' : asString(raw.listen_port, '443').trim();
-    const publicPort = asString(raw.public_port).trim();
+    const portRange = asString(raw.listen_port_range).trim();
+    const listenPortNum = asNumber(raw.listen_port, 0);
+    const port =
+      protocol === 'tailscale'
+        ? 'Mesh'
+        : portRange || (listenPortNum > 0 ? String(listenPortNum) : asString(raw.listen_port, '443').trim());
+    const pubPortNum = asNumber(raw.public_port, 0);
+    const publicPort = pubPortNum > 0 ? String(pubPortNum) : '';
     const st = parsed.inboundStats.get(id) ?? {
       activeConns: 0,
       activeClientsCount: 0,
@@ -786,7 +850,7 @@ export function buildInboundSummary(
     servers.push({
       id,
       label: asString(raw.label || raw.name, id),
-      country: asString(raw.server_country, '').trim().toUpperCase(),
+      country: asString(raw.country ?? raw.server_country, '').trim().toUpperCase(),
       enabled,
       protocol,
       protocolShort,
@@ -813,13 +877,56 @@ export function buildInboundSummary(
   };
 }
 
+function toStringList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.map((v) => asString(v).trim()).filter(Boolean);
+  }
+  const single = asString(value).trim();
+  return single ? [single] : [];
+}
+
+function extractTransportFromOutboundJson(rawJson: unknown): string {
+  const ob = asRecord(rawJson);
+  const tr = asRecord(ob.transport);
+  return asString(tr.type).trim().toUpperCase();
+}
+
 function classifySection(raw: JsonRecord): keyof DashboardSectionTypeFilter {
-  const engine = asString(raw.engine ?? raw.mode ?? raw.action).trim().toLowerCase();
+  const connType = asString(
+    raw.connection_type ?? raw.engine ?? raw.mode ?? raw.action,
+  )
+    .trim()
+    .toLowerCase();
+  const action = asString(raw.action).trim().toLowerCase();
   const id = asString(raw.id ?? raw.name).trim().toLowerCase();
-  if (engine.includes('desync') || engine === 'dpi' || raw.desync_preset) return 'dpi';
-  if (engine === 'block' || engine === 'reject' || id.includes('block')) return 'block';
-  if (engine === 'direct' || engine === 'bypass' || id === 'bypass') return 'direct';
-  if (engine === 'dns' || id.includes('dns')) return 'dns';
+  if (
+    connType.includes('desync') ||
+    connType === 'dpi' ||
+    connType === 'zapret' ||
+    connType === 'zapret2' ||
+    connType === 'byedpi' ||
+    Boolean(raw.desync_preset)
+  ) {
+    return 'dpi';
+  }
+  if (
+    connType === 'block' ||
+    connType === 'reject' ||
+    action === 'block' ||
+    action === 'reject' ||
+    id.includes('block')
+  ) {
+    return 'block';
+  }
+  if (
+    connType === 'direct' ||
+    connType === 'bypass' ||
+    action === 'direct' ||
+    id === 'bypass'
+  ) {
+    return 'direct';
+  }
+  if (connType === 'dns' || connType === 'hosts' || id.includes('dns')) return 'dns';
   return 'proxy';
 }
 
@@ -829,14 +936,67 @@ export function buildDashboardSections(
   parsed: ParsedConnectionsSnapshot,
   latencyOverrides: Map<string, number>,
   selectedOverrides: Map<string, string>,
+  liveLatencies?: JsonRecord | null,
 ): DashboardSectionItem[] {
   const rawSections = Array.isArray(store?.sections) ? store.sections : [];
+  const rawSources = Array.isArray(store?.outbound_sources) ? store.outbound_sources : [];
+  const rawGroups = Array.isArray(store?.outbound_groups) ? store.outbound_groups : [];
+  const rawBalancers = Array.isArray(store?.balancers) ? store.balancers : [];
+
+  const sourcesById = new Map<string, JsonRecord>();
+  const nodeByTag = new Map<string, { label: string; protocol: string; transport: string }>();
+  for (const s of rawSources) {
+    const src = asRecord(s);
+    const sid = asString(src.id).trim();
+    if (sid) sourcesById.set(sid, src);
+    const cachedNodes = Array.isArray(src.cached_nodes) ? src.cached_nodes : [];
+    for (const cn of cachedNodes) {
+      const node = asRecord(cn);
+      const tag = asString(node.tag).trim();
+      if (!tag) continue;
+      nodeByTag.set(tag, {
+        label: asString(node.label || node.name, tag),
+        protocol: asString(node.protocol, 'vless').trim().toUpperCase(),
+        transport:
+          asString(node.transport).trim().toUpperCase() ||
+          extractTransportFromOutboundJson(node.outbound_json),
+      });
+    }
+  }
+
+  const groupsById = new Map<string, JsonRecord>();
+  for (const g of rawGroups) {
+    const grp = asRecord(g);
+    const gid = asString(grp.id).trim();
+    if (gid) groupsById.set(gid, grp);
+  }
+
+  const balancersById = new Map<string, JsonRecord>();
+  for (const b of rawBalancers) {
+    const bal = asRecord(b);
+    const bid = asString(bal.id).trim();
+    if (bid) balancersById.set(bid, bal);
+  }
+
   const sectionCache = asRecord(runtimeState?.section_cache);
   const priorityMap = asRecord(runtimeState?.priority);
+  const liveLat = asRecord(liveLatencies);
+
+  const resolveLatency = (tag: string, fallback = 0): number => {
+    if (!tag) return fallback;
+    const override = latencyOverrides.get(tag);
+    if (override !== undefined && override > 0) return override;
+    const fromLive = asNumber(liveLat[tag], 0);
+    if (fromLive > 0) return fromLive;
+    return fallback;
+  };
 
   return rawSections
     .map((entry): DashboardSectionItem | null => {
       const raw = asRecord(entry);
+      // Filter disabled sections so they are not rendered or counted as active.
+      if (raw.enabled !== undefined && !asBool(raw.enabled, true)) return null;
+
       const id = asString(raw.id ?? raw['.name']).trim();
       if (!id) return null;
       const name = asString(raw.name, id).trim();
@@ -844,44 +1004,155 @@ export function buildDashboardSections(
       const category = classifySection(raw);
       const hidden = asBool(raw.hidden ?? raw.dashboard_hidden, false);
       const cache = asRecord(sectionCache[id]);
+      const meta = asRecord(cache.outboundMetadata);
+      const metaNames = asRecord(meta.names);
+      const metaProtos = asRecord(meta.protocols);
+      const metaTransports = asRecord(meta.transports);
+      const urltestGroups = asRecord(cache.urltestGroups);
+      const priorityGroups = asRecord(cache.priorityGroups);
       const prio = asRecord(priorityMap[id]);
 
-      const rawOutbounds = Array.isArray(raw.outbounds) ? raw.outbounds : [];
       const transports = new Set<string>();
-      const rawTransports = Array.isArray(cache.transports) ? cache.transports : [];
-      for (const t of rawTransports) {
-        const up = asString(t).trim().toUpperCase();
-        if (up) transports.add(up);
+      const protocols = new Set<string>();
+      const memberTags = new Set<string>();
+      const levelByTag = new Map<string, number>();
+
+      // Collect refs from real RoutingSection schema
+      const sourceRefs = toStringList(raw.outbound_source_refs);
+      const groupRefs = Array.from(
+        new Set([...toStringList(raw.outbound_group_ref), ...toStringList(raw.outbound_group_refs)]),
+      );
+      const balancerRefs = toStringList(raw.balancer_refs);
+
+      const addSourceNodes = (sid: string) => {
+        const src = sourcesById.get(sid);
+        if (!src) return;
+        const cachedNodes = Array.isArray(src.cached_nodes) ? src.cached_nodes : [];
+        for (const cn of cachedNodes) {
+          const tag = asString(asRecord(cn).tag).trim();
+          if (tag) memberTags.add(tag);
+        }
+      };
+
+      for (const sid of sourceRefs) addSourceNodes(sid);
+      for (const gid of groupRefs) {
+        const grp = groupsById.get(gid);
+        if (!grp) continue;
+        for (const sid of toStringList(grp.source_refs)) addSourceNodes(sid);
+        for (const ref of toStringList(grp.primary_refs)) {
+          if (sourcesById.has(ref)) addSourceNodes(ref);
+          else memberTags.add(ref);
+        }
+        for (const ref of toStringList(grp.backup_refs)) {
+          if (sourcesById.has(ref)) addSourceNodes(ref);
+          else memberTags.add(ref);
+        }
       }
 
-      const members: SectionMemberItem[] = rawOutbounds.map((ob, idx) => {
-        const rec = asRecord(ob);
-        const tag = asString(rec.tag ?? rec.code ?? rec.id, `node-${idx + 1}`).trim();
-        const proto = asString(rec.protocol ?? rec.type, 'vless').trim().toUpperCase();
-        const trLabel = asString(rec.transport).trim().toUpperCase();
-        if (trLabel) transports.add(trLabel);
-        const lat = latencyOverrides.get(tag) ?? asNumber(rec.latency_ms ?? rec.latency, 0);
-        return {
-          tag,
-          label: asString(rec.label ?? rec.name, tag),
-          protocol: proto,
-          transport: trLabel || undefined,
-          latencyMs: lat,
-          level: asNumber(rec.priority ?? rec.level, idx + 1),
-          active: false,
-        };
-      });
+      // Collect tags & levels from runtime section_cache priorityGroups / urltestGroups
+      let hasPriorityCache = false;
+      let hasUrltestCache = false;
+      let cacheGroupTag = '';
+      for (const [gTag, gVal] of Object.entries(priorityGroups)) {
+        hasPriorityCache = true;
+        if (!cacheGroupTag) cacheGroupTag = gTag;
+        const grp = asRecord(gVal);
+        for (const t of toStringList(grp.outbounds)) memberTags.add(t);
+        const levels = Array.isArray(grp.levels) ? grp.levels : [];
+        levels.forEach((lvl, idx) => {
+          const lvlRec = asRecord(lvl);
+          for (const t of toStringList(lvlRec.outbounds)) {
+            if (!levelByTag.has(t)) levelByTag.set(t, idx + 1);
+          }
+        });
+      }
+      for (const [gTag, gVal] of Object.entries(urltestGroups)) {
+        hasUrltestCache = true;
+        if (!cacheGroupTag) cacheGroupTag = gTag;
+        const grp = asRecord(gVal);
+        for (const t of toStringList(grp.outbounds)) memberTags.add(t);
+      }
 
-      const groupKey = asString(raw.outbound_group ?? raw.selector, id).trim();
+      // Also include any tags from outboundMetadata.names
+      for (const tag of Object.keys(metaNames)) {
+        if (tag.trim()) memberTags.add(tag.trim());
+      }
+
+      let members: SectionMemberItem[] = [];
+      if (memberTags.size > 0) {
+        members = Array.from(memberTags).map((tag, idx) => {
+          const fromSource = nodeByTag.get(tag);
+          const proto = (
+            asString(metaProtos[tag]) ||
+            fromSource?.protocol ||
+            'VLESS'
+          ).toUpperCase();
+          const trLabel = (
+            asString(metaTransports[tag]) ||
+            fromSource?.transport ||
+            ''
+          ).toUpperCase();
+          if (proto) protocols.add(proto);
+          if (trLabel) transports.add(trLabel);
+          return {
+            tag,
+            label: asString(metaNames[tag]) || fromSource?.label || tag,
+            protocol: proto,
+            transport: trLabel || undefined,
+            latencyMs: resolveLatency(tag, 0),
+            level: levelByTag.get(tag) ?? idx + 1,
+            active: false,
+          };
+        });
+      } else {
+        // Fallback for minimal/legacy `raw.outbounds`
+        const rawOutbounds = Array.isArray(raw.outbounds) ? raw.outbounds : [];
+        members = rawOutbounds.map((ob, idx) => {
+          const rec = asRecord(ob);
+          const tag = asString(rec.tag ?? rec.code ?? rec.id, `node-${idx + 1}`).trim();
+          const proto = asString(rec.protocol ?? rec.type, 'vless').trim().toUpperCase();
+          const trLabel = asString(rec.transport).trim().toUpperCase();
+          if (proto) protocols.add(proto);
+          if (trLabel) transports.add(trLabel);
+          return {
+            tag,
+            label: asString(rec.label ?? rec.name, tag),
+            protocol: proto,
+            transport: trLabel || undefined,
+            latencyMs: resolveLatency(tag, asNumber(rec.latency_ms ?? rec.latency, 0)),
+            level: asNumber(rec.priority ?? rec.level, idx + 1),
+            active: false,
+          };
+        });
+      }
+
+      for (const t of toStringList(cache.transports)) transports.add(t.toUpperCase());
+
+      const firstBalancer = balancerRefs.map((bid) => balancersById.get(bid)).find(Boolean);
+      const balancerType = asString(firstBalancer?.balancer_type).trim().toLowerCase();
+      const selMode = asString(
+        raw.section_selection_mode ?? raw.strategy ?? raw.selector_type,
+      )
+        .trim()
+        .toLowerCase();
+
+      const groupKey =
+        cacheGroupTag ||
+        asString(raw.outbound_group ?? raw.selector ?? groupRefs[0] ?? balancerRefs[0], id).trim();
+
       const activeTag =
         selectedOverrides.get(id) ??
-        asString(prio.selected_tag ?? cache.active_tag ?? raw.active_tag ?? members[0]?.tag).trim();
+        asString(
+          prio.selected_tag ||
+            raw.active_selected_tag ||
+            cache.active_tag ||
+            members[0]?.tag,
+        ).trim();
       for (const m of members) {
         m.active = Boolean(activeTag && m.tag === activeTag);
       }
 
       const activeMember = members.find((m) => m.active) ?? members[0];
-      const strategyRaw = asString(raw.strategy ?? raw.selector_type, '').trim().toLowerCase();
       const strategyType: DashboardSectionItem['strategyType'] =
         category === 'dpi'
           ? 'desync'
@@ -891,9 +1162,16 @@ export function buildDashboardSections(
               ? 'dns'
               : category === 'block'
                 ? 'block'
-                : strategyRaw === 'priority' || Object.keys(prio).length > 0
+                : hasPriorityCache ||
+                    selMode === 'priority' ||
+                    balancerType === 'priority' ||
+                    Object.keys(prio).length > 0
                   ? 'priority'
-                  : strategyRaw === 'urltest' || groupKey.includes('urltest') || members.length > 1
+                  : hasUrltestCache ||
+                      selMode === 'urltest' ||
+                      balancerType === 'urltest' ||
+                      groupKey.includes('urltest') ||
+                      members.length > 1
                     ? 'urltest'
                     : 'selector';
 
@@ -916,9 +1194,11 @@ export function buildDashboardSections(
         engineBadges.push('Reject');
         engineLabel = tr('Блокировка', 'Reject');
       } else {
-        const mainProto = asString(
-          cache.protocol ?? activeMember?.protocol,
-          'VLESS',
+        const mainProto = (
+          asString(cache.protocol) ||
+          activeMember?.protocol ||
+          Array.from(protocols)[0] ||
+          'VLESS'
         ).toUpperCase();
         const nodeCount = asNumber(cache.node_count, members.length);
         const extraCount = Math.max(0, nodeCount - 1);
@@ -937,8 +1217,7 @@ export function buildDashboardSections(
         { download: 0, upload: 0, count: 0 };
 
       const sectionLatency =
-        latencyOverrides.get(id) ??
-        (activeTag ? latencyOverrides.get(activeTag) : undefined) ??
+        (latencyOverrides.get(id) ?? (activeTag ? resolveLatency(activeTag, 0) : 0)) ||
         asNumber(cache.latency_ms, activeMember?.latencyMs ?? 0);
 
       return {
