@@ -164,7 +164,7 @@
   border: 1px solid var(--border);
   border-radius: 10px;
   margin-bottom: 14px;
-  flex-shrink: 0;
+  min-width: 0;
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
@@ -372,6 +372,17 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.ty-select::picker-icon,
+select::picker-icon {
+  display: none;
+  content: none;
+}
+
+.ty-select::-ms-expand,
+select::-ms-expand {
+  display: none;
 }
 
 .ty-textarea {

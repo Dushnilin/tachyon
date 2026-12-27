@@ -240,7 +240,7 @@
 }
 
 @media (min-width: 861px) {
-  .tachyon-shell-layout[data-sidebar-collapsed='true'] .tachyon-sidebar {
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar {
     width: 68px;
     min-width: 68px;
     padding: 12px 8px;
@@ -976,6 +976,12 @@
   flex-wrap: wrap;
 }
 
+/* Mobile menu button & compact top-mode mobile header (hidden on desktop, shown <= 860px below) */
+.tachyon-mobile-menu-btn,
+.tachyon-mobile-header {
+  display: none;
+}
+
 @media (max-width: 860px) {
   .tachyon-shell-layout {
     flex-direction: column;
@@ -1189,12 +1195,6 @@
 .tachyon-update-banner__lead {
   flex: 1 1 200px;
   overflow-wrap: anywhere;
-}
-
-/* Mobile menu button & compact top-mode mobile header */
-.tachyon-mobile-menu-btn,
-.tachyon-mobile-header {
-  display: none;
 }
 
 /* Command Palette internals */
