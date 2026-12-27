@@ -148,7 +148,10 @@ export const endpoints = {
       apiClient.get<JsonRecord>(`/api/servers/share${qs(params)}`),
     autoConfigure: (payload?: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/servers/auto-configure', payload ?? {}),
-    clients: () => apiClient.get<JsonRecord>('/api/servers/clients'),
+    clients: (serverId?: string) =>
+      apiClient.get<JsonRecord>(
+        `/api/servers/clients${qs(serverId ? { server_id: serverId } : undefined)}`,
+      ),
     saveClient: (payload: JsonRecord) =>
       apiClient.post<ApiOkResponse>('/api/servers/clients', payload),
     deleteClient: (payload: JsonRecord) =>

@@ -102,10 +102,10 @@ export const ScreenRegistry: Partial<Record<NavKey, ScreenLoader>> = {
   'section:conditions': () => import('../features/routes/ConditionsView'),
   'section:balancers': () => import('../features/routes/BalancersView'),
   /* @tachyon-full-only:start */
-  profile: createPlaceholderLoader('profile'),
-  schedule: createPlaceholderLoader('schedule'),
-  guest_mode: createPlaceholderLoader('guest_mode'),
-  server: createPlaceholderLoader('server'),
+  profile: () => import('../features/clients/ProfilesView'),
+  schedule: () => import('../features/clients/SchedulesView'),
+  guest_mode: () => import('../features/clients/GuestModeView'),
+  server: () => import('../features/clients/ServersView'),
   telegram: createPlaceholderLoader('telegram'),
   /* @tachyon-full-only:end */
   diagnostic: createPlaceholderLoader('diagnostic'),

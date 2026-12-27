@@ -1,0 +1,756 @@
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { endpoints } from '../../api/endpoints';
+import { ModalHost } from '../../components/Modal';
+import { ToastHost } from '../../components/ToastHost';
+import { initI18n } from '../../i18n';
+import { appStore } from '../../store/appStore';
+import { draftStore } from '../../store/draftStore';
+import { closeAllModals } from '../../store/modalStore';
+import { dismissToast, getToasts } from '../../store/toastStore';
+import { LocalDevicesView } from './LocalDevicesView';
+import ProfilesView from './ProfilesView';
+import SchedulesView from './SchedulesView';
+import GuestModeView from './GuestModeView';
+import ServersView from './ServersView';
+
+const mountedRoots: HTMLElement[] = [];
+
+function mount(vnode: preact.ComponentChild): HTMLElement {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  mountedRoots.push(container);
+  act(() => {
+    render(vnode, container);
+  });
+  return container;
+}
+
+async function flushPromises(times = 6): Promise<void> {
+  for (let i = 0; i < times; i++) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+function clickButtonByText(root: ParentNode, pattern: RegExp | string): HTMLButtonElement {
+  const buttons = Array.from(root.querySelectorAll('button'));
+  const match = buttons.find((btn) => {
+    const text = (btn.textContent || '').trim();
+    const aria = btn.getAttribute('aria-label') || '';
+    return typeof pattern === 'string'
+      ? text.includes(pattern) || aria.includes(pattern)
+      : pattern.test(text) || pattern.test(aria);
+  });
+  if (!match) {
+    throw new Error(
+      `Button not found matching ${String(pattern)}. Available: ${buttons
+        .map((b) => (b.textContent || b.getAttribute('aria-label') || '').trim())
+        .join(' | ')}`,
+    );
+  }
+  act(() => {
+    match.click();
+  });
+  return match;
+}
+
+function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  act(() => {
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function seedStore() {
+  const store = {
+    settings: {
+      server_subscription_token: '[REDACTED]',
+      server_sub_wan_enabled: false,
+      server_sub_wan_port: 8449,
+      server_sub_wan_domain: '',
+      server_sub_wan_cert: '',
+      server_sub_wan_key: '',
+    },
+    sections: [
+      {
+        id: 'sec_main',
+        enabled: true,
+        label: 'Основной маршрут',
+        connection_type: 'proxy',
+        action: 'proxy',
+        fully_routed_ips: ['192.168.1.50'],
+      },
+      {
+        id: 'sec_direct',
+        enabled: true,
+        label: 'Прямой выход',
+        connection_type: 'direct',
+        action: 'direct',
+        fully_routed_ips: [],
+      },
+    ],
+    device_registry: {
+      '192.168.1.50': {
+        ip: '192.168.1.50',
+        mac: 'AA:BB:CC:DD:EE:01',
+        custom_name: 'Рабочий ноутбук',
+        note: 'Основное устройство',
+        static_lease: true,
+        limit_up_bps: 1_250_000,
+        limit_down_bps: 6_250_000,
+        qos_profile: 'gaming',
+        qos_base_profile: 'normal',
+        qos_boost_until: 0,
+        qos_boost_duration_mins: 0,
+      },
+    },
+    profiles: [
+      {
+        id: 'prof_kids',
+        enabled: true,
+        label: 'Детский профиль',
+        avatar: 'child',
+        device_ips: ['AA:BB:CC:DD:EE:02', '192.168.1.60'],
+        safe_search: true,
+        block_doh: true,
+        daily_quota_minutes: 120,
+        used_minutes_today: 45,
+        paused_until_unix: 0,
+        blocked_categories: ['adult'],
+        blocked_domains: ['tiktok.com'],
+        schedule_ref: 'sched_night',
+        notify: true,
+      },
+    ],
+    schedules: [
+      {
+        id: 'sched_night',
+        enabled: true,
+        label: 'Ночной режим',
+        profile_refs: ['prof_kids'],
+        device_ips: ['192.168.1.60'],
+        target: 'domains',
+        sections: [],
+        action: 'block',
+        time_mode: 'interval',
+        start_time: '22:00',
+        end_time: '08:00',
+        days: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+        daily_quota_minutes: 0,
+        blocked_domains: ['youtube.com'],
+        blocked_categories: [],
+        mode: 'block',
+        dns_level: '1',
+        notify: false,
+      },
+    ],
+    guest_mode: {
+      enabled: false,
+      mode: 'selected',
+      guest_devices: ['192.168.1.150'],
+      trusted_devices: [],
+      isolate_lan: true,
+      block_router_admin: true,
+      allow_proxy: true,
+      daily_time_limit: 0,
+      daily_traffic_limit: 0,
+      bandwidth_limit_mbps: 10,
+      allowed_ports: [80, 443],
+      allowed_domains: [],
+      landing_url: '',
+      start_time: '08:00',
+      end_time: '22:00',
+      days: [],
+      notify: false,
+    },
+    servers: [
+      {
+        id: 'srv_vless_1',
+        enabled: true,
+        label: 'Внешний VLESS',
+        country: 'DE',
+        protocol: 'vless',
+        listen: '0.0.0.0',
+        listen_port: 443,
+        listen_port_range: '',
+        public_host: 'vpn.example.com',
+        public_port: 443,
+        open_firewall_port: true,
+        behind_reverse_proxy: false,
+        routing_mode: 'rules',
+        routing_section: '',
+        security: 'reality',
+        server_uuid: '11111111-1111-4111-8111-111111111111',
+        password: '[REDACTED]',
+        reality_private_key: '[REDACTED]',
+        reality_public_key: 'pub-reality-key',
+        reality_short_id: 'abcd1234',
+        reality_handshake_server: 'www.microsoft.com',
+        reality_handshake_server_port: 443,
+        client_fingerprint: 'chrome',
+        transport: 'tcp',
+        vless_flow: 'xtls-rprx-vision',
+        clients_managed: true,
+        clients: [
+          {
+            id: 'cli_1',
+            name: 'Телефон',
+            enabled: true,
+            uuid: '22222222-2222-4222-8222-222222222222',
+            sub_id: 'sub123',
+            up: 1024,
+            down: 2048,
+            total_limit_bytes: 1048576,
+            expiry_time: 0,
+            ip_limit: 2,
+          },
+        ],
+      },
+      {
+        id: 'srv_awg_1',
+        enabled: true,
+        label: 'Домашний AWG',
+        country: 'NL',
+        protocol: 'awg',
+        listen: '0.0.0.0',
+        listen_port: 51820,
+        public_host: 'awg.example.com',
+        public_port: 51820,
+        awg_version: '2.0',
+        awg_local_address: '10.8.0.1/24',
+        awg_private_key: '[REDACTED]',
+        awg_server_public_key: 'srv-pub-key',
+        awg_preshared_key: '[REDACTED]',
+        clients_managed: false,
+        clients: [],
+      },
+    ],
+  };
+
+  appStore.setState({
+    edition: 'full',
+    capabilities: { parental: true, server_inbounds: true },
+    store,
+    bootstrap: {
+      edition: 'full',
+      store,
+      live: {
+        lan_devices: [
+          {
+            ip: '192.168.1.50',
+            mac: 'AA:BB:CC:DD:EE:01',
+            hostname: 'work-laptop',
+            online: true,
+          },
+          {
+            ip: '192.168.1.60',
+            mac: 'AA:BB:CC:DD:EE:02',
+            hostname: 'kids-tablet',
+            online: true,
+          },
+        ],
+      },
+    },
+  });
+  draftStore.initBaseline(store);
+}
+
+beforeEach(() => {
+  initI18n('ru');
+  vi.restoreAllMocks();
+  closeAllModals();
+  for (const t of getToasts()) dismissToast(t.id);
+  seedStore();
+
+  vi.spyOn(endpoints.devices, 'networkInterfaces').mockResolvedValue({
+    ok: true,
+    host_hints: {
+      'AA:BB:CC:DD:EE:01': {
+        name: 'Рабочий ноутбук',
+        ipaddrs: ['192.168.1.50'],
+        ip6addrs: [],
+      },
+      'AA:BB:CC:DD:EE:02': {
+        name: 'Планшет',
+        ipaddrs: ['192.168.1.60'],
+        ip6addrs: [],
+      },
+    },
+    dhcp_leases: {
+      dhcp_leases: [
+        { ipaddr: '192.168.1.50', macaddr: 'AA:BB:CC:DD:EE:01', hostname: 'work-laptop', expires: 3600 },
+        { ipaddr: '192.168.1.60', macaddr: 'AA:BB:CC:DD:EE:02', hostname: 'kids-tablet', expires: 3600 },
+      ],
+      dhcp6_leases: [],
+    },
+    interfaces: [],
+    devices: {},
+  });
+
+  vi.spyOn(endpoints.devices, 'qos').mockResolvedValue({
+    ok: true,
+    settings: {},
+    runtime: { active: true },
+    devices: [
+      {
+        ip: '192.168.1.50',
+        custom_name: 'Рабочий ноутбук',
+        mac: 'AA:BB:CC:DD:EE:01',
+        qos_profile: 'gaming',
+        base_profile: 'normal',
+        qos_boost_until: 0,
+        boost_duration_mins: 0,
+        remaining_secs: 0,
+      },
+    ],
+  });
+
+  vi.spyOn(endpoints.store, 'get').mockImplementation(async () => appStore.getState().store!);
+});
+
+afterEach(() => {
+  closeAllModals();
+  for (const root of mountedRoots.splice(0)) {
+    render(null, root);
+    root.remove();
+  }
+  vi.restoreAllMocks();
+});
+
+describe('LocalDevicesView & DeviceEnrollModal', () => {
+  it('assigns section, updates bandwidth limit, sends WoL, and opens DeviceEnrollModal with QR', async () => {
+    const assignSpy = vi.spyOn(endpoints.devices, 'assign').mockResolvedValue({ ok: true });
+    const limitSpy = vi.spyOn(endpoints.devices, 'limit').mockResolvedValue({ ok: true });
+    const wolSpy = vi.spyOn(endpoints.devices, 'wol').mockResolvedValue({ ok: true });
+    const enrollStatusSpy = vi.spyOn(endpoints.devices, 'enrollStatus').mockResolvedValue({
+      ok: true,
+      enrolled: false,
+      pending: false,
+      device_name: 'Home Router',
+    });
+    const enrollStartSpy = vi.spyOn(endpoints.devices, 'enrollStart').mockResolvedValue({
+      ok: true,
+      request_id: 'req_1',
+      user_code: 'ABCD-1234',
+      deep_link_tg: 'https://t.me/tachyon_bot?start=enroll_1',
+      panel_fp: 'sha256:fp',
+      expires_at: Math.floor(Date.now() / 1000) + 600,
+    });
+
+    const root = mount(
+      <>
+        <LocalDevicesView navKey="profile" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    expect(root.textContent).toContain('Рабочий ноутбук');
+    expect(root.textContent).toContain('192.168.1.50');
+
+    const card = root.querySelector('[data-device-ip="192.168.1.50"]') as HTMLElement;
+    expect(card).not.toBeNull();
+
+    // Assign section
+    const sectionSelect = card.querySelector(
+      '[data-device-section-select="192.168.1.50"]',
+    ) as HTMLSelectElement;
+    expect(sectionSelect).not.toBeNull();
+    act(() => {
+      sectionSelect.value = 'sec_direct';
+      sectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(assignSpy).toHaveBeenCalledWith({
+      ip: '192.168.1.50',
+      target_type: 'section',
+      target_id: 'sec_direct',
+    });
+
+    // Update bandwidth limit
+    const downInput = card.querySelector(
+      '[data-device-down="192.168.1.50"]',
+    ) as HTMLInputElement;
+    const upInput = card.querySelector(
+      '[data-device-up="192.168.1.50"]',
+    ) as HTMLInputElement;
+    setInputValue(downInput, '100');
+    setInputValue(upInput, '20');
+    clickButtonByText(card, /Лимит|Применить лимит/i);
+    await flushPromises();
+    expect(limitSpy).toHaveBeenCalledWith({
+      ip: '192.168.1.50',
+      download_mbps: 100,
+      upload_mbps: 20,
+      limit_down_bps: 12_500_000,
+      limit_up_bps: 2_500_000,
+    });
+
+    // Send Wake-on-LAN
+    clickButtonByText(card, /WoL|Разбудить/i);
+    await flushPromises();
+    expect(wolSpy).toHaveBeenCalledWith({
+      mac: 'AA:BB:CC:DD:EE:01',
+      interface: 'br-lan',
+    });
+
+    // Open DeviceEnrollModal
+    clickButtonByText(root, /Подключить устройство/i);
+    await flushPromises();
+    expect(enrollStatusSpy).toHaveBeenCalled();
+
+    const dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+    const inviteInput = dialog.querySelector(
+      '[data-enroll-invite="true"]',
+    ) as HTMLInputElement;
+    setInputValue(inviteInput, 'tachyon://invite/abc?panel=https://panel.example.com');
+    clickButtonByText(dialog, /Начать привязку|Получить код/i);
+    await flushPromises();
+
+    expect(enrollStartSpy).toHaveBeenCalled();
+    expect(dialog.textContent).toContain('ABCD-1234');
+    const qrImg = dialog.querySelector('img[alt="QR"]') as HTMLImageElement;
+    expect(qrImg).not.toBeNull();
+    expect(qrImg.src.startsWith('data:image/svg+xml,')).toBe(true);
+  });
+});
+
+describe('ProfilesView & ProfileModal', () => {
+  it('displays quota progress and saves new family profile with real schema fields', async () => {
+    const saveSpy = vi.spyOn(endpoints.profiles, 'save').mockResolvedValue({ ok: true });
+    const quotaSpy = vi.spyOn(endpoints.profiles, 'quota').mockResolvedValue({ ok: true });
+
+    const root = mount(
+      <>
+        <ProfilesView navKey="profile" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    expect(root.textContent).toContain('Детский профиль');
+    expect(root.textContent).toContain('45 / 120');
+
+    // Quick quota action (+30m)
+    clickButtonByText(root, /\+30/);
+    await flushPromises();
+    expect(quotaSpy).toHaveBeenCalledWith({ id: 'prof_kids', action: 'add30' });
+
+    // Create new profile
+    clickButtonByText(root, /Добавить профиль/i);
+    await flushPromises();
+    const dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+
+    const labelInput = dialog.querySelector('[data-profile-label="true"]') as HTMLInputElement;
+    const quotaInput = dialog.querySelector('[data-profile-quota="true"]') as HTMLInputElement;
+    setInputValue(labelInput, 'Подросток');
+    setInputValue(quotaInput, '180');
+
+    clickButtonByText(dialog, /Сохранить/i);
+    await flushPromises();
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    const payload = saveSpy.mock.calls[0][0];
+    expect(payload.label).toBe('Подросток');
+    expect(payload.daily_quota_minutes).toBe(180);
+    expect(Array.isArray(payload.device_ips)).toBe(true);
+    expect(Array.isArray(payload.blocked_domains)).toBe(true);
+    expect(typeof payload.safe_search).toBe('boolean');
+    expect(typeof payload.block_doh).toBe('boolean');
+  });
+});
+
+describe('SchedulesView & ScheduleModal', () => {
+  it('renders schedules and saves schedule rule using real ScheduleRule schema', async () => {
+    const saveSpy = vi.spyOn(endpoints.schedules, 'save').mockResolvedValue({ ok: true });
+
+    const root = mount(
+      <>
+        <SchedulesView navKey="schedule" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    expect(root.textContent).toContain('Ночной режим');
+    expect(root.textContent).toContain('22:00');
+    expect(root.textContent).toContain('08:00');
+
+    clickButtonByText(root, /Добавить правило/i);
+    await flushPromises();
+    const dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+
+    const labelInput = dialog.querySelector('[data-schedule-label="true"]') as HTMLInputElement;
+    const startInput = dialog.querySelector('[data-schedule-start="true"]') as HTMLInputElement;
+    const endInput = dialog.querySelector('[data-schedule-end="true"]') as HTMLInputElement;
+    setInputValue(labelInput, 'Школьные часы');
+    if (startInput) setInputValue(startInput, '09:00');
+    if (endInput) setInputValue(endInput, '14:00');
+
+    clickButtonByText(dialog, /Сохранить/i);
+    await flushPromises();
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    const payload = saveSpy.mock.calls[0][0];
+    expect(payload.label).toBe('Школьные часы');
+    expect(Array.isArray(payload.profile_refs)).toBe(true);
+    expect(Array.isArray(payload.device_ips)).toBe(true);
+    expect(typeof payload.dns_level).toBe('string');
+  });
+});
+
+describe('GuestModeView', () => {
+  it('updates draftStore dirtyCount on toggle and commits via applyAll()', async () => {
+    const applyBatchSpy = vi
+      .spyOn(endpoints.config, 'applyBatch')
+      .mockResolvedValue({ ok: true, revision_id: 'rev_guest_1' });
+
+    const root = mount(
+      <>
+        <GuestModeView navKey="guest_mode" />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    expect(draftStore.getDirtyCount()).toBe(0);
+
+    const enabledRow = root.querySelector('[data-field-key="enabled"]') as HTMLElement;
+    expect(enabledRow).not.toBeNull();
+    const enabledToggle = enabledRow.querySelector('input[type="checkbox"], button[role="switch"]') as HTMLElement;
+    expect(enabledToggle).not.toBeNull();
+    act(() => {
+      enabledToggle.click();
+    });
+    await flushPromises();
+
+    expect(draftStore.getDirtyCount()).toBeGreaterThan(0);
+    expect(draftStore.getField('guest_mode', 'enabled')).toBe(true);
+
+    const isolateRow = root.querySelector('[data-field-key="isolate_lan"]') as HTMLElement;
+    const isolateToggle = isolateRow.querySelector('input[type="checkbox"], button[role="switch"]') as HTMLElement;
+    act(() => {
+      isolateToggle.click();
+    });
+    await flushPromises();
+    expect(draftStore.getDirtyCount()).toBe(2);
+
+    await act(async () => {
+      await draftStore.applyAll();
+    });
+    expect(applyBatchSpy).toHaveBeenCalledWith({
+      apply: true,
+      guest_mode: {
+        enabled: true,
+        isolate_lan: false,
+      },
+    });
+    expect(draftStore.getDirtyCount()).toBe(0);
+  });
+});
+
+describe('ServersView, ServerModal, ServerShareModal, ServerClientsModal', () => {
+  it('renders server cards, opens Share QR modal, manages clients, and saves new server', async () => {
+    const shareSpy = vi.spyOn(endpoints.servers, 'share').mockResolvedValue({
+      ok: true,
+      id: 'srv_vless_1',
+      label: 'Внешний VLESS',
+      protocol: 'vless',
+      uri: 'vless://11111111-1111-4111-8111-111111111111@vpn.example.com:443?security=reality#DE',
+      wg_conf: '',
+      sub_url: '/sub/test-token-value',
+    });
+    const clientsSpy = vi.spyOn(endpoints.servers, 'clients').mockResolvedValue({
+      ok: true,
+      server_id: 'srv_vless_1',
+      label: 'Внешний VLESS',
+      protocol: 'vless',
+      traffic_accounting_supported: true,
+      clients_managed: true,
+      active_count: 1,
+      clients: [
+        {
+          id: 'cli_1',
+          name: 'Телефон',
+          enabled: true,
+          status: 'active',
+          uuid: '22222222-2222-4222-8222-222222222222',
+          sub_id: 'sub123',
+          up: 1024,
+          down: 2048,
+          total_limit_bytes: 1048576,
+          expiry_time: 0,
+          ip_limit: 2,
+          uri: 'vless://22222222-2222-4222-8222-222222222222@vpn.example.com:443#phone',
+          sub_url: '/sub/test-token-value/sub123',
+        },
+      ],
+    });
+    const toggleClientSpy = vi
+      .spyOn(endpoints.servers, 'toggleClient')
+      .mockResolvedValue({ ok: true });
+    const resetTrafficSpy = vi
+      .spyOn(endpoints.servers, 'resetClientTraffic')
+      .mockResolvedValue({ ok: true });
+    const deleteClientSpy = vi
+      .spyOn(endpoints.servers, 'deleteClient')
+      .mockResolvedValue({ ok: true });
+    const saveServerSpy = vi
+      .spyOn(endpoints.servers, 'save')
+      .mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.servers, 'subWanStatus').mockResolvedValue({
+      ok: true,
+      sub_wan: {
+        ready: true,
+        enabled: false,
+        openwrt_uhttpd_available: true,
+        domain: '',
+        port: 8449,
+        cert_path: '',
+        key_path: '',
+        issues: [],
+        wan_url: '',
+      },
+    });
+    vi.spyOn(endpoints.servers, 'autoConfigure').mockResolvedValue({
+      protocol: 'vless',
+      listen_port: 8443,
+      security: 'reality',
+      server_uuid: '33333333-3333-4333-8333-333333333333',
+      reality_private_key: 'gen-priv',
+      reality_public_key: 'gen-pub',
+      reality_short_id: '1234abcd',
+      reality_handshake_server: 'www.microsoft.com',
+      reality_handshake_server_port: 443,
+      client_fingerprint: 'chrome',
+      transport: 'tcp',
+      vless_flow: 'xtls-rprx-vision',
+    });
+
+    const root = mount(
+      <>
+        <ServersView navKey="server" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    expect(root.textContent).toContain('Внешний VLESS');
+    expect(root.textContent).toContain('Домашний AWG');
+
+    const vlessCard = root.querySelector('[data-server-id="srv_vless_1"]') as HTMLElement;
+    expect(vlessCard).not.toBeNull();
+
+    // 1. Open Share QR modal
+    clickButtonByText(vlessCard, /Подписка|QR/i);
+    await flushPromises();
+    expect(shareSpy).toHaveBeenCalledWith({ id: 'srv_vless_1' });
+    let dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+    const shareQr = dialog.querySelector('img[alt="QR"]') as HTMLImageElement;
+    expect(shareQr).not.toBeNull();
+    expect(shareQr.src.startsWith('data:image/svg+xml,')).toBe(true);
+    act(() => closeAllModals());
+    await flushPromises();
+
+    // 2. Open Clients modal -> toggle, reset traffic, delete
+    clickButtonByText(vlessCard, /Клиенты|Пиры/i);
+    await flushPromises();
+    expect(clientsSpy).toHaveBeenCalledWith('srv_vless_1');
+    dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog.textContent).toContain('Телефон');
+
+    clickButtonByText(dialog, /Отключить/i);
+    await flushPromises();
+    expect(toggleClientSpy).toHaveBeenCalledWith({
+      server_id: 'srv_vless_1',
+      client_id: 'cli_1',
+      enabled: false,
+    });
+
+    clickButtonByText(dialog, /Сбросить трафик/i);
+    await flushPromises();
+    expect(resetTrafficSpy).toHaveBeenCalledWith({
+      server_id: 'srv_vless_1',
+      client_id: 'cli_1',
+    });
+
+    clickButtonByText(dialog, /Удалить/i);
+    await flushPromises();
+    // Confirm dialog opens on top
+    const dialogs = root.querySelectorAll('[role="dialog"]');
+    const confirmModal = dialogs[dialogs.length - 1] as HTMLElement;
+    clickButtonByText(confirmModal, /Удалить|Подтвердить/i);
+    await flushPromises();
+    expect(deleteClientSpy).toHaveBeenCalledWith({
+      server_id: 'srv_vless_1',
+      client_id: 'cli_1',
+    });
+    act(() => closeAllModals());
+    await flushPromises();
+
+    // 3. Create new server via ServerModal
+    clickButtonByText(root, /Добавить сервер/i);
+    await flushPromises();
+    dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    const labelInput = dialog.querySelector('[data-server-label="true"]') as HTMLInputElement;
+    setInputValue(labelInput, 'Новый VLESS');
+    clickButtonByText(dialog, /Авто-настройка/i);
+    await flushPromises();
+    clickButtonByText(dialog, /Сохранить/i);
+    await flushPromises();
+
+    expect(saveServerSpy).toHaveBeenCalledTimes(1);
+    const savedPayload = saveServerSpy.mock.calls[0][0];
+    expect(savedPayload.label).toBe('Новый VLESS');
+    expect(savedPayload.protocol).toBe('vless');
+    expect(savedPayload.listen_port).toBe(8443);
+    expect(savedPayload.reality_private_key).toBe('gen-priv');
+  });
+
+  it('never overwrites [REDACTED] secret fields when editing an existing server', async () => {
+    const saveServerSpy = vi
+      .spyOn(endpoints.servers, 'save')
+      .mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.servers, 'subWanStatus').mockResolvedValue({
+      ok: true,
+      sub_wan: { ready: true, enabled: false, issues: [] },
+    });
+
+    const root = mount(
+      <>
+        <ServersView navKey="server" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    const vlessCard = root.querySelector('[data-server-id="srv_vless_1"]') as HTMLElement;
+    clickButtonByText(vlessCard, /Изменить/i);
+    await flushPromises();
+    const dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    const labelInput = dialog.querySelector('[data-server-label="true"]') as HTMLInputElement;
+    setInputValue(labelInput, 'Внешний VLESS (ред.)');
+    clickButtonByText(dialog, /Сохранить/i);
+    await flushPromises();
+
+    expect(saveServerSpy).toHaveBeenCalledTimes(1);
+    const saved = saveServerSpy.mock.calls[0][0];
+    expect(saved.label).toBe('Внешний VLESS (ред.)');
+    // Unchanged redacted secret fields stay intact as sentinel so backend never wipes them
+    expect(saved.password).toBe('[REDACTED]');
+    expect(saved.reality_private_key).toBe('[REDACTED]');
+  });
+});
