@@ -70,6 +70,7 @@ export function SectionModal({
       condition_operator: asString(base.condition_operator, 'or'),
       condition_expression: asString(base.condition_expression, ''),
       outbound_source_refs: parseStringList(base.outbound_source_refs),
+      group_members: parseStringList(base.group_members),
       balancer_refs: parseStringList(base.balancer_refs),
       outbound_group_refs: parseStringList(base.outbound_group_refs),
       outbound_group_levels: parseStringList(base.outbound_group_levels),
@@ -297,6 +298,7 @@ export function SectionModal({
                   { value: 'warp', label: 'Cloudflare WARP' },
                   { value: 'fptn', label: 'FPTN' },
                   { value: 'tailscale', label: 'Tailscale' },
+                  { value: 'group', label: tr('Группа секций (group)', 'Section group') },
                 ]}
               />
             </label>
@@ -323,6 +325,69 @@ export function SectionModal({
               />
             </label>
           </div>
+
+          {action === 'dns' && (
+            <div class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px', fontWeight: 500 }}>
+                {tr('DNS-серверы секции (dns_servers)', 'Section DNS servers (dns_servers)')}
+              </span>
+              <DynamicList
+                values={parseStringList(draft.dns_servers)}
+                placeholder="1.1.1.1 / https://dns.google/dns-query"
+                onChange={(next) => patch({ dns_servers: next })}
+              />
+            </div>
+          )}
+
+          {action === 'fptn' && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+              <label class="ty-stack" style={{ gap: '4px' }}>
+                <span style={{ fontSize: '12px', fontWeight: 500 }}>
+                  {tr('Токен доступа FPTN (fptn_access_token)', 'FPTN access token')}
+                </span>
+                <input
+                  type="text"
+                  class="ty-input"
+                  data-field="fptn_access_token"
+                  value={asString(draft.fptn_access_token)}
+                  placeholder="fptn://..."
+                  onInput={(e) => patch({ fptn_access_token: (e.currentTarget as HTMLInputElement).value })}
+                />
+              </label>
+              <label class="ty-stack" style={{ gap: '4px' }}>
+                <span style={{ fontSize: '12px', fontWeight: 500 }}>FPTN SNI</span>
+                <input
+                  type="text"
+                  class="ty-input"
+                  data-field="fptn_sni"
+                  value={asString(draft.fptn_sni)}
+                  onInput={(e) => patch({ fptn_sni: (e.currentTarget as HTMLInputElement).value })}
+                />
+              </label>
+            </div>
+          )}
+
+          {action === 'group' && (
+            <div class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px', fontWeight: 500 }}>
+                {tr('Участники группы (group_members)', 'Group members (group_members)')}
+              </span>
+              <SearchableMultiSelect
+                values={parseStringList(draft.group_members)}
+                choices={[
+                  ...otherSections.map((s) => ({
+                    value: entityId(s),
+                    label: entityLabel(s),
+                    badge: tr('секция', 'section'),
+                  })),
+                  ...sourceChoices,
+                ]}
+                showChips
+                placeholder={tr('Выберите участников группы…', 'Select group members…')}
+                onChange={(next) => patch({ group_members: next })}
+              />
+            </div>
+          )}
 
           {isDesync && (
             <div
@@ -602,6 +667,13 @@ export function SectionModal({
                 label={tr('Отдельный DNS для секции', 'Dedicated DNS for section')}
                 onChange={(next) => patch({ routed_dns_enabled: next })}
               />
+              {asBool(draft.routed_dns_enabled, false) && (
+                <Switch
+                  checked={asBool(draft.routed_dns_use_global, false)}
+                  label={tr('Использовать глобальный DNS', 'Use global DNS')}
+                  onChange={(next) => patch({ routed_dns_use_global: next })}
+                />
+              )}
               <Switch
                 checked={asBool(draft.disable_fakeip, false)}
                 label={tr('Отключить FakeIP', 'Disable FakeIP')}

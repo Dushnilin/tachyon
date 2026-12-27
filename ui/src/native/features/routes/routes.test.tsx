@@ -583,4 +583,239 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       }),
     );
   });
+
+  it('AmneziaPremiumPanel blocks sync on unsaved source and intercepts [REDACTED] key on inspect', async () => {
+    const inspectSpy = vi.spyOn(endpoints.sources, 'amneziaInspect');
+    const syncSpy = vi.spyOn(endpoints.sources, 'amneziaSync');
+
+    const root = mount(
+      <>
+        <OutboundsView navKey="section:outbounds" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // Open NEW source modal and switch to amnezia_premium -> Sync must be disabled
+    const addBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Добавить источник'),
+    );
+    act(() => addBtn?.click());
+    await flushPromises();
+
+    const newModal = root.querySelector('[role="dialog"]')!;
+    const typeSelect = newModal.querySelector('[data-field="source_type"]') as HTMLSelectElement;
+    act(() => {
+      typeSelect.value = 'amnezia_premium';
+      typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const syncBtn = newModal.querySelector('[data-amz-sync]') as HTMLButtonElement;
+    expect(syncBtn.disabled).toBe(true);
+    act(() => syncBtn.click());
+    await flushPromises();
+    expect(syncSpy).not.toHaveBeenCalled();
+
+    // Fill key as [REDACTED] and click Inspect -> must intercept locally and never send [REDACTED]
+    const keyInput = newModal.querySelector('[data-field="amnezia_premium_key"]') as HTMLTextAreaElement;
+    act(() => {
+      keyInput.value = '[REDACTED]';
+      keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const inspectBtn = Array.from(newModal.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Проверить ключ'),
+    );
+    act(() => inspectBtn?.click());
+    await flushPromises();
+    expect(inspectSpy).not.toHaveBeenCalled();
+    expect(newModal.textContent).toContain('Ключ уже сохранён на сервере');
+  });
+
+  it('OutboundModal renders and saves openconnect, mtproto, VLESS Reality, and desync_ttl fields', async () => {
+    const saveSpy = vi.spyOn(endpoints.sources, 'save').mockResolvedValue({ ok: true });
+    const root = mount(
+      <>
+        <OutboundsView navKey="section:outbounds" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    const addBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Добавить источник'),
+    );
+    act(() => addBtn?.click());
+    await flushPromises();
+
+    const modal = root.querySelector('[role="dialog"]')!;
+    const nameInput = modal.querySelector('[data-field="name"]') as HTMLInputElement;
+    act(() => {
+      nameInput.value = 'MultiTest';
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const typeSelect = modal.querySelector('[data-field="source_type"]') as HTMLSelectElement;
+    act(() => {
+      typeSelect.value = 'openconnect';
+      typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(modal.querySelector('[data-field="openconnect_authgroup"]')).toBeTruthy();
+
+    act(() => {
+      typeSelect.value = 'mtproto';
+      typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(modal.querySelector('[data-field="mtproto_ws_path"]')).toBeTruthy();
+
+    act(() => {
+      typeSelect.value = 'vless';
+      typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const pubInput = modal.querySelector('[data-field="reality_public_key"]') as HTMLInputElement;
+    const sidInput = modal.querySelector('[data-field="reality_short_id"]') as HTMLInputElement;
+    const flowInput = modal.querySelector('[data-field="flow"]') as HTMLInputElement;
+    expect(pubInput).toBeTruthy();
+    expect(sidInput).toBeTruthy();
+    expect(flowInput).toBeTruthy();
+    act(() => {
+      pubInput.value = 'pbk-demo';
+      pubInput.dispatchEvent(new Event('input', { bubbles: true }));
+      sidInput.value = 'abcd1234';
+      sidInput.dispatchEvent(new Event('input', { bubbles: true }));
+      flowInput.value = 'xtls-rprx-vision';
+      flowInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    act(() => {
+      typeSelect.value = 'desync';
+      typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const ttlInput = modal.querySelector('[data-field="desync_ttl"]') as HTMLInputElement;
+    expect(ttlInput).toBeTruthy();
+    act(() => {
+      ttlInput.value = '7';
+      ttlInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const saveBtn = Array.from(modal.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Сохранить'),
+    );
+    act(() => saveBtn?.click());
+    await flushPromises();
+
+    expect(saveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'MultiTest',
+        source_type: 'desync',
+        desync_ttl: 7,
+        reality_public_key: 'pbk-demo',
+        reality_short_id: 'abcd1234',
+        flow: 'xtls-rprx-vision',
+      }),
+    );
+  });
+
+  it('SectionModal displays dns_servers for action=dns and switches all 4 tabs', async () => {
+    const root = mount(
+      <>
+        <SectionsView navKey="section:sections" />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises();
+
+    const addBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Добавить секцию'),
+    );
+    act(() => addBtn?.click());
+    await flushPromises();
+
+    const modal = root.querySelector('[role="dialog"]')!;
+    const actionSelect = modal.querySelectorAll('select')[0] as HTMLSelectElement;
+    act(() => {
+      actionSelect.value = 'dns';
+      actionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(modal.textContent).toContain('dns_servers');
+
+    for (const label of ['Условия', 'Серверы', 'Ручная настройка']) {
+      const tabBtn = Array.from(modal.querySelectorAll('[role="tab"]')).find((b) =>
+        b.textContent?.includes(label),
+      ) as HTMLButtonElement;
+      expect(tabBtn).toBeTruthy();
+      act(() => tabBtn.click());
+      expect(tabBtn.getAttribute('aria-selected')).toBe('true');
+    }
+  });
+
+  it('BalancerModal renders and saves testing_urls, recovery_check_interval, and priority_levels', async () => {
+    const saveSpy = vi.spyOn(endpoints.balancers, 'save').mockResolvedValue({ ok: true });
+    const root = mount(
+      <>
+        <BalancersView navKey="section:balancers" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    const editPrio = root.querySelector('[data-edit-balancer="bal_prio"]') as HTMLButtonElement;
+    act(() => editPrio.click());
+    await flushPromises();
+
+    const modal = root.querySelector('[role="dialog"]')!;
+    expect(modal.querySelector('[data-field="testing_urls"]')).toBeTruthy();
+    expect(modal.querySelector('[data-field="priority_levels"]')).toBeTruthy();
+    const recInput = modal.querySelector('[data-field="recovery_check_interval"]') as HTMLInputElement;
+    expect(recInput).toBeTruthy();
+    act(() => {
+      recInput.value = '45s';
+      recInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const addTierBtn = modal.querySelector('[data-add-priority-tier]') as HTMLButtonElement;
+    act(() => addTierBtn.click());
+
+    const saveBtn = Array.from(modal.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Сохранить'),
+    );
+    act(() => saveBtn?.click());
+    await flushPromises();
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    const saved = saveSpy.mock.calls[0][0];
+    expect(saved.recovery_check_interval).toBe('45s');
+    expect(Array.isArray(saved.priority_levels)).toBe(true);
+    expect((saved.priority_levels as unknown[]).length).toBe(2);
+  });
+
+  it('OutboundsView renders benchmark latency results on the source card', async () => {
+    vi.spyOn(endpoints.sources, 'benchmark').mockResolvedValue({
+      ok: true,
+      results: [
+        { tag: 'nl-1', latency_ms: 47, ok: true },
+        { tag: 'de-2', latency_ms: 63, ok: true },
+      ],
+    });
+    const root = mount(
+      <>
+        <OutboundsView navKey="section:outbounds" />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    const benchBtn = root.querySelector('[data-benchmark-source="src_sub_1"]') as HTMLButtonElement;
+    expect(benchBtn).toBeTruthy();
+    act(() => benchBtn.click());
+    await flushPromises();
+
+    const panel = root.querySelector('[data-benchmark-results="src_sub_1"]');
+    expect(panel).toBeTruthy();
+    expect(panel?.textContent).toContain('nl-1');
+    expect(panel?.textContent).toContain('47 ms');
+    expect(panel?.textContent).toContain('de-2');
+    expect(panel?.textContent).toContain('63 ms');
+  });
 });

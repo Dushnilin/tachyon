@@ -27,6 +27,35 @@ export interface BalancerModalProps {
   onSaved: () => void;
 }
 
+interface PriorityTierDraft {
+  name: string;
+  direct: boolean;
+  filter_mode: string;
+  include_countries: string[];
+  exclude_countries: string[];
+  include_servers: string[];
+  exclude_servers: string[];
+  include_regex: string;
+  exclude_regex: string;
+}
+
+function normalizePriorityTiers(raw: unknown): PriorityTierDraft[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is JsonRecord => Boolean(item) && typeof item === 'object')
+    .map((item, idx) => ({
+      name: asString(item.name, `${tr('Уровень', 'Tier')} ${idx + 1}`),
+      direct: asBool(item.direct, false),
+      filter_mode: asString(item.filter_mode, 'include'),
+      include_countries: parseStringList(item.include_countries),
+      exclude_countries: parseStringList(item.exclude_countries),
+      include_servers: parseStringList(item.include_servers),
+      exclude_servers: parseStringList(item.exclude_servers),
+      include_regex: asString(item.include_regex, ''),
+      exclude_regex: asString(item.exclude_regex, ''),
+    }));
+}
+
 export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps) {
   const isNew = !initial || !entityId(initial);
   const [saving, setSaving] = useState(false);
@@ -43,6 +72,8 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
       mode: asString(base.mode, 'least_test').toLowerCase(),
       testing_url: asString(base.testing_url, 'https://www.gstatic.com/generate_204'),
       testing_urls: parseStringList(base.testing_urls),
+      multi_url_strategy: asString(base.multi_url_strategy, ''),
+      health_urls: parseStringList(base.health_urls),
       check_interval: asNumber(base.check_interval, 180),
       check_timeout: asString(base.check_timeout, ''),
       recovery_check_interval: asString(base.recovery_check_interval, ''),
@@ -53,6 +84,7 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
       pick_fastest: asBool(base.pick_fastest, false),
       switch_to_faster_same_priority: asBool(base.switch_to_faster_same_priority, false),
       outbound_group_levels: parseStringList(base.outbound_group_levels),
+      priority_levels: normalizePriorityTiers(base.priority_levels),
       filter_mode: asString(base.filter_mode, ''),
       include_country_flags: parseStringList(base.include_country_flags),
       exclude_country_flags: parseStringList(base.exclude_country_flags),
@@ -221,10 +253,89 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
             onInput={(e) => patch({ check_timeout: (e.currentTarget as HTMLInputElement).value })}
           />
         </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>{tr('Интервал восстановления', 'Recovery interval')}</span>
+          <input
+            type="text"
+            class="ty-input"
+            data-field="recovery_check_interval"
+            value={asString(draft.recovery_check_interval)}
+            placeholder="30s"
+            onInput={(e) => patch({ recovery_check_interval: (e.currentTarget as HTMLInputElement).value })}
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>{tr('Порог раннего сброса', 'Early-abort threshold')}</span>
+          <input
+            type="number"
+            min={0}
+            class="ty-input"
+            data-field="early_abort_threshold"
+            value={asNumber(draft.early_abort_threshold, 0) || ''}
+            placeholder="0"
+            onInput={(e) =>
+              patch({ early_abort_threshold: Number((e.currentTarget as HTMLInputElement).value) || 0 })
+            }
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>{tr('Стратегия нескольких URL', 'Multi-URL strategy')}</span>
+          <Select
+            value={asString(draft.multi_url_strategy)}
+            onChange={(val) => patch({ multi_url_strategy: val })}
+            options={[
+              { value: '', label: tr('По умолчанию', 'Default') },
+              { value: 'fastest', label: 'fastest' },
+              { value: 'all', label: 'all' },
+              { value: 'any', label: 'any' },
+              { value: 'majority', label: 'majority' },
+            ]}
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>{tr('Режим фильтров', 'Filter mode')}</span>
+          <Select
+            value={asString(draft.filter_mode)}
+            onChange={(val) => patch({ filter_mode: val })}
+            options={[
+              { value: '', label: tr('По умолчанию', 'Default') },
+              { value: 'include', label: 'include' },
+              { value: 'exclude', label: 'exclude' },
+              { value: 'mixed', label: 'mixed' },
+            ]}
+          />
+        </label>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+        <div class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px', fontWeight: 500 }}>
+            {tr('Дополнительные Testing URL (testing_urls)', 'Additional testing URLs (testing_urls)')}
+          </span>
+          <div data-field="testing_urls">
+            <DynamicList
+              values={parseStringList(draft.testing_urls)}
+              placeholder="https://cp.cloudflare.com/generate_204"
+              onChange={(next) => patch({ testing_urls: next })}
+            />
+          </div>
+        </div>
+        <div class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px', fontWeight: 500 }}>
+            {tr('Health URL (health_urls)', 'Health URLs (health_urls)')}
+          </span>
+          <div data-field="health_urls">
+            <DynamicList
+              values={parseStringList(draft.health_urls)}
+              placeholder="https://www.gstatic.com/generate_204"
+              onChange={(next) => patch({ health_urls: next })}
+            />
+          </div>
+        </div>
       </div>
 
       {btype === 'priority' && (
-        <div class="ty-stack" style={{ gap: '6px' }}>
+        <div class="ty-stack" style={{ gap: '8px' }}>
           <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
             <Switch
               checked={asBool(draft.pick_fastest, false)}
@@ -245,6 +356,102 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
             placeholder="src_primary"
             onChange={(next) => patch({ outbound_group_levels: next })}
           />
+
+          <div class="ty-stack" style={{ gap: '6px' }} data-field="priority_levels">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+              <span style={{ fontSize: '12px', fontWeight: 500 }}>
+                {tr('Правила уровней (priority_levels)', 'Priority level rules (priority_levels)')}
+              </span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                data-add-priority-tier
+                onClick={() => {
+                  const tiers = normalizePriorityTiers(draft.priority_levels);
+                  patch({
+                    priority_levels: [
+                      ...tiers,
+                      {
+                        name: `${tr('Уровень', 'Tier')} ${tiers.length + 1}`,
+                        direct: false,
+                        filter_mode: 'include',
+                        include_countries: [],
+                        exclude_countries: [],
+                        include_servers: [],
+                        exclude_servers: [],
+                        include_regex: '',
+                        exclude_regex: '',
+                      },
+                    ],
+                  });
+                }}
+              >
+                + {tr('Добавить уровень', 'Add tier')}
+              </button>
+            </div>
+            {normalizePriorityTiers(draft.priority_levels).map((tier, idx) => {
+              const updateTier = (partial: Partial<PriorityTierDraft>) => {
+                const next = normalizePriorityTiers(draft.priority_levels).map((t, i) =>
+                  i === idx ? { ...t, ...partial } : t,
+                );
+                patch({ priority_levels: next });
+              };
+              return (
+                <div key={idx} class="ty-priority-tier" style={{ flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    class="ty-input"
+                    style={{ flex: '1 1 130px' }}
+                    value={tier.name}
+                    placeholder={tr('Название уровня', 'Tier name')}
+                    onInput={(e) => updateTier({ name: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                  <select
+                    class="ty-select"
+                    style={{ width: 'auto', minWidth: '120px' }}
+                    value={tier.filter_mode}
+                    onChange={(e) =>
+                      updateTier({ filter_mode: (e.currentTarget as HTMLSelectElement).value })
+                    }
+                  >
+                    <option value="include">include</option>
+                    <option value="exclude">exclude</option>
+                    <option value="mixed">mixed</option>
+                    <option value="all_remaining">all_remaining</option>
+                  </select>
+                  <input
+                    type="text"
+                    class="ty-input"
+                    style={{ flex: '1 1 120px' }}
+                    value={tier.include_countries.join(', ')}
+                    placeholder="NL, DE"
+                    onInput={(e) =>
+                      updateTier({
+                        include_countries: parseStringList((e.currentTarget as HTMLInputElement).value),
+                      })
+                    }
+                  />
+                  <Switch
+                    checked={tier.direct}
+                    label="direct"
+                    onChange={(next) => updateTier({ direct: next })}
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger"
+                    onClick={() => {
+                      const next = normalizePriorityTiers(draft.priority_levels).filter(
+                        (_, i) => i !== idx,
+                      );
+                      patch({ priority_levels: next });
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

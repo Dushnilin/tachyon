@@ -107,9 +107,24 @@ export function AmneziaPremiumPanel({
     setCustomCountry('');
   };
 
+  const isKeyRedacted = apiKey.trim() === '[REDACTED]';
+  const isPubKeyRedacted = publicKey.trim() === '[REDACTED]';
+
   const handleInspect = async () => {
-    if (!apiKey.trim()) {
+    const trimmedKey = apiKey.trim();
+    if (!trimmedKey) {
       setErrorMsg(tr('Введите ключ подписки vpn://', 'Enter a vpn:// subscription key'));
+      return;
+    }
+    if (trimmedKey === '[REDACTED]') {
+      setErrorMsg('');
+      setErrorHint('');
+      setInfoSummary(
+        tr(
+          'Ключ уже сохранён на сервере. Используйте кнопку «Синхронизировать» ниже или вставьте новый ключ для проверки.',
+          'Key is already saved on the server. Use Sync below or paste a new key to inspect it.',
+        ),
+      );
       return;
     }
     setInspecting(true);
@@ -117,10 +132,12 @@ export function AmneziaPremiumPanel({
     setErrorHint('');
     setInfoSummary('');
     try {
+      const trimmedPubKey = publicKey.trim();
       const resp = await endpoints.sources.amneziaInspect({
-        key: apiKey.trim(),
+        key: trimmedKey,
         endpoint: endpoint.trim() || undefined,
-        public_key: publicKey.trim() || undefined,
+        public_key:
+          trimmedPubKey && trimmedPubKey !== '[REDACTED]' ? trimmedPubKey : undefined,
         fetch_account: liveAccount,
         source_id: isExisting ? sourceId : undefined,
       });
@@ -161,7 +178,7 @@ export function AmneziaPremiumPanel({
   };
 
   const handleSync = async () => {
-    if (!isExisting && !sourceId.trim()) {
+    if (!isExisting) {
       setErrorMsg(
         tr('Сначала сохраните источник, затем выполните синхронизацию.', 'Save the source first, then run sync.'),
       );
@@ -173,13 +190,16 @@ export function AmneziaPremiumPanel({
     setErrorHint('');
     setWarnings([]);
     try {
+      const trimmedKey = apiKey.trim();
+      const trimmedPubKey = publicKey.trim();
       const resp = await endpoints.sources.amneziaSync({
         id: sourceId,
-        key: apiKey.trim() || undefined,
+        key: trimmedKey && trimmedKey !== '[REDACTED]' ? trimmedKey : undefined,
         protocol: protocol || 'auto',
         countries: safeCountries,
         endpoint: endpoint.trim() || undefined,
-        public_key: publicKey.trim() || undefined,
+        public_key:
+          trimmedPubKey && trimmedPubKey !== '[REDACTED]' ? trimmedPubKey : undefined,
       });
       const respMeta = asRecord(resp.meta);
       if (Object.keys(respMeta).length > 0) {
@@ -241,6 +261,14 @@ export function AmneziaPremiumPanel({
           value={apiKey}
           onInput={(e) => onApiKeyChange((e.currentTarget as HTMLTextAreaElement).value)}
         />
+        {isKeyRedacted && (
+          <span class="ty-muted" style={{ fontSize: '11.5px' }}>
+            {tr(
+              'Ключ сохранён на сервере (скрыт). Для проверки вставьте новый ключ или используйте «Синхронизировать».',
+              'Key is saved on the server (redacted). Paste a new key to inspect or use Sync.',
+            )}
+          </span>
+        )}
       </label>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
@@ -281,6 +309,7 @@ export function AmneziaPremiumPanel({
             type="text"
             class="ty-input"
             value={publicKey}
+            placeholder={isPubKeyRedacted ? '[REDACTED]' : undefined}
             onInput={(e) => onPublicKeyChange((e.currentTarget as HTMLInputElement).value)}
           />
         </label>
@@ -398,7 +427,13 @@ export function AmneziaPremiumPanel({
         <button
           type="button"
           class="btn btn-primary btn-sm"
-          disabled={syncing || cooldownSecs > 0}
+          data-amz-sync
+          disabled={syncing || cooldownSecs > 0 || !isExisting}
+          title={
+            !isExisting
+              ? tr('Сначала сохраните источник', 'Save the source first')
+              : undefined
+          }
           onClick={() => void handleSync()}
         >
           <IconRefresh size={13} />

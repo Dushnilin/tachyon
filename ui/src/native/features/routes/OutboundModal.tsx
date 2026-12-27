@@ -12,6 +12,8 @@ import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { AmneziaPremiumPanel } from './AmneziaPremiumPanel';
 import {
   entityId,
+  getDesyncFoolingOptions,
+  getDesyncModes,
   getDesyncPresets,
   getSourceTypeChoices,
   makeId,
@@ -121,12 +123,19 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       openvpn_config: asString(base.openvpn_config, ''),
       openconnect_protocol: asString(base.openconnect_protocol, 'anyconnect'),
       openconnect_authgroup: asString(base.openconnect_authgroup, ''),
+      openconnect_servercert: asString(base.openconnect_servercert, ''),
+      openconnect_no_dtls: asBool(base.openconnect_no_dtls, false),
+      openconnect_hip_report: asBool(base.openconnect_hip_report, false),
       masque_uri: asString(base.masque_uri, ''),
       masque_sni: asString(base.masque_sni, ''),
       masque_mtu: asNumber(base.masque_mtu, 0),
       csqtt_server: asString(base.csqtt_server, ''),
       csqtt_server_port: asNumber(base.csqtt_server_port, 0),
       csqtt_password: asString(base.csqtt_password, ''),
+      csqtt_mode: asString(base.csqtt_mode, ''),
+      csqtt_obfs: asString(base.csqtt_obfs, ''),
+      csqtt_workers: asNumber(base.csqtt_workers, 0),
+      csqtt_mtu: asNumber(base.csqtt_mtu, 0),
       csqtt_uri: asString(base.csqtt_uri, ''),
       tailscale_auth_key: asString(base.tailscale_auth_key, ''),
       tailscale_control_url: asString(base.tailscale_control_url, ''),
@@ -136,7 +145,15 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       tor_bridges: parseStringList(base.tor_bridges),
       mtproto_telegram_ws: asBool(base.mtproto_telegram_ws, false),
       mtproto_ws_path: asString(base.mtproto_ws_path, ''),
+      mtproto_ws_fallback: asString(base.mtproto_ws_fallback, ''),
+      mtproto_ws_dc_ips: asString(base.mtproto_ws_dc_ips, ''),
+      mtproto_transport: asString(base.mtproto_transport, ''),
       desync_preset: asString(base.desync_preset, 'auto'),
+      desync_mode: asString(base.desync_mode, 'fake_split'),
+      desync_fooling: asString(base.desync_fooling, ''),
+      desync_auto_tune:
+        base.desync_auto_tune === undefined ? false : asBool(base.desync_auto_tune, false),
+      desync_ttl: asNumber(base.desync_ttl, 0),
       desync_split_pos: asString(base.desync_split_pos, 'midsld'),
       desync_fake_sni: asString(base.desync_fake_sni, ''),
       interface_name: asString(base.interface_name, ''),
@@ -229,6 +246,9 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         tor_socks_port: Number(draft.tor_socks_port) || 0,
         masque_mtu: Number(draft.masque_mtu) || 0,
         csqtt_server_port: Number(draft.csqtt_server_port) || 0,
+        csqtt_workers: Number(draft.csqtt_workers) || 0,
+        csqtt_mtu: Number(draft.csqtt_mtu) || 0,
+        desync_ttl: Number(draft.desync_ttl) || 0,
         amnezia_premium_countries: parseStringList(draft.amnezia_premium_countries).slice(0, 3),
       };
       if (payload.amnezia_premium_meta === null) {
@@ -646,15 +666,254 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       )}
 
       {DIRECT_PROTOCOLS.has(sourceType) && (
+        <div class="ty-stack">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Сервер', 'Server')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="server"
+                value={asString(draft.server)}
+                placeholder="example.com"
+                onInput={(e) => patch({ server: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Порт', 'Port')}</span>
+              <input
+                type="number"
+                class="ty-input"
+                data-field="server_port"
+                value={asNumber(draft.server_port, 443)}
+                onInput={(e) => patch({ server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>UUID / Password</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.uuid || draft.password)}
+                onInput={(e) =>
+                  patch(
+                    sourceType === 'vless' || sourceType === 'vmess' || sourceType === 'tuic'
+                      ? { uuid: (e.currentTarget as HTMLInputElement).value }
+                      : { password: (e.currentTarget as HTMLInputElement).value },
+                  )
+                }
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Логин (username)', 'Username')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="username"
+                value={asString(draft.username)}
+                onInput={(e) => patch({ username: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Метод / шифр (method)', 'Method / Cipher')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="method"
+                value={asString(draft.method)}
+                placeholder="2022-blake3-aes-128-gcm"
+                onInput={(e) => patch({ method: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>Flow</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="flow"
+                value={asString(draft.flow)}
+                placeholder="xtls-rprx-vision"
+                onInput={(e) => patch({ flow: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>SNI</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="sni"
+                value={asString(draft.sni)}
+                onInput={(e) => patch({ sni: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Транспорт', 'Transport')}</span>
+              <Select
+                value={asString(draft.transport, 'tcp')}
+                onChange={(val) => patch({ transport: val })}
+                options={[
+                  { value: 'tcp', label: 'TCP' },
+                  { value: 'ws', label: 'WebSocket' },
+                  { value: 'grpc', label: 'gRPC' },
+                  { value: 'httpupgrade', label: 'HTTPUpgrade' },
+                  { value: 'xhttp', label: 'XHTTP' },
+                ]}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Путь транспорта (path)', 'Transport path')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="transport_path"
+                value={asString(draft.transport_path)}
+                onInput={(e) => patch({ transport_path: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Заголовок Host (transport_host)', 'Transport host')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="transport_host"
+                value={asString(draft.transport_host)}
+                onInput={(e) => patch({ transport_host: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>Reality Public Key</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="reality_public_key"
+                value={asString(draft.reality_public_key)}
+                onInput={(e) =>
+                  patch({ reality_public_key: (e.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>Reality Short ID</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="reality_short_id"
+                value={asString(draft.reality_short_id)}
+                onInput={(e) =>
+                  patch({ reality_short_id: (e.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </label>
+          </div>
+          <Switch
+            checked={asBool(draft.insecure, false)}
+            label={tr('Пропускать проверку TLS (insecure)', 'Allow insecure TLS')}
+            onChange={(next) => patch({ insecure: next })}
+          />
+        </div>
+      )}
+
+      {sourceType === 'openconnect' && (
+        <div class="ty-stack">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Сервер', 'Server')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="server"
+                value={asString(draft.server)}
+                onInput={(e) => patch({ server: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Порт', 'Port')}</span>
+              <input
+                type="number"
+                class="ty-input"
+                value={asNumber(draft.server_port, 443)}
+                onInput={(e) => patch({ server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Протокол OpenConnect', 'OpenConnect protocol')}</span>
+              <Select
+                value={asString(draft.openconnect_protocol, 'anyconnect')}
+                onChange={(val) => patch({ openconnect_protocol: val })}
+                options={[
+                  { value: 'anyconnect', label: 'AnyConnect' },
+                  { value: 'gp', label: 'GlobalProtect' },
+                  { value: 'nc', label: 'Juniper NC' },
+                  { value: 'pulse', label: 'Pulse Secure' },
+                  { value: 'f5', label: 'F5' },
+                  { value: 'fortinet', label: 'Fortinet' },
+                ]}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>Authgroup</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="openconnect_authgroup"
+                value={asString(draft.openconnect_authgroup)}
+                onInput={(e) => patch({ openconnect_authgroup: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Логин', 'Username')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.username)}
+                onInput={(e) => patch({ username: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Пароль', 'Password')}</span>
+              <input
+                type="password"
+                class="ty-input"
+                value={asString(draft.password)}
+                onInput={(e) => patch({ password: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>Servercert (pin-sha256)</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="openconnect_servercert"
+                value={asString(draft.openconnect_servercert)}
+                onInput={(e) => patch({ openconnect_servercert: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+          </div>
+          <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
+            <Switch
+              checked={asBool(draft.openconnect_no_dtls, false)}
+              label={tr('Отключить DTLS', 'Disable DTLS')}
+              onChange={(next) => patch({ openconnect_no_dtls: next })}
+            />
+            <Switch
+              checked={asBool(draft.openconnect_hip_report, false)}
+              label="HIP report"
+              onChange={(next) => patch({ openconnect_hip_report: next })}
+            />
+          </div>
+        </div>
+      )}
+
+      {(sourceType === 'csqtt' || sourceType === 'wdtt') && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
           <label class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px' }}>{tr('Сервер', 'Server')}</span>
             <input
               type="text"
               class="ty-input"
-              value={asString(draft.server)}
-              placeholder="example.com"
-              onInput={(e) => patch({ server: (e.currentTarget as HTMLInputElement).value })}
+              data-field="csqtt_server"
+              value={asString(draft.csqtt_server)}
+              onInput={(e) => patch({ csqtt_server: (e.currentTarget as HTMLInputElement).value })}
             />
           </label>
           <label class="ty-stack" style={{ gap: '4px' }}>
@@ -662,57 +921,141 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <input
               type="number"
               class="ty-input"
-              value={asNumber(draft.server_port, 443)}
-              onInput={(e) => patch({ server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+              value={asNumber(draft.csqtt_server_port, 0) || ''}
+              onInput={(e) => patch({ csqtt_server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
             />
           </label>
           <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>UUID / Password</span>
+            <span style={{ fontSize: '12px' }}>{tr('Пароль', 'Password')}</span>
+            <input
+              type="password"
+              class="ty-input"
+              value={asString(draft.csqtt_password)}
+              onInput={(e) => patch({ csqtt_password: (e.currentTarget as HTMLInputElement).value })}
+            />
+          </label>
+          <label class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px' }}>{tr('Режим', 'Mode')}</span>
             <input
               type="text"
               class="ty-input"
-              value={asString(draft.uuid || draft.password)}
-              onInput={(e) =>
-                patch(
-                  sourceType === 'vless' || sourceType === 'vmess' || sourceType === 'tuic'
-                    ? { uuid: (e.currentTarget as HTMLInputElement).value }
-                    : { password: (e.currentTarget as HTMLInputElement).value },
-                )
-              }
+              value={asString(draft.csqtt_mode)}
+              onInput={(e) => patch({ csqtt_mode: (e.currentTarget as HTMLInputElement).value })}
             />
           </label>
           <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>SNI</span>
+            <span style={{ fontSize: '12px' }}>Obfs</span>
             <input
               type="text"
               class="ty-input"
-              value={asString(draft.sni)}
-              onInput={(e) => patch({ sni: (e.currentTarget as HTMLInputElement).value })}
+              value={asString(draft.csqtt_obfs)}
+              onInput={(e) => patch({ csqtt_obfs: (e.currentTarget as HTMLInputElement).value })}
             />
           </label>
           <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>{tr('Транспорт', 'Transport')}</span>
-            <Select
-              value={asString(draft.transport, 'tcp')}
-              onChange={(val) => patch({ transport: val })}
-              options={[
-                { value: 'tcp', label: 'TCP' },
-                { value: 'ws', label: 'WebSocket' },
-                { value: 'grpc', label: 'gRPC' },
-                { value: 'httpupgrade', label: 'HTTPUpgrade' },
-                { value: 'xhttp', label: 'XHTTP' },
-              ]}
-            />
-          </label>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>Path / Host</span>
+            <span style={{ fontSize: '12px' }}>URI</span>
             <input
               type="text"
               class="ty-input"
-              value={asString(draft.transport_path)}
-              onInput={(e) => patch({ transport_path: (e.currentTarget as HTMLInputElement).value })}
+              value={asString(draft.csqtt_uri)}
+              onInput={(e) => patch({ csqtt_uri: (e.currentTarget as HTMLInputElement).value })}
             />
           </label>
+          <label class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px' }}>Workers</span>
+            <input
+              type="number"
+              class="ty-input"
+              value={asNumber(draft.csqtt_workers, 0) || ''}
+              onInput={(e) => patch({ csqtt_workers: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+            />
+          </label>
+          <label class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px' }}>MTU</span>
+            <input
+              type="number"
+              class="ty-input"
+              value={asNumber(draft.csqtt_mtu, 0) || ''}
+              onInput={(e) => patch({ csqtt_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+            />
+          </label>
+        </div>
+      )}
+
+      {sourceType === 'mtproto' && (
+        <div class="ty-stack">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Сервер', 'Server')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="server"
+                value={asString(draft.server)}
+                onInput={(e) => patch({ server: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Порт', 'Port')}</span>
+              <input
+                type="number"
+                class="ty-input"
+                value={asNumber(draft.server_port, 443)}
+                onInput={(e) => patch({ server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>Secret</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.password)}
+                onInput={(e) => patch({ password: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Транспорт MTProto', 'MTProto transport')}</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.mtproto_transport)}
+                onInput={(e) => patch({ mtproto_transport: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>WS Path</span>
+              <input
+                type="text"
+                class="ty-input"
+                data-field="mtproto_ws_path"
+                value={asString(draft.mtproto_ws_path)}
+                onInput={(e) => patch({ mtproto_ws_path: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>WS Fallback</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.mtproto_ws_fallback)}
+                onInput={(e) => patch({ mtproto_ws_fallback: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>DC IPs</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.mtproto_ws_dc_ips)}
+                onInput={(e) => patch({ mtproto_ws_dc_ips: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+          </div>
+          <Switch
+            checked={asBool(draft.mtproto_telegram_ws, false)}
+            label={tr('Режим Telegram WebSocket Proxy', 'Telegram WebSocket Proxy mode')}
+            onChange={(next) => patch({ mtproto_telegram_ws: next })}
+          />
         </div>
       )}
 
@@ -813,33 +1156,68 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       )}
 
       {sourceType === 'desync' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>{tr('Пресет Desync', 'Desync preset')}</span>
-            <Select
-              value={asString(draft.desync_preset, 'auto')}
-              onChange={(val) => patch({ desync_preset: val })}
-              options={getDesyncPresets()}
-            />
-          </label>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>split_pos</span>
-            <input
-              type="text"
-              class="ty-input"
-              value={asString(draft.desync_split_pos, 'midsld')}
-              onInput={(e) => patch({ desync_split_pos: (e.currentTarget as HTMLInputElement).value })}
-            />
-          </label>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>Fake SNI</span>
-            <input
-              type="text"
-              class="ty-input"
-              value={asString(draft.desync_fake_sni)}
-              onInput={(e) => patch({ desync_fake_sni: (e.currentTarget as HTMLInputElement).value })}
-            />
-          </label>
+        <div class="ty-stack">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Пресет Desync', 'Desync preset')}</span>
+              <Select
+                value={asString(draft.desync_preset, 'auto')}
+                onChange={(val) => patch({ desync_preset: val })}
+                options={getDesyncPresets()}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Режим Desync', 'Desync mode')}</span>
+              <Select
+                value={asString(draft.desync_mode, 'fake_split')}
+                onChange={(val) => patch({ desync_mode: val })}
+                options={getDesyncModes()}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>{tr('Метод fooling', 'Fooling method')}</span>
+              <Select
+                value={asString(draft.desync_fooling)}
+                onChange={(val) => patch({ desync_fooling: val })}
+                options={getDesyncFoolingOptions()}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>split_pos</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.desync_split_pos, 'midsld')}
+                onInput={(e) => patch({ desync_split_pos: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>TTL (desync_ttl)</span>
+              <input
+                type="number"
+                min={0}
+                max={64}
+                class="ty-input"
+                data-field="desync_ttl"
+                value={asNumber(draft.desync_ttl, 0) || ''}
+                onInput={(e) => patch({ desync_ttl: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>Fake SNI</span>
+              <input
+                type="text"
+                class="ty-input"
+                value={asString(draft.desync_fake_sni)}
+                onInput={(e) => patch({ desync_fake_sni: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+          </div>
+          <Switch
+            checked={asBool(draft.desync_auto_tune, false)}
+            label={tr('Adaptive автообучение (desync_auto_tune)', 'Adaptive auto-tune')}
+            onChange={(next) => patch({ desync_auto_tune: next })}
+          />
         </div>
       )}
 

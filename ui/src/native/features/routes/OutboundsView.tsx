@@ -36,6 +36,7 @@ export default function OutboundsView(_props: ScreenProps) {
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState('all');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [benchmarkBySource, setBenchmarkBySource] = useState<Record<string, Array<{ label: string; latencyMs: number; ok: boolean; error?: string }>>>({});
   const [probeUrl, setProbeUrl] = useState('https://www.gstatic.com/generate_204');
   const [probeTarget, setProbeTarget] = useState('');
   const [probeLoading, setProbeLoading] = useState(false);
@@ -118,7 +119,35 @@ export default function OutboundsView(_props: ScreenProps) {
         showToast(asString(resp.error, tr('Ошибка бенчмарка', 'Benchmark failed')), 'error');
         return;
       }
-      showToast(tr('Бенчмарк завершён', 'Benchmark finished'), 'success');
+      const rawItems = Array.isArray(resp.results)
+        ? resp.results
+        : Array.isArray(resp.nodes)
+          ? resp.nodes
+          : Array.isArray(resp.top)
+            ? resp.top
+            : [];
+      const rows: Array<{ label: string; latencyMs: number; ok: boolean; error?: string }> = rawItems
+        .filter((item): item is JsonRecord => Boolean(item) && typeof item === 'object')
+        .slice(0, 5)
+        .map((item, idx) => ({
+          label: asString(item.tag || item.name || item.server, `#${idx + 1}`),
+          latencyMs: asNumber(item.latency_ms ?? item.avg_ms ?? item.delay ?? item.rtt_ms, 0),
+          ok: asBool(item.ok ?? item.success, asNumber(item.latency_ms ?? item.avg_ms ?? item.delay ?? item.rtt_ms, 0) > 0),
+          error: asString(item.error) || undefined,
+        }));
+      if (rows.length === 0) {
+        const bestMs = asNumber(resp.best_latency_ms ?? resp.latency_ms, 0);
+        if (bestMs > 0) {
+          rows.push({ label: tr('Лучший узел', 'Best node'), latencyMs: bestMs, ok: true });
+        }
+      }
+      setBenchmarkBySource((prev) => ({ ...prev, [id]: rows }));
+      showToast(
+        rows.length > 0 && rows[0].latencyMs > 0
+          ? `${tr('Бенчмарк завершён:', 'Benchmark finished:')} ${rows[0].latencyMs} ms`
+          : tr('Бенчмарк завершён', 'Benchmark finished'),
+        'success',
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -312,6 +341,7 @@ export default function OutboundsView(_props: ScreenProps) {
                     <button
                       type="button"
                       class="btn btn-sm"
+                      data-benchmark-source={sid}
                       disabled={busyId === sid}
                       onClick={() => void handleBenchmark(sid)}
                     >
@@ -336,6 +366,50 @@ export default function OutboundsView(_props: ScreenProps) {
                     </button>
                   </div>
                 </div>
+
+                {benchmarkBySource[sid] && benchmarkBySource[sid].length > 0 && (
+                  <div
+                    data-benchmark-results={sid}
+                    class="ty-stack"
+                    style={{
+                      gap: '4px',
+                      padding: '8px 10px',
+                      borderRadius: 'var(--r-btn)',
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg)',
+                      fontSize: '11.5px',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong>{tr('Результаты бенчмарка', 'Benchmark results')}</strong>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        style={{ padding: '0 6px', fontSize: '11px' }}
+                        onClick={() =>
+                          setBenchmarkBySource((prev) => {
+                            const next = { ...prev };
+                            delete next[sid];
+                            return next;
+                          })
+                        }
+                      >
+                        ×
+                      </button>
+                    </div>
+                    {benchmarkBySource[sid].map((row, idx) => (
+                      <div key={`${row.label}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {row.label}
+                        </span>
+                        <span style={{ color: row.ok ? 'var(--text)' : 'var(--danger)', fontFamily: 'var(--mono)' }}>
+                          {row.latencyMs > 0 ? `${row.latencyMs} ms` : row.error ?? 'err'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {lastErr && (
                   <div
