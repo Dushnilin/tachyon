@@ -391,13 +391,19 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       onOpenWizard();
       return;
     }
-    showToast(
-      tr(
-        'Мастер настройки будет доступен после подключения экрана',
-        'Setup wizard will be available once connected',
-      ),
-      'info',
-    );
+    void import('../features/wizard/ConnectionWizardModal')
+      .then((mod) => {
+        mod.openConnectionWizardModal();
+      })
+      .catch(() => {
+        showToast(
+          tr(
+            'Не удалось открыть мастер подключения',
+            'Failed to load setup wizard',
+          ),
+          'error',
+        );
+      });
   }, [onOpenWizard]);
 
   const handleOpenHistory = useCallback(() => {
