@@ -1,11 +1,12 @@
 import { tr } from '../../../i18n';
 import {
+  asText,
   isTruthy,
   validateRange,
   type SettingsFieldSpec,
 } from './types';
 /* @tachyon-full-only:start */
-import { asText, tunnelSectionSelectOptions } from './types';
+import { tunnelSectionSelectOptions } from './types';
 /* @tachyon-full-only:end */
 
 function escapeHtmlAttr(url: string): string {
