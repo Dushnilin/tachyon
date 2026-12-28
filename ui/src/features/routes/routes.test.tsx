@@ -1081,4 +1081,85 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     ) as HTMLButtonElement;
     expect(condTab.getAttribute('aria-selected')).toBe('true');
   });
+
+  it('covers final polish: Balancers priority_levels fallback, Sections icon rules, and Outbounds probeTarget default', async () => {
+    appStore.setState({
+      store: {
+        ...(appStore.getState().store as Record<string, unknown>),
+        balancers: [
+          {
+            id: 'bal_empty_prio',
+            label: 'Fallback Priority',
+            enabled: true,
+            balancer_type: 'priority',
+            mode: 'priority',
+            priority_levels: [],
+            outbound_group_levels: ['grp_primary', 'grp_backup'],
+          },
+        ],
+        sections: [
+          {
+            id: 'block',
+            label: 'Block Ads',
+            enabled: true,
+            action: 'block',
+            condition_refs: ['cond_tel'],
+            community_lists: ['telemetry'],
+          },
+          {
+            id: 'main',
+            label: 'Main',
+            enabled: true,
+            action: 'proxy',
+            condition_refs: ['cond_many'],
+            outbound_source_refs: ['src_sub_1'],
+          },
+        ],
+        conditions: [
+          {
+            id: 'cond_tel',
+            label: 'Telemetry Block',
+            enabled: true,
+            community_lists: ['telemetry', 'ads'],
+          },
+          {
+            id: 'cond_many',
+            label: 'Main Bundle',
+            enabled: true,
+            community_lists: [
+              'telegram',
+              'youtube',
+              'discord',
+              'openai',
+              'instagram',
+              'netflix',
+              'spotify',
+            ],
+          },
+        ],
+      },
+    });
+
+    const balRoot = mount(<BalancersView navKey="section:balancers" />);
+    await flushPromises();
+    expect(balRoot.textContent).toContain('#1: grp_primary');
+    expect(balRoot.textContent).toContain('#2: grp_backup');
+
+    const secRoot = mount(<SectionsView navKey="section:sections" />);
+    await flushPromises();
+    const blockIcon = secRoot.querySelector('[data-section-card="block"] .tachyon-studio-card__icon svg');
+    expect(blockIcon).not.toBeNull();
+    // Must render Ban icon (circle + line), NOT Telegram paper plane path
+    expect(blockIcon?.querySelector('circle')).not.toBeNull();
+    expect(blockIcon?.innerHTML).not.toContain('m22 2-7 20-4-9-9-4Z');
+
+    const mainIcon = secRoot.querySelector('[data-section-card="main"] .tachyon-studio-card__icon svg');
+    expect(mainIcon).not.toBeNull();
+    expect(mainIcon?.innerHTML).not.toContain('m22 2-7 20-4-9-9-4Z');
+
+    const outRoot = mount(<OutboundsView navKey="section:outbounds" />);
+    await flushPromises();
+    const sel = outRoot.querySelector('[data-url-prober] select') as HTMLSelectElement;
+    expect(sel.value).toBe('all');
+  });
 });

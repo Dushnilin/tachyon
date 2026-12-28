@@ -118,7 +118,7 @@ function renderBrandSvg(key: string): preact.ComponentChildren | null {
   }
   if (d === 'x.com' || d.includes('twitter') || d.includes('твиттер')) {
     return (
-      <SvgBox color="#e4e4e7">
+      <SvgBox color="currentColor">
         <path d="M4 4l16 16M20 4 4 20" />
       </SvgBox>
     );
@@ -174,7 +174,7 @@ function renderBrandSvg(key: string): preact.ComponentChildren | null {
   }
   if (d.includes('github') || d.includes('гитхаб')) {
     return (
-      <SvgBox color="#e4e4e7">
+      <SvgBox color="currentColor">
         <circle cx="6" cy="6" r="2.5" />
         <circle cx="18" cy="6" r="2.5" />
         <circle cx="6" cy="18" r="2.5" />
@@ -331,7 +331,7 @@ export function RoutingSectionsCard({
 
   const renderIconButton = (section: DashboardSectionItem) => {
     const isMain = `${section.name} ${section.label}`.toLowerCase().includes('main') || `${section.name} ${section.label}`.toLowerCase().includes('основн');
-    const bg = isMain ? 'rgba(10, 132, 255, 0.12)' : 'rgba(255, 255, 255, 0.04)';
+    const bg = isMain ? 'rgba(10, 132, 255, 0.12)' : 'var(--hover)';
     return (
       <button
         type="button"
@@ -496,7 +496,7 @@ export function RoutingSectionsCard({
             <button
               type="button"
               id="dashboard-test-all-sections-button"
-              class="btn btn-sm btn-primary"
+              class="btn btn-sm"
               disabled={testingAll}
               onClick={onTestAll}
             >

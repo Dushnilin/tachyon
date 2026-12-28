@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
-import { IconCopy, IconWarning } from '../../components/Icons';
+import { IconCopy, IconGlobe, IconWarning } from '../../components/Icons';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
@@ -234,7 +234,25 @@ export default function SectionsView(_props: ScreenProps) {
       globalIdx > firstProxyIdx &&
       (asBool(sec.desync_udp_fake, false) || label.toLowerCase().includes('udp'));
 
-    const iconHint = `${asString(sec.icon_domain)} ${asString(sec.icon)} ${sid} ${label} ${serviceTags.join(' ')}`;
+    const explicitIcon = asString(sec.icon_domain).trim() || asString(sec.icon).trim();
+    const sidLower = sid.toLowerCase();
+    const resolveCardIcon = () => {
+      if (explicitIcon) {
+        const g = renderServiceGlyph(explicitIcon, 18);
+        if (g) return g;
+      }
+      if (actDisp.tone === 'block') return renderActionGlyph('block', '', 18);
+      if (actDisp.tone === 'bypass') return renderActionGlyph('direct', '', 18);
+      if (actDisp.tone === 'dns') return renderActionGlyph('dns', '', 18);
+      const byTitle = renderServiceGlyph(`${sid} ${label}`, 18);
+      if (byTitle) return byTitle;
+      if (sidLower === 'main') return <IconGlobe size={18} />;
+      if (serviceTags.length <= 2 && serviceTags[0]) {
+        const byTag = renderServiceGlyph(serviceTags[0], 18);
+        if (byTag) return byTag;
+      }
+      return renderActionGlyph(action, '', 18);
+    };
 
     return (
       <article
@@ -279,7 +297,7 @@ export default function SectionsView(_props: ScreenProps) {
                 openIconPicker(sec);
               }}
             >
-              {renderActionGlyph(sid.toLowerCase() === 'main' && actDisp.tone === 'proxy' ? 'main' : action, iconHint, 16)}
+              {resolveCardIcon()}
             </button>
             <div class="tachyon-studio-card__title-wrap">
               <div class="tachyon-studio-card__title-row">

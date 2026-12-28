@@ -42,6 +42,7 @@ import {
   applyAndBroadcastTheme,
   openThemeBuilderLazy,
   openThemeModal,
+  subscribeActiveTheme,
   useActiveTheme,
 } from '../components/ThemeModal';
 import { getLang, setLang, tr, useLang } from '../i18n';
@@ -427,6 +428,12 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   }, [bgAnimEnabled]);
 
   useEffect(() => {
+    return subscribeActiveTheme(() => {
+      setBgAnimEnabled(loadThemeConfig().bgAnimation);
+    });
+  }, []);
+
+  useEffect(() => {
     if (activeItem?.parentMenu) {
       lastChildByParentRef.current[activeItem.parentMenu] = activeItem.key;
       setExpandedMenus((prev) =>
@@ -638,13 +645,26 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   }, []);
 
   const isRunning = Boolean(status?.core_running ?? status?.running);
-  const statusLabel = isRunning
-    ? tr('Система работает', 'System Running')
-    : tr('Остановлен', 'Stopped');
-  const statusDotClass = isRunning ? 'is-ok' : 'is-danger';
+  const statusLabel = serviceBusy
+    ? tr('Перезапуск...', 'Reloading...')
+    : isRunning
+      ? sidebarPos === 'top'
+        ? tr('Работает', 'Running')
+        : tr('Система работает', 'System running')
+      : tr('Остановлена', 'Stopped');
+  const statusDotClass = serviceBusy ? 'is-warn' : isRunning ? 'is-ok' : 'is-danger';
 
   const authEnabled = Boolean(meta?.auth_enabled);
-  const routerName = String(meta?.router_name ?? '').trim();
+  const rawRouterName = String(meta?.router_name ?? '').trim();
+  const factoryRouterNames = new Set([
+    'openwrt tachyon',
+    'tachyon router',
+    'tachyon',
+    'openwrt',
+  ]);
+  const routerName = factoryRouterNames.has(rawRouterName.toLowerCase())
+    ? ''
+    : rawRouterName;
   const currentLang = getLang();
 
   const updates = useMemo(
@@ -1252,28 +1272,6 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
         </header>
       )}
 
-      {sidebarPos === 'left' && (
-        <header
-          class={`tachyon-topbar${topbarCollapsed ? ' is-collapsed' : ''}`}
-        >
-          <div class="tachyon-topbar__left">
-            <button
-              type="button"
-              class="tachyon-topbar__icon-btn tachyon-mobile-menu-btn"
-              aria-label={tr('Меню разделов', 'Navigation menu')}
-              aria-expanded={mobileMenuOpen}
-              onClick={() => setMobileMenuOpen((prev) => !prev)}
-            >
-              {mobileMenuOpen ? <IconClose size={16} /> : <IconMenu size={16} />}
-            </button>
-            {renderModeSwitcher()}
-            {renderEcoButton()}
-            {renderServiceControls()}
-          </div>
-          <div class="tachyon-topbar__right">{renderTopbarControls(false)}</div>
-        </header>
-      )}
-
       <div
         class="tachyon-shell-layout"
         data-sidebar-pos={sidebarPos}
@@ -1305,6 +1303,28 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
         </aside>
 
         <main class="tachyon-main-workspace">
+          {sidebarPos === 'left' && (
+            <header
+              class={`tachyon-topbar${topbarCollapsed ? ' is-collapsed' : ''}`}
+            >
+              <div class="tachyon-topbar__left">
+                <button
+                  type="button"
+                  class="tachyon-topbar__icon-btn tachyon-mobile-menu-btn"
+                  aria-label={tr('Меню разделов', 'Navigation menu')}
+                  aria-expanded={mobileMenuOpen}
+                  onClick={() => setMobileMenuOpen((prev) => !prev)}
+                >
+                  {mobileMenuOpen ? <IconClose size={16} /> : <IconMenu size={16} />}
+                </button>
+                {renderModeSwitcher()}
+                {renderEcoButton()}
+                {renderServiceControls()}
+              </div>
+              <div class="tachyon-topbar__right">{renderTopbarControls(false)}</div>
+            </header>
+          )}
+
           {showUpdateBanner && (
             <div class="tachyon-update-banner" role="status">
               <div class="tachyon-update-banner__lead">

@@ -456,7 +456,10 @@ export function formatIpv6Badge(settings?: JsonRecord, system?: JsonRecord): {
       : '';
   const wan6 = asString(system?.wan6_prefix ?? system?.wan6_label ?? pdFirst ?? system?.wan_ipv6).trim();
   const fakeIp6Range = asString(
-    system?.fakeip_inet6_range ?? system?.fakeip6_range ?? settings?.fakeip6_range,
+    system?.fakeip_inet6_range ??
+      system?.fakeip6_range ??
+      settings?.fakeip_inet6_range ??
+      settings?.fakeip6_range,
     '2001:2::/48',
   ).trim();
   const fakeIpEnabled = asBool(system?.fakeip_enabled ?? settings?.fakeip_enabled, true);
@@ -1429,7 +1432,7 @@ export function buildDashboardSections(
       let transportBadges: string[] = [];
       let desyncPresetLabel: string | undefined;
       let col2Label = tr('Сервер', 'Server');
-      let col2Value = activeMember?.label ?? activeTag ?? '';
+      let col2Value = activeMember?.label || activeTag || '';
       let col3Label = tr('Селектор', 'Selector');
       let strategyLabel = tr('Ручной выбор', 'Manual');
       const hideTrafficAndConns =
@@ -1484,9 +1487,9 @@ export function buildDashboardSections(
           .filter(Boolean)
           .join(' ');
         if (protocolSummary) engineBadges.push(protocolSummary);
-        engineLabel = activeMember?.label ?? activeTag ?? mainProto;
+        engineLabel = activeMember?.label || activeTag || mainProto;
         col2Label = tr('Сервер', 'Server');
-        col2Value = activeMember?.label ?? activeTag ?? mainProto;
+        col2Value = activeMember?.label || activeTag || mainProto;
         col3Label = tr('Селектор', 'Selector');
         const balName = asString(firstBalancer?.name || firstBalancer?.label).trim();
         strategyLabel =
@@ -1537,7 +1540,7 @@ export function buildDashboardSections(
         strategyType,
         strategyLabel,
         activeTag,
-        activeNodeLabel: activeMember?.label ?? activeTag,
+        activeNodeLabel: activeMember?.label || activeTag,
         download: chainTraffic.download,
         upload: chainTraffic.upload,
         connections: chainTraffic.count,

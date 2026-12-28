@@ -11,7 +11,7 @@ import { BUILTIN_THEMES } from '../theme/catalog';
 import { ConfigHistoryModalContent } from '../components/ConfigHistoryModal';
 import { LoginScreen } from '../components/LoginScreen';
 import { ModalHost } from '../components/Modal';
-import { ThemeModalContent } from '../components/ThemeModal';
+import { ThemeModalContent, applyAndBroadcastTheme } from '../components/ThemeModal';
 import { ToastHost } from '../components/ToastHost';
 import { saveThemeConfig } from '../theme/engine';
 import { AppShell } from './AppShell';
@@ -616,5 +616,68 @@ describe('native AppShell & chrome', () => {
     await flushPromises();
 
     expect(rollbackSpy).toHaveBeenCalledWith('rev-1');
+  });
+
+  it('uses beta.8 status labels per layout, filters factory router names, and nests left-mode topbar inside workspace', () => {
+    appStore.setState({
+      meta: {
+        version: '2.0.5-beta.9',
+        auth_enabled: false,
+        edition: 'full',
+        router_name: 'Tachyon Router',
+      },
+      uiPrefs: { sidebar_pos: 'top' },
+      status: { ok: true, running: true, core_running: true },
+    });
+
+    const topRoot = mount(
+      <>
+        <AppShell />
+        <ModalHost />
+      </>,
+    );
+    expect(topRoot.querySelector('.tachyon-sidebar__brand-router')).toBeNull();
+    expect(topRoot.querySelector('.tachyon-sidebar__brand .tachyon-status-pill')?.textContent).toContain('Работает');
+    expect(topRoot.querySelector('.tachyon-sidebar__brand .tachyon-status-pill')?.textContent).not.toContain('Система работает');
+
+    act(() => {
+      render(null, topRoot);
+    });
+    appStore.setState({
+      meta: {
+        version: '2.0.5-beta.9',
+        auth_enabled: false,
+        edition: 'full',
+        router_name: 'Home-GW',
+      },
+      uiPrefs: { sidebar_pos: 'left' },
+    });
+    localStorage.setItem('tachyon_sidebar_pos_v1', 'left');
+
+    const leftRoot = mount(
+      <>
+        <AppShell />
+        <ModalHost />
+      </>,
+    );
+    expect(leftRoot.querySelector('.tachyon-sidebar__brand-router')?.textContent).toBe('Home-GW');
+    const mainWs = leftRoot.querySelector('.tachyon-main-workspace');
+    expect(mainWs).not.toBeNull();
+    expect(mainWs?.firstElementChild?.classList.contains('tachyon-topbar')).toBe(true);
+    expect(leftRoot.querySelector('.tachyon-sidebar__status-row')?.textContent).toContain('Система работает');
+    // Theme broadcast listener syncs bgAnimation state immediately
+    act(() => {
+      applyAndBroadcastTheme({ bgAnimation: false });
+    });
+    expect(leftRoot.querySelector('.tachyon-topbar__bg-anim-btn')?.getAttribute('aria-pressed')).toBe('false');
+    act(() => {
+      applyAndBroadcastTheme({ bgAnimation: true });
+    });
+    expect(leftRoot.querySelector('.tachyon-topbar__bg-anim-btn')?.getAttribute('aria-pressed')).toBe('true');
+
+    act(() => {
+      appStore.setState({ status: { ok: true, running: false, core_running: false } });
+    });
+    expect(leftRoot.querySelector('.tachyon-sidebar__status-row')?.textContent).toContain('Остановлена');
   });
 });

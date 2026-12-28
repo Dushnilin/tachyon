@@ -7,7 +7,7 @@ import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
-import { asBool, asNumber, asString } from '../dashboard/helpers';
+import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { BalancerModal } from './BalancerModal';
 import {
@@ -114,7 +114,15 @@ export default function BalancersView(_props: ScreenProps) {
     const quotaMib = asNumber(bal.quota_mib ?? bal.traffic_limit_mib, 0);
     const stickyHash = asString(bal.sticky_hash).trim();
     const interrupt = asBool(bal.interrupt_exist_connections, false);
-    const levels = parseStringList(bal.priority_levels ?? bal.outbound_group_levels);
+    const rawPriorityLevels = Array.isArray(bal.priority_levels)
+      ? bal.priority_levels
+          .map((x) => (typeof x === 'string' ? x.trim() : asString(asRecord(x).name).trim()))
+          .filter(Boolean)
+      : [];
+    const levels =
+      rawPriorityLevels.length > 0
+        ? rawPriorityLevels
+        : parseStringList(bal.outbound_group_levels);
     const incCountries = parseStringList(bal.include_country_flags);
     const filterServers = parseStringList(bal.include_prefixes ?? bal.filter_keywords);
     const testingUrl = asString(bal.testing_url || parseStringList(bal.testing_urls)[0], 'https://www.gstatic.com/generate_204');

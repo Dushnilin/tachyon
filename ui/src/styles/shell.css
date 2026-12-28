@@ -191,13 +191,17 @@
 
 .tachyon-topbar--subnav.is-sticky {
   position: sticky;
-  top: 48px;
+  top: 8px;
   z-index: 300;
   background: var(--topbar-glass);
   border: 1px solid var(--border);
   border-radius: var(--r-card);
   padding: 6px 10px;
   box-shadow: var(--shadow-card);
+}
+
+.tachyon-shell-layout:not([data-sidebar-pos='top']) .tachyon-topbar--subnav.is-sticky {
+  top: 54px;
 }
 
 .tachyon-subnav-actions {
@@ -609,8 +613,15 @@
   .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__chevron,
   .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__submenu,
   .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__footer-tools,
-  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__mode-switcher {
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__mode-switcher,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__status-meta,
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__status-row > span:not(.tachyon-status-dot) {
     display: none;
+  }
+
+  .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__status-card {
+    align-items: center;
+    padding: 8px 6px;
   }
 
   .tachyon-shell-layout[data-sidebar-collapsed='true']:not([data-sidebar-pos='top']) .tachyon-sidebar__nav-item,
@@ -627,8 +638,11 @@
 }
 
 .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-sidebar {
+  flex: 0 0 auto;
   width: 100%;
   min-width: 0;
+  height: auto;
+  min-height: 0;
   max-height: none;
   position: relative;
   top: auto;
@@ -639,6 +653,9 @@
 
 @media (min-width: 861px) {
   .tachyon-shell-layout[data-sidebar-pos='top'] .tachyon-sidebar {
+    flex: 0 0 auto;
+    height: auto;
+    min-height: 0;
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;

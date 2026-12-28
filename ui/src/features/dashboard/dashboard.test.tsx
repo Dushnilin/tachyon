@@ -1016,4 +1016,41 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     await flushPromises();
     expect(modal.textContent).toContain('FI-NEW');
   });
+
+  it('covers final polish: InboundServersStrip pills, ActiveClientsDrawer header, RoutingSectionsCard probe btn, and settings.fakeip_inet6_range', async () => {
+    const ipv6 = formatIpv6Badge(
+      { ipv6_mode: 'tunnel_over_v4', fakeip_enabled: true, fakeip_inet6_range: 'fd99::/48' },
+      {},
+    );
+    expect(ipv6.label).toContain('fd99::/48');
+
+    const root = mount(
+      <>
+        <DashboardView navKey="dashboard" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // InboundServersStrip: 4 separate traffic pills and soft-accent Servers button
+    const trafficPills = root.querySelectorAll('.tachyon-inbounds-header__actions .tachyon-traffic-pill');
+    expect(trafficPills.length).toBe(4);
+    const srvBtn = Array.from(root.querySelectorAll('.tachyon-inbounds-header__actions button')).find((b) =>
+      b.textContent?.includes('Серверы'),
+    ) as HTMLButtonElement;
+    expect(srvBtn.classList.contains('tachyon-inbounds-sub-btn')).toBe(true);
+    expect(srvBtn.classList.contains('btn-primary')).toBe(false);
+
+    // ActiveClientsDrawer: clean header without count badge or Clients button
+    const drawerHeader = root.querySelector('.tachyon-clients-drawer .tachyon-inbounds-header');
+    expect(drawerHeader).not.toBeNull();
+    expect(drawerHeader?.querySelector('.badge-proto')).toBeNull();
+    expect(drawerHeader?.querySelector('button')).toBeNull();
+
+    // RoutingSectionsCard: neutral secondary button for Probe all sections
+    const testAllBtn = root.querySelector('#dashboard-test-all-sections-button') as HTMLButtonElement;
+    expect(testAllBtn).not.toBeNull();
+    expect(testAllBtn.classList.contains('btn-primary')).toBe(false);
+  });
 });

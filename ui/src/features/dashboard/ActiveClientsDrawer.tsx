@@ -14,7 +14,6 @@ export function ActiveClientsDrawer({
   clients,
   topDomains,
   viewMode = 'collapsible',
-  onOpenClients,
 }: ActiveClientsDrawerProps) {
   const [collapsed, setCollapsed] = useState(true);
   const effectiveCollapsed =
@@ -64,18 +63,7 @@ export function ActiveClientsDrawer({
             <IconChevronDown size={15} />
           </span>
           <span class="tachyon-dual-card__title-text">{tr('Активные клиенты', 'Active Clients')}</span>
-          <span class="badge badge-proto tabnum">{clients.length}</span>
         </div>
-        <button
-          type="button"
-          class="btn btn-sm"
-          onClick={(ev) => {
-            ev.stopPropagation();
-            onOpenClients();
-          }}
-        >
-          {tr('Клиенты →', 'Clients →')}
-        </button>
       </div>
 
       {!effectiveCollapsed && (

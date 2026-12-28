@@ -364,7 +364,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
   const validateStep2 = (): boolean => {
     if (draft.method === 'subscription' && !draft.subUrl.trim()) {
-      setStepError(tr('Укажите ссылку на подписку (URL)', 'URL req'));
+      setStepError(tr('Укажите ссылку на подписку (URL)', 'Enter a subscription URL'));
       return false;
     }
     if (draft.method === 'proxy_links' && !draft.proxyLinksText.trim()) {
@@ -372,11 +372,11 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       return false;
     }
     if (draft.method === 'amnezia_config' && !draft.amneziaText.trim()) {
-      setStepError(tr('Вставьте конфиг .conf или ссылку vpn://', '.conf/vpn://'));
+      setStepError(tr('Вставьте конфиг .conf или ссылку vpn://', 'Paste a .conf configuration or vpn:// link'));
       return false;
     }
     if (draft.method === 'amnezia_premium' && !draft.amneziaPremiumKey.trim()) {
-      setStepError(tr('Введите ключ подписки Amnezia Premium (vpn://)', 'vpn:// req'));
+      setStepError(tr('Введите ключ подписки Amnezia Premium (vpn://)', 'Enter an Amnezia Premium subscription key (vpn://)'));
       return false;
     }
     if (draft.method === 'fptn' && !draft.fptnToken.trim()) {
@@ -521,8 +521,8 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
   const stepsMeta: Array<{ num: WizardStep; label: string }> = [
     { num: 1, label: tr('Шаг 1 · Тип', 'Step 1 · Type') },
-    { num: 2, label: tr('Шаг 2 · Подключение', '2 · Link') },
-    { num: 3, label: tr('Шаг 3 · Маршрут и .trs', '3 · .trs') },
+    { num: 2, label: tr('Шаг 2 · Подключение', 'Step 2 · Connection') },
+    { num: 3, label: tr('Шаг 3 · Маршрут и .trs', 'Step 3 · Route & .trs') },
     { num: 4, label: tr('Шаг 4 · Запуск', 'Step 4 · Apply') },
   ];
 
@@ -556,7 +556,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
         onClick={openFuzzerLazily}
       >
         <IconSparkles size={13} />
-        <span>{tr('Подобрать стратегию (Fuzzer)', 'Fuzzer')}</span>
+        <span>{tr('Подобрать стратегию (Fuzzer)', 'Auto-tune strategy (Fuzzer)')}</span>
       </button>
     );
   }
@@ -593,11 +593,11 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       >
         <div class="tachyon-wizard__choice-head">
           <span class="ty-wizard__method-title">
-            {tr('Входящий сервер на роутере (Инбаунд)', 'Inbound')}
+            {tr('Входящий сервер на роутере (Инбаунд)', 'Inbound router server')}
           </span>
           <span class="tachyon-wizard__choice-badge">INBOUND</span>
         </div>
-        <span class="ty-wizard__method-desc">{tr('Свой VLESS, AWG, Hysteria2 или SS сервер с QR.', 'VLESS/AWG/Hy2/SS + QR')}</span>
+        <span class="ty-wizard__method-desc">{tr('Свой VLESS, AWG, Hysteria2 или SS сервер с QR.', 'Own VLESS, AWG, Hysteria2, or SS server with QR code.')}</span>
       </button>
     );
   }
@@ -705,7 +705,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 <label class="ty-wizard__label">
                   {quickPreset.requiresConnection
                     ? tr('Ссылка на подписку или ключи прокси', 'Subscription URL or proxy links')
-                    : tr('Подписка или ключи (необязательно для Desync)', 'Sub/links')}
+                    : tr('Подписка или ключи (необязательно для Desync)', 'Subscription URL or proxy links (optional for Desync)')}
                 </label>
                 <button
                   type="button"
@@ -759,7 +759,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                   : tr('Подключить и запустить в 1 клик', 'Connect & launch in 1 click')}
               </button>
               <button type="button" class="btn" disabled={applyBusy} onClick={handleQuickStepThrough}>
-                {tr('Настроить детали по шагам (4 шага) →', 'Step by step →')}
+                {tr('Настроить детали по шагам (4 шага) →', 'Configure details step by step (4 steps) →')}
               </button>
             </div>
           </div>
@@ -780,11 +780,11 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             >
               <div class="tachyon-wizard__choice-head">
                 <span class="ty-wizard__method-title">
-                  {tr('Исходящее подключение по шагам (Аутбаунд)', 'Outbound')}
+                  {tr('Исходящее подключение по шагам (Аутбаунд)', 'Outbound connection (step by step)')}
                 </span>
                 <span class="tachyon-wizard__choice-badge">OUTBOUND</span>
               </div>
-              <span class="ty-wizard__method-desc">{tr('Подписки, VLESS, AWG, WARP, FPTN, Desync и .trs.', 'Subs/VLESS/AWG/WARP/.trs')}</span>
+              <span class="ty-wizard__method-desc">{tr('Подписки, VLESS, AWG, WARP, FPTN, Desync и .trs.', 'Subscriptions, VLESS, AWG, WARP, FPTN, Desync, and .trs.')}</span>
             </button>
             {inboundDirectionCard}
           </div>
@@ -834,7 +834,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             {draft.method === 'subscription' && (
               <div class="ty-wizard__field">
                 <label class="ty-wizard__label">
-                  {tr('Ссылка на подписку (URL)', 'Sub URL')}
+                  {tr('Ссылка на подписку (URL)', 'Subscription URL')}
                 </label>
                 <input
                   type="url"
@@ -852,7 +852,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             {draft.method === 'proxy_links' && (
               <div class="ty-wizard__field">
                 <label class="ty-wizard__label">
-                  {tr('Прокси-ссылки (по одной на строку)', 'Links')}
+                  {tr('Прокси-ссылки (по одной на строку)', 'Proxy links (one per line)')}
                 </label>
                 <textarea
                   class="ty-textarea"
@@ -871,7 +871,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
               <div class="ty-wizard__field">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                   <label class="ty-wizard__label">
-                    {tr('Конфигурация AmneziaWG / WireGuard (.conf или vpn://)', 'AWG/WG config')}
+                    {tr('Конфигурация AmneziaWG / WireGuard (.conf или vpn://)', 'AmneziaWG / WireGuard configuration (.conf or vpn://)')}
                   </label>
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                     <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
@@ -1030,7 +1030,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             {draft.method === 'fptn' && (
               <div class="ty-stack" style={{ gap: '10px' }}>
                 <label class="ty-wizard__field">
-                  <span class="ty-wizard__label">{tr('Токен доступа FPTN (fptn://)', 'fptn://')}</span>
+                  <span class="ty-wizard__label">{tr('Токен доступа FPTN (fptn://)', 'FPTN access token (fptn://)')}</span>
                   <textarea
                     class="ty-textarea"
                     rows={3}
@@ -1139,7 +1139,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                   <Switch
                     checked={draft.desyncQuicFake}
                     onChange={(next) => patchDraft({ desyncQuicFake: next })}
-                    label={tr('Фрагментация QUIC Initial (UDP 443)', 'QUIC 443')}
+                    label={tr('Фрагментация QUIC Initial (UDP 443)', 'Fragment QUIC Initial (UDP 443)')}
                   />
                   {fuzzerAction}
                 </div>
@@ -1199,7 +1199,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                   </label>
                 ) : draft.customProto === 'openvpn' ? (
                   <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Конфигурация OpenVPN (.ovpn)', '.ovpn')}</span>
+                    <span class="ty-wizard__label">{tr('Конфигурация OpenVPN (.ovpn)', 'OpenVPN configuration (.ovpn)')}</span>
                     <textarea
                       class="ty-textarea"
                       rows={6}
@@ -1385,7 +1385,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 <div class="ty-stack" style={{ gap: '10px' }}>
                   <div class="ty-wizard__field">
                     <span class="ty-wizard__label">
-                      {tr('Быстрые наборы сервисов (.trs)', 'Presets')}
+                      {tr('Быстрые наборы сервисов (.trs)', 'Quick service presets (.trs)')}
                     </span>
                     <div class="ty-wizard__chip-grid">
                       {WIZARD_QUICK_PRESETS.slice(0, 4).map((p) => {
@@ -1413,7 +1413,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
                   <div class="ty-wizard__field">
                     <span class="ty-wizard__label">
-                      {tr('Быстрые категории сервисов (.trs)', 'Categories')}
+                      {tr('Быстрые категории сервисов (.trs)', 'Quick service categories (.trs)')}
                     </span>
                     <div class="ty-wizard__chip-grid" data-wizard-traffic-presets>
                       {TRAFFIC_PRESETS.map((tp) => {
@@ -1451,7 +1451,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
                   <label class="ty-wizard__field">
                     <span class="ty-wizard__label">
-                      {tr('Дополнительные домены (по одному на строку)', 'Domains')}
+                      {tr('Дополнительные домены (по одному на строку)', 'Additional domains (one per line)')}
                     </span>
                     <textarea
                       class="ty-textarea"
@@ -1516,7 +1516,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             <div class="ty-wizard__preview-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span class="ty-wizard__section-title">
-                  {tr('Предпросмотр подключения', 'Preview')}
+                  {tr('Предпросмотр подключения', 'Connection preview')}
                 </span>
                 <button
                   type="button"
@@ -1774,7 +1774,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 </span>
               </div>
               <div class="ty-wizard__summary-item">
-                <span class="ty-wizard__summary-k">{tr('Балансировщик URLTest', 'URLTest')}</span>
+                <span class="ty-wizard__summary-k">{tr('Балансировщик URLTest', 'URLTest balancer')}</span>
                 <span class="ty-wizard__summary-v">
                   {draft.enableAutoUrlTest && canMethodUseUrlTest(draft.method)
                     ? tr('Включён', 'Enabled')

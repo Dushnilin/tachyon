@@ -1077,4 +1077,29 @@ describe('GuestModeView allowed_ports validation', () => {
     expect(dev?.name).toBe('MacBook-Pro');
     expect(dev?.vendor).toBe('Apple');
   });
+
+  it('hides TCP transport badge on AmneziaWG inbounds while keeping it on VLESS', async () => {
+    const baseStore = (appStore.getState().store ?? {}) as Record<string, unknown>;
+    const servers = (baseStore.servers as Array<Record<string, unknown>>).map((s) =>
+      s.id === 'srv_awg_1' ? { ...s, transport: 'tcp' } : s,
+    );
+    appStore.setState({ store: { ...baseStore, servers } });
+
+    vi.spyOn(endpoints.servers, 'subWanStatus').mockResolvedValue({ ok: true, sub_wan: {} });
+    vi.spyOn(endpoints.core, 'connections').mockResolvedValue({ connections: [] });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({ ok: true, errors: {} });
+
+    const root = mount(<ServersView navKey="server" />);
+    await flushPromises();
+
+    const awgBadges = Array.from(
+      root.querySelectorAll('[data-server-id="srv_awg_1"] .tachyon-studio-badge--transport'),
+    ).map((el) => el.textContent?.trim());
+    expect(awgBadges).not.toContain('TCP');
+
+    const vlessBadges = Array.from(
+      root.querySelectorAll('[data-server-id="srv_vless_1"] .tachyon-studio-badge--transport'),
+    ).map((el) => el.textContent?.trim());
+    expect(vlessBadges).toContain('TCP');
+  });
 });

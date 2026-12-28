@@ -41,6 +41,19 @@ import { ServerSubscriptionModal } from './ServerSubscriptionModal';
 import { getProtocolLabel, readClientsEntities } from './types';
 
 const SERVERS_ORDER_KEY = 'tachyon_servers_order_v1';
+const STREAM_TRANSPORT_PROTOS = new Set([
+  'vless',
+  'vmess',
+  'trojan',
+  'shadowsocks',
+  'ss',
+  'anytls',
+  'naive',
+  'mieru',
+  'http',
+  'socks',
+  'mixed',
+]);
 const QUICK_SERVER_TEMPLATES = [
   { protocol: 'vless', label: 'VLESS Reality', security: 'reality', port: 443 },
   { protocol: 'awg', label: 'AmneziaWG', security: 'none', port: 51820 },
@@ -342,6 +355,7 @@ export default function ServersView(_props: ScreenProps) {
     const country = asString(srv.country).toUpperCase();
     const port = asNumber(srv.listen_port, 0);
     const transport = asString(srv.transport || srv.network).toUpperCase();
+    const showTransport = Boolean(transport) && STREAM_TRANSPORT_PROTOS.has(proto);
     const secRaw = asString(srv.security).trim();
     const secNorm = secRaw.toLowerCase();
     const secBadge =
@@ -398,7 +412,7 @@ export default function ServersView(_props: ScreenProps) {
                 <span class="tachyon-studio-card__title">{entityLabel(srv)}</span>
                 {country && <span class="tachyon-studio-badge tachyon-studio-badge--proto">{country}</span>}
                 <span class="tachyon-studio-badge tachyon-studio-badge--proto">{getProtocolLabel(proto)}</span>
-                {transport && <span class="tachyon-studio-badge tachyon-studio-badge--transport">{transport}</span>}
+                {showTransport && <span class="tachyon-studio-badge tachyon-studio-badge--transport">{transport}</span>}
                 {secBadge && <span class="tachyon-studio-badge tachyon-studio-badge--proxy">{secBadge}</span>}
               </div>
               <div class="tachyon-studio-card__sid tabnum" data-server-telemetry={srvId}>

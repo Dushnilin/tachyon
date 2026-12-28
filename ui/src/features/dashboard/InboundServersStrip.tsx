@@ -116,8 +116,16 @@ export function InboundServersStrip({
             {tr('соед.', 'conns')}
           </span>
           <span class="tachyon-traffic-pill tachyon-traffic-pill--down tabnum">
-            ↓ {prettyBytes(summary.totalDownSpeed)}/s ↑ {prettyBytes(summary.totalUpSpeed)}/s ↓{' '}
-            {prettyBytes(summary.totalDownload)} ↑ {prettyBytes(summary.totalUpload)}
+            ↓ {prettyBytes(summary.totalDownSpeed)}/s
+          </span>
+          <span class="tachyon-traffic-pill tachyon-traffic-pill--up tabnum">
+            ↑ {prettyBytes(summary.totalUpSpeed)}/s
+          </span>
+          <span class="tachyon-traffic-pill tachyon-traffic-pill--down tabnum">
+            ↓ {prettyBytes(summary.totalDownload)}
+          </span>
+          <span class="tachyon-traffic-pill tachyon-traffic-pill--up tabnum">
+            ↑ {prettyBytes(summary.totalUpload)}
           </span>
           <button
             type="button"
@@ -126,7 +134,11 @@ export function InboundServersStrip({
           >
             {tr('Подписка (URL / QR)', 'Configure subscription')}
           </button>
-          <button type="button" class="btn btn-sm btn-primary" onClick={onOpenServers}>
+          <button
+            type="button"
+            class="btn btn-sm tachyon-inbounds-sub-btn"
+            onClick={onOpenServers}
+          >
             {tr('Серверы →', 'Servers →')}
           </button>
         </div>

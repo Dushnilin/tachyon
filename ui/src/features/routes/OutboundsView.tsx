@@ -73,7 +73,7 @@ export default function OutboundsView(_props: ScreenProps) {
     Record<string, Array<{ label: string; latencyMs: number; ok: boolean; error?: string }>>
   >({});
   const [probeUrl, setProbeUrl] = useState('https://www.gstatic.com/generate_204');
-  const [probeTarget, setProbeTarget] = useState('');
+  const [probeTarget, setProbeTarget] = useState('all');
   const [probeLoading, setProbeLoading] = useState(false);
   const [probeSummary, setProbeSummary] = useState<string | null>(null);
   const [probeRows, setProbeRows] = useState<ProbeRow[]>([]);

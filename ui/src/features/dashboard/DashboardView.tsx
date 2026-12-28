@@ -494,6 +494,12 @@ export default function DashboardView(_props: ScreenProps) {
       next.set(sectionId, tag);
       return next;
     });
+    setLatencyOverrides((prev) => {
+      if (!prev.has(sectionId)) return prev;
+      const next = new Map(prev);
+      next.delete(sectionId);
+      return next;
+    });
     showToast(tr('Активный узел обновлён', 'Active node updated'), 'success');
   }, []);
 
