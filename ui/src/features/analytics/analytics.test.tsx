@@ -1266,36 +1266,60 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       expect(host.querySelector('.tachyon_diagnostic-page__right-bar__system-info')).not.toBeNull();
       expect(host.textContent).toContain('NODE · KERNEL · RUNTIME');
       expect(host.textContent).toContain('GL-MT6000');
+      expect(host.textContent).toContain('Пропускная способность и баланс трафика');
+      expect(host.textContent).toContain('Ресурсы ядра, DNS-кэши и узлы');
+      expect(host.textContent).toContain('Защита контура и Бортовой самописец');
       expect(host.textContent).toContain('42.0 MB'); // rss_bytes
       expect(host.textContent).toContain('128 MB'); // vm_bytes
       expect(host.textContent).toContain('512 MB'); // system_available_bytes
-      expect(host.textContent).toContain('elevated'); // pressure_level
+      expect(host.textContent).toContain('Нагрузка RAM'); // elevated pressure_level
       expect(host.textContent).toContain('flight-fail.example');
       expect(host.textContent).toContain('NL Proxy');
       expect(host.textContent).toContain('Main Failover');
       expect(host.querySelector('svg[aria-label="60s traffic chart"]')).not.toBeNull();
 
+      // HealthChecksPanel starts idle with 6 "Не запущено" cards and NO auto-run banner
+      expect(host.querySelector('.tachyon_diagnostic-summary-banner')).toBeNull();
+      expect(host.textContent).toContain('Состояние системы и подсистем');
+      expect(host.textContent).not.toContain('В модальном окне');
+      const idleCards = Array.from(host.querySelectorAll('.tachyon_diagnostic_alert'));
+      expect(idleCards.length).toBe(6);
+      expect(idleCards.every((el) => el.textContent?.includes('Не запущено'))).toBe(true);
+      expect(idleCards.every((el) => !el.textContent?.includes('Ожидание'))).toBe(true);
+
+      // OperationsDock verbatim groups and button variants (no invented buttons)
+      expect(host.textContent).not.toContain('Бенчмарк DNS');
+      expect(host.textContent).not.toContain('Пакет поддержки / Blackbox');
+      expect(host.textContent).not.toContain('Открыть мониторинг');
+      expect(host.querySelectorAll('.tachyon-diag-btn--action').length).toBeGreaterThanOrEqual(12);
+      expect(host.querySelectorAll('.tachyon-diag-btn--danger').length).toBe(3);
+      expect(host.querySelectorAll('.tachyon-diag-btn--neutral').length).toBeGreaterThanOrEqual(9);
+
+      // Trigger diagnostics explicitly
+      clickButton(host, /Запустить диагностику/i);
+      await flushPromises(16);
+      expect(host.querySelector('.tachyon_diagnostic-summary-banner')).not.toBeNull();
+
       // FakeIP check card must report ERROR when fakeip: false, fakeip_v4: false
-      const fakeipCard = Array.from(host.querySelectorAll('.tachyon-check-card')).find((el) =>
-        el.textContent?.includes('FakeIP'),
+      const fakeipCard = Array.from(host.querySelectorAll('.tachyon_diagnostic_alert')).find((el) =>
+        el.textContent?.includes('FakeIP проверки'),
       );
       expect(fakeipCard).toBeDefined();
-      expect(fakeipCard?.className).toContain('is-error');
-      expect(fakeipCard?.textContent).toContain('Ошибка');
-      // 6th/Inbounds check card uses real Rust fields (firewall_required=1, firewall_open=0 -> is-warn)
-      const inboundsCard = Array.from(host.querySelectorAll('.tachyon-check-card')).find((el) =>
-        el.textContent?.includes('Inbounds'),
+      expect(fakeipCard?.className).toContain('tachyon_diagnostic_alert--error');
+      // Inbounds check card uses real Rust fields (firewall_required=1, firewall_open=0 -> warning)
+      const inboundsCard = Array.from(host.querySelectorAll('.tachyon_diagnostic_alert')).find((el) =>
+        el.textContent?.includes('Inbounds проверки'),
       );
       expect(inboundsCard).toBeDefined();
-      expect(inboundsCard?.className).toContain('is-warn');
+      expect(inboundsCard?.className).toContain('tachyon_diagnostic_alert--warning');
       expect(inboundsCard?.textContent).toContain('VLESS Home');
       expect(inboundsCard?.textContent).toContain('firewall closed');
-      // Nftables / iptables must treat integer 1 from Rust as truthy (is-ok)
-      const nftCard = Array.from(host.querySelectorAll('.tachyon-check-card')).find((el) =>
-        el.textContent?.includes('Nftables / iptables'),
+      // Nftables checks must treat integer 1 from Rust as truthy (success)
+      const nftCard = Array.from(host.querySelectorAll('.tachyon_diagnostic_alert')).find((el) =>
+        el.textContent?.includes('Nftables проверки'),
       );
       expect(nftCard).toBeDefined();
-      expect(nftCard?.className).toContain('is-ok');
+      expect(nftCard?.className).toContain('tachyon_diagnostic_alert--success');
       // CoreTelemetryWorkbench reads Rust outbound_display_name on ipv4/ipv6 leak chips
       expect(host.textContent).toContain('Прямой IPv4');
       expect(host.textContent).toContain('Блок IPv6');
@@ -1304,8 +1328,11 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       expect(host.textContent).toContain('Задержка DNS выше нормы');
       expect(host.textContent).toContain('Сбросить кэш DNS');
 
-      // Unified 6-column DNS Benchmark: async start/poll, Timeout instead of 9999, green rec card, benchmarkApply
-      clickButton(host, /Бенчмарк DNS/i);
+      // Unified 6-column DNS Benchmark modal (opened directly; not in beta.8 OperationsDock)
+      const { openDnsBenchmarkModal } = await import('./modals/DnsBenchmarkModal');
+      act(() => {
+        openDnsBenchmarkModal();
+      });
       const dnsDialog = await waitForDialog(host);
       await flushPromises(12);
       expect(dnsDialog.querySelectorAll('thead th').length).toBe(6);
@@ -1367,7 +1394,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       await flushPromises(4);
 
       // Full 3-tab AI Doctor modal with Markdown rendering & LAN Devices bypass toggle
-      clickButton(host, /AI Doctor/i);
+      clickButton(host, /Запустить ИИ-доктора/i);
       const aiDialog = await waitForDialog(host);
       await flushPromises(10);
       clickButton(aiDialog, /Запустить AI Doctor/i);
@@ -1402,7 +1429,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       await flushPromises(4);
 
       // AI Chat modal with quick prompt & LLM fallback warning
-      clickButton(host, /AI Чат/i);
+      clickButton(host, /ИИ Чат-ассистент/i);
       const chatDialog = await waitForDialog(host);
       await flushPromises(8);
       clickButton(chatDialog, /Проверить YouTube/i);
@@ -1413,7 +1440,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       await flushPromises(4);
 
       // YAML bugreport download via Blob
-      clickButton(host, /Баг-репорт YAML/i);
+      clickButton(host, /Сгенерировать баг-репорт/i);
       await flushPromises(8);
       expect(
         fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/bugreport')),
@@ -1463,7 +1490,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(10);
 
     // Full 7-tab Strategy Fuzzer
-    clickButton(host, /Подбор стратегии/i);
+    clickButton(host, /Подбор профилей десинхронизации/i);
     const fzDialog = await waitForDialog(host);
     await flushPromises(12);
     expect(fzDialog.querySelectorAll('[role="tab"]').length).toBe(7);
@@ -1536,7 +1563,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(2);
 
     // 3-tab Stability & Server Fleet modal
-    clickButton(host, /Стабильность и серверы/i);
+    clickButton(host, /Отчёт о стабильности/i);
     const stabDialog = await waitForDialog(host);
     await flushPromises(10);
     expect(stabDialog.textContent).toContain('94% OPTIMAL');
@@ -1553,7 +1580,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(2);
 
     // Standalone TLS / Donor Probe modal (URL Test + TLS Probe + SNI Scan)
-    clickButton(host, /TLS \/ Donor Probe/i);
+    clickButton(host, /TLS \/ донор-проба/i);
     const tlsDialog = await waitForDialog(host);
     await flushPromises(4);
     clickButton(tlsDialog, /Проверить TLS/i);
@@ -1572,7 +1599,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(2);
 
     // Route Explain (presets + preflight banner) + structured Device Trace
-    clickButton(host, /Трассировка маршрута/i);
+    clickButton(host, /Анализатор решений маршрутизации/i);
     const routeDialog = await waitForDialog(host);
     await flushPromises(10);
     expect(routeDialog.textContent).toContain('Rule order conflict on sec_proxy');
@@ -1588,7 +1615,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(2);
 
     // Service Check modal (mode toggle, 5 KPI cards, 7-col progressive table, route_mismatch)
-    clickButton(host, /Проверка сервисов/i);
+    clickButton(host, /Проверить сервисы/i);
     const svcDialog = await waitForDialog(host);
     await flushPromises(10);
     expect(svcDialog.querySelectorAll('thead th').length).toBe(7);
@@ -1601,7 +1628,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(2);
 
     // Doctor Report modal (3 tabs: Diagnostics, DoctorPlanResult final_report unwrap, Self-Heal Journal)
-    clickButton(host, /Отчёт и ремонт Doctor/i);
+    clickButton(host, /Запустить восстановление/i);
     const docDialog = await waitForDialog(host);
     await flushPromises(10);
     expect(docDialog.textContent).toContain('Задержка DNS выше нормы');
@@ -1622,7 +1649,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(2);
 
     // Addresses modal (5 KPI tiles, 6-col table)
-    clickButton(host, /Адреса \(Address Health\)/i);
+    clickButton(host, /Адреса \(здоровье узлов\)/i);
     const addrDialog = await waitForDialog(host);
     await flushPromises(10);
     expect(addrDialog.textContent).toContain('cdn.example.com');
@@ -1640,8 +1667,11 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     closeAllModals();
     await flushPromises(2);
 
-    // Support Bundle modal (Support Bundle + Blackbox capture)
-    clickButton(host, /Пакет поддержки/i);
+    // Support Bundle modal (opened directly; not in beta.8 OperationsDock)
+    const { openSupportBundleModal } = await import('./modals/SupportBundleModal');
+    act(() => {
+      openSupportBundleModal();
+    });
     const supDialog = await waitForDialog(host);
     await flushPromises(4);
     clickButton(supDialog, /Собрать Support Bundle/i);
@@ -1656,7 +1686,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(2);
 
     // Utility modals: Core Config (masked toggle) & Global Check
-    clickButton(host, /Конфиг ядра/i);
+    clickButton(host, /Показать Tachyon Core конфигурацию/i);
     const cfgDialog = await waitForDialog(host);
     await flushPromises(6);
     expect(cfgDialog.textContent).toContain('***');
@@ -1664,7 +1694,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(2);
 
     // Speedtest modal auto-polls on mount (attaches to running test), Hetzner option, 2 decimals, cleanup on close
-    clickButton(host, /Замер скорости/i);
+    clickButton(host, /Тест скорости/i);
     const spdDialog = await waitForDialog(host);
     await flushPromises(6);
     expect(spdDialog.textContent).toContain('Hetzner (DE)');
@@ -1702,9 +1732,12 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     );
     await flushPromises(10);
 
-    expect(host.textContent).not.toContain('AI Doctor');
-    expect(host.textContent).not.toContain('Подбор стратегии');
-    expect(host.textContent).toContain('Бенчмарк DNS');
+    expect(host.textContent).not.toContain('Запустить ИИ-доктора');
+    expect(host.textContent).not.toContain('ИИ Чат-ассистент');
+    expect(host.textContent).not.toContain('Подбор профилей десинхронизации');
+    expect(host.textContent).not.toContain('DOCTOR · FUZZER');
+    expect(host.textContent).toContain('DOCTOR');
+    expect(host.textContent).toContain('Проверить сервисы');
   });
 
   it('renders MonitoringView over WS with Closed tab, Close all, accurate close-filtered, Core Logs REST fallback, and cleanup', async () => {
@@ -1841,10 +1874,13 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       'Маршрут',
       'Время',
       '↓ Загружено',
-      '↑ Отправлено',
+      '↑ Отдано',
       'Источник',
       'Закрыть',
     ]);
+    expect(host.querySelector('#monitoring-datasource-core .tachyon_monitoring-page__tab-label')?.textContent).toBe('Ядро Tachyon');
+    expect(host.querySelector('#monitoring-datasource-conntrack .tachyon_monitoring-page__tab-label')?.textContent).toBe('Conntrack роутера');
+    expect((host.querySelector('#monitoring-search') as HTMLInputElement | null)?.placeholder).toBe('Поиск');
     expect(host.querySelectorAll('.tachyon_monitoring-page__proto-chip').length).toBe(3);
     expect(host.querySelector('.tachyon_monitoring-page__route')).not.toBeNull();
     expect(host.textContent).not.toContain('REST polling');
@@ -2020,6 +2056,8 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
           host_uptime_secs: 3600,
           conntrack_count: 142,
           conntrack_max: 16384,
+          total_sections_count: 2,
+          active_sections_count: 1,
         },
         store: {
           settings: {
@@ -2049,7 +2087,8 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     const diagRoot = mount(<DiagnosticView navKey="diagnostic" />);
     await flushPromises(4);
     expect(diagRoot.querySelectorAll('.tachyon_diagnostic-sys-row').length).toBe(10);
-    expect(diagRoot.textContent).toContain('0.7.8-beta.10 (full)');
+    expect(diagRoot.textContent).toContain('0.7.8-beta.10');
+    expect(diagRoot.textContent).not.toContain('0.7.8-beta.10 (full)');
     expect(diagRoot.textContent).toContain('Нагрузка и аптайм');
     expect(diagRoot.textContent).toContain('DNS и перехват');
     expect(diagRoot.textContent).toContain('DOH · eBPF TC');
@@ -2100,15 +2139,22 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(4);
     const firstRow = diagRoot.querySelector('.tachyon_diagnostic-sys-row');
     expect(firstRow?.textContent).toContain('Tachyon');
-    expect(firstRow?.textContent).toContain('2.0.5-beta.8 (abcdef1)');
-    expect(firstRow?.textContent).toContain('active');
+    expect(firstRow?.textContent).toContain('2.0.5-beta.8 (abcdef12)');
+    expect(firstRow?.textContent).toContain('активен');
     const secondRow = diagRoot.querySelectorAll('.tachyon_diagnostic-sys-row')[1];
-    expect(secondRow?.textContent).toContain('Tachyon Core');
-    expect(secondRow?.textContent).toContain('0.7.8-beta.10 (full)');
+    expect(secondRow?.textContent).toContain('Watchdog');
+    expect(secondRow?.textContent).toContain('Активен');
+    expect(secondRow?.textContent).toContain('активен');
+    expect(secondRow?.textContent).toContain('Автоконтроль сервисов');
+    const thirdRow = diagRoot.querySelectorAll('.tachyon_diagnostic-sys-row')[2];
+    expect(thirdRow?.textContent).toContain('Tachyon Core');
+    expect(thirdRow?.textContent).toContain('0.7.8-beta.10');
+    expect(thirdRow?.textContent).not.toContain('(full)');
+    expect(thirdRow?.textContent).toContain('активен');
 
-    // When running, OperationsDock shows Stop and hides Start
-    expect(diagRoot.textContent).toContain('Остановить');
-    expect(diagRoot.textContent).not.toContain('Запустить');
+    // When running, OperationsDock shows Stop Tachyon and hides Start Tachyon
+    expect(diagRoot.textContent).toContain('Остановить Tachyon');
+    expect(diagRoot.textContent).not.toContain('Запустить Tachyon');
 
     // MonitoringView fetches block stats immediately on mount
     const monRoot = mount(<MonitoringView navKey="monitoring" />);

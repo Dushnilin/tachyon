@@ -77,7 +77,7 @@ export function ConnectionsTable({
               <th>{tr('Маршрут', 'Route')}</th>
               <th>{tr('Время', 'Time')}</th>
               <th>{tr('↓ Загружено', '↓ Downloaded')}</th>
-              <th>{tr('↑ Отправлено', '↑ Uploaded')}</th>
+              <th>{tr('↑ Отдано', '↑ Uploaded')}</th>
               <th>{tr('Источник', 'Source')}</th>
               <th>{tr('Закрыть', 'Close')}</th>
             </tr>

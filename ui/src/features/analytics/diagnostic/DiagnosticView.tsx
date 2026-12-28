@@ -7,11 +7,10 @@ import type { ScreenProps } from '../../../shell/screenRegistry';
 import { useAppSelector } from '../../../store/appStore';
 import { showToast } from '../../../store/toastStore';
 import '../../../styles/analytics.css';
-import { asArray, asBool, asNumber, asRecord, asString, copyText, formatUptime, prettyBytes } from '../helpers';
+import { asArray, asBool, asNumber, asRecord, asString, copyText, prettyBytes } from '../helpers';
 import { CoreTelemetryWorkbench } from './CoreTelemetryWorkbench';
 import { HealthChecksPanel } from './HealthChecksPanel';
 import {
-  openDnsBenchmarkModal,
   openLeakCheckModal,
   openMtuScanModal,
   openSpeedtestModal,
@@ -27,7 +26,6 @@ import {
   openPrometheusMetricsModal,
   openRouteExplainModal,
   openServiceCheckModal,
-  openSupportBundleModal,
   openSupportModal,
   openViewLogsModal,
 } from './RoutingModals';
@@ -50,6 +48,40 @@ function asSettingFlag(val: unknown, fallback: boolean): boolean {
   return asBool(val, fallback);
 }
 
+function normalizeCompiledVersion(version: string, commitSha?: string): string {
+  if (!version || version === '—' || version.includes('COMPILED')) {
+    return 'dev';
+  }
+  if (commitSha && commitSha !== 'unknown' && !commitSha.includes('COMPILED')) {
+    const shortSha = commitSha.substring(0, 8);
+    if (shortSha && !version.includes(shortSha)) {
+      return `${version} (${shortSha})`;
+    }
+  }
+  return version;
+}
+
+function formatCoreVersion(version?: string): string {
+  const raw = String(version || '').trim();
+  const normalized = raw.toLowerCase();
+  if (!normalized || normalized === 'not installed' || normalized === tr('Не установлен', 'Not installed').toLowerCase()) {
+    return tr('Не установлен', 'Not installed');
+  }
+  return raw;
+}
+
+function formatBetaUptime(seconds: number | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+    return '';
+  }
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (days > 0) return `${days}${tr('д', 'd')} ${hours}${tr('ч', 'h')}`;
+  if (hours > 0) return `${hours}${tr('ч', 'h')} ${minutes}${tr('м', 'm')}`;
+  return `${minutes}${tr('м', 'm')}`;
+}
+
 function getIpv6ModeLabel(mode: string): string {
   switch (mode) {
     case 'off':
@@ -57,7 +89,7 @@ function getIpv6ModeLabel(mode: string): string {
     case 'dual_stack':
       return tr('IPv4 + IPv6: Dual-Stack', 'IPv4 + IPv6: Dual-Stack');
     case 'tunnel_over_v4':
-      return tr('IPv4 + IPv6: через IPv4-туннель', 'IPv4 + IPv6: Over IPv4 Tunnel');
+      return tr('IPv4 + IPv6: Через IPv4-туннель', 'IPv4 + IPv6: Over IPv4 Tunnel');
     case 'auto':
     default:
       return tr('IPv4 + IPv6: Авто', 'IPv4 + IPv6: Auto');
@@ -68,7 +100,6 @@ export default function DiagnosticView(_props: ScreenProps) {
   const bootstrap = useAppSelector((s) => s.bootstrap);
   const store = useAppSelector((s) => s.store);
   const status = useAppSelector((s) => s.status);
-  const edition = useAppSelector((s) => s.edition);
   const [liveRss, setLiveRss] = useState(0);
   const [copied, setCopied] = useState(false);
   const [stability, setStability] = useState<JsonRecord | null>(null);
@@ -101,10 +132,10 @@ export default function DiagnosticView(_props: ScreenProps) {
 
   const model = asString(system.router_model ?? platform.model, 'Router');
   const osRelease = asString(system.openwrt_release ?? platform.os, 'OpenWrt');
-  const arch = asString(system.arch ?? platform.arch, '—');
-  const fw = asString(system.firewall_backend ?? platform.firewall_backend, 'nftables');
+  const kernelVersion = asString(system.kernel_version ?? system.kernel ?? platform.kernel, '').trim();
+  const cpuArch = asString(system.cpu_arch, '').trim();
   const coreRunning = Boolean(status?.running ?? status?.core_running);
-  const coreVersion =
+  const rawCoreVersion =
     [
       status?.engine_version,
       live.core_version,
@@ -112,19 +143,11 @@ export default function DiagnosticView(_props: ScreenProps) {
       system.tachyon_core_version,
     ]
       .map((v) => asString(v).trim())
-      .find(Boolean) || '—';
-  const coreEdition =
-    [status?.core_edition, live.core_edition]
-      .map((v) => asString(v).trim())
-      .find(Boolean) || edition;
-  const tachyonVersion = asString(system.tachyon_version ?? bootstrap?.version, '—');
+      .find(Boolean) || '';
+  const tachyonVersion = asString(system.tachyon_version ?? bootstrap?.version, '');
   const tachyonShaRaw = asString(system.tachyon_commit_sha, '');
-  const tachyonShortSha = tachyonShaRaw.length >= 7 ? tachyonShaRaw.slice(0, 7) : tachyonShaRaw;
-  const tachyonVersionDisplay = tachyonShortSha
-    ? `${tachyonVersion} (${tachyonShortSha})`
-    : tachyonVersion;
+  const tachyonVersionDisplay = normalizeCompiledVersion(tachyonVersion, tachyonShaRaw);
   const uptime = asNumber(status?.uptime_seconds ?? status?.uptime, 0);
-  const autostart = asBool(system.autostart_enabled ?? status?.autostart_enabled, true);
 
   const daemons = asRecord(asRecord(stability?.uptimes).daemons);
   const memObj = asRecord(asRecord(stability?.resources).memory);
@@ -132,16 +155,11 @@ export default function DiagnosticView(_props: ScreenProps) {
   const tachyonDaemon = asRecord(daemons.tachyon);
   const watchdogDaemon = asRecord(daemons.watchdog);
   const coreDaemon = asRecord(daemons['tachyon-core']);
-  const coreFeatures = asArray(system.core_features).map((f) => asString(f)).filter(Boolean);
 
   const sysMemTotal = asNumber(system.mem_total_bytes, 0) || asNumber(memObj.total_kb, 0) * 1024;
   const sysMemUsed = asNumber(system.mem_used_bytes, 0) || asNumber(memObj.used_kb, 0) * 1024;
   const sysMemAvail = Math.max(0, sysMemTotal - sysMemUsed);
   const ramPct = sysMemTotal > 0 ? Math.min(100, Math.round((sysMemUsed / sysMemTotal) * 100)) : 0;
-
-  const flashTotal = asNumber(system.flash_total_bytes, 0);
-  const flashUsed = asNumber(system.flash_used_bytes, 0);
-  const flashPct = flashTotal > 0 ? Math.min(100, Math.round((flashUsed / flashTotal) * 100)) : 0;
 
   const swapTotal =
     asNumber(system.zram_total_bytes ?? system.swap_total_bytes, 0) ||
@@ -150,7 +168,7 @@ export default function DiagnosticView(_props: ScreenProps) {
     asNumber(system.zram_used_bytes ?? system.swap_used_bytes, 0) ||
     asNumber(memObj.swap_used_kb, 0) * 1024;
   const hostUptime = asNumber(system.host_uptime_secs, 0) || uptime;
-  const loadAvg = asString(system.load_avg, '—');
+  const loadAvg = asString(system.load_avg, '').trim();
   const cpuLoadPct = typeof status?.cpu_load_percent === 'number' && Number.isFinite(status.cpu_load_percent)
     ? status.cpu_load_percent
     : undefined;
@@ -237,97 +255,154 @@ export default function DiagnosticView(_props: ScreenProps) {
     ipv6SubParts.push(tr('откат DNS на ipv4_only', 'DNS fallback to ipv4_only'));
   }
 
-  // Sections & Sessions card (v2.0.5-beta.8 parity)
-  const totalSections =
-    typeof system.total_sections_count === 'number'
-      ? system.total_sections_count
-      : storeSections.length;
+  // Sections & Sessions card (v2.0.5-beta.8 parity: only when backend provides total_sections_count)
+  const hasTotalSections = typeof system.total_sections_count === 'number';
+  const totalSections = hasTotalSections ? (system.total_sections_count as number) : 0;
   const activeSections =
-    typeof system.active_sections_count === 'number'
-      ? system.active_sections_count
-      : storeSections.filter((s) => s.enabled !== false && s.enabled !== '0').length;
+    typeof system.active_sections_count === 'number' ? system.active_sections_count : 0;
   const quarantinedSections = asNumber(system.quarantined_sections_count, 0);
   const deferredSections = asNumber(system.deferred_sections_count, 0);
   const conntrackCount = typeof system.conntrack_count === 'number' ? system.conntrack_count : undefined;
   const conntrackMax = typeof system.conntrack_max === 'number' && system.conntrack_max > 0 ? system.conntrack_max : undefined;
-  const liveActiveConns = asNumber(live.active_connections, 0);
   const sectionsSub =
     conntrackCount !== undefined && conntrackMax !== undefined
       ? `Conntrack: ${conntrackCount} / ${conntrackMax}`
-      : liveActiveConns > 0
-        ? `${tr('Активных сессий', 'Active sessions')}: ${liveActiveConns}`
-        : undefined;
+      : undefined;
 
   const tachyonRunning = asBool(tachyonDaemon.running, coreRunning);
-  const ramSubParts = [
-    sysMemTotal > 0 ? `${tr('Доступно', 'Avail')}: ${prettyBytes(sysMemAvail)}` : '',
-    swapTotal > 0 ? `Swap/zram: ${prettyBytes(swapUsed)} / ${prettyBytes(swapTotal)}` : '',
+  const tachyonPid = asNumber(tachyonDaemon.pid ?? status?.pid, 0);
+  const tachyonMemMb =
+    asNumber(memRssKb.tachyon, 0) > 0
+      ? asNumber(memRssKb.tachyon, 0) / 1024
+      : asNumber(status?.memory_rss_mb, 0);
+  const tachyonUptimeLabel =
+    asString(tachyonDaemon.pretty) ||
+    asString(status?.uptime_pretty) ||
+    (uptime > 0 ? formatBetaUptime(uptime) : '');
+  const tachyonSubParts = [
+    tachyonPid > 0 ? `PID ${tachyonPid}` : '',
+    tachyonMemMb > 0 ? `${tachyonMemMb.toFixed(1)} MB` : '',
+    tachyonUptimeLabel,
   ].filter(Boolean);
-  const loadSubParts = [
-    cpuLoadPct != null && loadAvg !== '—' ? `CPU ${cpuLoadPct}%` : '',
-    cpuTempC != null ? `${cpuTempC.toFixed(1)}°C` : '',
-    hostUptime > 0 ? `${tr('Аптайм', 'Uptime')}: ${formatUptime(hostUptime)}` : '',
+
+  const wdSetting = settings.watchdog_enabled ?? settings.enable_watchdog;
+  const wdLiveState = asString(live.watchdog_state).trim().toLowerCase();
+  const watchdogRunning =
+    watchdogDaemon.running !== undefined
+      ? asBool(watchdogDaemon.running, false)
+      : status?.watchdog_running !== undefined
+        ? asBool(status.watchdog_running, false)
+        : wdLiveState === 'disabled' || wdLiveState === 'stopped' || wdLiveState === 'off'
+          ? false
+          : asSettingFlag(wdSetting, true) && tachyonRunning;
+
+  const corePid = asNumber(coreDaemon.pid ?? live.core_pid ?? status?.core_pid, 0);
+  const coreMemMb =
+    liveRss > 0
+      ? liveRss / (1024 * 1024)
+      : asNumber(live.core_rss_bytes, 0) > 0
+        ? asNumber(live.core_rss_bytes, 0) / (1024 * 1024)
+        : asNumber(memRssKb['tachyon-core'], 0) > 0
+          ? asNumber(memRssKb['tachyon-core'], 0) / 1024
+          : asNumber(status?.core_memory_rss_mb, 0);
+  const coreUptimeSecs = asNumber(live.core_uptime_secs, 0);
+  const coreUptimeLabel =
+    asString(coreDaemon.pretty) || (coreUptimeSecs > 0 ? formatBetaUptime(coreUptimeSecs) : '');
+  const coreSubParts = [
+    corePid > 0 ? `PID ${corePid}` : '',
+    coreMemMb > 0 ? `${coreMemMb.toFixed(1)} MB` : '',
+    coreUptimeLabel,
   ].filter(Boolean);
 
   const rows: SysInfoRow[] = [
     {
       key: 'Tachyon',
       value: tachyonVersionDisplay,
-      subvalue: [
-        asNumber(tachyonDaemon.pid, 0) > 0 ? `PID ${asNumber(tachyonDaemon.pid, 0)}` : '',
-        asNumber(memRssKb.tachyon, 0) > 0 ? prettyBytes(asNumber(memRssKb.tachyon, 0) * 1024) : '',
-        asString(tachyonDaemon.pretty) || (uptime > 0 ? formatUptime(uptime) : ''),
-        autostart ? tr('автозапуск', 'autostart') : tr('ручной', 'manual'),
-      ].filter(Boolean).join(' · ') || undefined,
-      tag: { label: tachyonRunning ? 'active' : 'stopped', kind: tachyonRunning ? 'success' : 'warning' },
-    },
-    {
-      key: 'Tachyon Core',
-      value: coreVersion === '—' ? '—' : `${coreVersion} (${coreEdition})`,
-      subvalue: [
-        liveRss > 0 ? `RSS ${prettyBytes(liveRss)}` : asNumber(memRssKb['tachyon-core'], 0) > 0 ? `RSS ${prettyBytes(asNumber(memRssKb['tachyon-core'], 0) * 1024)}` : '',
-        asNumber(coreDaemon.pid, 0) > 0 ? `PID ${asNumber(coreDaemon.pid, 0)}` : '',
-        coreFeatures.length > 0 ? coreFeatures.join(', ') : '',
-      ].filter(Boolean).join(' · ') || undefined,
-      tag: { label: coreRunning ? tr('Работает', 'Running') : tr('Остановлено', 'Stopped'), kind: coreRunning ? 'success' : 'warning' },
+      subvalue: tachyonSubParts.length ? tachyonSubParts.join(' · ') : undefined,
+      tag: {
+        label: tachyonRunning ? tr('активен', 'active') : tr('остановлен', 'stopped'),
+        kind: tachyonRunning ? 'success' : 'warning',
+      },
     },
     {
       key: 'Watchdog',
-      value: asBool(watchdogDaemon.running, false) ? tr('Активен', 'Active') : tr('Остановлен', 'Inactive'),
-      subvalue: asNumber(watchdogDaemon.pid, 0) > 0
-        ? `PID ${asNumber(watchdogDaemon.pid, 0)} · ${asString(watchdogDaemon.pretty, '0s')}`
-        : tr('Автоконтроль сервисов', 'Service health monitor'),
-      tag: { label: asBool(watchdogDaemon.running, false) ? 'OK' : 'OFF', kind: asBool(watchdogDaemon.running, false) ? 'success' : 'neutral' },
+      value: watchdogRunning ? tr('Активен', 'Active') : tr('Выключен', 'Disabled'),
+      tag: {
+        label: watchdogRunning ? tr('активен', 'active') : tr('выкл', 'off'),
+        kind: watchdogRunning ? 'success' : 'neutral',
+      },
+      subvalue: tr('Автоконтроль сервисов', 'Service health monitor'),
     },
     {
-      key: tr('Узел / ОС / Арх.', 'Router / OS / Arch'),
+      key: 'Tachyon Core',
+      value: formatCoreVersion(rawCoreVersion),
+      subvalue: coreSubParts.length ? coreSubParts.join(' · ') : undefined,
+      tag: {
+        label: coreRunning ? tr('активен', 'active') : tr('остановлен', 'stopped'),
+        kind: coreRunning ? 'success' : 'warning',
+      },
+    },
+    {
+      key: tr('ОС', 'OS'),
+      value: osRelease,
+      subvalue: kernelVersion ? `Linux ${kernelVersion}` : undefined,
+    },
+    {
+      key: tr('Устройство', 'Device'),
       value: model,
-      subvalue: `${osRelease} · ${arch} · ${fw}`,
+      subvalue: cpuArch || undefined,
     },
-    {
-      key: 'RAM',
-      value: sysMemTotal > 0 ? `${prettyBytes(sysMemUsed)} / ${prettyBytes(sysMemTotal)}` : '—',
-      progressPct: sysMemTotal > 0 ? ramPct : undefined,
+  ];
+
+  if (sysMemTotal > 0) {
+    const usedMb = Math.round(sysMemUsed / (1024 * 1024));
+    const totalMb = Math.round(sysMemTotal / (1024 * 1024));
+    const freeMb = Math.round(sysMemAvail / (1024 * 1024));
+    const ramSubParts = [
+      `${tr('Доступно', 'Avail')}: ${freeMb} MB`,
+      swapTotal > 0 ? `Swap/zram: ${prettyBytes(swapUsed)} / ${prettyBytes(swapTotal)}` : '',
+    ].filter(Boolean);
+    rows.push({
+      key: tr('Память (RAM)', 'Memory (RAM)'),
+      value: `${usedMb} / ${totalMb} MB`,
+      progressPct: ramPct,
       progressTone: ramPct >= 85 ? 'danger' : ramPct >= 70 ? 'warning' : 'success',
-      tag: sysMemTotal > 0 ? { label: `${ramPct}%`, kind: ramPct >= 85 ? 'warning' : 'success' } : undefined,
-      subvalue: ramSubParts.join(' · ') || undefined,
-    },
-    {
-      key: 'Flash',
-      value: flashTotal > 0 ? `${prettyBytes(flashUsed)} / ${prettyBytes(flashTotal)}` : '—',
-      progressPct: flashTotal > 0 ? flashPct : undefined,
-      progressTone: flashPct >= 85 ? 'danger' : flashPct >= 70 ? 'warning' : 'success',
-      tag: flashTotal > 0 ? { label: `${flashPct}%`, kind: flashPct >= 85 ? 'warning' : 'success' } : undefined,
-    },
-    {
+      tag: { label: `${ramPct}%`, kind: ramPct >= 85 ? 'warning' : 'success' },
+      subvalue: ramSubParts.join(' · '),
+    });
+  }
+
+  if (loadAvg || hostUptime > 0 || cpuLoadPct != null) {
+    const uptimeLabel = hostUptime > 0 ? formatBetaUptime(hostUptime) : '';
+    const loadMain = loadAvg
+      ? `LA ${loadAvg}`
+      : cpuLoadPct != null
+        ? `CPU ${cpuLoadPct}%`
+        : uptimeLabel || '—';
+    const loadSubParts = [
+      cpuLoadPct != null && loadAvg ? `CPU ${cpuLoadPct}%` : '',
+      cpuTempC != null ? `${cpuTempC.toFixed(1)}°C` : '',
+      uptimeLabel ? `${tr('Аптайм', 'Uptime')}: ${uptimeLabel}` : '',
+    ].filter(Boolean);
+    rows.push({
       key: tr('Нагрузка и аптайм', 'Load & Uptime'),
-      value: loadAvg !== '—' ? `LA ${loadAvg}` : cpuLoadPct != null ? `CPU ${cpuLoadPct}%` : '—',
+      value: loadMain,
       progressPct: cpuLoadPct,
       progressTone: cpuLoadPct != null ? (cpuLoadPct >= 85 ? 'danger' : cpuLoadPct >= 65 ? 'warning' : 'accent') : undefined,
-      tag: hostUptime > 0 ? { label: formatUptime(hostUptime), kind: 'neutral' } : undefined,
+      tag: uptimeLabel ? { label: uptimeLabel, kind: 'neutral' } : undefined,
       subvalue: loadSubParts.join(' · ') || undefined,
-    },
-    {
+    });
+  }
+
+  if (
+    settings.dns_type ||
+    system.dns_type ||
+    settings.inbound_mode ||
+    system.inbound_mode ||
+    settings.proxy_mode ||
+    system.proxy_mode
+  ) {
+    rows.push({
       key: tr('DNS и перехват', 'DNS & Intercept'),
       value: `${dnsMode}${dnsStrategy === 'ipv6_only' ? ' (ipv6_only)' : ''} · ${inboundMode}`,
       tag: {
@@ -335,21 +410,25 @@ export default function DiagnosticView(_props: ScreenProps) {
         kind: fakeIpEnabled ? 'success' : 'neutral',
       },
       subvalue: dnsSubParts.join(' · '),
-    },
-    {
-      key: tr('IPv6 и защита от утечек', 'IPv6 & Leak Guard'),
-      value: wan6Label ? `${ipv6ModeLabel} · ${wan6Label}` : ipv6ModeLabel,
-      tag: ipv6IsWarning
-        ? {
-            label: dnsStrategy === 'ipv6_only' ? tr('Риск ipv6_only', 'ipv6_only warning') : tr('Leak Guard выкл', 'Leak Guard off'),
-            kind: 'warning',
-          }
-        : leakGuardActive
-          ? { label: 'Leak Guard', kind: 'success' }
-          : { label: ipv6EffectiveState, kind: 'neutral' },
-      subvalue: ipv6SubParts.join(' · '),
-    },
-    {
+    });
+  }
+
+  rows.push({
+    key: tr('IPv6 и защита от утечек', 'IPv6 & Leak Guard'),
+    value: wan6Label ? `${ipv6ModeLabel} · ${wan6Label}` : ipv6ModeLabel,
+    tag: ipv6IsWarning
+      ? {
+          label: dnsStrategy === 'ipv6_only' ? tr('Риск ipv6_only', 'ipv6_only warning') : tr('Leak Guard выкл', 'Leak Guard off'),
+          kind: 'warning',
+        }
+      : leakGuardActive
+        ? { label: 'Leak Guard', kind: 'success' }
+        : { label: ipv6EffectiveState, kind: 'neutral' },
+    subvalue: ipv6SubParts.join(' · '),
+  });
+
+  if (hasTotalSections) {
+    rows.push({
       key: tr('Секции и сессии', 'Sections & Sessions'),
       value: `${activeSections} / ${totalSections}`,
       tag: quarantinedSections > 0
@@ -358,8 +437,8 @@ export default function DiagnosticView(_props: ScreenProps) {
           ? { label: `${tr('отложено', 'deferred')}: ${deferredSections}`, kind: 'warning' }
           : { label: tr('активны', 'active'), kind: 'success' },
       subvalue: sectionsSub,
-    },
-  ];
+    });
+  }
 
   const handleCopySysInfo = async () => {
     const report = rows
@@ -427,7 +506,6 @@ export default function DiagnosticView(_props: ScreenProps) {
       <div class="tachyon_diagnostic-page__body">
         <HealthChecksPanel onOpenDoctor={() => openDoctorReportModal()} />
         <OperationsDock
-          onOpenDnsBenchmark={openDnsBenchmarkModal}
           onOpenLeakCheck={openLeakCheckModal}
           onOpenMtuScan={openMtuScanModal}
           onOpenSpeedtest={openSpeedtestModal}
@@ -442,7 +520,6 @@ export default function DiagnosticView(_props: ScreenProps) {
           onOpenGlobalCheck={openGlobalCheckModal}
           onOpenPrometheusMetrics={openPrometheusMetricsModal}
           onOpenSupport={openSupportModal}
-          onOpenSupportBundle={openSupportBundleModal}
           /* @tachyon-full-only:start */
           onOpenAiDoctor={openAiDoctorModal}
           onOpenAiChat={openAiChatModal}

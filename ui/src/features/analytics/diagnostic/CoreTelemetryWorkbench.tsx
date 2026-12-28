@@ -3,6 +3,7 @@ import { endpoints } from '../../../api/endpoints';
 import type { JsonRecord } from '../../../api/types';
 import { IconActivity, IconCpu, IconRefresh, IconShield, IconZap } from '../../../components/Icons';
 import { tr } from '../../../i18n';
+import { useAppSelector } from '../../../store/appStore';
 import { showToast } from '../../../store/toastStore';
 import {
   asArray,
@@ -22,8 +23,9 @@ function formatRate(bps: number): string {
 function TrafficSparkline({ history }: { history: Array<[number, number]> }) {
   const width = 420;
   const height = 92;
-  const pad = 6;
-  const plotH = height - pad * 2;
+  const padTop = 6;
+  const padBottom = 6;
+  const plotH = height - padTop - padBottom;
   const samples = history.length > 0 ? history.slice(-60) : [];
   const padded: Array<[number, number]> = [];
   for (let i = 0; i < Math.max(0, 60 - samples.length); i++) padded.push([0, 0]);
@@ -39,7 +41,7 @@ function TrafficSparkline({ history }: { history: Array<[number, number]> }) {
     padded
       .map((pair, i) => {
         const x = (i / Math.max(1, padded.length - 1)) * width;
-        const y = pad + plotH - (Math.max(0, pair[idx]) / maxVal) * plotH;
+        const y = padTop + plotH - (Math.max(0, pair[idx]) / maxVal) * plotH;
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(' ');
@@ -48,29 +50,29 @@ function TrafficSparkline({ history }: { history: Array<[number, number]> }) {
   const upPts = pts(0);
 
   return (
-    <div>
-      <svg class="tachyon_diag-telemetry__spark" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-label="60s traffic chart">
+    <div class="tachyon_diag-telemetry__sparkline-wrap">
+      <svg class="tachyon_diag-telemetry__sparkline" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-label="60s traffic chart">
         <defs>
-          <linearGradient id="tyDownGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.32" />
-            <stop offset="100%" stop-color="var(--accent)" stop-opacity="0" />
+          <linearGradient id="tachyonDiagDownGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#0a84ff" stop-opacity="0.34" />
+            <stop offset="100%" stop-color="#0a84ff" stop-opacity="0" />
           </linearGradient>
-          <linearGradient id="tyUpGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--success)" stop-opacity="0.24" />
-            <stop offset="100%" stop-color="var(--success)" stop-opacity="0" />
+          <linearGradient id="tachyonDiagUpGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#30d158" stop-opacity="0.26" />
+            <stop offset="100%" stop-color="#30d158" stop-opacity="0" />
           </linearGradient>
         </defs>
-        <line x1="0" y1={pad} x2={width} y2={pad} stroke="rgba(148,163,184,0.16)" stroke-dasharray="3 3" stroke-width="1" />
-        <line x1="0" y1={height / 2} x2={width} y2={height / 2} stroke="rgba(148,163,184,0.12)" stroke-dasharray="3 3" stroke-width="1" />
-        <line x1="0" y1={height - pad} x2={width} y2={height - pad} stroke="rgba(148,163,184,0.2)" stroke-width="1" />
-        <polygon points={`0,${height - pad} ${downPts} ${width},${height - pad}`} fill="url(#tyDownGrad)" />
-        <polygon points={`0,${height - pad} ${upPts} ${width},${height - pad}`} fill="url(#tyUpGrad)" />
-        <polyline points={downPts} fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-        <polyline points={upPts} fill="none" stroke="var(--success)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        <line x1="0" y1={padTop} x2={width} y2={padTop} stroke="rgba(255,255,255,0.06)" stroke-dasharray="3 3" stroke-width="1" />
+        <line x1="0" y1={Math.round(height / 2)} x2={width} y2={Math.round(height / 2)} stroke="rgba(255,255,255,0.05)" stroke-dasharray="3 3" stroke-width="1" />
+        <line x1="0" y1={height - padBottom} x2={width} y2={height - padBottom} stroke="rgba(255,255,255,0.08)" stroke-width="1" />
+        <polygon points={`0,${height - padBottom} ${downPts} ${width},${height - padBottom}`} fill="url(#tachyonDiagDownGrad)" />
+        <polygon points={`0,${height - padBottom} ${upPts} ${width},${height - padBottom}`} fill="url(#tachyonDiagUpGrad)" />
+        <polyline points={downPts} fill="none" stroke="#0a84ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        <polyline points={upPts} fill="none" stroke="#30d158" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
-      <div class="tachyon_diag-telemetry__spark-meta">
+      <div class="tachyon_diag-telemetry__sparkline-meta">
         <span>{tr('-60с', '-60s')}</span>
-        <span>{tr('Пик', 'Peak')}: {formatRate(maxVal)}</span>
+        <span>{tr('Пик шкалы', 'Scale peak')}: {formatRate(maxVal)}</span>
         <span>{tr('Сейчас', 'Now')}</span>
       </div>
     </div>
@@ -82,26 +84,39 @@ export function CoreTelemetryWorkbench({
 }: {
   onMemoryUpdated?: (rssBytes: number) => void;
 }) {
+  const bootstrapLive = useAppSelector((s) => s.bootstrap?.live);
   const [snap, setSnap] = useState<JsonRecord | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [fallbackMem, setFallbackMem] = useState<JsonRecord | null>(null);
   const [trimming, setTrimming] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const loadSnapshot = useCallback(async () => {
-    setLoading(true);
     try {
       const res = asRecord(await endpoints.core.telemetrySnapshot());
       setSnap(res);
-      setError(null);
       const mem = asRecord(res.memory);
       const rss = asNumber(mem.rss_bytes ?? mem.vm_bytes, 0);
       if (rss > 0 && onMemoryUpdated) onMemoryUpdated(rss);
-    } catch (err) {
-      setError(extractErrorMessage(err, tr('Телеметрия ядра недоступна', 'Core telemetry unavailable')));
-    } finally {
-      setLoading(false);
+      if (rss === 0) {
+        void endpoints.core.memory().then((m) => {
+          const rec = asRecord(m);
+          if (Object.keys(rec).length > 0) {
+            setFallbackMem(rec);
+            const fbRss = asNumber(rec.rss_bytes ?? rec.vm_bytes, 0);
+            if (fbRss > 0 && onMemoryUpdated) onMemoryUpdated(fbRss);
+          }
+        }).catch(() => undefined);
+      }
+    } catch {
+      try {
+        const mem = asRecord(await endpoints.core.memory());
+        setFallbackMem(mem);
+        const fbRss = asNumber(mem.rss_bytes ?? mem.vm_bytes, 0);
+        if (fbRss > 0 && onMemoryUpdated) onMemoryUpdated(fbRss);
+      } catch {
+        // Keep last valid snapshot / bootstrap.live fallback
+      }
     }
   }, [onMemoryUpdated]);
 
@@ -156,15 +171,17 @@ export function CoreTelemetryWorkbench({
   const handleClearFlight = async () => {
     try {
       await endpoints.diagnostics.clearFlight();
-      showToast(tr('Журнал Flight очищен', 'Flight log cleared'), 'success');
+      showToast(tr('Журнал бортового самописца очищен', 'Flight recorder log cleared'), 'success');
       await loadSnapshot();
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка очистки Flight', 'Failed to clear Flight')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка очистки журнала', 'Failed to clear flight log')), 'error');
     }
   };
 
+  const live = asRecord(bootstrapLive);
   const traffic = asRecord(snap?.traffic);
-  const memory = asRecord(snap?.memory);
+  const rawMemory = asRecord(snap?.memory);
+  const memory = Object.keys(rawMemory).length > 0 ? rawMemory : fallbackMem || {};
   const memConns = asRecord(memory.connections);
   const memDns = asRecord(memory.dns);
   const protocols = asRecord(snap?.protocols);
@@ -180,23 +197,31 @@ export function CoreTelemetryWorkbench({
     const arr = asArray(item);
     return [asNumber(arr[0], 0), asNumber(arr[1], 0)] as [number, number];
   });
-  const downBps = asNumber(traffic.download_bps, 0);
-  const upBps = asNumber(traffic.upload_bps, 0);
-  const downTotal = asNumber(traffic.download_total, 0);
-  const upTotal = asNumber(traffic.upload_total, 0);
+  const downBps = asNumber(traffic.download_bps ?? live.download_bps, 0);
+  const upBps = asNumber(traffic.upload_bps ?? live.upload_bps, 0);
+  const downTotal = asNumber(traffic.download_total ?? live.download_total, 0);
+  const upTotal = asNumber(traffic.upload_total ?? live.upload_total, 0);
+  const totalDevices = asNumber(traffic.total_devices ?? live.total_devices, 0);
+  const activeConns = asNumber(traffic.active_connections ?? live.active_connections, 0);
   const proxiedBytes = asNumber(traffic.proxied_download, 0) + asNumber(traffic.proxied_upload, 0);
   const directBytes = asNumber(traffic.direct_download, 0) + asNumber(traffic.direct_upload, 0);
   const splitSum = proxiedBytes + directBytes;
   const proxiedPct = splitSum > 0 ? Math.round((proxiedBytes / splitSum) * 100) : 50;
   const directPct = splitSum > 0 ? Math.max(0, 100 - proxiedPct) : 50;
 
+  const rssBytes = asNumber(memory.rss_bytes ?? live.core_rss_bytes, 0);
+  const vmBytes = asNumber(memory.vm_bytes, 0);
   const sysAvailBytes = asNumber(memory.system_available_bytes, 0);
+  const hasSysAvail = sysAvailBytes > 0;
   const totalRamBytes = asNumber(memory.total_ram_mb, 0) * 1024 * 1024;
-  const usedSysPct = totalRamBytes > 0 && sysAvailBytes > 0
+  const usedSysPct = totalRamBytes > 0 && hasSysAvail
     ? Math.min(100, Math.max(0, Math.round(((totalRamBytes - sysAvailBytes) / totalRamBytes) * 100)))
     : 0;
   const pressureRaw = asString(memory.pressure_level, 'normal').toLowerCase();
-  const underPressure = asBool(memory.under_pressure, false) || pressureRaw !== 'normal';
+  const isUnderPressure = asBool(memory.under_pressure, false) || pressureRaw !== 'normal';
+  const pressureLabel = isUnderPressure
+    ? tr('Нагрузка RAM', 'RAM Pressure')
+    : tr('Норма (Normal)', 'Normal');
 
   const maxObScore = outbounds.reduce((acc, ob) => {
     const s = asNumber(ob.download, 0) + asNumber(ob.upload, 0) + asNumber(ob.recent_hits, 0) * 4096;
@@ -209,233 +234,336 @@ export function CoreTelemetryWorkbench({
   const dnsLeak = asRecord(leak.dns);
   const ipv6LeakRisk = asBool(ipv6.leak_risk, false);
   const stunLeakRisk = asBool(stun.leak_risk, false);
+  const stunOutbound = asString(stun.outbound).trim();
+  const stunStatusText = stunLeakRisk
+    ? tr('Открыт', 'Exposed')
+    : !asBool(stun.is_direct, true) && stunOutbound
+      ? tr('Через прокси', 'Via proxy')
+      : tr('Под контролем', 'Protected');
   const dnsEnabled = dnsLeak.engine_enabled !== false;
 
+  const isSelectorGroup = (g: JsonRecord) => {
+    const m = asString(g.mode).toLowerCase();
+    const t = asString(g.type).toLowerCase();
+    return m === 'selector' || t === 'selector';
+  };
   const isExplicitFailover = (g: JsonRecord) => {
     const m = asString(g.mode).toLowerCase();
     const t = asString(g.type).toLowerCase();
     return ['priority', 'failover', 'fallback'].includes(m) || ['priority', 'failover', 'fallback'].includes(t);
   };
   const isBackupWarn = (g: JsonRecord) =>
-    asString(g.mode).toLowerCase() !== 'selector' &&
-    asString(g.type).toLowerCase() !== 'selector' &&
-    asBool(g.on_backup, false) &&
-    isExplicitFailover(g);
-  const anyBackup = failoverGroups.some(isBackupWarn);
+    !isSelectorGroup(g) && asBool(g.on_backup, false) && isExplicitFailover(g);
+  const anyWarnBackup = failoverGroups.some(isBackupWarn);
 
   return (
     <section class="tachyon_diag-telemetry" aria-label={tr('Телеметрия ядра', 'Core telemetry')}>
       {/* Card 1: Throughput & Traffic Split */}
       <article class="tachyon_diag-telemetry__card">
         <header class="tachyon_diag-telemetry__card-head">
-          <div>
+          <div class="tachyon_diag-telemetry__title-group">
+            <span class="tachyon_diag-telemetry__title-icon"><IconActivity size={14} /></span>
             <h4 class="tachyon_diag-telemetry__title">
-              <IconActivity size={14} />
-              {tr('Поток и баланс трафика', 'Throughput & Traffic Split')}
+              {tr('Пропускная способность и баланс трафика', 'Throughput & Traffic Split')}
             </h4>
-            {error && <p class="tachyon_diag-telemetry__sub">{error}</p>}
           </div>
-          <div class="tachyon_diag-telemetry__rates">
+          <div class="tachyon_diag-telemetry__rate-pills">
             <span class="tachyon_diag-telemetry__rate-pill is-down">↓ {formatRate(downBps)}</span>
             <span class="tachyon_diag-telemetry__rate-pill is-up">↑ {formatRate(upBps)}</span>
-            <button type="button" class="btn btn-icon btn-sm" disabled={loading} onClick={() => void loadSnapshot()} aria-label={tr('Обновить телеметрию', 'Refresh telemetry')}>
-              <IconRefresh size={12} />
-            </button>
           </div>
         </header>
 
         <TrafficSparkline history={history} />
 
-        <div class="tachyon_diag-telemetry__kpis">
-          <div class="tachyon_diag-telemetry__kpi"><span>{tr('Принято всего', 'Total Received')}</span><strong>{prettyBytes(downTotal)}</strong></div>
-          <div class="tachyon_diag-telemetry__kpi"><span>{tr('Отправлено всего', 'Total Sent')}</span><strong>{prettyBytes(upTotal)}</strong></div>
-          <div class="tachyon_diag-telemetry__kpi"><span>{tr('Клиенты в пуле', 'Clients in Pool')}</span><strong>{asNumber(traffic.total_devices, 0)}</strong></div>
-          <div class="tachyon_diag-telemetry__kpi"><span>{tr('Активные сессии', 'Active Sessions')}</span><strong>{asNumber(traffic.active_connections, 0)}</strong></div>
+        <div class="tachyon_diag-telemetry__kpi-grid">
+          <div class="tachyon_diag-telemetry__kpi">
+            <span class="tachyon_diag-telemetry__kpi-label">{tr('Принято всего', 'Total Received')}</span>
+            <strong class="tachyon_diag-telemetry__kpi-val">{prettyBytes(downTotal)}</strong>
+          </div>
+          <div class="tachyon_diag-telemetry__kpi">
+            <span class="tachyon_diag-telemetry__kpi-label">{tr('Отправлено всего', 'Total Sent')}</span>
+            <strong class="tachyon_diag-telemetry__kpi-val">{prettyBytes(upTotal)}</strong>
+          </div>
+          <div class="tachyon_diag-telemetry__kpi">
+            <span class="tachyon_diag-telemetry__kpi-label">{tr('Клиенты в пуле', 'Clients in Pool')}</span>
+            <strong class="tachyon_diag-telemetry__kpi-val">{totalDevices}</strong>
+          </div>
+          <div class="tachyon_diag-telemetry__kpi">
+            <span class="tachyon_diag-telemetry__kpi-label">{tr('Активные сессии', 'Active Sessions')}</span>
+            <strong class="tachyon_diag-telemetry__kpi-val">{activeConns}</strong>
+          </div>
         </div>
 
-        <div class="tachyon_diag-telemetry__split">
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-            <span style={{ color: 'var(--accent-text)' }}>{tr('Через туннели', 'Via Tunnels')}: {prettyBytes(proxiedBytes)} ({splitSum > 0 ? proxiedPct : 0}%)</span>
-            <span style={{ color: 'var(--success)' }}>{tr('Напрямую', 'Direct')}: {prettyBytes(directBytes)} ({splitSum > 0 ? directPct : 0}%)</span>
+        <div class="tachyon_diag-telemetry__split-box">
+          <div class="tachyon_diag-telemetry__split-head">
+            <span class="tachyon_diag-telemetry__split-tag is-proxied">
+              {tr('Через туннели', 'Via Tunnels')}: {prettyBytes(proxiedBytes)} ({splitSum > 0 ? proxiedPct : 0}%)
+            </span>
+            <span class="tachyon_diag-telemetry__split-tag is-direct">
+              {tr('Напрямую', 'Direct')}: {prettyBytes(directBytes)} ({splitSum > 0 ? directPct : 0}%)
+            </span>
           </div>
           <div class="tachyon_diag-telemetry__split-bar">
-            <span class="tachyon_diag-telemetry__split-proxied" style={{ width: `${proxiedPct}%` }} />
-            <span class="tachyon_diag-telemetry__split-direct" style={{ width: `${directPct}%` }} />
+            <span class="tachyon_diag-telemetry__split-seg is-proxied" style={{ width: `${proxiedPct}%` }} />
+            <span class="tachyon_diag-telemetry__split-seg is-direct" style={{ width: `${directPct}%` }} />
           </div>
-          <div class="tachyon_diag-telemetry__chips">
-            <span class="tachyon_diag-telemetry__chip">TCP: {asNumber(protocols.tcp, 0)}</span>
-            <span class="tachyon_diag-telemetry__chip">UDP: {asNumber(protocols.udp, 0)}</span>
-            <span class="tachyon_diag-telemetry__chip">QUIC/443: {asNumber(protocols.quic, 0)}</span>
+          <div class="tachyon_diag-telemetry__proto-row">
+            <span class="tachyon_diag-telemetry__proto-chip">TCP: {asNumber(protocols.tcp, 0)}</span>
+            <span class="tachyon_diag-telemetry__proto-chip">UDP: {asNumber(protocols.udp, 0)}</span>
+            <span class="tachyon_diag-telemetry__proto-chip">QUIC/443: {asNumber(protocols.quic, 0)}</span>
           </div>
         </div>
       </article>
 
-      {/* Card 2: Core Resources, DNS Caches & Outbounds */}
+      {/* Card 2: Core Memory, DNS Caches & Outbounds */}
       <article class="tachyon_diag-telemetry__card">
         <header class="tachyon_diag-telemetry__card-head">
-          <div>
+          <div class="tachyon_diag-telemetry__title-group">
+            <span class="tachyon_diag-telemetry__title-icon"><IconCpu size={14} /></span>
             <h4 class="tachyon_diag-telemetry__title">
-              <IconCpu size={14} />
-              {tr('Ресурсы, DNS-кэши и узлы', 'Core Resources, DNS & Outbounds')}
+              {tr('Ресурсы ядра, DNS-кэши и узлы', 'Core Resources, DNS Caches & Outbounds')}
             </h4>
           </div>
-          <span class={`badge ${underPressure ? 'badge-warn' : 'badge-ok'}`}>
-            {underPressure ? pressureRaw : tr('Норма', 'Normal')}
+          <span class={`tachyon_diag-telemetry__status-badge ${isUnderPressure ? 'is-warn' : 'is-ok'}`}>
+            {pressureLabel}
           </span>
         </header>
 
-        {totalRamBytes > 0 && sysAvailBytes > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px' }}>
-            <div class="progress">
-              <div class={`progress-fill${usedSysPct > 85 ? ' danger' : usedSysPct > 70 ? ' warn' : ''}`} style={{ width: `${Math.max(2, usedSysPct)}%` }} />
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }} class="ty-muted">
-              <span>{tr('Свободно ОЗУ', 'Free RAM')}: {prettyBytes(sysAvailBytes)}</span>
-              <span>{usedSysPct}%</span>
-            </div>
+        <div class="tachyon_diag-telemetry__mem-strip">
+          <div class="tachyon_diag-telemetry__mem-meta">
+            <span>Core RSS: {prettyBytes(rssBytes)} · VM: {prettyBytes(vmBytes)}</span>
+            <span>{tr('Свободно ОЗУ', 'Free RAM')}: {hasSysAvail ? prettyBytes(sysAvailBytes) : 'N/A'}</span>
           </div>
-        )}
-
-        <div class="tachyon_diag-telemetry__kpis">
-          <div class="tachyon_diag-telemetry__kpi"><span>{tr('Кэш DNS', 'DNS Cache')}</span><strong>{asNumber(memDns.cache_entries, 0)}</strong></div>
-          <div class="tachyon_diag-telemetry__kpi"><span>Reverse DNS</span><strong>{asNumber(memDns.reverse_entries, 0)}</strong></div>
-          <div class="tachyon_diag-telemetry__kpi"><span>{tr('Таблица FakeIP', 'FakeIP Table')}</span><strong>{asNumber(memDns.fakeip_entries, 0)}</strong></div>
-          <div class="tachyon_diag-telemetry__kpi"><span>{tr('Пул устройств', 'Device Pool')}</span><strong>{asNumber(memConns.device_buckets, 0)}</strong></div>
+          <div class="tachyon_diag-telemetry__progress-track">
+            <span
+              class={`tachyon_diag-telemetry__progress-fill ${usedSysPct > 85 ? 'is-danger' : usedSysPct > 70 ? 'is-warn' : 'is-accent'}`}
+              style={{ width: `${usedSysPct}%` }}
+            />
+          </div>
         </div>
 
-        <div class="tachyon_diag-telemetry__list">
-          <div class="tachyon_diag-caption">{tr('Активные направления (Outbounds)', 'Active Routing Outbounds')}</div>
-          {outbounds.length === 0 ? (
-            <div class="ty-muted" style={{ fontSize: '11.5px' }}>{tr('Нет данных по направлениям', 'No outbound stats yet')}</div>
+        <div class="tachyon_diag-telemetry__kpi-grid">
+          <div class="tachyon_diag-telemetry__kpi">
+            <span class="tachyon_diag-telemetry__kpi-label">{tr('Кэш DNS', 'DNS Cache')}</span>
+            <strong class="tachyon_diag-telemetry__kpi-val">{asNumber(memDns.cache_entries, 0)}</strong>
+          </div>
+          <div class="tachyon_diag-telemetry__kpi">
+            <span class="tachyon_diag-telemetry__kpi-label">Reverse DNS</span>
+            <strong class="tachyon_diag-telemetry__kpi-val">{asNumber(memDns.reverse_entries, 0)}</strong>
+          </div>
+          <div class="tachyon_diag-telemetry__kpi">
+            <span class="tachyon_diag-telemetry__kpi-label">{tr('Таблица FakeIP', 'FakeIP Table')}</span>
+            <strong class="tachyon_diag-telemetry__kpi-val">{asNumber(memDns.fakeip_entries, 0)}</strong>
+          </div>
+          <div class="tachyon_diag-telemetry__kpi">
+            <span class="tachyon_diag-telemetry__kpi-label">{tr('Пул устройств', 'Device Pool')}</span>
+            <strong class="tachyon_diag-telemetry__kpi-val">{asNumber(memConns.device_buckets, 0)}</strong>
+          </div>
+        </div>
+
+        <div class="tachyon_diag-telemetry__outbounds">
+          <div class="tachyon_diag-telemetry__section-caption">
+            {tr('Активные направления маршрутизации (Outbounds)', 'Active Routing Outbounds')}
+          </div>
+          {outbounds.length > 0 ? (
+            <div class="tachyon_diag-telemetry__outbound-list">
+              {outbounds.slice(0, 5).map((ob) => {
+                const bytes = asNumber(ob.download, 0) + asNumber(ob.upload, 0);
+                const hits = asNumber(ob.recent_hits, 0);
+                const act = asNumber(ob.active_connections, 0);
+                const widthPct = Math.max(6, Math.min(100, Math.round(((bytes + hits * 4096) / maxObScore) * 100)));
+                const tag = asString(ob.tag);
+                return (
+                  <div key={tag} class="tachyon_diag-telemetry__outbound-row">
+                    <div class="tachyon_diag-telemetry__outbound-top">
+                      <span class="tachyon_diag-telemetry__outbound-tag" title={tag || undefined}>
+                        {humanizeRouteTag(tag, asString(ob.display_name))}
+                      </span>
+                      <span class="tachyon_diag-telemetry__outbound-stats">
+                        {`${act > 0 ? `${act} ${tr('сесс.', 'sess.')} · ` : ''}${hits > 0 ? `${hits} ${tr('зап.', 'req.')} · ` : ''}${prettyBytes(bytes)}`}
+                      </span>
+                    </div>
+                    <div class="tachyon_diag-telemetry__outbound-bar">
+                      <span class="tachyon_diag-telemetry__outbound-fill" style={{ width: `${widthPct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           ) : (
-            outbounds.slice(0, 5).map((ob) => {
-              const bytes = asNumber(ob.download, 0) + asNumber(ob.upload, 0);
-              const hits = asNumber(ob.recent_hits, 0);
-              const act = asNumber(ob.active_connections, 0);
-              const widthPct = Math.max(6, Math.min(100, Math.round(((bytes + hits * 4096) / maxObScore) * 100)));
-              const tag = asString(ob.tag);
-              return (
-                <div key={tag} class="tachyon_diag-telemetry__ob-row">
-                  <div class="tachyon_diag-telemetry__ob-top">
-                    <span title={tag} style={{ fontWeight: 500 }}>{humanizeRouteTag(tag, asString(ob.display_name))}</span>
-                    <span class="ty-muted">{act > 0 ? `${act} sess · ` : ''}{prettyBytes(bytes)}</span>
-                  </div>
-                  <div class="tachyon_diag-telemetry__ob-bar">
-                    <div class="tachyon_diag-telemetry__ob-fill" style={{ width: `${widthPct}%` }} />
-                  </div>
-                </div>
-              );
-            })
+            <div class="tachyon_diag-telemetry__empty">
+              {tr('Нет накопленной статистики по направлениям', 'No outbound statistics collected yet')}
+            </div>
           )}
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: 'auto' }}>
-          <button type="button" class="btn btn-sm" disabled={trimming} onClick={() => void handleTrim()}>
-            <IconZap size={12} />
-            {trimming ? tr('Очистка...', 'Trimming...') : tr('Очистить кэши RAM', 'Trim RAM Caches')}
+        <div class="tachyon_diag-telemetry__card-actions">
+          <button type="button" class="tachyon_diag-telemetry__action-btn" disabled={trimming} onClick={() => void handleTrim()}>
+            <span class="tachyon_diag-telemetry__btn-icon"><IconZap size={13} /></span>
+            <span>{tr('Очистить кэши RAM', 'Trim RAM Caches')}</span>
           </button>
-          <button type="button" class="btn btn-sm" disabled={rechecking} onClick={() => void handleRecheckRoutes()}>
-            <IconRefresh size={12} />
-            {rechecking ? tr('Проверка...', 'Checking...') : tr('Перепроверить маршруты', 'Re-evaluate Routes')}
+          <button type="button" class="tachyon_diag-telemetry__action-btn" disabled={rechecking} onClick={() => void handleRecheckRoutes()}>
+            <span class="tachyon_diag-telemetry__btn-icon"><IconRefresh size={13} /></span>
+            <span>{tr('Перепроверить маршруты', 'Re-evaluate Routes')}</span>
           </button>
         </div>
       </article>
 
-      {/* Card 3: Leak Guard, Failover & Flight Recorder */}
+      {/* Card 3: Leak Audit, Failover & Flight Recorder */}
       <article class="tachyon_diag-telemetry__card">
         <header class="tachyon_diag-telemetry__card-head">
-          <div>
+          <div class="tachyon_diag-telemetry__title-group">
+            <span class="tachyon_diag-telemetry__title-icon"><IconShield size={14} /></span>
             <h4 class="tachyon_diag-telemetry__title">
-              <IconShield size={14} />
-              {tr('Защита контура и Flight', 'Leak Guard & Flight Recorder')}
+              {tr('Защита контура и Бортовой самописец', 'Leak Guard & Flight Recorder')}
             </h4>
           </div>
-          <span class={`badge ${anyBackup || ipv6LeakRisk || stunLeakRisk ? 'badge-warn' : 'badge-ok'}`}>
-            {anyBackup ? tr('На резерве', 'On Backup') : tr('Защищено', 'Protected')}
+          <span class={`tachyon_diag-telemetry__status-badge ${anyWarnBackup || ipv6LeakRisk || stunLeakRisk ? 'is-warn' : 'is-ok'}`}>
+            {anyWarnBackup ? tr('На резерве', 'On Backup') : tr('Защищено', 'Protected')}
           </span>
         </header>
 
         <div class="tachyon_diag-telemetry__leak-grid">
-          <div class="tachyon_diag-telemetry__leak-chip is-ok">
-            <span class="ty-muted">{tr('IPv4 контур', 'IPv4 Route')}</span>
-            <strong>{humanizeRouteTag(asString(ipv4.outbound, 'direct-out'), asString(ipv4.outbound_display_name || ipv4.display_name))}</strong>
+          <div class="tachyon_diag-telemetry__leak-chip is-ok" title={asString(ipv4.outbound) || undefined}>
+            <span class="tachyon_diag-telemetry__leak-name">{tr('IPv4 контур', 'IPv4 Route')}</span>
+            <strong class="tachyon_diag-telemetry__leak-val">
+              {humanizeRouteTag(asString(ipv4.outbound, 'direct-out'), asString(ipv4.outbound_display_name || ipv4.display_name))}
+            </strong>
           </div>
-          <div class={`tachyon_diag-telemetry__leak-chip ${ipv6LeakRisk ? 'is-warn' : 'is-ok'}`}>
-            <span class="ty-muted">{tr('IPv6 контур', 'IPv6 Route')}</span>
-            <strong>{ipv6LeakRisk ? tr('Риск утечки', 'Leak Risk') : asString(ipv6.outbound) ? humanizeRouteTag(asString(ipv6.outbound), asString(ipv6.outbound_display_name || ipv6.display_name)) : tr('Защищено', 'Protected')}</strong>
+          <div class={`tachyon_diag-telemetry__leak-chip ${ipv6LeakRisk ? 'is-warn' : 'is-ok'}`} title={asString(ipv6.outbound) || undefined}>
+            <span class="tachyon_diag-telemetry__leak-name">{tr('IPv6 контур', 'IPv6 Route')}</span>
+            <strong class="tachyon_diag-telemetry__leak-val">
+              {ipv6LeakRisk
+                ? tr('Риск утечки', 'Leak Risk')
+                : asString(ipv6.outbound)
+                  ? humanizeRouteTag(asString(ipv6.outbound), asString(ipv6.outbound_display_name || ipv6.display_name))
+                  : tr('Защищено', 'Protected')}
+            </strong>
           </div>
-          <div class={`tachyon_diag-telemetry__leak-chip ${stunLeakRisk ? 'is-warn' : 'is-ok'}`}>
-            <span class="ty-muted">WebRTC STUN</span>
-            <strong>{stunLeakRisk ? tr('Открыт', 'Exposed') : !asBool(stun.is_direct, true) && asString(stun.outbound) ? tr('Через прокси', 'Via proxy') : tr('Под контролем', 'Protected')}</strong>
+          <div class={`tachyon_diag-telemetry__leak-chip ${stunLeakRisk ? 'is-warn' : 'is-ok'}`} title={stunOutbound || undefined}>
+            <span class="tachyon_diag-telemetry__leak-name">WebRTC STUN</span>
+            <strong class="tachyon_diag-telemetry__leak-val">{stunStatusText}</strong>
           </div>
           <div class={`tachyon_diag-telemetry__leak-chip ${dnsEnabled ? 'is-ok' : 'is-warn'}`}>
-            <span class="ty-muted">{tr('Перехват DNS', 'DNS Intercept')}</span>
-            <strong>{dnsEnabled ? tr('Активен (Core)', 'Active (Core)') : tr('Отключён', 'Disabled')}</strong>
+            <span class="tachyon_diag-telemetry__leak-name">{tr('Перехват DNS', 'DNS Intercept')}</span>
+            <strong class="tachyon_diag-telemetry__leak-val">
+              {dnsEnabled ? tr('Активен (Core)', 'Active (Core)') : tr('Отключён', 'Disabled')}
+            </strong>
           </div>
         </div>
 
-        <div class="tachyon_diag-telemetry__list">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-            <span class="tachyon_diag-caption">{tr('Балансировка и резерв', 'Failover & Balancer Groups')} ({failoverGroups.length})</span>
-            {anyBackup && (
-              <button type="button" class="btn btn-sm" disabled={restoring} onClick={() => void handleRestoreFailover()}>
+        <div class="tachyon_diag-telemetry__failover-box">
+          <div class="tachyon_diag-telemetry__subhead">
+            <span class="tachyon_diag-telemetry__section-caption">
+              {`${tr('Группы балансировки и резерва', 'Failover & Balancer Groups')} (${failoverGroups.length})`}
+            </span>
+            {anyWarnBackup && (
+              <button type="button" class="tachyon_diag-telemetry__mini-btn" disabled={restoring} onClick={() => void handleRestoreFailover()}>
                 {tr('Восстановить основные', 'Restore Primary')}
               </button>
             )}
           </div>
-          {failoverGroups.length === 0 ? (
-            <div class="ty-muted" style={{ fontSize: '11.5px' }}>{tr('Группы не настроены', 'No balancer groups configured')}</div>
+          {failoverGroups.length > 0 ? (
+            <div class="tachyon_diag-telemetry__failover-list">
+              {failoverGroups.map((g) => {
+                const displayRttMs =
+                  asNumber(g.current_rtt_ms, 0) > 0
+                    ? asNumber(g.current_rtt_ms, 0)
+                    : asNumber(g.primary_rtt_ms, 0) > 0
+                      ? asNumber(g.primary_rtt_ms, 0)
+                      : null;
+                const rtt = displayRttMs != null ? `${displayRttMs} ms` : '—';
+                const rawTarget = asString(g.current || g.primary);
+                const targetDisplay = rawTarget
+                  ? humanizeRouteTag(rawTarget, asString(g.current ? g.current_display_name : g.primary_display_name))
+                  : '—';
+                const explicitFailover = isExplicitFailover(g);
+                const quarantineRemS = explicitFailover ? asNumber(g.primary_quarantine_rem_s, 0) : 0;
+                const failuresCount = explicitFailover ? asNumber(g.primary_failures, 0) : 0;
+                const backupWarn = isBackupWarn(g);
+                const statusText = backupWarn
+                  ? tr('Резерв', 'Backup')
+                  : isSelectorGroup(g)
+                    ? tr('Выбран', 'Selected')
+                    : explicitFailover
+                      ? tr('Основной', 'Primary')
+                      : tr('Автовыбор', 'Auto');
+                return (
+                  <div key={asString(g.tag)} class="tachyon_diag-telemetry__failover-item">
+                    <div class="tachyon_diag-telemetry__failover-main">
+                      <strong class="tachyon_diag-telemetry__failover-tag" title={asString(g.tag) || undefined}>
+                        {humanizeRouteTag(asString(g.tag), asString(g.display_name))}
+                      </strong>
+                      <span class="tachyon_diag-telemetry__failover-node" title={rawTarget || undefined}>
+                        {`→ ${targetDisplay}`}
+                      </span>
+                    </div>
+                    <div class="tachyon_diag-telemetry__failover-badges">
+                      <span class="tachyon_diag-telemetry__rtt-pill">{rtt}</span>
+                      {quarantineRemS > 0 && (
+                        <span class="tachyon_diag-telemetry__backup-pill is-warn">
+                          {tr(`Карантин ${quarantineRemS}с`, `Quarantine ${quarantineRemS}s`)}
+                        </span>
+                      )}
+                      {failuresCount > 0 && (
+                        <span class="tachyon_diag-telemetry__rtt-pill">
+                          {tr(`Сбои: ${failuresCount}`, `Fails: ${failuresCount}`)}
+                        </span>
+                      )}
+                      <span class={`tachyon_diag-telemetry__backup-pill ${backupWarn ? 'is-warn' : 'is-ok'}`}>
+                        {statusText}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           ) : (
-            failoverGroups.slice(0, 4).map((g) => {
-              const rtt = asNumber(g.current_rtt_ms ?? g.primary_rtt_ms, 0);
-              const qRem = isExplicitFailover(g) ? asNumber(g.primary_quarantine_rem_s, 0) : 0;
-              const fails = isExplicitFailover(g) ? asNumber(g.primary_failures, 0) : 0;
-              const warn = isBackupWarn(g);
-              return (
-                <div key={asString(g.tag)} class="tachyon_diag-telemetry__failover-item">
-                  <span>
-                    <strong>{humanizeRouteTag(asString(g.tag), asString(g.display_name))}</strong>{' '}
-                    <span class="ty-muted">→ {humanizeRouteTag(asString(g.current || g.primary), asString(g.current ? g.current_display_name : g.primary_display_name))}</span>
-                  </span>
-                  <span style={{ display: 'inline-flex', gap: '4px', flexWrap: 'wrap' }}>
-                    <span class="badge badge-off">{rtt > 0 ? `${rtt} ms` : '—'}</span>
-                    {qRem > 0 && <span class="badge badge-warn">{qRem}s</span>}
-                    {fails > 0 && <span class="badge badge-off">F:{fails}</span>}
-                    <span class={`badge ${warn ? 'badge-warn' : 'badge-ok'}`}>{warn ? tr('Резерв', 'Backup') : tr('OK', 'OK')}</span>
-                  </span>
-                </div>
-              );
-            })
+            <div class="tachyon_diag-telemetry__empty">
+              {tr('Группы балансировки не настроены', 'No balancer groups configured')}
+            </div>
           )}
         </div>
 
-        <div class="tachyon_diag-telemetry__list">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-            <span class="tachyon_diag-caption">Flight Recorder · {flightCount}</span>
-            <button type="button" class="btn btn-sm" disabled={flightCount === 0} onClick={() => void handleClearFlight()}>
+        <div class="tachyon_diag-telemetry__flight-box">
+          <div class="tachyon_diag-telemetry__subhead">
+            <span class="tachyon_diag-telemetry__section-caption">
+              {`${tr('Бортовой самописец (Flight Recorder)', 'Flight Recorder')} · ${flightCount}`}
+            </span>
+            <button type="button" class="tachyon_diag-telemetry__mini-btn" onClick={() => void handleClearFlight()}>
               {tr('Очистить', 'Clear')}
             </button>
           </div>
-          {flightEntries.length === 0 ? (
-            <div class="ty-muted" style={{ fontSize: '11.5px' }}>{tr('Журнал бортового самописца пуст', 'Flight recorder log is empty')}</div>
+          {flightEntries.length > 0 ? (
+            <div class="tachyon_diag-telemetry__flight-list">
+              {flightEntries.slice(0, 8).map((fl, idx) => {
+                const st = asString(fl.status, 'ok').toLowerCase();
+                const isZero = st === 'zero_transfer';
+                const isOk = ['ok', 'completed', 'closed', 'done', 'success', 'finished'].includes(st);
+                const isErr = !isOk && !isZero;
+                const badgeText = isErr ? 'ERR' : isZero ? '0 B' : 'OK';
+                const badgeTone = isErr ? 'is-danger' : isZero ? 'is-warn' : 'is-ok';
+                const target = asString(fl.host || fl.destination, '—');
+                const bytes = asNumber(fl.download, 0) + asNumber(fl.upload, 0);
+                return (
+                  <div key={asString(fl.id, String(idx))} class="tachyon_diag-telemetry__flight-row">
+                    <span class={`tachyon_diag-telemetry__flight-pill ${badgeTone}`}>{badgeText}</span>
+                    <span class="tachyon_diag-telemetry__flight-net">{asString(fl.network, 'tcp').toUpperCase()}</span>
+                    <span class="tachyon_diag-telemetry__flight-host" title={target}>{target}</span>
+                    <span class="tachyon_diag-telemetry__flight-out" title={asString(fl.outbound, 'direct')}>
+                      {humanizeRouteTag(asString(fl.outbound, 'direct'), asString(fl.outbound_display_name))}
+                    </span>
+                    <span class="tachyon_diag-telemetry__flight-dur">
+                      {`${asNumber(fl.duration_ms, 0)} ms · ${prettyBytes(bytes)}`}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           ) : (
-            flightEntries.slice(0, 8).map((fl, idx) => {
-              const st = asString(fl.status, 'ok').toLowerCase();
-              const isZero = st === 'zero_transfer';
-              const isOk = ['ok', 'completed', 'closed', 'done', 'success', 'finished'].includes(st);
-              const pill = isZero ? '0 B' : isOk ? 'OK' : 'ERR';
-              const pillCls = isZero ? 'badge badge-warn' : isOk ? 'badge badge-ok' : 'badge badge-danger';
-              const bytes = asNumber(fl.download, 0) + asNumber(fl.upload, 0);
-              return (
-                <div key={asString(fl.id, String(idx))} class="tachyon_diag-telemetry__flight-row">
-                  <span class={pillCls} style={{ fontSize: '9.5px', padding: '1px 4px', justifyContent: 'center' }}>{pill}</span>
-                  <span class="ty-muted">{asString(fl.network, 'tcp').toUpperCase()}</span>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={asString(fl.host || fl.destination)}>{asString(fl.host || fl.destination, '—')}</span>
-                  <span class="ty-muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{humanizeRouteTag(asString(fl.outbound, 'direct'), asString(fl.outbound_display_name))}</span>
-                  <span class="ty-muted" style={{ whiteSpace: 'nowrap' }}>{asNumber(fl.duration_ms, 0)}ms · {prettyBytes(bytes)}</span>
-                </div>
-              );
-            })
+            <div class="tachyon_diag-telemetry__empty">
+              {tr('Журнал бортового самописца пуст', 'Flight recorder log is empty')}
+            </div>
           )}
         </div>
       </article>

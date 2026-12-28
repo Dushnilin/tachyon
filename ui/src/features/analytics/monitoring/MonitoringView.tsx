@@ -675,7 +675,7 @@ export default function MonitoringView(_props: ScreenProps) {
                     class={`btn tachyon_monitoring-page__tab${sourceFilter === 'core' ? ' tachyon_monitoring-page__tab--active' : ''}`}
                     onClick={() => setSourceFilter('core')}
                   >
-                    <span class="tachyon_monitoring-page__tab-label">Tachyon Core</span>
+                    <span class="tachyon_monitoring-page__tab-label">{tr('Ядро Tachyon', 'Tachyon Core')}</span>
                     <span class="tachyon_monitoring-page__tab-badge">{sourceCounts.core}</span>
                   </button>
                   <button
@@ -684,7 +684,7 @@ export default function MonitoringView(_props: ScreenProps) {
                     class={`btn tachyon_monitoring-page__tab${sourceFilter === 'conntrack' ? ' tachyon_monitoring-page__tab--active' : ''}`}
                     onClick={() => setSourceFilter('conntrack')}
                   >
-                    <span class="tachyon_monitoring-page__tab-label">Router Conntrack</span>
+                    <span class="tachyon_monitoring-page__tab-label">{tr('Conntrack роутера', 'Router Conntrack')}</span>
                     <span class="tachyon_monitoring-page__tab-badge">{sourceCounts.conntrack}</span>
                   </button>
                 </div>
@@ -776,7 +776,7 @@ export default function MonitoringView(_props: ScreenProps) {
                 class="tachyon_monitoring-page__search-input"
                 value={search}
                 aria-label={tr('Поиск', 'Search')}
-                placeholder={tr('Поиск...', 'Search...')}
+                placeholder={tr('Поиск', 'Search')}
                 autoComplete="off"
                 onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
               />

@@ -1,13 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
-import { IconActivity, IconCheck, IconChevronDown, IconPlay, IconRefresh, IconWarning, IconWrench } from '../../../components/Icons';
 import { confirmDialog } from '../../../components/ConfirmDialog';
+import {
+  IconActivity,
+  IconCheck,
+  IconCircleSlash,
+  IconClose,
+  IconRefresh,
+  IconSearch,
+  IconWarning,
+  IconWrench,
+} from '../../../components/Icons';
 import { tr } from '../../../i18n';
 import { appStore, useAppSelector } from '../../../store/appStore';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
 import { updateDiagnosticsModalSnapshot, type DiagnosticCheckCardModel } from './diagnosticsModalState';
-import { openDiagnosticsModal } from './RoutingModals';
 
 interface DoctorFindingItem {
   id: string;
@@ -19,45 +27,60 @@ interface DoctorFindingItem {
   riskTier: string;
 }
 
-function statusClass(status: DiagnosticCheckCardModel['status']): string {
-  if (status === 'ok') return 'tachyon-check-card is-ok';
-  if (status === 'warn') return 'tachyon-check-card is-warn';
-  if (status === 'error') return 'tachyon-check-card is-error';
-  return 'tachyon-check-card';
+function getSeverityRank(state: 'ok' | 'warn' | 'error' | 'info'): number {
+  if (state === 'error') return 0;
+  if (state === 'warn') return 1;
+  if (state === 'info') return 2;
+  return 3;
 }
 
-function badgeClass(status: DiagnosticCheckCardModel['status']): string {
-  if (status === 'ok') return 'badge badge-ok';
-  if (status === 'warn') return 'badge badge-warn';
-  if (status === 'error') return 'badge badge-danger';
-  return 'badge badge-off';
+function buildIdleChecks(fwLabel: string): DiagnosticCheckCardModel[] {
+  const notRunning = tr('Не запущено', 'Not running');
+  const suffix = tr('проверки', 'checks');
+  return [
+    { id: 'dns', label: `DNS ${suffix}`, status: 'idle', detail: notRunning, items: [] },
+    { id: 'core', label: `Tachyon Core ${suffix}`, status: 'idle', detail: notRunning, items: [] },
+    { id: 'inbounds', label: `Inbounds ${suffix}`, status: 'idle', detail: notRunning, items: [] },
+    { id: 'nft', label: `${fwLabel} ${suffix}`, status: 'idle', detail: notRunning, items: [] },
+    { id: 'outbounds', label: `Outbounds ${suffix}`, status: 'idle', detail: notRunning, items: [] },
+    { id: 'fakeip', label: `FakeIP ${suffix}`, status: 'idle', detail: notRunning, items: [] },
+  ];
 }
 
-function badgeText(status: DiagnosticCheckCardModel['status']): string {
-  if (status === 'ok') return tr('Норма', 'OK');
-  if (status === 'warn') return tr('Внимание', 'Warn');
-  if (status === 'error') return tr('Ошибка', 'Error');
-  return tr('Ожидание', 'Idle');
+function alertStateModifier(status: DiagnosticCheckCardModel['status']): string {
+  if (status === 'ok') return 'tachyon_diagnostic_alert--success';
+  if (status === 'warn') return 'tachyon_diagnostic_alert--warning';
+  if (status === 'error') return 'tachyon_diagnostic_alert--error';
+  return 'tachyon_diagnostic_alert--skipped';
+}
+
+function renderCheckIcon(status: DiagnosticCheckCardModel['status']) {
+  if (status === 'ok') return <IconCheck size={13} />;
+  if (status === 'warn') return <IconWarning size={13} />;
+  if (status === 'error') return <IconClose size={13} />;
+  return <IconCircleSlash size={13} />;
 }
 
 export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void }) {
   const bootstrap = useAppSelector((s) => s.bootstrap);
   const storeSettings = useAppSelector((s) => s.store?.settings);
-  const [checks, setChecks] = useState<DiagnosticCheckCardModel[]>([
-    { id: 'dns', label: 'DNS', status: 'idle', detail: tr('Не проверялось', 'Not checked yet'), items: [] },
-    { id: 'core', label: 'Tachyon Core', status: 'idle', detail: tr('Не проверялось', 'Not checked yet'), items: [] },
-    { id: 'nft', label: 'Nftables / iptables', status: 'idle', detail: tr('Не проверялось', 'Not checked yet'), items: [] },
-    { id: 'outbounds', label: tr('Выходы / Секции', 'Outbounds / Sections'), status: 'idle', detail: tr('Не проверялось', 'Not checked yet'), items: [] },
-    { id: 'fakeip', label: 'FakeIP', status: 'idle', detail: tr('Не проверялось', 'Not checked yet'), items: [] },
-  ]);
+
+  const fwBackend = asString(asRecord(bootstrap?.system).firewall_backend, 'nftables').toLowerCase();
+  const fwLabel = fwBackend.includes('iptables') ? 'iptables' : 'Nftables';
+  const idleChecks = useMemo(() => buildIdleChecks(fwLabel), [fwLabel]);
+
+  const [checks, setChecks] = useState<DiagnosticCheckCardModel[] | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [findings, setFindings] = useState<DoctorFindingItem[]>([]);
   const [activeBackoffs, setActiveBackoffs] = useState(0);
   const [running, setRunning] = useState(false);
+  const [hasRun, setHasRun] = useState(false);
   const [fixingId, setFixingId] = useState<string | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState('');
-  const latestChecksRef = useRef(checks);
-  latestChecksRef.current = checks;
+
+  const displayedChecks = checks ?? idleChecks;
+  const latestChecksRef = useRef(displayedChecks);
+  latestChecksRef.current = displayedChecks;
 
   const handleQuickFix = useCallback(async (fixId: string, label?: string, riskTier = 'safe') => {
     if (!fixId) return;
@@ -88,7 +111,9 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
   }, []);
 
   const runChecks = useCallback(async () => {
+    const suffix = tr('проверки', 'checks');
     setRunning(true);
+    setHasRun(true);
     updateDiagnosticsModalSnapshot(latestChecksRef.current, true);
     const [dnsRes, coreRes, inboundsRes, nftRes, runtimeSecRes, fakeipRes, healRes, doctorRes] =
       await Promise.allSettled([
@@ -111,7 +136,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
       const ms = asNumber(rec.latency_ms, 0);
       nextChecks.push({
         id: 'dns',
-        label: 'DNS',
+        label: `DNS ${suffix}`,
         status: ok ? 'ok' : 'error',
         detail: ok ? `${asString(rec.domain, 'www.youtube.com')}${ms > 0 ? ` · ${ms} ms` : ''}` : asString(rec.error, tr('Ошибка DNS', 'DNS failed')),
         items: [
@@ -121,7 +146,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
         ],
       });
     } else {
-      nextChecks.push({ id: 'dns', label: 'DNS', status: 'error', detail: extractErrorMessage(dnsRes.reason, tr('Ошибка запроса', 'Failed')), items: [] });
+      nextChecks.push({ id: 'dns', label: `DNS ${suffix}`, status: 'error', detail: extractErrorMessage(dnsRes.reason, tr('Ошибка запроса', 'Failed')), items: [] });
     }
 
     // 2. Tachyon Core
@@ -130,7 +155,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
       const ok = asBool(rec.ok, false) && asBool(rec.healthy, true);
       nextChecks.push({
         id: 'core',
-        label: 'Tachyon Core',
+        label: `Tachyon Core ${suffix}`,
         status: ok ? 'ok' : 'error',
         detail: ok ? tr('Ядро отвечает', 'Core healthy') : asString(rec.error, tr('Сбой ядра', 'Core degraded')),
         quickFix: ok ? undefined : { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' },
@@ -142,7 +167,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
     } else {
       nextChecks.push({
         id: 'core',
-        label: 'Tachyon Core',
+        label: `Tachyon Core ${suffix}`,
         status: 'error',
         detail: extractErrorMessage(coreRes.reason, tr('Ядро недоступно', 'Core unreachable')),
         quickFix: { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' },
@@ -150,7 +175,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
       });
     }
 
-    // 3. Inbounds (shown when enabled or non-empty)
+    // 3. Inbounds
     if (inboundsRes.status === 'fulfilled') {
       const rec = asRecord(inboundsRes.value);
       const enabledCount = asNumber(rec.enabled_count, 0);
@@ -186,12 +211,28 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
         });
         nextChecks.push({
           id: 'inbounds',
-          label: 'Inbounds',
+          label: `Inbounds ${suffix}`,
           status: hasErr ? 'error' : hasWarn ? 'warn' : 'ok',
           detail: tr(`Активных: ${enabledCount}`, `Enabled: ${enabledCount}`),
           items: parsedItems,
         });
+      } else {
+        nextChecks.push({
+          id: 'inbounds',
+          label: `Inbounds ${suffix}`,
+          status: 'ok',
+          detail: tr('Активных: 0', 'Enabled: 0'),
+          items: [],
+        });
       }
+    } else {
+      nextChecks.push({
+        id: 'inbounds',
+        label: `Inbounds ${suffix}`,
+        status: 'warn',
+        detail: extractErrorMessage(inboundsRes.reason, tr('Недоступно', 'Unavailable')),
+        items: [],
+      });
     }
 
     // 4. Nftables / iptables
@@ -204,7 +245,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
       const nftStatus: DiagnosticCheckCardModel['status'] = na ? 'ok' : tableExist ? (mangleOk || proxyOk ? 'ok' : 'warn') : 'error';
       nextChecks.push({
         id: 'nft',
-        label: 'Nftables / iptables',
+        label: `${fwLabel} ${suffix}`,
         status: nftStatus,
         detail: na
           ? tr('Не требуется (TUN/SOCKS/eBPF)', 'Not required (TUN/SOCKS/eBPF)')
@@ -219,10 +260,10 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
             ],
       });
     } else {
-      nextChecks.push({ id: 'nft', label: 'Nftables / iptables', status: 'warn', detail: extractErrorMessage(nftRes.reason, tr('Недоступно', 'Unavailable')), items: [] });
+      nextChecks.push({ id: 'nft', label: `${fwLabel} ${suffix}`, status: 'warn', detail: extractErrorMessage(nftRes.reason, tr('Недоступно', 'Unavailable')), items: [] });
     }
 
-    // 5. Outbounds / Sections (per-section status + active node latencies)
+    // 5. Outbounds
     {
       const storeSections = asArray(appStore.getState().store?.sections)
         .map(asRecord)
@@ -297,7 +338,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
         const okCount = outboundItems.filter((it) => it.state === 'ok').length;
         nextChecks.push({
           id: 'outbounds',
-          label: tr('Выходы / Секции', 'Outbounds / Sections'),
+          label: `Outbounds ${suffix}`,
           status: outStatus,
           detail: tr(`Работают: ${okCount} / ${outboundItems.length}`, `Healthy: ${okCount} / ${outboundItems.length}`),
           quickFix:
@@ -320,7 +361,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
           .filter(Boolean);
         nextChecks.push({
           id: 'outbounds',
-          label: tr('Выходы / Секции', 'Outbounds / Sections'),
+          label: `Outbounds ${suffix}`,
           status: ok ? 'ok' : 'warn',
           detail: lines[0] || (ok ? tr('Активных секций нет', 'No active sections') : tr('Обнаружены замечания', 'Issues found')),
           quickFix: ok
@@ -347,7 +388,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
       const exitIp = asString(rec.IP ?? rec.IPv4);
       nextChecks.push({
         id: 'fakeip',
-        label: 'FakeIP',
+        label: `FakeIP ${suffix}`,
         status: fakeipEnabled ? (fakeipV4Ok ? 'ok' : 'error') : 'ok',
         detail: fakeipEnabled
           ? fakeipV4Ok
@@ -361,7 +402,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
         ],
       });
     } else {
-      nextChecks.push({ id: 'fakeip', label: 'FakeIP', status: 'warn', detail: extractErrorMessage(fakeipRes.reason, tr('Недоступно', 'Unavailable')), items: [] });
+      nextChecks.push({ id: 'fakeip', label: `FakeIP ${suffix}`, status: 'warn', detail: extractErrorMessage(fakeipRes.reason, tr('Недоступно', 'Unavailable')), items: [] });
     }
 
     if (healRes.status === 'fulfilled') {
@@ -388,27 +429,11 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
     setLastCheckedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     setRunning(false);
     updateDiagnosticsModalSnapshot(nextChecks, false);
-  }, []);
+  }, [fwLabel]);
 
-  useEffect(() => {
-    void runChecks();
-  }, [runChecks]);
-
-  const handleOpenInModal = () => {
-    openDiagnosticsModal({
-      checks,
-      running,
-      onRunChecks: runChecks,
-      onOpenDoctor,
-      onQuickFix: (fixId, label) => {
-        void handleQuickFix(fixId, label).then(() => runChecks());
-      },
-    });
-  };
-
-  const okCount = checks.filter((c) => c.status === 'ok').length;
-  const warnCount = checks.filter((c) => c.status === 'warn').length;
-  const errCount = checks.filter((c) => c.status === 'error').length;
+  const okCount = displayedChecks.filter((c) => c.status === 'ok').length;
+  const warnCount = displayedChecks.filter((c) => c.status === 'warn').length;
+  const errCount = displayedChecks.filter((c) => c.status === 'error').length;
   const summaryTone = running
     ? 'loading'
     : errCount > 0
@@ -425,6 +450,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
       : warnCount > 0
         ? tr('Есть предупреждения', 'Warnings detected')
         : tr('Все подсистемы в норме', 'All subsystems healthy');
+
   const rawMode = asString(
     storeSettings?.inbound_mode ||
       asRecord(bootstrap?.system).inbound_mode ||
@@ -442,8 +468,6 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
           : rawMode === 'redirect'
             ? 'REDIRECT'
             : 'TPROXY';
-  const fwBackend = asString(asRecord(bootstrap?.system).firewall_backend, 'nftables').toLowerCase();
-  const fwLabel = fwBackend.includes('iptables') ? 'iptables' : 'Nftables';
   const headerSubtitle = tr(
     `DNS · ${modeTag} · ${fwLabel} · FakeIP · Маршруты`,
     `DNS · ${modeTag} · ${fwLabel} · FakeIP · Outbounds`,
@@ -455,7 +479,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
         <div class="tachyon_diagnostic-page__left-bar__header-titles">
           <b class="tachyon_diagnostic-page__left-bar__title">
             <IconActivity size={14} />
-            {tr('Состояние подсистем', 'System Health & Subsystems')}
+            {tr('Состояние системы и подсистем', 'System Health & Subsystems')}
           </b>
           <span class="tachyon_diagnostic-page__left-bar__subtitle">{headerSubtitle}</span>
         </div>
@@ -463,112 +487,143 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
           {activeBackoffs > 0 && (
             <button
               type="button"
-              class="btn btn-sm"
+              class="btn tachyon-diag-btn--neutral"
               onClick={() => void endpoints.diagnostics.selfHealResetBackoff().then(() => runChecks())}
             >
               <IconRefresh size={12} />
               {tr('Сбросить backoff', 'Reset backoff')}
             </button>
           )}
-          <button type="button" class="btn btn-sm" onClick={handleOpenInModal}>
-            {tr('В модальном окне', 'Open in modal')}
-          </button>
-          <button type="button" class="btn btn-primary btn-sm" disabled={running} onClick={() => void runChecks()}>
-            <IconPlay size={12} />
-            {running ? tr('Проверка...', 'Checking...') : tr('Проверить', 'Run checks')}
+          <button
+            type="button"
+            class="btn tachyon-diag-btn--action tachyon_diagnostic-run-btn"
+            disabled={running}
+            onClick={() => void runChecks()}
+          >
+            <IconSearch size={13} />
+            {running ? tr('Проверяем, пожалуйста подождите', 'Checking, please wait') : tr('Запустить диагностику', 'Run Diagnostic')}
           </button>
         </div>
       </header>
 
       <div class="tachyon_diagnostic-page__checks">
-        <div class={`tachyon_diagnostic-summary-banner tachyon_diagnostic-summary-banner--${summaryTone}`}>
-          <div class="tachyon_diagnostic-summary-banner__main">
-            <div class="tachyon_diagnostic-summary-banner__title">
-              {summaryTone === 'success' ? (
-                <IconCheck size={16} />
-              ) : summaryTone === 'warning' || summaryTone === 'error' ? (
-                <IconWarning size={16} />
-              ) : (
-                <IconActivity size={16} />
-              )}
-              <span>{summaryTitle}</span>
-            </div>
-            <div class="tachyon_diagnostic-summary-banner__subtitle">
-              {`OK: ${okCount} · WARN: ${warnCount} · ERR: ${errCount}${lastCheckedAt ? ` · ${lastCheckedAt}` : ''}`}
+        {(running || hasRun) && (
+          <div class={`tachyon_diagnostic-summary-banner tachyon_diagnostic-summary-banner--${summaryTone}`}>
+            <div class="tachyon_diagnostic-summary-banner__main">
+              <div class="tachyon_diagnostic-summary-banner__title">
+                {summaryTone === 'success' ? (
+                  <IconCheck size={16} />
+                ) : summaryTone === 'warning' || summaryTone === 'error' ? (
+                  <IconWarning size={16} />
+                ) : (
+                  <IconActivity size={16} />
+                )}
+                <span>{summaryTitle}</span>
+              </div>
+              <div class="tachyon_diagnostic-summary-banner__subtitle">
+                {`OK: ${okCount} · WARN: ${warnCount} · ERR: ${errCount}${lastCheckedAt ? ` · ${lastCheckedAt}` : ''}`}
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         <div class="tachyon_diagnostic-page__checks-grid">
-          {checks.map((item) => {
-            const isOpen = expanded[item.id] ?? item.status === 'error';
+          {displayedChecks.map((item) => {
+            const isIdle = item.status === 'idle';
+            const hasItems = !isIdle && item.items.length > 0;
+            const isExpanded = hasItems && (expanded[item.id] ?? item.status === 'error');
+            const countsTone = item.status === 'error' ? 'error' : item.status === 'warn' ? 'warning' : 'success';
+            const itemOk = item.items.filter((i) => i.state === 'ok').length;
+            const itemWarn = item.items.filter((i) => i.state === 'warn').length;
+            const itemErr = item.items.filter((i) => i.state === 'error').length;
+            const sortedItems = hasItems
+              ? item.items
+                  .map((sub, idx) => ({ sub, idx }))
+                  .sort((a, b) => {
+                    const diff = getSeverityRank(a.sub.state) - getSeverityRank(b.sub.state);
+                    return diff !== 0 ? diff : a.idx - b.idx;
+                  })
+                  .map((entry) => entry.sub)
+              : [];
+
             return (
-              <div key={item.id} class={statusClass(item.status)}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <div style={{ minWidth: 0, flex: '1 1 140px' }}>
-                    <div style={{ fontSize: '12.5px', fontWeight: 600 }}>{item.label}</div>
-                    <div class="ty-muted" style={{ fontSize: '11.5px' }}>{item.detail}</div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <div
+                key={item.id}
+                class={`tachyon_diagnostic_alert ${alertStateModifier(item.status)}${hasItems ? ' tachyon_diagnostic_alert--collapsible' : ''}${isExpanded ? ' tachyon_diagnostic_alert--expanded' : ''}`}
+                onClick={() => {
+                  if (!hasItems) return;
+                  setExpanded((prev) => ({ ...prev, [item.id]: !isExpanded }));
+                }}
+              >
+                <span class="tachyon_diagnostic_alert__icon">{renderCheckIcon(item.status)}</span>
+                <div class="tachyon_diagnostic_alert__content">
+                  <b class="tachyon_diagnostic_alert__title">
+                    <span>{item.label}</span>
+                    {hasItems && (
+                      <span class={`tachyon_diagnostic_alert__counts-badge tachyon_diagnostic_alert__counts-badge--${countsTone}`}>
+                        {[itemOk > 0 ? `OK:${itemOk}` : '', itemWarn > 0 ? `WARN:${itemWarn}` : '', itemErr > 0 ? `ERR:${itemErr}` : ''].filter(Boolean).join(' · ') || `${item.items.length}`}
+                      </span>
+                    )}
                     {item.quickFix && (item.status === 'error' || item.status === 'warn') && (
                       <button
                         type="button"
-                        class="btn btn-sm"
+                        class="btn btn-sm tachyon-diag-btn--neutral"
                         data-check-quickfix={item.quickFix.id}
                         disabled={fixingId === item.quickFix.id}
-                        onClick={() =>
+                        onClick={(e) => {
+                          e.stopPropagation();
                           void handleQuickFix(
                             item.quickFix!.id,
                             item.quickFix!.label,
                             item.quickFix!.riskTier ?? 'safe',
-                          ).then(() => runChecks())
-                        }
+                          ).then(() => runChecks());
+                        }}
                       >
                         <IconWrench size={12} />
                         {fixingId === item.quickFix.id ? '...' : item.quickFix.label}
                       </button>
                     )}
-                    <span class={badgeClass(item.status)}>{badgeText(item.status)}</span>
-                  </div>
-                </div>
-
-                {item.items.length > 0 && (
-                  <>
-                    <div class="tachyon-check-chips">
-                      {item.items.slice(0, 4).map((sub, idx) => (
-                        <span key={`${sub.key}-${idx}`} class="tachyon-check-chip">
-                          <span class={`tachyon-check-dot is-${sub.state === 'info' ? 'ok' : sub.state}`} />
-                          <span>{sub.key}{sub.value ? `: ${sub.value}` : ''}</span>
-                        </span>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      style={{ alignSelf: 'flex-start', fontSize: '11px' }}
-                      onClick={() => setExpanded((prev) => ({ ...prev, [item.id]: !isOpen }))}
-                    >
-                      <IconChevronDown size={11} />
-                      {isOpen
-                        ? tr('Свернуть таблицу', 'Collapse table')
-                        : tr(`Развернуть таблицу (${item.items.length})`, `Expand check table (${item.items.length})`)}
-                    </button>
-                    {isOpen && (
-                      <div class="tbl-wrap">
-                        <table class="ty-table" style={{ fontSize: '11.5px' }}>
-                          <tbody>
-                            {item.items.map((sub, idx) => (
-                              <tr key={`${sub.key}-row-${idx}`}>
-                                <td style={{ width: '16px' }}><span class={`tachyon-check-dot is-${sub.state === 'info' ? 'ok' : sub.state}`} /></td>
-                                <td style={{ fontWeight: 500 }}>{sub.key}</td>
-                                <td style={{ fontFamily: 'var(--mono)' }}>{sub.value || '—'}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                  </b>
+                  <div class="tachyon_diagnostic_alert__description">{item.detail}</div>
+                  {hasItems && (
+                    <>
+                      <div class="tachyon_diagnostic_alert__preview">
+                        {sortedItems.slice(0, 4).map((sub, idx) => (
+                          <span
+                            key={`${sub.key}-${idx}`}
+                            class={`tachyon_diagnostic_alert__preview-chip${sub.state === 'error' ? ' tachyon_diagnostic_alert__preview-chip--error' : sub.state === 'warn' ? ' tachyon_diagnostic_alert__preview-chip--warning' : sub.state === 'info' ? ' tachyon_diagnostic_alert__preview-chip--info' : ''}`}
+                          >
+                            <span
+                              class={`tachyon_diagnostic_alert__preview-dot${sub.state === 'error' ? ' tachyon_diagnostic_alert__preview-dot--error' : sub.state === 'warn' ? ' tachyon_diagnostic_alert__preview-dot--warning' : sub.state === 'info' ? ' tachyon_diagnostic_alert__preview-dot--info' : ''}`}
+                            />
+                            <span class="tachyon_diagnostic_alert__preview-key">{sub.key}</span>
+                            {sub.value && <span class="tachyon_diagnostic_alert__preview-val">{sub.value}</span>}
+                          </span>
+                        ))}
                       </div>
-                    )}
-                  </>
+                      <span class="tachyon_diagnostic_alert__toggle-hint">
+                        {isExpanded
+                          ? `${tr('Скрыть таблицу проверок', 'Hide check table')} (${item.items.length}) ▴`
+                          : `${tr('Развернуть таблицу проверок', 'Expand check table')} (${item.items.length}) ▾`}
+                      </span>
+                    </>
+                  )}
+                </div>
+                {hasItems && (
+                  <div class={`tachyon_diagnostic_alert__summary${isExpanded ? ' tachyon_diagnostic_alert__summary--expanded' : ''}`}>
+                    {sortedItems.map((sub, idx) => (
+                      <div
+                        key={`${sub.key}-row-${idx}`}
+                        class={`tachyon_diagnostic_alert__summary__item tachyon_diagnostic_alert__summary__item--${sub.state === 'warn' ? 'warning' : sub.state === 'ok' ? 'success' : sub.state}`}
+                      >
+                        <span class="tachyon_diagnostic_alert__summary__item__icon">
+                          {sub.state === 'ok' ? <IconCheck size={13} /> : sub.state === 'warn' ? <IconWarning size={13} /> : sub.state === 'error' ? <IconClose size={13} /> : <IconActivity size={13} />}
+                        </span>
+                        <b>{sub.key}</b>
+                        <div>{sub.value || '—'}</div>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             );
