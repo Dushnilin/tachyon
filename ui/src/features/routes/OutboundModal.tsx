@@ -179,15 +179,14 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       amnezia_premium_protocol: asString(base.amnezia_premium_protocol, 'auto'),
       amnezia_premium_countries: parseStringList(base.amnezia_premium_countries).slice(0, 3),
       amnezia_premium_meta: base.amnezia_premium_meta ?? null,
-      awg_local_address: asString(base.awg_local_address ?? base.wg_local_address, ''),
-      awg_private_key: asString(base.awg_private_key ?? base.wg_private_key, ''),
-      awg_peer_public_key: asString(base.awg_peer_public_key ?? base.wg_peer_public_key, ''),
-      awg_preshared_key: asString(base.awg_preshared_key ?? base.wg_preshared_key, ''),
-      awg_server_address: asString(base.awg_server_address, ''),
-      awg_server_port: asNumber(base.awg_server_port, 51820),
-      awg_mtu: asNumber(base.awg_mtu ?? base.wg_mtu, 1280),
-      awg_keepalive: asNumber(base.awg_keepalive, 25),
-      awg_reserved: asString(base.awg_reserved, ''),
+      wg_endpoint: asString(base.wg_endpoint, ''),
+      wg_local_address: asString(base.wg_local_address, ''),
+      wg_private_key: asString(base.wg_private_key, ''),
+      wg_peer_public_key: asString(base.wg_peer_public_key, ''),
+      wg_preshared_key: asString(base.wg_preshared_key, ''),
+      wg_mtu: asNumber(base.wg_mtu, 1280),
+      wg_reserved: asString(base.wg_reserved ?? base.awg_reserved, ''),
+      awg_keepalive: asString(base.awg_keepalive, '25'),
       awg_version: asString(base.awg_version, '2.0'),
       awg_jc: asNumber(base.awg_jc, 0),
       awg_jmin: asNumber(base.awg_jmin, 0),
@@ -220,7 +219,13 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       subscription_update_jitter: asString(base.subscription_update_jitter, ''),
       download_via_proxy_enabled: asBool(base.download_via_proxy_enabled, false),
       download_via_proxy_section: asString(base.download_via_proxy_section, ''),
-      custom_device_headers: asString(base.custom_device_headers, ''),
+      custom_device_headers: asBool(base.custom_device_headers, false),
+      device_os: asString(base.device_os, ''),
+      ver_os: asString(base.ver_os, ''),
+      device_model: asString(base.device_model, ''),
+      device_locale: asString(base.device_locale, ''),
+      app_version: asString(base.app_version, ''),
+      accept_language: asString(base.accept_language, ''),
       show_dashboard_metadata: asBool(base.show_dashboard_metadata, true),
       include_urltest_groups: asBool(base.include_urltest_groups, false),
       hide_urltest_group_outbounds: asBool(base.hide_urltest_group_outbounds, false),
@@ -251,10 +256,11 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       desync_udp_repeats: asNumber(base.desync_udp_repeats, 0),
       desync_udp_fake_payload: asString(base.desync_udp_fake_payload, ''),
       desync_udp_out_range: asString(base.desync_udp_out_range, ''),
-      desync_udp_keep_socket: asBool(base.desync_udp_keep_socket, false),
+      desync_udp_keep_socket:
+        base.desync_udp_keep_socket === true || base.desync_udp_keep_socket === '1' ? '1' : '',
       desync_udp_fake_ttl: asNumber(base.desync_udp_fake_ttl, 0),
       desync_opts: asString(base.desync_opts, ''),
-      desync_fake_ttl: asNumber(base.desync_fake_ttl ?? base.desync_ttl, 0),
+      desync_ttl: asNumber(base.desync_ttl ?? base.desync_fake_ttl, 0),
       /* @tachyon-full-only:start */
       warp_auto_resource_tier: asString(base.warp_auto_resource_tier, ''),
       warp_auto_scanner: asString(base.warp_auto_scanner, ''),
@@ -268,11 +274,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       warp_auto_min_data_kb: asNumber(base.warp_auto_min_data_kb, 0),
       warp_auto_sni: asString(base.warp_auto_sni, ''),
       /* @tachyon-full-only:end */
-      openvpn_server: asString(base.openvpn_server, ''),
-      openvpn_server_port: asNumber(base.openvpn_server_port, 1194),
       openvpn_proto: asString(base.openvpn_proto, 'udp'),
-      openvpn_username: asString(base.openvpn_username, ''),
-      openvpn_password: asString(base.openvpn_password, ''),
       openvpn_cipher: asString(base.openvpn_cipher, ''),
       openvpn_auth: asString(base.openvpn_auth, ''),
       openvpn_mtu: asNumber(base.openvpn_mtu, 0),
@@ -354,7 +356,6 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       desync_fooling: asString(base.desync_fooling, ''),
       desync_auto_tune:
         base.desync_auto_tune === undefined ? false : asBool(base.desync_auto_tune, false),
-      desync_ttl: asNumber(base.desync_ttl, 0),
       desync_split_pos: asString(base.desync_split_pos, 'midsld'),
       desync_fake_sni: asString(base.desync_fake_sni, ''),
       interface_name: asString(base.interface_name, ''),
@@ -441,29 +442,58 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         ...draft,
         name,
         source_type: sourceType,
-        server_port: Number(draft.server_port) || 0,
-        awg_mtu: Number(draft.awg_mtu) || 0,
-        awg_server_port: Number(draft.awg_server_port) || 0,
-        awg_keepalive: Number(draft.awg_keepalive) || 0,
-        warp_mtu: Number(draft.warp_mtu) || 0,
-        warp_server_port: Number(draft.warp_server_port) || 0,
-        openvpn_server_port: Number(draft.openvpn_server_port) || 0,
-        openvpn_mtu: Number(draft.openvpn_mtu) || 0,
-        tor_socks_port: Number(draft.tor_socks_port) || 0,
-        masque_mtu: Number(draft.masque_mtu) || 0,
-        csqtt_server_port: Number(draft.csqtt_server_port) || 0,
-        csqtt_workers: Number(draft.csqtt_workers) || 0,
-        csqtt_mtu: Number(draft.csqtt_mtu) || 0,
-        desync_fake_ttl: Number(draft.desync_fake_ttl) || 0,
-        desync_ttl: Number(draft.desync_fake_ttl || draft.desync_ttl) || 0,
-        desync_repeats: Number(draft.desync_repeats) || 0,
-        desync_seqovl: Number(draft.desync_seqovl) || 0,
-        desync_wsize: Number(draft.desync_wsize) || 0,
-        desync_udplen: Number(draft.desync_udplen) || 0,
-        desync_udp_repeats: Number(draft.desync_udp_repeats) || 0,
-        desync_udp_fake_ttl: Number(draft.desync_udp_fake_ttl) || 0,
+        server_port: Math.max(0, Math.min(65535, Math.floor(Number(draft.server_port) || 0))),
+        wg_mtu: Math.max(0, Math.min(65535, Math.floor(Number(draft.wg_mtu) || 0))),
+        awg_keepalive: String(draft.awg_keepalive ?? ''),
+        warp_mtu: Math.max(0, Math.min(65535, Math.floor(Number(draft.warp_mtu) || 0))),
+        warp_server_port: Math.max(0, Math.min(65535, Math.floor(Number(draft.warp_server_port) || 0))),
+        openvpn_mtu: Math.max(0, Math.min(65535, Math.floor(Number(draft.openvpn_mtu) || 0))),
+        tor_socks_port: Math.max(0, Math.min(65535, Math.floor(Number(draft.tor_socks_port) || 0))),
+        masque_mtu: Math.max(0, Math.min(65535, Math.floor(Number(draft.masque_mtu) || 0))),
+        csqtt_server_port: Math.max(0, Math.min(65535, Math.floor(Number(draft.csqtt_server_port) || 0))),
+        csqtt_raw_port: Math.max(0, Math.min(65535, Math.floor(Number(draft.csqtt_raw_port) || 0))),
+        csqtt_wg_port: Math.max(0, Math.min(65535, Math.floor(Number(draft.csqtt_wg_port) || 0))),
+        csqtt_local_port: Math.max(0, Math.min(65535, Math.floor(Number(draft.csqtt_local_port) || 0))),
+        csqtt_workers: Math.max(0, Math.min(65535, Math.floor(Number(draft.csqtt_workers) || 0))),
+        csqtt_mtu: Math.max(0, Math.min(65535, Math.floor(Number(draft.csqtt_mtu) || 0))),
+        anytls_min_idle_session: Math.max(0, Math.floor(Number(draft.anytls_min_idle_session) || 0)),
+        naive_insecure_concurrency: Math.max(0, Math.floor(Number(draft.naive_insecure_concurrency) || 0)),
+        custom_device_headers: asBool(draft.custom_device_headers, false),
+        desync_ttl: Math.max(0, Math.min(255, Math.floor(Number(draft.desync_ttl) || 0))),
+        desync_repeats: Math.max(0, Math.min(255, Math.floor(Number(draft.desync_repeats) || 0))),
+        desync_seqovl: Math.max(0, Math.min(65535, Math.floor(Number(draft.desync_seqovl) || 0))),
+        desync_wsize: Math.max(0, Math.min(65535, Math.floor(Number(draft.desync_wsize) || 0))),
+        desync_udplen: Math.max(0, Math.min(65535, Math.floor(Number(draft.desync_udplen) || 0))),
+        desync_udp_repeats: Math.max(0, Math.min(255, Math.floor(Number(draft.desync_udp_repeats) || 0))),
+        desync_udp_fake_ttl: Math.max(0, Math.min(255, Math.floor(Number(draft.desync_udp_fake_ttl) || 0))),
+        desync_udp_keep_socket: draft.desync_udp_keep_socket === '1' || draft.desync_udp_keep_socket === true ? '1' : '',
         amnezia_premium_countries: parseStringList(draft.amnezia_premium_countries).slice(0, 3),
       };
+      // Strip non-OutboundSource / legacy alias keys so serde never rejects duplicate fields.
+      for (const dropped of [
+        'awg_server_address',
+        'awg_server_port',
+        'awg_local_address',
+        'awg_private_key',
+        'awg_peer_public_key',
+        'awg_preshared_key',
+        'awg_mtu',
+        'awg_reserved',
+        'openvpn_server',
+        'openvpn_server_port',
+        'openvpn_username',
+        'openvpn_password',
+        'warp_flow_uri',
+        'tewfai_pqc_enabled',
+        'tewfai_handover_enabled',
+        'tewfai_fec_enabled',
+        'desync_fake_ttl',
+        'bypass_method',
+        'preferred_server',
+        'csqtt_vk_endpoint',
+      ]) {
+        delete payload[dropped];
+      }
       if (payload.amnezia_premium_meta === null) {
         delete payload.amnezia_premium_meta;
       }
@@ -551,7 +581,17 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <button type="button" class="btn btn-sm" onClick={() => patch({ hwid: `tachyon-${Math.random().toString(16).slice(2, 10)}` })}>{tr('Сгенерировать HWID', 'Generate HWID')}</button>
             <button type="button" class="btn btn-sm" onClick={() => void endpoints.sources.benchmark({ source_id: entityId(draft) }).then(() => showToast(tr('Замер запущен', 'Benchmark started'), 'success')).catch(() => showToast(tr('Ошибка замера', 'Benchmark failed'), 'error'))}>{tr('Замерить узлы', 'Benchmark nodes')}</button>
           </div>
-          <textarea class="ty-input mono" rows={2} placeholder="custom_device_headers" value={asString(draft.custom_device_headers)} onInput={(e) => patch({ custom_device_headers: (e.currentTarget as HTMLTextAreaElement).value })} />
+          <Switch checked={asBool(draft.custom_device_headers, false)} label="custom_device_headers" onChange={(n) => patch({ custom_device_headers: n })} />
+          {asBool(draft.custom_device_headers, false) && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
+              {(['device_os', 'ver_os', 'device_model', 'device_locale', 'app_version', 'accept_language'] as const).map((k) => (
+                <label key={k} class="ty-stack" style={{ gap: '4px' }}>
+                  <span class="mono" style={{ fontSize: '11px' }}>{k}</span>
+                  <input type="text" class="ty-input mono" data-field={k} value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} />
+                </label>
+              ))}
+            </div>
+          )}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
             <Switch checked={asBool(draft.subscription_update_enabled, true)} label="subscription_update_enabled" onChange={(n) => patch({ subscription_update_enabled: n })} />
             <Switch checked={asBool(draft.download_via_proxy_enabled, false)} label="download_via_proxy_enabled" onChange={(n) => patch({ download_via_proxy_enabled: n })} />
@@ -777,40 +817,36 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>awg_server_address</span>
-              <input type="text" class="ty-input mono" data-field="awg_server_address" value={asString(draft.awg_server_address)} placeholder="1.2.3.4" onInput={(e) => patch({ awg_server_address: (e.currentTarget as HTMLInputElement).value })} />
+              <span style={{ fontSize: '12px' }}>wg_endpoint</span>
+              <input type="text" class="ty-input mono" data-field="wg_endpoint" value={asString(draft.wg_endpoint)} placeholder="1.2.3.4:51820" onInput={(e) => patch({ wg_endpoint: (e.currentTarget as HTMLInputElement).value })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>awg_server_port</span>
-              <input type="number" class="ty-input ty-tabnum" data-field="awg_server_port" value={asNumber(draft.awg_server_port, 51820)} onInput={(e) => patch({ awg_server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+              <span style={{ fontSize: '12px' }}>wg_local_address</span>
+              <input type="text" class="ty-input mono" data-field="wg_local_address" value={asString(draft.wg_local_address)} placeholder="10.0.0.2/32" onInput={(e) => patch({ wg_local_address: (e.currentTarget as HTMLInputElement).value })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>awg_local_address</span>
-              <input type="text" class="ty-input mono" data-field="awg_local_address" value={asString(draft.awg_local_address)} placeholder="10.0.0.2/32" onInput={(e) => patch({ awg_local_address: (e.currentTarget as HTMLInputElement).value })} />
+              <span style={{ fontSize: '12px' }}>wg_private_key</span>
+              <input type="text" class="ty-input mono" data-field="wg_private_key" value={asString(draft.wg_private_key)} onInput={(e) => patch({ wg_private_key: (e.currentTarget as HTMLInputElement).value })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>awg_private_key</span>
-              <input type="text" class="ty-input mono" data-field="awg_private_key" value={asString(draft.awg_private_key)} onInput={(e) => patch({ awg_private_key: (e.currentTarget as HTMLInputElement).value })} />
+              <span style={{ fontSize: '12px' }}>wg_peer_public_key</span>
+              <input type="text" class="ty-input mono" data-field="wg_peer_public_key" value={asString(draft.wg_peer_public_key)} onInput={(e) => patch({ wg_peer_public_key: (e.currentTarget as HTMLInputElement).value })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>awg_peer_public_key</span>
-              <input type="text" class="ty-input mono" data-field="awg_peer_public_key" value={asString(draft.awg_peer_public_key)} onInput={(e) => patch({ awg_peer_public_key: (e.currentTarget as HTMLInputElement).value })} />
+              <span style={{ fontSize: '12px' }}>wg_preshared_key</span>
+              <input type="text" class="ty-input mono" value={asString(draft.wg_preshared_key)} onInput={(e) => patch({ wg_preshared_key: (e.currentTarget as HTMLInputElement).value })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>awg_preshared_key</span>
-              <input type="text" class="ty-input mono" value={asString(draft.awg_preshared_key)} onInput={(e) => patch({ awg_preshared_key: (e.currentTarget as HTMLInputElement).value })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>awg_mtu</span>
-              <input type="number" class="ty-input" value={asNumber(draft.awg_mtu, 1280)} onInput={(e) => patch({ awg_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+              <span style={{ fontSize: '12px' }}>wg_mtu</span>
+              <input type="number" class="ty-input" value={asNumber(draft.wg_mtu, 1280)} onInput={(e) => patch({ wg_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px' }}>awg_keepalive</span>
-              <input type="number" class="ty-input" value={asNumber(draft.awg_keepalive, 25)} onInput={(e) => patch({ awg_keepalive: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+              <input type="text" class="ty-input mono" value={asString(draft.awg_keepalive, '25')} onInput={(e) => patch({ awg_keepalive: (e.currentTarget as HTMLInputElement).value })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>awg_reserved</span>
-              <input type="text" class="ty-input mono" value={asString(draft.awg_reserved)} onInput={(e) => patch({ awg_reserved: (e.currentTarget as HTMLInputElement).value })} />
+              <span style={{ fontSize: '12px' }}>wg_reserved</span>
+              <input type="text" class="ty-input mono" value={asString(draft.wg_reserved)} onInput={(e) => patch({ wg_reserved: (e.currentTarget as HTMLInputElement).value })} />
             </label>
           </div>
           {sourceType === 'awg' && (
@@ -1238,9 +1274,10 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           />
           {sourceType === 'anytls' && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
-              {(['anytls_alpn', 'anytls_idle_session_check_interval', 'anytls_idle_session_timeout', 'anytls_min_idle_session'] as const).map((k) => (
+              {(['anytls_alpn', 'anytls_idle_session_check_interval', 'anytls_idle_session_timeout'] as const).map((k) => (
                 <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={Array.isArray(draft[k]) ? (draft[k] as string[]).join(', ') : asString(draft[k])} onInput={(e) => patch({ [k]: k === 'anytls_alpn' ? parseStringList((e.currentTarget as HTMLInputElement).value) : (e.currentTarget as HTMLInputElement).value })} /></label>
               ))}
+              <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>anytls_min_idle_session</span><input type="number" min={0} class="ty-input ty-tabnum" data-field="anytls_min_idle_session" value={asNumber(draft.anytls_min_idle_session, 0) || ''} onInput={(e) => patch({ anytls_min_idle_session: Math.max(0, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0)) })} /></label>
             </div>
           )}
           {sourceType === 'snell' && (
@@ -1262,9 +1299,10 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px' }}>
               <Switch checked={asBool(draft.naive_quic, false)} label="naive_quic" onChange={(n) => patch({ naive_quic: n })} />
               <Switch checked={asBool(draft.naive_udp_over_tcp, false)} label="naive_udp_over_tcp" onChange={(n) => patch({ naive_udp_over_tcp: n })} />
-              {(['naive_quic_congestion_control', 'naive_insecure_concurrency', 'naive_extra_headers'] as const).map((k) => (
+              {(['naive_quic_congestion_control', 'naive_extra_headers'] as const).map((k) => (
                 <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} /></label>
               ))}
+              <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>naive_insecure_concurrency</span><input type="number" min={0} class="ty-input ty-tabnum" data-field="naive_insecure_concurrency" value={asNumber(draft.naive_insecure_concurrency, 0) || ''} onInput={(e) => patch({ naive_insecure_concurrency: Math.max(0, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0)) })} /></label>
             </div>
           )}
           {sourceType === 'shadowtls' && (
@@ -1284,9 +1322,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 ))}
               </div>
               <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-                {(['tewfai_desync_enabled', 'tewfai_pqc_enabled', 'tewfai_handover_enabled', 'tewfai_fec_enabled'] as const).map((k) => (
-                  <Switch key={k} checked={asBool(draft[k], false)} label={k} onChange={(n) => patch({ [k]: n })} />
-                ))}
+                <Switch checked={asBool(draft.tewfai_desync_enabled, false)} label="tewfai_desync_enabled" onChange={(n) => patch({ tewfai_desync_enabled: n })} />
               </div>
             </div>
           )}
@@ -1459,7 +1495,10 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               onInput={(e) => patch({ csqtt_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
             />
           </label>
-          {(['csqtt_raw_port', 'csqtt_wg_port', 'csqtt_local_port', 'csqtt_hashes', 'csqtt_turn_server', 'csqtt_vk_endpoint', 'warp_flow_uri'] as const).map((k) => (
+          {(['csqtt_raw_port', 'csqtt_wg_port', 'csqtt_local_port'] as const).map((k) => (
+            <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="number" min={0} max={65535} class="ty-input mono ty-tabnum" data-field={k} value={asNumber(draft[k], 0) || ''} onInput={(e) => patch({ [k]: Math.max(0, Math.min(65535, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))) })} /></label>
+          ))}
+          {(['csqtt_hashes', 'csqtt_turn_server'] as const).map((k) => (
             <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={Array.isArray(draft[k]) ? (draft[k] as string[]).join(', ') : asString(draft[k])} onInput={(e) => patch({ [k]: k === 'csqtt_hashes' ? parseStringList((e.currentTarget as HTMLInputElement).value) : (e.currentTarget as HTMLInputElement).value })} /></label>
           ))}
         </div>
@@ -1560,10 +1599,13 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             />
           </label>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px' }}>
-            {(['openvpn_server', 'openvpn_proto', 'openvpn_username', 'openvpn_password', 'openvpn_cipher', 'openvpn_auth', 'openvpn_key_direction'] as const).map((k) => (
-              <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type={k === 'openvpn_password' ? 'password' : 'text'} class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>server</span><input type="text" class="ty-input mono" value={asString(draft.server)} onInput={(e) => patch({ server: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>server_port</span><input type="number" min={0} max={65535} class="ty-input ty-tabnum" value={asNumber(draft.server_port, 1194)} onInput={(e) => patch({ server_port: Math.max(0, Math.min(65535, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))) })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>username</span><input type="text" class="ty-input mono" value={asString(draft.username)} onInput={(e) => patch({ username: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>password</span><input type="password" class="ty-input mono" value={asString(draft.password)} onInput={(e) => patch({ password: (e.currentTarget as HTMLInputElement).value })} /></label>
+            {(['openvpn_proto', 'openvpn_cipher', 'openvpn_auth', 'openvpn_key_direction'] as const).map((k) => (
+              <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} /></label>
             ))}
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>openvpn_server_port</span><input type="number" class="ty-input" value={asNumber(draft.openvpn_server_port, 1194)} onInput={(e) => patch({ openvpn_server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
             <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>openvpn_mtu</span><input type="number" class="ty-input" value={asNumber(draft.openvpn_mtu, 0) || ''} onInput={(e) => patch({ openvpn_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
           </div>
           <textarea
@@ -1745,7 +1787,11 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <Switch checked={asBool(draft.desync_syndata, false)} label="desync_syndata" onChange={(next) => patch({ desync_syndata: next })} />
             <Switch checked={asBool(draft.desync_ipfrag, false)} label="desync_ipfrag" onChange={(next) => patch({ desync_ipfrag: next })} />
             <Switch checked={asBool(draft.desync_udp_fake, true)} label="desync_udp_fake" onChange={(next) => patch({ desync_udp_fake: next })} />
-            <Switch checked={asBool(draft.desync_udp_keep_socket, false)} label="desync_udp_keep_socket" onChange={(next) => patch({ desync_udp_keep_socket: next })} />
+            <Switch
+              checked={draft.desync_udp_keep_socket === '1'}
+              label="desync_udp_keep_socket"
+              onChange={(next) => patch({ desync_udp_keep_socket: next ? '1' : '' })}
+            />
           </div>
           <ClientHelloPreview mode={asString(draft.desync_mode, 'fake_split')} splitPos={asString(draft.desync_split_pos, 'midsld')} seqovl={asNumber(draft.desync_seqovl, 0)} tlsrecFirst={asBool(draft.desync_tlsrec_first, false)} />
           {/* @tachyon-full-only:start */}

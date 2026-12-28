@@ -9,7 +9,7 @@ import { Select } from '../../components/Select';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
-import { asBool, asString } from '../dashboard/helpers';
+import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { entityId, entityLabel, makeId, parseLineList, parseStringList } from './types';
 
 export interface ConditionModalProps {
@@ -90,10 +90,10 @@ export function ConditionModal({
       remote_domain_lists: parseStringList(base.remote_domain_lists),
       remote_subnet_lists: parseStringList(base.remote_subnet_lists),
       rule_set: parseStringList(base.rule_set),
-      user_subnets: parseStringList(base.user_subnets),
+      user_subnets: parseStringList(base.user_subnets ?? base.ip_cidr),
       exclude_subnets: parseStringList(base.exclude_subnets),
       asn_list: parseStringList(base.asn_list),
-      geoip_codes: parseStringList(base.geoip_codes),
+      geoip_codes: parseStringList(base.geoip_codes ?? base.geoip_country),
       geosite_codes: parseStringList(base.geosite_codes),
       client_ips: parseStringList(base.client_ips),
       exclude_client_ips: parseStringList(base.exclude_client_ips),
@@ -106,25 +106,36 @@ export function ConditionModal({
       l4_proto: asString(base.l4_proto, ''),
       dscp: parseStringList(base.dscp),
       time_window: asString(base.time_window, ''),
-      operator: asString(base.operator, 'all'),
       rule_set_with_subnets: parseStringList(base.rule_set_with_subnets),
       domain_ip_lists: parseStringList(base.domain_ip_lists),
-      ip_cidr: parseStringList(base.ip_cidr),
       fully_routed_ips: parseStringList(base.fully_routed_ips),
-      excluded_ips: parseStringList(base.excluded_ips),
-      source_ip_cidr: parseStringList(base.source_ip_cidr),
       source_policies: parseStringList(base.source_policies),
       clash_modes: parseStringList(base.clash_modes),
       use_inline_ruleset: asBool(base.use_inline_ruleset, false),
       override_address: asString(base.override_address, ''),
-      override_port: asString(base.override_port, ''),
+      override_port: asNumber(base.override_port, 0),
       udp_timeout: asString(base.udp_timeout, ''),
       protocol: parseStringList(base.protocol),
       excluded_protocol: parseStringList(base.excluded_protocol),
       geoip_mode: asString(base.geoip_mode, 'include'),
-      geoip_country: parseStringList(base.geoip_country),
     };
   });
+
+  // Remove legacy alias keys so serde never rejects duplicate fields on save.
+  const sanitizeConditionPayload = (raw: JsonRecord): JsonRecord => {
+    const out: JsonRecord = { ...raw };
+    delete out.operator;
+    delete out.ip_cidr;
+    delete out.excluded_ips;
+    delete out.geoip_country;
+    delete out.source_ip_cidr;
+    delete out.label;
+    delete out.members;
+    delete out.excluded_domains;
+    delete out.ip_cidrs;
+    out.override_port = Math.max(0, Math.min(65535, Math.floor(Number(out.override_port) || 0)));
+    return out;
+  };
 
   const deduplicateLines = (arr: string[]): string[] => {
     const seen = new Set<string>();
@@ -214,7 +225,7 @@ export function ConditionModal({
     setSaving(true);
     setError('');
     try {
-      const resp = await endpoints.conditions.save({ ...draft, name });
+      const resp = await endpoints.conditions.save({ ...sanitizeConditionPayload(draft), name });
       if (resp.ok === false) {
         setError(asString(resp.error, tr('Не удалось сохранить условие', 'Failed to save condition')));
         return;
@@ -319,20 +330,6 @@ export function ConditionModal({
 
           {isComposite && (
             <div class="ty-stack">
-              <label class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px', fontWeight: 500 }}>
-                  {tr('Оператор объединения', 'Logical operator')}
-                </span>
-                <Select
-                  value={asString(draft.operator, 'all')}
-                  onChange={(val) => patch({ operator: val })}
-                  options={[
-                    { value: 'all', label: 'ALL (AND)' },
-                    { value: 'any', label: 'ANY (OR)' },
-                    { value: 'not', label: 'NOT' },
-                  ]}
-                />
-              </label>
               <div class="ty-stack" style={{ gap: '4px' }}>
                 <span style={{ fontSize: '12px', fontWeight: 500 }}>
                   {tr('Вложенные условия (children)', 'Member conditions (children)')}
@@ -502,16 +499,6 @@ export function ConditionModal({
                 ]}
               />
             </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>GeoIP Countries</span>
-              <input
-                type="text"
-                class="ty-input mono"
-                value={parseStringList(draft.geoip_country).join(', ')}
-                placeholder="ru, de"
-                onInput={(e) => patch({ geoip_country: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-              />
-            </label>
           </div>
 
           <div class="ty-stack" style={{ gap: '4px' }}>
@@ -635,10 +622,6 @@ export function ConditionModal({
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>ip_cidr</span>
-              <input type="text" class="ty-input mono" data-field="ip_cidr" value={parseStringList(draft.ip_cidr).join(', ')} placeholder="1.1.1.0/24" onInput={(e) => patch({ ip_cidr: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px' }}>fully_routed_ips</span>
               <input type="text" class="ty-input mono" data-field="fully_routed_ips" value={parseStringList(draft.fully_routed_ips).join(', ')} onInput={(e) => patch({ fully_routed_ips: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
             </label>
@@ -647,16 +630,8 @@ export function ConditionModal({
               <input type="text" class="ty-input mono" data-field="exclude_subnets" value={parseStringList(draft.exclude_subnets).join(', ')} onInput={(e) => patch({ exclude_subnets: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>excluded_ips</span>
-              <input type="text" class="ty-input mono" data-field="excluded_ips" value={parseStringList(draft.excluded_ips).join(', ')} onInput={(e) => patch({ excluded_ips: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px' }}>exclude_client_ips</span>
               <input type="text" class="ty-input mono" value={parseStringList(draft.exclude_client_ips).join(', ')} onInput={(e) => patch({ exclude_client_ips: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>source_ip_cidr</span>
-              <input type="text" class="ty-input mono" value={parseStringList(draft.source_ip_cidr).join(', ')} onInput={(e) => patch({ source_ip_cidr: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px' }}>source_hostnames</span>
@@ -696,7 +671,16 @@ export function ConditionModal({
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px' }}>override_port</span>
-              <input type="text" class="ty-input mono" value={asString(draft.override_port)} onInput={(e) => patch({ override_port: (e.currentTarget as HTMLInputElement).value })} />
+              <input
+                type="number"
+                min={0}
+                max={65535}
+                class="ty-input mono ty-tabnum"
+                data-field="override_port"
+                value={asNumber(draft.override_port, 0) || ''}
+                placeholder="0"
+                onInput={(e) => patch({ override_port: Math.max(0, Math.min(65535, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))) })}
+              />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px' }}>udp_timeout</span>

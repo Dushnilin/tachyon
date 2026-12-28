@@ -1396,7 +1396,7 @@ export function buildWizardStorePayload(
     source.desync_mode = draft.desyncMode || 'fake_split';
     source.desync_fooling = draft.desyncFooling.trim();
     source.desync_quic_fake = draft.desyncQuicFake;
-    if (draft.desyncTtl !== undefined) source.desync_fake_ttl = draft.desyncTtl;
+    if (draft.desyncTtl !== undefined) source.desync_ttl = draft.desyncTtl;
     if (draft.desyncRepeats !== undefined) source.desync_repeats = draft.desyncRepeats;
     if (draft.desyncSplitPos?.trim()) source.desync_split_pos = draft.desyncSplitPos.trim();
     if (draft.desyncTlsrecFirst !== undefined) source.desync_tlsrec_first = draft.desyncTlsrecFirst;
@@ -1409,8 +1409,24 @@ export function buildWizardStorePayload(
     source.sni = draft.customSni.trim();
     source.tls_sni = draft.customSni.trim();
     if (draft.customExtra) {
+      const listKeys = new Set(['anytls_alpn', 'csqtt_hashes', 'tor_bridges']);
       for (const [k, v] of Object.entries(draft.customExtra)) {
-        if (v !== '' && v !== undefined) source[k] = v;
+        if (v === '' || v === undefined) continue;
+        if (listKeys.has(k)) {
+          source[k] = Array.isArray(v)
+            ? v.map((x) => String(x).trim()).filter(Boolean)
+            : String(v)
+                .split(/[\r\n,]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+        } else if (k === 'snell_version') {
+          const n = Math.floor(Number(v));
+          if (Number.isFinite(n) && n > 0) source[k] = n;
+        } else if (k === 'csqtt_vk_endpoint') {
+          continue;
+        } else {
+          source[k] = v;
+        }
       }
     }
     if (draft.customProto === 'interface') {
@@ -1527,18 +1543,21 @@ export function buildWizardStorePayload(
     };
     if (draft.directBypassDnsPreset === 'yandex_udp') {
       bypassSection.routed_dns_type = 'udp';
-      bypassSection.routed_dns_server = '77.88.8.8';
+      bypassSection.routed_dns_servers = ['77.88.8.8'];
     } else if (draft.directBypassDnsPreset === 'yandex_dot') {
       bypassSection.routed_dns_type = 'dot';
-      bypassSection.routed_dns_server = 'tls://common.dot.dns.yandex.net';
+      bypassSection.routed_dns_servers = ['tls://common.dot.dns.yandex.net'];
     } else if (draft.directBypassDnsPreset === 'yandex_doh') {
       bypassSection.routed_dns_type = 'doh';
-      bypassSection.routed_dns_server = 'https://common.dot.dns.yandex.net/dns-query';
+      bypassSection.routed_dns_servers = ['https://common.dot.dns.yandex.net/dns-query'];
     } else if (draft.directBypassDnsPreset === 'adguard_udp') {
       bypassSection.routed_dns_type = 'udp';
-      bypassSection.routed_dns_server = '94.140.14.14';
+      bypassSection.routed_dns_servers = ['94.140.14.14'];
     } else if (draft.directBypassDnsPreset === 'custom' && draft.directBypassCustomDns?.trim()) {
-      bypassSection.routed_dns_server = draft.directBypassCustomDns.trim();
+      bypassSection.routed_dns_servers = draft.directBypassCustomDns
+        .split(/[\r\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
     }
     const idx = sections.findIndex((s) => String(s.id ?? '') === bypassId);
     if (idx >= 0) {

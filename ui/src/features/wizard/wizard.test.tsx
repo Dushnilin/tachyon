@@ -820,10 +820,32 @@ describe('ConnectionWizard (native 4-step)', () => {
     }
 
     const draft = createInitialWizardDraft([]);
+    draft.method = 'custom_proto';
+    draft.customProto = 'anytls';
+    draft.customExtra = { anytls_alpn: 'h2, http/1.1', snell_version: '5', csqtt_hashes: 'h1\nh2', tor_bridges: 'obfs4 a' };
+    draft.enableDirectBypass = true;
+    draft.directBypassLists = ['ru_whitelist'];
+    draft.directBypassDnsPreset = 'yandex_doh';
     draft.wizardDnsStrategy = 'prefer_ipv6';
     draft.wizardIpv6LeakGuard = true;
     const payload = buildWizardStorePayload(makeBaseStore(), draft, null);
     expect((payload.settings as JsonRecord).dns_strategy).toBe('prefer_ipv6');
     expect((payload.settings as JsonRecord).ipv6_leak_guard).toBe(true);
+    const bypassSec = (payload.sections as JsonRecord[]).find((s) => s.id === 'sec_direct_bypass')!;
+    expect(Array.isArray(bypassSec.routed_dns_servers)).toBe(true);
+    expect('routed_dns_server' in bypassSec).toBe(false);
+    const src = (payload.outbound_sources as JsonRecord[])[0];
+    expect(src.anytls_alpn).toEqual(['h2', 'http/1.1']);
+    expect(src.snell_version).toBe(5);
+    expect(src.csqtt_hashes).toEqual(['h1', 'h2']);
+    expect(src.tor_bridges).toEqual(['obfs4 a']);
+
+    const dDraft = createInitialWizardDraft([]);
+    dDraft.method = 'desync';
+    dDraft.desyncTtl = 5;
+    const dPayload = buildWizardStorePayload(makeBaseStore(), dDraft, null);
+    const dSrc = (dPayload.outbound_sources as JsonRecord[])[0];
+    expect(dSrc.desync_ttl).toBe(5);
+    expect('desync_fake_ttl' in dSrc).toBe(false);
   });
 });

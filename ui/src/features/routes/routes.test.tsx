@@ -1172,36 +1172,68 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(sel.value).toBe('all');
   });
 
-  it('Wave 3: exposes AWG canonical keys, Advanced tab, 24 Section actions, Condition/Balancer extended fields and quick templates', async () => {
+  it('Wave 3 Round 1: enforces exact Rust serde payload types across Outbound, Section, Condition, Balancer modals and wires quick templates', async () => {
     expect(SECTION_QUICK_TEMPLATES.some((t) => t.id === 'cs2_udp_desync')).toBe(true);
     expect(SECTION_QUICK_TEMPLATES.some((t) => t.id === 'warp_auto')).toBe(true);
     expect(CONDITION_QUICK_TEMPLATES.length).toBeGreaterThanOrEqual(3);
+    expect(CONDITION_QUICK_TEMPLATES.every((t) => !('operator' in t.draft))).toBe(true);
     expect(BALANCER_QUICK_TEMPLATES.length).toBeGreaterThanOrEqual(6);
 
+    // 1. OutboundModal: canonical wg_* keys, bool custom_device_headers, string desync_udp_keep_socket, numeric ports/concurrency
     const saveSrc = vi.spyOn(endpoints.sources, 'save').mockResolvedValue({ ok: true });
     const obRoot = mount(
       <OutboundModal
-        initial={{ id: 'src_awg', name: 'AWG Test', source_type: 'awg', awg_server_address: '1.2.3.4', awg_server_port: 51820 }}
+        initial={{
+          id: 'src_awg',
+          name: 'AWG Test',
+          source_type: 'awg',
+          wg_endpoint: '1.2.3.4:51820',
+          wg_local_address: '10.0.0.2/32',
+          custom_device_headers: true,
+          desync_udp_keep_socket: '1',
+          csqtt_raw_port: 46000,
+          anytls_min_idle_session: 2,
+          naive_insecure_concurrency: 3,
+        }}
         onClose={() => undefined}
         onSaved={() => undefined}
       />,
     );
     expect(obRoot.querySelector('[data-outbound-awg-block]')).not.toBeNull();
-    expect(obRoot.querySelector('[data-field="awg_local_address"]')).not.toBeNull();
+    expect(obRoot.querySelector('[data-field="wg_local_address"]')).not.toBeNull();
     act(() => (obRoot.querySelector('[data-outbound-tab="advanced"]') as HTMLButtonElement).click());
     expect(obRoot.querySelector('[data-outbound-advanced-tab]')).not.toBeNull();
     act(() => (obRoot.querySelector('button.btn-primary') as HTMLButtonElement).click());
     await flushPromises();
-    expect(saveSrc).toHaveBeenCalledWith(
-      expect.objectContaining({
-        awg_server_address: '1.2.3.4',
-        awg_server_port: 51820,
-      }),
-    );
+    const obPayload = saveSrc.mock.calls[0][0] as Record<string, unknown>;
+    expect(obPayload.wg_endpoint).toBe('1.2.3.4:51820');
+    expect(typeof obPayload.custom_device_headers).toBe('boolean');
+    expect(obPayload.desync_udp_keep_socket).toBe('1');
+    expect(typeof obPayload.csqtt_raw_port).toBe('number');
+    expect(typeof obPayload.anytls_min_idle_session).toBe('number');
+    expect(typeof obPayload.naive_insecure_concurrency).toBe('number');
+    expect('awg_server_address' in obPayload).toBe(false);
+    expect('warp_flow_uri' in obPayload).toBe(false);
+    expect('openvpn_server' in obPayload).toBe(false);
+    expect('tewfai_pqc_enabled' in obPayload).toBe(false);
 
+    // 2. SectionModal: canonical types & no duplicate aliases / awg_* on RoutingSection payload
+    const saveSec = vi.spyOn(endpoints.sections, 'save').mockResolvedValue({ ok: true });
     const secRoot = mount(
       <SectionModal
-        initial={{ id: 'sec_t', label: 'Test', action: 'desync', fail_policy: 'direct' }}
+        initial={{
+          id: 'sec_t',
+          label: 'Test',
+          action: 'desync',
+          fail_policy: 'direct',
+          override_port: 8443,
+          global_rules: ['ads'],
+          default_interface_address: ['10.0.0.1/24'],
+          interface_address: ['10.0.0.2/24'],
+          section_include_regex: ['^DE'],
+          section_exclude_regex: ['^RU'],
+          desync_udp_keep_socket: '1',
+        }}
         allSections={[]}
         conditions={[]}
         sources={[]}
@@ -1213,15 +1245,34 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     );
     expect(secRoot.querySelector('[data-section-fail-policy-tuning]')).not.toBeNull();
     expect(secRoot.querySelector('[data-field="desync_opts"]')).not.toBeNull();
+    expect(secRoot.querySelector('[data-section-open-fuzzer]')).not.toBeNull();
     const awgTabBtn = Array.from(secRoot.querySelectorAll('[role="tab"]')).find((el) =>
       el.textContent?.includes('AWG'),
     ) as HTMLButtonElement;
     act(() => awgTabBtn.click());
     expect(secRoot.querySelector('[data-section-awg-manual]')).not.toBeNull();
+    const saveSecBtn = Array.from(secRoot.querySelectorAll('button.btn-primary')).pop() as HTMLButtonElement;
+    await act(async () => saveSecBtn.click());
+    await flushPromises();
+    const secPayload = saveSec.mock.calls[0][0] as Record<string, unknown>;
+    expect(secPayload.override_port).toBe(8443);
+    expect(Array.isArray(secPayload.global_rules)).toBe(true);
+    expect(Array.isArray(secPayload.default_interface_address)).toBe(true);
+    expect(Array.isArray(secPayload.interface_address)).toBe(true);
+    expect(Array.isArray(secPayload.section_include_regex)).toBe(true);
+    expect(Array.isArray(secPayload.section_exclude_regex)).toBe(true);
+    expect(secPayload.desync_udp_keep_socket).toBe('1');
+    expect('routed_dns_server' in secPayload).toBe(false);
+    expect('excluded_domains' in secPayload).toBe(false);
+    expect('dns_server' in secPayload).toBe(false);
+    expect('mode_overrides_json' in secPayload).toBe(false);
+    expect(Object.keys(secPayload).some((k) => k.startsWith('awg_'))).toBe(false);
 
+    // 3. ConditionModal: no operator alias, numeric override_port, canonical user_subnets/geoip_codes
+    const saveCond = vi.spyOn(endpoints.conditions, 'save').mockResolvedValue({ ok: true });
     const condRoot = mount(
       <ConditionModal
-        initial={{ id: 'c_1', name: 'Rule', condition_type: 'atomic', domains: ['a.com', 'a.com'] }}
+        initial={{ id: 'c_1', name: 'Rule', condition_type: 'atomic', operator: 'all', domains: ['a.com', 'a.com'], ip_cidr: ['1.1.1.0/24'], geoip_country: ['nl'] }}
         allConditions={[]}
         onClose={() => undefined}
         onSaved={() => undefined}
@@ -1234,10 +1285,23 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     act(() => tabs[2].click());
     expect(condRoot.querySelector('[data-field="source_policies"]')).not.toBeNull();
     expect(condRoot.querySelector('[data-field="clash_modes"]')).not.toBeNull();
+    expect(condRoot.querySelector('[data-field="override_port"]')).not.toBeNull();
+    await act(async () => (condRoot.querySelector('button.btn-primary') as HTMLButtonElement).click());
+    await flushPromises();
+    const condPayload = saveCond.mock.calls[0][0] as Record<string, unknown>;
+    expect('operator' in condPayload).toBe(false);
+    expect('ip_cidr' in condPayload).toBe(false);
+    expect('excluded_ips' in condPayload).toBe(false);
+    expect('geoip_country' in condPayload).toBe(false);
+    expect(typeof condPayload.override_port).toBe('number');
+    expect(condPayload.user_subnets).toEqual(['1.1.1.0/24']);
+    expect(condPayload.geoip_codes).toEqual(['nl']);
 
+    // 4. BalancerModal: numeric check_interval_jitter (u32), tri-state early_abort
+    const saveBal = vi.spyOn(endpoints.balancers, 'save').mockResolvedValue({ ok: true });
     const balRoot = mount(
       <BalancerModal
-        initial={{ id: 'b_1', name: 'Bal', balancer_type: 'priority', priority_levels: [{ name: 'T1' }] }}
+        initial={{ id: 'b_1', name: 'Bal', balancer_type: 'priority', check_interval_jitter: 30, priority_levels: [{ name: 'T1' }] }}
         onClose={() => undefined}
         onSaved={() => undefined}
       />,
@@ -1245,5 +1309,16 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(balRoot.querySelector('[data-field="sticky_hash"]')).not.toBeNull();
     expect(balRoot.querySelector('[data-field="early_abort_quarantine"]')).not.toBeNull();
     expect(balRoot.querySelector('[data-field="expected_status_by_url"]')).not.toBeNull();
+    await act(async () => (balRoot.querySelector('button.btn-primary') as HTMLButtonElement).click());
+    await flushPromises();
+    const balPayload = saveBal.mock.calls[0][0] as Record<string, unknown>;
+    expect(balPayload.check_interval_jitter).toBe(30);
+    expect(typeof balPayload.check_interval_jitter).toBe('number');
+
+    // 5. Quick templates wired into ConditionsView & BalancersView
+    const cView = mount(<ConditionsView navKey="section:conditions" />);
+    expect(cView.querySelector('[data-quick-conditions-btn]')).not.toBeNull();
+    const bView = mount(<BalancersView navKey="section:balancers" />);
+    expect(bView.querySelector('[data-quick-balancers-btn]')).not.toBeNull();
   });
 });

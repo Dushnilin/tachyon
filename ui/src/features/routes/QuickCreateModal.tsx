@@ -64,7 +64,7 @@ function QuickCreateSectionBody({ modalId, onPick }: { modalId: string; onPick: 
 export const CONDITION_QUICK_TEMPLATES: readonly SectionQuickTemplate[] = [
   { id: 'services', ru: 'Сервисы (.trs списки)', en: 'Services (.trs lists)', badge: 'TRS', draft: { name: 'Services', condition_type: 'atomic', community_lists: ['youtube', 'discord'] } },
   { id: 'domains_ips', ru: 'Свои домены и IP/CIDR', en: 'Custom domains & IPs', badge: 'LIST', draft: { name: 'Domains & IPs', condition_type: 'atomic', domains: [], user_subnets: [] } },
-  { id: 'composite', ru: 'Составное условие (AND/OR/NOT)', en: 'Composite (AND/OR/NOT)', badge: 'LOGIC', draft: { name: 'Composite Rule', condition_type: 'composite', operator: 'all', children: [] } },
+  { id: 'composite', ru: 'Составное условие (AND/OR/NOT)', en: 'Composite (AND/OR/NOT)', badge: 'LOGIC', draft: { name: 'Composite Rule', condition_type: 'all', children: [] } },
 ];
 
 export const BALANCER_QUICK_TEMPLATES: readonly SectionQuickTemplate[] = [

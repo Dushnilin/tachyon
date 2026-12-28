@@ -55,6 +55,11 @@ export function SectionModal({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [modeOverridesText, setModeOverridesText] = useState(() =>
+    Array.isArray(initial?.mode_overrides) && initial.mode_overrides.length > 0
+      ? JSON.stringify(initial.mode_overrides, null, 2)
+      : '',
+  );
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
     const base: JsonRecord = initial ? { ...initial } : {};
@@ -135,19 +140,20 @@ export function SectionModal({
       dns_upstream_mode: asString(base.dns_upstream_mode, 'parallel'),
       dns_detour_enabled: asBool(base.dns_detour_enabled, false),
       dns_detour_section: asString(base.dns_detour_section, ''),
-      dns_server: asString(base.dns_server, ''),
-      bypass_method: asString(base.bypass_method, 'obfuscation'),
-      preferred_server: asString(base.preferred_server, ''),
+      fptn_bypass_method: asString(base.fptn_bypass_method, 'obfuscation'),
+      fptn_preferred_server: asString(base.fptn_preferred_server, ''),
       desync_udp_fake_payload: asString(base.desync_udp_fake_payload, ''),
       desync_udp_out_range: asString(base.desync_udp_out_range, ''),
-      desync_udp_keep_socket: asBool(base.desync_udp_keep_socket, false),
+      desync_udp_keep_socket:
+        base.desync_udp_keep_socket === true || base.desync_udp_keep_socket === '1' ? '1' : '',
       desync_opts: asString(base.desync_opts, ''),
       fail_policy_urls: parseStringList(base.fail_policy_urls),
       fail_policy_timeout: asNumber(base.fail_policy_timeout, 0),
       fail_policy_threshold: asNumber(base.fail_policy_threshold, 0),
       fail_policy_recover_threshold: asNumber(base.fail_policy_recover_threshold, 0),
       fail_policy_cooldown: asNumber(base.fail_policy_cooldown, 0),
-      fail_policy_check_direct: asBool(base.fail_policy_check_direct, false),
+      fail_policy_check_direct:
+        base.fail_policy_check_direct === undefined ? true : asBool(base.fail_policy_check_direct, true),
       fail_policy_check_interval: asNumber(base.fail_policy_check_interval, 0),
       fail_policy_recover_interval: asNumber(base.fail_policy_recover_interval, 0),
       fail_policy_expected_status: asString(base.fail_policy_expected_status, ''),
@@ -155,25 +161,24 @@ export function SectionModal({
       packet_encoding: asString(base.packet_encoding, ''),
       resolve_real_ip_for_routing: asBool(base.resolve_real_ip_for_routing, false),
       geoip_mode: asString(base.geoip_mode, 'include'),
-      geoip_country: parseStringList(base.geoip_country),
+      geoip_codes: parseStringList(base.geoip_codes ?? base.geoip_country),
       community_lists: parseStringList(base.community_lists),
       community_subnets: base.community_subnets === undefined ? true : asBool(base.community_subnets, true),
-      rule_set: parseStringList(base.rule_set),
+      rule_set_urls: parseStringList(base.rule_set_urls ?? base.rule_set),
       domain_ip_lists: parseStringList(base.domain_ip_lists),
-      global_rules: asBool(base.global_rules, false),
+      global_rules: parseStringList(base.global_rules),
       user_domains: parseStringList(base.user_domains),
-      ip_cidr: parseStringList(base.ip_cidr),
+      user_subnets: parseStringList(base.user_subnets ?? base.ip_cidr),
       source_ip_cidr: parseStringList(base.source_ip_cidr),
-      fully_routed_ips: parseStringList(base.fully_routed_ips),
+      fully_routed_ips: parseStringList(base.fully_routed_ips ?? base.client_ips),
       excluded_ips: parseStringList(base.excluded_ips),
       exclude_subnets: parseStringList(base.exclude_subnets),
-      excluded_domains: parseStringList(base.excluded_domains),
+      exclude_domains: parseStringList(base.exclude_domains ?? base.excluded_domains),
       match_all: asBool(base.match_all, false),
       routed_dns_type: asString(base.routed_dns_type, 'udp'),
-      routed_dns_server: asString(base.routed_dns_server, ''),
       dscp: parseStringList(base.dscp),
-      default_interface_address: asString(base.default_interface_address, ''),
-      interface_address: asString(base.interface_address, ''),
+      default_interface_address: parseStringList(base.default_interface_address),
+      interface_address: parseStringList(base.interface_address),
       protocol: parseStringList(base.protocol),
       excluded_protocol: parseStringList(base.excluded_protocol),
       source_inbounds: parseStringList(base.source_inbounds),
@@ -182,57 +187,20 @@ export function SectionModal({
       source_hostnames: parseStringList(base.source_hostnames),
       source_policies: parseStringList(base.source_policies),
       clash_modes: parseStringList(base.clash_modes),
-      mode_overrides_json: asString(base.mode_overrides_json, ''),
-      use_inline_ruleset: asBool(base.use_inline_ruleset, false),
       override_address: asString(base.override_address, ''),
-      override_port: asString(base.override_port, ''),
+      override_port: asNumber(base.override_port, 0),
       udp_timeout: asString(base.udp_timeout, ''),
-      override_priority_levels: asBool(base.override_priority_levels, false),
       section_filter_mode: asString(base.section_filter_mode, 'all'),
       section_include_prefixes: parseStringList(base.section_include_prefixes),
       section_exclude_prefixes: parseStringList(base.section_exclude_prefixes),
       section_include_countries: parseStringList(base.section_include_countries),
       section_exclude_countries: parseStringList(base.section_exclude_countries),
-      section_include_regex: asString(base.section_include_regex, ''),
-      section_exclude_regex: asString(base.section_exclude_regex, ''),
-      selector_amnezia_configs: parseStringList(base.selector_amnezia_configs),
+      section_include_regex: parseStringList(base.section_include_regex),
+      section_exclude_regex: parseStringList(base.section_exclude_regex),
       interfaces: parseStringList(base.interfaces),
-      outbound_jsons: parseStringList(base.outbound_jsons),
-      priority_group: asString(base.priority_group, ''),
-      subscription_url: asString(base.subscription_url, ''),
       mixed_proxy_auth_enabled: asBool(base.mixed_proxy_auth_enabled, false),
       mixed_proxy_username: asString(base.mixed_proxy_username, ''),
       mixed_proxy_password: asString(base.mixed_proxy_password, ''),
-      awg_local_address: asString(base.awg_local_address, ''),
-      awg_private_key: asString(base.awg_private_key, ''),
-      awg_peer_public_key: asString(base.awg_peer_public_key, ''),
-      awg_server_address: asString(base.awg_server_address, ''),
-      awg_server_port: asNumber(base.awg_server_port, 0),
-      awg_preshared_key: asString(base.awg_preshared_key, ''),
-      awg_mtu: asNumber(base.awg_mtu, 1280),
-      awg_keepalive: asNumber(base.awg_keepalive, 25),
-      awg_version: asString(base.awg_version, '2.0'),
-      awg_jc: asNumber(base.awg_jc, 0),
-      awg_jmin: asNumber(base.awg_jmin, 0),
-      awg_jmax: asNumber(base.awg_jmax, 0),
-      awg_s1: asNumber(base.awg_s1, 0),
-      awg_s2: asNumber(base.awg_s2, 0),
-      awg_s3: asNumber(base.awg_s3, 0),
-      awg_s4: asNumber(base.awg_s4, 0),
-      awg_h1: asString(base.awg_h1, ''),
-      awg_h2: asString(base.awg_h2, ''),
-      awg_h3: asString(base.awg_h3, ''),
-      awg_h4: asString(base.awg_h4, ''),
-      awg_i1: asString(base.awg_i1, ''),
-      awg_i2: asString(base.awg_i2, ''),
-      awg_i3: asString(base.awg_i3, ''),
-      awg_i4: asString(base.awg_i4, ''),
-      awg_i5: asString(base.awg_i5, ''),
-      awg_random_trailers: asBool(base.awg_random_trailers, false),
-      awg_disable_cookies: asBool(base.awg_disable_cookies, false),
-      openvpn_config: asString(base.openvpn_config, ''),
-      server: asString(base.server, ''),
-      server_port: asNumber(base.server_port, 0),
     };
   });
 
@@ -296,12 +264,32 @@ export function SectionModal({
     setSaving(true);
     setError('');
     try {
+      let parsedModeOverrides: unknown = draft.mode_overrides;
+      if (modeOverridesText.trim()) {
+        try {
+          const parsed = JSON.parse(modeOverridesText);
+          if (!Array.isArray(parsed)) {
+            setError(tr('mode_overrides должен быть JSON-массивом.', 'mode_overrides must be a JSON array.'));
+            setSaving(false);
+            return;
+          }
+          parsedModeOverrides = parsed;
+        } catch {
+          setError(tr('Некорректный JSON в mode_overrides.', 'Invalid JSON in mode_overrides.'));
+          setSaving(false);
+          return;
+        }
+      } else {
+        parsedModeOverrides = [];
+      }
+
       const payload: JsonRecord = {
         ...draft,
         label,
         connection_type: action,
         action,
         mixed_proxy_port: Number(draft.mixed_proxy_port) || 0,
+        override_port: Math.max(0, Math.min(65535, Math.floor(Number(draft.override_port) || 0))),
         desync_fake_ttl: Number(draft.desync_fake_ttl) || 0,
         desync_repeats: Number(draft.desync_repeats) || 0,
         desync_split_delay_ms: Number(draft.desync_split_delay_ms) || 0,
@@ -310,7 +298,63 @@ export function SectionModal({
         desync_udp_repeats: Number(draft.desync_udp_repeats) || 0,
         desync_udp_fake_ttl: Number(draft.desync_udp_fake_ttl) || 0,
         desync_udplen: Number(draft.desync_udplen) || 0,
+        desync_udp_keep_socket: draft.desync_udp_keep_socket === '1' || draft.desync_udp_keep_socket === true ? '1' : '',
+        global_rules: parseStringList(draft.global_rules),
+        default_interface_address: parseStringList(draft.default_interface_address),
+        interface_address: parseStringList(draft.interface_address),
+        section_include_regex: parseStringList(draft.section_include_regex),
+        section_exclude_regex: parseStringList(draft.section_exclude_regex),
+        routed_dns_servers: parseStringList(draft.routed_dns_servers),
+        dns_servers: parseStringList(draft.dns_servers),
+        exclude_domains: parseStringList(draft.exclude_domains),
+        rule_set_urls: parseStringList(draft.rule_set_urls),
+        geoip_codes: parseStringList(draft.geoip_codes),
+        user_subnets: parseStringList(draft.user_subnets),
+        mode_overrides: parsedModeOverrides,
       };
+      // Strip legacy alias and non-RoutingSection keys so serde never returns HTTP 400.
+      for (const dropped of [
+        'routed_dns_server',
+        'excluded_domains',
+        'dns_server',
+        'mode_overrides_json',
+        'rule_set',
+        'geoip_country',
+        'ip_cidr',
+        'access_token',
+        'sni',
+        'bypass_method',
+        'preferred_server',
+        'use_inline_ruleset',
+        'client_ips',
+        'name',
+        'action_mode',
+        'source_refs',
+        'dns_query_mode',
+        'selected_node_tag',
+        'tailscale_exit_node',
+        'group_members',
+        'check_interval',
+        'tolerance',
+        'testing_url',
+        'idle_timeout',
+        'interrupt_exist_connections',
+        'override_priority_levels',
+        'selector_amnezia_configs',
+        'outbound_jsons',
+        'priority_group',
+        'subscription_url',
+        'openvpn_config',
+        'server',
+        'server_port',
+        'amnezia_conf_text',
+        'warp_device_id',
+      ]) {
+        delete payload[dropped];
+      }
+      for (const k of Object.keys(payload)) {
+        if (k.startsWith('awg_')) delete payload[k];
+      }
       const resp = await endpoints.sections.save(payload);
       if (resp.ok === false) {
         setError(asString(resp.error, tr('Не удалось сохранить секцию', 'Failed to save section')));
@@ -499,16 +543,6 @@ export function SectionModal({
                   </label>
                 )}
               </div>
-              <label class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px', fontWeight: 500 }}>dns_server</span>
-                <input
-                  type="text"
-                  class="ty-input mono"
-                  value={asString(draft.dns_server)}
-                  placeholder="1.1.1.1"
-                  onInput={(e) => patch({ dns_server: (e.currentTarget as HTMLInputElement).value })}
-                />
-              </label>
               <span style={{ fontSize: '12px', fontWeight: 500 }}>
                 {tr('DNS-серверы секции (dns_servers)', 'Section DNS servers (dns_servers)')}
               </span>
@@ -559,10 +593,7 @@ export function SectionModal({
                   data-field="fptn_access_token"
                   value={asString(draft.fptn_access_token)}
                   placeholder="fptn://..."
-                  onInput={(e) => {
-                    const val = (e.currentTarget as HTMLInputElement).value;
-                    patch({ fptn_access_token: val, access_token: val });
-                  }}
+                  onInput={(e) => patch({ fptn_access_token: (e.currentTarget as HTMLInputElement).value })}
                 />
               </label>
               <label class="ty-stack" style={{ gap: '4px' }}>
@@ -572,23 +603,20 @@ export function SectionModal({
                   class="ty-input"
                   data-field="fptn_sni"
                   value={asString(draft.fptn_sni)}
-                  onInput={(e) => {
-                    const val = (e.currentTarget as HTMLInputElement).value;
-                    patch({ fptn_sni: val, sni: val });
-                  }}
+                  onInput={(e) => patch({ fptn_sni: (e.currentTarget as HTMLInputElement).value })}
                 />
               </label>
               <label class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px' }}>bypass_method</span>
+                <span style={{ fontSize: '12px' }}>fptn_bypass_method</span>
                 <Select
-                  value={asString(draft.bypass_method, 'obfuscation')}
-                  onChange={(val) => patch({ bypass_method: val })}
+                  value={asString(draft.fptn_bypass_method, 'obfuscation')}
+                  onChange={(val) => patch({ fptn_bypass_method: val })}
                   options={[{ value: 'obfuscation', label: 'Obfuscation' }, { value: 'sni_reality', label: 'SNI Reality' }, { value: 'none', label: 'Direct TLS' }]}
                 />
               </label>
               <label class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px' }}>preferred_server</span>
-                <input type="text" class="ty-input mono" value={asString(draft.preferred_server)} onInput={(e) => patch({ preferred_server: (e.currentTarget as HTMLInputElement).value })} />
+                <span style={{ fontSize: '12px' }}>fptn_preferred_server</span>
+                <input type="text" class="ty-input mono" value={asString(draft.fptn_preferred_server)} onInput={(e) => patch({ fptn_preferred_server: (e.currentTarget as HTMLInputElement).value })} />
               </label>
             </div>
           )}
@@ -875,7 +903,11 @@ export function SectionModal({
                     <span style={{ fontSize: '12px' }}>udp_out_range</span>
                     <input type="text" class="ty-input mono" value={asString(draft.desync_udp_out_range)} placeholder="a1-4" onInput={(e) => patch({ desync_udp_out_range: (e.currentTarget as HTMLInputElement).value })} />
                   </label>
-                  <Switch checked={asBool(draft.desync_udp_keep_socket, false)} label="udp_keep_socket" onChange={(next) => patch({ desync_udp_keep_socket: next })} />
+                  <Switch
+                    checked={draft.desync_udp_keep_socket === '1'}
+                    label="udp_keep_socket"
+                    onChange={(next) => patch({ desync_udp_keep_socket: next ? '1' : '' })}
+                  />
                 </div>
               )}
 
@@ -885,6 +917,22 @@ export function SectionModal({
                 seqovl={asNumber(draft.desync_seqovl, 0)}
                 tlsrecFirst={asBool(draft.desync_tlsrec_first, false)}
               />
+              {/* @tachyon-full-only:start */}
+              <div>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  data-section-open-fuzzer
+                  onClick={() =>
+                    void import('../analytics/diagnostic/StrategyFuzzerModal').then((m) =>
+                      m.openStrategyFuzzerModal(),
+                    )
+                  }
+                >
+                  {tr('Открыть Strategy Fuzzer', 'Open Strategy Fuzzer')}
+                </button>
+              </div>
+              {/* @tachyon-full-only:end */}
             </div>
           )}
 
@@ -1038,32 +1086,36 @@ export function SectionModal({
             <CommunityListPicker values={parseStringList(draft.community_lists)} onChange={(next) => patch({ community_lists: next })} />
           </div>
 
+          <div
+            class="ty-muted mono"
+            data-section-logic-preview
+            style={{ fontSize: '11.5px', padding: '6px 8px', borderRadius: 'var(--r-btn)', border: '1px solid var(--border)', background: 'var(--bg)' }}
+          >
+            {parseStringList(draft.condition_refs).length > 0
+              ? `(${parseStringList(draft.condition_refs).join(` ${asString(draft.condition_operator, 'or').toUpperCase()} `)})`
+              : asString(draft.condition_expression) || tr('Нет привязанных условий', 'No linked conditions')}
+          </div>
+
           <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
-            <Switch checked={asBool(draft.global_rules, false)} label="global_rules" onChange={(next) => patch({ global_rules: next })} />
             <Switch checked={asBool(draft.match_all, false)} label="match_all" onChange={(next) => patch({ match_all: next })} />
-            <Switch checked={asBool(draft.use_inline_ruleset, false)} label="use_inline_ruleset" onChange={(next) => patch({ use_inline_ruleset: next })} />
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
             <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>routed_dns_type</span><Select value={asString(draft.routed_dns_type, 'udp')} onChange={(val) => patch({ routed_dns_type: val })} options={[{ value: 'udp', label: 'UDP' }, { value: 'dot', label: 'DoT' }, { value: 'doh', label: 'DoH' }, { value: 'doq', label: 'DoQ' }]} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>routed_dns_server</span><input type="text" class="ty-input mono" value={asString(draft.routed_dns_server)} onInput={(e) => patch({ routed_dns_server: (e.currentTarget as HTMLInputElement).value })} /></label>
             <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>geoip_mode</span><Select value={asString(draft.geoip_mode, 'include')} onChange={(val) => patch({ geoip_mode: val })} options={[{ value: 'include', label: 'include' }, { value: 'exclude', label: 'exclude' }]} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>geoip_country</span><input type="text" class="ty-input mono" value={parseStringList(draft.geoip_country).join(', ')} onInput={(e) => patch({ geoip_country: parseStringList((e.currentTarget as HTMLInputElement).value) })} /></label>
-            {(['user_domains', 'excluded_domains', 'rule_set', 'domain_ip_lists', 'ip_cidr', 'source_ip_cidr', 'fully_routed_ips', 'excluded_ips', 'exclude_subnets', 'dscp', 'protocol', 'excluded_protocol', 'source_inbounds', 'server_domain_rules', 'anycast_ip_overrides', 'source_hostnames', 'source_policies', 'clash_modes'] as const).map((k) => (
+            {(['geoip_codes', 'global_rules', 'user_domains', 'exclude_domains', 'rule_set_urls', 'domain_ip_lists', 'user_subnets', 'source_ip_cidr', 'fully_routed_ips', 'excluded_ips', 'exclude_subnets', 'dscp', 'protocol', 'excluded_protocol', 'source_inbounds', 'server_domain_rules', 'anycast_ip_overrides', 'source_hostnames', 'source_policies', 'clash_modes', 'default_interface_address', 'interface_address'] as const).map((k) => (
               <label key={k} class="ty-stack" style={{ gap: '4px' }}>
                 <span class="mono" style={{ fontSize: '11px' }}>{k}</span>
-                <input type="text" class="ty-input mono" value={parseStringList(draft[k]).join(', ')} onInput={(e) => patch({ [k]: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+                <input type="text" class="ty-input mono" data-field={k} value={parseStringList(draft[k]).join(', ')} onInput={(e) => patch({ [k]: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
               </label>
             ))}
             <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>override_address</span><input type="text" class="ty-input mono" value={asString(draft.override_address)} onInput={(e) => patch({ override_address: (e.currentTarget as HTMLInputElement).value })} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>override_port</span><input type="text" class="ty-input mono" value={asString(draft.override_port)} onInput={(e) => patch({ override_port: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>override_port</span><input type="number" min={0} max={65535} class="ty-input mono ty-tabnum" data-field="override_port" value={asNumber(draft.override_port, 0) || ''} onInput={(e) => patch({ override_port: Math.max(0, Math.min(65535, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))) })} /></label>
             <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>udp_timeout</span><input type="text" class="ty-input mono" value={asString(draft.udp_timeout)} onInput={(e) => patch({ udp_timeout: (e.currentTarget as HTMLInputElement).value })} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>default_interface_address</span><input type="text" class="ty-input mono" value={asString(draft.default_interface_address)} onInput={(e) => patch({ default_interface_address: (e.currentTarget as HTMLInputElement).value })} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>interface_address</span><input type="text" class="ty-input mono" value={asString(draft.interface_address)} onInput={(e) => patch({ interface_address: (e.currentTarget as HTMLInputElement).value })} /></label>
           </div>
           <label class="ty-stack" style={{ gap: '4px' }}>
-            <span class="mono" style={{ fontSize: '11px' }}>mode_overrides_json</span>
-            <textarea class="ty-input mono" rows={2} data-field="mode_overrides_json" value={asString(draft.mode_overrides_json)} onInput={(e) => patch({ mode_overrides_json: (e.currentTarget as HTMLTextAreaElement).value })} />
+            <span class="mono" style={{ fontSize: '11px' }}>mode_overrides (JSON array)</span>
+            <textarea class="ty-input mono" rows={2} data-field="mode_overrides" value={modeOverridesText} placeholder="[]" onInput={(e) => setModeOverridesText((e.currentTarget as HTMLTextAreaElement).value)} />
           </label>
         </div>
       )}
@@ -1177,16 +1229,12 @@ export function SectionModal({
               <span class="mono" style={{ fontSize: '11px' }}>section_filter_mode</span>
               <Select value={asString(draft.section_filter_mode, 'all')} onChange={(val) => patch({ section_filter_mode: val })} options={[{ value: 'all', label: 'all' }, { value: 'include', label: 'include' }, { value: 'exclude', label: 'exclude' }, { value: 'mixed', label: 'mixed' }]} />
             </label>
-            {(['section_include_prefixes', 'section_exclude_prefixes', 'section_include_countries', 'section_exclude_countries', 'selector_amnezia_configs', 'interfaces', 'outbound_jsons'] as const).map((k) => (
+            {(['section_include_prefixes', 'section_exclude_prefixes', 'section_include_countries', 'section_exclude_countries', 'section_include_regex', 'section_exclude_regex', 'interfaces'] as const).map((k) => (
               <label key={k} class="ty-stack" style={{ gap: '4px' }}>
                 <span class="mono" style={{ fontSize: '11px' }}>{k}</span>
-                <input type="text" class="ty-input mono" value={parseStringList(draft[k]).join(', ')} onInput={(e) => patch({ [k]: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+                <input type="text" class="ty-input mono" data-field={k} value={parseStringList(draft[k]).join(', ')} onInput={(e) => patch({ [k]: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
               </label>
             ))}
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>section_include_regex</span><input type="text" class="ty-input mono" value={asString(draft.section_include_regex)} onInput={(e) => patch({ section_include_regex: (e.currentTarget as HTMLInputElement).value })} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>section_exclude_regex</span><input type="text" class="ty-input mono" value={asString(draft.section_exclude_regex)} onInput={(e) => patch({ section_exclude_regex: (e.currentTarget as HTMLInputElement).value })} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>priority_group</span><input type="text" class="ty-input mono" value={asString(draft.priority_group)} onInput={(e) => patch({ priority_group: (e.currentTarget as HTMLInputElement).value })} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>subscription_url</span><input type="text" class="ty-input mono" value={asString(draft.subscription_url)} onInput={(e) => patch({ subscription_url: (e.currentTarget as HTMLInputElement).value })} /></label>
           </div>
         </div>
       )}

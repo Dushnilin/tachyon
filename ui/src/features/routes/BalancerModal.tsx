@@ -81,7 +81,7 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
       active_check_interval: asString(base.active_check_interval, ''),
       fastest_check_interval: asString(base.fastest_check_interval, ''),
       idle_timeout: asString(base.idle_timeout, ''),
-      check_interval_jitter: asString(base.check_interval_jitter, ''),
+      check_interval_jitter: asNumber(base.check_interval_jitter, 0),
       expected_status_by_url:
         base.expected_status_by_url && typeof base.expected_status_by_url === 'object'
           ? base.expected_status_by_url
@@ -91,6 +91,12 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
       quota_mib: asNumber(base.quota_mib, 0),
       tolerance: asNumber(base.tolerance, 50),
       passive_check: base.passive_check === undefined ? true : asBool(base.passive_check, true),
+      early_abort:
+        base.early_abort === true || base.early_abort === '1'
+          ? true
+          : base.early_abort === false || base.early_abort === '0'
+            ? false
+            : null,
       early_abort_threshold: asNumber(base.early_abort_threshold, 0),
       early_abort_quarantine: asString(base.early_abort_quarantine, ''),
       interrupt_exist_connections: asBool(base.interrupt_exist_connections, false),
@@ -133,10 +139,19 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
         name,
         balancer_type: btype,
         check_interval: Number(draft.check_interval) || 180,
+        check_interval_jitter: Math.max(0, Math.floor(Number(draft.check_interval_jitter) || 0)),
         tolerance: Number(draft.tolerance) || 50,
         quota_mib: Math.max(0, Math.floor(Number(draft.quota_mib) || 0)),
         early_abort_threshold: Number(draft.early_abort_threshold) || 0,
       };
+      if (payload.early_abort === null || payload.early_abort === '') {
+        delete payload.early_abort;
+      }
+      delete payload.label;
+      delete payload.interval_secs;
+      delete payload.tolerance_ms;
+      delete payload.probe_url;
+      delete payload.sticky_hash_field;
       const resp = await endpoints.balancers.save(payload);
       if (resp.ok === false) {
         setError(asString(resp.error, tr('Не удалось сохранить балансировщик', 'Failed to save balancer')));
@@ -342,15 +357,27 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
           />
         </label>
         <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Разброс интервала (jitter)', 'Check interval jitter')}</span>
+          <span style={{ fontSize: '12px' }}>{tr('Разброс интервала, сек (jitter)', 'Check interval jitter (s)')}</span>
           <Select
-            value={asString(draft.check_interval_jitter)}
-            onChange={(val) => patch({ check_interval_jitter: val })}
+            value={String(asNumber(draft.check_interval_jitter, 0))}
+            onChange={(val) => patch({ check_interval_jitter: Math.max(0, Math.floor(Number(val) || 0)) })}
             options={[
-              { value: '', label: tr('Без разброса', 'None') },
-              { value: '15%', label: '15%' },
-              { value: '25%', label: '25%' },
-              { value: '40%', label: '40%' },
+              { value: '0', label: tr('Без разброса (0 с)', 'None (0s)') },
+              { value: '15', label: '15 s' },
+              { value: '30', label: '30 s' },
+              { value: '60', label: '60 s' },
+            ]}
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>early_abort</span>
+          <Select
+            value={draft.early_abort === true ? '1' : draft.early_abort === false ? '0' : ''}
+            onChange={(val) => patch({ early_abort: val === '1' ? true : val === '0' ? false : null })}
+            options={[
+              { value: '', label: tr('По умолчанию', 'Default') },
+              { value: '1', label: tr('Включено', 'Enabled') },
+              { value: '0', label: tr('Отключено', 'Disabled') },
             ]}
           />
         </label>

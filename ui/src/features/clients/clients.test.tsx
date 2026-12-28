@@ -1113,10 +1113,17 @@ describe('GuestModeView allowed_ports validation', () => {
     expect(srvMt.querySelector('[data-server-mtproto-block]')).not.toBeNull();
     expect(srvMt.querySelector('[data-server-isolation-block]')).not.toBeNull();
 
+    const saveSrvSpy = vi.spyOn(endpoints.servers, 'save').mockResolvedValue({ ok: true });
     const srvTs = mount(
-      <ServerModal initial={{ id: 's_ts', label: 'TS', protocol: 'tailscale' }} sections={[]} onClose={() => undefined} onSaved={() => undefined} />,
+      <ServerModal initial={{ id: 's_ts', label: 'TS', protocol: 'tailscale', tailscale_exit_node: 'exit-1' }} sections={[]} onClose={() => undefined} onSaved={() => undefined} />,
     );
     expect(srvTs.querySelector('[data-server-ts-control-url]')).not.toBeNull();
+    const saveTsBtn = Array.from(srvTs.querySelectorAll('button.btn-primary')).pop() as HTMLButtonElement;
+    await act(async () => saveTsBtn.click());
+    await flushPromises();
+    const tsPayload = saveSrvSpy.mock.calls[0][0] as Record<string, unknown>;
+    expect(tsPayload.tailscale_use_exit_node).toBe('exit-1');
+    expect('tailscale_exit_node' in tsPayload).toBe(false);
 
     vi.spyOn(endpoints.servers, 'share').mockResolvedValue({
       ok: true,

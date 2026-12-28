@@ -36,8 +36,8 @@ function GroupEditorModal({
   const [sourceRefs, setSourceRefs] = useState<string[]>(() => parseStringList(initial?.source_refs));
   const [primaryRefs, setPrimaryRefs] = useState<string[]>(() => parseStringList(initial?.primary_refs));
   const [backupRefs, setBackupRefs] = useState<string[]>(() => parseStringList(initial?.backup_refs));
-  const [incOutbounds, setIncOutbounds] = useState<string[]>(() => parseStringList(initial?.include_outbounds));
-  const [excOutbounds, setExcOutbounds] = useState<string[]>(() => parseStringList(initial?.exclude_outbounds));
+  const [incServers, setIncServers] = useState<string[]>(() => parseStringList(initial?.include_servers));
+  const [excServers, setExcServers] = useState<string[]>(() => parseStringList(initial?.exclude_servers));
   const [incFlags, setIncFlags] = useState(() => parseStringList(initial?.include_country_flags).join(', '));
   const [excFlags, setExcFlags] = useState(() => parseStringList(initial?.exclude_country_flags).join(', '));
   const [incProtos, setIncProtos] = useState(() => parseStringList(initial?.include_protocols).join(', '));
@@ -94,8 +94,8 @@ function GroupEditorModal({
         source_refs: sourceRefs,
         primary_refs: primaryRefs,
         backup_refs: backupRefs,
-        include_outbounds: incOutbounds,
-        exclude_outbounds: excOutbounds,
+        include_servers: incServers,
+        exclude_servers: excServers,
         include_country_flags: parseStringList(incFlags),
         exclude_country_flags: parseStringList(excFlags),
         include_protocols: parseStringList(incProtos),
@@ -183,12 +183,12 @@ function GroupEditorModal({
       </div>
       <div class="ty-quick-template-grid">
         <div class="ty-stack" style={{ gap: '4px' }}>
-          <span class="mono" style={{ fontSize: '11.5px' }}>include_outbounds</span>
-          <SearchableMultiSelect values={incOutbounds} choices={poolNodeChoices} allowCustom showChips onChange={setIncOutbounds} />
+          <span class="mono" style={{ fontSize: '11.5px' }}>include_servers</span>
+          <SearchableMultiSelect values={incServers} choices={poolNodeChoices} allowCustom showChips onChange={setIncServers} />
         </div>
         <div class="ty-stack" style={{ gap: '4px' }}>
-          <span class="mono" style={{ fontSize: '11.5px' }}>exclude_outbounds</span>
-          <SearchableMultiSelect values={excOutbounds} choices={poolNodeChoices} allowCustom showChips onChange={setExcOutbounds} />
+          <span class="mono" style={{ fontSize: '11.5px' }}>exclude_servers</span>
+          <SearchableMultiSelect values={excServers} choices={poolNodeChoices} allowCustom showChips onChange={setExcServers} />
         </div>
       </div>
       <div class="ty-quick-template-grid">

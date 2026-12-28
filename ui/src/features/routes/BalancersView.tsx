@@ -10,6 +10,7 @@ import { closeModal, openModal } from '../../store/modalStore';
 import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { BalancerModal } from './BalancerModal';
+import { openQuickCreateBalancerModal } from './QuickCreateModal';
 import {
   StudioCardActions,
   StudioDeckBody,
@@ -252,10 +253,20 @@ export default function BalancersView(_props: ScreenProps) {
         addLabel={tr('Добавить балансировщик', 'Add balancer')}
         onAdd={() => openEditor(null)}
         extraActions={
-          <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={openHistory}>
-            <IconHistory size={13} />
-            <span>{tr('История переключений', 'Switch history')}</span>
-          </button>
+          <>
+            <button
+              type="button"
+              class="tachyon-studio-btn tachyon-studio-btn--ghost"
+              data-quick-balancers-btn
+              onClick={() => openQuickCreateBalancerModal((draft) => openEditor(draft))}
+            >
+              {tr('Шаблоны', 'Templates')}
+            </button>
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={openHistory}>
+              <IconHistory size={13} />
+              <span>{tr('История переключений', 'Switch history')}</span>
+            </button>
+          </>
         }
       >
         <StudioDeckBody

@@ -81,10 +81,14 @@ export function ServerModal({
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
     const base: JsonRecord = initial ? { ...initial } : {};
+    const legacyExitNode = asString(base.tailscale_exit_node);
+    delete base.tailscale_exit_node;
+    delete base.server_country;
     const id = entityId(base) || makeId('srv');
     return {
       ...base,
       id,
+      tailscale_use_exit_node: asString(base.tailscale_use_exit_node) || legacyExitNode,
       enabled: base.enabled === undefined ? true : asBool(base.enabled, true),
       label: asString(base.label || base.name, ''),
       country: asString(base.country, ''),

@@ -9,6 +9,7 @@ import { closeModal, openModal } from '../../store/modalStore';
 import { asBool, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { ConditionModal } from './ConditionModal';
+import { openQuickCreateConditionModal } from './QuickCreateModal';
 import { RuleTracerCard } from './RuleTracerCard';
 import {
   StudioCardActions,
@@ -267,6 +268,16 @@ export default function ConditionsView(_props: ScreenProps) {
         ]}
         addLabel={tr('Добавить условие', 'Add condition')}
         onAdd={() => openEditor(null)}
+        extraActions={
+          <button
+            type="button"
+            class="tachyon-studio-btn tachyon-studio-btn--ghost"
+            data-quick-conditions-btn
+            onClick={() => openQuickCreateConditionModal((draft) => openEditor(draft))}
+          >
+            {tr('Шаблоны', 'Templates')}
+          </button>
+        }
       >
         <StudioDeckBody
           items={filtered}
