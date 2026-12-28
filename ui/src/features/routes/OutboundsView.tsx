@@ -351,39 +351,41 @@ export default function OutboundsView(_props: ScreenProps) {
               <StudioSectionChips names={usedInSections} emptyLabel={tr('В пуле', 'Pool')} />
             </div>
 
-            {st === 'subscription' && (
-              <button
-                type="button"
-                class="tachyon-studio-action-btn"
-                disabled={busyId === sid}
-                onClick={() => void handleRefresh(sid)}
-              >
-                <IconRefresh size={12} />
-                <span>{tr('Обновить', 'Refresh')}</span>
-              </button>
-            )}
-            {st === 'amnezia_premium' && (
-              <button
-                type="button"
-                class="tachyon-studio-action-btn"
-                data-amnezia-sync={sid}
-                disabled={busyId === sid}
-                onClick={() => void handleAmneziaQuickSync(src)}
-              >
-                <IconRefresh size={12} />
-                <span>{tr('Синк', 'Sync')}</span>
-              </button>
-            )}
-            <button type="button" class="tachyon-studio-action-btn" data-benchmark-source={sid} disabled={busyId === sid} onClick={() => void handleBenchmark(sid)}><IconActivity size={12} /></button>
-            <StudioCardActions
-              editAttr={{ 'data-edit-source': sid }}
-              onClone={() => void handleClone(src)}
-              onEdit={() => openEditor(src)}
-              onDelete={() => void handleDelete(src)}
-              afterDelete={<Switch checked={enabled} onChange={(next) => void handleToggle(src, next)} />}
-              expanded={expanded}
-              onToggleExpand={toggleExpanded}
-            />
+            <div class="tachyon-studio-source-compact__actions">
+              {st === 'subscription' && (
+                <button
+                  type="button"
+                  class="tachyon-studio-action-btn"
+                  disabled={busyId === sid}
+                  onClick={() => void handleRefresh(sid)}
+                >
+                  <IconRefresh size={12} />
+                  <span>{tr('Обновить', 'Refresh')}</span>
+                </button>
+              )}
+              {st === 'amnezia_premium' && (
+                <button
+                  type="button"
+                  class="tachyon-studio-action-btn"
+                  data-amnezia-sync={sid}
+                  disabled={busyId === sid}
+                  onClick={() => void handleAmneziaQuickSync(src)}
+                >
+                  <IconRefresh size={12} />
+                  <span>{tr('Синк', 'Sync')}</span>
+                </button>
+              )}
+              <button type="button" class="tachyon-studio-action-btn" data-benchmark-source={sid} disabled={busyId === sid} onClick={() => void handleBenchmark(sid)}><IconActivity size={12} /></button>
+              <StudioCardActions
+                editAttr={{ 'data-edit-source': sid }}
+                onClone={() => void handleClone(src)}
+                onEdit={() => openEditor(src)}
+                onDelete={() => void handleDelete(src)}
+                afterDelete={<Switch checked={enabled} onChange={(next) => void handleToggle(src, next)} />}
+                expanded={expanded}
+                onToggleExpand={toggleExpanded}
+              />
+            </div>
           </div>
         </div>
 

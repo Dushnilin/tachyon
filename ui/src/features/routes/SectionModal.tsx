@@ -434,7 +434,7 @@ export function SectionModal({
             />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+          <div class="ty-form-grid">
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Название секции', 'Section name')}</span>
               <input
@@ -519,7 +519,7 @@ export function SectionModal({
                   onChange={(next) => patch({ dns_detour_enabled: next })}
                 />
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+              <div class="ty-form-grid">
                 <label class="ty-stack" style={{ gap: '4px' }}>
                   <span style={{ fontSize: '12px' }}>{tr('Тип DNS', 'DNS type')}</span>
                   <Select
@@ -586,7 +586,7 @@ export function SectionModal({
           )}
 
           {action === 'fptn' && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+            <div class="ty-form-grid">
               <label class="ty-stack" style={{ gap: '4px' }}>
                 <span style={{ fontSize: '12px', fontWeight: 500 }}>
                   {tr('Токен доступа FPTN', 'FPTN access token')}
@@ -662,7 +662,7 @@ export function SectionModal({
                 {tr('Параметры Desync (Adaptive 2.0 / 3.0)', 'Desync Parameters (Adaptive 2.0 / 3.0)')}
               </strong>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+              <div class="ty-form-grid">
                 <label class="ty-stack" style={{ gap: '4px' }}>
                   <span style={{ fontSize: '12px' }}>{tr('Пресет Desync', 'Desync preset')}</span>
                   <Select
@@ -883,7 +883,7 @@ export function SectionModal({
             </div>
           )}
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+          <div class="ty-form-grid">
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Политика при сбое', 'Fail policy')}</span>
               <Select
@@ -979,7 +979,7 @@ export function SectionModal({
             />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+          <div class="ty-form-grid">
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Оператор объединения', 'Combination operator')}</span>
               <Select
@@ -1081,7 +1081,7 @@ export function SectionModal({
             />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '10px' }}>
+          <div class="ty-form-grid">
             <label class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
               <span style={{ fontSize: '12px' }}>{tr('Тип маршрутизируемого DNS', 'Routed DNS type')}</span>
               <Select value={asString(draft.routed_dns_type, 'udp')} onChange={(val) => patch({ routed_dns_type: val })} options={[{ value: 'udp', label: 'UDP' }, { value: 'dot', label: 'DoT' }, { value: 'doh', label: 'DoH' }, { value: 'doq', label: 'DoQ' }]} />
@@ -1191,7 +1191,7 @@ export function SectionModal({
             />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+          <div class="ty-form-grid">
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Режим выбора узла', 'Selection mode')}</span>
               <Select
@@ -1242,7 +1242,7 @@ export function SectionModal({
               />
             </label>
           )}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '10px' }}>
+          <div class="ty-form-grid">
             <label class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
               <span style={{ fontSize: '12px' }}>{tr('Режим фильтрации узлов', 'Node filter mode')}</span>
               <Select value={asString(draft.section_filter_mode, 'all')} onChange={(val) => patch({ section_filter_mode: val })} options={[{ value: 'all', label: tr('Все узлы', 'All') }, { value: 'include', label: tr('Включать', 'Include') }, { value: 'exclude', label: tr('Исключать', 'Exclude') }, { value: 'mixed', label: tr('Смешанный', 'Mixed') }]} />
@@ -1277,7 +1277,7 @@ export function SectionModal({
             </span>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+          <div class="ty-form-grid">
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Исходящий интерфейс', 'Bind interface')}</span>
               <input
@@ -1315,7 +1315,7 @@ export function SectionModal({
             />
           </div>
           {asBool(draft.mixed_proxy_auth_enabled, false) && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+            <div class="ty-form-grid">
               <input type="text" class="ty-input" placeholder={tr('Логин', 'Username')} value={asString(draft.mixed_proxy_username)} onInput={(e) => patch({ mixed_proxy_username: (e.currentTarget as HTMLInputElement).value })} />
               <input type="password" class="ty-input" placeholder={tr('Пароль', 'Password')} value={asString(draft.mixed_proxy_password)} onInput={(e) => patch({ mixed_proxy_password: (e.currentTarget as HTMLInputElement).value })} />
             </div>
@@ -1331,10 +1331,40 @@ export function SectionModal({
             />
           </label>
 
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 500 }}>
-              {tr('Записи hosts (по одной на строку)', 'Hosts entries (one per line)')}
-            </span>
+          <div class="ty-stack" style={{ gap: '4px' }}>
+            <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '12px', fontWeight: 500 }}>
+                {tr('Записи hosts (по одной на строку)', 'Hosts entries (one per line)')}
+              </span>
+              <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
+                {tr('Импорт файла hosts', 'Import Hosts File')}
+                <input
+                  type="file"
+                  accept=".txt,.hosts,text/plain"
+                  hidden
+                  onChange={(e) => {
+                    const inp = e.currentTarget as HTMLInputElement;
+                    const file = inp.files?.[0];
+                    if (!file) return;
+                    void file.text().then((txt) => {
+                      const prev = parseLineList(asString(draft.dns_hosts));
+                      const seen = new Set(prev);
+                      for (const raw of txt.split(/\r?\n/)) {
+                        const line = raw.replace(/#.*$/, '').trim();
+                        if (!line || /^(127\.0\.0\.1|::1|0\.0\.0\.0)\s/.test(line)) continue;
+                        if (!seen.has(line)) {
+                          seen.add(line);
+                          prev.push(line);
+                        }
+                      }
+                      patch({ dns_hosts: prev.join('\n') });
+                      showToast(tr('Записи hosts импортированы', 'Hosts entries imported'), 'success');
+                    });
+                    inp.value = '';
+                  }}
+                />
+              </label>
+            </div>
             <textarea
               class="ty-input"
               rows={3}
@@ -1342,7 +1372,7 @@ export function SectionModal({
               placeholder="1.2.3.4 example.com"
               onInput={(e) => patch({ dns_hosts: (e.currentTarget as HTMLTextAreaElement).value })}
             />
-          </label>
+          </div>
 
           <label class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px', fontWeight: 500 }}>

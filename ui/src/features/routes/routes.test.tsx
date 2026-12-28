@@ -17,6 +17,7 @@ import { RuleTracerCard } from './RuleTracerCard';
 import { OutboundModal } from './OutboundModal';
 import { ConditionModal } from './ConditionModal';
 import { BalancerModal } from './BalancerModal';
+import { OutboundGroupsPanel } from './OutboundGroupsPanel';
 import { SectionModal } from './SectionModal';
 import {
   BALANCER_QUICK_TEMPLATES,
@@ -34,6 +35,14 @@ function mount(vnode: preact.ComponentChild): HTMLElement {
     render(vnode, container);
   });
   return container;
+}
+
+function setInputValue(el: HTMLInputElement, value: string): void {
+  act(() => {
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
 }
 
 async function flushPromises(times = 6): Promise<void> {
@@ -637,6 +646,8 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     )) as HTMLButtonElement | null;
     expect(quickPick).not.toBeNull();
     act(() => quickPick!.click());
+    setInputValue(root.querySelector('[data-quick-create-name]') as HTMLInputElement, 'Amnezia');
+    act(() => (root.querySelector('[data-quick-create-confirm]') as HTMLButtonElement).click());
     await flushPromises();
 
     const newModal = root.querySelector('[role="dialog"]')!;
@@ -687,6 +698,8 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     )) as HTMLButtonElement | null;
     expect(quickPick).not.toBeNull();
     act(() => quickPick!.click());
+    setInputValue(root.querySelector('[data-quick-create-name]') as HTMLInputElement, 'MultiTest');
+    act(() => (root.querySelector('[data-quick-create-confirm]') as HTMLButtonElement).click());
     await flushPromises();
 
     const modal = root.querySelector('[role="dialog"]')!;
@@ -776,6 +789,8 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     )) as HTMLButtonElement | null;
     expect(quickPick).not.toBeNull();
     act(() => quickPick!.click());
+    setInputValue(root.querySelector('[data-quick-create-name]') as HTMLInputElement, 'ProxySec');
+    act(() => (root.querySelector('[data-quick-create-confirm]') as HTMLButtonElement).click());
     await flushPromises();
 
     const modal = root.querySelector('[role="dialog"]')!;
@@ -959,6 +974,14 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     act(() => addBtn.click());
     const dnsPick = (await waitForSelector(root, '[data-quick-template="dns"]')) as HTMLButtonElement;
     act(() => dnsPick.click());
+    const wanCheck = root.querySelector('[data-quick-dns-wan]') as HTMLInputElement | null;
+    expect(wanCheck).not.toBeNull();
+    act(() => {
+      wanCheck!.checked = true;
+      wanCheck!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    setInputValue(root.querySelector('[data-quick-create-name]') as HTMLInputElement, 'DNS ISP');
+    act(() => (root.querySelector('[data-quick-create-confirm]') as HTMLButtonElement).click());
     await flushPromises();
     const modal = root.querySelector('[role="dialog"]') as HTMLElement;
     expect(modal.textContent).toContain('DNS провайдера (WAN)');
@@ -1173,11 +1196,31 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
   });
 
   it('Wave 3 Round 1: enforces exact Rust serde payload types across Outbound, Section, Condition, Balancer modals and wires quick templates', async () => {
-    expect(SECTION_QUICK_TEMPLATES.some((t) => t.id === 'cs2_udp_desync')).toBe(true);
-    expect(SECTION_QUICK_TEMPLATES.some((t) => t.id === 'warp_auto')).toBe(true);
+    expect(SECTION_QUICK_TEMPLATES.map((t) => t.id)).toEqual([
+      'proxy',
+      'dpi',
+      'cs2_faceit',
+      'discord_desync',
+      'bypass',
+      'block',
+      'dns',
+    ]);
     expect(CONDITION_QUICK_TEMPLATES.length).toBeGreaterThanOrEqual(3);
     expect(CONDITION_QUICK_TEMPLATES.every((t) => !('operator' in t.draft))).toBe(true);
-    expect(BALANCER_QUICK_TEMPLATES.length).toBeGreaterThanOrEqual(6);
+    expect(BALANCER_QUICK_TEMPLATES.map((t) => t.id)).toEqual([
+      'urltest',
+      'stability',
+      'sticky',
+      'least_load',
+      'weighted',
+      'passive',
+      'hedged',
+      'throughput',
+      'quota',
+      'round_robin',
+      'failover',
+      'priority',
+    ]);
 
     // 1. OutboundModal: canonical wg_* keys, bool custom_device_headers, string desync_udp_keep_socket, numeric ports/concurrency
     const saveSrc = vi.spyOn(endpoints.sources, 'save').mockResolvedValue({ ok: true });
@@ -1366,5 +1409,56 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(cView.querySelector('[data-quick-conditions-btn]')).not.toBeNull();
     const bView = mount(<BalancersView navKey="section:balancers" />);
     expect(bView.querySelector('[data-quick-balancers-btn]')).not.toBeNull();
+  });
+
+  it('Wave 2 parity: localizes OutboundModal desync & OutboundGroupsPanel labels and exposes urltest_active_check_interval', () => {
+    const desyncOb = mount(
+      <OutboundModal
+        initial={{ id: 'src_d', name: 'Desync', source_type: 'desync' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const desyncText = desyncOb.textContent ?? '';
+    for (const raw of [
+      'desync_repeats',
+      'desync_split_delay_ms',
+      'desync_udp_fake_payload',
+      'desync_udp_out_range',
+      'desync_udp_keep_socket',
+    ]) {
+      expect(desyncText).not.toContain(raw);
+    }
+    expect(desyncText).toContain('Удерживать UDP-сокет');
+    expect(desyncText).toContain('Скрыть на Дашборде');
+
+    const grpRoot = mount(
+      <>
+        <OutboundGroupsPanel
+          groups={[{ id: 'g1', name: 'EU' }]}
+          sources={[]}
+          onChanged={() => undefined}
+        />
+        <ModalHost />
+      </>,
+    );
+    act(() => (grpRoot.querySelector('[data-add-group]') as HTMLButtonElement).click());
+    const grpText = grpRoot.querySelector('[data-outbound-group-modal]')?.textContent ?? '';
+    for (const raw of ['source_refs', 'primary_refs', 'backup_refs', 'include_servers', 'exclude_servers']) {
+      expect(grpText).not.toContain(raw);
+    }
+    expect(grpText).toContain('Основные источники');
+    expect(grpText).toContain('Включить узлы');
+
+    const urltestBal = mount(
+      <BalancerModal
+        initial={{ id: 'b_ut', name: 'UT', balancer_type: 'urltest', urltest_active_check_interval: '10s' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(
+      (urltestBal.querySelector('[data-field="urltest_active_check_interval"]') as HTMLInputElement)?.value,
+    ).toBe('10s');
   });
 });

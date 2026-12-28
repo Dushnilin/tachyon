@@ -126,9 +126,9 @@ function GroupEditorModal({
   };
 
   const refPickers: Array<[string, string[], (v: string[]) => void]> = [
-    ['source_refs', sourceRefs, setSourceRefs],
-    ['primary_refs', primaryRefs, setPrimaryRefs],
-    ['backup_refs', backupRefs, setBackupRefs],
+    [tr('Источники', 'Sources'), sourceRefs, setSourceRefs],
+    [tr('Основные источники', 'Primary sources'), primaryRefs, setPrimaryRefs],
+    [tr('Резервные источники', 'Backup sources'), backupRefs, setBackupRefs],
   ];
   const textFields: Array<[string, string, (v: string) => void, string]> = [
     [tr('Страны (вкл)', 'Include countries'), incFlags, setIncFlags, 'NL,DE'],
@@ -156,7 +156,7 @@ function GroupEditorModal({
           ))}
         </div>
       )}
-      <div class="ty-quick-template-grid">
+      <div class="ty-form-grid">
         <label class="ty-stack" style={{ gap: '4px' }}>
           <span style={{ fontSize: '12px' }}>{tr('Название', 'Name')}</span>
           <input type="text" class="ty-input" data-group-name-input value={name} placeholder="EU Pool" onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)} />
@@ -173,25 +173,25 @@ function GroupEditorModal({
         ))}
       </div>
       <Switch checked={enabled} label={tr('Активна', 'Enabled')} onChange={setEnabled} />
-      <div class="ty-quick-template-grid">
+      <div class="ty-form-grid">
         {refPickers.map(([lbl, vals, set]) => (
           <div key={lbl} class="ty-stack" style={{ gap: '4px' }}>
-            <span class="mono" style={{ fontSize: '11.5px' }}>{lbl}</span>
+            <span style={{ fontSize: '12px' }}>{lbl}</span>
             <SearchableMultiSelect values={vals} choices={srcChoices} showChips onChange={set} />
           </div>
         ))}
       </div>
-      <div class="ty-quick-template-grid">
+      <div class="ty-form-grid">
         <div class="ty-stack" style={{ gap: '4px' }}>
-          <span class="mono" style={{ fontSize: '11.5px' }}>include_servers</span>
+          <span style={{ fontSize: '12px' }}>{tr('Включить узлы', 'Include nodes')}</span>
           <SearchableMultiSelect values={incServers} choices={poolNodeChoices} allowCustom showChips onChange={setIncServers} />
         </div>
         <div class="ty-stack" style={{ gap: '4px' }}>
-          <span class="mono" style={{ fontSize: '11.5px' }}>exclude_servers</span>
+          <span style={{ fontSize: '12px' }}>{tr('Исключить узлы', 'Exclude nodes')}</span>
           <SearchableMultiSelect values={excServers} choices={poolNodeChoices} allowCustom showChips onChange={setExcServers} />
         </div>
       </div>
-      <div class="ty-quick-template-grid">
+      <div class="ty-form-grid">
         {textFields.map(([lbl, val, set, ph]) => (
           <label key={lbl} class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px' }}>{lbl}</span>
@@ -199,7 +199,7 @@ function GroupEditorModal({
           </label>
         ))}
       </div>
-      <div class="ty-quick-template-grid">
+      <div class="ty-form-grid">
         <input
           type="text"
           class="ty-input mono"

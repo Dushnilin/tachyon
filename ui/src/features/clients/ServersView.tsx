@@ -54,14 +54,33 @@ const STREAM_TRANSPORT_PROTOS = new Set([
   'socks',
   'mixed',
 ]);
-const QUICK_SERVER_TEMPLATES = [
-  { protocol: 'vless', label: 'VLESS Reality', security: 'reality', port: 443 },
-  { protocol: 'awg', label: 'AmneziaWG', security: 'none', port: 51820 },
-  { protocol: 'hysteria2', label: 'Hysteria2', security: 'tls', port: 8443 },
-  { protocol: 'tuic', label: 'TUIC v5', security: 'tls', port: 8444 },
-  { protocol: 'shadowsocks', label: 'Shadowsocks', security: 'none', port: 8388 },
-  { protocol: 'mixed', label: 'Mixed Proxy', security: 'none', port: 10808 },
-] as const;
+type SrvTpl = readonly [string, string, string, string, 'zap' | 'rocket' | 'lock' | 'shield' | 'sparkles' | 'radio' | 'globe' | 'compass' | 'file', JsonRecord];
+export const SERVER_QUICK_TEMPLATES: readonly SrvTpl[] = [
+  ['vless_reality', 'VLESS + REALITY (TCP / XHTTP / gRPC)', 'TLS 1.3 REALITY без домена', 'TLS 1.3 REALITY without domain', 'zap', { enabled: true, protocol: 'vless', security: 'reality', transport: 'tcp', listen_port: 443 }],
+  ['hysteria2', 'Hysteria2 (QUIC / UDP)', 'QUIC для сетей с потерями', 'QUIC for lossy networks', 'rocket', { enabled: true, protocol: 'hysteria2', security: 'tls', listen_port: 8443 }],
+  ['awg_31', 'AmneziaWG 3.1 (VPN)', 'Защита заголовков и паддинг', 'Header protection & padding', 'lock', { enabled: true, protocol: 'awg', listen_port: 51820, awg_version: '3.1', awg_content_padding_addition: '38-104', awg_rekey_after_time: '120', awg_rekey_timeout: '5', awg_reject_after_time: '180', awg_keepalive_timeout: '10', awg_max_handshake_attempts: '10' }],
+  ['awg_20', 'AmneziaWG 2.0 (VPN)', 'Совместимость со старыми клиентами', 'Legacy client compatibility', 'lock', { enabled: true, protocol: 'awg', listen_port: 51820, awg_version: '2.0' }],
+  ['tuic', 'TUIC v5 (QUIC BBR)', 'QUIC с BBR и 0-RTT', 'QUIC with BBR and 0-RTT', 'zap', { enabled: true, protocol: 'tuic', security: 'tls', listen_port: 8443 }],
+  ['anytls', 'AnyTLS (TLS Padding)', 'TLS с выравниванием пакетов', 'TLS with packet padding', 'shield', { enabled: true, protocol: 'anytls', security: 'tls', listen_port: 443 }],
+  ['shadowtls', 'ShadowTLS v3', 'TLS 1.3 handshake обёртка', 'TLS 1.3 handshake wrapper', 'shield', { enabled: true, protocol: 'shadowtls', security: 'none', listen_port: 443 }],
+  ['mieru', 'Mieru (TCP / UDP Multi-Port)', 'Мультипортовый AEAD (2012-2022)', 'Multi-port AEAD (2012-2022)', 'shield', { enabled: true, protocol: 'mieru', listen_port: '2012-2022', mieru_transport: 'TCP', mieru_multiplexing: 'MULTIPLEXING_HIGH' }],
+  ['tewfai', 'TewFai (PQC + Shaper)', 'PQC и сглаживание трафика', 'PQC & traffic shaping', 'sparkles', { enabled: true, protocol: 'tewfai', security: 'tls', listen_port: 8443 }],
+  ['wdtt', 'CSQTT / WDTT v3 (UDP / DTLS)', 'Профили audio, rtp, dtls, raw', 'audio, rtp, dtls, raw profiles', 'radio', { enabled: true, protocol: 'wdtt', security: 'none', listen_port: 46000, wdtt_mode: 'csqtt', wdtt_obfs: 'audio', wdtt_network: '10.66.0.1/16', wdtt_mtu: 1350 }],
+  ['trusttunnel', 'TrustTunnel (HTTP/2 / H3)', 'Туннель поверх HTTPS / H3', 'HTTPS / H3 edge tunnel', 'globe', { enabled: true, protocol: 'trusttunnel', security: 'tls', listen_port: 443 }],
+  ['naive', 'NaiveProxy (HTTP/2 / QUIC)', 'HTTPS forward proxy', '', 'globe', { enabled: true, protocol: 'naive', security: 'tls', listen_port: 443 }],
+  ['masque', 'MASQUE (HTTP/3 Connect-IP)', 'RFC 9298/9484 HTTP/3', '', 'rocket', { enabled: true, protocol: 'masque', security: 'tls', listen_port: 8443 }],
+  ['openconnect', 'OpenConnect VPN', 'AnyConnect, GP, NC, F5, Fortinet', '', 'lock', { enabled: true, protocol: 'openconnect', security: 'tls', listen_port: 443 }],
+  ['fptn', 'FPTN', 'TLS + пиннинг и токен', 'TLS pinning & token access', 'shield', { enabled: true, protocol: 'fptn', security: 'tls', listen_port: 443 }],
+  ['trojan', 'Trojan (TLS)', 'Классический TLS-прокси', 'Classic TLS proxy', 'lock', { enabled: true, protocol: 'trojan', security: 'tls', transport: 'tcp', listen_port: 443 }],
+  ['vmess', 'VMess (TLS / WS / gRPC)', 'WS, gRPC и XHTTP', 'WS, gRPC and XHTTP', 'zap', { enabled: true, protocol: 'vmess', security: 'tls', transport: 'ws', listen_port: 443 }],
+  ['shadowsocks', 'Shadowsocks (2022 / AEAD)', 'Лёгкий AEAD-прокси', 'Fast AEAD proxy', 'zap', { enabled: true, protocol: 'shadowsocks', security: 'none', listen_port: 8388 }],
+  ['mtproto', 'MTProto (Telegram Proxy)', 'Telegram FakeTLS прокси', 'Telegram FakeTLS proxy', 'rocket', { enabled: true, protocol: 'mtproto', security: 'none', listen_port: 443 }],
+  ['mixed', 'Mixed (SOCKS5 + HTTP Proxy)', 'SOCKS5 и HTTP на одном порту', 'SOCKS5 + HTTP single port', 'radio', { enabled: true, protocol: 'mixed', security: 'none', listen_port: 2080 }],
+  ['socks', 'SOCKS5 Proxy', 'TCP/UDP ретрансляция', 'TCP/UDP relay', 'radio', { enabled: true, protocol: 'socks', security: 'none', listen_port: 1080 }],
+  ['http', 'HTTP / HTTPS Proxy', 'HTTP CONNECT прокси', 'HTTP CONNECT proxy', 'globe', { enabled: true, protocol: 'http', security: 'none', listen_port: 8080 }],
+  ['tailscale', 'Tailscale (Mesh VPN / Exit Node)', 'Вход в tailnet и Exit Node', 'Tailnet & Exit Node endpoint', 'compass', { enabled: true, protocol: 'tailscale', security: 'none' }],
+  ['json_inbound', 'JSON Inbound', 'Произвольный JSON inbound', 'Custom raw JSON inbound', 'file', { enabled: true, protocol: 'json_inbound', security: 'none' }],
+];
 
 function loadSavedOrder(): string[] {
   try {
@@ -93,7 +112,6 @@ export default function ServersView(_props: ScreenProps) {
   const [orderIds, setOrderIds] = useState<string[]>(loadSavedOrder);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
-  const [quickOpen, setQuickOpen] = useState(false);
 
   const [connectionsRaw, setConnectionsRaw] = useState<JsonRecord | null>(null);
   const [runtimeState, setRuntimeState] = useState<RuntimeSectionStateResponse | null>(null);
@@ -296,6 +314,23 @@ export default function ServersView(_props: ScreenProps) {
     });
   };
 
+  const openQuickCreateServer = () => {
+    void import('../routes/QuickCreateModal').then((m) =>
+      m.openQuickCreateModal({
+        id: 'quick-create-server',
+        title: tr('Быстрое создание сервера', 'Quick Create Server'),
+        entity: 'server',
+        placeholder: 'VLESS Reality, Hysteria2',
+        templates: m.toQuickTemplates(
+          SERVER_QUICK_TEMPLATES.map(([id, title, ruDesc, enDesc, icon, draft]) => [
+            id, title, '', ruDesc, enDesc, icon, draft,
+          ]),
+        ),
+        onConfirm: (draft) => openServerModal(draft),
+      }),
+    );
+  };
+
   const openShareModal = (srv: JsonRecord) => {
     const srvId = entityId(srv);
     const id = openModal({
@@ -491,44 +526,20 @@ export default function ServersView(_props: ScreenProps) {
               type="button"
               class="tachyon-studio-btn tachyon-studio-btn--ghost"
               data-quick-server-toggle
-              onClick={() => setQuickOpen((p) => !p)}
+              onClick={openQuickCreateServer}
             >
               <span>{tr('Шаблоны', 'Templates')}</span>
             </button>
             <button
               type="button"
               class="tachyon-studio-btn tachyon-studio-btn--primary"
-              onClick={() => openServerModal(null)}
+              onClick={openQuickCreateServer}
             >
               <IconPlus size={14} />
               <span>{tr('Добавить сервер', 'Add server')}</span>
             </button>
           </div>
         </div>
-
-        {quickOpen && (
-          <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }} data-server-quick-templates>
-            {QUICK_SERVER_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.protocol}
-                type="button"
-                class="tachyon-studio-action-btn"
-                data-server-template={tpl.protocol}
-                onClick={() => {
-                  setQuickOpen(false);
-                  openServerModal({
-                    label: tpl.label,
-                    protocol: tpl.protocol,
-                    security: tpl.security,
-                    listen_port: tpl.port,
-                  });
-                }}
-              >
-                {tpl.label} (:{tpl.port})
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       {subWanOpen && (

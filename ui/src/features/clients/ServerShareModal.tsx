@@ -7,10 +7,9 @@ import { Select } from '../../components/Select';
 import { qrSvgDataUri } from '../../helpers/qr';
 import { tr } from '../../i18n';
 import { useAppSelector } from '../../store/appStore';
-import { openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
-import { asString } from '../dashboard/helpers';
-import { copyToClipboard, downloadTextFile } from './types';
+import { asNumber, asString } from '../dashboard/helpers';
+import { copyToClipboard, downloadTextFile, getProtocolLabel } from './types';
 
 export interface ServerShareModalProps {
   serverId: string;
@@ -98,6 +97,7 @@ export function ServerShareModal({
   const [data, setData] = useState<JsonRecord | null>(null);
   const [selectedHost, setSelectedHost] = useState('');
   const [awgVersion, setAwgVersion] = useState('2.0');
+  const [zoomOpen, setZoomOpen] = useState(false);
   const [qrMode, setQrMode] = useState<'uri' | 'conf' | 'vpn' | 'token'>(
     isWg ? 'conf' : 'uri',
   );
@@ -194,21 +194,8 @@ export function ServerShareModal({
           : uri || wgConf || vpnUri;
   const qrSrc = activeQrText ? qrSvgDataUri(activeQrText) : '';
   const compatibleApps = clientAppsForProtocol(normProto);
-
-  const openZoom = () => {
-    if (!qrSrc) return;
-    openModal({
-      title: serverLabel,
-      size: 'sm',
-      content: (
-        <div class="ty-row" style={{ justifyContent: 'center', padding: '8px' }}>
-          <div class="ty-qr-frame">
-            <img src={qrSrc} alt="QR" style={{ width: '280px', maxWidth: '75vw' }} />
-          </div>
-        </div>
-      ),
-    });
-  };
+  const listenPort = asNumber(data?.listen_port, 0);
+  const endpointText = effectiveHost ? (listenPort > 0 ? `${effectiveHost}:${listenPort}` : effectiveHost) : '—';
 
   const handleCopy = (value: string, msg: string) => {
     void copyToClipboard(value).then((ok) =>
@@ -217,7 +204,7 @@ export function ServerShareModal({
   };
 
   return (
-    <div class="ty-stack">
+    <div class="fkp-server-info-modal">
       {loading && (
         <div class="ty-muted">{tr('Формирование ссылки и QR-кода...', 'Generating link and QR...')}</div>
       )}
@@ -229,241 +216,254 @@ export function ServerShareModal({
       )}
 
       {!loading && !error && (
-        <>
-          {isJsonOrTailscale && (
-            <div class="ty-device-card" data-server-share-special={normProto}>
-              <strong>
-                {normProto === 'tailscale'
-                  ? tr('Подключение через Tailscale', 'Tailscale Mesh Access')
-                  : tr('Пользовательский inbound JSON', 'Custom inbound JSON')}
-              </strong>
-              <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
-                {normProto === 'tailscale'
-                  ? tr(
-                      'Клиенты подключаются через ваш Tailscale tailnet — отдельная URI-ссылка не требуется.',
-                      'Clients connect via your Tailscale tailnet — no standalone URI link is required.',
-                    )
-                  : tr(
-                      'Параметры подключения задаются вручную согласно вашему custom JSON inbound.',
-                      'Client connection parameters follow your custom JSON inbound definition.',
-                    )}
-              </p>
-            </div>
-          )}
+        <div class="fkp-server-info-modal__container">
+          <div class="fkp-server-info-modal__qr-col">
+            {((uri && wgConf) || (isAwg && (wgConf || vpnUri)) || (isFptn && fptnToken)) && (
+              <div class="ty-row" style={{ gap: '6px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                {wgConf && (
+                  <button
+                    type="button"
+                    class={`btn btn-sm ${qrMode === 'conf' ? 'btn-primary' : ''}`}
+                    onClick={() => setQrMode('conf')}
+                  >
+                    .conf
+                  </button>
+                )}
+                {isAwg && vpnUri && (
+                  <button
+                    type="button"
+                    class={`btn btn-sm ${qrMode === 'vpn' ? 'btn-primary' : ''}`}
+                    data-share-mode-vpn="true"
+                    onClick={() => setQrMode('vpn')}
+                  >
+                    vpn://
+                  </button>
+                )}
+                {uri && (
+                  <button
+                    type="button"
+                    class={`btn btn-sm ${qrMode === 'uri' ? 'btn-primary' : ''}`}
+                    onClick={() => setQrMode('uri')}
+                  >
+                    {isFptn ? tr('QR: Ссылка', 'QR: Link') : 'URI'}
+                  </button>
+                )}
+                {isFptn && fptnToken && (
+                  <button
+                    type="button"
+                    class={`btn btn-sm ${qrMode === 'token' ? 'btn-primary' : ''}`}
+                    data-share-mode-token="true"
+                    onClick={() => setQrMode('token')}
+                  >
+                    {tr('QR: Токен', 'QR: Token')}
+                  </button>
+                )}
+              </div>
+            )}
 
-          {hostChoices.length > 0 && (
-            <div class="ty-form-row">
-              <label class="ty-form-row__label" for="ty-share-host">
-                {tr('Хост подключения', 'Connection host')}
-              </label>
-              <Select
-                id="ty-share-host"
-                value={effectiveHost}
-                options={hostChoices}
-                onChange={(next) => setSelectedHost(next)}
-              />
-            </div>
-          )}
+            {qrSrc && (
+              <>
+                <div class="fkp-server-info-modal__qr-card">
+                  <img
+                    class="fkp-server-info-modal__qr-image"
+                    src={qrSrc}
+                    alt="QR"
+                    title={tr('Нажмите для увеличения', 'Click to enlarge')}
+                    onClick={() => setZoomOpen(true)}
+                  />
+                </div>
+                <p class="fkp-server-info-modal__qr-hint">
+                  {tr('Нажмите на QR-код для увеличения', 'Click QR code to enlarge')}
+                </p>
+              </>
+            )}
 
-          {showCgnatWarn && (
-            <div class="tachyon-auth-warn" role="status" data-share-cgnat-warn="true">
-              {tr(
-                'Выбран частный или CGNAT IP-адрес. Внешние клиенты из интернета не смогут подключиться напрямую — укажите публичный IP или DDNS.',
-                'Selected address is private or CGNAT. External internet clients cannot reach it directly — choose a public IP or DDNS hostname.',
+            {compatibleApps.length > 0 && (
+              <div class="ty-row" style={{ gap: '4px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                {compatibleApps.map((app) => (
+                  <span key={app} class="fkp-server-info-modal__badge">
+                    {app}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div class="fkp-server-info-modal__details-col">
+            <div class="fkp-server-info-modal__details-grid">
+              <div class="fkp-server-info-modal__detail-item">
+                <span class="fkp-server-info-modal__detail-label">{tr('Имя сервера', 'Server name')}</span>
+                <span class="fkp-server-info-modal__detail-value fkp-server-info-modal__detail-value--title">{serverLabel}</span>
+              </div>
+              <div class="fkp-server-info-modal__detail-item">
+                <span class="fkp-server-info-modal__detail-label">{tr('Тип', 'Type')}</span>
+                <span class="fkp-server-info-modal__detail-value fkp-server-info-modal__badge">{getProtocolLabel(normProto)}</span>
+              </div>
+              <div class="fkp-server-info-modal__detail-item">
+                <span class="fkp-server-info-modal__detail-label">{tr('Адрес', 'Address')}</span>
+                <span class="fkp-server-info-modal__detail-value fkp-server-info-modal__detail-value--mono">{endpointText}</span>
+              </div>
+            </div>
+
+            {isJsonOrTailscale && (
+              <div class="fkp-server-info-modal__details-grid" data-server-share-special={normProto}>
+                <strong>
+                  {normProto === 'tailscale'
+                    ? tr('Подключение через Tailscale', 'Tailscale Mesh Access')
+                    : tr('Пользовательский inbound JSON', 'Custom inbound JSON')}
+                </strong>
+                <span class="ty-muted" style={{ fontSize: '12px' }}>
+                  {normProto === 'tailscale'
+                    ? tr('Клиенты подключаются через ваш Tailscale tailnet — отдельная URI-ссылка не требуется.', 'Clients connect via your Tailscale tailnet — no standalone URI link is required.')
+                    : tr('Параметры подключения задаются вручную согласно вашему custom JSON inbound.', 'Client connection parameters follow your custom JSON inbound definition.')}
+                </span>
+              </div>
+            )}
+
+            {showCgnatWarn && (
+              <div class="fkp-server-info-modal__warning" role="status" data-share-cgnat-warn="true">
+                {tr(
+                  'Выбран частный или CGNAT IP-адрес. Внешние клиенты из интернета не смогут подключиться напрямую — укажите публичный IP или DDNS.',
+                  'Selected address is private or CGNAT. External internet clients cannot reach it directly — choose a public IP or DDNS hostname.',
+                )}
+              </div>
+            )}
+
+            <div class="fkp-server-info-modal__link-section">
+              {hostChoices.length > 0 && (
+                <>
+                  <label class="fkp-server-info-modal__detail-label" for="ty-share-host">
+                    {tr('Адрес роутера', 'Router address')}
+                  </label>
+                  <Select
+                    id="ty-share-host"
+                    value={effectiveHost}
+                    options={hostChoices}
+                    onChange={(next) => setSelectedHost(next)}
+                  />
+                </>
               )}
-            </div>
-          )}
 
-          {isAwg && (
-            <div class="ty-row" style={{ gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <label class="ty-form-row__label" for="ty-share-awg-ver">
-                {tr('Версия AmneziaWG', 'AmneziaWG version')}
-              </label>
-              <Select
-                id="ty-share-awg-ver"
-                value={awgVersion}
-                options={[
-                  { value: '2.0', label: 'AWG 2.0' },
-                  { value: '3.0', label: 'AWG 3.0' },
-                  { value: '3.1', label: 'AWG 3.1' },
-                ]}
-                onChange={setAwgVersion}
-              />
-              {awgVersion !== '2.0' && (
-                <span class="badge badge-warn">
-                  {tr(
-                    `Требуется клиент с поддержкой AWG ${awgVersion}`,
-                    `Requires AWG ${awgVersion}-compatible client`,
+              {isAwg && (
+                <div class="ty-row" style={{ gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <label class="fkp-server-info-modal__detail-label" for="ty-share-awg-ver">
+                    {tr('Версия AmneziaWG', 'AmneziaWG version')}
+                  </label>
+                  <Select
+                    id="ty-share-awg-ver"
+                    value={awgVersion}
+                    options={(['2.0', '3.0', '3.1'] as const).map((v) => ({ value: v, label: `AWG ${v}` }))}
+                    onChange={setAwgVersion}
+                  />
+                  {awgVersion !== '2.0' && (
+                    <span class="badge badge-warn">
+                      {tr(`Требуется клиент с поддержкой AWG ${awgVersion}`, `Requires AWG ${awgVersion}-compatible client`)}
+                    </span>
                   )}
-                </span>
+                </div>
               )}
-            </div>
-          )}
 
-          {((uri && wgConf) || (isAwg && (wgConf || vpnUri)) || (isFptn && fptnToken)) && (
-            <div class="ty-row" style={{ gap: '6px', justifyContent: 'center', flexWrap: 'wrap' }}>
-              {wgConf && (
-                <button
-                  type="button"
-                  class={`btn btn-sm ${qrMode === 'conf' ? 'btn-primary' : ''}`}
-                  onClick={() => setQrMode('conf')}
-                >
-                  .conf
-                </button>
-              )}
-              {isAwg && vpnUri && (
-                <button
-                  type="button"
-                  class={`btn btn-sm ${qrMode === 'vpn' ? 'btn-primary' : ''}`}
-                  data-share-mode-vpn="true"
-                  onClick={() => setQrMode('vpn')}
-                >
-                  vpn://
-                </button>
-              )}
               {uri && (
-                <button
-                  type="button"
-                  class={`btn btn-sm ${qrMode === 'uri' ? 'btn-primary' : ''}`}
-                  onClick={() => setQrMode('uri')}
-                >
-                  {isFptn ? tr('QR: Ссылка', 'QR: Link') : 'URI'}
-                </button>
+                <>
+                  <span class="fkp-server-info-modal__detail-label">{tr('Ссылка подключения', 'Client URI')}</span>
+                  <textarea class="fkp-server-info-modal__link" rows={2} readOnly value={uri} />
+                  <button
+                    type="button"
+                    class="btn btn-sm fkp-server-info-modal__copy-btn"
+                    onClick={() => handleCopy(uri, tr('Ссылка скопирована', 'URI copied'))}
+                  >
+                    <IconCopy size={13} />
+                    <span>{tr('Копировать', 'Copy')}</span>
+                  </button>
+                </>
               )}
+
               {isFptn && fptnToken && (
-                <button
-                  type="button"
-                  class={`btn btn-sm ${qrMode === 'token' ? 'btn-primary' : ''}`}
-                  data-share-mode-token="true"
-                  onClick={() => setQrMode('token')}
-                >
-                  {tr('QR: Токен', 'QR: Token')}
-                </button>
+                <>
+                  <span class="fkp-server-info-modal__detail-label">{tr('Токен FPTN', 'FPTN Token')}</span>
+                  <textarea class="fkp-server-info-modal__link" rows={3} readOnly value={fptnToken} />
+                  <button
+                    type="button"
+                    class="btn btn-sm fkp-server-info-modal__copy-btn"
+                    onClick={() => handleCopy(fptnToken, tr('Токен скопирован', 'Token copied'))}
+                  >
+                    <IconCopy size={13} />
+                    <span>{tr('Копировать токен', 'Copy token')}</span>
+                  </button>
+                </>
+              )}
+
+              {isAwg && vpnUri && (
+                <>
+                  <span class="fkp-server-info-modal__detail-label">AmneziaVPN (vpn://)</span>
+                  <textarea class="fkp-server-info-modal__link" rows={3} readOnly value={vpnUri} />
+                  <button
+                    type="button"
+                    class="btn btn-sm fkp-server-info-modal__copy-btn"
+                    onClick={() => handleCopy(vpnUri, tr('vpn:// скопирована', 'vpn:// copied'))}
+                  >
+                    <IconCopy size={13} />
+                    <span>{tr('Копировать vpn://', 'Copy vpn://')}</span>
+                  </button>
+                </>
+              )}
+
+              {fullSubUrl && (
+                <>
+                  <span class="fkp-server-info-modal__detail-label">{tr('URL общей подписки', 'Subscription URL')}</span>
+                  <textarea class="fkp-server-info-modal__link" rows={2} readOnly value={fullSubUrl} />
+                  <button
+                    type="button"
+                    class="btn btn-sm fkp-server-info-modal__copy-btn"
+                    onClick={() => handleCopy(fullSubUrl, tr('URL подписки скопирован', 'Subscription URL copied'))}
+                  >
+                    <IconCopy size={13} />
+                    <span>{tr('Копировать', 'Copy')}</span>
+                  </button>
+                </>
+              )}
+
+              {wgConf && (
+                <>
+                  <span class="fkp-server-info-modal__detail-label">{tr('Конфигурация (.conf)', 'Config (.conf)')}</span>
+                  <textarea class="fkp-server-info-modal__link" rows={5} readOnly value={wgConf} />
+                  <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary fkp-server-info-modal__copy-btn"
+                      onClick={() => downloadTextFile(`tachyon-${serverId}.conf`, wgConf)}
+                    >
+                      <IconDownload size={13} />
+                      <span>{tr('Скачать .conf', 'Download .conf')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm fkp-server-info-modal__copy-btn"
+                      onClick={() => handleCopy(wgConf, tr('Конфиг скопирован', 'Config copied'))}
+                    >
+                      <IconCopy size={13} />
+                      <span>{tr('Копировать .conf', 'Copy .conf')}</span>
+                    </button>
+                  </div>
+                </>
               )}
             </div>
-          )}
+          </div>
+        </div>
+      )}
 
-          {qrSrc && (
-            <div class="ty-row" style={{ justifyContent: 'center' }}>
-              <div
-                class="ty-qr-frame"
-                style={{ cursor: 'zoom-in' }}
-                title={tr('Нажмите для увеличения', 'Click to enlarge')}
-                onClick={openZoom}
-              >
-                <img src={qrSrc} alt="QR" width={200} height={200} />
-              </div>
-            </div>
-          )}
-
-          {compatibleApps.length > 0 && (
-            <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', justifyContent: 'center' }}>
-              <span class="ty-subtle" style={{ fontSize: '11.5px' }}>
-                {tr('Клиенты:', 'Apps:')}
-              </span>
-              {compatibleApps.map((app) => (
-                <span key={app} class="badge badge-proto">
-                  {app}
-                </span>
-              ))}
-            </div>
-          )}
-
-          {uri && (
-            <div class="ty-form-row">
-              <label class="ty-form-row__label">{tr('Ссылка подключения', 'Client URI')}</label>
-              <div class="ty-row" style={{ gap: '6px' }}>
-                <input type="text" class="ty-input mono" readOnly value={uri} />
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onClick={() => handleCopy(uri, tr('Ссылка скопирована', 'URI copied'))}
-                >
-                  <IconCopy size={13} />
-                  <span>{tr('Копировать', 'Copy')}</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {isFptn && fptnToken && (
-            <div class="ty-form-row">
-              <label class="ty-form-row__label">{tr('Токен FPTN', 'FPTN Token')}</label>
-              <textarea class="ty-textarea mono" rows={3} readOnly value={fptnToken} />
-              <div class="ty-row" style={{ gap: '6px', marginTop: '4px' }}>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onClick={() => handleCopy(fptnToken, tr('Токен скопирован', 'Token copied'))}
-                >
-                  <IconCopy size={13} />
-                  <span>{tr('Копировать токен', 'Copy token')}</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {isAwg && vpnUri && (
-            <div class="ty-form-row">
-              <label class="ty-form-row__label">AmneziaVPN (vpn://)</label>
-              <textarea class="ty-textarea mono" rows={3} readOnly value={vpnUri} />
-              <div class="ty-row" style={{ gap: '6px', marginTop: '4px' }}>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onClick={() => handleCopy(vpnUri, tr('vpn:// скопирована', 'vpn:// copied'))}
-                >
-                  <IconCopy size={13} />
-                  <span>{tr('Копировать vpn://', 'Copy vpn://')}</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {fullSubUrl && (
-            <div class="ty-form-row">
-              <label class="ty-form-row__label">{tr('URL общей подписки', 'Subscription URL')}</label>
-              <div class="ty-row" style={{ gap: '6px' }}>
-                <input type="text" class="ty-input mono" readOnly value={fullSubUrl} />
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onClick={() =>
-                    handleCopy(fullSubUrl, tr('URL подписки скопирован', 'Subscription URL copied'))
-                  }
-                >
-                  <IconCopy size={13} />
-                  <span>{tr('Копировать', 'Copy')}</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {wgConf && (
-            <div class="ty-form-row">
-              <label class="ty-form-row__label">{tr('Конфигурация (.conf)', 'Config (.conf)')}</label>
-              <textarea class="ty-textarea mono" rows={6} readOnly value={wgConf} />
-              <div class="ty-row" style={{ gap: '6px', marginTop: '6px' }}>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-primary"
-                  onClick={() => downloadTextFile(`tachyon-${serverId}.conf`, wgConf)}
-                >
-                  <IconDownload size={13} />
-                  <span>{tr('Скачать .conf', 'Download .conf')}</span>
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onClick={() => handleCopy(wgConf, tr('Конфиг скопирован', 'Config copied'))}
-                >
-                  <IconCopy size={13} />
-                  <span>{tr('Копировать .conf', 'Copy .conf')}</span>
-                </button>
-              </div>
-            </div>
-          )}
-        </>
+      {zoomOpen && qrSrc && (
+        <div
+          class="fkp-server-qr-zoom-overlay"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setZoomOpen(false)}
+        >
+          <div class="fkp-server-qr-zoom-card" onClick={(ev) => ev.stopPropagation()}>
+            <img class="fkp-server-qr-zoom-img" src={qrSrc} alt="QR" />
+            <span class="fkp-server-info-modal__qr-hint">{serverLabel}</span>
+          </div>
+        </div>
       )}
 
       <ModalActions>

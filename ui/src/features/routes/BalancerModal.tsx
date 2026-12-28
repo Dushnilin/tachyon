@@ -81,6 +81,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
       check_timeout: asString(base.check_timeout, ''),
       recovery_check_interval: asString(base.recovery_check_interval, ''),
       active_check_interval: asString(base.active_check_interval, ''),
+      urltest_active_check_interval: asString(base.urltest_active_check_interval, ''),
       fastest_check_interval: asString(base.fastest_check_interval, ''),
       idle_timeout: asString(base.idle_timeout, ''),
       check_interval_jitter: asNumber(base.check_interval_jitter, 0),
@@ -213,7 +214,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px' }}>
+      <div class="ty-form-grid">
         <label class="ty-stack" style={{ gap: '4px' }}>
           <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Название', 'Name')}</span>
           <input
@@ -252,7 +253,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         </label>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '10px' }}>
+      <div class="ty-form-grid">
         <label class="ty-stack" style={{ gap: '4px' }}>
           <span style={{ fontSize: '12px' }}>Testing URL</span>
           <input
@@ -330,17 +331,31 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
             onInput={(e) => patch({ early_abort_quarantine: (e.currentTarget as HTMLInputElement).value })}
           />
         </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Активный интервал', 'Active check interval')}</span>
-          <input
-            type="text"
-            class="ty-input mono"
-            data-field="active_check_interval"
-            value={asString(draft.active_check_interval)}
-            placeholder="60s"
-            onInput={(e) => patch({ active_check_interval: (e.currentTarget as HTMLInputElement).value })}
-          />
-        </label>
+        {btype === 'urltest' ? (
+          <label class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px' }}>{tr('Интервал активной проверки', 'Active Check Interval')}</span>
+            <input
+              type="text"
+              class="ty-input mono"
+              data-field="urltest_active_check_interval"
+              value={asString(draft.urltest_active_check_interval)}
+              placeholder={tr('Отключено (например: 10s)', 'Disabled (e.g. 10s)')}
+              onInput={(e) => patch({ urltest_active_check_interval: (e.currentTarget as HTMLInputElement).value })}
+            />
+          </label>
+        ) : (
+          <label class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px' }}>{tr('Активный интервал', 'Active check interval')}</span>
+            <input
+              type="text"
+              class="ty-input mono"
+              data-field="active_check_interval"
+              value={asString(draft.active_check_interval)}
+              placeholder="60s"
+              onInput={(e) => patch({ active_check_interval: (e.currentTarget as HTMLInputElement).value })}
+            />
+          </label>
+        )}
         <label class="ty-stack" style={{ gap: '4px' }}>
           <span style={{ fontSize: '12px' }}>{tr('Быстрый интервал', 'Fastest check interval')}</span>
           <input
@@ -440,7 +455,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         </label>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+      <div class="ty-form-grid">
         <div class="ty-stack" style={{ gap: '4px' }}>
           <span style={{ fontSize: '12px', fontWeight: 500 }}>
             {tr('Дополнительные Testing URL (testing_urls)', 'Additional testing URLs (testing_urls)')}
@@ -687,7 +702,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+      <div class="ty-form-grid">
         <div class="ty-stack" style={{ gap: '4px' }}>
           <span style={{ fontSize: '12px' }}>{tr('Включить страны', 'Include countries')}</span>
           <SearchableMultiSelect
@@ -747,7 +762,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+      <div class="ty-form-grid">
         <label class="ty-stack" style={{ gap: '4px' }}>
           <span style={{ fontSize: '12px' }}>{tr('Regex включения', 'Include name regex')}</span>
           <input

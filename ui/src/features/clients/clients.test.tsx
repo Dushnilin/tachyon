@@ -60,6 +60,17 @@ function clickButtonByText(root: ParentNode, pattern: RegExp | string): HTMLButt
   return match;
 }
 
+async function waitForEl(root: ParentNode, selector: string): Promise<HTMLElement> {
+  for (let i = 0; i < 40; i++) {
+    const el = root.querySelector(selector) as HTMLElement | null;
+    if (el) return el;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+  throw new Error(`Timed out waiting for ${selector}`);
+}
+
 function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
   act(() => {
     el.value = value;
@@ -703,8 +714,11 @@ describe('ServersView, ServerModal, ServerShareModal, ServerClientsModal', () =>
     act(() => closeAllModals());
     await flushPromises();
 
-    // 3. Create new server via ServerModal
+    // 3. Create new server via QuickCreate -> ServerModal
     clickButtonByText(root, /Добавить сервер/i);
+    const qInput = (await waitForEl(root, '[data-quick-create-name]')) as HTMLInputElement;
+    setInputValue(qInput, 'Новый VLESS');
+    act(() => (root.querySelector('[data-quick-create-confirm]') as HTMLButtonElement).click());
     await flushPromises();
     dialog = root.querySelector('[role="dialog"]') as HTMLElement;
     const labelInput = dialog.querySelector('[data-server-label="true"]') as HTMLInputElement;
@@ -773,6 +787,9 @@ describe('ServersView, ServerModal, ServerShareModal, ServerClientsModal', () =>
     await flushPromises();
 
     clickButtonByText(root, /Добавить сервер/i);
+    const protoName = (await waitForEl(root, '[data-quick-create-name]')) as HTMLInputElement;
+    setInputValue(protoName, 'Proto Test');
+    act(() => (root.querySelector('[data-quick-create-confirm]') as HTMLButtonElement).click());
     await flushPromises();
     const dialog = root.querySelector('[role="dialog"]') as HTMLElement;
     const protoSelect = dialog.querySelector('#ty-srv-proto') as HTMLSelectElement;
@@ -995,7 +1012,10 @@ describe('GuestModeView allowed_ports validation', () => {
       'pipeline',
     );
     act(() => (root.querySelector('[data-quick-server-toggle]') as HTMLButtonElement).click());
-    expect(root.querySelector('[data-server-quick-templates]')).not.toBeNull();
+    expect(await waitForEl(document, '[data-quick-create="server"]')).not.toBeNull();
+    expect(document.querySelectorAll('[data-quick-template]').length).toBe(24);
+    expect(document.querySelector('[data-quick-create-search]')).not.toBeNull();
+    act(() => (document.querySelector('[data-quick-create="server"] button.btn') as HTMLButtonElement).click());
 
     // Open Clients modal -> verify expiry picker & inline edit save
     const cliBtn = Array.from(root.querySelectorAll('button')).find((b) =>
@@ -1136,8 +1156,15 @@ describe('GuestModeView allowed_ports validation', () => {
       <ServerShareModal serverId="s1" serverLabel="S1" protocol="fptn" onClose={() => undefined} />,
     );
     await flushPromises();
+    expect(shareRoot.querySelector('.fkp-server-info-modal__container')).not.toBeNull();
+    expect(shareRoot.querySelector('.fkp-server-info-modal__qr-col')).not.toBeNull();
+    expect(shareRoot.querySelector('.fkp-server-info-modal__details-col')).not.toBeNull();
     expect(shareRoot.querySelector('[data-share-cgnat-warn]')).not.toBeNull();
     expect(shareRoot.querySelector('[data-share-mode-token]')).not.toBeNull();
+
+    const gmRoot = mount(<GuestModeView navKey="guest_mode" />);
+    expect(gmRoot.querySelectorAll('.tachyon-studio-panel').length).toBe(1);
+    expect(gmRoot.querySelectorAll('.ty-schema-form').length).toBe(1);
 
     vi.spyOn(endpoints.devices, 'enrollStatus').mockResolvedValue({
       ok: true,

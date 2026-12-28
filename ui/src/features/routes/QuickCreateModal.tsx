@@ -1,205 +1,249 @@
 import { useState } from 'preact/hooks';
 import type { JsonRecord } from '../../api/types';
-import { ModalActions } from '../../components/Modal';
-import { tr } from '../../i18n';
+import {
+  IconActivity,
+  IconCircleSlash,
+  IconFileText,
+  IconGlobe,
+  IconLink,
+  IconLock,
+  IconRefresh,
+  IconRocket,
+  IconRoute,
+  IconShield,
+  IconSparkles,
+  IconWifi,
+  IconZap,
+} from '../../components/Icons';
+import { getLang, tr } from '../../i18n';
 import { closeModal, openModal } from '../../store/modalStore';
 import { getSourceTypeChoices } from './types';
 
-export interface SectionQuickTemplate {
+export type QuickIconKey =
+  | 'zap'
+  | 'shield'
+  | 'game'
+  | 'arrow'
+  | 'ban'
+  | 'compass'
+  | 'radio'
+  | 'link'
+  | 'lock'
+  | 'cloud'
+  | 'rocket'
+  | 'globe'
+  | 'activity'
+  | 'file'
+  | 'refresh'
+  | 'sparkles';
+
+export interface QuickCreateTemplate {
   id: string;
   ru: string;
   en: string;
-  badge: string;
+  ruDesc: string;
+  enDesc: string;
+  icon: QuickIconKey;
   draft: JsonRecord;
 }
 
-const RAW_SECTION_TPLS: readonly (readonly [string, string, string, string, string, JsonRecord])[] = [
-  ['proxy', 'Прокси-секция', 'Proxy section', 'Proxy', 'proxy', { label: '' }],
-  ['desync', 'Desync (фрагментация)', 'Desync', 'Desync', 'desync', { label: 'Desync', desync_preset: 'auto', desync_auto_tune: true }],
-  ['cs2_faceit', 'CS2 / FACEIT (WAN)', 'CS2 / FACEIT', 'Game', 'direct', { label: 'CS2 / FACEIT', domains: ['faceit.com', 'steampowered.com', 'steamserver.net'], ports: ['27015-27050', '3478', '4379-4380'] }],
-  ['discord_desync', 'Discord (Desync + голос)', 'Discord Desync', 'Voice', 'desync', { label: 'Discord Desync', desync_preset: 'multi_disorder', desync_auto_tune: true, community_lists: ['discord', 'discord_voice'] }],
-  ['cs2_udp_desync', 'CS2 / UDP Desync (GT1-GT4)', 'CS2 / UDP Desync', 'UDP', 'desync', { label: 'CS2 UDP Desync', desync_preset: 'udp_gaming', desync_auto_tune: false, desync_udp_fake: 2, desync_udp_out_range: 'a1-4', ports: ['27015-27050', '3478', '4379-4380'] }],
-  ['warp_auto', 'WARP Auto (подбор слотов)', 'WARP Auto', 'WARP', 'warp', { label: 'WARP Auto', warp_auto_protocol: 'auto' }],
-  ['bypass', 'Прямой выход (Bypass)', 'Direct Bypass', 'Direct', 'direct', { label: 'Bypass' }],
-  ['block', 'Блокировка трафика', 'Block traffic', 'Block', 'block', { label: 'Block' }],
-  ['dns', 'DNS провайдера (WAN ISP)', 'ISP DNS (WAN)', 'DNS', 'dns', { label: 'WAN ISP DNS', routed_dns_enabled: true, dns_use_wan: true }],
-];
+type RawTpl = readonly [string, string, string, string, string, QuickIconKey, JsonRecord];
 
-export const SECTION_QUICK_TEMPLATES: readonly SectionQuickTemplate[] = RAW_SECTION_TPLS.map(
-  ([id, ru, en, badge, act, extra]) => ({
+export const toQuickTemplates = (rows: readonly RawTpl[]): QuickCreateTemplate[] =>
+  rows.map(([id, ru, en, ruDesc, enDesc, icon, draft]) => ({
     id,
     ru,
-    en,
-    badge,
-    draft: { connection_type: act, action: act, ...extra },
-  }),
-);
+    en: en || ru,
+    ruDesc,
+    enDesc: enDesc || ruDesc,
+    icon,
+    draft,
+  }));
 
-function QuickCreateSectionBody({ modalId, onPick }: { modalId: string; onPick: (d: JsonRecord) => void }) {
-  return (
-    <div class="ty-stack" data-quick-create-sections>
-      <div class="ty-quick-template-grid">
-        {SECTION_QUICK_TEMPLATES.map((tpl) => (
-          <button
-            key={tpl.id}
-            type="button"
-            class="ty-quick-template-card"
-            data-quick-template={tpl.id}
-            onClick={() => { closeModal(modalId); onPick({ ...tpl.draft }); }}
-          >
-            <div class="ty-row" style={{ justifyContent: 'space-between', width: '100%' }}>
-              <strong>{tr(tpl.ru, tpl.en)}</strong>
-              <span class="tachyon-studio-badge tachyon-studio-badge--proto">{tpl.badge}</span>
-            </div>
-          </button>
-        ))}
-      </div>
-      <ModalActions>
-        <button type="button" class="btn" onClick={() => closeModal(modalId)}>{tr('Отмена', 'Cancel')}</button>
-      </ModalActions>
-    </div>
-  );
+const pickText = (ru: string, en: string) => (getLang() === 'en' ? en : ru);
+
+function renderQuickIcon(key: QuickIconKey) {
+  const s = 18;
+  switch (key) {
+    case 'shield': return <IconShield size={s} />;
+    case 'game':
+    case 'rocket': return <IconRocket size={s} />;
+    case 'arrow': return <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M8 7h9v9" /></svg>;
+    case 'ban': return <IconCircleSlash size={s} />;
+    case 'compass': return <IconRoute size={s} />;
+    case 'radio': return <IconWifi size={s} />;
+    case 'link': return <IconLink size={s} />;
+    case 'lock': return <IconLock size={s} />;
+    case 'cloud':
+    case 'globe': return <IconGlobe size={s} />;
+    case 'activity': return <IconActivity size={s} />;
+    case 'file': return <IconFileText size={s} />;
+    case 'refresh': return <IconRefresh size={s} />;
+    case 'sparkles': return <IconSparkles size={s} />;
+    default: return <IconZap size={s} />;
+  }
 }
 
-export const CONDITION_QUICK_TEMPLATES: readonly SectionQuickTemplate[] = [
-  { id: 'services', ru: 'Сервисы (.trs списки)', en: 'Services (.trs lists)', badge: 'TRS', draft: { name: 'Services', condition_type: 'atomic', community_lists: ['youtube', 'discord'] } },
-  { id: 'domains_ips', ru: 'Свои домены и IP/CIDR', en: 'Custom domains & IPs', badge: 'LIST', draft: { name: 'Domains & IPs', condition_type: 'atomic', domains: [], user_subnets: [] } },
-  { id: 'composite', ru: 'Составное условие (AND/OR/NOT)', en: 'Composite (AND/OR/NOT)', badge: 'LOGIC', draft: { name: 'Composite Rule', condition_type: 'all', children: [] } },
-];
+const URLTEST_BASE: JsonRecord = { enabled: true, balancer_type: 'urltest', check_interval: 180, tolerance: 50, testing_url: 'https://www.gstatic.com/generate_204' };
 
-export const BALANCER_QUICK_TEMPLATES: readonly SectionQuickTemplate[] = [
-  { id: 'urltest', ru: 'URLTest (минимальный пинг)', en: 'URLTest (lowest ping)', badge: 'PING', draft: { name: 'Fastest URLTest', balancer_type: 'urltest', mode: 'least_test', check_interval: 180, tolerance: 50 } },
-  { id: 'stability', ru: 'Stability (устойчивый)', en: 'Stability (low jitter)', badge: 'STABLE', draft: { name: 'Stable Pool', balancer_type: 'urltest', mode: 'stability', check_interval: 120, tolerance: 80 } },
-  { id: 'sticky', ru: 'Sticky (привязка сессии)', en: 'Sticky (session hash)', badge: 'HASH', draft: { name: 'Sticky Pool', balancer_type: 'urltest', mode: 'sticky', sticky_hash: 'source_ip' } },
-  { id: 'least_load', ru: 'Least Load (нагрузка)', en: 'Least Load', badge: 'LOAD', draft: { name: 'Least Load Pool', balancer_type: 'urltest', mode: 'least_load' } },
-  { id: 'weighted', ru: 'Weighted (веса)', en: 'Weighted', badge: 'WEIGHT', draft: { name: 'Weighted Pool', balancer_type: 'urltest', mode: 'weighted' } },
-  { id: 'priority', ru: 'Priority (уровни приоритета)', en: 'Priority tiers', badge: 'TIER', draft: { name: 'Priority Failover', balancer_type: 'priority', mode: 'priority' } },
-];
+export const SECTION_QUICK_TEMPLATES: readonly QuickCreateTemplate[] = toQuickTemplates([
+  ['proxy', 'Прокси / VPN секция', 'Proxy / VPN Section', 'Через подписки, VLESS, AWG или балансировщики', 'Via subscriptions, VLESS, AWG or balancers', 'zap', { enabled: true, connection_type: 'proxy', action: 'proxy' }],
+  ['dpi', 'Десинхронизация (Desync)', 'Packet Desync', 'Фрагментация рукопожатий без прокси-сервера', 'Handshake desync without a proxy', 'shield', { enabled: true, connection_type: 'desync', action: 'desync', desync_preset: 'auto', desync_auto_tune: true }],
+  ['cs2_faceit', 'CS2 / Faceit / Community Servers', '', 'UDP-порты игр через GT1-GT4', 'Game UDP ports via GT1-GT4', 'game', { enabled: true, connection_type: 'desync', action: 'desync', domains: ['faceit.com', 'steampowered.com', 'steamserver.net'], ports: ['27015-27050', '3478', '4379-4380'] }],
+  ['discord_desync', 'Discord Desync (TCP + UDP)', '', 'TCP multi_disorder и UDP gt3 для голоса', 'TCP multi_disorder + UDP gt3 voice', 'game', { enabled: true, connection_type: 'desync', action: 'desync', desync_preset: 'multi_disorder', desync_auto_tune: true, community_lists: ['discord', 'discord_voice'] }],
+  ['bypass', 'Прямой маршрут (Bypass)', 'Direct Route (Bypass)', 'Локальные сайты и подсети мимо туннелей', 'Local sites and LAN bypassing tunnels', 'arrow', { enabled: true, connection_type: 'direct', action: 'direct' }],
+  ['block', 'Блокировка (Block)', 'Blocker (Block)', 'Блокировка доменов рекламы и трекеров', 'Block ad and tracker domains', 'ban', { enabled: true, connection_type: 'block', action: 'block' }],
+  ['dns', 'DNS-маршрут', 'Custom DNS Route', 'Выделенный DoH/DoT/UDP или ISP WAN DNS', 'Dedicated DoH/DoT/UDP or ISP WAN DNS', 'compass', { enabled: true, connection_type: 'dns', action: 'dns', disable_fakeip: true, routed_dns_enabled: true }],
+]);
 
-function QuickCreateGenericBody({
-  modalId,
-  templates,
-  testAttr,
-  onPick,
-}: {
-  modalId: string;
-  templates: readonly SectionQuickTemplate[];
-  testAttr: string;
-  onPick: (d: JsonRecord) => void;
-}) {
-  return (
-    <div class="ty-stack" data-quick-create={testAttr}>
-      <div class="ty-quick-template-grid">
-        {templates.map((tpl) => (
-          <button
-            key={tpl.id}
-            type="button"
-            class="ty-quick-template-card"
-            data-quick-template={tpl.id}
-            onClick={() => { closeModal(modalId); onPick({ ...tpl.draft }); }}
-          >
-            <div class="ty-row" style={{ justifyContent: 'space-between', width: '100%' }}>
-              <strong>{tr(tpl.ru, tpl.en)}</strong>
-              <span class="tachyon-studio-badge tachyon-studio-badge--proto">{tpl.badge}</span>
-            </div>
-          </button>
-        ))}
-      </div>
-      <ModalActions>
-        <button type="button" class="btn" onClick={() => closeModal(modalId)}>{tr('Отмена', 'Cancel')}</button>
-      </ModalActions>
-    </div>
-  );
+export const CONDITION_QUICK_TEMPLATES: readonly QuickCreateTemplate[] = toQuickTemplates([
+  ['services', 'Списки сервисов', 'Service Lists', 'Готовые списки (.trs)', 'Curated .trs lists', 'compass', { condition_type: 'atomic', community_lists: ['youtube', 'discord'] }],
+  ['domains_ips', 'Домены, IP и устройства', 'Domains, IPs & Devices', 'Домены, CIDR или IP/MAC', 'Domains, CIDR or LAN IP/MAC', 'globe', { condition_type: 'atomic', domains: [], user_subnets: [] }],
+  ['composite', 'Составное правило (AND/OR/NOT)', 'Composite (AND/OR/NOT)', 'Булева логика над условиями', 'Boolean logic over rules', 'file', { condition_type: 'all', children: [] }],
+]);
+
+export const BALANCER_QUICK_TEMPLATES: readonly QuickCreateTemplate[] = toQuickTemplates([
+  ['urltest', 'URLTest', '', 'Самый быстрый узел по пингу', 'Lowest-latency alive node', 'zap', { ...URLTEST_BASE, mode: 'least_test', interrupt_exist_connections: true }],
+  ['stability', 'Stability', '', 'EWMA RTT, джиттер и потери', 'EWMA RTT, jitter & loss score', 'activity', { ...URLTEST_BASE, mode: 'stability', check_interval: 120, interrupt_exist_connections: false }],
+  ['sticky', 'Sticky Flow', '', 'Привязка сессий HRW к IP', 'HRW session-to-IP affinity', 'compass', { ...URLTEST_BASE, mode: 'sticky', sticky_hash: 'source_ip,domain', balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: false }],
+  ['least_load', 'Least Load', '', 'Активные потоки × RTT', 'Active streams × RTT', 'activity', { ...URLTEST_BASE, mode: 'least_load', balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: false }],
+  ['weighted', 'Weighted', '', 'Smooth WRR по 1/RTT²', 'Smooth WRR by 1/RTT²', 'activity', { ...URLTEST_BASE, mode: 'weighted', balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: false }],
+  ['passive', 'Passive Circuit Breaker', '', 'Карантин при ранних обрывах', 'Early-abort quarantine', 'shield', { ...URLTEST_BASE, mode: 'passive', interrupt_exist_connections: true }],
+  ['hedged', 'Hedged', '', 'Параллельный резерв', 'Happy Eyeballs backup dial', 'rocket', { ...URLTEST_BASE, mode: 'hedged', balancer_pool: ['3'], tolerance: 60, interrupt_exist_connections: false }],
+  ['throughput', 'Throughput', '', 'По пиковой скорости', 'Peak measured bandwidth', 'rocket', { ...URLTEST_BASE, mode: 'throughput', balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: false }],
+  ['quota', 'Quota', '', 'Лимит трафика в МиБ', 'Per-node MiB traffic cap', 'cloud', { ...URLTEST_BASE, mode: 'quota', quota_mib: 10240, balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: true }],
+  ['round_robin', 'Round-Robin', '', 'Циклический перебор пула', 'Cycle healthy pool nodes', 'refresh', { ...URLTEST_BASE, mode: 'round_robin', balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: false }],
+  ['failover', 'Failover', '', 'Удерживает узел до отказа', 'Pin current until failure', 'lock', { ...URLTEST_BASE, mode: 'failover', check_interval: 60, tolerance: 100, interrupt_exist_connections: true }],
+  ['priority', 'Priority', '', 'Каскадный резерв по уровням', 'Tiered failover cascade', 'shield', { enabled: true, balancer_type: 'priority', mode: 'priority', check_interval: 30, pick_fastest: true, interrupt_exist_connections: true }],
+]);
+
+export interface QuickCreateModalOptions {
+  id: string;
+  title: string;
+  entity: 'section' | 'outbound_source' | 'condition' | 'balancer' | 'server';
+  placeholder: string;
+  templates: readonly QuickCreateTemplate[];
+  onConfirm: (draft: JsonRecord, tpl: QuickCreateTemplate, name: string) => void;
 }
 
-function QuickCreateOutboundBody({ modalId, onPick }: { modalId: string; onPick: (t: string) => void }) {
+function QuickCreateBody({ opts }: { opts: QuickCreateModalOptions }) {
+  const [name, setName] = useState('');
   const [query, setQuery] = useState('');
+  const [selectedId, setSelectedId] = useState(opts.templates[0]?.id ?? '');
+  const [dnsUseWan, setDnsUseWan] = useState(false);
+  const [error, setError] = useState('');
+
   const q = query.trim().toLowerCase();
-  const baseChoices = getSourceTypeChoices();
-  const choices = [
-    ...baseChoices,
-    ...(baseChoices.some((c) => c.value === 'warp_auto')
-      ? []
-      : [{ value: 'warp_auto', label: 'WARP Auto (scanner)' }]),
-    { value: 'cs2_udp_desync', label: 'CS2 UDP Desync (GT1-GT4)' },
-  ].filter((c) => !q || c.label.toLowerCase().includes(q) || c.value.includes(q));
+  const visible = q
+    ? opts.templates.filter((t) => `${t.id} ${t.ru} ${t.en} ${t.ruDesc} ${t.enDesc} ${String(t.draft.protocol ?? t.draft.source_type ?? '')}`.toLowerCase().includes(q))
+    : opts.templates;
+  const selected = opts.templates.find((t) => t.id === selectedId) ?? opts.templates[0];
+  const isDns = opts.entity === 'section' && selected?.id === 'dns';
+
+  const handleConfirm = () => {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      setError(tr('Введите название.', 'Please enter a name.'));
+      return;
+    }
+    if (!selected) return;
+    const draft: JsonRecord = { ...selected.draft };
+    draft[opts.entity === 'section' || opts.entity === 'server' ? 'label' : 'name'] = cleanName;
+    if (isDns && dnsUseWan) {
+      draft.dns_use_wan = true;
+      draft.dns_type = 'udp';
+    }
+    closeModal(opts.id);
+    opts.onConfirm(draft, selected, cleanName);
+  };
+
   return (
-    <div class="ty-stack" data-quick-create-outbounds>
-      <input
-        type="text"
-        class="ty-input"
-        data-quick-outbound-search
-        placeholder={tr('Поиск протокола…', 'Search protocol…')}
-        value={query}
-        onInput={(ev) => setQuery((ev.currentTarget as HTMLInputElement).value)}
-      />
-      <div class="ty-quick-template-grid" style={{ maxHeight: '340px', overflowY: 'auto' }}>
-        {choices.map((item) => (
-          <button
-            key={item.value}
-            type="button"
-            class="ty-quick-template-card"
-            data-quick-source-type={item.value}
-            onClick={() => { closeModal(modalId); onPick(item.value); }}
-          >
-            <strong>{item.label}</strong>
-            <span class="ty-muted mono" style={{ fontSize: '11px' }}>{item.value}</span>
-          </button>
-        ))}
+    <div class="tachyon-studio-create" data-quick-create={opts.entity}>
+      <div class="tachyon-studio-create__field">
+        <label class="tachyon-studio-create__label">{tr('Название', 'Name')}</label>
+        <input
+          type="text"
+          class="ty-input tachyon-studio-create__input"
+          data-quick-create-name
+          value={name}
+          placeholder={opts.placeholder}
+          onInput={(ev) => { setName((ev.currentTarget as HTMLInputElement).value); if (error) setError(''); }}
+          onKeyDown={(ev) => { if (ev.key === 'Enter') { ev.preventDefault(); handleConfirm(); } }}
+        />
+        {error && <div class="tachyon-studio-create__error" role="alert">{error}</div>}
       </div>
-      <ModalActions>
-        <button type="button" class="btn" onClick={() => closeModal(modalId)}>{tr('Отмена', 'Cancel')}</button>
-      </ModalActions>
+
+      {opts.templates.length > 8 && (
+        <input
+          type="search"
+          class="ty-input tachyon-studio-create__input"
+          data-quick-create-search
+          value={query}
+          placeholder={tr('Поиск шаблона или протокола…', 'Filter template or protocol…')}
+          onInput={(ev) => setQuery((ev.currentTarget as HTMLInputElement).value)}
+        />
+      )}
+
+      <div class="tachyon-studio-create__templates">
+        {visible.length === 0 ? (
+          <div class="ty-muted" style={{ fontSize: '12px', padding: '8px 4px' }}>{tr('Ничего не найдено', 'No matching templates')}</div>
+        ) : visible.map((tpl) => {
+          const isSel = tpl.id === selected?.id;
+          return (
+            <button
+              key={tpl.id}
+              type="button"
+              aria-pressed={isSel}
+              class={`tachyon-studio-create__tpl-card${isSel ? ' is-selected' : ''}`}
+              data-quick-template={tpl.id}
+              {...(opts.entity === 'outbound_source' ? { 'data-quick-source-type': tpl.id } : {})}
+              onClick={() => setSelectedId(tpl.id)}
+            >
+              <span class="tachyon-studio-create__tpl-icon">{renderQuickIcon(tpl.icon)}</span>
+              <span class="tachyon-studio-create__tpl-body">
+                <span class="tachyon-studio-create__tpl-title">{pickText(tpl.ru, tpl.en)}</span>
+                <span class="tachyon-studio-create__tpl-desc">{pickText(tpl.ruDesc, tpl.enDesc)}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {isDns && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
+          <input type="checkbox" data-quick-dns-wan checked={dnsUseWan} onChange={(ev) => setDnsUseWan((ev.currentTarget as HTMLInputElement).checked)} />
+          <span>{tr('Брать DNS провайдера с WAN', 'Use ISP DNS from WAN port')}</span>
+        </label>
+      )}
+
+      <div class="tachyon-studio-create__footer">
+        <button type="button" class="btn" onClick={() => closeModal(opts.id)}>{tr('Отмена', 'Cancel')}</button>
+        <button type="button" class="btn btn-primary" data-quick-create-confirm onClick={handleConfirm}>{tr('Создать и настроить', 'Create & Configure')}</button>
+      </div>
     </div>
   );
 }
 
-export function openQuickCreateSectionModal(onPick: (draft: JsonRecord) => void): void {
-  openModal({
-    id: 'quick-create-section',
-    title: tr('Быстрое создание секции', 'Quick Create Section'),
-    size: 'lg',
-    content: <QuickCreateSectionBody modalId="quick-create-section" onPick={onPick} />,
-  });
+export function openQuickCreateModal(opts: QuickCreateModalOptions): void {
+  openModal({ id: opts.id, title: opts.title, size: 'lg', content: <QuickCreateBody opts={opts} /> });
 }
 
-export function openQuickCreateOutboundModal(onPick: (sourceType: string) => void): void {
-  openModal({
-    id: 'quick-create-outbound',
-    title: tr('Выбор типа подключения', 'Select Outbound Type'),
-    size: 'lg',
-    content: <QuickCreateOutboundBody modalId="quick-create-outbound" onPick={onPick} />,
-  });
-}
+export const openQuickCreateSectionModal = (onPick: (draft: JsonRecord) => void) =>
+  openQuickCreateModal({ id: 'quick-create-section', title: tr('Быстрое создание секции', 'Quick Create Section'), entity: 'section', placeholder: 'YouTube, Games, Work VPN', templates: SECTION_QUICK_TEMPLATES, onConfirm: (d) => onPick(d) });
 
-export function openQuickCreateConditionModal(onPick: (draft: JsonRecord) => void): void {
-  openModal({
-    id: 'quick-create-condition',
-    title: tr('Быстрое создание условия', 'Quick Create Condition'),
-    size: 'lg',
-    content: (
-      <QuickCreateGenericBody
-        modalId="quick-create-condition"
-        templates={CONDITION_QUICK_TEMPLATES}
-        testAttr="conditions"
-        onPick={onPick}
-      />
-    ),
-  });
-}
+export const openQuickCreateOutboundModal = (onPick: (sourceType: string) => void) => {
+  const baseChoices = getSourceTypeChoices();
+  const list = [...baseChoices, ...(baseChoices.some((c) => c.value === 'warp_auto') ? [] : [{ value: 'warp_auto', label: 'WARP Auto' }]), { value: 'cs2_udp_desync', label: 'CS2 UDP Desync' }];
+  const templates: QuickCreateTemplate[] = list.map((c) => ({
+    id: c.value, ru: c.label, en: c.label, ruDesc: c.value, enDesc: c.value,
+    icon: c.value === 'desync' || c.value === 'cs2_udp_desync' ? 'shield' : c.value === 'subscription' ? 'radio' : 'zap',
+    draft: { source_type: c.value },
+  }));
+  openQuickCreateModal({ id: 'quick-create-outbound', title: tr('Выбор типа подключения', 'Select Outbound Type'), entity: 'outbound_source', placeholder: 'Main Sub, EU VLESS', templates, onConfirm: (_d, t) => onPick(t.id) });
+};
 
-export function openQuickCreateBalancerModal(onPick: (draft: JsonRecord) => void): void {
-  openModal({
-    id: 'quick-create-balancer',
-    title: tr('Быстрое создание балансировщика', 'Quick Create Balancer'),
-    size: 'lg',
-    content: (
-      <QuickCreateGenericBody
-        modalId="quick-create-balancer"
-        templates={BALANCER_QUICK_TEMPLATES}
-        testAttr="balancers"
-        onPick={onPick}
-      />
-    ),
-  });
-}
+export const openQuickCreateConditionModal = (onPick: (draft: JsonRecord) => void) =>
+  openQuickCreateModal({ id: 'quick-create-condition', title: tr('Быстрое создание условия', 'Quick Create Condition'), entity: 'condition', placeholder: 'Streaming, Gaming', templates: CONDITION_QUICK_TEMPLATES, onConfirm: (d) => onPick(d) });
+
+export const openQuickCreateBalancerModal = (onPick: (draft: JsonRecord) => void) =>
+  openQuickCreateModal({ id: 'quick-create-balancer', title: tr('Быстрое создание балансировщика', 'Quick Create Balancer'), entity: 'balancer', placeholder: 'Fast EU, Failover', templates: BALANCER_QUICK_TEMPLATES, onConfirm: (d) => onPick(d) });

@@ -468,7 +468,11 @@ export function StudioDeckBody<T>({
   renderItem: (item: T, idx: number, len: number) => ComponentChildren;
 }) {
   if (items.length === 0) {
-    return <div class="ty-muted" style={{ fontSize: '13px', padding: '12px 0' }}>{emptyText}</div>;
+    return (
+      <div class="tachyon-studio-empty tachyon-studio-empty--compact">
+        <div class="tachyon-studio-empty__title">{emptyText}</div>
+      </div>
+    );
   }
   const active = items.filter(isActive);
   const disabled = items.filter((x) => !isActive(x));

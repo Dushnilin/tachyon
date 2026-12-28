@@ -96,7 +96,7 @@ export default function GuestModeView(_props: ScreenProps) {
     [],
   );
 
-  const policyFields: SchemaField[] = useMemo(
+  const fields: SchemaField[] = useMemo(
     () => [
       { key: 'enabled', label: tr('Включить гостевой режим', 'Enable Guest Mode'), type: 'switch' },
       {
@@ -104,12 +104,12 @@ export default function GuestModeView(_props: ScreenProps) {
         label: tr('Режим политики', 'Policy Mode'),
         type: 'select',
         description: tr(
-          'Выбранные: гостями считаются только указанные устройства. Инвертированный: все устройства кроме доверенных.',
-          'Selected: specified devices become guests. Inverted: all devices except trusted ones.',
+          'Выбранные: указанные устройства становятся гостями. Инвертированный: все устройства сети считаются гостями, кроме доверенных.',
+          'Selected: specified devices become guests. Inverted: all devices except trusted ones become guests.',
         ),
         options: [
-          { value: 'selected', label: tr('Выбранные устройства — гости', 'Selected devices are guests') },
-          { value: 'inverted', label: tr('Все устройства гости, кроме доверенных', 'All guests except trusted') },
+          { value: 'selected', label: tr('Выбранные устройства — гости', 'Selected Devices are Guests (Explicit list)') },
+          { value: 'inverted', label: tr('Все устройства гости, кроме доверенных', 'All Devices are Guests EXCEPT Trusted (Zero-Trust)') },
         ],
       },
       {
@@ -123,19 +123,13 @@ export default function GuestModeView(_props: ScreenProps) {
       },
       {
         key: 'trusted_devices',
-        label: tr('Доверенные устройства (MAC / IP)', 'Trusted Devices (MAC / IP)'),
+        label: tr('Доверенные устройства (MAC / IP)', 'Trusted Master Devices (MAC / IP)'),
         type: 'dynlist',
         placeholder: '192.168.1.100 or AA:BB:CC:DD:EE:FF',
         dynlistChoices: deviceChoicesRecord,
         depends: (v) => String(v.mode) === 'inverted',
         validate: validateIpMacList,
       },
-    ],
-    [deviceChoicesRecord],
-  );
-
-  const isolationFields: SchemaField[] = useMemo(
-    () => [
       {
         key: 'isolate_lan',
         label: tr('Изолировать локальную сеть (LAN)', 'Isolate Local LAN'),
@@ -154,14 +148,7 @@ export default function GuestModeView(_props: ScreenProps) {
           'Restrict access to web UI, SSH and router API while keeping DHCP and DNS available.',
         ),
       },
-      { key: 'allow_proxy', label: tr('Разрешить маршрутизацию через секции', 'Allow Routed Sections'), type: 'switch' },
-      { key: 'notify', label: tr('Уведомления в Telegram', 'Telegram Alerts'), type: 'switch' },
-    ],
-    [],
-  );
-
-  const quotaFields: SchemaField[] = useMemo(
-    () => [
+      { key: 'allow_proxy', label: tr('Разрешить прокси-маршрутизацию', 'Allow Proxied Routing'), type: 'switch' },
       { key: 'daily_time_limit', label: tr('Дневной лимит времени (минут)', 'Daily Time Limit (minutes)'), type: 'number', min: 0, max: 1440, placeholder: '0' },
       { key: 'daily_traffic_limit', label: tr('Дневной лимит трафика (МБ)', 'Daily Traffic Limit (MB)'), type: 'number', min: 0, placeholder: '0' },
       { key: 'bandwidth_limit_mbps', label: tr('Ограничение скорости (Мбит/с)', 'Bandwidth Limit (Mbps)'), type: 'number', min: 0, placeholder: '0' },
@@ -194,21 +181,22 @@ export default function GuestModeView(_props: ScreenProps) {
       { key: 'landing_url', label: tr('Страница приветствия (URL)', 'Landing URL'), type: 'text', placeholder: 'https://example.com' },
       {
         key: 'start_time',
-        label: tr('Время начала доступа (ЧЧ:ММ)', 'Allowed Start Time (HH:MM)'),
+        label: tr('Время начала доступа (ЧЧ:ММ)', 'Allowed Start Time'),
         type: 'text',
         placeholder: '08:00',
         validate: (val) => (isValidTimeHHMM(String(val ?? '')) ? true : tr('Формат времени: ЧЧ:ММ', 'Expected HH:MM format')),
       },
       {
         key: 'end_time',
-        label: tr('Время окончания доступа (ЧЧ:ММ)', 'Allowed End Time (HH:MM)'),
+        label: tr('Время окончания доступа (ЧЧ:ММ)', 'Allowed End Time'),
         type: 'text',
         placeholder: '22:00',
         validate: (val) => (isValidTimeHHMM(String(val ?? '')) ? true : tr('Формат времени: ЧЧ:ММ', 'Expected HH:MM format')),
       },
       { key: 'days', label: tr('Дни недели', 'Allowed Days of Week'), type: 'multiselect', choices: dayChoices, showChips: true },
+      { key: 'notify', label: tr('Уведомления в Telegram', 'Telegram Alerts'), type: 'switch' },
     ],
-    [dayChoices],
+    [deviceChoicesRecord, dayChoices],
   );
 
   const handleFieldChange = (key: string, val: unknown) => {
@@ -225,47 +213,26 @@ export default function GuestModeView(_props: ScreenProps) {
 
   return (
     <section class="tachyon-studio-deck" data-screen="guest-mode">
-      <div class="tachyon-studio-toolbar">
-        <div class="tachyon-studio-toolbar__top">
-          <div class="tachyon-studio-toolbar__titles">
-            <span class="tachyon-studio-kicker">{tr('ИЗОЛЯЦИЯ ГОСТЕЙ', 'GUEST ISOLATION')}</span>
-            <h3 class="tachyon-studio-toolbar__title">{tr('Гостевой режим', 'Guest Mode')}</h3>
-            <p class="tachyon-studio-toolbar__subtitle">
-              {tr(
-                'Изоляция гостевых устройств от локальной сети и дневные квоты. Изменения применяются через «Сохранить и применить».',
-                'Isolate guest devices from LAN with daily quotas. Changes commit via "Save & apply".',
-              )}
-            </p>
-          </div>
-          {draft.dirtyCount > 0 && (
-            <div class="tachyon-studio-toolbar__actions">
+      <div class="tachyon-studio-panel">
+        <div class="tachyon-studio-panel__header">
+          <div class="tachyon-studio-panel__header-top">
+            <div class="tachyon-studio-panel__titles">
+              <h3 class="tachyon-studio-panel__title">{tr('Гостевой режим', 'Guest Mode')}</h3>
+              <p class="tachyon-studio-panel__subtitle">
+                {tr(
+                  'Изоляция гостевых устройств от локальной сети, лимиты и расписание. Изменения применяются через «Сохранить и применить».',
+                  'Isolate guest devices from LAN with quotas and schedules. Changes commit via "Save & apply".',
+                )}
+              </p>
+            </div>
+            {draft.dirtyCount > 0 && (
               <span class="tachyon-studio-badge tachyon-studio-badge--warning ty-tabnum">
                 {tr('Несохранено', 'Unsaved')}: {draft.dirtyCount}
               </span>
-            </div>
-          )}
+            )}
+          </div>
         </div>
-      </div>
-
-      <div class="tachyon-studio-panel">
-        <div class="tachyon-studio-panel__header">
-          <h4 class="tachyon-studio-panel__title">{tr('1. Политика и устройства', '1. Policy & devices')}</h4>
-        </div>
-        <SchemaForm fields={policyFields} values={formValues} onChange={handleFieldChange} />
-      </div>
-
-      <div class="tachyon-studio-panel">
-        <div class="tachyon-studio-panel__header">
-          <h4 class="tachyon-studio-panel__title">{tr('2. Изоляция и доступ', '2. Isolation & access')}</h4>
-        </div>
-        <SchemaForm fields={isolationFields} values={formValues} onChange={handleFieldChange} />
-      </div>
-
-      <div class="tachyon-studio-panel">
-        <div class="tachyon-studio-panel__header">
-          <h4 class="tachyon-studio-panel__title">{tr('3. Квоты, порты и расписание', '3. Quotas, ports & schedule')}</h4>
-        </div>
-        <SchemaForm fields={quotaFields} values={formValues} onChange={handleFieldChange} />
+        <SchemaForm fields={fields} values={formValues} onChange={handleFieldChange} />
       </div>
     </section>
   );
